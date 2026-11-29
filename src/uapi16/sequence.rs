@@ -53,6 +53,10 @@ impl SequenceCheck {
     /// features the manifest records. The error names the first field of a
     /// feature the manifest does not record.
     pub(crate) fn check_root_fields(&self, root: &RootObject) -> Result<(), Error> {
+        // As for a file object, see SequenceCheck::check_fields().
+        if self.features.contains(root.stated_features()) {
+            return Ok(());
+        }
         self.check_features_listed(root.feature_fields(), Subject::root())
     }
 
@@ -64,9 +68,15 @@ impl SequenceCheck {
     /// error names the first field of a feature the manifest does not
     /// record.
     pub(crate) fn check_fields(&self, object: &FileObject, subject: Subject<'_>) -> Result<(), Error> {
-        self.check_features_listed(object.feature_fields(), subject)?;
-        let target = object.contents.iter().any(|contents| contents.literal().is_some());
-        if self.features.contains(Features::SYMLINK) && object.inode_type == InodeType::Symlink && !target {
+        // An object keeps the features it states, so they are held against
+        // those of the manifest all at once. Its fields are gone through
+        // only to name the first one of a feature the manifest does not
+        // record.
+        if !self.features.contains(object.stated_features()) {
+            self.check_features_listed(object.feature_fields(), subject)?;
+        }
+        let target = object.contents().iter().any(|contents| contents.literal().is_some());
+        if self.features.contains(Features::SYMLINK) && object.inode_type() == InodeType::Symlink && !target {
             return Err(Error::manifest(
                 Problem::NoTarget,
                 format!(
@@ -106,8 +116,8 @@ impl SequenceCheck {
     /// `record_number`, which comes after the root file object, may come
     /// next, and makes it the last one.
     pub(crate) fn admit(&mut self, object: &FileObject, record_number: u64) -> Result<(), Error> {
-        let name = object.name.as_str();
-        if object.name.is_root() {
+        let name = object.name().as_str();
+        if object.name().is_root() {
             return Ok(());
         }
         let subject = Subject::new(object, record_number);
@@ -116,7 +126,7 @@ impl SequenceCheck {
         // at once.
         let pair = NamePair::new(&self.last, name);
         if !pair.second_is_in_open_directory(self.last_type) {
-            let directory = object.name.parent().unwrap_or_default().as_str();
+            let directory = object.name().parent().unwrap_or_default().as_str();
             return Err(Error::manifest(
                 Problem::Misplaced,
                 format!(
@@ -147,7 +157,7 @@ impl SequenceCheck {
         }
         self.last.clear();
         self.last.push_str(name);
-        self.last_type = object.inode_type;
+        self.last_type = object.inode_type();
         Ok(())
     }
 }
@@ -156,7 +166,6 @@ impl SequenceCheck {
 mod tests {
     use super::*;
     use crate::error::ErrorKind;
-    use crate::object::{DosFlags, InodeFlags};
     use crate::testing::full_tree_names;
     use crate::{ContentsObject, ContentsSource, FatSerial, Mode, Name, NameBuf, Uuid};
     use std::num::NonZeroU64;
@@ -166,7 +175,7 @@ mod tests {
 
     fn object(name: &str, inode_type: InodeType) -> FileObject {
         let mut object = FileObject::new(NameBuf::new(name).unwrap());
-        object.inode_type = inode_type;
+        object.set_inode_type(inode_type);
         object
     }
 
@@ -305,10 +314,10 @@ mod tests {
     fn fields() {
         let check = SequenceCheck::new(Features::SIZE | Features::SYMLINK, None);
         let mut file = object("f", InodeType::Regular);
-        file.size = Some(1);
+        file.set_size(Some(1));
         assert!(check.check_fields(&file, Subject::new(&file, 1)).is_ok());
         // A field of a feature the manifest does not record is named.
-        file.inode.mtime_nsec = Some(1);
+        file.inode_mut().set_mtime_nsec(Some(1));
         let e = check.check_fields(&file, Subject::new(&file, 1)).unwrap_err();
         assert_eq!(
             (e.kind(), e.field()),
@@ -324,34 +333,34 @@ mod tests {
         let cases: [(InodeType, Give<FileObject>, Field); 8] = [
             (
                 InodeType::Regular,
-                |o| o.inode.mode = Some(Mode::new(0o644).unwrap()),
+                |o| o.inode_mut().set_mode(Some(Mode::new(0o644).unwrap())),
                 Field::Mode,
             ),
-            (InodeType::CharDevice, |o| o.major = Some(1), Field::Major),
-            (InodeType::BlockDevice, |o| o.minor = Some(1), Field::Minor),
+            (InodeType::CharDevice, |o| o.set_major(Some(1)), Field::Major),
+            (InodeType::BlockDevice, |o| o.set_minor(Some(1)), Field::Minor),
             (
                 InodeType::Regular,
-                |o| o.inode.user_xattrs = Some(Box::default()),
+                |o| o.inode_mut().set_user_xattrs(Some(Default::default())),
                 Field::ExtendedAttributes,
             ),
             (
                 InodeType::Regular,
-                |o| o.dos_flags.put(DosFlags::HIDDEN, Some(false)),
+                |o| o.set_flag_hidden(Some(false)),
                 Field::FlagHidden,
             ),
             (
                 InodeType::Regular,
-                |o| o.inode_token = NonZeroU64::new(1),
+                |o| o.set_inode_token(NonZeroU64::new(1)),
                 Field::InodeToken,
             ),
             (
                 InodeType::Directory,
-                |o| o.inode.group_name = Some("g".into()),
+                |o| o.inode_mut().set_group_name(Some("g".into())),
                 Field::GroupName,
             ),
             (
                 InodeType::Symlink,
-                |o| o.contents = vec![ContentsObject::new(ContentsSource::Literal(b"t".to_vec()))],
+                |o| o.put_contents(vec![ContentsObject::new(ContentsSource::Literal(b"t".to_vec()))]),
                 Field::Contents,
             ),
         ];
@@ -370,7 +379,7 @@ mod tests {
         // The root file object has the fields of features too.
         let mut root = RootObject::default();
         assert!(none.check_root_fields(&root).is_ok());
-        root.inode.uid = Some(0);
+        root.inode.set_uid(Some(0));
         let e = none.check_root_fields(&root).unwrap_err();
         assert_eq!(
             (e.kind(), e.field()),
@@ -392,36 +401,27 @@ mod tests {
         let none = SequenceCheck::new(Features::NONE, None);
         let mut object = object("o", InodeType::Regular);
         let fields: [(Give<FileObject>, Field); 14] = [
+            (|o| o.inode_mut().set_flag_no_dump(Some(true)), Field::FlagNoDump),
             (
-                |o| o.inode.flags.put(InodeFlags::NO_DUMP, Some(true)),
-                Field::FlagNoDump,
-            ),
-            (
-                |o| o.inode.flags.put(InodeFlags::APPEND_ONLY, Some(false)),
+                |o| o.inode_mut().set_flag_append_only(Some(false)),
                 Field::FlagAppendOnly,
             ),
-            (|o| o.inode.user_name = Some("u".into()), Field::UserName),
-            (|o| o.inode.read_only = Some(true), Field::ReadOnly),
-            (|o| o.inode.mode = Some(Mode::new(0o444).unwrap()), Field::Mode),
+            (|o| o.inode_mut().set_user_name(Some("u".into())), Field::UserName),
+            (|o| o.inode_mut().set_read_only(Some(true)), Field::ReadOnly),
+            (|o| o.inode_mut().set_mode(Some(Mode::new(0o444).unwrap())), Field::Mode),
             (
-                |o| o.inode.user_xattrs = Some(Box::default()),
+                |o| o.inode_mut().set_user_xattrs(Some(Default::default())),
                 Field::ExtendedAttributes,
             ),
-            (|o| o.dos_flags.put(DosFlags::SYSTEM, Some(true)), Field::FlagSystem),
-            (|o| o.dos_flags.put(DosFlags::ARCHIVE, Some(false)), Field::FlagArchive),
-            (|o| o.size = Some(1), Field::Size),
-            (|o| o.major = Some(1), Field::Major),
-            (|o| o.inode_token = NonZeroU64::new(1), Field::InodeToken),
+            (|o| o.set_flag_system(Some(true)), Field::FlagSystem),
+            (|o| o.set_flag_archive(Some(false)), Field::FlagArchive),
+            (|o| o.set_size(Some(1)), Field::Size),
+            (|o| o.set_major(Some(1)), Field::Major),
+            (|o| o.set_inode_token(NonZeroU64::new(1)), Field::InodeToken),
+            (|o| o.gpt_or_default().label = Some("l".into()), Field::GptLabel),
+            (|o| o.gpt_or_default().flags = Some(0), Field::GptFlags),
             (
-                |o| o.gpt.get_or_insert_with(Box::default).label = Some("l".into()),
-                Field::GptLabel,
-            ),
-            (
-                |o| o.gpt.get_or_insert_with(Box::default).flags = Some(0),
-                Field::GptFlags,
-            ),
-            (
-                |o| o.gpt.get_or_insert_with(Box::default).grow_file_system = Some(false),
+                |o| o.gpt_or_default().grow_file_system = Some(false),
                 Field::GptFlagGrowFileSystem,
             ),
         ];
@@ -432,9 +432,9 @@ mod tests {
         }
         let mut root = RootObject::default();
         let fields: [(Give<RootObject>, Field); 6] = [
-            (|r| r.inode.flags.put(InodeFlags::NO_COW, Some(true)), Field::FlagNoCow),
-            (|r| r.inode.uid = Some(0), Field::Uid),
-            (|r| r.inode.read_only = Some(false), Field::ReadOnly),
+            (|r| r.inode.set_flag_no_cow(Some(true)), Field::FlagNoCow),
+            (|r| r.inode.set_uid(Some(0)), Field::Uid),
+            (|r| r.inode.set_read_only(Some(false)), Field::ReadOnly),
             (
                 |r| r.gpt_disk_uuid = Some(Uuid::new([1; Uuid::SIZE])),
                 Field::GptDiskUuid,

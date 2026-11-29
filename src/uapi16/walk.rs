@@ -271,7 +271,7 @@ impl Object {
     fn name(&self) -> &Name {
         match self {
             Object::Root(_) => Name::ROOT,
-            Object::File(object) => &object.name,
+            Object::File(object) => object.name(),
         }
     }
 }
@@ -698,16 +698,16 @@ impl Walker {
             let names = self
                 .reader
                 .read(&entry, place, &mut opened, &mut object)
-                .map_err(|failure| failure.into_error(&object.name))?;
+                .map_err(|failure| failure.into_error(object.name()))?;
             // The size of a symbolic link is the length of its target, as
             // for systemd-manifest, which knows it once it read the
             // target.
             if status.file_type == FileType::Symlink && features.contains(Features::SYMLINK) {
-                let target = entry.target().map_err(|failure| failure.into_error(&object.name))?;
+                let target = entry.target().map_err(|failure| failure.into_error(object.name()))?;
                 if features.contains(Features::SIZE) {
-                    object.size = Some(target.len() as u64);
+                    object.set_size(Some(target.len() as u64));
                 }
-                object.contents = vec![ContentsObject::new(ContentsSource::Literal(target))];
+                object.put_contents(vec![ContentsObject::new(ContentsSource::Literal(target))]);
             }
             (Object::File(Box::new(object)), omitted + names)
         };
@@ -766,7 +766,7 @@ impl Walker {
                     reading.data = Some(data);
                     if let Object::File(object) = &mut reading.object {
                         if self.features.contains(Features::SHA256) {
-                            object.sha256 = Some(data);
+                            object.set_sha256(Some(data));
                         }
                     }
                 }
@@ -801,7 +801,7 @@ impl Walker {
             }
             Object::File(object) => {
                 self.listing.add_walked(&object, entry.status(), data)?;
-                object.name
+                object.into_name()
             }
         };
         self.omitted.fields += omitted;
@@ -909,20 +909,20 @@ impl InodeAttributes {
         let mut inode = InodeAttributes::default();
         let mut omitted = 0;
         if features.contains(Features::MODE) && status.file_type != FileType::Symlink {
-            inode.mode = Some(status.mode);
+            inode.set_mode(Some(status.mode));
         }
         let valid = |id: u32| Some(id).filter(|&id| FileObject::is_valid_id(id));
         if features.contains(Features::UID) {
-            inode.uid = valid(status.uid);
-            omitted += u64::from(inode.uid.is_none());
+            inode.set_uid(valid(status.uid));
+            omitted += u64::from(inode.uid().is_none());
         }
         if features.contains(Features::GID) {
-            inode.gid = valid(status.gid);
-            omitted += u64::from(inode.gid.is_none());
+            inode.set_gid(valid(status.gid));
+            omitted += u64::from(inode.gid().is_none());
         }
         if features.contains(Features::MTIME) {
-            inode.mtime_nsec = status.mtime.since_epoch_nsec();
-            omitted += u64::from(inode.mtime_nsec.is_none());
+            inode.set_mtime_nsec(status.mtime.since_epoch_nsec());
+            omitted += u64::from(inode.mtime_nsec().is_none());
         }
         (inode, omitted)
     }
@@ -941,14 +941,14 @@ impl FileObject {
         };
         let (inode, omitted) = InodeAttributes::of_status(status, features);
         let mut object = FileObject::new(name);
-        object.inode_type = inode_type;
-        object.inode = inode;
+        object.set_inode_type(inode_type);
+        *object.inode_mut() = inode;
         if features.contains(Features::SIZE) && inode_type == InodeType::Regular {
-            object.size = Some(status.size);
+            object.set_size(Some(status.size));
         }
         if features.contains(Features::DEVICE) && inode_type.is_device() {
-            object.major = Some(u64::from(status.rdev.major));
-            object.minor = Some(u64::from(status.rdev.minor));
+            object.set_major(Some(u64::from(status.rdev.major)));
+            object.set_minor(Some(u64::from(status.rdev.minor)));
         }
         Ok((object, omitted))
     }
@@ -1082,19 +1082,19 @@ mod tests {
             let meta = fs::symlink_metadata(&path).unwrap();
             let mut object = FileObject::from_metadata(name, &meta, features).unwrap();
             if meta.is_file() && features.contains(Features::SHA256) {
-                object.sha256 = Some(Sha256::digest(&fs::read(&path).unwrap()));
+                object.set_sha256(Some(Sha256::digest(&fs::read(&path).unwrap())));
             }
             if meta.is_symlink() && features.contains(Features::SYMLINK) {
                 let target = fs::read_link(&path).unwrap().into_os_string().into_vec();
                 if features.contains(Features::SIZE) {
-                    object.size = Some(target.len() as u64);
+                    object.set_size(Some(target.len() as u64));
                 }
-                object.contents = vec![ContentsObject::new(ContentsSource::Literal(target))];
+                object.put_contents(vec![ContentsObject::new(ContentsSource::Literal(target))]);
             }
             if !meta.is_dir() && meta.nlink() > 1 && features.contains(Features::HARDLINK) {
                 let next = tokens.len() as u64 + 1;
                 let token = *tokens.entry((meta.dev(), meta.ino())).or_insert(next);
-                object.inode_token = std::num::NonZeroU64::new(token);
+                object.set_inode_token(std::num::NonZeroU64::new(token));
             }
             whole.objects.push(object);
         }
@@ -1336,7 +1336,7 @@ mod tests {
         for (status, (uid, gid, mtime), left_out) in cases {
             let (inode, omitted) = InodeAttributes::of_status(&status, features);
             assert_eq!(
-                (inode.uid, inode.gid, inode.mtime_nsec),
+                (inode.uid(), inode.gid(), inode.mtime_nsec()),
                 (uid, gid, mtime),
                 "{:?}",
                 status
@@ -2223,8 +2223,8 @@ mod tests {
             .map(|number| {
                 let mut object = FileObject::new(testing::name(&format!("large/{:02}", number)));
                 let data = vec![number; 1 << 20];
-                object.size = Some(data.len() as u64);
-                object.contents = vec![ContentsObject::new(ContentsSource::Literal(data))];
+                object.set_size(Some(data.len() as u64));
+                object.put_contents(vec![ContentsObject::new(ContentsSource::Literal(data))]);
                 object
             })
             .collect()
@@ -2242,7 +2242,7 @@ mod tests {
         let mut build = Build::new(Features::DEFAULT);
         build.add_all(open_path(dir).as_fd(), AddFlags::NONE).unwrap();
         let mut given = FileObject::new(testing::name("given"));
-        given.size = Some(3);
+        given.set_size(Some(3));
         build.run(Add::Object(&given)).unwrap();
         let (whole, _, _) = build.finish().unwrap();
         names.push("given");
@@ -2254,10 +2254,8 @@ mod tests {
         // which finds the listing without room as well.
         let top = open_path(dir);
         let objects = large_objects();
-        let inode = InodeAttributes {
-            mode: Some(Mode::new(0o750).unwrap()),
-            ..InodeAttributes::default()
-        };
+        let mut inode = InodeAttributes::default();
+        inode.set_mode(Some(Mode::new(0o750).unwrap()));
         let file_system = FileSystemIdentity::default();
         let mut build = Build::new(Features::DEFAULT);
         let (mut waited, mut root_waited) = (0, 0);
@@ -2287,7 +2285,7 @@ mod tests {
         }
         assert!(waited > 0 && root_waited > 0);
         let (whole, _, _) = build.finish().unwrap();
-        assert_eq!(whole.root.inode().mode(), inode.mode);
+        assert_eq!(whole.root.inode().mode(), inode.mode());
         let listed: Vec<&str> = objects.iter().map(|object| object.name().as_str()).collect();
         assert_eq!(self::names(&whole)[1..], listed);
     }
@@ -2312,7 +2310,7 @@ mod tests {
         // A file object with an owner that no manifest may have.
         let mut build = Build::new(Features::DEFAULT);
         let mut refused = FileObject::new(testing::name("refused"));
-        refused.inode.uid = Some(65535);
+        refused.inode_mut().set_uid(Some(65535));
         let e = build.run(Add::Object(&refused)).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Manifest(crate::Problem::FieldOutOfRange));
         all(&mut build);
@@ -2325,7 +2323,7 @@ mod tests {
         let refused_adds = [
             Add::Object(&refused),
             Add::Root {
-                inode: &refused.inode,
+                inode: refused.inode(),
                 file_system: &file_system,
             },
         ];

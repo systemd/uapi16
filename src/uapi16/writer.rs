@@ -158,10 +158,10 @@ impl Encoder {
         if let Err(e) = encoded {
             self.clear_record();
             let e = e.in_record(record_number);
-            return Err(if file.name.is_root() {
+            return Err(if file.name().is_root() {
                 e
             } else {
-                e.named(file.name.as_str())
+                e.named(file.name().as_str())
             });
         }
         self.next_record += 1;
@@ -380,16 +380,16 @@ impl RootObject {
         if let Some(label) = &self.file_system.label {
             FileSystemIdentity::check_label(label, subject)?;
         }
-        if let Some(gid) = inode.gid {
+        if let Some(gid) = inode.gid() {
             FileObject::check_id(Field::Gid, u64::from(gid), subject)?;
         }
-        if let Some(name) = &inode.group_name {
+        if let Some(name) = inode.group_name() {
             FileObject::check_owner_name(Field::GroupName, name, subject)?;
         }
-        if let Some(uid) = inode.uid {
+        if let Some(uid) = inode.uid() {
             FileObject::check_id(Field::Uid, u64::from(uid), subject)?;
         }
-        if let Some(name) = &inode.user_name {
+        if let Some(name) = inode.user_name() {
             FileObject::check_owner_name(Field::UserName, name, subject)?;
         }
         self.check_consistency()
@@ -410,21 +410,21 @@ impl Fields for RootObject {
         fields.display(Field::FatSerial, identity.fat_serial)?;
         let listed = self.features.filter(|listed| *listed != Features::DEFAULT);
         fields.put(Field::Features, listed.map(FeatureNames).as_ref())?;
-        for field in inode.flags.set_fields() {
+        for field in inode.flags().set_fields() {
             fields.bool(field, Some(true))?;
         }
         fields.string(Field::FsLabel, identity.label.as_deref())?;
         fields.display(Field::FsUuid, identity.uuid)?;
-        fields.unsigned(Field::Gid, inode.gid.map(u64::from))?;
+        fields.unsigned(Field::Gid, inode.gid().map(u64::from))?;
         fields.display(Field::GptDiskUuid, self.gpt_disk_uuid)?;
-        fields.string(Field::GroupName, inode.group_name.as_deref())?;
-        fields.unsigned(Field::MTimeNSec, inode.mtime_nsec)?;
+        fields.string(Field::GroupName, inode.group_name())?;
+        fields.unsigned(Field::MTimeNSec, inode.mtime_nsec())?;
         fields.string(Field::MediaType, Some(MEDIA_TYPE))?;
-        fields.unsigned(Field::Mode, inode.mode.map(|mode| u64::from(mode.bits())))?;
+        fields.unsigned(Field::Mode, inode.mode().map(|mode| u64::from(mode.bits())))?;
         fields.string(Field::Order, self.order.map(Order::as_str))?;
-        fields.bool(Field::ReadOnly, inode.read_only.filter(|&read_only| read_only))?;
-        fields.unsigned(Field::Uid, inode.uid.map(u64::from))?;
-        fields.string(Field::UserName, inode.user_name.as_deref())?;
+        fields.bool(Field::ReadOnly, inode.read_only().filter(|&read_only| read_only))?;
+        fields.unsigned(Field::Uid, inode.uid().map(u64::from))?;
+        fields.string(Field::UserName, inode.user_name())?;
         self.validity.write_fields(fields)
     }
 }
@@ -451,9 +451,9 @@ impl FileObject {
             .and_then(|()| self.check_strings(subject))
             .and_then(|()| self.check(subject))
             .and_then(|()| SequenceCheck::new(features, Some(order)).check_fields(self, subject))
-            .map_err(|e| match self.name.is_root() {
+            .map_err(|e| match self.name().is_root() {
                 true => e,
-                false => e.named(self.name.as_str()),
+                false => e.named(self.name().as_str()),
             })
     }
 
@@ -461,14 +461,14 @@ impl FileObject {
     /// names, has, in the order of the keys, for what the strings of a
     /// manifest may not hold.
     fn check_strings(&self, subject: Subject<'_>) -> Result<(), Error> {
-        for contents in &self.contents {
+        for contents in self.contents() {
             contents.check_strings(subject)?;
         }
-        self.inode.check_xattr_strings(subject)?;
-        if let Some(label) = self.gpt.as_deref().and_then(|gpt| gpt.label.as_deref()) {
+        self.inode().check_xattr_strings(subject)?;
+        if let Some(label) = self.gpt().and_then(|gpt| gpt.label.as_deref()) {
             Field::GptLabel.check_string(label, subject)?;
         }
-        self.inode.check_owner_strings(subject)
+        self.inode().check_owner_strings(subject)
     }
 
     /// Checks the object, which `subject` names, as a reader does: the
@@ -477,35 +477,35 @@ impl FileObject {
     /// name, the fields its inode type permits and the fields against each
     /// other. Unlike a reader it fills nothing in.
     fn check(&self, subject: Subject<'_>) -> Result<(), Error> {
-        if self.contents.len() > MAX_CONTENTS {
+        if self.contents().len() > MAX_CONTENTS {
             return Err(Error::too_many_contents(subject));
         }
         // What each contents object says of its data. The check of the
         // object below takes it from here, so that no literal is hashed
         // twice.
-        let mut contents_data = Vec::with_capacity(self.contents.len());
-        for contents in &self.contents {
+        let mut contents_data = Vec::with_capacity(self.contents().len());
+        for contents in self.contents() {
             contents.check(subject)?;
             contents_data.push(contents.check_consistency(subject)?);
         }
-        let inode = &self.inode;
+        let inode = self.inode();
         inode.check_xattr_names(subject)?;
-        if let Some(gid) = inode.gid {
+        if let Some(gid) = inode.gid() {
             FileObject::check_id(Field::Gid, u64::from(gid), subject)?;
         }
-        if let Some(label) = self.gpt.as_deref().and_then(|gpt| gpt.label.as_deref()) {
+        if let Some(label) = self.gpt().and_then(|gpt| gpt.label.as_deref()) {
             GptPartition::check_label(label, subject)?;
         }
-        if let Some(name) = &inode.group_name {
+        if let Some(name) = inode.group_name() {
             FileObject::check_owner_name(Field::GroupName, name, subject)?;
         }
-        if let Some(uid) = inode.uid {
+        if let Some(uid) = inode.uid() {
             FileObject::check_id(Field::Uid, u64::from(uid), subject)?;
         }
-        if let Some(name) = &inode.user_name {
+        if let Some(name) = inode.user_name() {
             FileObject::check_owner_name(Field::UserName, name, subject)?;
         }
-        if self.name.is_root() {
+        if self.name().is_root() {
             return Err(Error::no_name(subject));
         }
         self.check_permitted_fields(subject)?;
@@ -519,8 +519,8 @@ impl FileObject {
     /// and of the inode flags. In the order of their names the two kinds
     /// mix, so the fields of the two, each kind in that order, are merged.
     fn write_flags<M: SerializeMap>(&self, fields: &mut FieldWriter<M>) -> Result<(), M::Error> {
-        let mut dos = self.dos_flags.set_fields();
-        let mut inode = self.inode.flags.set_fields();
+        let mut dos = self.dos_flags().set_fields();
+        let mut inode = self.inode().flags().set_fields();
         let (mut next_dos, mut next_inode) = (dos.next(), inode.next());
         loop {
             let field = match (next_dos, next_inode) {
@@ -549,13 +549,13 @@ impl Fields for FileObject {
     }
 
     fn write_fields<M: SerializeMap>(&self, fields: &mut FieldWriter<M>) -> Result<(), M::Error> {
-        let inode = &self.inode;
-        let gpt = self.gpt.as_deref();
-        let contents = (!self.contents.is_empty()).then_some(ContentsList(&self.contents));
+        let inode = self.inode();
+        let gpt = self.gpt();
+        let contents = (!self.contents().is_empty()).then_some(ContentsList(self.contents()));
         fields.put(Field::Contents, contents.as_ref())?;
         inode.write_xattrs(fields)?;
         self.write_flags(fields)?;
-        fields.unsigned(Field::Gid, inode.gid.map(u64::from))?;
+        fields.unsigned(Field::Gid, inode.gid().map(u64::from))?;
         fields.bool(
             Field::GptFlagGrowFileSystem,
             gpt.and_then(|gpt| gpt.grow_file_system).filter(|&set| set),
@@ -568,24 +568,24 @@ impl Fields for FileObject {
         fields.string(Field::GptLabel, gpt.and_then(|gpt| gpt.label.as_deref()))?;
         fields.display(Field::GptTypeUuid, gpt.and_then(|gpt| gpt.type_uuid))?;
         fields.display(Field::GptUuid, gpt.and_then(|gpt| gpt.uuid))?;
-        fields.string(Field::GroupName, inode.group_name.as_deref())?;
-        fields.unsigned(Field::InodeToken, self.inode_token.map(NonZeroU64::get))?;
-        fields.unsigned(Field::MTimeNSec, inode.mtime_nsec)?;
-        fields.unsigned(Field::Major, self.major)?;
-        fields.unsigned(Field::Minor, self.minor)?;
-        fields.unsigned(Field::Mode, inode.mode.map(|mode| u64::from(mode.bits())))?;
-        fields.string(Field::Name, (!self.name.is_root()).then_some(self.name.as_str()))?;
-        fields.bool(Field::ReadOnly, inode.read_only.filter(|&read_only| read_only))?;
-        let size = fields.written(Field::Size, self.size);
-        let sha256 = fields.written(Field::Sha256, self.sha256.as_ref());
+        fields.string(Field::GroupName, inode.group_name())?;
+        fields.unsigned(Field::InodeToken, self.inode_token().map(NonZeroU64::get))?;
+        fields.unsigned(Field::MTimeNSec, inode.mtime_nsec())?;
+        fields.unsigned(Field::Major, self.major())?;
+        fields.unsigned(Field::Minor, self.minor())?;
+        fields.unsigned(Field::Mode, inode.mode().map(|mode| u64::from(mode.bits())))?;
+        fields.string(Field::Name, (!self.name().is_root()).then_some(self.name().as_str()))?;
+        fields.bool(Field::ReadOnly, inode.read_only().filter(|&read_only| read_only))?;
+        let size = fields.written(Field::Size, self.size());
+        let sha256 = fields.written(Field::Sha256, self.sha256());
         fields.display(Field::Sha256, sha256.filter(|sha256| !sha256.implied_by(size)))?;
         fields.unsigned(Field::Size, size)?;
         // The specification implies the type of a regular file.
-        let inode_type = Some(self.inode_type).filter(|&inode_type| inode_type != InodeType::Regular);
+        let inode_type = Some(self.inode_type()).filter(|&inode_type| inode_type != InodeType::Regular);
         fields.string(Field::Type, inode_type.map(InodeType::as_str))?;
-        fields.unsigned(Field::Uid, inode.uid.map(u64::from))?;
-        fields.string(Field::UserName, inode.user_name.as_deref())?;
-        self.validity.write_fields(fields)
+        fields.unsigned(Field::Uid, inode.uid().map(u64::from))?;
+        fields.string(Field::UserName, inode.user_name())?;
+        self.validity().write_fields(fields)
     }
 }
 
@@ -602,7 +602,7 @@ impl InodeAttributes {
     /// The names of the extended attributes, in the order they are
     /// written.
     fn xattr_names(&self) -> impl Iterator<Item = &String> {
-        self.user_xattrs.iter().flat_map(|attributes| attributes.keys())
+        self.user_xattr_map().into_iter().flat_map(BTreeMap::keys)
     }
 
     /// Checks the names of the extended attributes of the object `subject`
@@ -615,10 +615,10 @@ impl InodeAttributes {
     /// Checks `groupName` and `userName`, in that order, for what the
     /// strings of a manifest may not hold.
     fn check_owner_strings(&self, subject: Subject<'_>) -> Result<(), Error> {
-        if let Some(name) = &self.group_name {
+        if let Some(name) = self.group_name() {
             Field::GroupName.check_string(name, subject)?;
         }
-        if let Some(name) = &self.user_name {
+        if let Some(name) = self.user_name() {
             Field::UserName.check_string(name, subject)?;
         }
         Ok(())
@@ -632,7 +632,7 @@ impl InodeAttributes {
 
     /// Writes `extendedAttributes`, unless there are none.
     fn write_xattrs<M: SerializeMap>(&self, fields: &mut FieldWriter<M>) -> Result<(), M::Error> {
-        let attributes = self.user_xattrs.as_deref().filter(|attributes| !attributes.is_empty());
+        let attributes = self.user_xattr_map().filter(|attributes| !attributes.is_empty());
         fields.put(Field::ExtendedAttributes, attributes.map(XattrNamespaces).as_ref())
     }
 }
@@ -892,30 +892,32 @@ mod tests {
             order: Some(Order::CodePoint),
             ..RootObject::default()
         };
-        root.inode.user_xattrs = Some(Box::default());
-        root.inode.gid = Some(1000);
-        root.inode.mtime_nsec = Some(1_699_999_000_000_000_000);
-        root.inode.mode = Some(Mode::new(0o775).unwrap());
-        root.inode.uid = Some(1000);
+        root.inode.set_user_xattrs(Some(BTreeMap::new()));
+        root.inode.set_gid(Some(1000));
+        root.inode.set_mtime_nsec(Some(1_699_999_000_000_000_000));
+        root.inode.set_mode(Some(Mode::new(0o775).unwrap()));
+        root.inode.set_uid(Some(1000));
         let owned_directory = |name_of: &str| {
             let mut owned = directory(name_of);
-            owned.inode.user_xattrs = Some(Box::default());
-            owned.inode.gid = Some(1000);
-            owned.inode.mtime_nsec = Some(1_699_999_000_000_000_000);
-            owned.inode.mode = Some(Mode::new(0o775).unwrap());
-            owned.inode.uid = Some(1000);
+            owned.inode_mut().set_user_xattrs(Some(BTreeMap::new()));
+            owned.inode_mut().set_gid(Some(1000));
+            owned.inode_mut().set_mtime_nsec(Some(1_699_999_000_000_000_000));
+            owned.inode_mut().set_mode(Some(Mode::new(0o775).unwrap()));
+            owned.inode_mut().set_uid(Some(1000));
             owned
         };
         let mut file = FileObject::new(name("EFI/BOOT/BOOTX64.EFI"));
-        file.inode.user_xattrs = Some(Box::default());
-        file.inode.gid = Some(1000);
-        file.inode.mtime_nsec = Some(1_700_000_000_000_000_000);
-        file.inode.mode = Some(Mode::new(0o664).unwrap());
-        file.sha256 = "608047e995ccddf55441b8ed783ac49c780b9a911aa655f47d3a4c174748f86b"
-            .parse()
-            .ok();
-        file.size = Some(4096);
-        file.inode.uid = Some(1000);
+        file.inode_mut().set_user_xattrs(Some(BTreeMap::new()));
+        file.inode_mut().set_gid(Some(1000));
+        file.inode_mut().set_mtime_nsec(Some(1_700_000_000_000_000_000));
+        file.inode_mut().set_mode(Some(Mode::new(0o664).unwrap()));
+        file.set_sha256(
+            "608047e995ccddf55441b8ed783ac49c780b9a911aa655f47d3a4c174748f86b"
+                .parse()
+                .ok(),
+        );
+        file.set_size(Some(4096));
+        file.inode_mut().set_uid(Some(1000));
         let records = written(&root, |writer| {
             writer.file(&owned_directory("EFI")).unwrap();
             writer.file(&owned_directory("EFI/BOOT")).unwrap();
@@ -946,12 +948,12 @@ mod tests {
         // A symbolic link with its target, a file with an attribute, the
         // names of one hard-linked file.
         let mut link = FileObject::new(name("link"));
-        link.inode_type = InodeType::Symlink;
-        link.contents = vec![ContentsObject::new(ContentsSource::Literal(b"a.txt".to_vec()))];
-        link.inode.gid = Some(1000);
-        link.inode.group_name = Some("brauner".into());
-        link.size = Some(5);
-        link.inode.user_name = Some("brauner".into());
+        link.set_inode_type(InodeType::Symlink);
+        link.put_contents(vec![ContentsObject::new(ContentsSource::Literal(b"a.txt".to_vec()))]);
+        link.inode_mut().set_gid(Some(1000));
+        link.inode_mut().set_group_name(Some("brauner".into()));
+        link.set_size(Some(5));
+        link.inode_mut().set_user_name(Some("brauner".into()));
         assert_eq!(
             record(&link),
             concat!(
@@ -960,7 +962,7 @@ mod tests {
             )
         );
         let mut noted = FileObject::new(name("a.txt"));
-        noted.inode.user_xattrs = Some(Box::new(BTreeMap::from([(
+        noted.inode_mut().set_user_xattrs(Some(BTreeMap::from([(
             "comment".to_string(),
             b"set by make-fixtures".to_vec(),
         )])));
@@ -969,11 +971,11 @@ mod tests {
             r#"{"extendedAttributes":{"user":{"comment":{"text":"set by make-fixtures"}}},"name":"a.txt"}"#
         );
         let mut linked = FileObject::new(name("sub/hl_a"));
-        linked.inode_token = NonZeroU64::new(1);
-        linked.size = Some(11);
+        linked.set_inode_token(NonZeroU64::new(1));
+        linked.set_size(Some(11));
         assert_eq!(record(&linked), r#"{"inodeToken":1,"name":"sub/hl_a","size":11}"#);
         let mut fifo = FileObject::new(name("sub/fifo"));
-        fifo.inode_type = InodeType::Fifo;
+        fifo.set_inode_type(InodeType::Fifo);
         assert_eq!(record(&fifo), r#"{"name":"sub/fifo","type":"fifo"}"#);
         // The least a manifest and an object are.
         assert_eq!(record(&FileObject::new(name("x"))), r#"{"name":"x"}"#);
@@ -990,11 +992,11 @@ mod tests {
     #[test]
     fn leaves_out_what_the_features_imply() {
         let mut object = FileObject::new(name("x"));
-        object.dos_flags.put(DosFlags::HIDDEN, Some(false));
-        object.inode.flags.put(InodeFlags::NO_DUMP, Some(false));
-        object.inode.read_only = Some(false);
-        object.inode.user_xattrs = Some(Box::default());
-        object.gpt = Some(Box::new(GptPartition {
+        object.set_flag_hidden(Some(false));
+        object.inode_mut().set_flag_no_dump(Some(false));
+        object.inode_mut().set_read_only(Some(false));
+        object.inode_mut().set_user_xattrs(Some(BTreeMap::new()));
+        object.set_gpt(Some(GptPartition {
             flags: Some(0),
             no_auto: Some(false),
             grow_file_system: Some(false),
@@ -1008,14 +1010,14 @@ mod tests {
             signatures: Vec::new(),
         };
         let read = read_whole(&write_whole(&whole).unwrap()).unwrap().objects.remove(0);
-        assert_eq!(read.dos_flags.get(DosFlags::HIDDEN), Some(false));
-        assert_eq!(read.inode.flags.get(InodeFlags::NO_DUMP), Some(false));
-        assert_eq!(read.inode.read_only, Some(false));
-        assert_eq!(read.inode.user_xattrs.as_deref(), Some(&BTreeMap::new()));
+        assert_eq!(read.dos_flags().get(DosFlags::HIDDEN), Some(false));
+        assert_eq!(read.inode().flags().get(InodeFlags::NO_DUMP), Some(false));
+        assert_eq!(read.inode().read_only(), Some(false));
+        assert_eq!(read.inode().user_xattr_map(), Some(&BTreeMap::new()));
         // A reader leaves the fields of a partition as they are: a regular
         // file without any is no partition, whose flags the manifest says
         // are cleared.
-        assert_eq!(read.gpt, None);
+        assert_eq!(read.gpt(), None);
         // What a manifest does not record, an object cannot have, whatever
         // it says.
         let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
@@ -1045,9 +1047,9 @@ mod tests {
     fn keys_are_sorted_and_nothing_is_lost() {
         let object = everything();
         let mut device = FileObject::new(name("dev/null"));
-        device.inode_type = InodeType::CharDevice;
-        device.major = Some(1);
-        device.minor = Some(3);
+        device.set_inode_type(InodeType::CharDevice);
+        device.set_major(Some(1));
+        device.set_minor(Some(3));
         let (mut root, _) = recording_all();
         root.order = Some(Order::CodePoint);
         root.gpt_disk_uuid = Some(Uuid::new([0xab; Uuid::SIZE]));
@@ -1056,7 +1058,7 @@ mod tests {
             label: Some("ESP".into()),
             fat_serial: Some(FatSerial(0x1234_abcd)),
         };
-        root.inode.mtime_nsec = Some(0);
+        root.inode.set_mtime_nsec(Some(0));
         let mut signature = SignatureObject::new("pkcs7");
         signature.key = Some(vec![0xde, 0xad]);
         signature.data = Some(vec![1, 2, 3, 4]);
@@ -1179,16 +1181,20 @@ mod tests {
         let mut expected: Vec<FileObject> = objects.to_vec();
         // The reader fills in what follows from a literal: how long it is.
         // The header fields went out in the order of their names.
-        let literal = &mut expected[1].contents[2];
+        let literal = &mut expected[1].contents_mut()[2];
         (literal.encoded_size, literal.original_size) = (Some(5), Some(5));
         literal.filled_in.insert(Field::EncodedSize);
         literal.filled_in.insert(Field::OriginalSize);
-        expected[1].contents[1].http_headers.sort();
+        expected[1].contents_mut()[1].http_headers.sort();
         for object in &mut expected {
             // A flag that is cleared goes out as no field at all, and the
             // reader fills it in.
-            object.dos_flags.stated = object.dos_flags.set;
-            object.inode.flags.stated = object.inode.flags.set;
+            let mut dos_flags = object.dos_flags();
+            dos_flags.stated = dos_flags.set;
+            object.set_dos_flags(dos_flags);
+            let mut flags = object.inode().flags();
+            flags.stated = flags.set;
+            object.inode_mut().set_flags(flags);
             object.fill_in(Features::ALL);
         }
         assert_eq!(m.objects, expected);
@@ -1205,8 +1211,8 @@ mod tests {
         // An object has no flag its inode type does not have: the reader
         // says the same.
         let mut link = FileObject::new(name("l"));
-        link.inode_type = InodeType::Symlink;
-        link.inode.flags.put(InodeFlags::NO_DUMP, Some(false));
+        link.set_inode_type(InodeType::Symlink);
+        link.inode_mut().set_flag_no_dump(Some(false));
         let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
         let e = writer.file(&link).unwrap_err();
         assert_eq!(
@@ -1246,7 +1252,7 @@ mod tests {
         writer.file(&directory("c")).unwrap();
         writer.file(&FileObject::new(name("c/d"))).unwrap();
         let m = read_whole(&writer.finish().unwrap()).unwrap();
-        let names: Vec<&str> = m.objects.iter().map(|object| object.name.as_str()).collect();
+        let names: Vec<&str> = m.objects.iter().map(|object| object.name().as_str()).collect();
         assert_eq!(names, ["b", "c", "c/d"]);
         // What a writer leaves that did not finish is no manifest.
         let mut unfinished = Vec::new();
@@ -1270,7 +1276,7 @@ mod tests {
             (problem, e.record_number(), e.field(), e.to_string())
         };
         let mut root = RootObject::default();
-        root.inode.uid = Some(u32::MAX);
+        root.inode.set_uid(Some(u32::MAX));
         assert_eq!(
             refused(&root),
             (
@@ -1283,7 +1289,7 @@ mod tests {
         // The fields of the features the specification has had the
         // longest and of those it has had the shortest.
         let mut root = RootObject::default();
-        root.inode.mtime_nsec = Some(1);
+        root.inode.set_mtime_nsec(Some(1));
         assert_eq!(refused(&root).0, Problem::UnlistedFeature);
         let mut root = RootObject::default();
         root.file_system.fat_serial = Some(FatSerial(0x1234_abcd));
@@ -1305,8 +1311,8 @@ mod tests {
             features: Some(Features::DEFAULT | Features::READ_ONLY),
             ..RootObject::default()
         };
-        root.inode.read_only = Some(true);
-        root.inode.mode = Some(Mode::new(0o755).unwrap());
+        root.inode.set_read_only(Some(true));
+        root.inode.set_mode(Some(Mode::new(0o755).unwrap()));
         assert_eq!(
             refused(&root),
             (
@@ -1380,7 +1386,7 @@ mod tests {
         );
         let bytes = sequence(&[root, TRAILER]);
         let m = read_whole(&bytes).unwrap();
-        assert_eq!(m.root.inode.read_only, Some(false));
+        assert_eq!(m.root.inode.read_only(), Some(false));
         assert_eq!(write_whole(&m).unwrap(), bytes);
     }
 
@@ -1393,9 +1399,9 @@ mod tests {
         let root = r#"{"features":["mode","read-only"],"mediaType":"application/vnd.uapi.16.manifest","mode":365}"#;
         let bytes = sequence(&[root, r#"{"mode":292,"name":"x"}"#, TRAILER]);
         let m = read_whole(&bytes).unwrap();
-        for inode in [&m.root.inode, &m.objects[0].inode] {
-            assert_eq!(inode.read_only, Some(false));
-            assert!(inode.filled_in.contains(Field::ReadOnly));
+        for inode in [&m.root.inode, m.objects[0].inode()] {
+            assert_eq!(inode.read_only(), Some(false));
+            assert!(inode.marks().contains(Field::ReadOnly));
         }
         assert_eq!(write_whole(&m).unwrap(), bytes);
         // Given, it is refused.
@@ -1409,7 +1415,8 @@ mod tests {
         );
         assert_eq!(contradiction(read_whole(&given).unwrap_err()), expected);
         let mut object = m.objects[0].clone();
-        object.inode.filled_in.remove(Field::ReadOnly);
+        let read_only = object.inode().read_only();
+        object.inode_mut().set_read_only(read_only);
         let mut writer = Writer::begin(Vec::new(), &m.root).unwrap();
         assert_eq!(contradiction(writer.file(&object).unwrap_err()), expected);
         // The root file object too.
@@ -1428,7 +1435,8 @@ mod tests {
             expected
         );
         let mut root = m.root.clone();
-        root.inode.filled_in.remove(Field::ReadOnly);
+        let read_only = root.inode.read_only();
+        root.inode.set_read_only(read_only);
         assert_eq!(contradiction(Writer::begin(Vec::new(), &root).unwrap_err()), expected);
     }
 
@@ -1494,7 +1502,8 @@ mod tests {
         let empty: Sha256 = EMPTY.parse().unwrap();
         // The hash of no data next to the size 0.
         let mut object = FileObject::new(name("x"));
-        (object.size, object.sha256) = (Some(0), Some(empty));
+        object.set_size(Some(0));
+        object.set_sha256(Some(empty));
         // With an encoding, that of the encoded and of the original data.
         let mut encoded = ContentsObject::new(ContentsSource::File(name("x.gz")));
         encoded.encoding = Some("gzip".into());
@@ -1505,7 +1514,7 @@ mod tests {
         let mut plain = ContentsObject::new(ContentsSource::File(name("x")));
         (plain.encoded_size, plain.encoded_sha256) = (Some(0), Some(empty));
         (plain.original_size, plain.original_sha256) = (Some(0), Some(empty));
-        object.contents = vec![encoded, plain];
+        object.put_contents(vec![encoded, plain]);
         let written = record(&object);
         assert_eq!(
             written,
@@ -1517,8 +1526,8 @@ mod tests {
         let (_, root) = recording_all();
         let m = read_whole(&sequence(&[&root, &written, TRAILER])).unwrap();
         let read = &m.objects[0];
-        assert_eq!((read.size, read.sha256), (Some(0), Some(empty)));
-        for contents in &read.contents {
+        assert_eq!((read.size(), read.sha256()), (Some(0), Some(empty)));
+        for contents in read.contents() {
             let data = (contents.encoded_size, contents.encoded_sha256);
             assert_eq!(data, (Some(0), Some(empty)));
             let data = (contents.original_size, contents.original_sha256);
@@ -1526,10 +1535,10 @@ mod tests {
         }
         // Where only the encoded size says it, it stays.
         let mut only = FileObject::new(name("y"));
-        only.contents = vec![ContentsObject {
+        only.put_contents(vec![ContentsObject {
             encoded_size: Some(5),
             ..ContentsObject::new(ContentsSource::File(name("y")))
-        }];
+        }]);
         assert_eq!(
             record(&only),
             r#"{"contents":[{"encodedSize":5,"file":"y"}],"name":"y"}"#
@@ -1591,15 +1600,19 @@ mod tests {
                     noncharacter()
                 ),
                 |o| {
-                    o.contents = vec![ContentsObject::new(ContentsSource::Literal(vec![0; MAX_RECORD_SIZE / 4 * 3]))];
-                    o.inode.user_name = Some(format!("u{}", noncharacter()).into());
+                    let literal = ContentsSource::Literal(vec![0; MAX_RECORD_SIZE / 4 * 3]);
+                    o.put_contents(vec![ContentsObject::new(literal)]);
+                    o.inode_mut().set_user_name(Some(format!("u{}", noncharacter())));
                 },
                 Problem::RecordTooLarge,
             ),
             // A string the JSON parser refuses, before any value.
             (
                 "{\"name\":\"x\",\"uid\":65535,\"userName\":\"u\u{fdd0}\"}".into(),
-                |o| (o.inode.uid, o.inode.user_name) = (Some(65535), Some("u\u{fdd0}".into())),
+                |o| {
+                    o.inode_mut().set_uid(Some(65535));
+                    o.inode_mut().set_user_name(Some("u\u{fdd0}".into()));
+                },
                 Problem::InvalidString,
             ),
             // A key the JSON parser finds twice in an object, header fields
@@ -1608,11 +1621,11 @@ mod tests {
                 r#"{"contents":[{"httpHeaders":{"A":"b","A":"c"},"url":"https://example.com/x"}],"name":"x","uid":65535}"#
                     .into(),
                 |o| {
-                    o.contents = vec![ContentsObject {
+                    o.put_contents(vec![ContentsObject {
                         http_headers: vec![("A".into(), "b".into()), ("A".into(), "c".into())],
                         ..ContentsObject::new(ContentsSource::Url("https://example.com/x".into()))
-                    }];
-                    o.inode.uid = Some(65535);
+                    }]);
+                    o.inode_mut().set_uid(Some(65535));
                 },
                 Problem::DuplicateKey,
             ),
@@ -1624,10 +1637,10 @@ mod tests {
                     r#",{"literal":"YQ=="}"#.repeat(MAX_CONTENTS)
                 ),
                 |o| {
-                    o.contents = (0..=MAX_CONTENTS)
+                    o.put_contents((0..=MAX_CONTENTS)
                         .map(|_| ContentsObject::new(ContentsSource::Literal(b"a".to_vec())))
-                        .collect();
-                    o.contents[0].original_size = Some(5);
+                        .collect());
+                    o.contents_mut()[0].original_size = Some(5);
                 },
                 Problem::InvalidContents,
             ),
@@ -1636,11 +1649,11 @@ mod tests {
             (
                 r#"{"contents":[{"file":"a","httpHeaders":{"A":"b"}}],"name":"x","uid":65535}"#.into(),
                 |o| {
-                    o.contents = vec![ContentsObject {
+                    o.put_contents(vec![ContentsObject {
                         http_headers: vec![("A".into(), "b".into())],
                         ..ContentsObject::new(ContentsSource::File(name("a")))
-                    }];
-                    o.inode.uid = Some(65535);
+                    }]);
+                    o.inode_mut().set_uid(Some(65535));
                 },
                 Problem::InvalidContents,
             ),
@@ -1652,24 +1665,31 @@ mod tests {
                     WORLD
                 ),
                 |o| {
-                    o.contents = vec![ContentsObject {
+                    o.put_contents(vec![ContentsObject {
                         original_sha256: WORLD.parse().ok(),
                         ..ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()))
-                    }];
-                    o.inode.uid = Some(65535);
+                    }]);
+                    o.inode_mut().set_uid(Some(65535));
                 },
                 Problem::Contradiction,
             ),
             // A value, before a missing name.
             (
                 r#"{"uid":65535}"#.into(),
-                |o| (o.name, o.inode.uid) = (NameBuf::default(), Some(65535)),
+                |o| {
+                    o.set_name(NameBuf::default());
+                    o.inode_mut().set_uid(Some(65535));
+                },
                 Problem::FieldOutOfRange,
             ),
             // A value, before a field the inode type does not permit.
             (
                 r#"{"name":"x","size":1,"type":"fifo","uid":65535}"#.into(),
-                |o| (o.inode_type, o.size, o.inode.uid) = (InodeType::Fifo, Some(1), Some(65535)),
+                |o| {
+                    o.set_inode_type(InodeType::Fifo);
+                    o.set_size(Some(1));
+                    o.inode_mut().set_uid(Some(65535));
+                },
                 Problem::FieldOutOfRange,
             ),
             // A field the inode type does not permit, before fields that
@@ -1677,8 +1697,10 @@ mod tests {
             (
                 r#"{"mode":420,"name":"x","readOnly":true,"size":1,"type":"fifo"}"#.into(),
                 |o| {
-                    (o.inode_type, o.size) = (InodeType::Fifo, Some(1));
-                    (o.inode.mode, o.inode.read_only) = (Some(Mode::new(0o644).unwrap()), Some(true));
+                    o.set_inode_type(InodeType::Fifo);
+                    o.set_size(Some(1));
+                    o.inode_mut().set_mode(Some(Mode::new(0o644).unwrap()));
+                    o.inode_mut().set_read_only(Some(true));
                 },
                 Problem::FieldNotPermitted,
             ),
@@ -1687,8 +1709,9 @@ mod tests {
             (
                 r#"{"mTimeNSec":1,"mode":420,"name":"x","readOnly":true}"#.into(),
                 |o| {
-                    (o.inode.mtime_nsec, o.inode.mode) = (Some(1), Some(Mode::new(0o644).unwrap()));
-                    o.inode.read_only = Some(true);
+                    o.inode_mut().set_mtime_nsec(Some(1));
+                    o.inode_mut().set_mode(Some(Mode::new(0o644).unwrap()));
+                    o.inode_mut().set_read_only(Some(true));
                 },
                 Problem::Contradiction,
             ),
@@ -1696,7 +1719,10 @@ mod tests {
             // record.
             (
                 r#"{"mTimeNSec":1,"name":"x","uid":65535}"#.into(),
-                |o| (o.inode.mtime_nsec, o.inode.uid) = (Some(1), Some(65535)),
+                |o| {
+                    o.inode_mut().set_mtime_nsec(Some(1));
+                    o.inode_mut().set_uid(Some(65535));
+                },
                 Problem::FieldOutOfRange,
             ),
         ];
@@ -1731,7 +1757,7 @@ mod tests {
         let mut writer = Writer::begin(Vec::new(), &root).unwrap();
         writer.signature(&SignatureObject::new("pkcs7")).unwrap();
         let mut object = FileObject::new(name("x"));
-        object.inode.user_name = Some(format!("u{}", noncharacter()).into());
+        object.inode_mut().set_user_name(Some(format!("u{}", noncharacter())));
         let w = writer.file(&object).unwrap_err();
         assert_eq!((w.kind(), w.record_number()), (e.kind(), e.record_number()));
         // A file object after a signature object, before a missing name.
@@ -1740,7 +1766,7 @@ mod tests {
         let mut writer = Writer::begin(Vec::new(), &root).unwrap();
         writer.signature(&SignatureObject::new("pkcs7")).unwrap();
         let mut nameless = FileObject::new(NameBuf::default());
-        nameless.inode.uid = Some(65535);
+        nameless.inode_mut().set_uid(Some(65535));
         let w = writer.file(&nameless).unwrap_err();
         assert_eq!((w.kind(), w.record_number()), (e.kind(), e.record_number()));
         // The root file object: the label of the file system comes before
@@ -1759,7 +1785,7 @@ mod tests {
             ..RootObject::default()
         };
         root.file_system.label = Some("a\tb".into());
-        root.inode.uid = Some(65535);
+        root.inode.set_uid(Some(65535));
         let w = Writer::begin(Vec::new(), &root).unwrap_err();
         assert_eq!(
             (w.kind(), w.field(), w.record_number()),
@@ -1793,33 +1819,51 @@ mod tests {
         }
         /// Gives `object` the extended attribute `name`, without a value.
         fn xattr(object: &mut FileObject, name: &str) {
-            object.inode.user_xattrs = Some(Box::new(BTreeMap::from([(name.to_string(), Vec::new())])));
+            object
+                .inode_mut()
+                .set_user_xattrs(Some(BTreeMap::from([(name.to_string(), Vec::new())])));
         }
         /// The partition label `label`.
-        fn gpt(label: &str) -> Option<Box<GptPartition>> {
-            Some(Box::new(GptPartition {
+        fn gpt(label: &str) -> Option<GptPartition> {
+            Some(GptPartition {
                 label: Some(label.into()),
                 ..GptPartition::default()
-            }))
+            })
         }
         let cases: [(Give, Problem, Field); 20] = [
-            (|o| o.inode.uid = Some(u32::MAX), Problem::FieldOutOfRange, Field::Uid),
-            (|o| o.inode.gid = Some(u32::MAX), Problem::FieldOutOfRange, Field::Gid),
+            (
+                |o| o.inode_mut().set_uid(Some(u32::MAX)),
+                Problem::FieldOutOfRange,
+                Field::Uid,
+            ),
+            (
+                |o| o.inode_mut().set_gid(Some(u32::MAX)),
+                Problem::FieldOutOfRange,
+                Field::Gid,
+            ),
             // -1 as a 16-bit ID is no ID either.
-            (|o| o.inode.uid = Some(65535), Problem::FieldOutOfRange, Field::Uid),
-            (|o| o.inode.gid = Some(65535), Problem::FieldOutOfRange, Field::Gid),
             (
-                |o| o.inode.user_name = Some("u\u{fdd0}".into()),
+                |o| o.inode_mut().set_uid(Some(65535)),
+                Problem::FieldOutOfRange,
+                Field::Uid,
+            ),
+            (
+                |o| o.inode_mut().set_gid(Some(65535)),
+                Problem::FieldOutOfRange,
+                Field::Gid,
+            ),
+            (
+                |o| o.inode_mut().set_user_name(Some("u\u{fdd0}".into())),
                 Problem::InvalidString,
                 Field::UserName,
             ),
             (
-                |o| o.inode.user_name = Some("u\0".into()),
+                |o| o.inode_mut().set_user_name(Some("u\0".into())),
                 Problem::InvalidString,
                 Field::UserName,
             ),
             (
-                |o| o.inode.group_name = Some("a:b".into()),
+                |o| o.inode_mut().set_group_name(Some("a:b".into())),
                 Problem::WrongFieldType,
                 Field::GroupName,
             ),
@@ -1829,52 +1873,56 @@ mod tests {
                 Problem::InvalidExtendedAttributes,
                 Field::ExtendedAttributes,
             ),
-            (|o| o.gpt = gpt("x\0"), Problem::InvalidString, Field::GptLabel),
-            (|o| o.gpt = gpt("a\tb"), Problem::WrongFieldType, Field::GptLabel),
+            (|o| o.set_gpt(gpt("x\0")), Problem::InvalidString, Field::GptLabel),
+            (|o| o.set_gpt(gpt("a\tb")), Problem::WrongFieldType, Field::GptLabel),
             (
-                |o| o.contents = vec![ContentsObject::new(ContentsSource::Url("ftp://example.com/x".into()))],
+                |o| {
+                    o.put_contents(vec![ContentsObject::new(ContentsSource::Url(
+                        "ftp://example.com/x".into(),
+                    ))])
+                },
                 Problem::InvalidContents,
                 Field::Url,
             ),
             (
-                |o| o.contents = vec![encoded("Identity")],
+                |o| o.put_contents(vec![encoded("Identity")]),
                 Problem::InvalidContents,
                 Field::Encoding,
             ),
             // A reader lowers the case of an encoding, a manifest has it in
             // lower case.
             (
-                |o| o.contents = vec![encoded("GZIP")],
+                |o| o.put_contents(vec![encoded("GZIP")]),
                 Problem::InvalidContents,
                 Field::Encoding,
             ),
             (
-                |o| o.contents = vec![encoded("gzip\u{ffff}")],
+                |o| o.put_contents(vec![encoded("gzip\u{ffff}")]),
                 Problem::InvalidString,
                 Field::Encoding,
             ),
             (
-                |o| o.contents = vec![headers(&[("bad name", "b")])],
+                |o| o.put_contents(vec![headers(&[("bad name", "b")])]),
                 Problem::InvalidContents,
                 Field::HttpHeaders,
             ),
             (
-                |o| o.contents = vec![headers(&[("A", "b"), ("a", "c")])],
+                |o| o.put_contents(vec![headers(&[("A", "b"), ("a", "c")])]),
                 Problem::InvalidContents,
                 Field::HttpHeaders,
             ),
             (
-                |o| o.contents = vec![headers(&[("A", "b\nc")])],
+                |o| o.put_contents(vec![headers(&[("A", "b\nc")])]),
                 Problem::InvalidContents,
                 Field::HttpHeaders,
             ),
             (
-                |o| o.contents = vec![ContentsObject::default(); MAX_CONTENTS + 1],
+                |o| o.put_contents(vec![ContentsObject::default(); MAX_CONTENTS + 1]),
                 Problem::InvalidContents,
                 Field::Contents,
             ),
             (
-                |o| o.contents = vec![ContentsObject::new(ContentsSource::File(NameBuf::default()))],
+                |o| o.put_contents(vec![ContentsObject::new(ContentsSource::File(NameBuf::default()))]),
                 Problem::InvalidContents,
                 Field::File,
             ),
@@ -1903,7 +1951,7 @@ mod tests {
             name("a").parent().unwrap().to_owned(),
         ] {
             let mut object = FileObject::new(name("x"));
-            object.contents = vec![ContentsObject::new(ContentsSource::File(file))];
+            object.put_contents(vec![ContentsObject::new(ContentsSource::File(file))]);
             let mut writer = Writer::begin(Vec::new(), &root).unwrap();
             let e = writer.file(&object).unwrap_err();
             assert_eq!(
@@ -1929,7 +1977,7 @@ mod tests {
         // A field of a feature the manifest does not record, also one of
         // those the specification added last.
         let mut object = FileObject::new(name("x"));
-        object.inode.read_only = Some(true);
+        object.inode_mut().set_read_only(Some(true));
         let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
         let e = writer.file(&object).unwrap_err();
         assert_eq!(
@@ -1968,15 +2016,16 @@ mod tests {
         );
         // What the reader takes, the writer takes.
         let mut object = FileObject::new(name("x"));
-        (object.inode.uid, object.inode.gid) = (Some(65534), Some(u32::MAX - 1));
-        object.inode.user_name = Some("Domain Users".into());
-        object.contents = vec![headers(&[("A", "b"), ("B", "")]); MAX_CONTENTS];
+        object.inode_mut().set_uid(Some(65534));
+        object.inode_mut().set_gid(Some(u32::MAX - 1));
+        object.inode_mut().set_user_name(Some("Domain Users".into()));
+        object.put_contents(vec![headers(&[("A", "b"), ("B", "")]); MAX_CONTENTS]);
         let mut writer = Writer::begin(Vec::new(), &root).unwrap();
         writer.file(&object).unwrap();
         let m = read_whole(&writer.finish().unwrap()).unwrap();
         let read = &m.objects[0];
         assert_eq!(
-            (read.inode.uid, read.inode.user_name.as_deref(), read.contents.len()),
+            (read.inode().uid(), read.inode().user_name(), read.contents().len()),
             (Some(65534), Some("Domain Users"), MAX_CONTENTS)
         );
     }
@@ -1988,11 +2037,11 @@ mod tests {
         /// Gives an object fields.
         type Give = fn(&mut FileObject);
         /// The fields of a partition with the attribute flags `flags`.
-        fn partition(flags: u64) -> Option<Box<GptPartition>> {
-            Some(Box::new(GptPartition {
+        fn partition(flags: u64) -> Option<GptPartition> {
+            Some(GptPartition {
                 flags: Some(flags),
                 ..GptPartition::default()
-            }))
+            })
         }
         /// Contents in the file "x".
         fn file() -> ContentsObject {
@@ -2005,40 +2054,58 @@ mod tests {
         let cases: [(Give, Problem, Option<Field>); 22] = [
             // Fields the inode type does not permit.
             (
-                |o| (o.inode_type, o.size) = (InodeType::Fifo, Some(1)),
+                |o| {
+                    o.set_inode_type(InodeType::Fifo);
+                    o.set_size(Some(1));
+                },
                 Problem::FieldNotPermitted,
                 Some(Field::Size),
             ),
             (
-                |o| (o.inode_type, o.contents) = (InodeType::CharDevice, vec![file()]),
+                |o| {
+                    o.set_inode_type(InodeType::CharDevice);
+                    o.put_contents(vec![file()]);
+                },
                 Problem::FieldNotPermitted,
                 Some(Field::Contents),
             ),
             (
-                |o| (o.inode_type, o.sha256) = (InodeType::Socket, EMPTY.parse().ok()),
+                |o| {
+                    o.set_inode_type(InodeType::Socket);
+                    o.set_sha256(EMPTY.parse().ok());
+                },
                 Problem::FieldNotPermitted,
                 Some(Field::Contents),
             ),
-            (|o| o.major = Some(1), Problem::FieldNotPermitted, Some(Field::Major)),
+            (|o| o.set_major(Some(1)), Problem::FieldNotPermitted, Some(Field::Major)),
             (
-                |o| (o.inode_type, o.inode.mode) = (InodeType::Symlink, Some(Mode::new(0o777).unwrap())),
+                |o| {
+                    o.set_inode_type(InodeType::Symlink);
+                    o.inode_mut().set_mode(Some(Mode::new(0o777).unwrap()));
+                },
                 Problem::FieldNotPermitted,
                 Some(Field::Mode),
             ),
             (
-                |o| (o.inode_type, o.inode_token) = (InodeType::Directory, NonZeroU64::new(1)),
+                |o| {
+                    o.set_inode_type(InodeType::Directory);
+                    o.set_inode_token(NonZeroU64::new(1));
+                },
                 Problem::FieldNotPermitted,
                 Some(Field::InodeToken),
             ),
             (
-                |o| (o.inode_type, o.gpt) = (InodeType::Directory, partition(0)),
+                |o| {
+                    o.set_inode_type(InodeType::Directory);
+                    o.set_gpt(partition(0));
+                },
                 Problem::FieldNotPermitted,
                 Some(Field::GptFlags),
             ),
             (
                 |o| {
-                    o.inode_type = InodeType::Symlink;
-                    o.dos_flags.put(DosFlags::HIDDEN, Some(true));
+                    o.set_inode_type(InodeType::Symlink);
+                    o.set_flag_hidden(Some(true));
                 },
                 Problem::FieldNotPermitted,
                 Some(Field::FlagHidden),
@@ -2046,64 +2113,79 @@ mod tests {
             // readOnly against mode and against gptFlags, both ways, and
             // gptFlags against the field of one of its flags.
             (
-                |o| (o.inode.read_only, o.inode.mode) = (Some(true), Some(Mode::new(0o644).unwrap())),
-                Problem::Contradiction,
-                Some(Field::ReadOnly),
-            ),
-            (
-                |o| (o.inode.read_only, o.gpt) = (Some(true), partition(0)),
-                Problem::Contradiction,
-                Some(Field::GptFlags),
-            ),
-            (
-                |o| (o.inode.read_only, o.gpt) = (Some(false), partition(GptPartition::FLAG_READ_ONLY)),
-                Problem::Contradiction,
-                Some(Field::GptFlags),
-            ),
-            // The manifest records gptFlags, so none is 0.
-            (
-                |o| o.inode.read_only = Some(true),
+                |o| {
+                    o.inode_mut().set_read_only(Some(true));
+                    o.inode_mut().set_mode(Some(Mode::new(0o644).unwrap()));
+                },
                 Problem::Contradiction,
                 Some(Field::ReadOnly),
             ),
             (
                 |o| {
-                    o.gpt = partition(GptPartition::FLAG_NO_AUTO);
-                    o.gpt.as_mut().unwrap().no_auto = Some(false);
+                    o.inode_mut().set_read_only(Some(true));
+                    o.set_gpt(partition(0));
+                },
+                Problem::Contradiction,
+                Some(Field::GptFlags),
+            ),
+            (
+                |o| {
+                    o.inode_mut().set_read_only(Some(false));
+                    o.set_gpt(partition(GptPartition::FLAG_READ_ONLY));
+                },
+                Problem::Contradiction,
+                Some(Field::GptFlags),
+            ),
+            // The manifest records gptFlags, so none is 0.
+            (
+                |o| o.inode_mut().set_read_only(Some(true)),
+                Problem::Contradiction,
+                Some(Field::ReadOnly),
+            ),
+            (
+                |o| {
+                    o.set_gpt(partition(GptPartition::FLAG_NO_AUTO));
+                    o.gpt_mut().unwrap().no_auto = Some(false);
                 },
                 Problem::Contradiction,
                 Some(Field::GptFlags),
             ),
             // The size 0 against the hash, and the other way around.
             (
-                |o| (o.size, o.sha256) = (Some(0), HELLO.parse().ok()),
+                |o| {
+                    o.set_size(Some(0));
+                    o.set_sha256(HELLO.parse().ok());
+                },
                 Problem::Contradiction,
                 Some(Field::Size),
             ),
             (
-                |o| (o.size, o.sha256) = (Some(5), EMPTY.parse().ok()),
+                |o| {
+                    o.set_size(Some(5));
+                    o.set_sha256(EMPTY.parse().ok());
+                },
                 Problem::Contradiction,
                 Some(Field::Sha256),
             ),
             // httpHeaders without a URL, and a part beyond the data.
             (
                 |o| {
-                    o.contents = vec![ContentsObject {
+                    o.put_contents(vec![ContentsObject {
                         http_headers: vec![("A".into(), "b".into())],
                         ..file()
-                    }];
+                    }]);
                 },
                 Problem::InvalidContents,
                 Some(Field::HttpHeaders),
             ),
             (
                 |o| {
-                    o.size = Some(5);
-                    o.contents = vec![ContentsObject {
+                    o.set_size(Some(5));
+                    o.put_contents(vec![ContentsObject {
                         original_size: Some(6),
                         offset: 2,
                         ..file()
-                    }];
+                    }]);
                 },
                 Problem::Contradiction,
                 Some(Field::Offset),
@@ -2113,42 +2195,49 @@ mod tests {
             // of the data and a part of it.
             (
                 |o| {
-                    o.contents = vec![ContentsObject {
+                    o.put_contents(vec![ContentsObject {
                         original_sha256: WORLD.parse().ok(),
                         ..hello()
-                    }];
+                    }]);
                 },
                 Problem::Contradiction,
                 Some(Field::Literal),
             ),
             (
                 |o| {
-                    o.contents = vec![ContentsObject {
+                    o.put_contents(vec![ContentsObject {
                         encoded_sha256: WORLD.parse().ok(),
                         ..hello()
-                    }];
+                    }]);
                 },
                 Problem::Contradiction,
                 Some(Field::Literal),
             ),
             (
                 |o| {
-                    o.contents = vec![ContentsObject {
+                    o.put_contents(vec![ContentsObject {
                         encoding: Some("gzip".into()),
                         encoded_sha256: WORLD.parse().ok(),
                         ..hello()
-                    }];
+                    }]);
                 },
                 Problem::Contradiction,
                 Some(Field::Literal),
             ),
             (
-                |o| (o.sha256, o.contents) = (WORLD.parse().ok(), vec![hello()]),
+                |o| {
+                    o.set_sha256(WORLD.parse().ok());
+                    o.put_contents(vec![hello()]);
+                },
                 Problem::Contradiction,
                 Some(Field::Literal),
             ),
             (
-                |o| (o.size, o.sha256, o.contents) = (Some(2), HELLO.parse().ok(), vec![hello()]),
+                |o| {
+                    o.set_size(Some(2));
+                    o.set_sha256(HELLO.parse().ok());
+                    o.put_contents(vec![hello()]);
+                },
                 Problem::Contradiction,
                 Some(Field::Literal),
             ),

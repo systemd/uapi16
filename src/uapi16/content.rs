@@ -107,7 +107,7 @@ impl<'a> ExternalFile<'a> {
     /// file has to be long enough for it, and as long as `originalSize`
     /// where the manifest gives that.
     pub(crate) fn check_len(&self, object: &FileObject, len: u64) -> Result<u64, Error> {
-        let name = &object.name;
+        let name = object.name();
         let mismatch =
             |message: String| Error::new(ErrorKind::Data(DataProblem::SizeMismatch), message).named(name.as_str());
         if let Some(total) = self.original_size.filter(|&total| total != len) {
@@ -120,7 +120,7 @@ impl<'a> ExternalFile<'a> {
             );
             return Err(mismatch(message).sizes(Some(len), Some(total)));
         }
-        let size = object.size.unwrap_or(len.saturating_sub(self.offset));
+        let size = object.size().unwrap_or(len.saturating_sub(self.offset));
         let end = self.offset.checked_add(size);
         if end.is_none_or(|end| end > len) {
             let message = format!(
@@ -138,7 +138,7 @@ impl<'a> ExternalFile<'a> {
     /// The error for the file that the data of `object` cannot be taken
     /// from.
     pub(crate) fn unavailable(&self, object: &FileObject, error: OpenError) -> Error {
-        let name = &object.name;
+        let name = object.name();
         let error = match error {
             OpenError::NotRegular => {
                 let message = format!(
@@ -193,16 +193,16 @@ impl FileObject {
 
     /// The error of an object whose data this crate cannot take.
     fn unsupported(&self) -> Error {
-        if self.contents.is_empty() {
+        if self.contents().is_empty() {
             let message = format!(
                 "'{}' is a {} without contents objects, which has no data",
-                self.name.as_str().escape_debug(),
-                self.inode_type
+                self.name().as_str().escape_debug(),
+                self.inode_type()
             );
-            return Error::new(ErrorKind::Unsupported(UnsupportedData::Absent), message).named(self.name.as_str());
+            return Error::new(ErrorKind::Unsupported(UnsupportedData::Absent), message).named(self.name().as_str());
         }
         let mut ways: Vec<String> = self
-            .contents
+            .contents()
             .iter()
             .map(|contents| match &contents.encoding {
                 Some(encoding) => format!("'{}' encoding", encoding.escape_debug()),
@@ -214,11 +214,11 @@ impl FileObject {
         let ways = ways.join(" or ");
         let message = format!(
             "'{}' is only available through {}, which is not supported",
-            self.name.as_str().escape_debug(),
+            self.name().as_str().escape_debug(),
             ways
         );
         Error::new(ErrorKind::Unsupported(UnsupportedData::UrlOrEncoding), message)
-            .named(self.name.as_str())
+            .named(self.name().as_str())
             .valued(ways)
     }
 
@@ -228,22 +228,22 @@ impl FileObject {
     /// one. The specification implies a contents object for a regular file
     /// that has none, with the file of its own name.
     fn unencoded_data(&self) -> Option<(DataLocation<'_>, Option<&ContentsObject>)> {
-        if self.contents.is_empty() {
-            let implied = DataLocation::External(ExternalFile::new(&self.name, None));
-            return (self.inode_type == InodeType::Regular).then_some((implied, None));
+        if self.contents().is_empty() {
+            let implied = DataLocation::External(ExternalFile::new(self.name(), None));
+            return (self.inode_type() == InodeType::Regular).then_some((implied, None));
         }
         let mut file = None;
-        for contents in self.contents.iter().filter(|contents| contents.encoding.is_none()) {
+        for contents in self.contents().iter().filter(|contents| contents.encoding.is_none()) {
             match &contents.source {
                 ContentsSource::Literal(literal) => {
                     let data = self.data_in_literal(literal, contents.offset);
                     return Some((DataLocation::Literal(data), Some(contents)));
                 }
                 ContentsSource::File(name) => {
-                    file.get_or_insert((name, contents));
+                    file.get_or_insert((name.as_name(), contents));
                 }
                 ContentsSource::Implied => {
-                    file.get_or_insert((&self.name, contents));
+                    file.get_or_insert((self.name(), contents));
                 }
                 ContentsSource::Url(_) => {}
             }
@@ -262,7 +262,7 @@ impl FileObject {
     pub(crate) fn data_in_literal<'a>(&self, literal: &'a [u8], offset: u64) -> &'a [u8] {
         let offset = usize::try_from(offset).unwrap_or(usize::MAX);
         let data = literal.get(offset..).unwrap_or(&[]);
-        match self.size.map(usize::try_from) {
+        match self.size().map(usize::try_from) {
             Some(Ok(size)) => data.get(..size).unwrap_or(data),
             _ => data,
         }
@@ -282,7 +282,7 @@ impl FileObject {
     /// lets a consumer that takes a part of a file skip the checks of all
     /// of it.
     fn original_sha256_to_check(&self, original_sha256: Option<Sha256>, extent: DataExtent) -> Option<Sha256> {
-        original_sha256.filter(|&sha256| match (self.sha256, extent) {
+        original_sha256.filter(|&sha256| match (self.sha256(), extent) {
             (None, _) => true,
             (Some(own), DataExtent::WholeFile) => own != sha256,
             (Some(_), DataExtent::PartOfFile) => false,
@@ -344,9 +344,9 @@ impl ContentsObject {
         }
         let message = format!(
             "'{}' is a part of literal contents that do not match the hash in the manifest",
-            object.name.as_str().escape_debug()
+            object.name().as_str().escape_debug()
         );
-        Err(Error::new(ErrorKind::Data(DataProblem::HashMismatch), message).named(object.name.as_str()))
+        Err(Error::new(ErrorKind::Data(DataProblem::HashMismatch), message).named(object.name().as_str()))
     }
 }
 
@@ -397,10 +397,10 @@ impl<'a> DataCheck<'a> {
     /// A check of the data of `object`, of which nothing has passed yet.
     pub fn new(object: &'a FileObject) -> DataCheck<'a> {
         DataCheck {
-            name: &object.name,
-            size: object.size,
-            sha256: object.sha256,
-            context: object.sha256.map(|_| Sha256Context::default()),
+            name: object.name(),
+            size: object.size(),
+            sha256: object.sha256(),
+            context: object.sha256().map(|_| Sha256Context::default()),
             len: 0,
         }
     }
@@ -763,7 +763,7 @@ impl CopyFailure {
     /// The error of a copy of the data of `object` from `place`, its file
     /// or the stream, that failed so.
     fn into_error(self, object: &FileObject, place: &str) -> Error {
-        let name = &object.name;
+        let name = object.name();
         let (problem, what) = match self {
             CopyFailure::ReadFailed(error) => {
                 let message = format!("{}: failed to read {}: {}", name.as_str().escape_debug(), place, error);
@@ -1075,7 +1075,7 @@ impl<R: fmt::Debug> fmt::Debug for StreamProvider<R> {
 
 impl<R: Read> DataProvider for StreamProvider<R> {
     fn copy(&mut self, object: &FileObject, file: &ExternalFile<'_>, sink: &mut dyn Write) -> Result<(), Error> {
-        let name = &object.name;
+        let name = object.name();
         if file.offset != 0 {
             let message = format!(
                 "{}: an offset cannot be used with streamed contents",
@@ -1085,7 +1085,7 @@ impl<R: Read> DataProvider for StreamProvider<R> {
                 Error::new(ErrorKind::Unsupported(UnsupportedData::OffsetInStream), message).named(name.as_str()),
             );
         }
-        let Some(size) = object.size else {
+        let Some(size) = object.size() else {
             let message = format!("{}: streamed contents need a known size", name.as_str().escape_debug());
             return Err(Error::new(ErrorKind::Unsupported(UnsupportedData::NoSize), message)
                 .at(Field::Size)
@@ -1472,10 +1472,14 @@ mod tests {
         for (o, kind) in none.iter().zip(["dir", "fifo", "lnk"]) {
             let e = o.data_location().unwrap_err();
             assert_eq!(e.kind(), ErrorKind::Unsupported(UnsupportedData::Absent));
-            assert_eq!(e.name(), Some(o.name.as_str()));
+            assert_eq!(e.name(), Some(o.name().as_str()));
             assert_eq!(
                 e.to_string(),
-                format!("'{}' is a {} without contents objects, which has no data", o.name, kind)
+                format!(
+                    "'{}' is a {} without contents objects, which has no data",
+                    o.name(),
+                    kind
+                )
             );
             assert!(!o.has_external_data());
             let e = copy(o, &mut provider).unwrap_err();
@@ -1699,7 +1703,7 @@ mod tests {
             let mut o = object(&format!(r#"{}"{}"}}]}}"#, record, HELLO));
             assert_eq!(copy(&o, &mut provider).unwrap(), data.as_bytes());
             assert_eq!(refused(&format!(r#"{}"{}"}}]}}"#, record, WORLD)), contradiction);
-            o.contents[0].original_sha256 = WORLD.parse().ok();
+            o.contents_mut()[0].original_sha256 = WORLD.parse().ok();
             let e = copy(&o, &mut provider).unwrap_err();
             assert_eq!(
                 facts(&e),
@@ -1721,7 +1725,7 @@ mod tests {
         };
         assert_eq!(refused(&record(WORLD)), contradiction);
         let mut o = object(&record(HELLO));
-        o.contents[0].original_sha256 = WORLD.parse().ok();
+        o.contents_mut()[0].original_sha256 = WORLD.parse().ok();
         assert_eq!(copy(&o, &mut provider).unwrap(), b"he");
         // A literal that is not what the object says.
         let record = format!(
@@ -1730,10 +1734,10 @@ mod tests {
         );
         assert_eq!(refused(&record), contradiction);
         let mut o = object(r#"{"name":"x","size":5,"contents":[{"literal":"aGVsbG8="}]}"#);
-        o.sha256 = WORLD.parse().ok();
+        o.set_sha256(WORLD.parse().ok());
         assert_eq!(copy(&o, &mut provider).unwrap_err().kind(), hash);
         let mut o = object(r#"{"name":"x","contents":[{"literal":"aGVsbG8="}]}"#);
-        o.size = Some(6);
+        o.set_size(Some(6));
         let e = copy(&o, &mut provider).unwrap_err();
         assert_eq!(
             facts(&e),
@@ -2429,16 +2433,16 @@ mod tests {
             r#"{{"name":"x","size":5,"contents":[{{"originalSize":5,"originalSha256":"{}"}}]}}"#,
             HELLO
         ));
-        assert_eq!(sized.sha256, HELLO.parse().ok());
+        assert_eq!(sized.sha256(), HELLO.parse().ok());
         assert_eq!(check(&sized, b"hello").unwrap(), b"hello");
         assert_eq!(check(&sized, b"world").unwrap_err().kind(), hash);
         // An object that is all of its file without a hash of its own.
         let mut whole = FileObject::new(NameBuf::new("x").unwrap());
-        whole.size = Some(5);
+        whole.set_size(Some(5));
         let mut contents = ContentsObject::new(ContentsSource::Implied);
         contents.original_size = Some(5);
         contents.original_sha256 = HELLO.parse().ok();
-        whole.contents.push(contents);
+        whole.put_contents(vec![contents]);
         assert_eq!(check(&whole, b"hello").unwrap(), b"hello");
         let e = check(&whole, b"world").unwrap_err();
         assert_eq!(
@@ -2472,8 +2476,8 @@ mod tests {
             ),
         ] {
             let o = object(&record);
-            assert_eq!(o.sha256, None);
-            let data: &'static [u8] = if o.size == Some(2) { b"xx" } else { b"world" };
+            assert_eq!(o.sha256(), None);
+            let data: &'static [u8] = if o.size() == Some(2) { b"xx" } else { b"world" };
             assert_eq!(check(&o, data).unwrap(), data, "{}", record);
         }
         // A stream has no place for a file without a size or at an offset.

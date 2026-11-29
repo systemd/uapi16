@@ -491,7 +491,7 @@ impl Likeness {
         }
         field(None);
         for &(flag, _, _) in InodeFlags::FIELDS {
-            field(Some(&[u8::from(inode.flags.get(flag) == Some(true))]));
+            field(Some(&[u8::from(inode.flags().get(flag) == Some(true))]));
         }
         hash.finalize()
     }
@@ -1483,7 +1483,7 @@ mod tests {
         let mut status = status();
         status.size = size;
         let mut object = FileObject::new(name("file"));
-        object.size = Some(size);
+        object.set_size(Some(size));
         Likeness::walked(Seen::of(&status), Some(Sha256::digest(data)), &object)
     }
 
@@ -1637,7 +1637,7 @@ mod tests {
         let other_data = Likeness::walked(Seen::of(&before), Some(Sha256::digest(b"other")), &object);
         let no_data = Likeness::walked(Seen::of(&before), None, &object);
         let mut recorded = object.clone();
-        recorded.inode.uid = Some(3);
+        recorded.inode_mut().set_uid(Some(3));
         let other_fields = Likeness::walked(Seen::of(&before), hash, &recorded);
         let given = Likeness::given(&object);
         assert!(first.same_file(&no_data) && no_data.same_file(&first));
@@ -1654,31 +1654,34 @@ mod tests {
     #[test]
     fn fields_that_have_to_agree() {
         let mut base = FileObject::new(name("first"));
-        base.inode.mode = Some(Mode::from_st_mode(0o644));
-        base.size = Some(5);
+        base.inode_mut().set_mode(Some(Mode::from_st_mode(0o644)));
+        base.set_size(Some(5));
         let fields = Likeness::fields(&base);
         type Change = fn(&mut FileObject);
         let counted: [(&str, Change); 20] = [
-            ("type", |o| o.inode_type = InodeType::Fifo),
-            ("mode", |o| o.inode.mode = Some(Mode::from_st_mode(0o600))),
-            ("no mode", |o| o.inode.mode = None),
-            ("uid", |o| o.inode.uid = Some(0)),
-            ("gid", |o| o.inode.gid = Some(0)),
-            ("userName", |o| o.inode.user_name = Some("root".into())),
-            ("groupName", |o| o.inode.group_name = Some("root".into())),
-            ("mTimeNSec", |o| o.inode.mtime_nsec = Some(0)),
-            ("size", |o| o.size = Some(6)),
-            ("no size", |o| o.size = None),
-            ("sha256", |o| o.sha256 = Some(Sha256::digest(b"hello"))),
-            ("major", |o| o.major = Some(0)),
-            ("minor", |o| o.minor = Some(0)),
-            ("an attribute", |o| drop(o.inode.insert_user_xattr("a", "b"))),
-            ("flagAppendOnly", |o| o.inode.set_flag_append_only(Some(true))),
-            ("flagImmutable", |o| o.inode.set_flag_immutable(Some(true))),
-            ("flagNoAtime", |o| o.inode.set_flag_no_atime(Some(true))),
-            ("flagNoCow", |o| o.inode.set_flag_no_cow(Some(true))),
-            ("flagNoDump", |o| o.inode.set_flag_no_dump(Some(true))),
-            ("uid for gid", |o| (o.inode.uid, o.inode.gid) = (Some(4), None)),
+            ("type", |o| o.set_inode_type(InodeType::Fifo)),
+            ("mode", |o| o.inode_mut().set_mode(Some(Mode::from_st_mode(0o600)))),
+            ("no mode", |o| o.inode_mut().set_mode(None)),
+            ("uid", |o| o.inode_mut().set_uid(Some(0))),
+            ("gid", |o| o.inode_mut().set_gid(Some(0))),
+            ("userName", |o| o.inode_mut().set_user_name(Some("root".into()))),
+            ("groupName", |o| o.inode_mut().set_group_name(Some("root".into()))),
+            ("mTimeNSec", |o| o.inode_mut().set_mtime_nsec(Some(0))),
+            ("size", |o| o.set_size(Some(6))),
+            ("no size", |o| o.set_size(None)),
+            ("sha256", |o| o.set_sha256(Some(Sha256::digest(b"hello")))),
+            ("major", |o| o.set_major(Some(0))),
+            ("minor", |o| o.set_minor(Some(0))),
+            ("an attribute", |o| drop(o.inode_mut().insert_user_xattr("a", "b"))),
+            ("flagAppendOnly", |o| o.inode_mut().set_flag_append_only(Some(true))),
+            ("flagImmutable", |o| o.inode_mut().set_flag_immutable(Some(true))),
+            ("flagNoAtime", |o| o.inode_mut().set_flag_no_atime(Some(true))),
+            ("flagNoCow", |o| o.inode_mut().set_flag_no_cow(Some(true))),
+            ("flagNoDump", |o| o.inode_mut().set_flag_no_dump(Some(true))),
+            ("uid for gid", |o| {
+                o.inode_mut().set_uid(Some(4));
+                o.inode_mut().set_gid(None);
+            }),
         ];
         let mut seen = vec![fields];
         for (what, change) in counted {
@@ -1693,7 +1696,7 @@ mod tests {
         let attributes = |pairs: &[(&str, &str)]| {
             let mut object = base.clone();
             for (name, value) in pairs {
-                object.inode.insert_user_xattr(*name, *value);
+                object.inode_mut().insert_user_xattr(*name, *value);
             }
             Likeness::fields(&object)
         };
@@ -1708,19 +1711,23 @@ mod tests {
             assert!(!different[..index].contains(one) && !seen.contains(one), "{}", index);
         }
         let ignored: [(&str, Change); 10] = [
-            ("name", |o| o.name = name("second")),
-            ("inodeToken", |o| o.inode_token = NonZeroU64::new(7)),
-            ("validity", |o| o.validity.since_usec = 1),
-            ("readOnly", |o| o.inode.read_only = Some(false)),
+            ("name", |o| o.set_name(name("second"))),
+            ("inodeToken", |o| o.set_inode_token(NonZeroU64::new(7))),
+            ("validity", |o| o.validity_mut().since_usec = 1),
+            ("readOnly", |o| o.inode_mut().set_read_only(Some(false))),
             ("flagHidden", |o| o.set_flag_hidden(Some(true))),
-            ("a cleared flag", |o| o.inode.set_flag_immutable(Some(false))),
-            ("no attributes", |o| o.inode.set_user_xattrs(Some(Default::default()))),
-            ("a filled-in hash", |o| {
-                o.sha256 = Some(Sha256::EMPTY);
-                o.filled_in.insert(Field::Sha256);
+            ("a cleared flag", |o| o.inode_mut().set_flag_immutable(Some(false))),
+            ("no attributes", |o| {
+                o.inode_mut().set_user_xattrs(Some(Default::default()))
             }),
-            ("contents", |o| o.contents = vec![crate::ContentsObject::default()]),
-            ("gptLabel", |o| o.gpt = Some(Box::default())),
+            ("a filled-in hash", |o| {
+                o.set_sha256(Some(Sha256::EMPTY));
+                let mut marks = o.marks();
+                marks.insert(Field::Sha256);
+                o.set_marks(marks);
+            }),
+            ("contents", |o| o.put_contents(vec![crate::ContentsObject::default()])),
+            ("gptLabel", |o| o.set_gpt(Some(Default::default()))),
         ];
         for (what, change) in ignored {
             let mut changed = base.clone();
@@ -1729,9 +1736,11 @@ mod tests {
         }
         // A size a reader filled in is not in the record.
         let mut filled = base.clone();
-        filled.filled_in.insert(Field::Size);
+        let mut marks = filled.marks();
+        marks.insert(Field::Size);
+        filled.set_marks(marks);
         let mut without = base.clone();
-        without.size = None;
+        without.set_size(None);
         assert_eq!(Likeness::fields(&filled), Likeness::fields(&without));
     }
 

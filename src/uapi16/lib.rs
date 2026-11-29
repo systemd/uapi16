@@ -180,7 +180,6 @@ pub(crate) const STRING_RULES: strict::StringRules =
 #[cfg(test)]
 pub(crate) mod testing {
     use super::blocking::READ_SIZE;
-    use super::object::{DosFlags, InodeFlags};
     use super::{
         ContentsObject, ContentsSource, Error, Features, FileObject, GptPartition, InodeType, Mode, NameBuf, Object,
         Reader, RootObject, Sha256, SignatureObject, Uuid, Validity, Writer, RECORD_END, RECORD_SEPARATOR,
@@ -479,7 +478,7 @@ pub(crate) mod testing {
     /// A directory that says nothing else about itself.
     pub(crate) fn directory(name_of: &str) -> FileObject {
         let mut directory = FileObject::new(name(name_of));
-        directory.inode_type = InodeType::Directory;
+        directory.set_inode_type(InodeType::Directory);
         directory
     }
 
@@ -489,10 +488,10 @@ pub(crate) mod testing {
     pub(crate) fn record(object: &FileObject) -> String {
         let (root, root_text) = recording_all();
         let directories: Vec<FileObject> = object
-            .name
+            .name()
             .as_str()
             .match_indices('/')
-            .map(|(end, _)| directory(&object.name.as_str()[..end]))
+            .map(|(end, _)| directory(&object.name().as_str()[..end]))
             .collect();
         let mut records = written(&root, |writer| {
             for directory in &directories {
@@ -522,15 +521,15 @@ pub(crate) mod testing {
         encoded.original_sha256 = Some(Sha256::digest(b"original"));
         encoded.offset = 4;
         let mut object = FileObject::new(name("a/\u{e9} \"quoted\"\\"));
-        object.size = Some(5);
-        object.inode.mode = Some(Mode::new(0o440).unwrap());
-        object.inode.uid = Some(1);
-        object.inode.gid = Some(2);
-        object.inode.user_name = Some("user".into());
-        object.inode.group_name = Some("group".into());
-        object.inode.mtime_nsec = Some(u64::MAX);
-        object.inode_token = NonZeroU64::new(3);
-        object.inode.user_xattrs = Some(Box::new(BTreeMap::from([
+        object.set_size(Some(5));
+        object.inode_mut().set_mode(Some(Mode::new(0o440).unwrap()));
+        object.inode_mut().set_uid(Some(1));
+        object.inode_mut().set_gid(Some(2));
+        object.inode_mut().set_user_name(Some("user".into()));
+        object.inode_mut().set_group_name(Some("group".into()));
+        object.inode_mut().set_mtime_nsec(Some(u64::MAX));
+        object.set_inode_token(NonZeroU64::new(3));
+        object.inode_mut().set_user_xattrs(Some(BTreeMap::from([
             ("text".to_string(), b"value".to_vec()),
             ("empty".to_string(), Vec::new()),
             ("binary".to_string(), vec![0xff, 0x00]),
@@ -538,15 +537,15 @@ pub(crate) mod testing {
             ("noncharacter".to_string(), "a\u{fffe}".as_bytes().to_vec()),
         ])));
         // Flags of both kinds, which mix in the order of their names.
-        object.inode.flags.put(InodeFlags::APPEND_ONLY, Some(true));
-        object.dos_flags.put(DosFlags::ARCHIVE, Some(false));
-        object.dos_flags.put(DosFlags::HIDDEN, Some(true));
-        object.inode.flags.put(InodeFlags::IMMUTABLE, Some(true));
-        object.inode.flags.put(InodeFlags::NO_COW, Some(false));
-        object.dos_flags.put(DosFlags::SYSTEM, Some(true));
+        object.inode_mut().set_flag_append_only(Some(true));
+        object.set_flag_archive(Some(false));
+        object.set_flag_hidden(Some(true));
+        object.inode_mut().set_flag_immutable(Some(true));
+        object.inode_mut().set_flag_no_cow(Some(false));
+        object.set_flag_system(Some(true));
         // The partition is read-only, which gptFlags says as well where the
         // manifest records both.
-        object.gpt = Some(Box::new(GptPartition {
+        object.set_gpt(Some(GptPartition {
             label: Some("label".into()),
             uuid: Some(uuid(1)),
             type_uuid: Some(uuid(2)),
@@ -556,8 +555,8 @@ pub(crate) mod testing {
             no_auto: Some(true),
             grow_file_system: Some(true),
         }));
-        object.inode.read_only = Some(true);
-        object.contents = vec![
+        object.inode_mut().set_read_only(Some(true));
+        object.put_contents(vec![
             encoded,
             ContentsObject {
                 http_headers: vec![
@@ -568,11 +567,11 @@ pub(crate) mod testing {
             },
             ContentsObject::new(ContentsSource::Literal(b"hello".to_vec())),
             ContentsObject::default(),
-        ];
-        object.sha256 = HELLO.parse().ok();
-        object.validity.since_usec = 6;
-        object.validity.until_usec = Some(7);
-        object.validity.state = Validity::Revoked;
+        ]);
+        object.set_sha256(HELLO.parse().ok());
+        object.validity_mut().since_usec = 6;
+        object.validity_mut().until_usec = Some(7);
+        object.validity_mut().state = Validity::Revoked;
         object
     }
 }

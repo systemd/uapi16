@@ -769,7 +769,7 @@ impl Error {
     pub(crate) fn unpermitted_flag(object: &FileObject, field: Field, subject: Subject<'_>) -> Error {
         Error::manifest(
             Problem::FieldNotPermitted,
-            format!("{}: '{}' is not permitted on a {}", subject, field, object.inode_type),
+            format!("{}: '{}' is not permitted on a {}", subject, field, object.inode_type()),
         )
         .at(field)
     }

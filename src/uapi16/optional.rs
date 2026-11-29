@@ -168,10 +168,10 @@ impl FeatureReader {
         // Only regular files and directories have inode flags and DOS
         // attributes.
         if matches!(entry.status().file_type, FileType::RegularFile | FileType::Directory) {
-            self.read_inode_flags(entry, place, opened, &mut object.inode)?;
-            read_only = self.read_dos_attributes(entry, place, opened, &mut object.dos_flags)?;
+            self.read_inode_flags(entry, place, opened, object.inode_mut())?;
+            read_only = self.read_dos_attributes(entry, place, opened, object)?;
         }
-        self.read_inode(entry, opened, read_only, &mut object.inode)
+        self.read_inode(entry, opened, read_only, object.inode_mut())
     }
 
     /// Reads what the features record of the root of the tree, the
@@ -270,7 +270,11 @@ impl FeatureReader {
             return Ok(());
         };
         match FeatureReader::open(entry, place, opened, feature)?.inode_flags()? {
-            Some(set) => FeatureReader::state(&mut inode.flags, self.inode_flags, set),
+            Some(set) => {
+                let mut flags = inode.flags();
+                FeatureReader::state(&mut flags, self.inode_flags, set);
+                inode.set_flags(flags);
+            }
             None => return Err(Failure::Unavailable(feature, Unreadable::NoInodeFlags)),
         }
         Ok(())
@@ -301,7 +305,7 @@ impl FeatureReader {
     }
 
     /// Reads the DOS attributes the features record of the regular file or
-    /// the directory of `entry`, which is not the root, into `flags`.
+    /// the directory of `entry`, which is not the root, into `object`.
     /// Returns whether a regular file has the read-only attribute, where
     /// its file system has DOS attributes. The file system is only asked
     /// where its answer is used: for one of the attributes hidden, system
@@ -311,7 +315,7 @@ impl FeatureReader {
         entry: &Entry<'_>,
         place: Option<Place<'_>>,
         opened: &mut Option<Readable>,
-        flags: &mut FlagStates<DosFlags>,
+        object: &mut FileObject,
     ) -> Result<Option<bool>, Failure> {
         let regular = entry.status().file_type == FileType::RegularFile;
         let feature = FeatureReader::first_feature(self.dos_flags);
@@ -328,7 +332,9 @@ impl FeatureReader {
         };
         match (attributes, feature) {
             (Some(attributes), _) => {
-                FeatureReader::state(flags, self.dos_flags, attributes.flags());
+                let mut flags = object.dos_flags();
+                FeatureReader::state(&mut flags, self.dos_flags, attributes.flags());
+                object.set_dos_flags(flags);
                 Ok(regular.then_some(attributes.is_read_only()))
             }
             (None, Some(feature)) => Err(Failure::Unavailable(feature, Unreadable::NoDosAttributes)),
@@ -427,7 +433,7 @@ impl FeatureReader {
         let symlink = status.file_type == FileType::Symlink;
         if self.features.contains(Features::READ_ONLY) && !symlink {
             let read_only = dos_read_only.unwrap_or(true) && !status.mode.is_writable();
-            inode.read_only = read_only.then_some(true);
+            inode.set_read_only(read_only.then_some(true));
         }
         if self.features.contains(Features::USER_XATTR) && !symlink {
             // Through the file where it is open for reading anyway. Nothing
@@ -436,16 +442,16 @@ impl FeatureReader {
                 Some(file) => self.xattrs.read(file)?,
                 None => self.xattrs.read_unopened(entry)?,
             };
-            inode.user_xattrs = Some(Box::new(xattrs));
+            inode.set_user_xattrs(Some(xattrs));
         }
         let mut omitted = 0;
         if self.features.contains(Features::USER_NAME) {
-            inode.user_name = self.names.user(status.uid);
-            omitted += u64::from(inode.user_name.is_none());
+            inode.set_user_name(self.names.user(status.uid).map(String::from));
+            omitted += u64::from(inode.user_name().is_none());
         }
         if self.features.contains(Features::GROUP_NAME) {
-            inode.group_name = self.names.group(status.gid);
-            omitted += u64::from(inode.group_name.is_none());
+            inode.set_group_name(self.names.group(status.gid).map(String::from));
+            omitted += u64::from(inode.group_name().is_none());
         }
         Ok(omitted)
     }

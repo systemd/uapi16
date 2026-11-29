@@ -10,7 +10,7 @@ use std::os::unix::fs::FileTypeExt;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::decode::ROOT_RECORD;
+use crate::decode::{SizeAndHash, ROOT_RECORD};
 use crate::error::{Error, ErrorKind, Field, Problem, ValidityProblem};
 use crate::hex::Hex;
 use crate::{Features, Name, NameBuf, Order, Sha256, STRING_RULES};
@@ -530,6 +530,30 @@ impl GptPartition {
             || self.grow_file_system.is_some()
     }
 
+    /// Whether the partition has `field`, one of the fields of a partition
+    /// among [`FileObject::FEATURE_FIELDS`].
+    fn has_feature_field(&self, field: Field) -> bool {
+        match field {
+            Field::GptFlagGrowFileSystem => self.grow_file_system.is_some(),
+            Field::GptFlagNoAuto => self.no_auto.is_some(),
+            Field::GptFlags => self.flags.is_some(),
+            Field::GptLabel => self.label.is_some(),
+            Field::GptTypeUuid => self.type_uuid.is_some(),
+            Field::GptUuid => self.uuid.is_some(),
+            _ => false,
+        }
+    }
+
+    /// The features whose fields the partition has. Its fields are asked
+    /// for them: a partition is handed out to change, see
+    /// [`FileObject::gpt_mut`], and few file objects describe one.
+    fn stated_features(&self) -> Features {
+        FileObject::FEATURE_FIELDS
+            .into_iter()
+            .filter(|(field, _)| self.has_feature_field(*field))
+            .fold(Features::NONE, |features, (_, feature)| features | feature)
+    }
+
     /// Takes away `field`, one of the fields of a partition among
     /// [`FileObject::FEATURE_FIELDS`], as its setter does with None.
     fn take_feature_field(&mut self, field: Field) {
@@ -841,6 +865,41 @@ impl<F: FlagSet> FlagStates<F> {
         // until it is compared.
         let FlagStates { stated, set, filled: _ } = self;
         *stated == other.stated && *set == other.set
+    }
+}
+
+/// The features an object states with the fields it has, see
+/// [`FileObject::stated_features`]. Whatever gives the object a field or
+/// takes one away keeps them in step with the fields, so that they are read
+/// and not gathered from the fields. A new object states none, where the
+/// default of [`Features`] is [`Features::DEFAULT`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StatedFeatures(Features);
+
+impl Default for StatedFeatures {
+    fn default() -> StatedFeatures {
+        StatedFeatures(Features::NONE)
+    }
+}
+
+impl StatedFeatures {
+    /// States `feature` where `stated` says that the object has a field of
+    /// it, and takes it back where it has none.
+    fn put(&mut self, feature: Features, stated: bool) {
+        self.0 = if stated {
+            self.0.union(feature)
+        } else {
+            self.0.without(feature)
+        };
+    }
+
+    /// States the features of the flags `states` gives, and takes back
+    /// those of the other flags of their kind.
+    fn put_flags<F: FlagSet>(&mut self, states: &FlagStates<F>) {
+        let given = states.given();
+        for &(flag, _, feature) in F::FIELDS {
+            self.put(feature, (given & flag) == flag);
+        }
     }
 }
 
@@ -1381,24 +1440,28 @@ impl ContentsObject {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct InodeAttributes {
-    pub(crate) mode: Option<Mode>,
-    pub(crate) uid: Option<u32>,
-    pub(crate) gid: Option<u32>,
-    pub(crate) user_name: Option<Box<str>>,
-    pub(crate) group_name: Option<Box<str>>,
-    pub(crate) mtime_nsec: Option<u64>,
+    mode: Option<Mode>,
+    uid: Option<u32>,
+    gid: Option<u32>,
+    user_name: Option<Box<str>>,
+    group_name: Option<Box<str>>,
+    mtime_nsec: Option<u64>,
     /// The extended attributes by their names. A map lists them all, so an
     /// empty one says the file has none. Few files have any, and the box
     /// keeps the attributes of the others small.
     #[allow(clippy::box_collection)]
-    pub(crate) user_xattrs: Option<Box<BTreeMap<String, Vec<u8>>>>,
-    pub(crate) read_only: Option<bool>,
+    user_xattrs: Option<Box<BTreeMap<String, Vec<u8>>>>,
+    read_only: Option<bool>,
     /// `flagAppendOnly` and the other fields of the inode flags: the
     /// flags the object states.
-    pub(crate) flags: FlagStates<InodeFlags>,
+    flags: FlagStates<InodeFlags>,
     /// `readOnly` and `extendedAttributes`, where a reader filled them in.
     /// `flags` notes the inode flags a reader filled in.
-    pub(crate) filled_in: FilledIn,
+    filled_in: FilledIn,
+    /// The features of the fields the attributes have. The fields are
+    /// private to this module, so that nothing changes one without what
+    /// keeps its feature in step.
+    stated: StatedFeatures,
 }
 
 impl InodeAttributes {
@@ -1467,6 +1530,7 @@ impl InodeAttributes {
             }
         }
         self.flags.retain(InodeFlags::recorded_by(features));
+        self.stated.put_flags(&self.flags);
     }
 
     /// `readOnly` as the record of the object has it: None where a reader
@@ -1475,11 +1539,48 @@ impl InodeAttributes {
         self.read_only.filter(|_| !self.filled_in.contains(Field::ReadOnly))
     }
 
+    /// What the attributes say about the inode flags: which of them they
+    /// state, which of those are set and which a reader filled in.
+    pub(crate) fn flags(&self) -> FlagStates<InodeFlags> {
+        self.flags
+    }
+
+    /// Sets what the attributes say about the inode flags.
+    pub(crate) fn set_flags(&mut self, states: FlagStates<InodeFlags>) {
+        self.flags = states;
+        self.stated.put_flags(&self.flags);
+    }
+
+    /// States the inode flag `flag` as set or cleared, or as not known, see
+    /// [`FlagStates::put`].
+    pub(crate) fn put_flag(&mut self, flag: InodeFlags, state: Option<bool>) {
+        self.flags.put(flag, state);
+        self.stated.put_flags(&self.flags);
+    }
+
+    /// `readOnly` and `extendedAttributes`, where a reader filled them in:
+    /// the marks the attributes keep themselves, without those of the
+    /// inode flags, which [`InodeAttributes::flags`] has.
+    pub(crate) fn marks(&self) -> FilledIn {
+        self.filled_in
+    }
+
+    /// Notes `readOnly` and `extendedAttributes` as filled in by a reader
+    /// where `marks` has them, and as given where it does not.
+    pub(crate) fn set_marks(&mut self, marks: FilledIn) {
+        self.filled_in = marks;
+        self.stated
+            .put(Features::READ_ONLY, self.has_feature_field(Field::ReadOnly));
+        self.stated
+            .put(Features::USER_XATTR, self.has_feature_field(Field::ExtendedAttributes));
+    }
+
     /// Fills in what `features`, which the manifest records, say about the
     /// attributes a file of the type `inode_type` does not have: an inode
     /// flag the manifest records is cleared, the file is not read-only if
     /// the manifest records `readOnly`, and it has no extended attributes
-    /// if the manifest records them. Each is noted as filled in.
+    /// if the manifest records them. Each is noted as filled in, and what
+    /// is filled in states no feature.
     fn fill_in(&mut self, features: Features, inode_type: InodeType) {
         self.flags.fill_in(features, inode_type);
         if features.contains(Features::READ_ONLY) && self.read_only.is_none() {
@@ -1500,6 +1601,7 @@ impl InodeAttributes {
     /// Sets `mode`.
     pub fn set_mode(&mut self, mode: Option<Mode>) {
         self.mode = mode;
+        self.stated.put(Features::MODE, mode.is_some());
     }
 
     /// `uid`: the owning user.
@@ -1510,6 +1612,7 @@ impl InodeAttributes {
     /// Sets `uid`.
     pub fn set_uid(&mut self, uid: Option<u32>) {
         self.uid = uid;
+        self.stated.put(Features::UID, uid.is_some());
     }
 
     /// `gid`: the owning group.
@@ -1520,6 +1623,7 @@ impl InodeAttributes {
     /// Sets `gid`.
     pub fn set_gid(&mut self, gid: Option<u32>) {
         self.gid = gid;
+        self.stated.put(Features::GID, gid.is_some());
     }
 
     /// `userName`: the name of the owning user.
@@ -1530,6 +1634,7 @@ impl InodeAttributes {
     /// Sets `userName`.
     pub fn set_user_name(&mut self, name: Option<String>) {
         self.user_name = name.map(String::into_boxed_str);
+        self.stated.put(Features::USER_NAME, self.user_name.is_some());
     }
 
     /// `groupName`: the name of the owning group.
@@ -1540,6 +1645,7 @@ impl InodeAttributes {
     /// Sets `groupName`.
     pub fn set_group_name(&mut self, name: Option<String>) {
         self.group_name = name.map(String::into_boxed_str);
+        self.stated.put(Features::GROUP_NAME, self.group_name.is_some());
     }
 
     /// `mTimeNSec`: the modification time in nanoseconds since the epoch,
@@ -1552,6 +1658,7 @@ impl InodeAttributes {
     /// the time away.
     pub fn set_mtime_nsec(&mut self, nsec: Option<u64>) {
         self.mtime_nsec = nsec;
+        self.stated.put(Features::MTIME, nsec.is_some());
     }
 
     /// `extendedAttributes`: the extended attributes of the `user`
@@ -1570,10 +1677,17 @@ impl InodeAttributes {
         self.user_xattrs.as_deref()?.get(name).map(Vec::as_slice)
     }
 
+    /// The extended attributes of the `user` namespace as the map that
+    /// holds them, by their names.
+    pub(crate) fn user_xattr_map(&self) -> Option<&BTreeMap<String, Vec<u8>>> {
+        self.user_xattrs.as_deref()
+    }
+
     /// Sets `extendedAttributes`, see [`InodeAttributes::user_xattrs`].
     pub fn set_user_xattrs(&mut self, xattrs: Option<BTreeMap<String, Vec<u8>>>) {
         self.filled_in.remove(Field::ExtendedAttributes);
         self.user_xattrs = xattrs.map(Box::new);
+        self.stated.put(Features::USER_XATTR, self.user_xattrs.is_some());
     }
 
     /// Sets the extended attribute of the `user` namespace whose name
@@ -1582,6 +1696,7 @@ impl InodeAttributes {
     /// nothing about the extended attributes list this one alone then.
     pub fn insert_user_xattr(&mut self, name: impl Into<String>, value: impl Into<Vec<u8>>) -> Option<Vec<u8>> {
         self.filled_in.remove(Field::ExtendedAttributes);
+        self.stated.put(Features::USER_XATTR, true);
         self.user_xattrs
             .get_or_insert_with(Box::default)
             .insert(name.into(), value.into())
@@ -1592,6 +1707,7 @@ impl InodeAttributes {
     /// [`BTreeMap::remove`].
     pub fn remove_user_xattr(&mut self, name: &str) -> Option<Vec<u8>> {
         self.filled_in.remove(Field::ExtendedAttributes);
+        self.stated.put(Features::USER_XATTR, self.user_xattrs.is_some());
         self.user_xattrs.as_deref_mut()?.remove(name)
     }
 
@@ -1606,6 +1722,7 @@ impl InodeAttributes {
     pub fn set_read_only(&mut self, read_only: Option<bool>) {
         self.filled_in.remove(Field::ReadOnly);
         self.read_only = read_only;
+        self.stated.put(Features::READ_ONLY, read_only.is_some());
     }
 
     /// `readOnly`, the inode flags and `extendedAttributes`, where a reader
@@ -1631,6 +1748,7 @@ impl InodeAttributes {
             read_only,
             flags,
             filled_in: _,
+            stated: _,
         } = self;
         *mode == other.mode
             && *uid == other.uid
@@ -1652,10 +1770,8 @@ impl InodeAttributes {
     /// nanoseconds since the epoch in 64 bits, which ends in the year
     /// 2554. A time it cannot express leaves the attributes without one.
     pub fn set_mtime(&mut self, time: SystemTime) {
-        self.mtime_nsec = time
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|since| u64::try_from(since.as_nanos()).ok());
+        let since = time.duration_since(UNIX_EPOCH).ok();
+        self.set_mtime_nsec(since.and_then(|since| u64::try_from(since.as_nanos()).ok()));
     }
 
     /// Whether the file gets the read-only attribute in a file system with
@@ -1689,7 +1805,7 @@ impl InodeAttributes {
     /// `Some(true)` does: a writer leaves a cleared flag out, and only the
     /// feature makes a missing field mean cleared.
     pub fn set_flag_append_only(&mut self, append_only: Option<bool>) {
-        self.flags.put(InodeFlags::APPEND_ONLY, append_only);
+        self.put_flag(InodeFlags::APPEND_ONLY, append_only);
     }
 
     /// `flagImmutable`: whether the inode flag `FS_IMMUTABLE_FL` is set. None
@@ -1704,7 +1820,7 @@ impl InodeAttributes {
     /// `Some(true)` does: a writer leaves a cleared flag out, and only the
     /// feature makes a missing field mean cleared.
     pub fn set_flag_immutable(&mut self, immutable: Option<bool>) {
-        self.flags.put(InodeFlags::IMMUTABLE, immutable);
+        self.put_flag(InodeFlags::IMMUTABLE, immutable);
     }
 
     /// `flagNoAtime`: whether the inode flag `FS_NOATIME_FL` is set. None says
@@ -1719,7 +1835,7 @@ impl InodeAttributes {
     /// `Some(true)` does: a writer leaves a cleared flag out, and only the
     /// feature makes a missing field mean cleared.
     pub fn set_flag_no_atime(&mut self, no_atime: Option<bool>) {
-        self.flags.put(InodeFlags::NO_ATIME, no_atime);
+        self.put_flag(InodeFlags::NO_ATIME, no_atime);
     }
 
     /// `flagNoCow`: whether the inode flag `FS_NOCOW_FL` is set. None says
@@ -1734,7 +1850,7 @@ impl InodeAttributes {
     /// `Some(true)` does: a writer leaves a cleared flag out, and only the
     /// feature makes a missing field mean cleared.
     pub fn set_flag_no_cow(&mut self, no_cow: Option<bool>) {
-        self.flags.put(InodeFlags::NO_COW, no_cow);
+        self.put_flag(InodeFlags::NO_COW, no_cow);
     }
 
     /// `flagNoDump`: whether the inode flag `FS_NODUMP_FL` is set. None says
@@ -1749,7 +1865,7 @@ impl InodeAttributes {
     /// `Some(true)` does: a writer leaves a cleared flag out, and only the
     /// feature makes a missing field mean cleared.
     pub fn set_flag_no_dump(&mut self, no_dump: Option<bool>) {
-        self.flags.put(InodeFlags::NO_DUMP, no_dump);
+        self.put_flag(InodeFlags::NO_DUMP, no_dump);
     }
 }
 
@@ -1778,23 +1894,29 @@ impl InodeAttributes {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FileObject {
-    pub(crate) name: NameBuf,
-    pub(crate) inode_type: InodeType,
-    pub(crate) size: Option<u64>,
-    pub(crate) sha256: Option<Sha256>,
-    pub(crate) contents: Vec<ContentsObject>,
-    pub(crate) inode_token: Option<NonZeroU64>,
-    pub(crate) major: Option<u64>,
-    pub(crate) minor: Option<u64>,
-    pub(crate) gpt: Option<Box<GptPartition>>,
+    name: NameBuf,
+    inode_type: InodeType,
+    size: Option<u64>,
+    sha256: Option<Sha256>,
+    contents: Vec<ContentsObject>,
+    inode_token: Option<NonZeroU64>,
+    major: Option<u64>,
+    minor: Option<u64>,
+    gpt: Option<Box<GptPartition>>,
     /// `flagHidden`, `flagSystem` and `flagArchive`: the DOS attributes the
     /// object states.
-    pub(crate) dos_flags: FlagStates<DosFlags>,
-    pub(crate) inode: InodeAttributes,
-    pub(crate) validity: ValidityWindow,
+    dos_flags: FlagStates<DosFlags>,
+    inode: InodeAttributes,
+    validity: ValidityWindow,
     /// The size and the hash, where a reader filled them in. `dos_flags`
     /// notes the DOS attributes a reader filled in.
-    pub(crate) filled_in: FilledIn,
+    filled_in: FilledIn,
+    /// The features of the fields the object has itself. Its inode
+    /// attributes keep theirs, and a partition is asked for those of its
+    /// fields, see [`GptPartition::stated_features`]. The fields are
+    /// private to this module, so that nothing changes one without what
+    /// keeps its feature in step.
+    stated: StatedFeatures,
 }
 
 impl FileObject {
@@ -1834,6 +1956,7 @@ impl FileObject {
             inode: InodeAttributes::default(),
             validity: ValidityWindow::default(),
             filled_in: FilledIn::default(),
+            stated: StatedFeatures::default(),
         }
     }
 
@@ -1861,6 +1984,7 @@ impl FileObject {
     /// Sets `type`.
     pub fn set_inode_type(&mut self, inode_type: InodeType) {
         self.inode_type = inode_type;
+        self.state_target();
     }
 
     /// `size`: the size of the data in bytes. For a symbolic link that is
@@ -1874,6 +1998,7 @@ impl FileObject {
     pub fn set_size(&mut self, size: Option<u64>) {
         self.drop_filled_in();
         self.size = size;
+        self.stated.put(Features::SIZE, size.is_some());
     }
 
     /// `sha256`: the hash of the data.
@@ -1885,6 +2010,7 @@ impl FileObject {
     pub fn set_sha256(&mut self, sha256: Option<Sha256>) {
         self.drop_filled_in();
         self.sha256 = sha256;
+        self.stated.put(Features::SHA256, sha256.is_some());
     }
 
     /// `contents`: where the data can be taken from. A regular file without
@@ -1910,8 +2036,25 @@ impl FileObject {
     /// [`MAX_CONTENTS`]: crate::MAX_CONTENTS
     pub fn set_contents(&mut self, contents: Vec<ContentsObject>) {
         self.drop_filled_in();
-        self.contents = contents;
+        self.put_contents(contents);
         self.fill_in_from_contents();
+    }
+
+    /// Sets `contents` as they are: nothing is filled in from them, and
+    /// what a reader filled in stays. A reader does so with the contents
+    /// objects of a record, which it checks and fills in with the rest of
+    /// the object, a walk with the target of a symbolic link, and the
+    /// manifest builder with those of an object it kept.
+    pub(crate) fn put_contents(&mut self, contents: Vec<ContentsObject>) {
+        self.contents = contents;
+        self.state_target();
+    }
+
+    /// The contents objects, to change what each of them says. How many
+    /// they are stays, which the feature `symlink` of a symbolic link
+    /// follows from.
+    pub(crate) fn contents_mut(&mut self) -> &mut [ContentsObject] {
+        &mut self.contents
     }
 
     /// Takes `contents` out of the object, with the size and the hash a
@@ -1919,7 +2062,31 @@ impl FileObject {
     /// [`FileObject::set_contents`], they fill them in again.
     pub fn take_contents(&mut self) -> Vec<ContentsObject> {
         self.drop_filled_in();
+        self.stated.put(Features::SYMLINK, false);
         std::mem::take(&mut self.contents)
+    }
+
+    /// States the feature `symlink` where the object is a symbolic link
+    /// with contents objects, which are its target then, and takes it back
+    /// where it is not.
+    fn state_target(&mut self) {
+        self.stated
+            .put(Features::SYMLINK, self.has_feature_field(Field::Contents));
+    }
+
+    /// Fills in the size and the hash of the data, `data` from
+    /// [`FileObject::check_consistency`], where the object does not give
+    /// them, and notes them as filled in. What the object gives stays as
+    /// it is, and what is filled in states no feature.
+    pub(crate) fn fill_in_data(&mut self, data: SizeAndHash) {
+        if self.size.is_none() && data.size.is_some() {
+            self.size = data.size;
+            self.filled_in.insert(Field::Size);
+        }
+        if self.sha256.is_none() && data.sha256.is_some() {
+            self.sha256 = data.sha256;
+            self.filled_in.insert(Field::Sha256);
+        }
     }
 
     /// `inodeToken`: the objects that carry the same token are hard links
@@ -1931,6 +2098,7 @@ impl FileObject {
     /// Sets `inodeToken`.
     pub fn set_inode_token(&mut self, token: Option<NonZeroU64>) {
         self.inode_token = token;
+        self.stated.put(Features::HARDLINK, token.is_some());
     }
 
     /// `major`: the major number of a device node.
@@ -1941,6 +2109,7 @@ impl FileObject {
     /// Sets `major`.
     pub fn set_major(&mut self, major: Option<u64>) {
         self.major = major;
+        self.state_device();
     }
 
     /// `minor`: the minor number of a device node.
@@ -1951,6 +2120,14 @@ impl FileObject {
     /// Sets `minor`.
     pub fn set_minor(&mut self, minor: Option<u64>) {
         self.minor = minor;
+        self.state_device();
+    }
+
+    /// States the feature `device` where the object has one of the device
+    /// numbers, and takes it back where it has neither.
+    fn state_device(&mut self) {
+        self.stated
+            .put(Features::DEVICE, self.major.is_some() || self.minor.is_some());
     }
 
     /// The `gpt` fields, if the object describes a partition.
@@ -1961,6 +2138,12 @@ impl FileObject {
     /// The `gpt` fields to change in place. Nothing follows from them.
     pub fn gpt_mut(&mut self) -> Option<&mut GptPartition> {
         self.gpt.as_deref_mut()
+    }
+
+    /// The `gpt` fields to change in place, made first where the object
+    /// has none.
+    pub(crate) fn gpt_or_default(&mut self) -> &mut GptPartition {
+        self.gpt.get_or_insert_with(Box::default)
     }
 
     /// Sets the `gpt` fields.
@@ -1992,6 +2175,27 @@ impl FileObject {
     /// Sets `validSinceUSec`, `validUntilUSec` and `validity`.
     pub fn set_validity(&mut self, validity: ValidityWindow) {
         self.validity = validity;
+    }
+
+    /// `validSinceUSec`, `validUntilUSec` and `validity`, to change them in
+    /// place.
+    pub(crate) fn validity_mut(&mut self) -> &mut ValidityWindow {
+        &mut self.validity
+    }
+
+    /// The size and the hash, where a reader filled them in: the marks the
+    /// object keeps itself, without those of its DOS attributes, which
+    /// [`FileObject::dos_flags`] has, and of its inode attributes.
+    pub(crate) fn marks(&self) -> FilledIn {
+        self.filled_in
+    }
+
+    /// Notes the size and the hash as filled in by a reader where `marks`
+    /// has them, and as given where it does not.
+    pub(crate) fn set_marks(&mut self, marks: FilledIn) {
+        self.filled_in = marks;
+        self.stated.put(Features::SIZE, self.has_feature_field(Field::Size));
+        self.stated.put(Features::SHA256, self.has_feature_field(Field::Sha256));
     }
 
     /// What a reader filled in of the object: its size, its hash and its
@@ -2045,6 +2249,7 @@ impl FileObject {
             inode,
             validity,
             filled_in: _,
+            stated: _,
         } = self;
         *name == other.name
             && *inode_type == other.inode_type
@@ -2081,21 +2286,15 @@ impl FileObject {
     /// other than one a reader filled in. `contents` belongs to a feature on
     /// a symbolic link only.
     fn has_feature_field(&self, field: Field) -> bool {
-        let gpt = self.gpt.as_deref();
         match field {
             Field::Contents => self.inode_type == InodeType::Symlink && !self.contents.is_empty(),
-            Field::GptFlagGrowFileSystem => gpt.is_some_and(|gpt| gpt.grow_file_system.is_some()),
-            Field::GptFlagNoAuto => gpt.is_some_and(|gpt| gpt.no_auto.is_some()),
-            Field::GptFlags => gpt.is_some_and(|gpt| gpt.flags.is_some()),
-            Field::GptLabel => gpt.is_some_and(|gpt| gpt.label.is_some()),
-            Field::GptTypeUuid => gpt.is_some_and(|gpt| gpt.type_uuid.is_some()),
-            Field::GptUuid => gpt.is_some_and(|gpt| gpt.uuid.is_some()),
             Field::InodeToken => self.inode_token.is_some(),
             Field::Major => self.major.is_some(),
             Field::Minor => self.minor.is_some(),
             Field::Sha256 => self.sha256.is_some() && !self.filled_in.contains(field),
             Field::Size => self.size.is_some() && !self.filled_in.contains(field),
-            _ => false,
+            // The other fields are those of a partition.
+            _ => self.gpt.as_deref().is_some_and(|gpt| gpt.has_feature_field(field)),
         }
     }
 
@@ -2157,8 +2356,11 @@ impl FileObject {
     /// manifest records them all or the object is not one of its file
     /// objects. What a reader filled in, see [`FilledIn`], does not count.
     pub fn stated_features(&self) -> Features {
-        self.feature_fields()
-            .fold(Features::NONE, |features, (_, feature)| features | feature)
+        let stated = self.stated.0 | self.inode.stated.0;
+        match self.gpt.as_deref() {
+            Some(gpt) => stated | gpt.stated_features(),
+            None => stated,
+        }
     }
 
     /// Takes away the fields of every feature that is not in `features`,
@@ -2174,6 +2376,7 @@ impl FileObject {
             }
         }
         self.dos_flags.retain(DosFlags::recorded_by(features));
+        self.stated.put_flags(&self.dos_flags);
         self.inode.retain_features(features);
     }
 
@@ -2182,10 +2385,29 @@ impl FileObject {
     /// cleared, the file is not read-only if the manifest records
     /// `readOnly`, and it has no extended attributes if the manifest
     /// records them. The `gpt` fields are not filled in, see
-    /// [`GptPartition`].
+    /// [`GptPartition`]. What is filled in states no feature.
     pub(crate) fn fill_in(&mut self, features: Features) {
         self.dos_flags.fill_in(features, self.inode_type);
         self.inode.fill_in(features, self.inode_type);
+    }
+
+    /// What the object says about the DOS attributes: which of them it
+    /// states, which of those are set and which a reader filled in.
+    pub(crate) fn dos_flags(&self) -> FlagStates<DosFlags> {
+        self.dos_flags
+    }
+
+    /// Sets what the object says about the DOS attributes.
+    pub(crate) fn set_dos_flags(&mut self, states: FlagStates<DosFlags>) {
+        self.dos_flags = states;
+        self.stated.put_flags(&self.dos_flags);
+    }
+
+    /// States the DOS attribute `flag` as set or cleared, or as not known,
+    /// see [`FlagStates::put`].
+    pub(crate) fn put_dos_flag(&mut self, flag: DosFlags, state: Option<bool>) {
+        self.dos_flags.put(flag, state);
+        self.stated.put_flags(&self.dos_flags);
     }
 
     /// The field of the first flag the object states that it cannot have:
@@ -2220,7 +2442,7 @@ impl FileObject {
     /// `Some(true)` does: a writer leaves a cleared flag out, and only the
     /// feature makes a missing field mean cleared.
     pub fn set_flag_archive(&mut self, archive: Option<bool>) {
-        self.dos_flags.put(DosFlags::ARCHIVE, archive);
+        self.put_dos_flag(DosFlags::ARCHIVE, archive);
     }
 
     /// `flagHidden`: whether the DOS attribute `ATTR_HIDDEN` is set. None says
@@ -2235,7 +2457,7 @@ impl FileObject {
     /// `Some(true)` does: a writer leaves a cleared flag out, and only the
     /// feature makes a missing field mean cleared.
     pub fn set_flag_hidden(&mut self, hidden: Option<bool>) {
-        self.dos_flags.put(DosFlags::HIDDEN, hidden);
+        self.put_dos_flag(DosFlags::HIDDEN, hidden);
     }
 
     /// `flagSystem`: whether the DOS attribute `ATTR_SYSTEM` is set. None says
@@ -2250,7 +2472,7 @@ impl FileObject {
     /// `Some(true)` does: a writer leaves a cleared flag out, and only the
     /// feature makes a missing field mean cleared.
     pub fn set_flag_system(&mut self, system: Option<bool>) {
-        self.dos_flags.put(DosFlags::SYSTEM, system);
+        self.put_dos_flag(DosFlags::SYSTEM, system);
     }
 }
 
@@ -2403,8 +2625,10 @@ impl RootObject {
     /// manifest records them all or this is not its root file object. What
     /// a reader filled in, see [`FilledIn`], does not count.
     pub fn stated_features(&self) -> Features {
-        self.feature_fields()
-            .fold(Features::NONE, |features, (_, feature)| features | feature)
+        RootObject::FEATURE_FIELDS
+            .into_iter()
+            .filter(|(field, _)| self.has_feature_field(*field))
+            .fold(self.inode.stated.0, |features, (_, feature)| features | feature)
     }
 
     /// What the manifest records: the features the root file object lists
@@ -2511,6 +2735,14 @@ mod tests {
 
     /// Gives an object a field.
     type Give<T> = fn(&mut T);
+
+    /// The features `object` states, gathered from its fields with the
+    /// tables. What the object keeps is held against them.
+    fn stated_by_the_fields(object: &FileObject) -> Features {
+        object
+            .feature_fields()
+            .fold(Features::NONE, |features, (_, feature)| features | feature)
+    }
 
     #[test]
     fn inode_types() {
@@ -2667,18 +2899,18 @@ mod tests {
     fn read_only() {
         let mut inode = InodeAttributes::default();
         assert!(!inode.is_read_only());
-        inode.mode = Some(Mode::new(0o444).unwrap());
+        inode.set_mode(Some(Mode::new(0o444).unwrap()));
         assert!(inode.is_read_only());
-        inode.mode = Some(Mode::new(0o464).unwrap());
+        inode.set_mode(Some(Mode::new(0o464).unwrap()));
         assert!(!inode.is_read_only());
-        inode.read_only = Some(true);
+        inode.set_read_only(Some(true));
         assert!(inode.is_read_only());
-        inode.mode = None;
+        inode.set_mode(None);
         assert!(inode.is_read_only());
-        inode.read_only = Some(false);
+        inode.set_read_only(Some(false));
         assert!(!inode.is_read_only());
         // What readOnly says counts, the false a reader fills in too.
-        inode.mode = Some(Mode::new(0o444).unwrap());
+        inode.set_mode(Some(Mode::new(0o444).unwrap()));
         assert!(!inode.is_read_only());
     }
 
@@ -2880,29 +3112,23 @@ mod tests {
         let partition = |set: Give<GptPartition>| {
             let mut gpt = GptPartition::default();
             set(&mut gpt);
-            Some(Box::new(gpt))
+            Some(gpt)
         };
         let cases: [(Give<FileObject>, Features); 14] = [
-            (|o| o.size = Some(1), Features::SIZE),
-            (|o| o.sha256 = Some(Sha256::EMPTY), Features::SHA256),
-            (|o| o.inode_token = NonZeroU64::new(1), Features::HARDLINK),
-            (|o| o.major = Some(1), Features::DEVICE),
-            (|o| o.minor = Some(1), Features::DEVICE),
-            (
-                |o| o.dos_flags.put(DosFlags::HIDDEN, Some(false)),
-                Features::FLAG_HIDDEN,
-            ),
-            (|o| o.dos_flags.put(DosFlags::SYSTEM, Some(true)), Features::FLAG_SYSTEM),
-            (
-                |o| o.dos_flags.put(DosFlags::ARCHIVE, Some(true)),
-                Features::FLAG_ARCHIVE,
-            ),
-            (|o| o.inode.mode = Some(Mode::new(0o644).unwrap()), Features::MODE),
-            (|o| o.inode.uid = Some(0), Features::UID),
-            (|o| o.inode.user_name = Some("u".into()), Features::USER_NAME),
-            (|o| o.inode.mtime_nsec = Some(0), Features::MTIME),
-            (|o| o.inode.user_xattrs = Some(Box::default()), Features::USER_XATTR),
-            (|o| o.inode.read_only = Some(false), Features::READ_ONLY),
+            (|o| o.set_size(Some(1)), Features::SIZE),
+            (|o| o.set_sha256(Some(Sha256::EMPTY)), Features::SHA256),
+            (|o| o.set_inode_token(NonZeroU64::new(1)), Features::HARDLINK),
+            (|o| o.set_major(Some(1)), Features::DEVICE),
+            (|o| o.set_minor(Some(1)), Features::DEVICE),
+            (|o| o.set_flag_hidden(Some(false)), Features::FLAG_HIDDEN),
+            (|o| o.set_flag_system(Some(true)), Features::FLAG_SYSTEM),
+            (|o| o.set_flag_archive(Some(true)), Features::FLAG_ARCHIVE),
+            (|o| o.inode.set_mode(Mode::new(0o644).ok()), Features::MODE),
+            (|o| o.inode.set_uid(Some(0)), Features::UID),
+            (|o| o.inode.set_user_name(Some("u".into())), Features::USER_NAME),
+            (|o| o.inode.set_mtime_nsec(Some(0)), Features::MTIME),
+            (|o| o.inode.set_user_xattrs(Some(BTreeMap::new())), Features::USER_XATTR),
+            (|o| o.inode.set_read_only(Some(false)), Features::READ_ONLY),
         ];
         for (set, feature) in cases {
             let mut object = FileObject::new(NameBuf::new("f").unwrap());
@@ -2922,30 +3148,35 @@ mod tests {
         ];
         for (set, feature) in partitions {
             let mut object = FileObject::new(NameBuf::new("f").unwrap());
-            object.gpt = partition(set);
+            object.set_gpt(partition(set));
             assert_eq!(object.stated_features(), feature, "{:?}", object);
         }
         let mut object = FileObject::new(NameBuf::new("f").unwrap());
-        (object.inode.gid, object.inode.group_name) = (Some(0), Some("g".into()));
+        object.inode.set_gid(Some(0));
+        object.inode.set_group_name(Some("g".into()));
         assert_eq!(object.stated_features(), Features::GID | Features::GROUP_NAME);
         for &(flag, _, feature) in InodeFlags::FIELDS {
             let mut object = FileObject::new(NameBuf::new("f").unwrap());
-            object.inode.flags.put(flag, Some(true));
+            object.inode.put_flag(flag, Some(true));
             assert_eq!(object.stated_features(), feature, "{:?}", flag);
         }
         // The contents of a symbolic link are its target, which a feature
         // records. Those of other files are not.
         let mut object = FileObject::new(NameBuf::new("f").unwrap());
-        object.contents = vec![ContentsObject::new(ContentsSource::Literal(b"t".to_vec()))];
+        object.put_contents(vec![ContentsObject::new(ContentsSource::Literal(b"t".to_vec()))]);
         assert_eq!(object.stated_features(), Features::NONE);
-        object.inode_type = InodeType::Symlink;
+        object.set_inode_type(InodeType::Symlink);
         assert_eq!(object.stated_features(), Features::SYMLINK);
         // What a reader filled in does not count.
         let mut object = FileObject::new(NameBuf::new("f").unwrap());
-        (object.size, object.sha256) = (Some(0), Some(Sha256::EMPTY));
-        object.filled_in.insert(Field::Size);
+        object.set_size(Some(0));
+        object.set_sha256(Some(Sha256::EMPTY));
+        let mut marks = FilledIn::default();
+        marks.insert(Field::Size);
+        object.set_marks(marks);
         assert_eq!(object.stated_features(), Features::SHA256);
-        object.filled_in.insert(Field::Sha256);
+        marks.insert(Field::Sha256);
+        object.set_marks(marks);
         assert_eq!(object.stated_features(), Features::NONE);
         // The fields of the root file object, its inode attributes among
         // them.
@@ -2955,11 +3186,8 @@ mod tests {
             (|r| r.file_system.label = Some("ESP".into()), Features::FS_LABEL),
             (|r| r.file_system.fat_serial = Some(FatSerial(1)), Features::FAT_SERIAL),
             (|r| r.gpt_disk_uuid = Some(UUID), Features::GPT_DISK_UUID),
-            (|r| r.inode.mtime_nsec = Some(0), Features::MTIME),
-            (
-                |r| r.inode.flags.put(InodeFlags::NO_COW, Some(false)),
-                Features::FLAG_NO_COW,
-            ),
+            (|r| r.inode.set_mtime_nsec(Some(0)), Features::MTIME),
+            (|r| r.inode.set_flag_no_cow(Some(false)), Features::FLAG_NO_COW),
         ];
         for (set, feature) in cases {
             let mut root = RootObject::default();
@@ -2971,6 +3199,458 @@ mod tests {
         let mut root = RootObject::default();
         (root.order, root.features) = (Some(Order::CodePoint), Some(Features::ALL));
         assert_eq!(root.stated_features(), Features::NONE);
+    }
+
+    /// What an object keeps as the features it states is what its fields
+    /// state. Every combination of the fields of the inode attributes, of
+    /// the fields the object has itself and of the fields of a partition is
+    /// given the way a caller gives it: in the order of the table to an
+    /// object that has none of the other fields, and the other way around
+    /// to one that has them all. The object is asked as it is, with what a
+    /// reader fills in for the fields it lacks, and as each field is taken
+    /// away again.
+    #[test]
+    fn keeps_the_features_of_every_combination_of_fields() {
+        const UUID: Uuid = Uuid::new([1; Uuid::SIZE]);
+        /// A field: its feature, how a caller gives it and how it takes it
+        /// away.
+        type Part = (Features, Give<FileObject>, Give<FileObject>);
+        /// Gives the partition of `object` a field.
+        fn partition(object: &mut FileObject, give: Give<GptPartition>) {
+            let mut gpt = object.take_gpt().unwrap_or_default();
+            give(&mut gpt);
+            object.set_gpt(Some(gpt));
+        }
+        /// Takes a field of the partition of `object` away.
+        fn unpartition(object: &mut FileObject, take: Give<GptPartition>) {
+            take(object.gpt_mut().unwrap());
+        }
+        let inode: [Part; 13] = [
+            (
+                Features::MODE,
+                |o| o.inode_mut().set_mode(Mode::new(0o644).ok()),
+                |o| o.inode_mut().set_mode(None),
+            ),
+            (
+                Features::UID,
+                |o| o.inode_mut().set_uid(Some(1)),
+                |o| o.inode_mut().set_uid(None),
+            ),
+            (
+                Features::GID,
+                |o| o.inode_mut().set_gid(Some(2)),
+                |o| o.inode_mut().set_gid(None),
+            ),
+            (
+                Features::USER_NAME,
+                |o| o.inode_mut().set_user_name(Some("u".into())),
+                |o| o.inode_mut().set_user_name(None),
+            ),
+            (
+                Features::GROUP_NAME,
+                |o| o.inode_mut().set_group_name(Some("g".into())),
+                |o| o.inode_mut().set_group_name(None),
+            ),
+            (
+                Features::MTIME,
+                |o| o.inode_mut().set_mtime(UNIX_EPOCH),
+                |o| o.inode_mut().set_mtime_nsec(None),
+            ),
+            (
+                Features::USER_XATTR,
+                |o| drop(o.inode_mut().insert_user_xattr("a", b"b")),
+                |o| o.inode_mut().set_user_xattrs(None),
+            ),
+            (
+                Features::READ_ONLY,
+                |o| o.inode_mut().set_read_only(Some(false)),
+                |o| o.inode_mut().set_read_only(None),
+            ),
+            (
+                Features::FLAG_APPEND_ONLY,
+                |o| o.inode_mut().set_flag_append_only(Some(true)),
+                |o| o.inode_mut().set_flag_append_only(None),
+            ),
+            (
+                Features::FLAG_IMMUTABLE,
+                |o| o.inode_mut().set_flag_immutable(Some(false)),
+                |o| o.inode_mut().set_flag_immutable(None),
+            ),
+            (
+                Features::FLAG_NO_ATIME,
+                |o| o.inode_mut().set_flag_no_atime(Some(true)),
+                |o| o.inode_mut().set_flag_no_atime(None),
+            ),
+            (
+                Features::FLAG_NO_COW,
+                |o| o.inode_mut().set_flag_no_cow(Some(false)),
+                |o| o.inode_mut().set_flag_no_cow(None),
+            ),
+            (
+                Features::FLAG_NO_DUMP,
+                |o| o.inode_mut().set_flag_no_dump(Some(true)),
+                |o| o.inode_mut().set_flag_no_dump(None),
+            ),
+        ];
+        // The contents objects are a field of a feature on a symbolic link
+        // only. What makes the object one is a part of its own, which
+        // belongs to no feature.
+        let own: [Part; 10] = [
+            (Features::SIZE, |o| o.set_size(Some(6)), |o| o.set_size(None)),
+            (
+                Features::SHA256,
+                |o| o.set_sha256(Some(Sha256::digest(b"target"))),
+                |o| o.set_sha256(None),
+            ),
+            (
+                Features::SYMLINK,
+                |o| o.set_contents(vec![ContentsObject::new(ContentsSource::Literal(b"target".to_vec()))]),
+                |o| drop(o.take_contents()),
+            ),
+            (
+                Features::NONE,
+                |o| o.set_inode_type(InodeType::Symlink),
+                |o| o.set_inode_type(InodeType::Regular),
+            ),
+            (
+                Features::HARDLINK,
+                |o| o.set_inode_token(NonZeroU64::new(1)),
+                |o| o.set_inode_token(None),
+            ),
+            (Features::DEVICE, |o| o.set_major(Some(8)), |o| o.set_major(None)),
+            (Features::DEVICE, |o| o.set_minor(Some(1)), |o| o.set_minor(None)),
+            (
+                Features::FLAG_ARCHIVE,
+                |o| o.set_flag_archive(Some(true)),
+                |o| o.set_flag_archive(None),
+            ),
+            (
+                Features::FLAG_HIDDEN,
+                |o| o.set_flag_hidden(Some(false)),
+                |o| o.set_flag_hidden(None),
+            ),
+            (
+                Features::FLAG_SYSTEM,
+                |o| o.set_flag_system(Some(true)),
+                |o| o.set_flag_system(None),
+            ),
+        ];
+        let partitions: [Part; 6] = [
+            (
+                Features::GPT_LABEL,
+                |o| partition(o, |gpt| gpt.set_label(Some("esp".into()))),
+                |o| unpartition(o, |gpt| gpt.set_label(None)),
+            ),
+            (
+                Features::GPT_UUID,
+                |o| partition(o, |gpt| gpt.set_uuid(Some(UUID))),
+                |o| unpartition(o, |gpt| gpt.set_uuid(None)),
+            ),
+            (
+                Features::GPT_TYPE_UUID,
+                |o| partition(o, |gpt| gpt.set_type_uuid(Some(UUID))),
+                |o| unpartition(o, |gpt| gpt.set_type_uuid(None)),
+            ),
+            (
+                Features::GPT_FLAGS,
+                |o| partition(o, |gpt| gpt.set_flags(Some(0))),
+                |o| unpartition(o, |gpt| gpt.set_flags(None)),
+            ),
+            (
+                Features::GPT_FLAG_NO_AUTO,
+                |o| partition(o, |gpt| gpt.set_no_auto(Some(false))),
+                |o| unpartition(o, |gpt| gpt.set_no_auto(None)),
+            ),
+            (
+                Features::GPT_FLAG_GROW_FILE_SYSTEM,
+                |o| partition(o, |gpt| gpt.set_grow_file_system(Some(true))),
+                |o| unpartition(o, |gpt| gpt.set_grow_file_system(None)),
+            ),
+        ];
+        // One table of them all, with a bit for each in what is given.
+        let fields: Vec<Part> = [&inode[..], &own[..], &partitions[..]].concat();
+        let parts = [
+            0..inode.len(),
+            inode.len()..inode.len() + own.len(),
+            inode.len() + own.len()..fields.len(),
+        ];
+        let bit = |feature: Features| 1 << fields.iter().position(|part| part.0 == feature).unwrap();
+        let (contents, symlink): (usize, usize) = (bit(Features::SYMLINK), bit(Features::NONE));
+        // Every feature a file object has a field of is in the table.
+        let every = fields.iter().fold(Features::NONE, |every, part| every | part.0);
+        let of_the_root = RootObject::FEATURE_FIELDS
+            .iter()
+            .fold(Features::NONE, |every, (_, feature)| every | *feature);
+        assert_eq!(every, Features::ALL.without(of_the_root));
+        // The features the fields `given` state.
+        let stated = |given: usize| {
+            fields
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| given & (1 << index) != 0)
+                .filter(|(index, _)| 1 << index != contents || given & symlink != 0)
+                .fold(Features::NONE, |stated, (_, part)| stated | part.0)
+        };
+        let check = |object: &FileObject, given: usize| {
+            assert_eq!(object.stated_features(), stated(given), "{:#x}: {:?}", given, object);
+            assert_eq!(object.stated_features(), stated_by_the_fields(object), "{:#x}", given);
+        };
+        // Miri runs the tests of this file too, and takes long for every
+        // object: there it gets every 61st combination of each part.
+        let stride = if cfg!(miri) { 61 } else { 1 };
+        for part in parts {
+            let own = ((1 << part.len()) - 1) << part.start;
+            let others = ((1 << fields.len()) - 1) & !own;
+            for combination in (0..1 << part.len()).step_by(stride) {
+                for rest in [0, others] {
+                    let mut given: usize = rest | (combination << part.start);
+                    let mut object = FileObject::new(NameBuf::new("f").unwrap());
+                    // The type of a symbolic link comes after its target
+                    // the one way and before it the other.
+                    let mut order: Vec<usize> = (0..fields.len()).collect();
+                    if rest != 0 {
+                        order.reverse();
+                    }
+                    for index in order {
+                        if given & (1 << index) != 0 {
+                            fields[index].1(&mut object);
+                        }
+                    }
+                    check(&object, given);
+                    // What a reader fills in states nothing.
+                    object.fill_in(Features::ALL);
+                    object.fill_in_data(SizeAndHash {
+                        size: Some(6),
+                        sha256: Some(Sha256::digest(b"target")),
+                    });
+                    check(&object, given);
+                    assert_eq!(object.clone(), object);
+                    for index in part.clone() {
+                        if given & (1 << index) != 0 {
+                            fields[index].2(&mut object);
+                            given &= !(1 << index);
+                            check(&object, given);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The features an object keeps stay those of its fields through any
+    /// sequence of calls that change it: the setters and takers of a file
+    /// object, of its inode attributes and of a partition, what a reader,
+    /// a walk and the manifest builder set and fill in, retain_features(),
+    /// fill_in(), a part that is put in whole and a clone. The calls are
+    /// the same every time.
+    #[test]
+    fn keeps_the_features_through_any_sequence_of_calls() {
+        const TYPES: [InodeType; 7] = [
+            InodeType::Regular,
+            InodeType::Directory,
+            InodeType::Symlink,
+            InodeType::Fifo,
+            InodeType::CharDevice,
+            InodeType::BlockDevice,
+            InodeType::Socket,
+        ];
+        const STATES: [Option<bool>; 3] = [None, Some(false), Some(true)];
+        const UUID: Uuid = Uuid::new([1; Uuid::SIZE]);
+        /// What a call draws on: the numbers of xorshift64, which are the
+        /// same every time.
+        struct Numbers(u64);
+        impl Numbers {
+            /// The next number, below `below`.
+            fn below(&mut self, below: usize) -> usize {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                (self.0 % below as u64) as usize
+            }
+            /// One of two.
+            fn some(&mut self) -> bool {
+                self.below(2) == 0
+            }
+            /// A value, or none where a setter is to take one away.
+            fn value<T>(&mut self, value: T) -> Option<T> {
+                (self.below(3) != 0).then_some(value)
+            }
+            /// A state of a flag, or none.
+            fn flag(&mut self) -> Option<bool> {
+                STATES[self.below(STATES.len())]
+            }
+            /// Some of the features.
+            fn features(&mut self) -> Features {
+                Features::ALL
+                    .names()
+                    .map(|name| name.parse().unwrap())
+                    .filter(|_| self.some())
+                    .fold(Features::NONE, |features, feature: Features| features | feature)
+            }
+            /// What an object says about the flags of one kind: some
+            /// given, some filled in.
+            fn states<F: FlagSet>(&mut self) -> FlagStates<F> {
+                let mut states = FlagStates::default();
+                for &(flag, _, feature) in F::FIELDS {
+                    match self.flag() {
+                        Some(set) => states.put(flag, self.value(set)),
+                        None => states.fill_in(feature, InodeType::Regular),
+                    }
+                }
+                states
+            }
+            /// Some of the marks of `fields`.
+            fn marks(&mut self, fields: [Field; 2]) -> FilledIn {
+                let mut marks = FilledIn::default();
+                for field in fields {
+                    if self.some() {
+                        marks.insert(field);
+                    }
+                }
+                marks
+            }
+            /// A target of a symbolic link, or no contents objects.
+            fn contents(&mut self) -> Vec<ContentsObject> {
+                let target = ContentsObject::new(ContentsSource::Literal(b"t".to_vec()));
+                self.value(target).into_iter().collect()
+            }
+        }
+        /// Changes the partition of `object`, where it has one.
+        fn partition(object: &mut FileObject, change: impl FnOnce(&mut GptPartition)) {
+            if let Some(gpt) = object.gpt_mut() {
+                change(gpt);
+            }
+        }
+        type Call = fn(&mut FileObject, &mut Numbers);
+        let calls: [Call; 55] = [
+            // What a caller calls of a file object.
+            |o, n| o.set_inode_type(TYPES[n.below(TYPES.len())]),
+            |o, n| o.set_size(n.value(1)),
+            |o, n| o.set_sha256(n.value(Sha256::digest(b"t"))),
+            |o, n| o.set_contents(n.contents()),
+            |o, _| drop(o.take_contents()),
+            |o, n| o.set_inode_token(n.value(NonZeroU64::MIN)),
+            |o, n| o.set_major(n.value(1)),
+            |o, n| o.set_minor(n.value(1)),
+            |o, n| o.set_gpt(n.value(GptPartition::default())),
+            |o, _| drop(o.take_gpt()),
+            |o, n| o.set_flag_archive(n.flag()),
+            |o, n| o.set_flag_hidden(n.flag()),
+            |o, n| o.set_flag_system(n.flag()),
+            |o, n| o.retain_features(n.features()),
+            |o, _| o.set_name(NameBuf::new("g").unwrap()),
+            |o, n| {
+                o.set_validity(ValidityWindow {
+                    since_usec: n.below(2) as u64,
+                    ..ValidityWindow::default()
+                })
+            },
+            |o, _| *o = o.clone(),
+            // Of its partition, where it has one.
+            |o, n| partition(o, |gpt| gpt.set_label(n.value("l".into()))),
+            |o, n| partition(o, |gpt| gpt.set_uuid(n.value(UUID))),
+            |o, n| partition(o, |gpt| gpt.set_type_uuid(n.value(UUID))),
+            |o, n| partition(o, |gpt| gpt.set_flags(n.value(0))),
+            |o, n| partition(o, |gpt| gpt.set_no_auto(n.flag())),
+            |o, n| partition(o, |gpt| gpt.set_grow_file_system(n.flag())),
+            // Of its inode attributes.
+            |o, n| o.inode_mut().set_mode(n.value(Mode::from_st_mode(0o644))),
+            |o, n| o.inode_mut().set_uid(n.value(1)),
+            |o, n| o.inode_mut().set_gid(n.value(1)),
+            |o, n| o.inode_mut().set_user_name(n.value("u".into())),
+            |o, n| o.inode_mut().set_group_name(n.value("g".into())),
+            |o, n| o.inode_mut().set_mtime_nsec(n.value(1)),
+            // A time before the epoch leaves the attributes without one.
+            |o, n| {
+                let time = [UNIX_EPOCH, UNIX_EPOCH - Duration::from_secs(1)][n.below(2)];
+                o.inode_mut().set_mtime(time);
+            },
+            |o, n| o.inode_mut().set_user_xattrs(n.value(BTreeMap::new())),
+            |o, _| drop(o.inode_mut().insert_user_xattr("a", b"v")),
+            |o, _| drop(o.inode_mut().remove_user_xattr("a")),
+            |o, n| o.inode_mut().set_read_only(n.flag()),
+            |o, n| o.inode_mut().set_flag_append_only(n.flag()),
+            |o, n| o.inode_mut().set_flag_immutable(n.flag()),
+            |o, n| o.inode_mut().set_flag_no_atime(n.flag()),
+            |o, n| o.inode_mut().set_flag_no_cow(n.flag()),
+            |o, n| o.inode_mut().set_flag_no_dump(n.flag()),
+            // Inode attributes that are put in whole bring their own.
+            |o, n| {
+                let mut inode = InodeAttributes::default();
+                inode.set_uid(n.value(2));
+                inode.set_flag_no_dump(n.flag());
+                *o.inode_mut() = inode;
+            },
+            // What a reader, a walk and the manifest builder call.
+            |o, n| o.fill_in(n.features()),
+            |o, n| o.put_contents(n.contents()),
+            |o, n| {
+                if let Some(contents) = o.contents_mut().first_mut() {
+                    contents.set_offset(n.below(2) as u64);
+                }
+            },
+            |o, n| {
+                o.fill_in_data(SizeAndHash {
+                    size: n.value(1),
+                    sha256: n.value(Sha256::digest(b"t")),
+                })
+            },
+            |o, _| o.fill_in_from_contents(),
+            |o, n| o.set_dos_flags(n.states()),
+            |o, n| o.inode_mut().set_flags(n.states()),
+            |o, n| o.set_marks(n.marks([Field::Size, Field::Sha256])),
+            |o, n| {
+                o.inode_mut()
+                    .set_marks(n.marks([Field::ReadOnly, Field::ExtendedAttributes]))
+            },
+            |o, n| o.gpt_or_default().set_flags(n.value(0)),
+            |o, n| o.validity_mut().set_since_usec(n.below(2) as u64),
+            // The types that a target counts on and does not, the size and
+            // the target itself, once more each: they are called most.
+            |o, _| o.set_inode_type(InodeType::Symlink),
+            |o, _| o.set_inode_type(InodeType::Regular),
+            |o, _| o.set_size(Some(1)),
+            |o, _| o.set_contents(vec![ContentsObject::new(ContentsSource::Literal(b"t".to_vec()))]),
+        ];
+        // Miri runs the tests of this file too, and takes long for every
+        // call.
+        let (objects, calls_of_each) = if cfg!(miri) { (4, 100) } else { (400, 250) };
+        let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
+        let mut count = 0;
+        for _ in 0..objects {
+            let mut object = FileObject::new(NameBuf::new("f").unwrap());
+            for _ in 0..calls_of_each {
+                let call = numbers.below(calls.len());
+                calls[call](&mut object, &mut numbers);
+                count += 1;
+                assert_eq!(
+                    object.stated_features(),
+                    stated_by_the_fields(&object),
+                    "after {} calls, the last one call {}: {:?}",
+                    count,
+                    call,
+                    object
+                );
+                // A root file object with these inode attributes states
+                // the same for them, and is asked for its own fields.
+                let mut root = RootObject::default();
+                *root.inode_mut() = object.inode().clone();
+                root.file_system_mut().set_uuid(numbers.value(UUID));
+                root.file_system_mut().set_label(numbers.value("l".into()));
+                root.file_system_mut().set_fat_serial(numbers.value(FatSerial::new(1)));
+                root.set_gpt_disk_uuid(numbers.value(UUID));
+                let by_the_fields = root
+                    .feature_fields()
+                    .fold(Features::NONE, |features, (_, feature)| features | feature);
+                assert_eq!(
+                    root.stated_features(),
+                    by_the_fields,
+                    "after {} calls: {:?}",
+                    count,
+                    root
+                );
+            }
+        }
     }
 
     /// retain_features() leaves an object that has every field with the
@@ -3089,8 +3769,8 @@ mod tests {
         let mut object = full.clone();
         object.retain_features(Features::NONE);
         let mut bare = FileObject::new(full.name().to_owned());
-        bare.validity = full.validity;
-        bare.contents = full.contents.clone();
+        bare.set_validity(full.validity);
+        bare.put_contents(full.contents.clone());
         assert_eq!(object, bare);
         assert_eq!(
             (object.contents().len(), object.validity().state()),
@@ -3098,7 +3778,7 @@ mod tests {
         );
         let mut link = FileObject::new(NameBuf::new("l").unwrap());
         link.set_inode_type(InodeType::Symlink);
-        link.contents = vec![ContentsObject::new(ContentsSource::Literal(b"target".to_vec()))];
+        link.put_contents(vec![ContentsObject::new(ContentsSource::Literal(b"target".to_vec()))]);
         let mut kept = link.clone();
         kept.retain_features(Features::SYMLINK);
         assert_eq!(kept, link);
@@ -3511,6 +4191,18 @@ mod tests {
                 filled: InodeFlags::default(),
             },
             filled_in: FilledIn::default(),
+            stated: StatedFeatures(
+                Features::MODE
+                    | Features::UID
+                    | Features::GID
+                    | Features::USER_NAME
+                    | Features::GROUP_NAME
+                    | Features::MTIME
+                    | Features::USER_XATTR
+                    | Features::READ_ONLY
+                    | Features::FLAG_IMMUTABLE
+                    | Features::FLAG_NO_DUMP,
+            ),
         };
         let object = FileObject {
             name: NameBuf::new("f").unwrap(),
@@ -3530,7 +4222,10 @@ mod tests {
             inode: inode.clone(),
             validity: ValidityWindow::default(),
             filled_in: FilledIn::default(),
+            stated: StatedFeatures(Features::SIZE | Features::SHA256 | Features::HARDLINK | Features::FLAG_HIDDEN),
         };
+        // The features the literals name are those of their fields.
+        assert_eq!(object.stated_features(), stated_by_the_fields(&object));
         let root = RootObject {
             inode: inode.clone(),
             file_system: FileSystemIdentity::default(),
@@ -3556,36 +4251,36 @@ mod tests {
         each_differs(
             &inode,
             &[
-                |i| i.mode = None,
-                |i| i.uid = None,
-                |i| i.gid = None,
-                |i| i.user_name = None,
-                |i| i.group_name = None,
-                |i| i.mtime_nsec = None,
-                |i| i.user_xattrs = None,
-                |i| i.read_only = None,
+                |i| i.set_mode(None),
+                |i| i.set_uid(None),
+                |i| i.set_gid(None),
+                |i| i.set_user_name(None),
+                |i| i.set_group_name(None),
+                |i| i.set_mtime_nsec(None),
+                |i| i.set_user_xattrs(None),
+                |i| i.set_read_only(None),
                 // A flag not known any more, and one set instead of cleared.
-                |i| i.flags.put(InodeFlags::NO_DUMP, None),
-                |i| i.flags.put(InodeFlags::NO_DUMP, Some(true)),
+                |i| i.set_flag_no_dump(None),
+                |i| i.set_flag_no_dump(Some(true)),
             ],
             InodeAttributes::eq_ignore_filled_in,
         );
         each_differs(
             &object,
             &[
-                |o| o.name = NameBuf::new("g").unwrap(),
-                |o| o.inode_type = InodeType::Symlink,
-                |o| o.size = None,
-                |o| o.sha256 = None,
-                |o| o.contents.clear(),
-                |o| o.contents[0].offset = 1,
-                |o| o.inode_token = None,
-                |o| o.major = Some(1),
-                |o| o.minor = Some(1),
-                |o| o.gpt = Some(Box::default()),
-                |o| o.dos_flags.put(DosFlags::HIDDEN, None),
-                |o| o.dos_flags.put(DosFlags::HIDDEN, Some(true)),
-                |o| o.inode.uid = None,
+                |o| o.set_name(NameBuf::new("g").unwrap()),
+                |o| o.set_inode_type(InodeType::Symlink),
+                |o| o.set_size(None),
+                |o| o.set_sha256(None),
+                |o| o.put_contents(Vec::new()),
+                |o| o.contents_mut()[0].offset = 1,
+                |o| o.set_inode_token(None),
+                |o| o.set_major(Some(1)),
+                |o| o.set_minor(Some(1)),
+                |o| o.set_gpt(Some(GptPartition::default())),
+                |o| o.set_flag_hidden(None),
+                |o| o.set_flag_hidden(Some(true)),
+                |o| o.inode.set_uid(None),
                 |o| o.validity.state = Validity::Revoked,
             ],
             FileObject::eq_ignore_filled_in,
@@ -3593,7 +4288,7 @@ mod tests {
         each_differs(
             &root,
             &[
-                |r| r.inode.uid = None,
+                |r| r.inode.set_uid(None),
                 |r| r.file_system.label = Some("ESP".into()),
                 |r| r.gpt_disk_uuid = Some(Uuid::new([1; Uuid::SIZE])),
                 |r| r.order = Some(Order::CodePoint),
@@ -3607,21 +4302,25 @@ mod tests {
         let mut filled = contents.clone();
         filled.filled_in.insert(Field::EncodedSize);
         assert!(filled.eq_ignore_filled_in(&contents) && filled != contents);
+        let (mut read_only, mut xattrs) = (FilledIn::default(), FilledIn::default());
+        read_only.insert(Field::ReadOnly);
+        xattrs.insert(Field::ExtendedAttributes);
         let (mut filled, mut set) = (inode.clone(), inode.clone());
-        filled.filled_in.insert(Field::ReadOnly);
-        filled.filled_in.insert(Field::ExtendedAttributes);
-        filled.flags.fill_in(Features::FLAG_NO_COW, InodeType::Regular);
+        filled.set_marks(read_only.union(xattrs));
+        filled.fill_in(Features::FLAG_NO_COW, InodeType::Regular);
         set.set_flag_no_cow(Some(false));
         assert!(filled.eq_ignore_filled_in(&set) && filled != set);
         let (mut filled, mut set) = (object.clone(), object.clone());
-        filled.filled_in.insert(Field::Size);
+        let mut size = FilledIn::default();
+        size.insert(Field::Size);
+        filled.set_marks(size);
         filled.contents[0].filled_in.insert(Field::OriginalSize);
-        filled.inode.filled_in.insert(Field::ReadOnly);
-        filled.dos_flags.fill_in(Features::FLAG_ARCHIVE, InodeType::Regular);
+        filled.inode.set_marks(read_only);
+        filled.fill_in(Features::FLAG_ARCHIVE);
         set.set_flag_archive(Some(false));
         assert!(filled.eq_ignore_filled_in(&set) && filled != set);
         let mut filled = root.clone();
-        filled.inode.filled_in.insert(Field::ExtendedAttributes);
+        filled.inode.set_marks(xattrs);
         assert!(filled.eq_ignore_filled_in(&root) && filled != root);
     }
 }

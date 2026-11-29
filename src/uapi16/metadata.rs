@@ -29,32 +29,33 @@ impl FileObject {
     ///
     /// [`RootObject::recorded_features`]: crate::RootObject::recorded_features
     pub fn from_metadata(name: NameBuf, meta: &Metadata, features: Features) -> Result<FileObject, UnknownInodeType> {
+        let inode_type = InodeType::try_from(meta.file_type())?;
         let mut object = FileObject::new(name);
-        object.inode_type = InodeType::try_from(meta.file_type())?;
-        let inode = &mut object.inode;
-        if features.contains(Features::MODE) && object.inode_type != InodeType::Symlink {
-            inode.mode = Some(Mode::from_st_mode(meta.mode()));
+        object.set_inode_type(inode_type);
+        let inode = object.inode_mut();
+        if features.contains(Features::MODE) && inode_type != InodeType::Symlink {
+            inode.set_mode(Some(Mode::from_st_mode(meta.mode())));
         }
         // A manifest can't record the two IDs that stand for no ID, and a
         // writer refuses them.
         if features.contains(Features::UID) {
-            inode.uid = Some(meta.uid()).filter(|&uid| FileObject::is_valid_id(uid));
+            inode.set_uid(Some(meta.uid()).filter(|&uid| FileObject::is_valid_id(uid)));
         }
         if features.contains(Features::GID) {
-            inode.gid = Some(meta.gid()).filter(|&gid| FileObject::is_valid_id(gid));
+            inode.set_gid(Some(meta.gid()).filter(|&gid| FileObject::is_valid_id(gid)));
         }
         if features.contains(Features::MTIME) {
             if let Ok(time) = meta.modified() {
                 inode.set_mtime(time);
             }
         }
-        if features.contains(Features::SIZE) && object.inode_type == InodeType::Regular {
-            object.size = Some(meta.len());
+        if features.contains(Features::SIZE) && inode_type == InodeType::Regular {
+            object.set_size(Some(meta.len()));
         }
-        if features.contains(Features::DEVICE) && object.inode_type.is_device() {
+        if features.contains(Features::DEVICE) && inode_type.is_device() {
             let device = meta.rdev();
-            object.major = Some(u64::from(rustix::fs::major(device)));
-            object.minor = Some(u64::from(rustix::fs::minor(device)));
+            object.set_major(Some(u64::from(rustix::fs::major(device))));
+            object.set_minor(Some(u64::from(rustix::fs::minor(device))));
         }
         Ok(object)
     }
@@ -105,13 +106,11 @@ mod tests {
                 let mut object = FileObject::from_metadata(NameBuf::new(*name).unwrap(), &meta, features).unwrap();
                 assert_eq!(object.inode_type(), *inode_type, "{}", name);
                 let has = |feature: Features| features.contains(feature);
-                let mut inode = InodeAttributes {
-                    mode: (has(Features::MODE) && *inode_type != InodeType::Symlink)
-                        .then(|| Mode::from_st_mode(meta.mode())),
-                    uid: has(Features::UID).then(|| meta.uid()),
-                    gid: has(Features::GID).then(|| meta.gid()),
-                    ..InodeAttributes::default()
-                };
+                let mut inode = InodeAttributes::default();
+                let mode = has(Features::MODE) && *inode_type != InodeType::Symlink;
+                inode.set_mode(mode.then(|| Mode::from_st_mode(meta.mode())));
+                inode.set_uid(has(Features::UID).then(|| meta.uid()));
+                inode.set_gid(has(Features::GID).then(|| meta.gid()));
                 if has(Features::MTIME) {
                     inode.set_mtime(meta.modified().unwrap());
                 }
@@ -224,12 +223,12 @@ mod tests {
             let name = NameBuf::new("file").unwrap();
             let object = FileObject::from_metadata(name, &meta, features).unwrap();
             assert_eq!(
-                (object.inode().uid, object.inode().gid),
+                (object.inode().uid(), object.inode().gid()),
                 (kept(meta.uid()), kept(meta.gid()))
             );
             // What a manifest can record of the file is there.
             let all = features == Features::ALL;
-            assert_eq!(object.inode().mode.is_some(), all);
+            assert_eq!(object.inode().mode().is_some(), all);
             assert_eq!(object.size(), all.then_some(5));
             let mut root = RootObject::default();
             root.set_features(Some(features));
@@ -241,10 +240,10 @@ mod tests {
                     continue;
                 }
                 let mut refused = object.clone();
-                refused.name = NameBuf::new("refused").unwrap();
+                refused.set_name(NameBuf::new("refused").unwrap());
                 match field {
-                    Field::Uid => refused.inode.uid = Some(meta.uid()),
-                    _ => refused.inode.gid = Some(meta.gid()),
+                    Field::Uid => refused.inode_mut().set_uid(Some(meta.uid())),
+                    _ => refused.inode_mut().set_gid(Some(meta.gid())),
                 }
                 let e = writer.file(&refused).unwrap_err();
                 assert_eq!(
@@ -267,10 +266,10 @@ mod tests {
                 continue;
             }
             let mut refused = object.clone();
-            refused.name = NameBuf::new("refused").unwrap();
+            refused.set_name(NameBuf::new("refused").unwrap());
             match field {
-                Field::Uid => refused.inode.uid = Some(left_out),
-                _ => refused.inode.gid = Some(left_out),
+                Field::Uid => refused.inode_mut().set_uid(Some(left_out)),
+                _ => refused.inode_mut().set_gid(Some(left_out)),
             }
             let e = writer.add_object(&refused).unwrap_err();
             assert_eq!(

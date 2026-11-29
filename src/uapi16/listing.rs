@@ -214,7 +214,7 @@ impl Added {
     fn name(&self) -> &Name {
         match self {
             Added::Root(_) => Name::ROOT,
-            Added::File(object, _) => &object.name,
+            Added::File(object, _) => object.name(),
         }
     }
 
@@ -222,7 +222,7 @@ impl Added {
     fn is_directory(&self) -> bool {
         match self {
             Added::Root(_) => true,
-            Added::File(object, _) => object.inode_type == InodeType::Directory,
+            Added::File(object, _) => object.inode_type() == InodeType::Directory,
         }
     }
 
@@ -244,7 +244,7 @@ impl Added {
         let same = match (&self, &later) {
             (Added::File(first, Some(one)), Added::File(second, Some(other))) => {
                 if first != second {
-                    return Err(Failure::Changed.into_error(&first.name));
+                    return Err(Failure::Changed.into_error(first.name()));
                 }
                 // A file that got or lost a name between the two has the
                 // key of its inode in one of them only. That one stays, so
@@ -351,12 +351,12 @@ impl Listing {
     /// a reader finds first, which can be another one for an object with
     /// several.
     fn check(object: &FileObject) -> Result<(), Error> {
-        let name = &object.name;
+        let name = object.name();
         if name.is_root() {
             let message = "a file object has no name".to_owned();
             return Err(Error::manifest(Problem::NoName, message).at(Field::Name));
         }
-        if object.contents.len() > MAX_CONTENTS {
+        if object.contents().len() > MAX_CONTENTS {
             return Err(Error::too_many_contents(Subject(name)).named(name.as_str()));
         }
         Ok(())
@@ -443,10 +443,10 @@ impl Listing {
         status: &Status,
         data: Option<Sha256>,
     ) -> Result<(), Error> {
-        let name = &object.name;
-        debug_assert!(object.inode_token.is_none(), "the listing hands out the tokens");
+        let name = object.name();
+        debug_assert!(object.inode_token().is_none(), "the listing hands out the tokens");
         Listing::check(object)?;
-        if object.inode_type == InodeType::Directory {
+        if object.inode_type() == InodeType::Directory {
             self.fill(name, 0, |record| object.to_record(record))?;
             return self.push(name);
         }
@@ -454,7 +454,7 @@ impl Listing {
         let key = linked.then_some(GroupKey::Walked(status.identity));
         // The sizes of the regular files are counted, and an object has
         // none where the manifest records no sizes.
-        let sizeless = object.inode_type == InodeType::Regular && object.size.is_none();
+        let sizeless = object.inode_type() == InodeType::Regular && object.size().is_none();
         let size = sizeless.then_some(status.size);
         let marks = [(key.is_some(), LINKED), (size.is_some(), SIZED)];
         let marks = marks
@@ -472,7 +472,7 @@ impl Listing {
         })?;
         if let Some(key) = &key {
             // The hash is in the object where the manifest records it.
-            let likeness = Likeness::walked(Seen::of(status), data.or(object.sha256), object);
+            let likeness = Likeness::walked(Seen::of(status), data.or(object.sha256()), object);
             let noted = self.links.note(&mut self.scratch, key, name, &likeness)?;
             noted.check(name)?;
         }
@@ -491,11 +491,14 @@ impl Listing {
     /// together first, which refuses an object that is far too large
     /// without writing its record out in full.
     pub(crate) fn add_given(&mut self, object: &FileObject) -> Result<(), Error> {
-        let name = &object.name;
+        let name = object.name();
         Listing::check(object)?;
         self.fill(name, 0, |record| object.to_record(record))?;
         object.check_alone(self.features, self.order)?;
-        if let Some(token) = object.inode_token.filter(|_| object.inode_type != InodeType::Directory) {
+        if let Some(token) = object
+            .inode_token()
+            .filter(|_| object.inode_type() != InodeType::Directory)
+        {
             let key = GroupKey::Given(token);
             match self
                 .links
@@ -740,13 +743,13 @@ impl Writing {
     /// Appends the record of `object`, whose directory went out.
     fn put(&mut self, object: FileObject, text: &mut String) -> Result<(), Error> {
         self.encoder(text)?.file(&object, text)?;
-        match object.inode_type {
+        match object.inode_type() {
             InodeType::Regular => self.totals.files += 1,
             InodeType::Directory => self.totals.directories += 1,
             _ => self.totals.others += 1,
         }
-        self.last_is_directory = object.inode_type == InodeType::Directory;
-        self.last = object.name;
+        self.last_is_directory = object.inode_type() == InodeType::Directory;
+        self.last = object.into_name();
         Ok(())
     }
 
@@ -767,25 +770,25 @@ impl Writing {
             Added::File(object, walked) => (object, walked),
         };
         self.encoder(text)?;
-        if let Some(parent) = self.missing_parent(&object.name)? {
+        if let Some(parent) = self.missing_parent(object.name())? {
             self.next = Some(Added::File(object, walked));
             self.make_up(&parent, SAID_BY_ABSENCE)?;
             let mut directory = FileObject::new(parent);
-            directory.inode_type = InodeType::Directory;
+            directory.set_inode_type(InodeType::Directory);
             return self.put(directory, text);
         }
         let key = match &walked {
             Some(walked) => walked.key,
-            None if object.inode_type == InodeType::Directory => None,
-            None => object.inode_token.map(GroupKey::Given),
+            None if object.inode_type() == InodeType::Directory => None,
+            None => object.inode_token().map(GroupKey::Given),
         };
         if let Some(key) = key {
-            object.inode_token = Some(self.links.token(&mut self.scratch, &key)?);
+            object.set_inode_token(Some(self.links.token(&mut self.scratch, &key)?));
         }
-        if object.inode_type == InodeType::Regular {
+        if object.inode_type() == InodeType::Regular {
             // What its object says, or else what statx() said of a file
             // of a tree.
-            let size = object.size.or(walked.and_then(|walked| walked.size));
+            let size = object.size().or(walked.and_then(|walked| walked.size));
             self.totals.bytes = self.totals.bytes.saturating_add(size.unwrap_or_default());
         }
         self.put(*object, text)
@@ -936,9 +939,9 @@ mod tests {
         let mut status = status(FileType::RegularFile, inode, nlink);
         status.size = data.len() as u64;
         let mut object = FileObject::new(name(file_name));
-        object.size = Some(status.size);
-        object.sha256 = Some(Sha256::digest(data));
-        object.inode.mode = Some(status.mode);
+        object.set_size(Some(status.size));
+        object.set_sha256(Some(Sha256::digest(data)));
+        object.inode_mut().set_mode(Some(status.mode));
         Add::Walked(Box::new(object), status, object_hash(data))
     }
 
@@ -953,8 +956,8 @@ mod tests {
         let mut status = status(FileType::Directory, inode, 2);
         status.mode = Mode::from_st_mode(mode);
         let mut object = FileObject::new(name(directory_name));
-        object.inode_type = InodeType::Directory;
-        object.inode.mode = Some(status.mode);
+        object.set_inode_type(InodeType::Directory);
+        object.inode_mut().set_mode(Some(status.mode));
         Add::Walked(Box::new(object), status, None)
     }
 
@@ -963,9 +966,9 @@ mod tests {
         let mut status = status(FileType::Symlink, inode, 1);
         status.size = target.len() as u64;
         let mut object = FileObject::new(name(link_name));
-        object.inode_type = InodeType::Symlink;
-        object.size = Some(status.size);
-        object.contents = vec![ContentsObject::new(ContentsSource::Literal(target.into()))];
+        object.set_inode_type(InodeType::Symlink);
+        object.set_size(Some(status.size));
+        object.put_contents(vec![ContentsObject::new(ContentsSource::Literal(target.into()))]);
         Add::Walked(Box::new(object), status, None)
     }
 
@@ -973,15 +976,15 @@ mod tests {
     /// `token` if it has one.
     fn given(given_name: &str, token: u64) -> Add {
         let mut object = FileObject::new(name(given_name));
-        object.size = Some(3);
-        object.inode_token = NonZeroU64::new(token);
+        object.set_size(Some(3));
+        object.set_inode_token(NonZeroU64::new(token));
         Add::Given(Box::new(object))
     }
 
     /// The root of a tree with the mode `mode`.
     fn root(mode: u32) -> Add {
         let mut root = RootObject::default();
-        root.inode.mode = Some(Mode::from_st_mode(mode));
+        root.inode.set_mode(Some(Mode::from_st_mode(mode)));
         Add::Root(Box::new(root))
     }
 
@@ -992,14 +995,14 @@ mod tests {
             panic!("{:?}", add);
         };
         let mut object = (**object).clone();
-        object.inode_token = NonZeroU64::new(token);
+        object.set_inode_token(NonZeroU64::new(token));
         object
     }
 
     /// A plain directory, as the manifest has one that was made up.
     fn plain(directory_name: &str) -> FileObject {
         let mut object = FileObject::new(name(directory_name));
-        object.inode_type = InodeType::Directory;
+        object.set_inode_type(InodeType::Directory);
         object
     }
 
@@ -1535,7 +1538,7 @@ mod tests {
             let Add::Given(mut other) = given("g2", 5) else {
                 unreachable!()
             };
-            other.size = Some(4);
+            other.set_size(Some(4));
             let e = listing.add_given(&other).unwrap_err();
             assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::HardlinkMismatch));
             assert_eq!((e.name(), e.hardlink_name()), (Some("g2"), Some("g1")));
@@ -1600,7 +1603,7 @@ mod tests {
         let Add::Walked(mut object, status, data) = file("n", b"data", 40, 1) else {
             unreachable!()
         };
-        object.inode.mode = Some(Mode::from_st_mode(0o600));
+        object.inode_mut().set_mode(Some(Mode::from_st_mode(0o600)));
         assert_eq!(
             kind(&[file("n", b"data", 40, 1), Add::Walked(object, status, data)]),
             changed
@@ -1616,8 +1619,8 @@ mod tests {
         let Add::Given(mut made) = given("n", 0) else {
             unreachable!()
         };
-        made.inode_type = InodeType::Directory;
-        made.size = None;
+        made.set_inode_type(InodeType::Directory);
+        made.set_size(None);
         assert_eq!(
             first(&[directory("n", 0o700, 42), Add::Given(made.clone())]).unwrap(),
             merged
@@ -1634,7 +1637,7 @@ mod tests {
         let Add::Given(mut other) = given("n", 0) else {
             unreachable!()
         };
-        other.inode.uid = Some(1);
+        other.inode_mut().set_uid(Some(1));
         assert_eq!(kind(&[given("n", 0), Add::Given(other)]), duplicate);
         assert_eq!(kind(&[given("n", 5), given("n", 6)]), duplicate);
         // With a token they are held against each other when they are
@@ -1644,7 +1647,7 @@ mod tests {
         let Add::Given(mut other) = given("n", 5) else {
             unreachable!()
         };
-        other.size = Some(4);
+        other.set_size(Some(4));
         assert_eq!(kind(&[given("n", 5), Add::Given(other)]), duplicate);
     }
 
@@ -1675,7 +1678,7 @@ mod tests {
             unreachable!()
         };
         let mut unsized_object = object.clone();
-        unsized_object.size = None;
+        unsized_object.set_size(None);
         let once = Status { nlink: 1, ..status };
         let key = GroupKey::Walked(status.identity).encode();
         let size = status.size.to_le_bytes();
@@ -1700,7 +1703,7 @@ mod tests {
         let Add::Walked(mut link, link_status, _) = symlink("l", "target", 41) else {
             unreachable!()
         };
-        link.size = None;
+        link.set_size(None);
         let add = Add::Walked(link.clone(), link_status, None);
         assert_eq!(record(features, &add), [vec![WALKED], bytes(&link)].concat());
         for add in [directory("d", 0o755, 42), given("g", 0), given("h", 7)] {
@@ -1722,37 +1725,51 @@ mod tests {
         type Give = fn(&mut FileObject);
         let cases: [(Give, Problem); 9] = [
             (
-                |o| o.contents = vec![ContentsObject::new(ContentsSource::Literal(vec![0; MAX_RECORD_SIZE]))],
+                |o| {
+                    o.put_contents(vec![ContentsObject::new(ContentsSource::Literal(vec![
+                        0;
+                        MAX_RECORD_SIZE
+                    ]))])
+                },
                 Problem::RecordTooLarge,
             ),
-            (|o| o.inode.user_name = Some("u\u{fdd0}".into()), Problem::InvalidString),
+            (
+                |o| o.inode_mut().set_user_name(Some("u\u{fdd0}".into())),
+                Problem::InvalidString,
+            ),
             (
                 |o| {
-                    o.contents = vec![ContentsObject {
+                    o.put_contents(vec![ContentsObject {
                         http_headers: vec![("A".into(), "b".into()), ("A".into(), "c".into())],
                         ..ContentsObject::new(ContentsSource::Url("https://example.com/x".into()))
-                    }];
+                    }]);
                 },
                 Problem::DuplicateKey,
             ),
             (
                 |o| {
-                    o.contents = vec![ContentsObject {
+                    o.put_contents(vec![ContentsObject {
                         http_headers: vec![("A".into(), "b".into())],
                         ..ContentsObject::new(ContentsSource::File(name("a")))
-                    }];
+                    }]);
                 },
                 Problem::InvalidContents,
             ),
-            (|o| o.inode.uid = Some(65535), Problem::FieldOutOfRange),
-            (|o| o.inode_type = InodeType::Fifo, Problem::FieldNotPermitted),
+            (|o| o.inode_mut().set_uid(Some(65535)), Problem::FieldOutOfRange),
+            (|o| o.set_inode_type(InodeType::Fifo), Problem::FieldNotPermitted),
             (
-                |o| (o.inode.mode, o.inode.read_only) = (Some(Mode::from_st_mode(0o644)), Some(true)),
+                |o| {
+                    o.inode_mut().set_mode(Some(Mode::from_st_mode(0o644)));
+                    o.inode_mut().set_read_only(Some(true));
+                },
                 Problem::Contradiction,
             ),
-            (|o| o.inode.read_only = Some(false), Problem::UnlistedFeature),
+            (|o| o.inode_mut().set_read_only(Some(false)), Problem::UnlistedFeature),
             (
-                |o| (o.inode_type, o.size) = (InodeType::Symlink, None),
+                |o| {
+                    o.set_inode_type(InodeType::Symlink);
+                    o.set_size(None);
+                },
                 Problem::NoTarget,
             ),
         ];
@@ -1783,16 +1800,16 @@ mod tests {
         let contents: [(Give, Problem, Field); 2] = [
             (
                 |o| {
-                    o.contents = vec![ContentsObject {
+                    o.put_contents(vec![ContentsObject {
                         original_sha256: Some(Sha256::digest(b"abc")),
                         ..ContentsObject::new(ContentsSource::Literal(b"xyz".to_vec()))
-                    }];
+                    }]);
                 },
                 Problem::Contradiction,
                 Field::Literal,
             ),
             (
-                |o| o.contents = vec![ContentsObject::new(ContentsSource::File(NameBuf::default()))],
+                |o| o.put_contents(vec![ContentsObject::new(ContentsSource::File(NameBuf::default()))]),
                 Problem::InvalidContents,
                 Field::File,
             ),
@@ -1815,7 +1832,9 @@ mod tests {
         let Add::Given(mut second) = given("n", 0) else {
             unreachable!()
         };
-        (second.inode_type, second.size, second.inode.uid) = (InodeType::Directory, None, Some(65535));
+        second.set_inode_type(InodeType::Directory);
+        second.set_size(None);
+        second.inode_mut().set_uid(Some(65535));
         let e = listing.add_given(&second).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Manifest(Problem::FieldOutOfRange), "{}", e);
         assert!(e.to_string().starts_with("file object (n): "), "{}", e);
@@ -1938,7 +1957,7 @@ mod tests {
         let Add::Given(mut dated) = given("dated", 0) else {
             unreachable!()
         };
-        dated.inode.mtime_nsec = Some(1);
+        dated.inode_mut().set_mtime_nsec(Some(1));
         let e = manifest(Features::DEFAULT, &[Add::Given(dated.clone())], Memory::All).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Manifest(Problem::UnlistedFeature));
         assert_eq!(e.name(), Some("dated"));
@@ -1951,9 +1970,9 @@ mod tests {
         add(&mut listing, &root(0o755)).unwrap();
         let mut nameless = FileObject::new(NameBuf::default());
         for inode_type in [InodeType::Regular, InodeType::Directory] {
-            nameless.inode_type = inode_type;
+            nameless.set_inode_type(inode_type);
             for token in [0, 5] {
-                nameless.inode_token = NonZeroU64::new(token);
+                nameless.set_inode_token(NonZeroU64::new(token));
                 let e = listing.add_given(&nameless).unwrap_err();
                 assert_eq!(e.kind(), ErrorKind::Manifest(Problem::NoName), "{:?}", inode_type);
                 assert_eq!((e.name(), e.field()), (None, Some(Field::Name)));
@@ -1975,8 +1994,8 @@ mod tests {
             let Add::Given(mut large) = given("large", 0) else {
                 unreachable!()
             };
-            large.size = Some(size as u64);
-            large.contents = vec![ContentsObject::new(ContentsSource::Literal(vec![b'a'; size]))];
+            large.set_size(Some(size as u64));
+            large.put_contents(vec![ContentsObject::new(ContentsSource::Literal(vec![b'a'; size]))]);
             Add::Given(large)
         };
         // Three bytes of a literal are four in a record, and the size of a
@@ -1991,10 +2010,10 @@ mod tests {
             let whole = read_whole(text.as_bytes()).unwrap();
             let read = &whole.objects[0];
             assert_eq!(
-                (read.name().as_str(), read.size(), read.contents.len()),
+                (read.name().as_str(), read.size(), read.contents().len()),
                 ("large", Some(fits as u64), 1)
             );
-            assert!(read.contents[0].source == ContentsSource::Literal(vec![b'a'; fits]));
+            assert!(read.contents()[0].source == ContentsSource::Literal(vec![b'a'; fits]));
             // The next larger one is refused when it is added.
             let tmp = TempDir::new("listing-large");
             let mut listing = listing(Features::DEFAULT, memory, &tmp);
@@ -2016,7 +2035,7 @@ mod tests {
         let Add::Given(mut many) = given("many", 0) else {
             unreachable!()
         };
-        many.contents = vec![ContentsObject::default(); MAX_CONTENTS + 1];
+        many.put_contents(vec![ContentsObject::default(); MAX_CONTENTS + 1]);
         let e = listing.add_given(&many).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Manifest(Problem::InvalidContents));
         assert_eq!((e.name(), e.field()), (Some("many"), Some(Field::Contents)));
@@ -2037,10 +2056,11 @@ mod tests {
             let Add::Walked(mut object, mut status, data) = file(name, b"", inode, 1) else {
                 unreachable!()
             };
-            (object.size, status.size) = (Some(size), size);
+            object.set_size(Some(size));
+            status.size = size;
             // No test has that much data to hash.
-            object.sha256 = Some(Sha256::digest(name.as_bytes()));
-            let data = data.and(object.sha256);
+            object.set_sha256(Some(Sha256::digest(name.as_bytes())));
+            let data = data.and(object.sha256());
             Add::Walked(object, status, data)
         };
         let adds = [
@@ -2080,8 +2100,8 @@ mod tests {
     fn roots() {
         let features = Features::DEFAULT | Features::FS_LABEL | Features::FS_UUID | Features::MTIME;
         let mut first = RootObject::default();
-        first.inode.mode = Some(Mode::from_st_mode(0o700));
-        first.inode.mtime_nsec = Some(7);
+        first.inode.set_mode(Some(Mode::from_st_mode(0o700)));
+        first.inode.set_mtime_nsec(Some(7));
         first.file_system.label = Some("ESP".into());
         first.file_system.uuid = Some(crate::Uuid::new([9; 16]));
         let adds = [Add::Root(Box::new(first.clone())), root(0o755), file("f", b"", 70, 1)];
@@ -2145,9 +2165,9 @@ mod tests {
             let mut status = status(FileType::RegularFile, inode, nlink);
             status.size = 4;
             let mut object = FileObject::new(NameBuf::new(name).unwrap());
-            object.size = Some(status.size);
-            object.sha256 = Some(hash);
-            object.inode.mode = Some(status.mode);
+            object.set_size(Some(status.size));
+            object.set_sha256(Some(hash));
+            object.inode_mut().set_mode(Some(status.mode));
             listing.add_walked(&object, &status, Some(hash)).unwrap();
             if index % 4096 == 0 {
                 most = most.max(resident());
@@ -2411,7 +2431,7 @@ mod tests {
             let Add::Given(mut object) = given(&name, token) else {
                 unreachable!()
             };
-            object.size = Some(4);
+            object.set_size(Some(4));
             Add::Given(object)
         };
         const ADDS: u64 = 600;

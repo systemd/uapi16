@@ -37,7 +37,7 @@ use std::str::FromStr;
 /// assert_eq!(features.names().collect::<Vec<_>>(), ["sha256", "size"]);
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Features(u32);
+pub struct Features([u64; Features::WORDS]);
 
 /// A name that is not the name of a feature, see [`Features`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,105 +52,120 @@ impl fmt::Display for UnknownFeature {
 impl std::error::Error for UnknownFeature {}
 
 impl Features {
+    /// How many features there are. The set has a bit for each, and
+    /// [`Features::NAMES`] a name: it is an array of as many, so a feature
+    /// that is added there does not build until this counts it.
+    const COUNT: usize = 31;
+    /// How many bits a word of the set has.
+    const WORD_BITS: usize = u64::BITS as usize;
+    /// How many words the set has: as many as its features need.
+    const WORDS: usize = Features::COUNT.div_ceil(Features::WORD_BITS);
+
     /// `mode`: the access mode, the field `mode`.
-    pub const MODE: Features = Features(1 << 0);
+    pub const MODE: Features = Features::single(1);
     /// `uid`: the owning user, the field `uid`.
-    pub const UID: Features = Features(1 << 1);
+    pub const UID: Features = Features::single(2);
     /// `gid`: the owning group, the field `gid`.
-    pub const GID: Features = Features(1 << 2);
+    pub const GID: Features = Features::single(3);
     /// `user-name`: the name of the owning user, the field `userName`.
-    pub const USER_NAME: Features = Features(1 << 3);
+    pub const USER_NAME: Features = Features::single(4);
     /// `group-name`: the name of the owning group, the field `groupName`.
-    pub const GROUP_NAME: Features = Features(1 << 4);
+    pub const GROUP_NAME: Features = Features::single(5);
     /// `size`: the size of the data, the field `size`.
-    pub const SIZE: Features = Features(1 << 5);
+    pub const SIZE: Features = Features::single(6);
     /// `sha256`: the hash of the data, the field `sha256`.
-    pub const SHA256: Features = Features(1 << 6);
+    pub const SHA256: Features = Features::single(7);
     /// `symlink`: the targets of symbolic links, the field `contents` of
     /// file objects of the type `lnk`. Every one of them has its target in
     /// `contents` then, as a literal.
-    pub const SYMLINK: Features = Features(1 << 7);
+    pub const SYMLINK: Features = Features::single(8);
     /// `device`: the numbers of device nodes, the fields `major` and
     /// `minor`.
-    pub const DEVICE: Features = Features(1 << 8);
+    pub const DEVICE: Features = Features::single(9);
     /// `hardlink`: which file objects are names of one file, the field
     /// `inodeToken`.
-    pub const HARDLINK: Features = Features(1 << 9);
+    pub const HARDLINK: Features = Features::single(10);
     /// `mtime`: the modification time, the field `mTimeNSec`.
-    pub const MTIME: Features = Features(1 << 10);
+    pub const MTIME: Features = Features::single(11);
     /// `user-xattr`: the extended attributes of the `user` namespace, the
     /// key `user` of the field `extendedAttributes`.
-    pub const USER_XATTR: Features = Features(1 << 11);
+    pub const USER_XATTR: Features = Features::single(12);
     /// `flag-hidden`: the DOS attribute hidden, the field `flagHidden`.
-    pub const FLAG_HIDDEN: Features = Features(1 << 12);
+    pub const FLAG_HIDDEN: Features = Features::single(13);
     /// `flag-system`: the DOS attribute system, the field `flagSystem`.
-    pub const FLAG_SYSTEM: Features = Features(1 << 13);
+    pub const FLAG_SYSTEM: Features = Features::single(14);
     /// `flag-archive`: the DOS attribute archive, the field `flagArchive`.
-    pub const FLAG_ARCHIVE: Features = Features(1 << 14);
+    pub const FLAG_ARCHIVE: Features = Features::single(15);
     /// `flag-append-only`: the inode flag append only, the field
     /// `flagAppendOnly`.
-    pub const FLAG_APPEND_ONLY: Features = Features(1 << 15);
+    pub const FLAG_APPEND_ONLY: Features = Features::single(16);
     /// `flag-immutable`: the inode flag immutable, the field
     /// `flagImmutable`.
-    pub const FLAG_IMMUTABLE: Features = Features(1 << 16);
+    pub const FLAG_IMMUTABLE: Features = Features::single(17);
     /// `flag-no-atime`: the inode flag no atime updates, the field
     /// `flagNoAtime`.
-    pub const FLAG_NO_ATIME: Features = Features(1 << 17);
+    pub const FLAG_NO_ATIME: Features = Features::single(18);
     /// `flag-no-cow`: the inode flag no copy on write, the field
     /// `flagNoCow`.
-    pub const FLAG_NO_COW: Features = Features(1 << 18);
+    pub const FLAG_NO_COW: Features = Features::single(19);
     /// `flag-no-dump`: the inode flag no dump, the field `flagNoDump`.
-    pub const FLAG_NO_DUMP: Features = Features(1 << 19);
+    pub const FLAG_NO_DUMP: Features = Features::single(20);
     /// `read-only`: whether a file is read-only, the field `readOnly`.
-    pub const READ_ONLY: Features = Features(1 << 20);
+    pub const READ_ONLY: Features = Features::single(21);
     /// `fs-uuid`: the UUID of the file system, the field `fsUUID`.
-    pub const FS_UUID: Features = Features(1 << 21);
+    pub const FS_UUID: Features = Features::single(22);
     /// `fs-label`: the label of the file system, the field `fsLabel`.
-    pub const FS_LABEL: Features = Features(1 << 22);
+    pub const FS_LABEL: Features = Features::single(23);
     /// `fat-serial`: the volume serial number of a FAT or exFAT file
     /// system, the field `fatSerial`.
-    pub const FAT_SERIAL: Features = Features(1 << 23);
+    pub const FAT_SERIAL: Features = Features::single(24);
     /// `gpt-label`: the label of a partition, the field `gptLabel`.
-    pub const GPT_LABEL: Features = Features(1 << 24);
+    pub const GPT_LABEL: Features = Features::single(25);
     /// `gpt-uuid`: the UUID of a partition, the field `gptUuid`.
-    pub const GPT_UUID: Features = Features(1 << 25);
+    pub const GPT_UUID: Features = Features::single(26);
     /// `gpt-type-uuid`: the type UUID of a partition, the field
     /// `gptTypeUuid`.
-    pub const GPT_TYPE_UUID: Features = Features(1 << 26);
+    pub const GPT_TYPE_UUID: Features = Features::single(27);
     /// `gpt-disk-uuid`: the disk UUID of the partition table, the field
     /// `gptDiskUuid`.
-    pub const GPT_DISK_UUID: Features = Features(1 << 27);
+    pub const GPT_DISK_UUID: Features = Features::single(28);
     /// `gpt-flags`: the attribute flags of a partition, the field
     /// `gptFlags`.
-    pub const GPT_FLAGS: Features = Features(1 << 28);
+    pub const GPT_FLAGS: Features = Features::single(29);
     /// `gpt-flag-no-auto`: the partition attribute flag no auto, the field
     /// `gptFlagNoAuto`.
-    pub const GPT_FLAG_NO_AUTO: Features = Features(1 << 29);
+    pub const GPT_FLAG_NO_AUTO: Features = Features::single(30);
     /// `gpt-flag-grow-file-system`: the partition attribute flag grow file
     /// system, the field `gptFlagGrowFileSystem`.
-    pub const GPT_FLAG_GROW_FILE_SYSTEM: Features = Features(1 << 30);
+    pub const GPT_FLAG_GROW_FILE_SYSTEM: Features = Features::single(31);
 
     /// No feature: the file objects carry names, inode types and the
     /// fields that belong to no feature.
-    pub const NONE: Features = Features(0);
+    pub const NONE: Features = Features([0; Features::WORDS]);
     /// What a manifest records that does not list its features, as the
     /// specification says: the access mode, the owner, size and hash, the
     /// targets of symbolic links, device numbers and hard links.
-    pub const DEFAULT: Features = Features(
-        Features::DEVICE.0
-            | Features::GID.0
-            | Features::HARDLINK.0
-            | Features::MODE.0
-            | Features::SHA256.0
-            | Features::SIZE.0
-            | Features::SYMLINK.0
-            | Features::UID.0,
-    );
+    pub const DEFAULT: Features = Features::DEVICE
+        .union(Features::GID)
+        .union(Features::HARDLINK)
+        .union(Features::MODE)
+        .union(Features::SHA256)
+        .union(Features::SIZE)
+        .union(Features::SYMLINK)
+        .union(Features::UID);
     /// Every feature.
-    pub const ALL: Features = Features((1 << Features::NAMES.len()) - 1);
+    pub const ALL: Features = {
+        let mut all = Features::NONE;
+        let mut number = 1;
+        while number <= Features::COUNT {
+            all = all.union(Features::single(number));
+            number += 1;
+        }
+        all
+    };
 
     /// Every single feature with its name, in the order of the names.
-    const NAMES: [(Features, &'static str); 31] = [
+    const NAMES: [(Features, &'static str); Features::COUNT] = [
         (Features::DEVICE, "device"),
         (Features::FAT_SERIAL, "fat-serial"),
         (Features::FLAG_APPEND_ONLY, "flag-append-only"),
@@ -184,21 +199,52 @@ impl Features {
         (Features::USER_XATTR, "user-xattr"),
     ];
 
+    /// The one feature with the number `number`, counted from 1: the bit
+    /// `number - 1` of the set. The constants are made with it, and one
+    /// with a number that no feature has does not build where it is used,
+    /// as each of them is in [`Features::NAMES`].
+    const fn single(number: usize) -> Features {
+        assert!(number != 0 && number <= Features::COUNT);
+        let bit = number - 1;
+        let mut words = [0; Features::WORDS];
+        words[bit / Features::WORD_BITS] = 1 << (bit % Features::WORD_BITS);
+        Features(words)
+    }
+
     /// Whether every feature of `features` is among these.
     pub const fn contains(self, features: Features) -> bool {
-        self.0 & features.0 == features.0
+        let mut word = 0;
+        while word < Features::WORDS {
+            if self.0[word] & features.0[word] != features.0[word] {
+                return false;
+            }
+            word += 1;
+        }
+        true
     }
 
     /// These features without those of `features`.
     #[must_use]
     pub const fn without(self, features: Features) -> Features {
-        Features(self.0 & !features.0)
+        let mut words = self.0;
+        let mut word = 0;
+        while word < Features::WORDS {
+            words[word] &= !features.0[word];
+            word += 1;
+        }
+        Features(words)
     }
 
     /// These features and those of `features`.
     #[must_use]
     pub const fn union(self, features: Features) -> Features {
-        Features(self.0 | features.0)
+        let mut words = self.0;
+        let mut word = 0;
+        while word < Features::WORDS {
+            words[word] |= features.0[word];
+            word += 1;
+        }
+        Features(words)
     }
 
     /// The features with the names `names`, the names the specification
@@ -240,13 +286,13 @@ impl BitOr for Features {
     type Output = Features;
 
     fn bitor(self, other: Features) -> Features {
-        Features(self.0 | other.0)
+        self.union(other)
     }
 }
 
 impl BitOrAssign for Features {
     fn bitor_assign(&mut self, other: Features) {
-        self.0 |= other.0;
+        *self = self.union(other);
     }
 }
 
@@ -256,7 +302,11 @@ impl BitAnd for Features {
     /// The features both have, those a tool that combines two manifests
     /// can keep.
     fn bitand(self, other: Features) -> Features {
-        Features(self.0 & other.0)
+        let mut words = self.0;
+        for (word, other) in words.iter_mut().zip(other.0) {
+            *word &= other;
+        }
+        Features(words)
     }
 }
 
@@ -378,6 +428,43 @@ mod tests {
         more |= Features::MODE;
         assert_eq!(more, some | Features::MODE);
         assert_eq!(format!("{:?}", some), "Features(mtime | sha256 | size)");
+    }
+
+    /// The feature with the number n is bit n - 1 of the set, the set has
+    /// a bit for every feature and no other, and its operations work on
+    /// every word of it.
+    #[test]
+    fn bits() {
+        let single: Vec<Features> = (1..=Features::COUNT).map(Features::single).collect();
+        assert_eq!(single.len(), Features::NAMES.len());
+        assert_eq!(
+            (single[0], single[Features::COUNT - 1]),
+            (Features::MODE, Features::GPT_FLAG_GROW_FILE_SYSTEM)
+        );
+        for (bit, feature) in single.iter().enumerate() {
+            let mut words = [0; Features::WORDS];
+            words[bit / Features::WORD_BITS] = 1 << (bit % Features::WORD_BITS);
+            assert_eq!(feature.0, words, "{:?}", feature);
+            // It is one of the features that have a name.
+            assert_eq!(feature.names().count(), 1, "{:?}", feature);
+        }
+        let all = single.iter().fold(Features::NONE, |all, feature| all | *feature);
+        assert_eq!(all, Features::ALL);
+        let bits: u32 = Features::ALL.0.iter().map(|word| word.count_ones()).sum();
+        assert_eq!(bits as usize, Features::COUNT);
+        for one in &single {
+            assert!(Features::ALL.contains(*one) && !Features::NONE.contains(*one));
+            assert!(!Features::ALL.without(*one).contains(*one));
+            assert_eq!(Features::ALL.without(*one).union(*one), Features::ALL);
+            for other in &single {
+                let both = one.union(*other);
+                assert!(both.contains(*one) && both.contains(*other));
+                assert_eq!(one.contains(*other), one == other);
+                assert_eq!(both & *one, *one);
+                assert_eq!(both.without(*other).contains(*one), one != other);
+                assert_eq!((*one & *other) == Features::NONE, one != other);
+            }
+        }
     }
 
     #[test]

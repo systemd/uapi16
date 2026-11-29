@@ -442,9 +442,9 @@ mod tests {
         assert_eq!(reader.record_number(), 0);
         // Records of whitespace do not count, objects that are passed over
         // do.
-        assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.name == "a"));
+        assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.name() == "a"));
         assert_eq!(reader.record_number(), 1);
-        assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.name == "b"));
+        assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.name() == "b"));
         assert_eq!(reader.record_number(), 3);
         assert_eq!(reader.signed_len(), None);
         assert!(matches!(reader.next(), Some(Ok(Object::Signature(signature))) if signature.mechanism == "pkcs7"));
@@ -506,7 +506,7 @@ mod tests {
         let bytes = manifest(&[r#"{"name":"a","size":0}"#, &long, r#"{"name":"é","type":"dir"}"#]);
         let whole = read_whole(&bytes).unwrap();
         assert_eq!(whole.objects.len(), 3);
-        assert_eq!(whole.objects[2].name, Name::new("\u{e9}").unwrap());
+        assert_eq!(whole.objects[2].name(), Name::new("\u{e9}").unwrap());
         // The pieces end anywhere: inside a record, inside a character,
         // right in front of a separator.
         for step in PIECES {
@@ -532,7 +532,7 @@ mod tests {
             })
             .unwrap();
             for name in ["a", "long", "b"] {
-                assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.name == name));
+                assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.name() == name));
             }
             assert_eq!(reader.signed_len(), None);
             for _ in 0..2 {
@@ -678,7 +678,9 @@ mod tests {
         // and an extended attribute, plus `pad` bytes.
         let padded = |name_of: &str, pad: usize| {
             let mut object = FileObject::new(name(name_of));
-            object.inode.user_xattrs = Some(Box::new(BTreeMap::from([("p".to_string(), vec![b'x'; pad])])));
+            object
+                .inode_mut()
+                .set_user_xattrs(Some(BTreeMap::from([("p".to_string(), vec![b'x'; pad])])));
             object
         };
         // The separator and the newline are not in what record() returns.
@@ -700,7 +702,7 @@ mod tests {
         // A directory that is not written is not the directory of what
         // comes next.
         let mut large = padded("d", MAX_RECORD_SIZE);
-        large.inode_type = InodeType::Directory;
+        large.set_inode_type(InodeType::Directory);
         let e = writer.file(&large).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Manifest(Problem::RecordTooLarge));
         let e = writer.file(&FileObject::new(name("d/x"))).unwrap_err();
@@ -720,12 +722,13 @@ mod tests {
         let bytes = writer.finish().unwrap();
         let m = read_whole(&bytes).unwrap();
         assert_eq!(m.objects.len(), 1);
-        assert_eq!(m.objects[0].inode.user_xattrs, largest.inode.user_xattrs);
+        assert_eq!(m.objects[0].inode().user_xattr_map(), largest.inode().user_xattr_map());
         // What a reader read, the writer writes back.
         assert_eq!(write_whole(&m).unwrap(), bytes);
         // The root file object's record is record 0.
         let mut root = recording_all().0;
-        root.inode.user_xattrs = padded("a", MAX_RECORD_SIZE).inode.user_xattrs;
+        root.inode
+            .set_user_xattrs(padded("a", MAX_RECORD_SIZE).inode().user_xattr_map().cloned());
         let e = Writer::begin(Vec::new(), &root).unwrap_err();
         assert_eq!(
             (e.kind(), e.record_number()),
@@ -794,7 +797,7 @@ mod tests {
         writer.file(&directory("a")).unwrap();
         writer.file(&everything()).unwrap();
         let mut empty = FileObject::new(name("empty"));
-        empty.sha256 = EMPTY.parse().ok();
+        empty.set_sha256(EMPTY.parse().ok());
         writer.file(&empty).unwrap();
         writer.finish().unwrap();
         assert_eq!(calls.writes.len(), 5);
@@ -914,7 +917,7 @@ mod tests {
         assert_eq!(pipe.drain(), 0);
         let mut reader = Reader::open(&pipe.read[..]).unwrap();
         for number in 1..failed {
-            assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.name == small(number).name));
+            assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.name() == small(number).name()));
         }
         let e = reader.next().unwrap().unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Manifest(Problem::NoTrailer));
@@ -930,7 +933,9 @@ mod tests {
         let (root, root_text) = recording_all();
         let mut large = FileObject::new(name("large"));
         let pad = vec![b'x'; Pipe::MORE_THAN_FITS];
-        large.inode.user_xattrs = Some(Box::new(BTreeMap::from([("p".to_string(), pad)])));
+        large
+            .inode_mut()
+            .set_user_xattrs(Some(BTreeMap::from([("p".to_string(), pad)])));
         let mut writer = Writer::begin(write_end, &root).unwrap();
         let eagain = io::Error::from_raw_os_error(libc::EAGAIN);
         let e = writer.file(&large).unwrap_err();

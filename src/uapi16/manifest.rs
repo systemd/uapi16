@@ -1270,7 +1270,7 @@ mod tests {
         let (out, report) = writer.finish().unwrap();
         assert_eq!((read_whole(&out).unwrap().objects.len(), report.files()), (1, 1));
         let mut other = FileObject::new(testing::name("x"));
-        other.size = Some(1);
+        other.set_size(Some(1));
         let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
         writer.add_object(&file).unwrap();
         writer.add_object(&other).unwrap();
@@ -1617,7 +1617,7 @@ mod tests {
     #[test]
     fn refused_file_objects() {
         let mut refused = FileObject::new(testing::name("x"));
-        refused.inode.uid = Some(65535);
+        refused.inode_mut().set_uid(Some(65535));
         let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
         let e = writer.add_object(&refused).unwrap_err();
         assert_eq!(
@@ -1635,8 +1635,8 @@ mod tests {
         ];
         for (contents, problem, field) in contents {
             let mut refused = FileObject::new(testing::name("x"));
-            refused.size = Some(3);
-            refused.contents = vec![contents];
+            refused.set_size(Some(3));
+            refused.put_contents(vec![contents]);
             let e = writer.add_object(&refused).unwrap_err();
             assert_eq!(
                 (e.kind(), e.field(), e.name()),
@@ -1649,8 +1649,8 @@ mod tests {
         // that inode has is refused as well, and the first name stays.
         let linked = |name: &str, size| {
             let mut object = FileObject::new(testing::name(name));
-            object.inode_token = std::num::NonZeroU64::new(1);
-            object.size = Some(size);
+            object.set_inode_token(std::num::NonZeroU64::new(1));
+            object.set_size(Some(size));
             object
         };
         writer.add_object(&linked("first", 1)).unwrap();
@@ -1682,9 +1682,10 @@ mod tests {
     /// writes is what it writes without the roots it refused.
     #[test]
     fn roots_of_a_caller() {
-        let mode = |bits| InodeAttributes {
-            mode: Some(crate::Mode::new(bits).unwrap()),
-            ..InodeAttributes::default()
+        let mode = |bits| {
+            let mut inode = InodeAttributes::default();
+            inode.set_mode(Some(crate::Mode::new(bits).unwrap()));
+            inode
         };
         let labeled = |label: &str| FileSystemIdentity {
             label: Some(label.to_string()),
@@ -1694,10 +1695,8 @@ mod tests {
         let features = Features::MODE | Features::MTIME | Features::FS_LABEL;
         let mut options = ManifestOptions::new();
         options.features(features);
-        let inode = InodeAttributes {
-            mtime_nsec: Some(1_000_000_007),
-            ..mode(0o750)
-        };
+        let mut inode = mode(0o750);
+        inode.set_mtime_nsec(Some(1_000_000_007));
         let file = FileObject::new(testing::name("x"));
         let mut writer = options.open(Vec::new()).unwrap();
         writer.add_object(&file).unwrap();
@@ -1715,16 +1714,10 @@ mod tests {
         // Roots that are refused: the label is recorded and the
         // modification time is not.
         options.features(Features::MODE | Features::UID | Features::FS_LABEL | Features::USER_XATTR);
-        let owned = InodeAttributes {
-            uid: Some(65535),
-            ..mode(0o755)
-        };
-        let large = InodeAttributes {
-            user_xattrs: Some(Box::new(
-                [("large".to_string(), vec![0; crate::MAX_RECORD_SIZE])].into(),
-            )),
-            ..mode(0o755)
-        };
+        let mut owned = mode(0o755);
+        owned.set_uid(Some(65535));
+        let mut large = mode(0o755);
+        large.set_user_xattrs(Some([("large".to_string(), vec![0; crate::MAX_RECORD_SIZE])].into()));
         let refused = [
             (
                 &inode,
@@ -1763,14 +1756,15 @@ mod tests {
         clean.add_root(&mode(0o711), &labeled("ESP")).unwrap();
         clean.add_object(&file).unwrap();
         assert_eq!(out, clean.finish().unwrap().0);
-        assert_eq!(read_whole(&out).unwrap().root.inode().mode(), mode(0o711).mode);
+        assert_eq!(read_whole(&out).unwrap().root.inode().mode(), mode(0o711).mode());
         // A root whose record is as large as a record may be is taken, and
         // one byte more is refused when it is added: the record that is
         // checked is the one the manifest gets, with the features and the
         // order of the options.
-        let sized = |value: usize| InodeAttributes {
-            user_xattrs: Some(Box::new([("large".to_string(), vec![b'a'; value])].into())),
-            ..mode(0o755)
+        let sized = |value: usize| {
+            let mut inode = mode(0o755);
+            inode.set_user_xattrs(Some([("large".to_string(), vec![b'a'; value])].into()));
+            inode
         };
         let root_record = |out: &[u8]| out.iter().position(|&byte| byte == crate::RECORD_END).unwrap() + 1;
         let mut writer = options.open(Vec::new()).unwrap();
@@ -1997,8 +1991,8 @@ mod tests {
             .map(|i| {
                 let mut object = FileObject::new(testing::name(&format!("large/{:02}", i)));
                 let data = vec![i; 1 << 20];
-                object.size = Some(data.len() as u64);
-                object.contents = vec![crate::ContentsObject::new(crate::ContentsSource::Literal(data))];
+                object.set_size(Some(data.len() as u64));
+                object.put_contents(vec![crate::ContentsObject::new(crate::ContentsSource::Literal(data))]);
                 object
             })
             .collect()
@@ -2157,7 +2151,7 @@ mod tests {
     fn linked(token: u64) -> [FileObject; 2] {
         ["a", "b"].map(|side| {
             let mut object = FileObject::new(testing::name(&format!("links/{}-{}", token, side)));
-            object.inode_token = std::num::NonZeroU64::new(token);
+            object.set_inode_token(std::num::NonZeroU64::new(token));
             object
         })
     }
@@ -2353,7 +2347,7 @@ mod tests {
                     // manifest comes to, once most of it is written.
                     for size in [1, 2] {
                         let mut object = FileObject::new(testing::name("twice"));
-                        object.size = Some(size);
+                        object.set_size(Some(size));
                         writer.add_object(&object).unwrap();
                     }
                     let e = writer.finish().unwrap_err();

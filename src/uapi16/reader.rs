@@ -436,7 +436,7 @@ impl Decoder {
                     let checked = sequence_check
                         .check_fields(&object, Subject::new(&object, number))
                         .and_then(|()| sequence_check.admit(&object, number));
-                    checked.map_err(|e| e.in_record(number).named(object.name.as_str()))?;
+                    checked.map_err(|e| e.in_record(number).named(object.name().as_str()))?;
                     object.fill_in(sequence_check.features());
                     self.last_record = number;
                     return Ok(Step::Object(Object::File(object)));
@@ -464,7 +464,7 @@ mod tests {
         let mut signatures = 0;
         for object in Reader::open(bytes)? {
             match object? {
-                Object::File(object) => names.push(object.name.to_string()),
+                Object::File(object) => names.push(object.name().to_string()),
                 Object::Signature(_) => signatures += 1,
             }
         }
@@ -503,10 +503,10 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(
-            (m.root.inode.mtime_nsec, m.root.inode.mode.map(crate::Mode::bits)),
+            (m.root.inode.mtime_nsec(), m.root.inode.mode().map(crate::Mode::bits)),
             (Some(7), Some(0o775))
         );
-        let names: Vec<&str> = m.objects.iter().map(|object| object.name.as_str()).collect();
+        let names: Vec<&str> = m.objects.iter().map(|object| object.name().as_str()).collect();
         assert_eq!(
             names,
             [
@@ -518,10 +518,10 @@ mod tests {
                 "link"
             ]
         );
-        assert_eq!(m.objects[2].sha256, Some(Sha256::digest(b"hello")));
-        assert_eq!(m.objects[3].sha256, Some(Sha256::EMPTY));
-        assert_eq!(m.objects[4].size, Some(5));
-        assert_eq!(m.objects[5].inode_type, InodeType::Symlink);
+        assert_eq!(m.objects[2].sha256(), Some(Sha256::digest(b"hello")));
+        assert_eq!(m.objects[3].sha256(), Some(Sha256::EMPTY));
+        assert_eq!(m.objects[4].size(), Some(5));
+        assert_eq!(m.objects[5].inode_type(), InodeType::Symlink);
         assert_eq!(m.signatures.len(), 1);
         assert_eq!(m.signatures[0].mechanism, "pkcs7");
         assert_eq!(m.signatures[0].data.as_deref(), Some(&[0u8, 0, 0][..]));
@@ -740,36 +740,36 @@ mod tests {
         );
         // The root has the inode flags. It has no DOS attributes at all.
         let root = reader.root();
-        assert_eq!(root.inode.flags.get(InodeFlags::NO_COW), Some(false));
-        assert_eq!(root.inode.read_only, Some(false));
-        assert_eq!(root.inode.user_xattrs.as_deref().map(BTreeMap::len), Some(0));
+        assert_eq!(root.inode.flags().get(InodeFlags::NO_COW), Some(false));
+        assert_eq!(root.inode.read_only(), Some(false));
+        assert_eq!(root.inode.user_xattr_map().map(BTreeMap::len), Some(0));
         let m = read_whole(&bytes).unwrap();
         let a = &m.objects[0];
-        assert_eq!(a.dos_flags.get(DosFlags::HIDDEN), Some(true));
-        assert_eq!(a.dos_flags.get(DosFlags::SYSTEM), None);
-        assert_eq!(a.inode.flags.get(InodeFlags::NO_COW), Some(false));
-        assert_eq!(a.inode.read_only, Some(false));
-        assert_eq!(a.inode.user_xattrs.as_deref().map(BTreeMap::len), Some(0));
-        assert_eq!(m.objects[1].inode.read_only, Some(true));
+        assert_eq!(a.dos_flags().get(DosFlags::HIDDEN), Some(true));
+        assert_eq!(a.dos_flags().get(DosFlags::SYSTEM), None);
+        assert_eq!(a.inode().flags().get(InodeFlags::NO_COW), Some(false));
+        assert_eq!(a.inode().read_only(), Some(false));
+        assert_eq!(a.inode().user_xattr_map().map(BTreeMap::len), Some(0));
+        assert_eq!(m.objects[1].inode().read_only(), Some(true));
         // The gpt fields are as the records have them: a missing gptFlags
         // is 0, but nothing fills it in, and a regular file without any
         // gpt field has no GptPartition.
-        assert_eq!(a.gpt.as_deref().map(|gpt| gpt.flags), Some(None));
-        assert_eq!(m.objects[2].gpt, None);
+        assert_eq!(a.gpt().map(|gpt| gpt.flags), Some(None));
+        assert_eq!(m.objects[2].gpt(), None);
         // A symbolic link has no flags.
         let link = &m.objects[3];
         assert_eq!(
-            (link.dos_flags, link.inode.flags),
+            (link.dos_flags(), link.inode().flags()),
             (FlagStates::default(), FlagStates::default())
         );
         // Without the features nothing is known about them.
         let m = read_whole(&manifest(&[r#"{"name":"a"}"#])).unwrap();
         let a = &m.objects[0];
         assert_eq!(
-            (a.dos_flags, a.inode.flags),
+            (a.dos_flags(), a.inode().flags()),
             (FlagStates::default(), FlagStates::default())
         );
-        assert_eq!((a.inode.user_xattrs.as_deref(), a.inode.read_only), (None, None));
+        assert_eq!((a.inode().user_xattr_map(), a.inode().read_only()), (None, None));
         assert_eq!(m.root, RootObject::default());
     }
 
