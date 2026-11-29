@@ -6,6 +6,33 @@ use std::fmt;
 use std::ops::{BitAnd, BitOr, BitOrAssign};
 use std::str::FromStr;
 
+/// Makes the features from one table. An entry is a feature: its docs,
+/// its constant, its number, counted from 1, and the name the
+/// specification gives it, and the entries are in the order of the names.
+/// The constants come of it, [`Features::COUNT`], which is how many
+/// entries there are, and [`Features::NAMES`]. A new feature is one more
+/// entry here and the field it stands for in the objects.
+/// [`Features::checked`] holds the table to its order and its numbers
+/// where the crate is built.
+macro_rules! features {
+    ($($(#[$docs:meta])+ $constant:ident = $number:literal, $name:literal;)+) => {
+        $(
+            $(#[$docs])+
+            pub const $constant: Features = Features::single($number);
+        )+
+
+        /// How many features there are: the entries of the table. The set
+        /// has a bit for each.
+        const COUNT: usize = [$($name),+].len();
+
+        /// Every single feature with its name, in the order of the names,
+        /// which is the order of the table.
+        const NAMES: [(Features, &'static str); Features::COUNT] = Features::checked([
+            $((Features::$constant, $name),)+
+        ]);
+    };
+}
+
 /// The file system and partition table features a manifest records, which
 /// its root file object lists in the field `features`.
 ///
@@ -52,92 +79,90 @@ impl fmt::Display for UnknownFeature {
 impl std::error::Error for UnknownFeature {}
 
 impl Features {
-    /// How many features there are. The set has a bit for each, and
-    /// [`Features::NAMES`] a name: it is an array of as many, so a feature
-    /// that is added there does not build until this counts it.
-    const COUNT: usize = 31;
     /// How many bits a word of the set has.
     const WORD_BITS: usize = u64::BITS as usize;
     /// How many words the set has: as many as its features need.
     const WORDS: usize = Features::COUNT.div_ceil(Features::WORD_BITS);
 
-    /// `mode`: the access mode, the field `mode`.
-    pub const MODE: Features = Features::single(1);
-    /// `uid`: the owning user, the field `uid`.
-    pub const UID: Features = Features::single(2);
-    /// `gid`: the owning group, the field `gid`.
-    pub const GID: Features = Features::single(3);
-    /// `user-name`: the name of the owning user, the field `userName`.
-    pub const USER_NAME: Features = Features::single(4);
-    /// `group-name`: the name of the owning group, the field `groupName`.
-    pub const GROUP_NAME: Features = Features::single(5);
-    /// `size`: the size of the data, the field `size`.
-    pub const SIZE: Features = Features::single(6);
-    /// `sha256`: the hash of the data, the field `sha256`.
-    pub const SHA256: Features = Features::single(7);
-    /// `symlink`: the targets of symbolic links, the field `contents` of
-    /// file objects of the type `lnk`. Every one of them has its target in
-    /// `contents` then, as a literal.
-    pub const SYMLINK: Features = Features::single(8);
-    /// `device`: the numbers of device nodes, the fields `major` and
-    /// `minor`.
-    pub const DEVICE: Features = Features::single(9);
-    /// `hardlink`: which file objects are names of one file, the field
-    /// `inodeToken`.
-    pub const HARDLINK: Features = Features::single(10);
-    /// `mtime`: the modification time, the field `mTimeNSec`.
-    pub const MTIME: Features = Features::single(11);
-    /// `user-xattr`: the extended attributes of the `user` namespace, the
-    /// key `user` of the field `extendedAttributes`.
-    pub const USER_XATTR: Features = Features::single(12);
-    /// `flag-hidden`: the DOS attribute hidden, the field `flagHidden`.
-    pub const FLAG_HIDDEN: Features = Features::single(13);
-    /// `flag-system`: the DOS attribute system, the field `flagSystem`.
-    pub const FLAG_SYSTEM: Features = Features::single(14);
-    /// `flag-archive`: the DOS attribute archive, the field `flagArchive`.
-    pub const FLAG_ARCHIVE: Features = Features::single(15);
-    /// `flag-append-only`: the inode flag append only, the field
-    /// `flagAppendOnly`.
-    pub const FLAG_APPEND_ONLY: Features = Features::single(16);
-    /// `flag-immutable`: the inode flag immutable, the field
-    /// `flagImmutable`.
-    pub const FLAG_IMMUTABLE: Features = Features::single(17);
-    /// `flag-no-atime`: the inode flag no atime updates, the field
-    /// `flagNoAtime`.
-    pub const FLAG_NO_ATIME: Features = Features::single(18);
-    /// `flag-no-cow`: the inode flag no copy on write, the field
-    /// `flagNoCow`.
-    pub const FLAG_NO_COW: Features = Features::single(19);
-    /// `flag-no-dump`: the inode flag no dump, the field `flagNoDump`.
-    pub const FLAG_NO_DUMP: Features = Features::single(20);
-    /// `read-only`: whether a file is read-only, the field `readOnly`.
-    pub const READ_ONLY: Features = Features::single(21);
-    /// `fs-uuid`: the UUID of the file system, the field `fsUUID`.
-    pub const FS_UUID: Features = Features::single(22);
-    /// `fs-label`: the label of the file system, the field `fsLabel`.
-    pub const FS_LABEL: Features = Features::single(23);
-    /// `fat-serial`: the volume serial number of a FAT or exFAT file
-    /// system, the field `fatSerial`.
-    pub const FAT_SERIAL: Features = Features::single(24);
-    /// `gpt-label`: the label of a partition, the field `gptLabel`.
-    pub const GPT_LABEL: Features = Features::single(25);
-    /// `gpt-uuid`: the UUID of a partition, the field `gptUuid`.
-    pub const GPT_UUID: Features = Features::single(26);
-    /// `gpt-type-uuid`: the type UUID of a partition, the field
-    /// `gptTypeUuid`.
-    pub const GPT_TYPE_UUID: Features = Features::single(27);
-    /// `gpt-disk-uuid`: the disk UUID of the partition table, the field
-    /// `gptDiskUuid`.
-    pub const GPT_DISK_UUID: Features = Features::single(28);
-    /// `gpt-flags`: the attribute flags of a partition, the field
-    /// `gptFlags`.
-    pub const GPT_FLAGS: Features = Features::single(29);
-    /// `gpt-flag-no-auto`: the partition attribute flag no auto, the field
-    /// `gptFlagNoAuto`.
-    pub const GPT_FLAG_NO_AUTO: Features = Features::single(30);
-    /// `gpt-flag-grow-file-system`: the partition attribute flag grow file
-    /// system, the field `gptFlagGrowFileSystem`.
-    pub const GPT_FLAG_GROW_FILE_SYSTEM: Features = Features::single(31);
+    features! {
+        /// `device`: the numbers of device nodes, the fields `major` and
+        /// `minor`.
+        DEVICE = 9, "device";
+        /// `fat-serial`: the volume serial number of a FAT or exFAT file
+        /// system, the field `fatSerial`.
+        FAT_SERIAL = 24, "fat-serial";
+        /// `flag-append-only`: the inode flag append only, the field
+        /// `flagAppendOnly`.
+        FLAG_APPEND_ONLY = 16, "flag-append-only";
+        /// `flag-archive`: the DOS attribute archive, the field `flagArchive`.
+        FLAG_ARCHIVE = 15, "flag-archive";
+        /// `flag-hidden`: the DOS attribute hidden, the field `flagHidden`.
+        FLAG_HIDDEN = 13, "flag-hidden";
+        /// `flag-immutable`: the inode flag immutable, the field
+        /// `flagImmutable`.
+        FLAG_IMMUTABLE = 17, "flag-immutable";
+        /// `flag-no-atime`: the inode flag no atime updates, the field
+        /// `flagNoAtime`.
+        FLAG_NO_ATIME = 18, "flag-no-atime";
+        /// `flag-no-cow`: the inode flag no copy on write, the field
+        /// `flagNoCow`.
+        FLAG_NO_COW = 19, "flag-no-cow";
+        /// `flag-no-dump`: the inode flag no dump, the field `flagNoDump`.
+        FLAG_NO_DUMP = 20, "flag-no-dump";
+        /// `flag-system`: the DOS attribute system, the field `flagSystem`.
+        FLAG_SYSTEM = 14, "flag-system";
+        /// `fs-label`: the label of the file system, the field `fsLabel`.
+        FS_LABEL = 23, "fs-label";
+        /// `fs-uuid`: the UUID of the file system, the field `fsUUID`.
+        FS_UUID = 22, "fs-uuid";
+        /// `gid`: the owning group, the field `gid`.
+        GID = 3, "gid";
+        /// `gpt-disk-uuid`: the disk UUID of the partition table, the field
+        /// `gptDiskUuid`.
+        GPT_DISK_UUID = 28, "gpt-disk-uuid";
+        /// `gpt-flag-grow-file-system`: the partition attribute flag grow file
+        /// system, the field `gptFlagGrowFileSystem`.
+        GPT_FLAG_GROW_FILE_SYSTEM = 31, "gpt-flag-grow-file-system";
+        /// `gpt-flag-no-auto`: the partition attribute flag no auto, the field
+        /// `gptFlagNoAuto`.
+        GPT_FLAG_NO_AUTO = 30, "gpt-flag-no-auto";
+        /// `gpt-flags`: the attribute flags of a partition, the field
+        /// `gptFlags`.
+        GPT_FLAGS = 29, "gpt-flags";
+        /// `gpt-label`: the label of a partition, the field `gptLabel`.
+        GPT_LABEL = 25, "gpt-label";
+        /// `gpt-type-uuid`: the type UUID of a partition, the field
+        /// `gptTypeUuid`.
+        GPT_TYPE_UUID = 27, "gpt-type-uuid";
+        /// `gpt-uuid`: the UUID of a partition, the field `gptUuid`.
+        GPT_UUID = 26, "gpt-uuid";
+        /// `group-name`: the name of the owning group, the field `groupName`.
+        GROUP_NAME = 5, "group-name";
+        /// `hardlink`: which file objects are names of one file, the field
+        /// `inodeToken`.
+        HARDLINK = 10, "hardlink";
+        /// `mode`: the access mode, the field `mode`.
+        MODE = 1, "mode";
+        /// `mtime`: the modification time, the field `mTimeNSec`.
+        MTIME = 11, "mtime";
+        /// `read-only`: whether a file is read-only, the field `readOnly`.
+        READ_ONLY = 21, "read-only";
+        /// `sha256`: the hash of the data, the field `sha256`.
+        SHA256 = 7, "sha256";
+        /// `size`: the size of the data, the field `size`.
+        SIZE = 6, "size";
+        /// `symlink`: the targets of symbolic links, the field `contents` of
+        /// file objects of the type `lnk`. Every one of them has its target in
+        /// `contents` then, as a literal.
+        SYMLINK = 8, "symlink";
+        /// `uid`: the owning user, the field `uid`.
+        UID = 2, "uid";
+        /// `user-name`: the name of the owning user, the field `userName`.
+        USER_NAME = 4, "user-name";
+        /// `user-xattr`: the extended attributes of the `user` namespace, the
+        /// key `user` of the field `extendedAttributes`.
+        USER_XATTR = 12, "user-xattr";
+    }
 
     /// No feature: the file objects carry names, inode types and the
     /// fields that belong to no feature.
@@ -164,51 +189,57 @@ impl Features {
         all
     };
 
-    /// Every single feature with its name, in the order of the names.
-    const NAMES: [(Features, &'static str); Features::COUNT] = [
-        (Features::DEVICE, "device"),
-        (Features::FAT_SERIAL, "fat-serial"),
-        (Features::FLAG_APPEND_ONLY, "flag-append-only"),
-        (Features::FLAG_ARCHIVE, "flag-archive"),
-        (Features::FLAG_HIDDEN, "flag-hidden"),
-        (Features::FLAG_IMMUTABLE, "flag-immutable"),
-        (Features::FLAG_NO_ATIME, "flag-no-atime"),
-        (Features::FLAG_NO_COW, "flag-no-cow"),
-        (Features::FLAG_NO_DUMP, "flag-no-dump"),
-        (Features::FLAG_SYSTEM, "flag-system"),
-        (Features::FS_LABEL, "fs-label"),
-        (Features::FS_UUID, "fs-uuid"),
-        (Features::GID, "gid"),
-        (Features::GPT_DISK_UUID, "gpt-disk-uuid"),
-        (Features::GPT_FLAG_GROW_FILE_SYSTEM, "gpt-flag-grow-file-system"),
-        (Features::GPT_FLAG_NO_AUTO, "gpt-flag-no-auto"),
-        (Features::GPT_FLAGS, "gpt-flags"),
-        (Features::GPT_LABEL, "gpt-label"),
-        (Features::GPT_TYPE_UUID, "gpt-type-uuid"),
-        (Features::GPT_UUID, "gpt-uuid"),
-        (Features::GROUP_NAME, "group-name"),
-        (Features::HARDLINK, "hardlink"),
-        (Features::MODE, "mode"),
-        (Features::MTIME, "mtime"),
-        (Features::READ_ONLY, "read-only"),
-        (Features::SHA256, "sha256"),
-        (Features::SIZE, "size"),
-        (Features::SYMLINK, "symlink"),
-        (Features::UID, "uid"),
-        (Features::USER_NAME, "user-name"),
-        (Features::USER_XATTR, "user-xattr"),
-    ];
-
     /// The one feature with the number `number`, counted from 1: the bit
-    /// `number - 1` of the set. The constants are made with it, and one
-    /// with a number that no feature has does not build where it is used,
-    /// as each of them is in [`Features::NAMES`].
+    /// `number - 1` of the set. The table makes the constants with it,
+    /// and an entry with a number that no feature has does not build.
     const fn single(number: usize) -> Features {
         assert!(number != 0 && number <= Features::COUNT);
         let bit = number - 1;
         let mut words = [0; Features::WORDS];
         words[bit / Features::WORD_BITS] = 1 << (bit % Features::WORD_BITS);
         Features(words)
+    }
+
+    /// `names`, every feature with its name, once it is held to what the
+    /// table of the features promises: the names are in their order, each
+    /// before the next, and no two entries have one number. An entry
+    /// gives a number from 1 to the count of the entries, or
+    /// [`Features::single`] refuses it, so every such number is there
+    /// once. One pass over the entries. A table that breaks this does
+    /// not build.
+    const fn checked(
+        names: [(Features, &'static str); Features::COUNT],
+    ) -> [(Features, &'static str); Features::COUNT] {
+        let mut seen = Features::NONE;
+        let mut entry = 0;
+        while entry < names.len() {
+            let (feature, name) = names[entry];
+            assert!(!seen.contains(feature), "two features have one number");
+            seen = seen.union(feature);
+            if entry > 0 {
+                assert!(
+                    Features::comes_before(names[entry - 1].1, name),
+                    "the features are not in the order of their names"
+                );
+            }
+            entry += 1;
+        }
+        names
+    }
+
+    /// Whether the name `first` comes before the name `second` in the
+    /// order of their bytes, which is the order `features` lists them
+    /// in.
+    const fn comes_before(first: &str, second: &str) -> bool {
+        let (first, second) = (first.as_bytes(), second.as_bytes());
+        let mut at = 0;
+        while at < first.len() && at < second.len() {
+            if first[at] != second[at] {
+                return first[at] < second[at];
+            }
+            at += 1;
+        }
+        first.len() < second.len()
     }
 
     /// Whether every feature of `features` is among these.
@@ -274,6 +305,10 @@ impl Features {
             .map(|(feature, _)| feature)
     }
 }
+
+/// Has the table of the features evaluated, and with that checked, also
+/// where nothing is compiled to code, as for `cargo check`.
+const _: [(Features, &str); Features::COUNT] = Features::NAMES;
 
 impl Default for Features {
     /// [`Features::DEFAULT`].
@@ -430,6 +465,76 @@ mod tests {
         assert_eq!(format!("{:?}", some), "Features(mtime | sha256 | size)");
     }
 
+    /// The order of the names is the order of their bytes: a name comes
+    /// before every name it begins, and none before itself.
+    #[test]
+    fn name_order() {
+        for (first, second) in [
+            ("", "gid"),
+            ("gid", "uid"),
+            ("gid", "gpt-uuid"),
+            ("gpt-flag-no-auto", "gpt-flags"),
+            ("size", "sizes"),
+        ] {
+            assert!(first < second, "{} {}", first, second);
+            assert!(Features::comes_before(first, second), "{} {}", first, second);
+            assert!(!Features::comes_before(second, first), "{} {}", first, second);
+        }
+        assert!(!Features::comes_before("uid", "uid"));
+        for names in Features::NAMES.windows(2) {
+            assert!(Features::comes_before(names[0].1, names[1].1), "{:?}", names);
+        }
+    }
+
+    /// The table as it is passes its check, and comes back as it went in.
+    #[test]
+    fn a_table_in_order() {
+        assert_eq!(Features::checked(Features::NAMES), Features::NAMES);
+    }
+
+    /// A table whose names are not in their order is refused: the check
+    /// that the crate is built with fails.
+    #[test]
+    #[should_panic(expected = "the features are not in the order of their names")]
+    fn a_table_out_of_order() {
+        let mut names = Features::NAMES;
+        names.swap(0, 1);
+        Features::checked(names);
+    }
+
+    /// So is one with the same name twice.
+    #[test]
+    #[should_panic(expected = "the features are not in the order of their names")]
+    fn a_table_with_a_name_twice() {
+        let mut names = Features::NAMES;
+        names[1].1 = names[0].1;
+        Features::checked(names);
+    }
+
+    /// And one in which two features have one number.
+    #[test]
+    #[should_panic(expected = "two features have one number")]
+    fn a_table_with_a_number_twice() {
+        let mut names = Features::NAMES;
+        names[1].0 = names[0].0;
+        Features::checked(names);
+    }
+
+    /// No feature has the number 0: the numbers count from 1.
+    #[test]
+    #[should_panic(expected = "number != 0 && number <= Features::COUNT")]
+    fn no_feature_before_the_first() {
+        Features::single(0);
+    }
+
+    /// And none has a number past the count of the features, so a table
+    /// with as many numbers as entries, each once, has no gap.
+    #[test]
+    #[should_panic(expected = "number != 0 && number <= Features::COUNT")]
+    fn no_feature_past_the_last() {
+        Features::single(Features::COUNT + 1);
+    }
+
     /// The feature with the number n is bit n - 1 of the set, the set has
     /// a bit for every feature and no other, and its operations work on
     /// every word of it.
@@ -437,10 +542,6 @@ mod tests {
     fn bits() {
         let single: Vec<Features> = (1..=Features::COUNT).map(Features::single).collect();
         assert_eq!(single.len(), Features::NAMES.len());
-        assert_eq!(
-            (single[0], single[Features::COUNT - 1]),
-            (Features::MODE, Features::GPT_FLAG_GROW_FILE_SYSTEM)
-        );
         for (bit, feature) in single.iter().enumerate() {
             let mut words = [0; Features::WORDS];
             words[bit / Features::WORD_BITS] = 1 << (bit % Features::WORD_BITS);
