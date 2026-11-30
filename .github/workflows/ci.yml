@@ -2,9 +2,9 @@
 #
 # The build and the tests with the oldest and the newest rustc on x86_64,
 # the same with musl, the build and the tests on i686, the tests on FAT,
-# the lints for twelve targets, the formatting, the documentation, the C
-# library with its header and its tests, the packages cargo publish
-# uploads, the dependency check and the sign-offs.
+# the lints for twelve targets, the formatting, the documentation with the
+# man page of fsmanifest, the C library with its header and its tests, the
+# packages cargo publish uploads, the dependency check and the sign-offs.
 #
 # The tests and the lints run without and with the feature capi, the C
 # API.
@@ -375,6 +375,22 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --workspace --no-deps
+
+      - name: Install groff
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends groff-base
+
+      - name: Check the man page of fsmanifest
+        # groff renders it with every warning turned on. It exits with 0
+        # whatever it warns about, so a warning fails the step here.
+        run: |
+          warnings=$(groff -mandoc -ww -z src/fsmanifest/fsmanifest.1 2>&1)
+          if [ -n "$warnings" ]; then
+            echo "$warnings"
+            echo "::error::groff warns about src/fsmanifest/fsmanifest.1"
+            exit 1
+          fi
 
   header:
     name: uapi16.h
