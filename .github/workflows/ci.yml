@@ -3,8 +3,9 @@
 # The build and the tests with the oldest and the newest rustc on x86_64,
 # the same with musl, the build and the tests on i686, the tests on FAT,
 # the lints for twelve targets, the formatting, the documentation with the
-# man page of fsmanifest, the C library with its header and its tests, the
-# packages cargo publish uploads, the dependency check and the sign-offs.
+# man page of fsmanifest, the completions of fsmanifest in their shells,
+# the C library with its header and its tests, the packages cargo publish
+# uploads, the dependency check and the sign-offs.
 #
 # The tests and the lints run without and with the feature capi, the C
 # API.
@@ -391,6 +392,46 @@ jobs:
             echo "::error::groff warns about src/fsmanifest/fsmanifest.1"
             exit 1
           fi
+
+  completions:
+    name: Completions of fsmanifest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install zsh and fish
+        # bash is the runner's own.
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends zsh fish
+
+      - name: Install rustc
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Build fsmanifest
+        # The completions take the names of the features from it.
+        run: cargo build --locked -p fsmanifest
+
+      - name: Check the syntax
+        run: |
+          bash -n src/fsmanifest/completions/fsmanifest.bash
+          zsh -n src/fsmanifest/completions/_fsmanifest
+          fish -n src/fsmanifest/completions/fsmanifest.fish
+
+      - name: Test the completion for bash
+        run: src/fsmanifest/tests/completions.py bash target/debug/fsmanifest
+
+      - name: Test the completion for zsh
+        run: src/fsmanifest/tests/completions.py zsh target/debug/fsmanifest
+
+      - name: Test the completion for fish
+        run: src/fsmanifest/tests/completions.py fish target/debug/fsmanifest
 
   header:
     name: uapi16.h
