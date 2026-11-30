@@ -3,9 +3,10 @@
 # The C library and fsmanifest of a release, for x86_64 and for aarch64:
 # a tarball of libuapi16 and the tool for each, with a directory at its
 # top that is laid out as install.sh installs, with fsmanifest in bin and
-# with the license texts in share/licenses/uapi16, built against glibc
-# 2.34 so that it works there and with every newer glibc. Each tarball
-# gets a build provenance attestation.
+# its man page and completions in share, and with the license texts in
+# share/licenses/uapi16, built against glibc 2.34 so that it works there
+# and with every newer glibc. Each tarball gets a build provenance
+# attestation.
 #
 # A tag v* gets a draft release with the two tarballs and SHA256SUMS, with
 # the message of the tag as its notes. Nothing is signed here:
@@ -138,13 +139,19 @@ jobs:
       - name: Install into the directory of the tarball
         # What install.sh installs into a prefix of its own, which becomes
         # the directory at the top of the tarball and has its name, and
-        # fsmanifest in bin of it. uapi16.pc names that prefix, so in the
-        # tarball it names the directory two levels above uapi16.pc
-        # instead, wherever the tarball is unpacked.
+        # fsmanifest in bin of it with its man page and its completions in
+        # share. uapi16.pc names that prefix, so in the tarball it names
+        # the directory two levels above uapi16.pc instead, wherever the
+        # tarball is unpacked.
         run: |
           prefix=$RUNNER_TEMP/$NAME
           src/uapi16/install.sh --prefix="$prefix"
           install -D -m 0755 target/release/fsmanifest "$prefix/bin/fsmanifest"
+          install -D -m 0644 src/fsmanifest/fsmanifest.1 "$prefix/share/man/man1/fsmanifest.1"
+          completions=src/fsmanifest/completions
+          install -D -m 0644 "$completions/fsmanifest.bash" "$prefix/share/bash-completion/completions/fsmanifest"
+          install -D -m 0644 "$completions/_fsmanifest" "$prefix/share/zsh/site-functions/_fsmanifest"
+          install -D -m 0644 "$completions/fsmanifest.fish" "$prefix/share/fish/vendor_completions.d/fsmanifest.fish"
           pc=$prefix/lib/pkgconfig/uapi16.pc
           sed -i \
             -e 's|^prefix=.*|prefix=${pcfiledir}/../..|' \
@@ -223,10 +230,10 @@ jobs:
       - name: Check the layout of the tarball
         # Only the directory of the tarball's name at the top, and in it
         # what install.sh installs, the links of the shared library,
-        # fsmanifest and the license texts, with a directory of license
-        # files for every crate. And fsmanifest runs: it says the version
-        # of the tarball, and it writes and checks the manifest of a small
-        # tree.
+        # fsmanifest with its man page and its completions, and the license
+        # texts, with a directory of license files for every crate. And
+        # fsmanifest runs: it says the version of the tarball, and it writes
+        # and checks the manifest of a small tree.
         run: |
           top=$(tar -tzf "dist/$TARBALL" | cut -d / -f 1 | LC_ALL=C sort -u)
           if [ "$top" != "$NAME" ]; then
@@ -235,10 +242,16 @@ jobs:
           fi
           cd "$RUNNER_TEMP/unpacked/$NAME"
           licenses=share/licenses/uapi16
+          man=share/man/man1/fsmanifest.1
+          bash=share/bash-completion/completions/fsmanifest
+          zsh=share/zsh/site-functions/_fsmanifest
+          fish=share/fish/vendor_completions.d/fsmanifest.fish
           {
             printf '%s\n' bin bin/fsmanifest include include/uapi16.h lib lib/libuapi16.a lib/libuapi16.so \
               lib/libuapi16.so.0 "lib/libuapi16.so.$VERSION" lib/pkgconfig lib/pkgconfig/uapi16.pc \
-              share share/licenses "$licenses" "$licenses/LICENSE" "$licenses/rust" \
+              share share/man share/man/man1 "$man" share/bash-completion share/bash-completion/completions \
+              "$bash" share/zsh share/zsh/site-functions "$zsh" share/fish share/fish/vendor_completions.d \
+              "$fish" share/licenses "$licenses" "$licenses/LICENSE" "$licenses/rust" \
               "$licenses/rust/COPYRIGHT" "$licenses/rust/LICENSE-APACHE" "$licenses/rust/LICENSE-MIT" \
               "$licenses/crates"
             sed "s|^|$licenses/crates/|" "$RUNNER_TEMP/crates"
@@ -252,7 +265,7 @@ jobs:
             exit 1
           fi
           for f in bin/fsmanifest include/uapi16.h lib/libuapi16.a "lib/libuapi16.so.$VERSION" \
-            lib/pkgconfig/uapi16.pc; do
+            lib/pkgconfig/uapi16.pc "$man" "$bash" "$zsh" "$fish"; do
             [ -f "$f" ] && [ ! -L "$f" ] || { echo "::error::$f is not a regular file"; exit 1; }
           done
           [ -x bin/fsmanifest ] || { echo "::error::bin/fsmanifest is not executable"; exit 1; }

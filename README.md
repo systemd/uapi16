@@ -29,9 +29,9 @@ it into /usr:
 Every release has the C library and fsmanifest prebuilt for x86_64 and
 aarch64 Linux with glibc 2.34 or newer, in
 uapi16-VERSION-ARCH-linux-gnu.tar.gz. The tarball holds a directory of
-that name with what install.sh installs, with bin/fsmanifest, and with
-the license texts in share/licenses/uapi16. These install it into
-/opt/uapi16:
+that name with what install.sh installs, with bin/fsmanifest and its man
+page and completions in share, and with the license texts in
+share/licenses/uapi16. These install it into /opt/uapi16:
 
     mkdir -p /opt/uapi16
     tar --strip-components=1 -C /opt/uapi16 \
