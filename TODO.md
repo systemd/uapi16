@@ -98,6 +98,13 @@ yet.
   comes from the writer, so that it hashes only what the manifest
   records.
 
+## Data
+
+- Download the data of a file over http and https. Today
+  `FileObject::data_location()` takes no data that has to be fetched
+  from a URL, and an object whose every contents object gives its data
+  that way fails with `UnsupportedData::UrlOrEncoding`.
+
 ## C API
 
 - Options for the install script to leave out the static or the shared
