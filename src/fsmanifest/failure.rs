@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//! Why the tool fails, and what it exits with.
+
+use std::fmt;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use crate::NAME;
+
+/// What the tool exits with, as diff and cmp have it: 0 on success and 2
+/// for trouble. Their 1, for a difference, is not used.
+#[derive(Clone, Copy, Debug)]
+#[repr(u8)]
+pub(crate) enum Status {
+    /// The command did what it was asked to do.
+    Success = 0,
+    /// It did not, for one of the reasons of [`Failure`].
+    Trouble = 2,
+}
+
+impl From<Status> for ExitCode {
+    fn from(status: Status) -> ExitCode {
+        ExitCode::from(status as u8)
+    }
+}
+
+/// Why the tool fails. A failure prints as what the tool says about it on
+/// standard error.
+#[derive(Debug)]
+pub(crate) enum Failure {
+    /// The command line is not one the tool takes.
+    Usage(lexopt::Error),
+    /// A file or a directory the command line names can't be opened.
+    Open {
+        /// Its path, as the command line has it.
+        path: PathBuf,
+        error: io::Error,
+    },
+    /// The path of a new file does not end in the name of a file.
+    NotFileName(PathBuf),
+    /// Something has the path of a new file already.
+    Exists(PathBuf),
+    /// Standard output can't be written, which the error says itself.
+    Stdout(io::Error),
+    /// The manifest of a directory can't be written.
+    Generate(uapi16::Error),
+}
+
+impl Failure {
+    /// The failure to open `path` with `error`.
+    pub(crate) fn open(path: &Path, error: io::Error) -> Failure {
+        Failure::Open {
+            path: path.to_path_buf(),
+            error,
+        }
+    }
+
+    /// Says the failure on standard error, behind the name of the tool.
+    /// Where that can't be written either, the exit status says it alone.
+    pub(crate) fn report(&self) {
+        let _ = writeln!(io::stderr().lock(), "{}: {}", NAME, self);
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Failure::Usage(error) => error.fmt(f),
+            Failure::Open { path, error } => write!(f, "{}: {}", path.display(), error),
+            Failure::NotFileName(path) => write!(f, "{}: not the name of a file", path.display()),
+            Failure::Exists(path) => write!(f, "{}: exists already", path.display()),
+            Failure::Stdout(error) => error.fmt(f),
+            Failure::Generate(error) => error.fmt(f),
+        }
+    }
+}

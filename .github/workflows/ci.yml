@@ -3,7 +3,7 @@
 # The build and the tests with the oldest and the newest rustc on x86_64,
 # the same with musl, the build and the tests on i686, the tests on FAT,
 # the lints for twelve targets, the formatting, the documentation, the C
-# library with its header and its tests, the package cargo publish
+# library with its header and its tests, the packages cargo publish
 # uploads, the dependency check and the sign-offs.
 #
 # The tests and the lints run without and with the feature capi, the C
@@ -613,6 +613,13 @@ jobs:
           cd target/package/uapi16-*/
           CARGO_TARGET_DIR=$RUNNER_TEMP/package cargo test --locked
 
+      - name: cargo package --workspace
+        # Packages fsmanifest as well. On its own the tool can't be
+        # packaged before uapi16 is on crates.io, since its package
+        # depends on uapi16 without the path. With --workspace cargo
+        # builds the packaged tool against the packaged library.
+        run: cargo package --locked --workspace
+
   deps:
     name: Dependencies
     runs-on: ubuntu-26.04
@@ -622,11 +629,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check the crates uapi16 depends on
+      - name: Check the crates the workspace depends on
         # Cargo.lock lists every dependency, for all targets and features,
-        # the build and test dependencies included: libc, pathrs, rustix,
-        # serde_core, serde_json and sha2 with the crates they need, those
-        # for other operating systems among them. The tests turn on
+        # the build and test dependencies included. uapi16 has libc,
+        # pathrs, rustix, serde_core, serde_json and sha2 with the crates
+        # they need, those for other operating systems among them, and
+        # fsmanifest adds lexopt, which needs none. The tests turn on
         # preserve_order of serde_json, which adds foldhash and indexmap
         # with the crates it needs. serde_json and serde_core name serde
         # and serde_derive for cfg(any()), which no target has, so that
@@ -635,7 +643,7 @@ jobs:
         env:
           EXPECTED: >-
             bitflags block-buffer cfg-if cpufeatures crypto-common digest either equivalent errno fastrand
-            foldhash getrandom hashbrown hybrid-array indexmap itertools itoa libc linux-raw-sys memchr
+            foldhash getrandom hashbrown hybrid-array indexmap itertools itoa lexopt libc linux-raw-sys memchr
             once_cell pathrs proc-macro2 quote r-efi rustix rustversion serde serde_core serde_derive
             serde_json sha2 static_assertions syn tempfile thiserror thiserror-impl typenum unicode-ident
             windows-link windows-sys zmij
