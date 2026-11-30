@@ -105,6 +105,13 @@ yet.
   from a URL, and an object whose every contents object gives its data
   that way fails with `UnsupportedData::UrlOrEncoding`.
 
+## Signatures
+
+- Verify the signatures of a manifest. Today the library reads the
+  signature objects, and `Reader::signed_len()` says how much of the
+  manifest they sign, but it verifies none of them. A caller has to do
+  that itself.
+
 ## C API
 
 - Options for the install script to leave out the static or the shared
