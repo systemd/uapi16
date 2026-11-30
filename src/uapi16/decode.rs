@@ -93,11 +93,12 @@ enum SizeHashConflict {
 }
 
 /// The object a message is about: `manifest object 5`, and with its name
-/// `manifest object 5 (EFI/BOOT)`.
+/// `manifest object 5 (EFI/BOOT)`. A file object that is in no manifest
+/// yet is `file object (EFI/BOOT)`.
 #[derive(Clone, Copy)]
 pub(crate) struct Subject<'a> {
-    /// The number of the record the object is in.
-    record_number: u64,
+    /// The number of the record the object is in, if it is in one.
+    record_number: Option<u64>,
     name: Option<&'a str>,
 }
 
@@ -123,15 +124,32 @@ impl<'a> Subject<'a> {
     /// `record_number`.
     pub(crate) fn new(object: &'a FileObject, record_number: u64) -> Subject<'a> {
         Subject {
-            record_number,
-            name: (!object.name.is_root()).then_some(object.name.as_str()),
+            record_number: Some(record_number),
+            name: (!object.name().is_root()).then_some(object.name().as_str()),
+        }
+    }
+
+    /// The file object `object`, which is in no manifest yet.
+    pub(crate) fn unwritten(object: &'a FileObject) -> Subject<'a> {
+        Subject {
+            record_number: None,
+            name: (!object.name().is_root()).then_some(object.name().as_str()),
+        }
+    }
+
+    /// A file object of the record with the number `record_number` that
+    /// has no name, or whose name is not known yet.
+    pub(crate) fn unnamed(record_number: u64) -> Subject<'static> {
+        Subject {
+            record_number: Some(record_number),
+            name: None,
         }
     }
 
     /// The root file object, which the first record holds.
     pub(crate) fn root() -> Subject<'static> {
         Subject {
-            record_number: ROOT_RECORD,
+            record_number: Some(ROOT_RECORD),
             name: Some(ROOT_NAME),
         }
     }
@@ -139,7 +157,10 @@ impl<'a> Subject<'a> {
 
 impl fmt::Display for Subject<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "manifest object {}", self.record_number)?;
+        match self.record_number {
+            Some(record_number) => write!(f, "manifest object {}", record_number)?,
+            None => f.write_str("file object")?,
+        }
         match self.name {
             Some(name) => write!(f, " ({})", name.escape_debug()),
             None => Ok(()),
@@ -296,8 +317,8 @@ impl Draft {
 
     /// The name the record gives, valid or not.
     fn stated_name(&self) -> Option<&str> {
-        if !self.object.name.is_root() {
-            return Some(self.object.name.as_str());
+        if !self.object.name().is_root() {
+            return Some(self.object.name().as_str());
         }
         self.name.as_deref().map(Name::as_str).or(self.invalid_name.as_deref())
     }
@@ -305,7 +326,7 @@ impl Draft {
     /// The fields of a partition, which are made when the first of them is
     /// read.
     fn gpt(&mut self) -> &mut GptPartition {
-        self.object.gpt.get_or_insert_with(Box::default)
+        self.object.gpt_or_default()
     }
 
     /// The first field the draft has that only the file objects after the
@@ -315,17 +336,17 @@ impl Draft {
     fn file_only_field(&self) -> Option<Field> {
         let object = &*self.object;
         [
-            (Field::Size, object.size.is_some()),
-            (Field::Sha256, object.sha256.is_some()),
-            (Field::Contents, !object.contents.is_empty()),
-            (Field::InodeToken, object.inode_token.is_some()),
-            (Field::Major, object.major.is_some()),
-            (Field::Minor, object.minor.is_some()),
+            (Field::Size, object.size().is_some()),
+            (Field::Sha256, object.sha256().is_some()),
+            (Field::Contents, !object.contents().is_empty()),
+            (Field::InodeToken, object.inode_token().is_some()),
+            (Field::Major, object.major().is_some()),
+            (Field::Minor, object.minor().is_some()),
         ]
         .into_iter()
         .find_map(|(field, has)| has.then_some(field))
-        .or_else(|| object.gpt.as_deref().and_then(GptPartition::first_field))
-        .or_else(|| object.dos_flags.feature_fields().map(|(field, _)| field).next())
+        .or_else(|| object.gpt().and_then(GptPartition::first_field))
+        .or_else(|| object.dos_flags().feature_fields().map(|(field, _)| field).next())
     }
 
     /// Checks the draft of the first record as the root file object: it
@@ -355,15 +376,14 @@ impl Draft {
 
     /// The root file object the draft of the first record holds, once
     /// [`Draft::check_root`] found nothing wrong with it.
-    fn into_root(self) -> RootObject {
-        let object = *self.object;
+    fn into_root(mut self) -> RootObject {
         RootObject {
-            inode: object.inode,
+            inode: std::mem::take(self.object.inode_mut()),
             file_system: self.file_system,
             gpt_disk_uuid: self.gpt_disk_uuid,
             order: self.order,
             features: self.features,
-            validity: object.validity,
+            validity: self.object.validity(),
         }
     }
 
@@ -373,11 +393,11 @@ impl Draft {
     /// follows from them.
     fn finish(&mut self, record_number: u64) -> Result<(), Error> {
         let Some(name) = self.name.take() else {
-            return Err(Error::no_name(record_number));
+            return Err(Error::no_name(Subject::unnamed(record_number)).in_record(record_number));
         };
         let object = &mut *self.object;
-        object.name = name;
-        object.inode_type = self.inode_type.unwrap_or(InodeType::Regular);
+        object.set_name(name);
+        object.set_inode_type(self.inode_type.unwrap_or(InodeType::Regular));
         let subject = Subject::new(object, record_number);
         object.check_permitted_fields(subject)?;
         if let Some(field) = self.root_only {
@@ -389,7 +409,7 @@ impl Draft {
         }
         // The contents objects were checked when they were read, and hold
         // what follows from their fields.
-        let data = object.check_consistency(subject, object.contents.iter().map(ContentsObject::data))?;
+        let data = object.check_consistency(subject, object.contents().iter().map(ContentsObject::data))?;
         object.fill_in_data(data);
         Ok(())
     }
@@ -407,30 +427,30 @@ impl FileObject {
     /// directory, the fields of a partition on anything but a regular file,
     /// and flags on anything but a regular file or a directory.
     pub(crate) fn check_permitted_fields(&self, subject: Subject<'_>) -> Result<(), Error> {
-        let inode_type = self.inode_type;
+        let inode_type = self.inode_type();
         let not_permitted = |message: String| Error::manifest(Problem::FieldNotPermitted, message);
-        if self.size.is_some() && !inode_type.has_data() {
+        if self.size().is_some() && !inode_type.has_data() {
             return Err(
                 not_permitted(format!("{}: 'size' is not permitted on a {}", subject, inode_type)).at(Field::Size),
             );
         }
-        if (self.major.is_some() || self.minor.is_some()) && !inode_type.is_device() {
+        if (self.major().is_some() || self.minor().is_some()) && !inode_type.is_device() {
             return Err(not_permitted(format!(
                 "{}: 'major' and 'minor' are not permitted on a {}",
                 subject, inode_type
             ))
             .at(Field::Major));
         }
-        if self.inode.mode.is_some() && inode_type == InodeType::Symlink {
+        if self.inode().mode().is_some() && inode_type == InodeType::Symlink {
             return Err(not_permitted(format!("{}: 'mode' is not permitted on a symlink", subject)).at(Field::Mode));
         }
-        if self.inode_token.is_some() && inode_type == InodeType::Directory {
+        if self.inode_token().is_some() && inode_type == InodeType::Directory {
             return Err(
                 not_permitted(format!("{}: 'inodeToken' is not permitted on a directory", subject))
                     .at(Field::InodeToken),
             );
         }
-        if (!self.contents.is_empty() || self.sha256.is_some()) && !inode_type.has_data() {
+        if (!self.contents().is_empty() || self.sha256().is_some()) && !inode_type.has_data() {
             return Err(not_permitted(format!(
                 "{}: 'contents' and 'sha256' are not permitted on a {}",
                 subject, inode_type
@@ -438,7 +458,7 @@ impl FileObject {
             .at(Field::Contents));
         }
         if inode_type != InodeType::Regular {
-            if let Some(field) = self.gpt.as_deref().and_then(GptPartition::first_field) {
+            if let Some(field) = self.gpt().and_then(GptPartition::first_field) {
                 return Err(
                     not_permitted(format!("{}: '{}' is not permitted on a {}", subject, field, inode_type)).at(field),
                 );
@@ -448,21 +468,6 @@ impl FileObject {
             Some(field) => Err(Error::unpermitted_flag(self, field, subject)),
             None => Ok(()),
         }
-    }
-
-    /// Fills in the size and the hash of the data, `data` from
-    /// [`FileObject::check_consistency`], and notes those the object does
-    /// not give.
-    fn fill_in_data(&mut self, data: SizeAndHash) {
-        for (field, given, known) in [
-            (Field::Size, self.size.is_some(), data.size.is_some()),
-            (Field::Sha256, self.sha256.is_some(), data.sha256.is_some()),
-        ] {
-            if known && !given {
-                self.filled_in.insert(field);
-            }
-        }
-        (self.size, self.sha256) = (data.size, data.sha256);
     }
 
     /// Fills in what follows from the contents objects, as a reader does:
@@ -478,14 +483,14 @@ impl FileObject {
     pub(crate) fn fill_in_from_contents(&mut self) {
         // A reader refuses the record of an object with more than
         // MAX_CONTENTS contents objects, and nothing follows from them.
-        if self.contents.len() > MAX_CONTENTS {
+        if self.contents().len() > MAX_CONTENTS {
             return;
         }
         // The object is in no record, and what is wrong with it is not
         // shown, so the number of the record does not matter.
         let subject = Subject::new(self, ROOT_RECORD);
         let data: Vec<_> = self
-            .contents
+            .contents()
             .iter()
             .map(|contents| {
                 contents
@@ -495,7 +500,7 @@ impl FileObject {
             })
             .collect();
         let taken = data.iter().all(Option::is_some);
-        for (contents, data) in self.contents.iter_mut().zip(data) {
+        for (contents, data) in self.contents_mut().iter_mut().zip(data) {
             if let Some(data) = data {
                 contents.fill_in(data);
             }
@@ -506,7 +511,7 @@ impl FileObject {
             return;
         }
         let subject = Subject::new(self, ROOT_RECORD);
-        if let Ok(data) = self.check_consistency(subject, self.contents.iter().map(ContentsObject::data)) {
+        if let Ok(data) = self.check_consistency(subject, self.contents().iter().map(ContentsObject::data)) {
             self.fill_in_data(data);
         }
     }
@@ -528,7 +533,7 @@ impl FileObject {
         subject: Subject<'_>,
         contents_data: impl Iterator<Item = ContentsData> + Clone,
     ) -> Result<SizeAndHash, Error> {
-        self.inode.check_read_only(subject)?;
+        self.inode().check_read_only(subject)?;
         // The size and the hash of the object and those of its contents
         // objects have to agree where they are about the same data. A part
         // of the data of a contents object, of the size the object gives,
@@ -537,10 +542,10 @@ impl FileObject {
         // every contents object that gives one has to give the same. A
         // contents object that is all of the data gives its hash.
         let mut data = SizeAndHash {
-            size: self.size,
-            sha256: self.sha256,
+            size: self.size(),
+            sha256: self.sha256(),
         };
-        for (contents, contents_data) in self.contents.iter().zip(contents_data.clone()) {
+        for (contents, contents_data) in self.contents().iter().zip(contents_data.clone()) {
             let original = contents_data.original;
             let Some(total) = original.size else {
                 continue;
@@ -550,7 +555,7 @@ impl FileObject {
             let Some(rest) = total.checked_sub(contents.offset) else {
                 return Err(Error::offset_beyond_data(subject, contents.offset, total));
             };
-            match (self.size, data.size) {
+            match (self.size(), data.size) {
                 (Some(stated), _) => {
                     if contents.offset.checked_add(stated).is_none_or(|end| end > total) {
                         return Err(Error::manifest(
@@ -611,7 +616,7 @@ impl FileObject {
         contents_data: impl Iterator<Item = ContentsData>,
         subject: Subject<'_>,
     ) -> Result<(), Error> {
-        for (contents, contents_data) in self.contents.iter().zip(contents_data) {
+        for (contents, contents_data) in self.contents().iter().zip(contents_data) {
             let Some(literal) = contents.literal().filter(|_| contents.encoding.is_none()) else {
                 continue;
             };
@@ -642,9 +647,9 @@ impl FileObject {
     /// counts as having it cleared, and `gptFlags` as 0. Only a regular
     /// file has `gptFlags`.
     pub(crate) fn check_partition_flags(&self, features: Features, subject: Subject<'_>) -> Result<(), Error> {
-        let gpt = self.gpt.as_deref();
+        let gpt = self.gpt();
         let given = gpt.and_then(|gpt| gpt.flags);
-        let implied = (self.inode_type == InodeType::Regular && features.contains(Features::GPT_FLAGS)).then_some(0);
+        let implied = (self.inode_type() == InodeType::Regular && features.contains(Features::GPT_FLAGS)).then_some(0);
         let Some(flags) = given.or(implied) else {
             return Ok(());
         };
@@ -663,7 +668,7 @@ impl FileObject {
             ),
             (
                 Field::ReadOnly,
-                self.inode.stated_read_only(),
+                self.inode().stated_read_only(),
                 Features::READ_ONLY,
                 GptPartition::FLAG_READ_ONLY,
             ),
@@ -700,11 +705,17 @@ impl FileObject {
         Ok(())
     }
 
+    /// Whether `id` is a user or a group ID a manifest can have: any but the
+    /// two that stand for no ID.
+    pub(crate) fn is_valid_id(id: u32) -> bool {
+        id != INVALID_ID && id != INVALID_ID_16
+    }
+
     /// The user or group ID `id`, the value of `field`, if it is one. The
     /// two IDs that stand for no ID are none.
     pub(crate) fn check_id(field: Field, id: u64, subject: Subject<'_>) -> Result<u32, Error> {
         match u32::try_from(id) {
-            Ok(id) if id != INVALID_ID && id != INVALID_ID_16 => Ok(id),
+            Ok(id) if FileObject::is_valid_id(id) => Ok(id),
             _ => Err(Error::manifest(
                 Problem::FieldOutOfRange,
                 format!("{}: {} {} is out of range", subject, field, id),
@@ -713,19 +724,24 @@ impl FileObject {
         }
     }
 
-    /// Checks `name`, the value of `field`, as the name of a user or of a
-    /// group. systemd's relaxed rules take anything that is not obviously
-    /// broken or a number in disguise.
-    pub(crate) fn check_owner_name(field: Field, name: &str, subject: Subject<'_>) -> Result<(), Error> {
+    /// Whether `name` can be the name of a user or of a group. systemd's
+    /// relaxed rules take anything that is not obviously broken or a number
+    /// in disguise.
+    pub(crate) fn is_owner_name(name: &str) -> bool {
         let digits = name.strip_prefix('-').unwrap_or(name);
-        if name.is_empty()
+        !(name.is_empty()
             || name.starts_with(' ')
             || name.ends_with(' ')
             || name == "."
             || name == ".."
             || name.chars().any(|c| c.is_ascii_control() || c == ':' || c == '/')
-            || digits.bytes().all(|b| b.is_ascii_digit())
-        {
+            || digits.bytes().all(|b| b.is_ascii_digit()))
+    }
+
+    /// Checks `name`, the value of `field`, as the name of a user or of a
+    /// group, see [`FileObject::is_owner_name`].
+    pub(crate) fn check_owner_name(field: Field, name: &str, subject: Subject<'_>) -> Result<(), Error> {
+        if !FileObject::is_owner_name(name) {
             return Err(Error::manifest(
                 Problem::WrongFieldType,
                 format!("{}: {} '{}' is not a valid name", subject, field, name.escape_debug()),
@@ -735,10 +751,16 @@ impl FileObject {
         Ok(())
     }
 
-    /// Checks `name` as the name of an extended attribute: it is not empty
-    /// and has no control character.
+    /// Whether `name` can be the name of an extended attribute: it is not
+    /// empty and has no control character.
+    pub(crate) fn is_xattr_name(name: &str) -> bool {
+        !name.is_empty() && !name.chars().any(|c| c.is_ascii_control())
+    }
+
+    /// Checks `name` as the name of an extended attribute, see
+    /// [`FileObject::is_xattr_name`].
     pub(crate) fn check_xattr_name(name: &str, subject: Subject<'_>) -> Result<(), Error> {
-        if name.is_empty() || name.chars().any(|c| c.is_ascii_control()) {
+        if !FileObject::is_xattr_name(name) {
             return Err(Error::manifest(
                 Problem::InvalidExtendedAttributes,
                 format!("{}: invalid extended attribute name '{}'", subject, name.escape_debug()),
@@ -763,7 +785,7 @@ impl InodeAttributes {
     /// `readOnly` a reader filled in is not one the attributes have, see
     /// [`FilledIn`](crate::FilledIn).
     fn check_read_only(&self, subject: Subject<'_>) -> Result<(), Error> {
-        match (self.stated_read_only(), self.mode) {
+        match (self.stated_read_only(), self.mode()) {
             (Some(read_only), Some(mode)) if read_only == mode.is_writable() => Err(Error::manifest(
                 Problem::Contradiction,
                 format!("{}: 'readOnly' and 'mode' contradict each other", subject),
@@ -1304,12 +1326,17 @@ impl<'a> RecordDecoder<'a> {
         })
     }
 
+    /// Notes the error `error` makes, unless an error was noted before.
+    fn note(&mut self, error: impl FnOnce() -> Error) {
+        if self.first_error.is_none() {
+            self.first_error = Some(error());
+        }
+    }
+
     /// Notes the error `problem` in `field`, which `message` describes,
     /// unless an error was noted before.
     fn note_error(&mut self, problem: Problem, field: Field, message: impl FnOnce() -> String) {
-        if self.first_error.is_none() {
-            self.first_error = Some(Error::manifest(problem, message()).at(field));
-        }
+        self.note(|| Error::manifest(problem, message()).at(field));
     }
 
     /// The value `checked` holds, or None after noting its error, unless an
@@ -1328,10 +1355,7 @@ impl<'a> RecordDecoder<'a> {
         if self.record_number == ROOT_RECORD {
             return Subject::root();
         }
-        Subject {
-            record_number: self.record_number,
-            name: None,
-        }
+        Subject::unnamed(self.record_number)
     }
 
     /// What the part made of `value`, which is none for null. A value of
@@ -1423,10 +1447,10 @@ impl<'a> RecordDecoder<'a> {
     }
 
     /// The name of a user or of a group `value` is.
-    fn user_or_group_name<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<Box<str>> {
+    fn user_or_group_name<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<String> {
         let name = self.string(field, value)?;
         let checked = FileObject::check_owner_name(field, &name, self.subject());
-        self.note_err(checked).map(|()| name.into())
+        self.note_err(checked).map(|()| name.into_owned())
     }
 
     /// The UUID `value` is.
@@ -1492,8 +1516,9 @@ impl<'a> RecordDecoder<'a> {
                         Ok(name) => draft.name = Some(name.to_owned()),
                         Err(reason) => {
                             let subject = self.subject();
-                            self.note_error(Problem::InvalidName, field, || {
-                                format!("{}: {}: '{}'", subject, reason, name.escape_debug())
+                            self.note(|| {
+                                let message = format!("{}: {}: '{}'", subject, reason, name.escape_debug());
+                                Error::manifest(Problem::InvalidName, message).at(field).because(reason)
                             });
                             draft.invalid_name = Some(name.into_owned());
                         }
@@ -1511,27 +1536,27 @@ impl<'a> RecordDecoder<'a> {
                     }
                 }
             }
-            Field::Size => object.size = self.unsigned(field, value),
-            Field::Mode => object.inode.mode = self.mode(field, value),
-            Field::Uid => object.inode.uid = self.id(field, value),
-            Field::Gid => object.inode.gid = self.id(field, value),
-            Field::UserName => object.inode.user_name = self.user_or_group_name(field, value),
-            Field::GroupName => object.inode.group_name = self.user_or_group_name(field, value),
-            Field::Major => object.major = self.unsigned(field, value),
-            Field::Minor => object.minor = self.unsigned(field, value),
-            Field::MTimeNSec => object.inode.mtime_nsec = self.unsigned(field, value),
+            Field::Size => object.set_size(self.unsigned(field, value)),
+            Field::Mode => object.inode_mut().set_mode(self.mode(field, value)),
+            Field::Uid => object.inode_mut().set_uid(self.id(field, value)),
+            Field::Gid => object.inode_mut().set_gid(self.id(field, value)),
+            Field::UserName => object.inode_mut().set_user_name(self.user_or_group_name(field, value)),
+            Field::GroupName => object.inode_mut().set_group_name(self.user_or_group_name(field, value)),
+            Field::Major => object.set_major(self.unsigned(field, value)),
+            Field::Minor => object.set_minor(self.unsigned(field, value)),
+            Field::MTimeNSec => object.inode_mut().set_mtime_nsec(self.unsigned(field, value)),
             // The token 0 is that of a file with one name.
-            Field::InodeToken => object.inode_token = self.unsigned(field, value).and_then(NonZeroU64::new),
+            Field::InodeToken => object.set_inode_token(self.unsigned(field, value).and_then(NonZeroU64::new)),
             Field::GptLabel => draft.gpt().label = self.gpt_label(field, value),
             Field::GptUuid => draft.gpt().uuid = self.uuid(field, value),
             Field::GptTypeUuid => draft.gpt().type_uuid = self.uuid(field, value),
             Field::GptFlags => draft.gpt().flags = self.unsigned(field, value),
             Field::GptFlagNoAuto => draft.gpt().no_auto = self.bool(field, value),
             Field::GptFlagGrowFileSystem => draft.gpt().grow_file_system = self.bool(field, value),
-            Field::ReadOnly => object.inode.read_only = self.bool(field, value),
+            Field::ReadOnly => object.inode_mut().set_read_only(self.bool(field, value)),
             Field::FlagHidden | Field::FlagSystem | Field::FlagArchive => {
                 if let (Some(flag), Some(set)) = (DosFlags::from_field(field), self.bool(field, value)) {
-                    object.dos_flags.put(flag, Some(set));
+                    object.put_dos_flag(flag, Some(set));
                 }
             }
             Field::FlagAppendOnly
@@ -1540,7 +1565,7 @@ impl<'a> RecordDecoder<'a> {
             | Field::FlagNoCow
             | Field::FlagNoDump => {
                 if let (Some(flag), Some(set)) = (InodeFlags::from_field(field), self.bool(field, value)) {
-                    object.inode.flags.put(flag, Some(set));
+                    object.inode_mut().put_flag(flag, Some(set));
                 }
             }
             Field::FatSerial => {
@@ -1563,14 +1588,16 @@ impl<'a> RecordDecoder<'a> {
                 draft.root_only.get_or_insert(field);
                 draft.order = self.order(field, value);
             }
-            Field::Sha256 => object.sha256 = self.digest(field, value),
-            Field::ValidSinceUSec => object.validity.since_usec = self.unsigned(field, value).unwrap_or_default(),
-            Field::ValidUntilUSec => object.validity.until_usec = self.unsigned(field, value),
+            Field::Sha256 => object.set_sha256(self.digest(field, value)),
+            Field::ValidSinceUSec => {
+                object.validity_mut().since_usec = self.unsigned(field, value).unwrap_or_default();
+            }
+            Field::ValidUntilUSec => object.validity_mut().until_usec = self.unsigned(field, value),
             // A value the specification does not have yet is good.
             Field::Validity => {
                 let validity = self.string(field, value);
                 if validity.is_some_and(|validity| validity == Validity::Revoked.as_str()) {
-                    object.validity.state = Validity::Revoked;
+                    object.validity_mut().state = Validity::Revoked;
                 }
             }
             _ => {}
@@ -1612,14 +1639,14 @@ impl<'a> Part<'a> for FileObjectRecord {
                     let user = decoder.part(value, Problem::InvalidExtendedAttributes, field, || {
                         format!("{}: 'extendedAttributes' is not an object", subject)
                     });
-                    draft.object.inode.user_xattrs = user.flatten().map(Box::new);
+                    draft.object.inode_mut().set_user_xattrs(user.flatten());
                 }
                 Field::Contents => {
                     let value = members.value(decoder.seed(ContentsArray))?;
                     let contents = decoder.part(value, Problem::WrongFieldType, field, || {
                         format!("manifest field '{}' is not an array", field)
                     });
-                    draft.object.contents = contents.unwrap_or_default();
+                    draft.object.put_contents(contents.unwrap_or_default());
                 }
                 Field::Features => {
                     let value = members.value(decoder.seed(FeatureNames))?;
@@ -2077,6 +2104,7 @@ mod tests {
     use super::*;
     use crate::error::ErrorKind;
     use crate::testing::{read_whole, sequence, EMPTY, HELLO, MAX_NESTING, ROOT, SIGNATURE, TRAILER, WORLD};
+    use crate::NameProblem;
 
     /// The file object of `record`, the record after the root file object.
     fn object(record: &str) -> FileObject {
@@ -2111,56 +2139,56 @@ mod tests {
             ),
             HELLO, WORLD
         ));
-        assert_eq!(o.name, "dir/file");
-        assert_eq!(o.inode_type, InodeType::Regular);
-        assert_eq!(o.size, Some(5));
-        assert_eq!(o.inode.mode, Some(Mode::new(0o644).unwrap()));
-        assert_eq!((o.inode.uid, o.inode.gid), (Some(1000), Some(100)));
-        assert_eq!(o.inode.user_name.as_deref(), Some("Domain Users"));
-        assert_eq!(o.inode.group_name.as_deref(), Some("users"));
-        assert_eq!((o.major, o.minor), (None, None));
-        assert_eq!(o.inode.mtime_nsec, Some(1_700_000_000_000_000_005));
-        assert_eq!(o.inode_token, NonZeroU64::new(7));
-        let attributes = o.inode.user_xattrs.as_ref().unwrap();
+        assert_eq!(o.name(), "dir/file");
+        assert_eq!(o.inode_type(), InodeType::Regular);
+        assert_eq!(o.size(), Some(5));
+        assert_eq!(o.inode().mode(), Some(Mode::new(0o644).unwrap()));
+        assert_eq!((o.inode().uid(), o.inode().gid()), (Some(1000), Some(100)));
+        assert_eq!(o.inode().user_name(), Some("Domain Users"));
+        assert_eq!(o.inode().group_name(), Some("users"));
+        assert_eq!((o.major(), o.minor()), (None, None));
+        assert_eq!(o.inode().mtime_nsec(), Some(1_700_000_000_000_000_005));
+        assert_eq!(o.inode_token(), NonZeroU64::new(7));
+        let attributes = o.inode().user_xattr_map().unwrap();
         let listed: Vec<(&str, &[u8])> = attributes.iter().map(|(k, v)| (k.as_str(), &v[..])).collect();
         assert_eq!(listed, [("a", &b"x"[..]), ("b", &[0, 0xff])]);
-        let gpt = o.gpt.as_deref().unwrap();
+        let gpt = o.gpt().unwrap();
         let uuid: Uuid = "4f68bce3-e8cd-4db1-96e7-fbcaf984b709".parse().unwrap();
         assert_eq!(gpt.label.as_deref(), Some("root"));
         assert_eq!((gpt.uuid, gpt.type_uuid), (Some(uuid), Some(uuid)));
         assert_eq!(gpt.flags, Some(GptPartition::FLAG_NO_AUTO));
         assert_eq!((gpt.no_auto, gpt.grow_file_system), (Some(true), Some(false)));
-        assert_eq!(o.inode.read_only, Some(false));
-        assert_eq!(o.sha256, HELLO.parse().ok());
-        assert_eq!(o.contents.len(), 2);
-        assert_eq!(o.contents[0].url(), Some("https://example.com/x"));
-        assert_eq!(o.contents[1].file().map(Name::as_str), Some("blob"));
-        assert_eq!((o.contents[1].offset, o.contents[1].original_size), (2, Some(7)));
-        assert_eq!(o.contents[1].original_sha256, WORLD.parse().ok());
-        assert_eq!((o.validity.since_usec, o.validity.until_usec), (10, Some(20)));
-        assert_eq!(o.validity.state, Validity::Revoked);
+        assert_eq!(o.inode().read_only(), Some(false));
+        assert_eq!(o.sha256(), HELLO.parse().ok());
+        assert_eq!(o.contents().len(), 2);
+        assert_eq!(o.contents()[0].url(), Some("https://example.com/x"));
+        assert_eq!(o.contents()[1].file().map(Name::as_str), Some("blob"));
+        assert_eq!((o.contents()[1].offset, o.contents()[1].original_size), (2, Some(7)));
+        assert_eq!(o.contents()[1].original_sha256, WORLD.parse().ok());
+        assert_eq!((o.validity().since_usec, o.validity().until_usec), (10, Some(20)));
+        assert_eq!(o.validity().state, Validity::Revoked);
 
         // The fields of the other inode types.
         let o = object(r#"{"name":"null","type":"chr","major":1,"minor":3,"mode":438}"#);
         assert_eq!(
-            (o.inode_type, o.major, o.minor),
+            (o.inode_type(), o.major(), o.minor()),
             (InodeType::CharDevice, Some(1), Some(3))
         );
         let o = object(r#"{"name":"sda","type":"blk","major":18446744073709551615}"#);
         assert_eq!(
-            (o.inode_type, o.major, o.minor),
+            (o.inode_type(), o.major(), o.minor()),
             (InodeType::BlockDevice, Some(u64::MAX), None)
         );
         let o = object(r#"{"contents":[{"literal":"YS50eHQ="}],"name":"link","size":5,"type":"lnk"}"#);
-        assert_eq!(o.inode_type, InodeType::Symlink);
-        assert_eq!(o.contents[0].literal(), Some(&b"a.txt"[..]));
+        assert_eq!(o.inode_type(), InodeType::Symlink);
+        assert_eq!(o.contents()[0].literal(), Some(&b"a.txt"[..]));
         for (name, inode_type) in [
             ("fifo", InodeType::Fifo),
             ("sock", InodeType::Socket),
             ("dir", InodeType::Directory),
         ] {
             assert_eq!(
-                object(&format!(r#"{{"name":"x","type":"{}"}}"#, name)).inode_type,
+                object(&format!(r#"{{"name":"x","type":"{}"}}"#, name)).inode_type(),
                 inode_type
             );
         }
@@ -2183,12 +2211,12 @@ mod tests {
                 | Features::READ_ONLY
                 | Features::GPT_DISK_UUID
         );
-        assert_eq!(root.inode.user_xattrs.as_deref().map(BTreeMap::len), Some(0));
+        assert_eq!(root.inode.user_xattr_map().map(BTreeMap::len), Some(0));
         assert_eq!(
-            (root.inode.uid, root.inode.gid, root.inode.mode),
+            (root.inode.uid(), root.inode.gid(), root.inode.mode()),
             (Some(1000), Some(1000), Some(Mode::new(0o775).unwrap()))
         );
-        assert_eq!(root.inode.read_only, Some(false));
+        assert_eq!(root.inode.read_only(), Some(false));
         assert_eq!(root.gpt_disk_uuid, Some(uuid));
         assert_eq!(root.validity.until_usec, Some(20));
         // Saying that it has no name, that it is a directory or that it is
@@ -2319,7 +2347,7 @@ mod tests {
         // Integers are numbers of up to 64 bits.
         for (text, size) in [("5", 5), ("0", 0), ("18446744073709551615", u64::MAX)] {
             assert_eq!(
-                object(&format!(r#"{{"name":"x","size":{}}}"#, text)).size,
+                object(&format!(r#"{{"name":"x","size":{}}}"#, text)).size(),
                 Some(size),
                 "{}",
                 text
@@ -2347,7 +2375,7 @@ mod tests {
         // no strings of octal digits.
         for (text, mode) in [("420", 0o644), ("4095", 0o7777), ("0", 0)] {
             assert_eq!(
-                object(&format!(r#"{{"name":"x","mode":{}}}"#, text)).inode.mode,
+                object(&format!(r#"{{"name":"x","mode":{}}}"#, text)).inode().mode(),
                 Some(Mode::new(mode).unwrap()),
                 "{}",
                 text
@@ -2365,10 +2393,13 @@ mod tests {
         // The largest ID, and the token of a file with one name. An ID is
         // any below (uid_t) -1 but the one that is -1 in 16 bits.
         assert_eq!(
-            object(r#"{"name":"x","uid":4294967294,"gid":65534}"#).inode.uid,
+            object(r#"{"name":"x","uid":4294967294,"gid":65534}"#).inode().uid(),
             Some(u32::MAX - 1)
         );
-        assert_eq!(object(r#"{"name":"x","uid":65536,"gid":65534}"#).inode.gid, Some(65534));
+        assert_eq!(
+            object(r#"{"name":"x","uid":65536,"gid":65534}"#).inode().gid(),
+            Some(65534)
+        );
         for (record, field) in [
             (r#"{"name":"x","uid":65535}"#, Field::Uid),
             (r#"{"name":"x","gid":65535}"#, Field::Gid),
@@ -2383,8 +2414,11 @@ mod tests {
                 record
             );
         }
-        assert_eq!(object(r#"{"name":"x","inodeToken":0}"#).inode_token, None);
-        assert_eq!(object(r#"{"name":"x","type":"dir","inodeToken":0}"#).inode_token, None);
+        assert_eq!(object(r#"{"name":"x","inodeToken":0}"#).inode_token(), None);
+        assert_eq!(
+            object(r#"{"name":"x","type":"dir","inodeToken":0}"#).inode_token(),
+            None
+        );
         // Any validity but revoked is good.
         for (text, validity) in [
             ("good", Validity::Good),
@@ -2395,7 +2429,7 @@ mod tests {
         ] {
             assert_eq!(
                 object(&format!(r#"{{"name":"x","validity":"{}"}}"#, text))
-                    .validity
+                    .validity()
                     .state,
                 validity,
                 "{:?}",
@@ -2409,17 +2443,17 @@ mod tests {
                 name, name
             ));
             assert_eq!(
-                (o.inode.user_name.as_deref(), o.inode.group_name.as_deref()),
+                (o.inode().user_name(), o.inode().group_name()),
                 (Some(name), Some(name))
             );
         }
         // A partition label has room for 36 UTF-16 units.
         let label = "x".repeat(GptPartition::LABEL_MAX);
         let o = object(&format!(r#"{{"name":"x","gptLabel":"{}"}}"#, label));
-        assert_eq!(o.gpt.unwrap().label, Some(label));
+        assert_eq!(o.gpt().unwrap().label, Some(label));
         let pairs = "\u{1f600}".repeat(GptPartition::LABEL_MAX / 2);
         assert!(object(&format!(r#"{{"name":"x","gptLabel":"{}"}}"#, pairs))
-            .gpt
+            .gpt()
             .is_some());
         for label in [
             format!("{}x", pairs),
@@ -2436,9 +2470,10 @@ mod tests {
         // The longest name, and one byte more. A component is not limited
         // on its own.
         let name = "x".repeat(Name::MAX_LEN);
-        assert_eq!(object(&format!(r#"{{"name":"{}"}}"#, name)).name, name.as_str());
+        assert_eq!(object(&format!(r#"{{"name":"{}"}}"#, name)).name(), name.as_str());
         let e = refused(&format!(r#"{{"name":"{}x"}}"#, name));
         assert_eq!(e.kind(), ErrorKind::Manifest(Problem::InvalidName));
+        assert_eq!(e.name_problem(), Some(NameProblem::TooLong));
         assert_eq!(
             e.to_string(),
             format!("manifest object 1: name is longer than 4095 bytes: '{}x'", name)
@@ -2448,10 +2483,27 @@ mod tests {
         // of place.
         let e = refused(r#"{"name":"Uapi16Manifest/x"}"#);
         assert_eq!(e.kind(), ErrorKind::Manifest(Problem::InvalidName));
+        assert_eq!(e.name_problem(), Some(NameProblem::Reserved));
         assert_eq!(
             e.to_string(),
             "manifest object 1: name is reserved for the manifest: 'Uapi16Manifest/x'"
         );
+        // A contents object that refers to its file by what is not a name
+        // says why it is not one.
+        for (file, reason) in [
+            ("../x", NameProblem::ContainsDotComponent),
+            ("a//b", NameProblem::EmptyComponent),
+            ("Uapi16Manifest.sig", NameProblem::Reserved),
+        ] {
+            let e = refused(&format!(r#"{{"name":"x","contents":[{{"file":"{}"}}]}}"#, file));
+            assert_eq!(e.kind(), ErrorKind::Manifest(Problem::InvalidContents), "{}", file);
+            assert_eq!(
+                (e.field(), e.name_problem()),
+                (Some(Field::File), Some(reason)),
+                "{}",
+                file
+            );
+        }
     }
 
     /// A `readOnly` the reader filled in is not one the object has: the
@@ -2462,16 +2514,16 @@ mod tests {
         let root = r#"{"mediaType":"application/vnd.uapi.16.manifest","features":["mode","read-only"],"mode":365}"#;
         let m = read_whole(&sequence(&[root, r#"{"name":"x","mode":292}"#, TRAILER])).unwrap();
         let (root, object) = (&m.root, &m.objects[0]);
-        for inode in [&root.inode, &object.inode] {
-            assert_eq!(inode.read_only, Some(false));
-            assert!(inode.filled_in.contains(Field::ReadOnly));
+        for inode in [&root.inode, object.inode()] {
+            assert_eq!(inode.read_only(), Some(false));
+            assert!(inode.marks().contains(Field::ReadOnly));
             assert!(!inode.is_read_only());
         }
         assert!(root.check_consistency().is_ok());
         let subject = Subject::new(object, 1);
         assert_eq!(
             object
-                .check_consistency(subject, object.contents.iter().map(ContentsObject::data))
+                .check_consistency(subject, object.contents().iter().map(ContentsObject::data))
                 .unwrap(),
             SizeAndHash::default()
         );
@@ -2481,9 +2533,13 @@ mod tests {
         );
         // A readOnly the object has is held against its mode.
         let mut given = object.clone();
-        given.inode.filled_in.remove(Field::ReadOnly);
+        let read_only = given.inode().read_only();
+        given.inode_mut().set_read_only(read_only);
         let e = given
-            .check_consistency(Subject::new(&given, 1), given.contents.iter().map(ContentsObject::data))
+            .check_consistency(
+                Subject::new(&given, 1),
+                given.contents().iter().map(ContentsObject::data),
+            )
             .unwrap_err();
         assert_eq!(
             (e.kind(), e.field()),
@@ -2499,7 +2555,7 @@ mod tests {
         let check = |object: &FileObject| {
             let subject = Subject::new(object, 1);
             let contents_data = object
-                .contents
+                .contents()
                 .iter()
                 .map(|contents| contents.check_consistency(subject))
                 .collect::<Result<Vec<_>, _>>()?;
@@ -2507,8 +2563,8 @@ mod tests {
         };
         let file = |size: Option<u64>, contents: ContentsObject| {
             let mut object = FileObject::new(NameBuf::new("x").unwrap());
-            object.size = size;
-            object.contents = vec![contents];
+            object.set_size(size);
+            object.put_contents(vec![contents]);
             object
         };
         let hello = || ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()));
@@ -2524,11 +2580,11 @@ mod tests {
         let mut headers = ContentsObject::new(ContentsSource::File(NameBuf::new("a").unwrap()));
         headers.http_headers = vec![("A".to_string(), "b".to_string())];
         let mut empty = file(Some(3), hello());
-        empty.contents.clear();
-        empty.sha256 = EMPTY.parse().ok();
+        empty.put_contents(Vec::new());
+        empty.set_sha256(EMPTY.parse().ok());
         let mut read_only = file(None, hello());
-        read_only.inode.mode = Some(Mode::new(0o644).unwrap());
-        read_only.inode.read_only = Some(true);
+        read_only.inode_mut().set_mode(Some(Mode::new(0o644).unwrap()));
+        read_only.inode_mut().set_read_only(Some(true));
         for (object, record) in [
             (
                 file(None, beyond),
@@ -2731,12 +2787,12 @@ mod tests {
     #[test]
     fn flags_and_the_file_system() {
         let o = object(r#"{"name":"x","flagHidden":true,"flagArchive":false,"flagNoCow":null}"#);
-        assert_eq!(o.dos_flags.get(DosFlags::HIDDEN), Some(true));
-        assert_eq!(o.dos_flags.get(DosFlags::ARCHIVE), Some(false));
-        assert_eq!(o.inode.flags.get(InodeFlags::NO_COW), None);
+        assert_eq!(o.dos_flags().get(DosFlags::HIDDEN), Some(true));
+        assert_eq!(o.dos_flags().get(DosFlags::ARCHIVE), Some(false));
+        assert_eq!(o.inode().flags().get(InodeFlags::NO_COW), None);
         let dir = object(r#"{"name":"d","type":"dir","flagImmutable":true,"flagSystem":true}"#);
         assert_eq!(
-            (dir.dos_flags.set, dir.inode.flags.set),
+            (dir.dos_flags().set, dir.inode().flags().set),
             (DosFlags::SYSTEM, InodeFlags::IMMUTABLE)
         );
         // Only regular files and directories have flags. The root has no
@@ -2763,7 +2819,7 @@ mod tests {
             r#""features":["flag-immutable","x-later","size"]}"#
         ))
         .unwrap();
-        assert_eq!(root.inode.flags.get(InodeFlags::IMMUTABLE), Some(true));
+        assert_eq!(root.inode.flags().get(InodeFlags::IMMUTABLE), Some(true));
         assert_eq!(
             root.stated_features(),
             Features::FLAG_IMMUTABLE | Features::FAT_SERIAL | Features::FS_UUID | Features::FS_LABEL
@@ -2816,7 +2872,7 @@ mod tests {
     fn extended_attributes() {
         let attributes = |text: &str| {
             let object = object(&format!(r#"{{"name":"x","extendedAttributes":{}}}"#, text));
-            object.inode.user_xattrs.map(|attributes| *attributes)
+            object.inode().user_xattr_map().cloned()
         };
         // Nothing is said about the namespace, or it is empty.
         assert_eq!(attributes("{}"), None);
@@ -2848,27 +2904,27 @@ mod tests {
         let hello: Sha256 = HELLO.parse().unwrap();
         // The size 0 and the hash of no data go together.
         let o = object(r#"{"name":"x","size":0}"#);
-        assert_eq!((o.size, o.sha256), (Some(0), Some(empty)));
+        assert_eq!((o.size(), o.sha256()), (Some(0), Some(empty)));
         let o = object(&format!(r#"{{"name":"x","sha256":"{}"}}"#, EMPTY));
-        assert_eq!((o.size, o.sha256), (Some(0), Some(empty)));
+        assert_eq!((o.size(), o.sha256()), (Some(0), Some(empty)));
         let o = object(&format!(r#"{{"name":"x","type":"dir","sha256":"{}"}}"#, EMPTY));
-        assert_eq!(o.size, Some(0));
+        assert_eq!(o.size(), Some(0));
         // A literal says how long it is.
         let o = object(r#"{"name":"x","contents":[{"literal":"aGVsbG8="}]}"#);
-        assert_eq!(o.size, Some(5));
+        assert_eq!(o.size(), Some(5));
         assert_eq!(
-            (o.contents[0].encoded_size, o.contents[0].original_size),
+            (o.contents()[0].encoded_size, o.contents()[0].original_size),
             (Some(5), Some(5))
         );
         let o = object(r#"{"name":"x","contents":[{"literal":"aGVsbG8=","offset":2}]}"#);
-        assert_eq!(o.size, Some(3));
+        assert_eq!(o.size(), Some(3));
         let o = object(r#"{"name":"x","contents":[{"literal":""}]}"#);
-        assert_eq!((o.size, o.sha256), (Some(0), Some(empty)));
+        assert_eq!((o.size(), o.sha256()), (Some(0), Some(empty)));
         // An encoded literal says how long the encoded data is.
         let o = object(
             r#"{"name":"x","size":5,"contents":[{"literal":"H4sIAAAAAAAAA8tIzcnJBwCGphA2BQAAAA==","encoding":"GZIP"}]}"#,
         );
-        let contents = &o.contents[0];
+        let contents = &o.contents()[0];
         assert_eq!(contents.encoding.as_deref(), Some("gzip"));
         assert_eq!((contents.encoded_size, contents.original_size), (Some(25), None));
         // Without an encoding the encoded data is the original data.
@@ -2876,7 +2932,7 @@ mod tests {
             r#"{{"name":"x","contents":[{{"file":"a","encodedSize":5,"originalSha256":"{}"}}]}}"#,
             HELLO
         ));
-        let contents = &o.contents[0];
+        let contents = &o.contents()[0];
         assert_eq!((contents.encoded_size, contents.original_size), (Some(5), Some(5)));
         assert_eq!(
             (contents.encoded_sha256, contents.original_sha256),
@@ -2884,24 +2940,24 @@ mod tests {
         );
         // The object is the whole of the contents: their size and hash are
         // its own.
-        assert_eq!((o.size, o.sha256), (Some(5), Some(hello)));
+        assert_eq!((o.size(), o.sha256()), (Some(5), Some(hello)));
         // It is a part of them: the size follows, the hash does not.
         let o = object(&format!(
             r#"{{"name":"x","contents":[{{"file":"a","offset":2,"originalSize":5,"originalSha256":"{}"}}]}}"#,
             HELLO
         ));
-        assert_eq!((o.size, o.sha256), (Some(3), None));
+        assert_eq!((o.size(), o.sha256()), (Some(3), None));
         let o = object(&format!(
             r#"{{"name":"x","size":3,"sha256":"{}","contents":[{{"file":"a","originalSize":5,"originalSha256":"{}"}}]}}"#,
             HELLO, WORLD
         ));
-        assert_eq!((o.size, o.sha256), (Some(3), Some(hello)));
+        assert_eq!((o.size(), o.sha256()), (Some(3), Some(hello)));
         // Every contents object that gives a size gives the same one,
         // whichever comes first.
         let o = object(
             r#"{"name":"x","contents":[{"file":"a","originalSize":5,"offset":1},{"file":"b","originalSize":4}]}"#,
         );
-        assert_eq!(o.size, Some(4));
+        assert_eq!(o.size(), Some(4));
         for contents in [
             [r#"{"file":"a","originalSize":5}"#, r#"{"file":"b","originalSize":4}"#],
             [r#"{"literal":"YWJj"}"#, r#"{"literal":"YWJjZA=="}"#],
@@ -3182,11 +3238,7 @@ mod tests {
 
     #[test]
     fn contents_objects() {
-        let contents = |text: &str| {
-            object(&format!(r#"{{"name":"x","contents":[{}]}}"#, text))
-                .contents
-                .remove(0)
-        };
+        let contents = |text: &str| object(&format!(r#"{{"name":"x","contents":[{}]}}"#, text)).contents()[0].clone();
         assert_eq!(contents("{}"), ContentsObject::default());
         assert_eq!(
             contents(r#"{"file":null,"url":null,"literal":null,"offset":null,"xHeaders":{"A":"b"}}"#),
@@ -3267,7 +3319,7 @@ mod tests {
                 vec![r#"{"literal":"AA=="}"#; n].join(",")
             )
         };
-        assert_eq!(object(&many(MAX_CONTENTS)).contents.len(), MAX_CONTENTS);
+        assert_eq!(object(&many(MAX_CONTENTS)).contents().len(), MAX_CONTENTS);
         let e = refused(&many(MAX_CONTENTS + 1));
         assert_eq!(
             (e.kind(), e.field()),
@@ -3612,6 +3664,17 @@ mod tests {
             assert_eq!(e.name(), name.as_str(), "{}", line);
             assert_eq!(e.field().map(Field::as_str), field.as_str(), "{}", line);
             assert_eq!(Some(e.to_string().as_str()), message.as_str(), "{}", line);
+            // An invalid name breaks the rule that Name::new() gives, and
+            // so does an invalid contents file reference. Nothing else is
+            // about a name.
+            if found == Problem::InvalidName {
+                assert_eq!(e.name_problem(), Name::new(e.name().unwrap()).err(), "{}", line);
+            } else {
+                let file_reference = found == Problem::InvalidContents && e.field() == Some(Field::File);
+                assert_eq!(e.name_problem().is_some(), file_reference, "{}", line);
+            }
+            let others = (e.hardlink_name(), e.raw_name(), e.feature());
+            assert_eq!(others, (None, None, None), "{}", line);
             problems.insert(found);
         }
         // Every problem a manifest can have is among them, but those of

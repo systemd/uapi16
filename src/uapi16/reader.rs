@@ -4,7 +4,7 @@
 use std::fmt;
 use std::io::{self, BufRead};
 
-use crate::decode::{DecodedObject, RecordDecoder, ROOT_RECORD};
+use crate::decode::{DecodedObject, RecordDecoder, Subject, ROOT_RECORD};
 use crate::error::{Error, Problem};
 use crate::object::{FileObject, RootObject, SignatureObject};
 use crate::sequence::SequenceCheck;
@@ -223,7 +223,7 @@ impl fmt::Debug for RecordSplitter {
 }
 
 /// An object of a manifest after its root file object, as a [`Reader`]
-/// and a [`Decoder`] hand it out.
+/// hands it out.
 ///
 /// [`Reader`]: crate::Reader
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -251,13 +251,9 @@ enum Stage {
 /// What a [`Decoder`] has for its caller next.
 ///
 /// [`Step::Input`] asks for more of the manifest, [`Step::End`] says that
-/// there is nothing more, and the other steps hand something out. A step
-/// the caller does not know needs nothing from it but another call to
-/// [`Decoder::process`], so the caller can pass over it. Steps that come in
-/// later releases only hand something out.
+/// there is nothing more, and the other steps hand something out.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Step {
+pub(crate) enum Step {
     /// More of the manifest: [`Decoder::feed`] takes it, and
     /// [`Decoder::end_feed`] says that the input ended.
     Input,
@@ -292,39 +288,10 @@ pub enum Step {
 /// [`MAX_RECORD_SIZE`] and at most [`Name::MAX_LEN`](crate::Name::MAX_LEN)
 /// bytes, in whatever pieces the manifest comes.
 ///
-/// ```
-/// use uapi16::{Decoder, Object, Step};
-///
-/// let manifest = concat!(
-///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
-///     "\x1e{\"name\":\"a\",\"size\":3}\n",
-///     "\x1e{\"name\":\"b\",\"type\":\"dir\"}\n",
-///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
-/// );
-/// let mut input = manifest.as_bytes();
-/// let mut decoder = Decoder::new();
-/// let mut names = Vec::new();
-/// loop {
-///     match decoder.process()? {
-///         Step::Input if input.is_empty() => decoder.end_feed(),
-///         // The manifest comes in pieces of at most five bytes.
-///         Step::Input => {
-///             let taken = decoder.feed(&input[..input.len().min(5)]);
-///             input = &input[taken..];
-///         }
-///         Step::Object(Object::File(object)) => names.push(object.into_name()),
-///         Step::End => break,
-///         _ => {}
-///     }
-/// }
-/// assert_eq!(names, ["a", "b"]);
-/// # Ok::<(), uapi16::Error>(())
-/// ```
-///
 /// [`Read`]: std::io::Read
 /// [`Reader`]: crate::Reader
 #[derive(Debug)]
-pub struct Decoder {
+pub(crate) struct Decoder {
     splitter: RecordSplitter,
     /// The number of the record that is read next.
     next_record: u64,
@@ -335,15 +302,9 @@ pub struct Decoder {
     signed: Option<u64>,
 }
 
-impl Default for Decoder {
-    fn default() -> Decoder {
-        Decoder::new()
-    }
-}
-
 impl Decoder {
     /// A decoder at the start of a manifest.
-    pub fn new() -> Decoder {
+    pub(crate) fn new() -> Decoder {
         Decoder {
             splitter: RecordSplitter::default(),
             next_record: ROOT_RECORD,
@@ -359,20 +320,20 @@ impl Decoder {
     /// call, after the next step.
     #[inline]
     #[must_use]
-    pub fn feed(&mut self, input: &[u8]) -> usize {
+    pub(crate) fn feed(&mut self, input: &[u8]) -> usize {
         self.splitter.feed(input)
     }
 
     /// Says that the input ended, after [`Step::Input`].
     #[inline]
-    pub fn end_feed(&mut self) {
+    pub(crate) fn end_feed(&mut self) {
         self.splitter.end_input();
     }
 
     /// What comes next. Once it returned an error, it returns
     /// [`Step::End`].
     #[inline]
-    pub fn process(&mut self) -> Result<Step, Error> {
+    pub(crate) fn process(&mut self) -> Result<Step, Error> {
         if !matches!(self.stage, Stage::Done) {
             // The next record goes on in input that was not fed yet, as it
             // does right after every object that was handed out.
@@ -395,7 +356,7 @@ impl Decoder {
     /// The number of the record the object handed out last came from. The
     /// record of the root file object is number 0. Records that are empty
     /// do not count.
-    pub fn record_number(&self) -> u64 {
+    pub(crate) fn record_number(&self) -> u64 {
         self.last_record
     }
 
@@ -403,13 +364,13 @@ impl Decoder {
     /// sign, see [`Reader::signed_len`].
     ///
     /// [`Reader::signed_len`]: crate::Reader::signed_len
-    pub fn signed_len(&self) -> Option<u64> {
+    pub(crate) fn signed_len(&self) -> Option<u64> {
         self.signed
     }
 
     /// An error `e` of the input the manifest is read from, as an error
     /// about the record the decoder reads.
-    pub fn input_error(&self, e: io::Error) -> Error {
+    pub(crate) fn input_error(&self, e: io::Error) -> Error {
         Error::from(e).in_record(self.next_record)
     }
 
@@ -473,9 +434,9 @@ impl Decoder {
                     };
                     let mut object = object?;
                     let checked = sequence_check
-                        .check_fields(&object, number)
+                        .check_fields(&object, Subject::new(&object, number))
                         .and_then(|()| sequence_check.admit(&object, number));
-                    checked.map_err(|e| e.in_record(number).named(object.name.as_str()))?;
+                    checked.map_err(|e| e.in_record(number).named(object.name().as_str()))?;
                     object.fill_in(sequence_check.features());
                     self.last_record = number;
                     return Ok(Step::Object(Object::File(object)));
@@ -503,7 +464,7 @@ mod tests {
         let mut signatures = 0;
         for object in Reader::open(bytes)? {
             match object? {
-                Object::File(object) => names.push(object.name.to_string()),
+                Object::File(object) => names.push(object.name().to_string()),
                 Object::Signature(_) => signatures += 1,
             }
         }
@@ -542,10 +503,10 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(
-            (m.root.inode.mtime_nsec, m.root.inode.mode.map(crate::Mode::bits)),
+            (m.root.inode.mtime_nsec(), m.root.inode.mode().map(crate::Mode::bits)),
             (Some(7), Some(0o775))
         );
-        let names: Vec<&str> = m.objects.iter().map(|object| object.name.as_str()).collect();
+        let names: Vec<&str> = m.objects.iter().map(|object| object.name().as_str()).collect();
         assert_eq!(
             names,
             [
@@ -557,10 +518,10 @@ mod tests {
                 "link"
             ]
         );
-        assert_eq!(m.objects[2].sha256, Some(Sha256::digest(b"hello")));
-        assert_eq!(m.objects[3].sha256, Some(Sha256::EMPTY));
-        assert_eq!(m.objects[4].size, Some(5));
-        assert_eq!(m.objects[5].inode_type, InodeType::Symlink);
+        assert_eq!(m.objects[2].sha256(), Some(Sha256::digest(b"hello")));
+        assert_eq!(m.objects[3].sha256(), Some(Sha256::EMPTY));
+        assert_eq!(m.objects[4].size(), Some(5));
+        assert_eq!(m.objects[5].inode_type(), InodeType::Symlink);
         assert_eq!(m.signatures.len(), 1);
         assert_eq!(m.signatures[0].mechanism, "pkcs7");
         assert_eq!(m.signatures[0].data.as_deref(), Some(&[0u8, 0, 0][..]));
@@ -779,36 +740,36 @@ mod tests {
         );
         // The root has the inode flags. It has no DOS attributes at all.
         let root = reader.root();
-        assert_eq!(root.inode.flags.get(InodeFlags::NO_COW), Some(false));
-        assert_eq!(root.inode.read_only, Some(false));
-        assert_eq!(root.inode.user_xattrs.as_deref().map(BTreeMap::len), Some(0));
+        assert_eq!(root.inode.flags().get(InodeFlags::NO_COW), Some(false));
+        assert_eq!(root.inode.read_only(), Some(false));
+        assert_eq!(root.inode.user_xattr_map().map(BTreeMap::len), Some(0));
         let m = read_whole(&bytes).unwrap();
         let a = &m.objects[0];
-        assert_eq!(a.dos_flags.get(DosFlags::HIDDEN), Some(true));
-        assert_eq!(a.dos_flags.get(DosFlags::SYSTEM), None);
-        assert_eq!(a.inode.flags.get(InodeFlags::NO_COW), Some(false));
-        assert_eq!(a.inode.read_only, Some(false));
-        assert_eq!(a.inode.user_xattrs.as_deref().map(BTreeMap::len), Some(0));
-        assert_eq!(m.objects[1].inode.read_only, Some(true));
+        assert_eq!(a.dos_flags().get(DosFlags::HIDDEN), Some(true));
+        assert_eq!(a.dos_flags().get(DosFlags::SYSTEM), None);
+        assert_eq!(a.inode().flags().get(InodeFlags::NO_COW), Some(false));
+        assert_eq!(a.inode().read_only(), Some(false));
+        assert_eq!(a.inode().user_xattr_map().map(BTreeMap::len), Some(0));
+        assert_eq!(m.objects[1].inode().read_only(), Some(true));
         // The gpt fields are as the records have them: a missing gptFlags
         // is 0, but nothing fills it in, and a regular file without any
         // gpt field has no GptPartition.
-        assert_eq!(a.gpt.as_deref().map(|gpt| gpt.flags), Some(None));
-        assert_eq!(m.objects[2].gpt, None);
+        assert_eq!(a.gpt().map(|gpt| gpt.flags), Some(None));
+        assert_eq!(m.objects[2].gpt(), None);
         // A symbolic link has no flags.
         let link = &m.objects[3];
         assert_eq!(
-            (link.dos_flags, link.inode.flags),
+            (link.dos_flags(), link.inode().flags()),
             (FlagStates::default(), FlagStates::default())
         );
         // Without the features nothing is known about them.
         let m = read_whole(&manifest(&[r#"{"name":"a"}"#])).unwrap();
         let a = &m.objects[0];
         assert_eq!(
-            (a.dos_flags, a.inode.flags),
+            (a.dos_flags(), a.inode().flags()),
             (FlagStates::default(), FlagStates::default())
         );
-        assert_eq!((a.inode.user_xattrs.as_deref(), a.inode.read_only), (None, None));
+        assert_eq!((a.inode().user_xattr_map(), a.inode().read_only()), (None, None));
         assert_eq!(m.root, RootObject::default());
     }
 

@@ -1,0 +1,375 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# How cbindgen writes uapi16.h from capi.rs:
+#
+#     cbindgen --quiet --config cbindgen.toml --output uapi16.h capi.rs
+#
+# uapi16.h is checked in, and CI fails if it is not what cbindgen 0.29.4
+# writes. cbindgen is a tool here and not a dependency of the crate.
+# Without --quiet it says that it passes over the constants of capi.rs
+# that are not for C.
+#
+# cbindgen takes the types, the functions and their comments from capi.rs.
+# What it cannot take from there is in this file: the rules at the top of
+# the header with the macro UAPI16_NODISCARD behind them, and the macros
+# UAPI16_FEATURES_SET() and UAPI16_FEATURES_EMPTY and the helpers for
+# __attribute__((cleanup)) at its end, which are C.
+
+language = "C"
+# C++ can include the header as well.
+cpp_compat = true
+no_includes = true
+sys_includes = ["stdbool.h", "stddef.h", "stdint.h"]
+line_length = 100
+tab_width = 8
+usize_is_size_t = true
+style = "type"
+
+# The include guard is opened here and closed in the trailer. cbindgen's
+# own would close before the trailer and leave the helpers outside of it.
+header = '''
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
+
+#ifndef UAPI16_H
+#define UAPI16_H'''
+
+autogen_warning = '''
+/*
+ * cbindgen wrote this file from capi.rs and cbindgen.toml. Change those and
+ * write it again:
+ *
+ *     cbindgen --quiet --config cbindgen.toml --output uapi16.h capi.rs
+ */'''
+
+after_includes = '''
+
+/*
+ * The C API of uapi16: building UAPI.16 file manifests of trees of files,
+ * and reading and writing them record by record.
+ * https://uapi-group.org/specifications/specs/file_manifest/
+ *
+ * What holds for every function:
+ *
+ * - A function that can fail returns 0, or a negative errno if it fails.
+ *   uapi16_reader_next() and uapi16_reader_next_signature() are the one
+ *   exception: each returns a uapi16_read_t that says what it read, or a
+ *   negative errno. uapi16_error_errno() can't fail and returns an errno
+ *   as a positive number.
+ *
+ * - `reterr` is NULL or points to NULL. Unless it is NULL, a call that
+ *   fails stores a new error there, which the caller frees with
+ *   uapi16_error_free(). A call that succeeds does not write to it. A
+ *   call whose `reterr` points to anything but NULL fails with -EINVAL
+ *   before it does anything, and leaves what is there as it is.
+ *
+ * - Every call that makes an object stores it in `ret` if it succeeds,
+ *   and does not write to `ret` if it fails. uapi16_reader_next() and
+ *   uapi16_reader_next_signature() are the one exception: `*ret` is NULL
+ *   or an object of the caller, which is cleared and filled again, and
+ *   which stays the caller's whatever the call returns. A caller that
+ *   does not want a report passes NULL for its `ret`. Every other object
+ *   needs its `ret`.
+ *
+ * - Descriptors are borrowed. An object that keeps a descriptor borrows
+ *   the caller's until its free function returns, and never closes it: a
+ *   reader, a writer, a writer of records and a directory. The caller
+ *   keeps the descriptor open until then. A function that makes no object
+ *   borrows a descriptor for the call. A call that fails to make its
+ *   object leaves the descriptor with the caller. Where the name of
+ *   uapi16_manifest_writer_create_at() has several components, the
+ *   library opens the directory of the file itself. A negative number is
+ *   no descriptor, AT_FDCWD included, and fails with -EBADF.
+ *
+ * - Strings that go in are NUL-terminated UTF-8 and are read during the
+ *   call. The name of a new manifest file is the exception: `name` of
+ *   uapi16_manifest_writer_create_at() and uapi16_manifest_generate_at()
+ *   is a path, which is taken as the bytes it is. Strings and bytes that
+ *   come out belong to the object they come from. They live until it is
+ *   freed, or until a call sets their field again, takes it away or fills
+ *   the object again.
+ *
+ * - uapi16_feature_t is a plain enum: a feature is a number. Later versions
+ *   add numbers after the last one, with no gaps, and a number keeps its
+ *   name. uapi16_feature_name() returns NULL for a number this library
+ *   doesn't have. The other enums are 64 bits wide.
+ *
+ * - The numbers of an enum never change and new ones are only added, so a
+ *   switch over one needs a default case. A set of flags has a type of its
+ *   own: uapi16_add_flags_t and uapi16_directory_flags_t.
+ *   uapi16_name_order_t is the one signed enum: it is 64 bits wide like
+ *   the others, and its numbers are -1, 0 and 1.
+ *
+ * - An object is used by one thread at a time, and the library takes no
+ *   locks. Reports and errors can be read from any thread. No thread of
+ *   the library runs once a call returned, so a caller can fork() between
+ *   calls.
+ *
+ * - After fork(), the child can't use the objects of its parent: a
+ *   function that can fail fails with -ECHILD there.
+ *
+ * - The library installs no signal handlers and changes no signal masks.
+ *   A system call that a signal interrupts is made again. SIGPIPE behaves
+ *   as with write(2).
+ *
+ * - A call that is not valid fails with -EINVAL: one with an object, a set
+ *   or a string that is NULL, with no `ret` for an object other than a
+ *   report, with a `reterr` that points to anything but NULL, or with a
+ *   flag or an order that is unknown. If memory runs out or the library
+ *   panics, the process aborts.
+ *
+ * - A call is checked in this order: what it is given first, which fails
+ *   with -EINVAL, -E2BIG or -EBADF, then the process it is made in, which
+ *   fails with -ECHILD, and then its options or its writer. Options with a
+ *   feature of partitions fail with -EINVAL in the calls that make a
+ *   manifest writer, the generate functions among them, and a writer fails
+ *   with -ESTALE once it takes nothing more. So a call that is not valid
+ *   fails for that in a child and on such a writer as well, and a child
+ *   gets -ECHILD for options with a feature of partitions.
+ *
+ * - Options whose order is UAPI16_ORDER_NONE are for a writer of records.
+ *   The functions that sort refuse them with -EINVAL, where options with
+ *   a feature of partitions fail too: uapi16_manifest_writer_create_at(),
+ *   uapi16_manifest_writer_open(), uapi16_manifest_generate_at() and
+ *   uapi16_manifest_generate().
+ *
+ * - Bytes go in as a pointer and a size, and are copied during the call.
+ *   The pointer is not read where the size is 0. Bytes that are there and
+ *   empty come out as a pointer that is not NULL, with the size 0.
+ *
+ * - A set's size is what the program's header says. UAPI16_FEATURES_EMPTY
+ *   or UAPI16_FEATURES_SET() writes it, and the library reads it but never
+ *   writes it. A size above UAPI16_FEATURES_SIZE_MAX fails with -E2BIG and
+ *   one below UAPI16_FEATURES_SIZE_VER0 with -EINVAL, as in clone3. A size
+ *   that is not a multiple of 8 fails with -EINVAL. Calls without a result
+ *   treat such a set as empty and change nothing: has() is false, next()
+ *   is NONE, and equal() is false.
+ *
+ * - Set calls work on the bits, by the sizes the sets carry. A word a set
+ *   doesn't have counts as zero. union(), intersect() and subtract()
+ *   change the first set and keep its size. A union drops bits the first
+ *   set has no room for. add() and remove() fail with -EINVAL for NONE,
+ *   and for a number the set has no room for.
+ *
+ * - Calls that take a set (set_features, retain_features) follow
+ *   copy_struct_from_user(). Non-zero words past the library's fail with
+ *   -E2BIG, a feature the library doesn't have fails with -EINVAL, and
+ *   nothing changes.
+ *
+ * - Getters (default, known, the reader's and the object's) follow
+ *   copy_struct_to_user() with the set's own size. They copy what fits,
+ *   clear the rest of the set, drop what doesn't fit, and return 0.
+ *
+ * - A getter of a field that an object does not have fails with -ENODATA
+ *   and stores nothing, or returns NULL for a string.
+ *
+ * - A file object that no thread changes can be read from any thread, and
+ *   several threads can open files from one uapi16_directory at the same
+ *   time.
+ *
+ * - A reader that failed to read an object or a writer that failed to
+ *   write a record, and a writer of records, a computation and a check
+ *   that are finished, take nothing more: a later call fails with -ESTALE.
+ */
+
+#if (defined(__cplusplus) && __cplusplus >= 201703L) || \
+    (!defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#  define UAPI16_NODISCARD [[nodiscard]]
+#elif defined(__clang__)
+#  define UAPI16_NODISCARD __attribute__((warn_unused_result))
+#else
+#  define UAPI16_NODISCARD
+#endif'''
+
+trailer = '''
+/*
+ * What UAPI16_FEATURES_SET() is made of.
+ */
+#ifdef __cplusplus
+#  define UAPI16_FEATURES_U64_(x) static_cast<uint64_t>(x)
+#else
+#  define UAPI16_FEATURES_U64_(x) ((uint64_t) (x))
+#endif
+#define UAPI16_FEATURES_BIT_(w, f) \
+        (UAPI16_FEATURES_U64_((f) != 0 && ((UAPI16_FEATURES_U64_(f) - 1) >> 6) == (w)) << ((UAPI16_FEATURES_U64_(f) - 1) & 63))
+#define UAPI16_FEATURES_OR_1(w, a) UAPI16_FEATURES_BIT_(w, a)
+#define UAPI16_FEATURES_OR_2(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_1(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_3(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_2(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_4(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_3(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_5(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_4(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_6(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_5(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_7(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_6(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_8(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_7(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_9(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_8(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_10(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_9(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_11(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_10(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_12(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_11(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_13(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_12(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_14(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_13(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_15(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_14(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_16(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_15(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_17(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_16(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_18(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_17(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_19(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_18(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_20(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_19(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_21(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_20(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_22(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_21(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_23(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_22(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_24(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_23(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_25(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_24(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_26(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_25(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_27(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_26(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_28(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_27(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_29(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_28(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_30(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_29(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_31(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_30(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_32(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_31(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_33(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_32(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_34(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_33(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_35(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_34(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_36(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_35(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_37(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_36(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_38(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_37(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_39(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_38(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_40(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_39(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_41(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_40(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_42(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_41(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_43(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_42(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_44(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_43(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_45(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_44(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_46(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_45(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_47(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_46(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_48(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_47(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_49(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_48(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_50(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_49(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_51(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_50(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_52(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_51(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_53(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_52(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_54(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_53(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_55(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_54(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_56(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_55(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_57(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_56(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_58(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_57(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_59(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_58(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_60(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_59(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_61(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_60(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_62(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_61(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_63(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_62(w, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_64(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_63(w, __VA_ARGS__)
+#define UAPI16_FEATURES_COUNT_N_(_1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15, _16, _17, _18, _19, _20, _21, _22, _23, _24, _25, _26, _27, _28, _29, _30, _31, _32, _33, _34, _35, _36, _37, _38, _39, _40, _41, _42, _43, _44, _45, _46, _47, _48, _49, _50, _51, _52, _53, _54, _55, _56, _57, _58, _59, _60, _61, _62, _63, _64, N, ...) N
+#define UAPI16_FEATURES_COUNT_(...) UAPI16_FEATURES_COUNT_N_(__VA_ARGS__, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
+#define UAPI16_FEATURES_CAT2_(a, b) a##b
+#define UAPI16_FEATURES_CAT_(a, b) UAPI16_FEATURES_CAT2_(a, b)
+#define UAPI16_FEATURES_OR_(w, ...) \
+        UAPI16_FEATURES_CAT_(UAPI16_FEATURES_OR_, UAPI16_FEATURES_COUNT_(__VA_ARGS__))(w, __VA_ARGS__)
+
+/**
+ * A set of the features given, up to 64 of them:
+ * `uapi16_features_t s = UAPI16_FEATURES_SET(UAPI16_FEATURE_MTIME, UAPI16_FEATURE_SIZE);`.
+ * UAPI16_FEATURE_NONE among them is passed over, and so is a number the set
+ * has no room for.
+ */
+#define UAPI16_FEATURES_SET(...) \
+        { sizeof(uapi16_features_t), { \
+                UAPI16_FEATURES_OR_(0, __VA_ARGS__), \
+                UAPI16_FEATURES_OR_(1, __VA_ARGS__) \
+        } }
+
+/**
+ * A set without features: `uapi16_features_t s = UAPI16_FEATURES_EMPTY;`.
+ */
+#define UAPI16_FEATURES_EMPTY { sizeof(uapi16_features_t), { 0 } }
+
+/*
+ * For __attribute__((cleanup(...))): each frees the object that its
+ * argument points to, unless that is NULL.
+ */
+static inline void uapi16_manifest_options_freep(uapi16_manifest_options **o) {
+        if (*o)
+                *o = uapi16_manifest_options_free(*o);
+}
+
+static inline void uapi16_manifest_writer_freep(uapi16_manifest_writer **w) {
+        if (*w)
+                *w = uapi16_manifest_writer_free(*w);
+}
+
+static inline void uapi16_manifest_report_freep(uapi16_manifest_report **r) {
+        if (*r)
+                *r = uapi16_manifest_report_free(*r);
+}
+
+static inline void uapi16_error_freep(uapi16_error **e) {
+        if (*e)
+                *e = uapi16_error_free(*e);
+}
+
+static inline void uapi16_file_object_freep(uapi16_file_object **o) {
+        if (*o)
+                *o = uapi16_file_object_free(*o);
+}
+
+static inline void uapi16_writer_freep(uapi16_writer **w) {
+        if (*w)
+                *w = uapi16_writer_free(*w);
+}
+
+static inline void uapi16_signature_freep(uapi16_signature **s) {
+        if (*s)
+                *s = uapi16_signature_free(*s);
+}
+
+static inline void uapi16_sha256_freep(uapi16_sha256 **s) {
+        if (*s)
+                *s = uapi16_sha256_free(*s);
+}
+
+static inline void uapi16_reader_freep(uapi16_reader **r) {
+        if (*r)
+                *r = uapi16_reader_free(*r);
+}
+
+static inline void uapi16_directory_freep(uapi16_directory **d) {
+        if (*d)
+                *d = uapi16_directory_free(*d);
+}
+
+static inline void uapi16_data_check_freep(uapi16_data_check **c) {
+        if (*c)
+                *c = uapi16_data_check_free(*c);
+}
+
+#endif /* UAPI16_H */'''
+
+[export]
+# No function has an enum as the type of an argument or of what it
+# returns, see below, so cbindgen is told to write them.
+include = [
+    "uapi16_feature_t",
+    "uapi16_order_t",
+    "uapi16_add_flag_t",
+    "uapi16_error_kind_t",
+    "uapi16_name_problem_t",
+    "uapi16_read_only_t",
+    "uapi16_name_order_t",
+    "uapi16_read_t",
+    "uapi16_data_location_t",
+    "uapi16_directory_flag_t",
+]
+
+# In Rust, a function of the C API takes and returns the number of an enum
+# as a u64, or as a u32 for a feature, and checks it: an enum of Rust that
+# holds a number it has no variant for is undefined behavior, and nothing
+# holds a caller in C to the numbers. In C the number has the type of its
+# enum, which is as wide.
+[export.rename]
+"OrderNumber" = "uapi16_order_t"
+"ErrorKindNumber" = "uapi16_error_kind_t"
+"FeatureNumber" = "uapi16_feature_t"
+"NameProblemNumber" = "uapi16_name_problem_t"
+"DataLocationNumber" = "uapi16_data_location_t"
+"ReadOnlyNumber" = "uapi16_read_only_t"
+
+[fn]
+args = "auto"
+# A function that returns an int is #[must_use] in capi.rs.
+must_use = "UAPI16_NODISCARD"
