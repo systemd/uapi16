@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//! fsmanifest, a command-line tool for [UAPI.16 file manifests].
+//!
+//! `fsmanifest generate` writes the manifest of a directory and everything
+//! below it, and `fsmanifest check` checks a manifest. Each command
+//! describes itself with `--help`.
+//!
+//! [UAPI.16 file manifests]: https://uapi-group.org/specifications/specs/file_manifest/
+
+#![forbid(unsafe_code)]
+
+mod check;
+mod command;
+mod failure;
+mod generate;
+mod stdout;
+
+use std::process::ExitCode;
+
+use command::Command;
+use failure::{Failure, Status};
+
+/// The name of the tool, which everything it says on standard error starts
+/// with.
+const NAME: &str = env!("CARGO_PKG_NAME");
+/// The version of the tool, which `--version` prints.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn main() -> ExitCode {
+    let done = Command::parse(lexopt::Parser::from_env())
+        .map_err(Failure::Usage)
+        .and_then(Command::run);
+    match done {
+        Ok(()) => Status::Success.into(),
+        Err(failure) => {
+            failure.report();
+            Status::Trouble.into()
+        }
+    }
+}

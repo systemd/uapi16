@@ -3,6 +3,15 @@
 Work that is planned for a later release, and ideas that are not decided
 yet.
 
+## Reader
+
+- Check a manifest across its file objects. Today the reader checks a
+  file object by itself and against the one before it. So it takes a
+  name that comes twice where the manifest declares no order, objects
+  that share an `inodeToken` but differ in their type or in their
+  fields, and tokens that don't count from 1. `fsmanifest check` gets
+  these checks with the reader.
+
 ## Manifest builder
 
 - A flag that leaves out every mount point a walk doesn't cross. Without
@@ -98,10 +107,32 @@ yet.
   comes from the writer, so that it hashes only what the manifest
   records.
 
+## Data
+
+- Download the data of a file over http and https. Today
+  `FileObject::data_location()` takes no data that has to be fetched
+  from a URL, and an object whose every contents object gives its data
+  that way fails with `UnsupportedData::UrlOrEncoding`.
+
+## Signatures
+
+- Verify the signatures of a manifest. Today the library reads the
+  signature objects, and `Reader::signed_len()` says how much of the
+  manifest they sign, but it verifies none of them. A caller has to do
+  that itself.
+
 ## C API
 
 - Options for the install script to leave out the static or the shared
   library.
+
+## fsmanifest
+
+- Let `check` validate a manifest against what it describes: a directory
+  tree, an image, such as a file system image that was built from it,
+  and the data next to it, which its contents objects point at. Today it
+  validates a manifest by itself: its form, the order it declares and
+  whether it may be used now.
 
 ## pathrs
 

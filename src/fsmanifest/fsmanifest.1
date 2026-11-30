@@ -1,0 +1,183 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.TH FSMANIFEST 1 "" fsmanifest
+.SH NAME
+fsmanifest \- generate and check UAPI.16 file manifests
+.SH SYNOPSIS
+.B fsmanifest generate
+.RI [ OPTIONS ]
+.I DIR
+.RI [ MANIFEST ]
+.br
+.B fsmanifest check
+.RI [ OPTIONS ]
+.I MANIFEST
+.br
+.B fsmanifest
+.BR \-h " | " \-\-help
+.br
+.B fsmanifest \-\-version
+.SH DESCRIPTION
+.B fsmanifest
+is a command-line tool that generates and checks UAPI.16 file manifests.
+.SH COMMANDS
+.SS generate
+Writes the manifest of the directory
+.I DIR
+and everything below it to the new file
+.IR MANIFEST .
+Without
+.IR MANIFEST ,
+or with
+.B \-
+for it, the manifest goes to standard output.
+.PP
+.I MANIFEST
+appears once the manifest is complete.
+A
+.I MANIFEST
+that exists already is an error.
+A
+.I MANIFEST
+inside
+.I DIR
+is not listed in the manifest.
+A file inside
+.I DIR
+that standard output is redirected to is listed, so give
+.I MANIFEST
+instead.
+.PP
+A manifest of a large tree takes room on disk while it is built: next to
+.IR MANIFEST ,
+and for standard output in the directory
+.B TMPDIR
+names or, without
+.BR TMPDIR ,
+in
+.IR /var/tmp .
+.B TMPDIR
+has to be a trusted directory, since whoever controls it can change the
+manifest.
+.PP
+Options:
+.TP
+.BI \-\-features= LIST
+Record the features of
+.IR LIST ,
+a list of their names with commas between them.
+.B default
+stands for the default features, as in
+.BR \%\-\-features=default,\:mtime,\:user\-xattr ,
+and
+.B none
+for no features.
+Without the option the manifest records the default features.
+.B \%\-\-features=help
+lists the names and marks the default ones.
+The
+.B gpt\-*
+names are for manifests of partitions, and
+.B generate
+refuses them for a tree.
+.TP
+.B \-\-cross\-mounts
+Walk into mount points.
+Without the option a directory that is a mount point is recorded as an
+empty directory.
+.TP
+.B \-\-graceful
+Leave out files whose names a manifest can't hold, a directory with
+everything below it, instead of failing.
+.TP
+.BR \-h ", " \-\-help
+Show the help of
+.BR generate .
+.PP
+A field that has no value a manifest can hold is left out, such as a
+modification time before 1970.
+.B generate
+prints nothing on success, and says on standard error how many files
+and fields it left out.
+.SS check
+Checks the manifest in the file
+.IR MANIFEST ,
+or the one on standard input with
+.B \-
+for
+.IR MANIFEST .
+.PP
+Each object is checked on its own and against the one before it: its
+fields, where it comes in the manifest, the order of the file objects if
+the manifest declares one, and the features the manifest records.
+So a name that comes twice is only sure to be found where the manifest
+declares an order, and file objects that share an inode token are not
+compared with each other.
+The manifest also has to be one that may be used now: its root file
+object is not revoked, and the time is inside its validity window.
+.PP
+.B check
+does not look at the validity of the other file objects, and it does
+not verify signatures cryptographically.
+.PP
+Options:
+.TP
+.BR \-h ", " \-\-help
+Show the help of
+.BR check .
+.PP
+.B check
+prints nothing for a valid manifest.
+For any other it says on standard error what is wrong.
+Where a record is wrong, it names the record.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show the help of
+.BR fsmanifest .
+.TP
+.B \-\-version
+Show the version of
+.BR fsmanifest .
+.SH "EXIT STATUS"
+.B fsmanifest
+exits with 0 on success and with 2 on failure.
+.B check
+exits with 0 for a valid manifest, and with 2 for any other, or when the
+manifest can't be read.
+.SH EXAMPLES
+Write the manifest of
+.I /efi
+to the new file
+.IR esp.manifest :
+.PP
+.RS
+.EX
+fsmanifest generate /efi esp.manifest
+.EE
+.RE
+.PP
+The same with the features
+.B mtime
+and
+.B \%user\-xattr
+next to the default ones:
+.PP
+.RS
+.EX
+fsmanifest generate \-\-features=default,mtime,user\-xattr \e
+    /efi esp.manifest
+.EE
+.RE
+.PP
+Check the manifest:
+.PP
+.RS
+.EX
+fsmanifest check esp.manifest
+.EE
+.RE
+.SH "SEE ALSO"
+The specification of UAPI.16 file manifests:
+.br
+.UR https://uapi-group.org/specifications/specs/file_manifest/
+.UE
