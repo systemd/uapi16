@@ -117,6 +117,14 @@ yet.
 - Options for the install script to leave out the static or the shared
   library.
 
+## fsmanifest
+
+- Let `check` validate a manifest against what it describes: a directory
+  tree, an image, such as a file system image that was built from it,
+  and the data next to it, which its contents objects point at. Today it
+  validates a manifest by itself: its form, the order it declares and
+  whether it may be used now.
+
 ## pathrs
 
 - Dropping pathrs remains an option. When a call of pathrs fails, pathrs
