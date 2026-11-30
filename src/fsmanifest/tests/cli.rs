@@ -4,13 +4,14 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use uapi16::{Features, FileObject, InodeType, Object, Order, Reader, RootObject, Sha256};
+use uapi16::{Features, FileObject, InodeType, Object, Order, Reader, RootObject, Sha256, MAX_RECORD_SIZE};
 
 /// What the tool exits with on success.
 const SUCCESS: Option<i32> = Some(0);
@@ -18,6 +19,15 @@ const SUCCESS: Option<i32> = Some(0);
 const TROUBLE: Option<i32> = Some(2);
 /// What every line the tool says on standard error starts with.
 const SAYS: &str = "fsmanifest: ";
+
+/// The root file object that says nothing but that this is a manifest.
+const ROOT: &str = r#"{"mediaType":"application/vnd.uapi.16.manifest"}"#;
+/// The root file object of a manifest that declares the code point order.
+const ORDERED_ROOT: &str = r#"{"mediaType":"application/vnd.uapi.16.manifest","order":"codepoint"}"#;
+/// The trailer object.
+const TRAILER: &str = r#"{"mediaType":"application/vnd.uapi.16.trailer"}"#;
+/// A signature object, whose data is the signature of nothing.
+const SIGNATURE: &str = r#"{"mediaType":"application/vnd.uapi.16.signature","mechanism":"pkcs7","data":"AAAA"}"#;
 
 /// A directory of its own below the temporary directory, removed with
 /// everything in it when the test ends.
@@ -108,6 +118,22 @@ impl Run {
         Run::ended(Run::tool(args).stdin(Stdio::null()))
     }
 
+    /// Runs the tool with the arguments `args` and with `input` on
+    /// standard input, which is a pipe.
+    fn fed(args: &[&str], input: &[u8]) -> Run {
+        let mut tool = Run::tool(args);
+        tool.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut tool = tool.spawn().unwrap();
+        let mut stdin = tool.stdin.take().unwrap();
+        std::thread::scope(|scope| {
+            // A tool that fails stops reading, and the write fails then.
+            scope.spawn(move || {
+                let _ = stdin.write_all(input);
+            });
+            tool.wait_with_output().unwrap().into()
+        })
+    }
+
     /// What the run wrote to standard output: it succeeded, and said
     /// nothing on standard error.
     #[track_caller]
@@ -190,18 +216,48 @@ impl Manifest {
     }
 }
 
+/// The JSON text sequence of `records`: each behind a record separator and
+/// with a newline at its end.
+fn sequence(records: &[&str]) -> Vec<u8> {
+    let mut sequence = Vec::new();
+    for record in records {
+        sequence.push(uapi16::RECORD_SEPARATOR);
+        sequence.extend_from_slice(record.as_bytes());
+        sequence.push(b'\n');
+    }
+    sequence
+}
+
+/// The root file object of a manifest with the fields `fields`.
+fn root_with(fields: &str) -> String {
+    format!(r#"{{"mediaType":"application/vnd.uapi.16.manifest",{}}}"#, fields)
+}
+
+/// A day.
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The time `time` in microseconds since the epoch, as the validity of a
+/// manifest counts it.
+fn usec(time: SystemTime) -> u128 {
+    time.duration_since(UNIX_EPOCH).unwrap().as_micros()
+}
+
 #[test]
 fn describes_itself() {
     let help = String::from_utf8(Run::of(&["--help"]).output()).unwrap();
     assert!(help.starts_with("Usage: fsmanifest generate "), "{}", help);
     // `-h` is short for `--help`.
     assert_eq!(Run::of(&["-h"]).output(), help.as_bytes());
-    let usage = "fsmanifest generate [OPTIONS] DIR [MANIFEST]\n";
-    let of_command = String::from_utf8(Run::of(&["generate", "--help"]).output()).unwrap();
-    assert!(of_command.starts_with(&format!("Usage: {}\n", usage)), "{}", of_command);
-    assert_eq!(Run::of(&["generate", "-h"]).output(), of_command.as_bytes());
-    // The help of the tool has the usage of the command.
-    assert!(help.contains(usage), "{}", help);
+    for (command, usage) in [
+        ("generate", "fsmanifest generate [OPTIONS] DIR [MANIFEST]\n"),
+        ("check", "fsmanifest check [OPTIONS] MANIFEST\n"),
+    ] {
+        let of_command = String::from_utf8(Run::of(&[command, "--help"]).output()).unwrap();
+        assert!(of_command.starts_with(&format!("Usage: {}\n", usage)), "{}", of_command);
+        assert_eq!(Run::of(&[command, "-h"]).output(), of_command.as_bytes());
+        // The help of the tool has the usage of each command.
+        assert!(help.contains(usage), "{}", help);
+    }
     let version = format!("fsmanifest {}\n", env!("CARGO_PKG_VERSION"));
     assert_eq!(Run::of(&["--version"]).output(), version.as_bytes());
 }
@@ -233,6 +289,10 @@ fn refuses_a_command_line_it_does_not_take() {
             r#"unexpected argument for option '--help': "yes""#,
         ),
         (
+            &["check", "--help=yes"],
+            r#"unexpected argument for option '--help': "yes""#,
+        ),
+        (
             &["generate", "a", "--features"],
             "missing argument for option '--features'",
         ),
@@ -240,6 +300,9 @@ fn refuses_a_command_line_it_does_not_take() {
             &["generate", "--features", "mtimes", "a"],
             r#"unknown feature "mtimes""#,
         ),
+        (&["check"], "missing argument MANIFEST"),
+        (&["check", "a", "b"], r#"unexpected argument "b""#),
+        (&["check", "--cross-mounts", "a"], "invalid option '--cross-mounts'"),
     ] {
         assert_eq!(Run::of(args).failure(), said, "{:?}", args);
     }
@@ -569,6 +632,7 @@ fn takes_arguments_that_are_not_utf8() {
     Run::of(&[OsStr::new("generate"), dir.as_os_str(), out.as_os_str()]).silent();
     let manifest = Manifest::read(&fs::read(&out).unwrap());
     assert_eq!(manifest.names(), ["dir", "dir/hard", "dir/inner", "file", "link"]);
+    Run::of(&[OsStr::new("check"), out.as_os_str()]).silent();
     // What is said of such a path is said in UTF-8.
     let said = Run::of(&[OsStr::new("generate"), dir.as_os_str(), out.as_os_str()]).failure();
     assert_eq!(said, format!("{}: exists already", out.display()));
@@ -576,10 +640,260 @@ fn takes_arguments_that_are_not_utf8() {
     let not_there = format!("{}: No such file or directory (os error 2)", missing.display());
     let said = Run::of(&[OsStr::new("generate"), missing.as_os_str()]).failure();
     assert_eq!(said, not_there);
+    let said = Run::of(&[OsStr::new("check"), missing.as_os_str()]).failure();
+    assert_eq!(said, not_there);
     // A list of features and a command are text.
     let list = OsStr::from_bytes(b"--features=size,\xff");
     let said = Run::of(&[OsStr::new("generate"), list, dir.as_os_str()]).failure();
     assert_eq!(said, r#"argument is invalid unicode: "size,\xFF""#);
     let said = Run::of(&[OsStr::from_bytes(b"gener\xffate"), dir.as_os_str()]).failure();
     assert_eq!(said, r#"unknown command "gener\xFFate""#);
+}
+
+#[test]
+fn check_takes_what_generate_writes() {
+    let tmp = TempDir::new("roundtrip");
+    let tree = tmp.tree();
+    for features in ["default", "default,mtime", "size", "mtime", "none"] {
+        let out = tmp.path(features);
+        Run::of(&["generate", "--features", features, &tree, &out]).silent();
+        Run::of(&["check", &out]).silent();
+    }
+    // From one to the other through a pipe, which is read once.
+    let mut generate = Run::tool(&["generate", &tree]);
+    let mut generate = generate.stdin(Stdio::null()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut check = Run::tool(&["check", "-"]);
+    Run::ended(check.stdin(generate.stdout.take().unwrap())).silent();
+    assert!(generate.wait().unwrap().success());
+}
+
+#[test]
+fn check_takes_a_valid_manifest() {
+    let tmp = TempDir::new("valid");
+    let path = tmp.path("manifest");
+    let file = r#"{"name":"a","size":3}"#;
+    let directory = r#"{"name":"b","type":"dir"}"#;
+    let below = r#"{"name":"b/c","type":"lnk","contents":[{"literal":"YQ=="}]}"#;
+    for records in [
+        &[ROOT, TRAILER][..],
+        &[ROOT, file, directory, below, TRAILER],
+        &[ORDERED_ROOT, file, directory, below, TRAILER],
+        // A manifest that declares no order has none to keep.
+        &[ROOT, directory, below, file, TRAILER],
+        // Signature objects are read, and nothing verifies them.
+        &[ROOT, file, SIGNATURE, SIGNATURE, TRAILER],
+    ] {
+        let manifest = sequence(records);
+        Run::fed(&["check", "-"], &manifest).silent();
+        fs::write(&path, &manifest).unwrap();
+        Run::of(&["check", &path]).silent();
+    }
+}
+
+#[test]
+fn check_refuses_a_manifest_that_may_not_be_used_now() {
+    let tmp = TempDir::new("validity");
+    let path = tmp.path("manifest");
+    let (yesterday, tomorrow) = (usec(SystemTime::now() - DAY), usec(SystemTime::now() + DAY));
+    let ended = format!(r#""validUntilUSec":{}"#, yesterday);
+    let not_begun = format!(r#""validSinceUSec":{}"#, tomorrow);
+    for (fields, said) in [
+        (r#""validity":"revoked""#, "the manifest is revoked"),
+        (r#""validUntilUSec":1"#, "the manifest has expired"),
+        (ended.as_str(), "the manifest has expired"),
+        (not_begun.as_str(), "the manifest is not valid yet"),
+    ] {
+        let manifest = sequence(&[&root_with(fields), r#"{"name":"a"}"#, TRAILER]);
+        let from_stdin = Run::fed(&["check", "-"], &manifest).failure();
+        assert_eq!(from_stdin, format!("standard input: {}", said));
+        fs::write(&path, &manifest).unwrap();
+        assert_eq!(Run::of(&["check", &path]).failure(), format!("{}: {}", path, said));
+    }
+    // The time is inside a window from yesterday to tomorrow.
+    let window = format!(r#""validSinceUSec":{},"validUntilUSec":{}"#, yesterday, tomorrow);
+    Run::fed(&["check", "-"], &sequence(&[&root_with(&window), TRAILER])).silent();
+    // What is wrong with the manifest itself is found first.
+    let revoked = root_with(r#""validity":"revoked""#);
+    let said = Run::fed(&["check", "-"], &sequence(&[&revoked, r#"{"name":7}"#, TRAILER])).failure();
+    assert_eq!(said, "standard input: record 1: manifest field 'name' is not a string");
+}
+
+#[test]
+fn check_looks_at_the_validity_of_the_root_only() {
+    for fields in [r#""validity":"revoked""#, r#""validUntilUSec":1"#] {
+        let file = format!(r#"{{"name":"a",{}}}"#, fields);
+        Run::fed(&["check", "-"], &sequence(&[ROOT, &file, TRAILER])).silent();
+    }
+}
+
+#[test]
+fn check_refuses_a_manifest_out_of_its_declared_order() {
+    let (a, b) = (r#"{"name":"a"}"#, r#"{"name":"b"}"#);
+    Run::fed(&["check", "-"], &sequence(&[ORDERED_ROOT, a, b, TRAILER])).silent();
+    let said = Run::fed(&["check", "-"], &sequence(&[ORDERED_ROOT, b, a, TRAILER])).failure();
+    let out_of_order = "manifest object 2 (a): comes after 'b', which it sorts before in the code point ordering";
+    assert_eq!(said, format!("standard input: {}", out_of_order));
+    // The same file objects in a manifest that declares no order.
+    Run::fed(&["check", "-"], &sequence(&[ROOT, b, a, TRAILER])).silent();
+}
+
+#[test]
+fn check_names_the_record_that_is_wrong() {
+    let tmp = TempDir::new("records");
+    let path = tmp.path("manifest");
+    let a = r#"{"name":"a"}"#;
+    let unlisted = "'mTimeNSec' is a field of the feature 'mtime', which the manifest does not record";
+    for (records, record, said) in [
+        // Most sentences of the library name the record themselves.
+        (
+            &[ROOT, a, r#"{"name":"#, TRAILER][..],
+            Some(2),
+            "manifest record 2 is not valid JSON: ",
+        ),
+        (
+            &[ROOT, a, a, TRAILER],
+            Some(2),
+            "manifest object 2 (a): the name is listed twice\n",
+        ),
+        (
+            &[ROOT, r#"{"name":"a/b"}"#, TRAILER],
+            Some(1),
+            "manifest object 1 (a/b): does not come right after the object of its directory 'a'\n",
+        ),
+        (
+            &[ROOT, r#"{"name":"a","mTimeNSec":1}"#, TRAILER],
+            Some(1),
+            &format!("manifest object 1 (a): {}\n", unlisted),
+        ),
+        // The tool names it in front of those that don't.
+        (
+            &[ROOT, r#"{"name":7}"#, TRAILER],
+            Some(1),
+            "record 1: manifest field 'name' is not a string\n",
+        ),
+        (
+            &[ROOT, a, TRAILER, a],
+            Some(3),
+            "record 3: manifest contains data after the trailer object\n",
+        ),
+        (
+            &[ROOT, SIGNATURE, a, TRAILER],
+            Some(2),
+            "record 2: manifest contains a file object after a signature object\n",
+        ),
+        // A manifest that ends early has no record that is wrong.
+        (
+            &[ROOT, a],
+            None,
+            "manifest lacks the trailer object, it is incomplete\n",
+        ),
+        (&[], None, "manifest contains no objects\n"),
+    ] {
+        fs::write(&path, sequence(records)).unwrap();
+        let found = Run::of(&["check", &path]).failure() + "\n";
+        assert!(found.starts_with(&format!("{}: {}", path, said)), "{}", found);
+        // The record is named once.
+        if let Some(record) = record {
+            let named = [format!("record {}", record), format!("object {}", record)];
+            let times: usize = named.iter().map(|named| found.matches(named.as_str()).count()).sum();
+            assert_eq!(times, 1, "{}", found);
+        }
+    }
+}
+
+#[test]
+fn check_refuses_a_hostile_manifest() {
+    // Names that lead out of the tree, or to nothing below it.
+    for name in ["../etc/passwd", "/etc/passwd", "a/../../b", "..", ".", "a//b", "a/"] {
+        let file = format!(r#"{{"name":"{}"}}"#, name);
+        let said = Run::fed(&["check", "-"], &sequence(&[ROOT, &file, TRAILER])).failure();
+        assert!(said.starts_with("standard input: manifest object 1: name "), "{}", said);
+    }
+    // A record larger than a record can be, with an end and without one.
+    let too_large = format!(
+        "standard input: record 1: manifest record exceeds {} bytes",
+        MAX_RECORD_SIZE
+    );
+    let long = format!(r#"{{"name":"{}"}}"#, "a".repeat(MAX_RECORD_SIZE));
+    assert_eq!(
+        Run::fed(&["check", "-"], &sequence(&[ROOT, &long, TRAILER])).failure(),
+        too_large
+    );
+    let mut endless = sequence(&[ROOT]);
+    endless.push(uapi16::RECORD_SEPARATOR);
+    endless.resize(3 * MAX_RECORD_SIZE, b' ');
+    assert_eq!(Run::fed(&["check", "-"], &endless).failure(), too_large);
+    // Bytes that are no manifest: the program of this test, as it is and
+    // as the one record of a manifest.
+    let mut program = fs::read(std::env::current_exe().unwrap()).unwrap();
+    let said = Run::fed(&["check", "-"], &program).failure();
+    assert!(
+        said.starts_with("standard input: record 0: manifest record does not start with"),
+        "{}",
+        said
+    );
+    program.insert(0, uapi16::RECORD_SEPARATOR);
+    let said = Run::fed(&["check", "-"], &program).failure();
+    assert!(
+        said.starts_with("standard input: record 0: manifest record "),
+        "{}",
+        said
+    );
+}
+
+#[test]
+fn check_fails_cleanly_for_a_manifest_changed_anywhere() {
+    let valid = sequence(&[
+        ORDERED_ROOT,
+        r#"{"name":"a","size":3,"mode":420}"#,
+        r#"{"name":"b","type":"dir"}"#,
+        r#"{"name":"b/c","type":"lnk","contents":[{"literal":"YQ=="}]}"#,
+        SIGNATURE,
+        TRAILER,
+    ]);
+    Run::fed(&["check", "-"], &valid).silent();
+    // Whatever a byte is changed to, the tool takes the manifest or says in
+    // one line why it does not.
+    for at in 0..valid.len() {
+        for byte in [0x00, b'"', b'{', b'9', uapi16::RECORD_SEPARATOR, 0xff] {
+            let mut changed = valid.clone();
+            changed[at] = byte;
+            let run = Run::fed(&["check", "-"], &changed);
+            if run.status == SUCCESS {
+                run.silent();
+            } else {
+                let said = run.failure();
+                assert!(
+                    said.starts_with("standard input: "),
+                    "byte {} as {:#04x}: {}",
+                    at,
+                    byte,
+                    said
+                );
+            }
+        }
+    }
+    // A manifest that ends early is incomplete, unless all it lacks is the
+    // newline at its end.
+    for len in 0..valid.len() {
+        let run = Run::fed(&["check", "-"], &valid[..len]);
+        if len == valid.len() - 1 {
+            run.silent();
+        } else {
+            let said = run.failure();
+            assert!(said.starts_with("standard input: "), "{} bytes: {}", len, said);
+        }
+    }
+}
+
+#[test]
+fn check_fails_for_a_file_it_cannot_read() {
+    let tmp = TempDir::new("unreadable");
+    let missing = tmp.path("missing");
+    let said = Run::of(&["check", &missing]).failure();
+    assert_eq!(said, format!("{}: No such file or directory (os error 2)", missing));
+    // A directory opens, and can't be read.
+    let directory = tmp.path("");
+    let said = Run::of(&["check", &directory]).failure();
+    assert_eq!(said, format!("{}: Is a directory (os error 21)", directory));
 }

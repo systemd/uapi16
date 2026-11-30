@@ -2,12 +2,14 @@
 //! fsmanifest, a command-line tool for [UAPI.16 file manifests].
 //!
 //! `fsmanifest generate` writes the manifest of a directory and everything
-//! below it. The command describes itself with `--help`.
+//! below it, and `fsmanifest check` checks a manifest. Each command
+//! describes itself with `--help`.
 //!
 //! [UAPI.16 file manifests]: https://uapi-group.org/specifications/specs/file_manifest/
 
 #![forbid(unsafe_code)]
 
+mod check;
 mod command;
 mod failure;
 mod generate;
