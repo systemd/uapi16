@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 #
-# The C library of a release, for x86_64 and for aarch64: a tarball of
-# libuapi16 for each, with a directory at its top that is laid out as
-# install.sh installs and has the license texts in share/licenses/uapi16,
-# built against glibc 2.34 so that it works there and with every newer
-# glibc. Each tarball gets a build provenance attestation.
+# The C library and fsmanifest of a release, for x86_64 and for aarch64:
+# a tarball of libuapi16 and the tool for each, with a directory at its
+# top that is laid out as install.sh installs, with fsmanifest in bin and
+# with the license texts in share/licenses/uapi16, built against glibc
+# 2.34 so that it works there and with every newer glibc. Each tarball
+# gets a build provenance attestation.
 #
 # A tag v* gets a draft release with the two tarballs and SHA256SUMS, with
 # the message of the tag as its notes. Nothing is signed here:
@@ -59,9 +60,9 @@ jobs:
             runner: ubuntu-26.04-arm
             rustup-init: 9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
     # AlmaLinux 9.8, whose glibc is 2.34. The linker binds every glibc
-    # symbol the library uses to the newest version of it in the glibc it
-    # links against, and a glibc without that version can't load the
-    # library. The runner's glibc is newer.
+    # symbol the library and fsmanifest use to the newest version of it in
+    # the glibc it links against, and a glibc without that version can't
+    # load them. The runner's glibc is newer.
     container:
       image: quay.io/almalinuxorg/almalinux@sha256:3b958c0ee1c6f610f39a23143117ebcf5812a17aa42b0b09ebdb6fed18da3ae5 # 9.8-20261114
     env:
@@ -71,9 +72,9 @@ jobs:
     steps:
       - name: Install dependencies
         # git for the checkout, the C compiler that links the shared
-        # library and builds the examples, and pkg-config, which the
-        # examples take their flags from. readelf, nm and objdump are in
-        # the image.
+        # library and fsmanifest and builds the examples, and pkg-config,
+        # which the examples take their flags from. readelf, nm and objdump
+        # are in the image.
         run: dnf install -y -q --setopt=install_weak_deps=False gcc git-core pkgconf-pkg-config
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -83,7 +84,8 @@ jobs:
       - name: Version
         # The version of the crate, which is the version of the library. A
         # tag has to name it: v0.1.0 for 0.1.0. install.sh reads it the
-        # same way.
+        # same way. fsmanifest goes into the tarball of that version, so it
+        # has to have the same one.
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref_name }}
@@ -91,6 +93,11 @@ jobs:
         run: |
           version=$(sed -n '/^version = "\(.*\)"$/{s//\1/p;q;}' src/uapi16/Cargo.toml)
           [ -n "$version" ] || { echo "::error::src/uapi16/Cargo.toml has no version"; exit 1; }
+          tool=$(sed -n '/^version = "\(.*\)"$/{s//\1/p;q;}' src/fsmanifest/Cargo.toml)
+          if [ "$tool" != "$version" ]; then
+            echo "::error::src/fsmanifest/Cargo.toml has the version '$tool', and the library has $version"
+            exit 1
+          fi
           if [ "$EVENT" = push ] && [ "$REF" != "v$version" ]; then
             echo "::error::the tag $REF does not name $version, the version of src/uapi16/Cargo.toml"
             exit 1
@@ -123,15 +130,21 @@ jobs:
       - name: Build the static and the shared library
         run: src/uapi16/build.sh -- --locked
 
+      - name: Build fsmanifest
+        # With the rustc and in the container the library is built with, so
+        # against the same glibc.
+        run: cargo build --locked --release -p fsmanifest
+
       - name: Install into the directory of the tarball
         # What install.sh installs into a prefix of its own, which becomes
-        # the directory at the top of the tarball and has its name.
-        # uapi16.pc names that prefix, so in the tarball it names the
-        # directory two levels above uapi16.pc instead, wherever the tarball
-        # is unpacked.
+        # the directory at the top of the tarball and has its name, and
+        # fsmanifest in bin of it. uapi16.pc names that prefix, so in the
+        # tarball it names the directory two levels above uapi16.pc
+        # instead, wherever the tarball is unpacked.
         run: |
           prefix=$RUNNER_TEMP/$NAME
           src/uapi16/install.sh --prefix="$prefix"
+          install -D -m 0755 target/release/fsmanifest "$prefix/bin/fsmanifest"
           pc=$prefix/lib/pkgconfig/uapi16.pc
           sed -i \
             -e 's|^prefix=.*|prefix=${pcfiledir}/../..|' \
@@ -146,26 +159,31 @@ jobs:
           cat "$pc"
 
       - name: Add the license texts
-        # The license of libuapi16, and the licenses of what is linked into
-        # it: the Rust standard library, with the license texts of the
-        # toolchain, and every crate of Cargo.lock that is linked, with the
-        # license files of its source. cargo tree lists those crates, and
-        # leaves out procedural macros and the dependencies of builds and
-        # tests, which are not linked. A crate without a license file fails
-        # the job.
+        # The license of libuapi16 and fsmanifest, and the licenses of what
+        # is linked into them: the Rust standard library, with the license
+        # texts of the toolchain, and every crate of Cargo.lock that is
+        # linked into either, with the license files of its source. cargo
+        # tree lists those crates for each of the two, and leaves out
+        # procedural macros and the dependencies of builds and tests, which
+        # are not linked. A crate without a license file fails the job.
         run: |
           licenses=$RUNNER_TEMP/$NAME/share/licenses/uapi16
           mkdir -p "$licenses/rust" "$licenses/crates"
           cp src/uapi16/LICENSE "$licenses/LICENSE"
           doc=$(rustc --print sysroot)/share/doc/rust
           cp "$doc/COPYRIGHT" "$doc/LICENSE-APACHE" "$doc/LICENSE-MIT" "$licenses/rust/"
-          cargo tree --locked -p uapi16 --features capi -e normal,no-proc-macro --prefix none \
-            --format '{p}' | sed 's/ (\*)$//' | LC_ALL=C sort -u > "$RUNNER_TEMP/tree"
+          {
+            cargo tree --locked -p uapi16 --features capi -e normal,no-proc-macro --prefix none \
+              --format '{p}'
+            cargo tree --locked -p fsmanifest -e normal,no-proc-macro --prefix none --format '{p}'
+          } | sed 's/ (\*)$//' | LC_ALL=C sort -u > "$RUNNER_TEMP/tree"
           registry=${CARGO_HOME:-$HOME/.cargo}/registry/src
           : > "$RUNNER_TEMP/crates"
           bad=0
           while read -r name version source; do
-            [ "$name" != uapi16 ] || continue
+            case $name in
+            uapi16 | fsmanifest) continue ;;
+            esac
             crate=$name-${version#v}
             if [ -n "$source" ]; then
               echo "::error::$crate is not from crates.io: $source"
@@ -204,8 +222,11 @@ jobs:
 
       - name: Check the layout of the tarball
         # Only the directory of the tarball's name at the top, and in it
-        # what install.sh installs, the links of the shared library and the
-        # license texts, with a directory of license files for every crate.
+        # what install.sh installs, the links of the shared library,
+        # fsmanifest and the license texts, with a directory of license
+        # files for every crate. And fsmanifest runs: it says the version
+        # of the tarball, and it writes and checks the manifest of a small
+        # tree.
         run: |
           top=$(tar -tzf "dist/$TARBALL" | cut -d / -f 1 | LC_ALL=C sort -u)
           if [ "$top" != "$NAME" ]; then
@@ -215,7 +236,7 @@ jobs:
           cd "$RUNNER_TEMP/unpacked/$NAME"
           licenses=share/licenses/uapi16
           {
-            printf '%s\n' include include/uapi16.h lib lib/libuapi16.a lib/libuapi16.so \
+            printf '%s\n' bin bin/fsmanifest include include/uapi16.h lib lib/libuapi16.a lib/libuapi16.so \
               lib/libuapi16.so.0 "lib/libuapi16.so.$VERSION" lib/pkgconfig lib/pkgconfig/uapi16.pc \
               share share/licenses "$licenses" "$licenses/LICENSE" "$licenses/rust" \
               "$licenses/rust/COPYRIGHT" "$licenses/rust/LICENSE-APACHE" "$licenses/rust/LICENSE-MIT" \
@@ -230,9 +251,11 @@ jobs:
             LC_ALL=C comm -13 "$RUNNER_TEMP/expected" "$RUNNER_TEMP/found" | sed 's/^/not expected: /'
             exit 1
           fi
-          for f in include/uapi16.h lib/libuapi16.a "lib/libuapi16.so.$VERSION" lib/pkgconfig/uapi16.pc; do
+          for f in bin/fsmanifest include/uapi16.h lib/libuapi16.a "lib/libuapi16.so.$VERSION" \
+            lib/pkgconfig/uapi16.pc; do
             [ -f "$f" ] && [ ! -L "$f" ] || { echo "::error::$f is not a regular file"; exit 1; }
           done
+          [ -x bin/fsmanifest ] || { echo "::error::bin/fsmanifest is not executable"; exit 1; }
           for l in lib/libuapi16.so lib/libuapi16.so.0; do
             [ "$(readlink "$l")" = "libuapi16.so.$VERSION" ] ||
               { echo "::error::$l does not link to libuapi16.so.$VERSION"; exit 1; }
@@ -241,6 +264,18 @@ jobs:
             [ -n "$(ls -A "$licenses/crates/$crate")" ] ||
               { echo "::error::$licenses/crates/$crate is empty"; exit 1; }
           done < "$RUNNER_TEMP/crates"
+          said=$(bin/fsmanifest --version) || { echo "::error::bin/fsmanifest does not run"; exit 1; }
+          if [ "$said" != "fsmanifest $VERSION" ]; then
+            echo "::error::bin/fsmanifest --version says '$said' and not 'fsmanifest $VERSION'"
+            exit 1
+          fi
+          tree=$RUNNER_TEMP/fsmanifest
+          mkdir -p "$tree/dir"
+          echo data > "$tree/file"
+          ln "$tree/file" "$tree/dir/link"
+          ln -s file "$tree/symlink"
+          bin/fsmanifest generate "$tree" "$tree.manifest"
+          bin/fsmanifest check "$tree.manifest"
           echo "the layout is right, with the license files of $(wc -l < "$RUNNER_TEMP/crates") crates"
 
       - name: Check what the shared library exports
@@ -266,19 +301,21 @@ jobs:
           fi
           echo "$count functions at LIBUAPI16_0.1.0"
 
-      - name: Check the glibc the shared library needs
+      - name: Check the glibc the shared library and fsmanifest need
         # No symbol of a glibc newer than 2.34, and none of GLIBC_PRIVATE.
         run: |
-          so=$RUNNER_TEMP/unpacked/$NAME/lib/libuapi16.so.$VERSION
-          versions=$(objdump -T "$so" | grep -o 'GLIBC_[A-Z0-9_.]*' | sort -u -V)
-          for v in $versions; do
-            newest=$(printf '%s\n' "$v" GLIBC_2.34 | sort -V | tail -n 1)
-            case $v in
-            GLIBC_[0-9]*) [ "$newest" = GLIBC_2.34 ] ;;
-            *) false ;;
-            esac || { echo "::error::$so needs $v, which glibc 2.34 does not have"; exit 1; }
+          for elf in "lib/libuapi16.so.$VERSION" bin/fsmanifest; do
+            file=$RUNNER_TEMP/unpacked/$NAME/$elf
+            versions=$(objdump -T "$file" | grep -o 'GLIBC_[A-Z0-9_.]*' | sort -u -V)
+            for v in $versions; do
+              newest=$(printf '%s\n' "$v" GLIBC_2.34 | sort -V | tail -n 1)
+              case $v in
+              GLIBC_[0-9]*) [ "$newest" = GLIBC_2.34 ] ;;
+              *) false ;;
+              esac || { echo "::error::$file needs $v, which glibc 2.34 does not have"; exit 1; }
+            done
+            echo "$elf: glibc versions:" $versions
           done
-          echo "glibc versions:" $versions
 
       - name: Build and run the examples
         # The six programs of examples/, built against the unpacked tarball

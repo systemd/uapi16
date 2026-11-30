@@ -14,6 +14,8 @@ target/release/fsmanifest:
 
     cargo build --release -p fsmanifest
 
+The tarballs of a release have it prebuilt, see below.
+
 ## C library
 
 From the top of the repository, these build the C library and install
@@ -22,21 +24,23 @@ it into /usr:
     src/uapi16/build.sh
     src/uapi16/install.sh --prefix=/usr
 
-## Prebuilt C library
+## Release tarballs
 
-Every release has the C library prebuilt for x86_64 and aarch64 Linux
-with glibc 2.34 or newer, in uapi16-VERSION-ARCH-linux-gnu.tar.gz. The
-tarball holds a directory of that name with what install.sh installs,
-and with the license texts in share/licenses/uapi16. These install it
-into /opt/uapi16:
+Every release has the C library and fsmanifest prebuilt for x86_64 and
+aarch64 Linux with glibc 2.34 or newer, in
+uapi16-VERSION-ARCH-linux-gnu.tar.gz. The tarball holds a directory of
+that name with what install.sh installs, with bin/fsmanifest, and with
+the license texts in share/licenses/uapi16. These install it into
+/opt/uapi16:
 
     mkdir -p /opt/uapi16
     tar --strip-components=1 -C /opt/uapi16 \
         -xf uapi16-0.1.0-x86_64-linux-gnu.tar.gz
     export PKG_CONFIG_PATH=/opt/uapi16/lib/pkgconfig
 
-The directory can be moved or copied as a whole, but uapi16.pc can't be
-copied or symlinked out of it.
+The tool is /opt/uapi16/bin/fsmanifest then. The directory can be moved
+or copied as a whole, but uapi16.pc can't be copied or symlinked out of
+it.
 
 SHA256SUMS lists the hashes of the tarballs. SHA256SUMS.asc is its
 signature by Christian Brauner <brauner@kernel.org>, with this key and
