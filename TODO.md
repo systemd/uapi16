@@ -3,6 +3,15 @@
 Work that is planned for a later release, and ideas that are not decided
 yet.
 
+## Reader
+
+- Check a manifest across its file objects. Today the reader checks a
+  file object by itself and against the one before it. So it takes a
+  name that comes twice where the manifest declares no order, objects
+  that share an `inodeToken` but differ in their type or in their
+  fields, and tokens that don't count from 1. `fsmanifest check` gets
+  these checks with the reader.
+
 ## Manifest builder
 
 - A flag that leaves out every mount point a walk doesn't cross. Without
