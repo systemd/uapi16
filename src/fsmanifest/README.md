@@ -1,0 +1,62 @@
+# fsmanifest
+
+fsmanifest is a command-line tool that generates and checks
+[UAPI.16 file manifests][spec].
+
+`fsmanifest generate` writes the manifest of a directory and everything
+below it to a new file:
+
+    fsmanifest generate /efi esp.manifest
+
+The new file appears once the manifest is complete. A file that exists
+already is an error. Without a file, or with `-` for it, the manifest
+goes to standard output. A new file inside the directory is not listed
+in the manifest. A file there that standard output is redirected to is
+listed, so give the file instead of redirecting.
+
+A manifest of a large tree takes room on disk while it is built: next to
+the new file, and for standard output in the directory `TMPDIR` names
+or, without `TMPDIR`, in /var/tmp. `TMPDIR` has to be a trusted
+directory, since whoever controls it can change the manifest.
+
+The manifest records the default features of the specification.
+`--features` takes a list of the features to record instead, in which
+`default` stands for the default ones and `none` for no features:
+
+    fsmanifest generate --features=default,mtime,user-xattr /efi esp.manifest
+
+`--features=help` lists the names of the features and marks the default
+ones. The `gpt-*` ones are for manifests of partitions, and generate
+refuses them for a tree. `--cross-mounts` walks into mount points.
+Without it a directory that is a mount point is recorded as an empty
+directory. `--graceful` leaves out files whose names a manifest can't
+hold, a directory with everything below it, instead of failing. A field
+that has no value a manifest can hold is left out as well, such as a
+modification time before 1970. generate says on standard error how many
+files and fields it left out.
+
+`fsmanifest check` checks a manifest, in a file or on standard input
+with `-`:
+
+    fsmanifest check esp.manifest
+
+It checks each object on its own and against the one before it. So a
+name that comes twice is only sure to be found where the manifest
+declares an order, and file objects that share an inode token are not
+compared with each other. It also checks that the manifest may be used
+now: that its root file object is not revoked, and that the time is
+inside its validity window. It does not look at the validity of the
+other file objects, and it does not verify signatures cryptographically.
+
+fsmanifest exits with 0 on success and with 2 on failure. Each command
+describes its options with `--help`.
+
+fsmanifest supports Linux 5.10 or newer, the minimum baseline of
+systemd. It does not build for any other system, Android included.
+fsmanifest needs Rust 1.85 or newer.
+
+## License
+
+LGPL-2.1-or-later, see LICENSE.
+
+[spec]: https://uapi-group.org/specifications/specs/file_manifest/

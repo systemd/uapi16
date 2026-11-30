@@ -1,8 +1,18 @@
 # uapi16
 
 This repository holds uapi16, a Rust crate that reads, checks and
-writes [UAPI.16 file manifests][spec], and its C library, libuapi16. The
-crate is in src/uapi16, and its README describes both.
+writes [UAPI.16 file manifests][spec], its C library, libuapi16, and
+fsmanifest, a command-line tool that generates and checks manifests.
+The crate is in src/uapi16, and its README describes the crate and the
+C library. The tool is in src/fsmanifest, and its README describes its
+commands.
+
+## Command-line tool
+
+From the top of the repository, this builds fsmanifest as
+target/release/fsmanifest:
+
+    cargo build --release -p fsmanifest
 
 ## C library
 
