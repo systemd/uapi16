@@ -175,8 +175,10 @@ after_includes = '''
  *   time.
  *
  * - A reader that failed to read an object or a writer that failed to
- *   write a record, and a writer of records, a computation and a check
- *   that are finished, take nothing more: a later call fails with -ESTALE.
+ *   write a record, and a writer, a computation and a check that are
+ *   finished, take nothing more: a later call that gives them more fails
+ *   with -ESTALE. A finish that comes again returns what the first one
+ *   returned, and writes nothing.
  */
 
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || \

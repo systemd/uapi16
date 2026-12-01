@@ -1177,8 +1177,10 @@ static void test_misuse(void) {
         check(!none && !report);
 
         /* None of that made a file or wrote anything, and none of it ended
-         * the writer. Once it is finished, it takes nothing more. */
+         * the writer. Once it is finished, it takes nothing more, and a
+         * finish again writes nothing and gives the same report. */
         struct stat st;
+        off_t finished_size;
         check_eq(fstatat(out, "m", &st, 0), -1);
         check_eq(size_of(fd), 0);
         check_eq(uapi16_manifest_writer_add_object(w, file, &e), 0);
@@ -1186,12 +1188,17 @@ static void test_misuse(void) {
         check_eq(files_of(report), 1);
         check_eq(directories_of(report), 2);
         check(size_of(fd) > 0);
+        finished_size = size_of(fd);
         report = uapi16_manifest_report_free(report);
         check_ended(uapi16_manifest_writer_add_object(w, file, &e), &e);
-        check_ended(uapi16_manifest_writer_finish(w, &report, &e), &e);
+        check_eq(uapi16_manifest_writer_finish(w, &report, &e), 0);
+        check_eq(files_of(report), 1);
+        check_eq(directories_of(report), 2);
+        report = uapi16_manifest_report_free(report);
         check_eq(uapi16_manifest_writer_add_object(w, file, NULL), -ESTALE);
-        check_eq(uapi16_manifest_writer_finish(w, NULL, NULL), -ESTALE);
-        check(!report);
+        check_eq(uapi16_manifest_writer_finish(w, NULL, NULL), 0);
+        check_eq(size_of(fd), finished_size);
+        check(!report && !e);
         /* A call that is not valid fails for that still. */
         check_misuse(uapi16_manifest_writer_add_object(w, NULL, &e), &e, EINVAL);
         w = uapi16_manifest_writer_free(w);
@@ -2924,10 +2931,12 @@ static void test_no_descriptors(void) {
         e = uapi16_error_free(e);
         check(!none && !report);
 
-        /* A writer that takes nothing more says that. */
+        /* A writer that takes nothing more says that, and a finish again
+         * needs no descriptor. */
         check_ended(uapi16_manifest_writer_add_object(finished, file, &e), &e);
-        check_ended(uapi16_manifest_writer_finish(finished, &report, &e), &e);
-        check(!report);
+        check_eq(uapi16_manifest_writer_finish(finished, &report, &e), 0);
+        check(report && !e);
+        report = uapi16_manifest_report_free(report);
 
         /* None of that gave a descriptor back, and none closed one of the
          * caller. */
@@ -4006,7 +4015,7 @@ static void test_fork(void) {
          * parent wrote. */
         check_eq(uapi16_writer_signature(records, signature, &e), 0);
         check_eq(uapi16_writer_finish(records, &e), 0);
-        check_ended(uapi16_writer_finish(finished_records, &e), &e);
+        check_eq(uapi16_writer_finish(finished_records, &e), 0);
         records = uapi16_writer_free(records);
         written_back = open_reader(written);
         got = next_object(written_back, "hello");
@@ -4026,7 +4035,8 @@ static void test_fork(void) {
         check_eq(uapi16_data_check_update(data, "lo", 2, &e), 0);
         check_eq(uapi16_data_check_finish(data, &total, &e), 0);
         check_eq(total, 5);
-        check_ended(uapi16_data_check_finish(finished_data, NULL, &e), &e);
+        check_eq(uapi16_data_check_finish(finished_data, &total, &e), 0);
+        check_eq(total, 5);
         check(!e);
 }
 
@@ -4211,11 +4221,13 @@ static void test_scratch_files(void) {
         for (int scratch_fd = 0; scratch_fd < SCRATCH_DESCRIPTORS; scratch_fd++)
                 if (scratch[scratch_fd])
                         check_eq(ftruncate(scratch_fd, 0), 0);
-        r = uapi16_manifest_writer_finish(emptied, &report, &e);
-        check_error(r, e, UAPI16_ERROR_IO, EIO, NULL, 0);
-        check(!report);
-        e = uapi16_error_free(e);
-        check_ended(uapi16_manifest_writer_finish(emptied, &report, &e), &e);
+        /* A finish again fails as the first one did. */
+        for (int i = 0; i < 2; i++) {
+                r = uapi16_manifest_writer_finish(emptied, &report, &e);
+                check_error(r, e, UAPI16_ERROR_IO, EIO, NULL, 0);
+                check(!report);
+                e = uapi16_error_free(e);
+        }
 }
 
 /* How many directories inside each other the files of test_failed_walks()
@@ -7513,15 +7525,16 @@ static void test_records(void) {
         before = size_of(written);
 
         /* The trailer ends the manifest, and the writer takes nothing
-         * more. A call that is not valid fails for that still. */
+         * more. A finish again writes nothing and succeeds as the first
+         * did. A call that is not valid fails for that still. */
         check_eq(uapi16_writer_finish(w, &e), 0);
         check_eq(size_of(written), before + strlen(TRAILER));
         check_ended(uapi16_writer_file(w, m, &e), &e);
         check_ended(uapi16_writer_signature(w, pkcs7, &e), &e);
-        check_ended(uapi16_writer_finish(w, &e), &e);
+        check_eq(uapi16_writer_finish(w, &e), 0);
         check_eq(uapi16_writer_file(w, m, NULL), -ESTALE);
         check_eq(uapi16_writer_signature(w, pkcs7, NULL), -ESTALE);
-        check_eq(uapi16_writer_finish(w, NULL), -ESTALE);
+        check_eq(uapi16_writer_finish(w, NULL), 0);
         check_misuse(uapi16_writer_file(w, NULL, &e), &e, EINVAL);
         check_misuse(uapi16_writer_signature(w, NULL, &e), &e, EINVAL);
         check_eq(size_of(written), before + strlen(TRAILER));
@@ -10237,12 +10250,14 @@ static void test_sha256(void) {
         check_hash(&hash, SHA256_OF_NOTHING);
 
         /* A computation that is finished takes nothing more, and gives its
-         * hash once. Nothing is stored for a call that fails. */
+         * hash again. */
         memset(&again, 0, sizeof(again));
-        check_eq(uapi16_sha256_finish(s, &again), -ESTALE);
+        check_eq(uapi16_sha256_finish(s, &again), 0);
+        check_hash(&again, SHA256_OF_NOTHING);
         check_eq(uapi16_sha256_update(s, "abc", 3), -ESTALE);
         check_eq(uapi16_sha256_update(s, NULL, 0), -ESTALE);
-        check_eq(again.bytes[0], 0);
+        check_eq(uapi16_sha256_finish(s, &again), 0);
+        check_hash(&again, SHA256_OF_NOTHING);
         /* A call that is not valid fails for that still. */
         check_eq(uapi16_sha256_update(s, NULL, 3), -EINVAL);
         check_eq(uapi16_sha256_finish(s, NULL), -EINVAL);
@@ -10336,25 +10351,28 @@ static void test_data_checks(void) {
         check_eq(uapi16_data_check_finish(c, &size, &e), 0);
         check_eq(size, 5);
 
-        /* A check that is finished takes nothing more. */
+        /* A check that is finished takes nothing more, and a finish again
+         * says what the first one said. */
         size = 77;
-        check_ended(uapi16_data_check_finish(c, &size, &e), &e);
+        check_eq(uapi16_data_check_finish(c, &size, &e), 0);
+        check_eq(size, 5);
         check_ended(uapi16_data_check_update(c, "x", 1, &e), &e);
-        check_eq(uapi16_data_check_finish(c, NULL, NULL), -ESTALE);
+        check_eq(uapi16_data_check_finish(c, NULL, NULL), 0);
         check_eq(uapi16_data_check_update(c, NULL, 0, NULL), -ESTALE);
-        check_eq(size, 77);
         /* A call that is not valid fails for that still. */
         check_misuse(uapi16_data_check_update(c, NULL, 1, &e), &e, EINVAL);
 
         /* Data of the size the object says and of another hash, which
-         * shows when the check finishes. The check is finished then, as
-         * one that succeeded is. */
+         * shows when the check finishes, and again. The check is finished
+         * then, as one that succeeded is. */
+        size = 77;
         check_eq(uapi16_data_check_update(wrong, "hallo", 5, &e), 0);
-        r = uapi16_data_check_finish(wrong, &size, &e);
-        check_error(r, e, UAPI16_ERROR_HASH_MISMATCH, EBADMSG, "data", 0);
-        e = uapi16_error_free(e);
+        for (int i = 0; i < 2; i++) {
+                r = uapi16_data_check_finish(wrong, &size, &e);
+                check_error(r, e, UAPI16_ERROR_HASH_MISMATCH, EBADMSG, "data", 0);
+                e = uapi16_error_free(e);
+        }
         check_eq(size, 77);
-        check_ended(uapi16_data_check_finish(wrong, &size, &e), &e);
         check_ended(uapi16_data_check_update(wrong, "x", 1, &e), &e);
 
         /* Less data than the object says, which shows when the check
@@ -10363,7 +10381,7 @@ static void test_data_checks(void) {
         r = uapi16_data_check_finish(little, NULL, &e);
         check_error(r, e, UAPI16_ERROR_SIZE_MISMATCH, EBADMSG, "data", 0);
         e = uapi16_error_free(e);
-        check_eq(uapi16_data_check_finish(little, NULL, NULL), -ESTALE);
+        check_eq(uapi16_data_check_finish(little, NULL, NULL), -EBADMSG);
 
         /* An object that gives a size alone, one that gives a hash alone,
          * and one that gives neither, which any data matches. No place

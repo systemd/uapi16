@@ -280,9 +280,11 @@ enum uapi16_error_kind_t {
     UAPI16_ERROR_TOO_LARGE = 12,
     /// The object takes nothing more: a writer, a computation or a check
     /// that is finished, a writer that failed to write a record, or a
-    /// reader that failed to read an object. ESTALE. A call is checked for
-    /// what it is given first and for its process next, so one that is
-    /// UAPI16_ERROR_INVALID_ARGUMENT is that on such an object as well.
+    /// reader that failed to read an object. ESTALE. A finish that comes
+    /// again is no such call: it returns what the first one returned. A
+    /// call is checked for what it is given first and for its process
+    /// next, so one that is UAPI16_ERROR_INVALID_ARGUMENT is that on such
+    /// an object as well.
     UAPI16_ERROR_ENDED = 13,
     /// A manifest is malformed, or a file object is not one a manifest can
     /// hold. uapi16_error_problem() names the rule that is broken,
@@ -2113,6 +2115,44 @@ impl uapi16_manifest_options {
     }
 }
 
+/// What a writer, a computation or a check works with until a finish takes
+/// it, and what that finish came to after that.
+#[derive(Debug)]
+enum Finishing<W, T> {
+    /// What it works with, while it is not finished.
+    Open(W),
+    /// What the finish came to, which a finish that comes again returns.
+    Finished(Result<T, uapi16_error>),
+    /// Neither: a write that failed ended a writer of records before a
+    /// finish.
+    Ended,
+}
+
+impl<W, T> Finishing<W, T> {
+    /// What it works with, unless it is finished: one that is takes nothing
+    /// more.
+    fn open(&mut self) -> Result<&mut W, uapi16_error> {
+        match self {
+            Finishing::Open(work) => Ok(work),
+            Finishing::Finished(_) | Finishing::Ended => Err(uapi16_error::ended()),
+        }
+    }
+}
+
+impl<W, T: Clone> Finishing<W, T> {
+    /// What `finish` comes to with what it works with the first time, and
+    /// the same again for every finish after that.
+    fn finish(&mut self, finish: impl FnOnce(W) -> Result<T, uapi16_error>) -> Result<T, uapi16_error> {
+        let finished = match mem::replace(self, Finishing::Ended) {
+            Finishing::Open(work) => finish(work),
+            Finishing::Finished(finished) => finished,
+            Finishing::Ended => return Err(uapi16_error::ended()),
+        };
+        *self = Finishing::Finished(finished.clone());
+        finished
+    }
+}
+
 /// Takes the files a manifest lists, and writes the manifest once it has
 /// them all. Made by uapi16_manifest_writer_create_at() and
 /// uapi16_manifest_writer_open(), and freed by
@@ -2128,8 +2168,9 @@ impl uapi16_manifest_options {
 /// An add that fails leaves the writer as it was, as if the add had not
 /// been.
 struct uapi16_manifest_writer {
-    /// The writer, until uapi16_manifest_writer_finish() took it.
-    writer: Option<WriterTo>,
+    /// The writer, until uapi16_manifest_writer_finish() takes it, and
+    /// what that came to after that.
+    writer: Finishing<WriterTo, ManifestReport>,
     process: Process,
 }
 
@@ -2189,14 +2230,14 @@ impl uapi16_manifest_writer {
     /// The writer of this process for `writer`.
     fn new(writer: WriterTo) -> uapi16_manifest_writer {
         uapi16_manifest_writer {
-            writer: Some(writer),
+            writer: Finishing::Open(writer),
             process: Process::current(),
         }
     }
 
     /// The writer, unless it is finished: one that is takes nothing more.
     fn writer(&mut self) -> Result<&mut WriterTo, uapi16_error> {
-        self.writer.as_mut().ok_or_else(uapi16_error::ended)
+        self.writer.open()
     }
 
     /// What uapi16_manifest_writer_add_object() does. A call that is not
@@ -2216,11 +2257,11 @@ impl uapi16_manifest_writer {
     }
 
     /// What uapi16_manifest_writer_finish() does. The writer is finished
-    /// after that, also where it failed.
+    /// after that, also where it failed, and a finish that comes again
+    /// returns what the first one came to.
     fn finish(&mut self) -> Result<uapi16_manifest_report, uapi16_error> {
         self.process.check()?;
-        let writer = self.writer.take().ok_or_else(uapi16_error::ended)?;
-        let report = writer.finish()?;
+        let report = self.writer.finish(WriterTo::finish)?;
         Ok(uapi16_manifest_report { report })
     }
 }
@@ -2231,7 +2272,7 @@ impl Drop for uapi16_manifest_writer {
     /// removed: a file that has a name until it is complete is the
     /// parent's, which has the writer still.
     fn drop(&mut self) {
-        let Some(writer) = self.writer.take() else {
+        let Finishing::Open(writer) = mem::replace(&mut self.writer, Finishing::Ended) else {
             return;
         };
         if !self.process.is(Process::current()) {
@@ -2255,7 +2296,7 @@ impl Object for uapi16_manifest_report {}
 /// `reterr` has to point to NULL: a call that finds anything else there,
 /// such as an error that was not freed, fails with -EINVAL before it does
 /// anything, and leaves what is there as it is.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct uapi16_error {
     kind: uapi16_error_kind_t,
     /// The errno, a positive number.
@@ -3603,8 +3644,9 @@ impl uapi16_reader {
 #[derive(Debug)]
 struct uapi16_writer {
     /// The writer, of the descriptor the caller lent to
-    /// uapi16_writer_begin(), until uapi16_writer_finish() took it.
-    writer: Option<Writer<Lent<File>>>,
+    /// uapi16_writer_begin(), until uapi16_writer_finish() takes it, and
+    /// what that came to after that.
+    writer: Finishing<Writer<Lent<File>>, ()>,
     process: Process,
 }
 
@@ -3640,7 +3682,7 @@ impl uapi16_writer {
         root.set_order(options.order);
         let writer = Writer::begin(out, &root).map_err(|e| uapi16_error::from(e).of_root())?;
         Ok(uapi16_writer {
-            writer: Some(writer),
+            writer: Finishing::Open(writer),
             process: Process::current(),
         })
     }
@@ -3649,7 +3691,7 @@ impl uapi16_writer {
     /// that is takes nothing more.
     fn writer(&mut self) -> Result<&mut Writer<Lent<File>>, uapi16_error> {
         self.process.check()?;
-        self.writer.as_mut().ok_or_else(uapi16_error::ended)
+        self.writer.open()
     }
 
     /// What uapi16_writer_file() does. The object is one of this process
@@ -3682,19 +3724,22 @@ impl uapi16_writer {
     /// it was.
     fn written(&mut self, written: Result<(), Error>) -> Result<(), uapi16_error> {
         if written.as_ref().is_err_and(|e| e.kind() == ErrorKind::Io) {
-            self.writer = None;
+            self.writer = Finishing::Ended;
         }
         Ok(written?)
     }
 
     /// What uapi16_writer_finish() does. The writer is finished after
     /// that, also where it failed. The descriptor of the caller is done
-    /// with here, and is left open.
+    /// with here, and is left open. A finish that comes again writes
+    /// nothing and returns what the first one came to. A writer that a
+    /// write ended was never finished, and takes nothing more.
     fn finish(&mut self) -> Result<(), uapi16_error> {
         self.process.check()?;
-        let writer = self.writer.take().ok_or_else(uapi16_error::ended)?;
-        writer.finish()?;
-        Ok(())
+        self.writer.finish(|writer| {
+            writer.finish()?;
+            Ok(())
+        })
     }
 }
 
@@ -3703,8 +3748,9 @@ impl uapi16_writer {
 /// and freed by uapi16_sha256_free().
 #[derive(Debug)]
 struct uapi16_sha256 {
-    /// The computation, until uapi16_sha256_finish() took it.
-    context: Option<Sha256Context>,
+    /// The computation, until uapi16_sha256_finish() takes it, and the
+    /// hash of all the data after that.
+    context: Finishing<Sha256Context, [u8; Sha256::SIZE]>,
     process: Process,
 }
 
@@ -3714,7 +3760,7 @@ impl uapi16_sha256 {
     /// A computation of this process that has taken no data yet.
     fn new() -> uapi16_sha256 {
         uapi16_sha256 {
-            context: Some(Sha256Context::new()),
+            context: Finishing::Open(Sha256Context::new()),
             process: Process::current(),
         }
     }
@@ -3723,7 +3769,7 @@ impl uapi16_sha256 {
     /// one that is takes nothing more.
     fn context(&mut self) -> Result<&mut Sha256Context, uapi16_error> {
         self.process.check()?;
-        self.context.as_mut().ok_or_else(uapi16_error::ended)
+        self.context.open()
     }
 
     /// What uapi16_sha256_update() does.
@@ -3739,11 +3785,11 @@ impl uapi16_sha256 {
         Ok(())
     }
 
-    /// What uapi16_sha256_finish() does: the hash of all the data.
+    /// What uapi16_sha256_finish() does: the hash of all the data, also
+    /// for a finish that comes again.
     fn finish(&mut self) -> Result<[u8; Sha256::SIZE], uapi16_error> {
         self.process.check()?;
-        let context = self.context.take().ok_or_else(uapi16_error::ended)?;
-        Ok(context.finalize().into())
+        self.context.finish(|context| Ok(context.finalize().into()))
     }
 }
 
@@ -3810,10 +3856,11 @@ impl uapi16_directory {
 /// freed by uapi16_data_check_free().
 #[derive(Debug)]
 struct uapi16_data_check {
-    /// The check, until uapi16_data_check_finish() took it. It has the name
-    /// of the file object of the caller as its own, and what else it needs
-    /// of the object, so the caller can change or free the object.
-    check: Option<DataCheck<'static>>,
+    /// The check, until uapi16_data_check_finish() takes it, and what that
+    /// came to after that. It has the name of the file object of the
+    /// caller as its own, and what else it needs of the object, so the
+    /// caller can change or free the object.
+    check: Finishing<DataCheck<'static>, u64>,
     process: Process,
 }
 
@@ -3824,7 +3871,7 @@ impl uapi16_data_check {
     fn new(object: &uapi16_file_object) -> Result<uapi16_data_check, uapi16_error> {
         object.process.check()?;
         Ok(uapi16_data_check {
-            check: Some(DataCheck::new(&object.object).into_owned()),
+            check: Finishing::Open(DataCheck::new(&object.object).into_owned()),
             process: Process::current(),
         })
     }
@@ -3833,7 +3880,7 @@ impl uapi16_data_check {
     /// that is takes nothing more.
     fn check(&mut self) -> Result<&mut DataCheck<'static>, uapi16_error> {
         self.process.check()?;
-        self.check.as_mut().ok_or_else(uapi16_error::ended)
+        self.check.open()
     }
 
     /// What uapi16_data_check_update() does.
@@ -3850,11 +3897,11 @@ impl uapi16_data_check {
     }
 
     /// What uapi16_data_check_finish() does: how many bytes the data is.
-    /// The check is finished after that, also where it failed.
+    /// The check is finished after that, also where it failed, and a
+    /// finish that comes again returns what the first one came to.
     fn finish(&mut self) -> Result<u64, uapi16_error> {
         self.process.check()?;
-        let check = self.check.take().ok_or_else(uapi16_error::ended)?;
-        Ok(check.finish()?)
+        self.check.finish(|check| Ok(check.finish()?))
     }
 }
 
@@ -4227,9 +4274,10 @@ unsafe extern "C" fn uapi16_manifest_writer_add_object(
 /// that is not a directory and that files were added below, and a record
 /// that is too large.
 ///
-/// The writer is finished after this, whether it succeeded or failed.
-/// Every later add and finish on it fails with UAPI16_ERROR_ENDED, and
-/// uapi16_manifest_writer_free() frees it.
+/// The writer is finished after this, whether it succeeded or failed. A
+/// later finish writes nothing and returns what this one returned, with a
+/// report of its own in `ret`. Every later add fails with
+/// UAPI16_ERROR_ENDED, and uapi16_manifest_writer_free() frees it.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_writer_finish(
@@ -4705,8 +4753,10 @@ unsafe extern "C" fn uapi16_writer_signature(
 }
 
 /// Ends the manifest with its trailer. The writer is finished after this,
-/// whether it succeeded or failed: every later call on it fails with
-/// UAPI16_ERROR_ENDED, and uapi16_writer_free() frees it.
+/// whether it succeeded or failed: a later finish writes nothing and
+/// returns what this one returned, every other later call fails with
+/// UAPI16_ERROR_ENDED, and uapi16_writer_free() frees it. A writer that a
+/// write ended takes no finish either.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_writer_finish(w: *mut uapi16_writer, reterr: *mut *mut uapi16_error) -> c_int {
@@ -6236,8 +6286,9 @@ unsafe extern "C" fn uapi16_data_check_update_zeros(
 /// Checks the data that passed against the size and the hash the object
 /// gives, and stores how many bytes it is in `ret_size`, unless that is
 /// NULL. Data of another size fails with UAPI16_ERROR_SIZE_MISMATCH, and
-/// data with another hash with UAPI16_ERROR_HASH_MISMATCH. Every later call
-/// on the check but uapi16_data_check_free() fails with -ESTALE.
+/// data with another hash with UAPI16_ERROR_HASH_MISMATCH. The check is
+/// finished then, whether it succeeded or failed: a later finish returns
+/// what this one returned, and a later update fails with -ESTALE.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_data_check_finish(
@@ -6314,8 +6365,9 @@ unsafe extern "C" fn uapi16_sha256_update_zeros(s: *mut uapi16_sha256, size: u64
     ErrorPlace::NONE.returned(updated)
 }
 
-/// Ends the computation and stores the hash of all the data in `ret`. Every
-/// later call on it but uapi16_sha256_free() fails with -ESTALE.
+/// Ends the computation and stores the hash of all the data in `ret`. A
+/// later finish stores the same hash, and a later update fails with
+/// -ESTALE.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_sha256_finish(s: *mut uapi16_sha256, ret: *mut uapi16_sha256_digest_t) -> c_int {
@@ -8815,7 +8867,7 @@ mod tests {
                 let mut sha256 = uapi16_sha256::new();
                 sha256.update(bytes(data)).unwrap();
                 let hash = Sha256::from(sha256.finish().unwrap());
-                assert_eq!(sha256.finish().unwrap_err().errno, libc::ESTALE);
+                assert_eq!(Sha256::from(sha256.finish().unwrap()), hash);
                 assert_eq!(sha256.update(bytes(data)).unwrap_err().errno, libc::ESTALE);
                 let file = object.file_mut().unwrap();
                 file.set_size(Some(data.len() as u64));
@@ -8841,10 +8893,7 @@ mod tests {
         assert_eq!(refused.field, Some(Field::Mode));
         let report = writer.finish().unwrap().report;
         assert_eq!((report.files(), report.directories(), report.bytes()), (2, 2, 8));
-        assert_eq!(
-            writer.finish().unwrap_err().kind,
-            uapi16_error_kind_t::UAPI16_ERROR_ENDED
-        );
+        assert_eq!(writer.finish().unwrap().report, report);
         assert_eq!(writer.add_object(&objects[0]).unwrap_err().errno, libc::ESTALE);
         drop(writer);
         let built = read(into);
@@ -8861,7 +8910,7 @@ mod tests {
         record_writer.file(&objects[1]).unwrap();
         record_writer.file(&objects[0]).unwrap();
         record_writer.finish().unwrap();
-        assert_eq!(record_writer.finish().unwrap_err().errno, libc::ESTALE);
+        record_writer.finish().unwrap();
         assert_eq!(record_writer.file(&objects[0]).unwrap_err().errno, libc::ESTALE);
         drop(record_writer);
         let written = read(records);
@@ -9285,7 +9334,7 @@ mod tests {
             assert!(open(&empty));
 
             let mut writer = uapi16_writer::begin(&options, descriptor(&records), None).unwrap();
-            let lent = writer.writer.as_ref().unwrap().get_ref().as_raw_fd();
+            let lent = writer.writer.open().unwrap().get_ref().as_raw_fd();
             assert_eq!(lent, records.as_raw_fd());
             writer.finish().unwrap();
             assert!(open(&records));
@@ -9310,7 +9359,7 @@ mod tests {
             // directory of the file itself.
             for (name, shared) in [(c"m", true), (c"sub/m", false)] {
                 let writer = options.create_at(descriptor(&dir), text(name)).unwrap();
-                let Some(WriterTo::NewFile(_, lent)) = writer.writer.as_ref() else {
+                let Finishing::Open(WriterTo::NewFile(_, lent)) = &writer.writer else {
                     panic!("no writer of a new file");
                 };
                 assert_eq!(lent.as_raw_fd(), dir.as_raw_fd());
@@ -9379,7 +9428,7 @@ mod tests {
         {
             // SAFETY: `into` is open until the writer was dropped.
             let mut writer = unsafe { uapi16_writer::begin(&options, descriptor(&into), None) }.unwrap();
-            let lent = writer.writer.as_ref().unwrap().get_ref().as_raw_fd();
+            let lent = writer.writer.open().unwrap().get_ref().as_raw_fd();
             assert_eq!(lent, into.as_raw_fd());
             for name in [c"a", c"b"] {
                 writer.file(&object(name)).unwrap();
@@ -9836,15 +9885,17 @@ mod tests {
         assert_eq!(more.path.as_deref(), Some(c"data"));
         check.update(bytes(b"lo")).unwrap();
         assert_eq!(check.finish().unwrap(), 5);
-        assert_eq!(check.finish().unwrap_err().errno, libc::ESTALE);
+        assert_eq!(check.finish().unwrap(), 5);
         assert_eq!(check.update(bytes(b"x")).unwrap_err().errno, libc::ESTALE);
 
         wrong.update(bytes(b"hallo")).unwrap();
-        assert_eq!(
-            wrong.finish().unwrap_err().kind,
-            uapi16_error_kind_t::UAPI16_ERROR_HASH_MISMATCH
-        );
-        assert_eq!(wrong.finish().unwrap_err().errno, libc::ESTALE);
+        for _ in 0..2 {
+            assert_eq!(
+                wrong.finish().unwrap_err().kind,
+                uapi16_error_kind_t::UAPI16_ERROR_HASH_MISMATCH
+            );
+        }
+        assert_eq!(wrong.update(bytes(b"x")).unwrap_err().errno, libc::ESTALE);
         short.update(bytes(b"hell")).unwrap();
         assert_eq!(
             short.finish().unwrap_err().kind,
@@ -10198,7 +10249,13 @@ mod tests {
             assert_eq!(uapi16_data_check_update(check, c"to".as_ptr().cast(), 2, &mut e), 0);
             assert_eq!(uapi16_data_check_finish(check, &mut total, &mut e), 0);
             assert_eq!(total, 2);
-            assert_eq!(uapi16_data_check_finish(check, ptr::null_mut(), &mut e), -libc::ESTALE);
+            total = 0;
+            assert_eq!(uapi16_data_check_finish(check, &mut total, &mut e), 0);
+            assert_eq!(total, 2);
+            assert_eq!(
+                uapi16_data_check_update(check, c"x".as_ptr().cast(), 1, &mut e),
+                -libc::ESTALE
+            );
             assert_eq!(uapi16_error_kind(e), uapi16_error_kind_t::UAPI16_ERROR_ENDED as u64);
             e = uapi16_error_free(e);
             assert!(uapi16_data_check_free(check).is_null() && e.is_null());
@@ -10210,7 +10267,10 @@ mod tests {
             assert_eq!(uapi16_sha256_finish(sha256, ptr::null_mut()), -libc::EINVAL);
             assert_eq!(uapi16_sha256_finish(sha256, &mut read), 0);
             assert_eq!(read.bytes, *Sha256::digest(b"hello").as_bytes());
-            assert_eq!(uapi16_sha256_finish(sha256, &mut read), -libc::ESTALE);
+            read.bytes = [0; UAPI16_SHA256_SIZE];
+            assert_eq!(uapi16_sha256_finish(sha256, &mut read), 0);
+            assert_eq!(read.bytes, *Sha256::digest(b"hello").as_bytes());
+            assert_eq!(uapi16_sha256_update(sha256, c"x".as_ptr().cast(), 1), -libc::ESTALE);
             assert!(uapi16_sha256_free(sha256).is_null());
 
             let mut signature: *mut uapi16_signature = ptr::null_mut();

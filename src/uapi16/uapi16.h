@@ -146,8 +146,10 @@
  *   time.
  *
  * - A reader that failed to read an object or a writer that failed to
- *   write a record, and a writer of records, a computation and a check
- *   that are finished, take nothing more: a later call fails with -ESTALE.
+ *   write a record, and a writer, a computation and a check that are
+ *   finished, take nothing more: a later call that gives them more fails
+ *   with -ESTALE. A finish that comes again returns what the first one
+ *   returned, and writes nothing.
  */
 
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || \
@@ -509,9 +511,11 @@ enum uapi16_error_kind_t
         /**
          * The object takes nothing more: a writer, a computation or a check
          * that is finished, a writer that failed to write a record, or a
-         * reader that failed to read an object. ESTALE. A call is checked for
-         * what it is given first and for its process next, so one that is
-         * UAPI16_ERROR_INVALID_ARGUMENT is that on such an object as well.
+         * reader that failed to read an object. ESTALE. A finish that comes
+         * again is no such call: it returns what the first one returned. A
+         * call is checked for what it is given first and for its process
+         * next, so one that is UAPI16_ERROR_INVALID_ARGUMENT is that on such
+         * an object as well.
          */
         UAPI16_ERROR_ENDED = 13,
         /**
@@ -1290,9 +1294,10 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *w,
  * that is not a directory and that files were added below, and a record
  * that is too large.
  *
- * The writer is finished after this, whether it succeeded or failed.
- * Every later add and finish on it fails with UAPI16_ERROR_ENDED, and
- * uapi16_manifest_writer_free() frees it.
+ * The writer is finished after this, whether it succeeded or failed. A
+ * later finish writes nothing and returns what this one returned, with a
+ * report of its own in `ret`. Every later add fails with
+ * UAPI16_ERROR_ENDED, and uapi16_manifest_writer_free() frees it.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_finish(uapi16_manifest_writer *w,
@@ -1542,8 +1547,10 @@ int uapi16_writer_signature(uapi16_writer *w,
 
 /**
  * Ends the manifest with its trailer. The writer is finished after this,
- * whether it succeeded or failed: every later call on it fails with
- * UAPI16_ERROR_ENDED, and uapi16_writer_free() frees it.
+ * whether it succeeded or failed: a later finish writes nothing and
+ * returns what this one returned, every other later call fails with
+ * UAPI16_ERROR_ENDED, and uapi16_writer_free() frees it. A writer that a
+ * write ended takes no finish either.
  */
 UAPI16_NODISCARD int uapi16_writer_finish(uapi16_writer *w, uapi16_error **reterr);
 
@@ -2320,8 +2327,9 @@ int uapi16_data_check_update_zeros(uapi16_data_check *c,
  * Checks the data that passed against the size and the hash the object
  * gives, and stores how many bytes it is in `ret_size`, unless that is
  * NULL. Data of another size fails with UAPI16_ERROR_SIZE_MISMATCH, and
- * data with another hash with UAPI16_ERROR_HASH_MISMATCH. Every later call
- * on the check but uapi16_data_check_free() fails with -ESTALE.
+ * data with another hash with UAPI16_ERROR_HASH_MISMATCH. The check is
+ * finished then, whether it succeeded or failed: a later finish returns
+ * what this one returned, and a later update fails with -ESTALE.
  */
 UAPI16_NODISCARD
 int uapi16_data_check_finish(uapi16_data_check *c,
@@ -2351,8 +2359,9 @@ UAPI16_NODISCARD int uapi16_sha256_update(uapi16_sha256 *s, const void *data, si
 UAPI16_NODISCARD int uapi16_sha256_update_zeros(uapi16_sha256 *s, uint64_t size);
 
 /**
- * Ends the computation and stores the hash of all the data in `ret`. Every
- * later call on it but uapi16_sha256_free() fails with -ESTALE.
+ * Ends the computation and stores the hash of all the data in `ret`. A
+ * later finish stores the same hash, and a later update fails with
+ * -ESTALE.
  */
 UAPI16_NODISCARD int uapi16_sha256_finish(uapi16_sha256 *s, uapi16_sha256_digest_t *ret);
 
