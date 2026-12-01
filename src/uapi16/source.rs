@@ -142,6 +142,21 @@ impl Accept {
             .find(|(known, _)| known.eq_ignore_ascii_case(name))
             .map(|(_, bit)| bit)
     }
+
+    /// The bits, as C has them.
+    #[cfg(feature = "capi")]
+    pub(crate) const fn bits(self) -> u64 {
+        self.0
+    }
+
+    /// The bits `bits` of C, unless one of them is the bit of nothing.
+    #[cfg(feature = "capi")]
+    pub(crate) const fn from_bits(bits: u64) -> Option<Accept> {
+        if bits & !Accept::ALL.0 != 0 {
+            return None;
+        }
+        Some(Accept(bits))
+    }
 }
 
 impl BitOr for Accept {
@@ -372,11 +387,21 @@ impl FileObject {
 
     /// How many sources the object has: one per contents object, and one
     /// for a regular file without any.
-    fn source_count(&self) -> usize {
+    pub(crate) fn source_count(&self) -> usize {
         match self.contents().len() {
             0 if self.inode_type() == InodeType::Regular => 1,
             count => count,
         }
+    }
+
+    /// Source number `index`, whatever its kind, judged by `accept`.
+    #[cfg(feature = "capi")]
+    pub(crate) fn source(&self, index: usize, accept: Accept) -> Option<Source<'_>> {
+        (index < self.source_count()).then_some(Source {
+            object: self,
+            index,
+            accept,
+        })
     }
 }
 
@@ -387,7 +412,7 @@ impl<'a> Source<'a> {
     }
 
     /// The bit of [`Accept`] of the kind of the source.
-    fn kind(&self) -> Accept {
+    pub(crate) fn kind(&self) -> Accept {
         match self.location() {
             SourceLocation::File(_) | SourceLocation::NoFile => Accept::FILE,
             SourceLocation::Url(_) => Accept::URL,

@@ -3317,8 +3317,8 @@ struct forked {
         const uapi16_manifest_report *report;
         const uapi16_error *error;
         /* A file object with every field, one with none but its data, a
-         * root and a symbolic link. */
-        uapi16_file_object *file, *hello, *root, *link;
+         * root, a symbolic link and one with its data at a URL. */
+        uapi16_file_object *file, *hello, *root, *link, *fetched;
         /* A reader that hands out file objects, the root it handed out,
          * and a reader that hands out signature objects. */
         uapi16_reader *reader, *signing;
@@ -3373,6 +3373,9 @@ static void check_child(const struct forked *p) {
         uapi16_data_location_t location = 77;
         uapi16_order_t order = 77;
         const void *value = NULL;
+        uapi16_source_t source;
+        uapi16_http_header_t field;
+        size_t cursor = 0;
         uapi16_error *e = NULL;
         int r;
 
@@ -3595,6 +3598,14 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_set_symlink_target(p->link, NULL, 5), -EINVAL);
         check_eq(uapi16_file_object_symlink_target(p->link, &value, &size), -ECHILD);
         check_eq(uapi16_file_object_symlink_target(p->file, &value, &size), -ECHILD);
+        /* The sources of an object of the parent are none here either, but
+         * a call that is not valid fails for that first. */
+        check_eq(uapi16_file_object_next_source(p->fetched, UAPI16_ACCEPT_URL, &cursor, &source, sizeof(source)),
+                 -ECHILD);
+        check_eq(uapi16_file_object_next_source(p->fetched, UAPI16_ACCEPT_URL, &cursor, &source, 1), -EINVAL);
+        check_eq(uapi16_file_object_source_http_header(p->fetched, 0, 0, &field), -ECHILD);
+        check_eq(uapi16_file_object_source_http_header(p->fetched, 0, 1, &field), -EINVAL);
+        check_eq(cursor, 0);
         check_eq(uapi16_file_object_set_contents(p->file), -ECHILD);
         check_eq(uapi16_file_object_set_fs_label(p->file, "other"), -ECHILD);
         check_eq(uapi16_file_object_set_fs_uuid(p->file, &uuid), -ECHILD);
@@ -3878,6 +3889,7 @@ static void test_fork(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *hello = make_hello("hello");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = make_object("");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *link = make_link("link", "target");
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *fetched = make_object("fetched");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *got = NULL, *no_object = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL, *signing = NULL, *written_back = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *records = NULL, *finished_records = NULL;
@@ -3967,6 +3979,22 @@ static void test_fork(void) {
         check_eq(uapi16_contents_object_set_original_sha256(contents, &hash), 0);
         check_eq(uapi16_contents_object_set_offset(contents, 1), 0);
         check_eq(uapi16_contents_object_add_http_header(contents, "Accept", "*/*"), 0);
+        /* A file object with its data at a URL, and the strings of its
+         * source made. */
+        {
+                _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *at_url = make_contents(NULL);
+                uapi16_http_header_t field;
+                uapi16_source_t source;
+                size_t cursor = 0;
+
+                check_eq(uapi16_contents_object_set_url(at_url, "https://example.com/fetched"), 0);
+                check_eq(uapi16_contents_object_add_http_header(at_url, "Accept", "*/*"), 0);
+                check_eq(uapi16_file_object_add_contents(fetched, &at_url), 0);
+                check_eq(uapi16_file_object_next_source(fetched, UAPI16_ACCEPT_URL, &cursor, &source,
+                                                        sizeof(source)),
+                         1);
+                check_eq(uapi16_file_object_source_http_header(fetched, 0, 0, &field), 0);
+        }
         check_eq(uapi16_writer_file(records, hello, &e), 0);
         begun = size_of(written);
         finished_records = begin_records(o, null_fd);
@@ -3997,6 +4025,7 @@ static void test_fork(void) {
                 .hello = hello,
                 .root = root,
                 .link = link,
+                .fetched = fetched,
                 .reader = reader,
                 .reader_root = root_of(reader),
                 .signing = signing,
@@ -10220,12 +10249,23 @@ static void test_contents_objects(void) {
         check(!uapi16_contents_object_free(NULL));
 }
 
+/* The first source of the file object `o`, which has one, of any kind. */
+static uapi16_source_t source_of(const uapi16_file_object *o) {
+        uapi16_source_t source;
+        size_t cursor = 0;
+
+        check_eq(uapi16_file_object_next_source(o, UAPI16_ACCEPT_FILE | UAPI16_ACCEPT_URL | UAPI16_ACCEPT_LITERAL,
+                                                &cursor, &source, sizeof(source)),
+                 1);
+        return source;
+}
+
 /*
  * A call takes a string or bytes of the object it changes, and copies them
  * before it frees them: the name, the owners, the label, an extended
- * attribute and the target of a file object, the file, the URL, the
- * encoding, a header field and the literal of a contents object, and the
- * key and the signature of a signature object.
+ * attribute, the target and the strings of the sources of a file object,
+ * the file, the URL, the encoding, a header field and the literal of a
+ * contents object, and the key and the signature of a signature object.
  */
 static void test_own_strings(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = make_object("a");
@@ -10292,6 +10332,40 @@ static void test_own_strings(void) {
         check_eq(uapi16_signature_set_data(s, (const char *) bytes + 1, size - 1), 0);
         bytes = signature_data_of(s, &size);
         check_same(bytes, size, "ata", 3);
+
+        /* The strings of the sources, which go when the contents objects or
+         * the name change: those of a file, an encoding and a URL, and the
+         * name and the value of a header field. */
+        {
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *p = make_object("b");
+                _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *at_url = make_contents(NULL);
+                uapi16_http_header_t field = { .name = NULL, .value = NULL };
+                const char *url;
+
+                check_eq(uapi16_file_object_set_name(p, source_of(p).file, NULL), 0);
+                check_str(name_of(p), "b");
+                check_eq(set_contents_file(p, "blobs/1", NULL), 0);
+                check_eq(uapi16_file_object_set_name(p, source_of(p).file, NULL), 0);
+                check_str(name_of(p), "blobs/1");
+                check_eq(uapi16_file_object_set_contents(p), 0);
+                check_eq(uapi16_contents_object_set_url(at_url, "https://example.com/x"), 0);
+                check_eq(uapi16_contents_object_set_encoding(at_url, "gzip"), 0);
+                check_eq(uapi16_contents_object_add_http_header(at_url, "Authorization", "Bearer t"), 0);
+                check_eq(uapi16_file_object_add_contents(p, &at_url), 0);
+                check_eq(uapi16_file_object_set_name(p, source_of(p).encoding, NULL), 0);
+                check_str(name_of(p), "gzip");
+                check_eq(uapi16_file_object_source_http_header(p, 0, 0, &field), 0);
+                check_eq(uapi16_file_object_set_name(p, field.name, NULL), 0);
+                check_str(name_of(p), "Authorization");
+                check_eq(uapi16_file_object_source_http_header(p, 0, 0, &field), 0);
+                check_eq(uapi16_file_object_set_name(p, field.value, NULL), 0);
+                check_str(name_of(p), "Bearer t");
+                check_eq(uapi16_file_object_set_type(p, S_IFLNK), 0);
+                url = source_of(p).url;
+                check_eq(uapi16_file_object_set_symlink_target(p, url, strlen(url)), 0);
+                bytes = symlink_target_of(p, &size);
+                check_same(bytes, size, "https://example.com/x", 21);
+        }
 }
 
 /* The value of a header field that the tests look for in what is freed. The
@@ -10341,6 +10415,7 @@ static void test_wiped_values(void) {
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
         uapi16_contents_object *c = make_contents(NULL), *copy = NULL;
+        uapi16_http_header_t field;
         const char *value = NULL;
         char *mine;
         int r;
@@ -10414,7 +10489,8 @@ static void test_wiped_values(void) {
         check_wiped();
 
         /* A reader fills a file object again, and a copy of its contents
-         * object is freed. */
+         * object is freed. The file object hands out the value with its
+         * source as well. */
         reader = open_reader(fd);
         check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_FILE);
         check_eq(uapi16_file_object_contents_object(o, 0, &copy), 0);
@@ -10423,10 +10499,507 @@ static void test_wiped_values(void) {
         look_for(SECRET);
         check(!uapi16_contents_object_free(copy));
         check_wiped();
+        check_eq(uapi16_file_object_source_http_header(o, 0, 0, &field), 0);
+        check_str(field.value, "Bearer " SECRET);
         look_for(SECRET);
         check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_FILE);
         check_wiped();
         check_str(name_of(o), "b");
+
+        /* The contents objects of a file object go, and the object. */
+        for (int freed = 0; freed < 2; freed++) {
+                c = make_contents(NULL);
+                check_eq(uapi16_contents_object_set_url(c, "https://example.com/b"), 0);
+                check_eq(uapi16_contents_object_add_http_header(c, "Authorization", "Bearer " SECRET), 0);
+                check_eq(uapi16_file_object_add_contents(o, &c), 0);
+                check_eq(uapi16_file_object_source_http_header(o, 0, 0, &field), 0);
+                check_str(field.value, "Bearer " SECRET);
+                look_for(SECRET);
+                if (freed)
+                        o = uapi16_file_object_free(o);
+                else
+                        check_eq(uapi16_file_object_set_contents(o), 0);
+                check_wiped();
+        }
+}
+
+/* Every kind of source. */
+#define SOURCE_KINDS (UAPI16_ACCEPT_FILE | UAPI16_ACCEPT_URL | UAPI16_ACCEPT_LITERAL)
+
+/* The next source of `o` of the kinds in `accept`, at `*cursor` or after
+ * it, in `ret`: 1, or 0 at the end. */
+static int next_source(const uapi16_file_object *o, uapi16_accept_flags_t accept, size_t *cursor,
+                       uapi16_source_t *ret) {
+        return uapi16_file_object_next_source(o, accept, cursor, ret, sizeof(*ret));
+}
+
+/* The one source of `o` of the kinds in `accept`, in `ret`. */
+static void only_source(const uapi16_file_object *o, uapi16_accept_flags_t accept, uapi16_source_t *ret) {
+        uapi16_source_t more;
+        size_t cursor = 0;
+
+        check_eq(next_source(o, accept, &cursor, ret), 1);
+        check_eq(next_source(o, accept, &cursor, &more), 0);
+}
+
+/* The hash of the `size` bytes at `data`, in `ret`. */
+static void hash_of(const void *data, size_t size, uapi16_sha256_digest_t *ret) {
+        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *s = make_sha256();
+
+        check_eq(uapi16_sha256_update(s, data, size), 0);
+        check_eq(uapi16_sha256_finish(s, ret), 0);
+}
+
+/* Checks that `got` and `want` are the same hash. */
+static void check_same_hash(const uapi16_sha256_digest_t *got, const uapi16_sha256_digest_t *want) {
+        check_eq(memcmp(got, want, sizeof(*want)), 0);
+}
+
+/* A file object `name` with the data `size` long, which has the hash of
+ * `data` unless that is NULL, and one contents object, `*c`, which it
+ * takes. */
+static uapi16_file_object *make_with_source(const char *name, uint64_t size, const char *data,
+                                            uapi16_contents_object **c) {
+        uapi16_file_object *o = make_object(name);
+        uapi16_sha256_digest_t hash;
+
+        check_eq(uapi16_file_object_set_size(o, size), 0);
+        if (data) {
+                hash_of(data, strlen(data), &hash);
+                check_eq(uapi16_file_object_set_sha256(o, &hash), 0);
+        }
+        check_eq(uapi16_file_object_add_contents(o, c), 0);
+        check(!*c);
+        return o;
+}
+
+/*
+ * The sources of a file object, as a caller in C goes through them: the
+ * file of its own name that a regular file without contents objects has,
+ * and a contents object each, in the order of the manifest, of the kinds
+ * the caller takes, each with what it says of its data, why the caller
+ * can't take it, and the plan to take it.
+ */
+static void test_sources(void) {
+        static const char manifest[] = ROOT RS
+                "{\"name\":\"a\",\"contents\":[{\"url\":\"https://example.com/a\","
+                "\"httpHeaders\":{\"X-A\":\"1\"}}]}\n" RS
+                "{\"name\":\"b\",\"type\":\"lnk\",\"contents\":[{\"literal\":\"dG8=\"}]}\n" TRAILER;
+        _cleanup_(closep) int fd = manifest_file(manifest);
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = make_hello("x");
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *d = make_object("d");
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = make_object("");
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *part = NULL, *whole = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *bare = NULL, *encoded = NULL, *read = NULL;
+        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *c = NULL;
+        uapi16_sha256_digest_t hello, ll, stored;
+        uapi16_http_header_t field = { .name = NULL, .value = NULL };
+        uapi16_source_t s, first;
+        struct {
+                uapi16_source_t source;
+                unsigned char more[40];
+        } larger;
+        unsigned char pattern[sizeof(uapi16_source_t)];
+        uapi16_accept_flags_t bit = 77;
+        size_t cursor = 0;
+
+        unhex(SHA256_OF_HELLO, &hello);
+        hash_of("ll", 2, &ll);
+        hash_of("stored", 6, &stored);
+
+        /* A regular file without contents objects has the file of its own
+         * name: the implied source, which is read as it is. */
+        check_eq(next_source(o, SOURCE_KINDS, &cursor, &s), 1);
+        check_eq(cursor, 1);
+        check_eq(s.index, 0);
+        check_eq(s.kind, UAPI16_SOURCE_FILE);
+        check_eq(s.flags, UAPI16_SOURCE_IMPLIED);
+        check_eq(s.refused, UAPI16_REFUSED_NONE);
+        check_eq(s.mask, UAPI16_SOURCE_HAS_FILE | UAPI16_SOURCE_HAS_STORED_SIZE | UAPI16_SOURCE_HAS_STORED_SHA256 |
+                                 UAPI16_SOURCE_HAS_DATA_SIZE);
+        check_str(s.file, "x");
+        check(!s.url && !s.literal && !s.encoding);
+        check_eq(s.offset, 0);
+        check_eq(s.stored_offset, 0);
+        check_eq(s.stored_size, 5);
+        check_same_hash(&s.stored_sha256, &hello);
+        check_eq(s.cut_offset, 0);
+        check_eq(s.data_size, 5);
+        /* There are no more, and the cursor stays where it is. */
+        check_eq(next_source(o, SOURCE_KINDS, &cursor, &s), 0);
+        check_eq(cursor, 1);
+        /* A caller that takes no files gets none. */
+        cursor = 0;
+        check_eq(next_source(o, UAPI16_ACCEPT_URL | UAPI16_ACCEPT_LITERAL, &cursor, &s), 0);
+        check_eq(cursor, 0);
+        /* A directory has no file of its name. */
+        check_eq(uapi16_file_object_set_type(d, S_IFDIR), 0);
+        check_eq(next_source(d, SOURCE_KINDS | UAPI16_ACCEPT_UNVERIFIED, &cursor, &s), 0);
+        check_eq(cursor, 0);
+        /* The root names the directory of the manifest, which is no file,
+         * also with a contents object that names no place. */
+        check_eq(next_source(root, SOURCE_KINDS, &cursor, &s), 0);
+        c = make_contents(NULL);
+        check_eq(uapi16_file_object_add_contents(root, &c), 0);
+        only_source(root, SOURCE_KINDS | UAPI16_ACCEPT_UNVERIFIED, &s);
+        check_eq(s.kind, UAPI16_SOURCE_FILE);
+        check_eq(s.flags, 0);
+        check(!(s.mask & UAPI16_SOURCE_HAS_FILE) && !s.file);
+        check_eq(s.refused, UAPI16_REFUSED_NO_FILE);
+
+        /* A contents object each, in their order: all of a file, a URL in
+         * an encoding with header fields, a literal and one that names no
+         * place, which is the file of the object's own name. */
+        c = make_contents("blobs/1");
+        check_eq(uapi16_contents_object_set_original_size(c, 5), 0);
+        check_eq(uapi16_contents_object_set_original_sha256(c, &hello), 0);
+        check_eq(uapi16_file_object_add_contents(o, &c), 0);
+        check_eq(uapi16_contents_object_new(&c), 0);
+        check_eq(uapi16_contents_object_set_url(c, "https://example.com/x"), 0);
+        check_eq(uapi16_contents_object_set_encoding(c, "gzip"), 0);
+        check_eq(uapi16_contents_object_set_encoded_size(c, 9), 0);
+        check_eq(uapi16_contents_object_set_encoded_sha256(c, &stored), 0);
+        check_eq(uapi16_contents_object_add_http_header(c, "Authorization", "Bearer t"), 0);
+        check_eq(uapi16_contents_object_add_http_header(c, "Accept", "*/*"), 0);
+        check_eq(uapi16_file_object_add_contents(o, &c), 0);
+        check_eq(uapi16_contents_object_new(&c), 0);
+        check_eq(uapi16_contents_object_set_literal(c, "hello", 5), 0);
+        check_eq(uapi16_file_object_add_contents(o, &c), 0);
+        c = make_contents(NULL);
+        check_eq(uapi16_file_object_add_contents(o, &c), 0);
+        cursor = 0;
+        check_eq(next_source(o, SOURCE_KINDS, &cursor, &first), 1);
+        check_eq(cursor, 1);
+        check_eq(first.index, 0);
+        check_eq(first.kind, UAPI16_SOURCE_FILE);
+        check_eq(first.flags, 0);
+        check_str(first.file, "blobs/1");
+        check_eq(first.mask & UAPI16_SOURCE_HAS_ORIGINAL_SIZE, UAPI16_SOURCE_HAS_ORIGINAL_SIZE);
+        check_eq(first.original_size, 5);
+        check_same_hash(&first.original_sha256, &hello);
+        /* All of it, whose hash is that of the object, which is checked
+         * once. */
+        check_eq(first.stored_size, 5);
+        check_same_hash(&first.stored_sha256, &hello);
+        check(!(first.mask & (UAPI16_SOURCE_HAS_DATA_SHA256 | UAPI16_SOURCE_HAS_DECODED_SIZE)));
+        check_eq(next_source(o, SOURCE_KINDS, &cursor, &s), 1);
+        check_eq(cursor, 2);
+        check_eq(s.index, 1);
+        check_eq(s.kind, UAPI16_SOURCE_URL);
+        check_str(s.url, "https://example.com/x");
+        check_eq(s.http_headers, 2);
+        check_str(s.encoding, "gzip");
+        /* The caller decodes gzip or refuses it. */
+        check_eq(s.refused, UAPI16_REFUSED_ENCODING);
+        check_eq(s.stored_offset, 0);
+        check_eq(s.stored_size, 9);
+        check_same_hash(&s.stored_sha256, &stored);
+        check_eq(s.mask & UAPI16_SOURCE_HAS_DECODED_SIZE, 0);
+        check_eq(s.cut_offset, 0);
+        check_eq(s.data_size, 5);
+        check_same_hash(&s.data_sha256, &hello);
+        check_eq(next_source(o, SOURCE_KINDS, &cursor, &s), 1);
+        check_eq(s.index, 2);
+        check_eq(s.kind, UAPI16_SOURCE_LITERAL);
+        check_same(s.literal, s.literal_size, "hello", 5);
+        check_eq(s.refused, UAPI16_REFUSED_NONE);
+        check_eq(next_source(o, SOURCE_KINDS, &cursor, &s), 1);
+        check_eq(s.index, 3);
+        check_eq(s.kind, UAPI16_SOURCE_FILE);
+        check_eq(s.flags, 0);
+        check_str(s.file, "x");
+        check_eq(next_source(o, SOURCE_KINDS, &cursor, &s), 0);
+        check_eq(cursor, 4);
+        /* The strings of the sources stay until the contents objects
+         * change. */
+        check_str(first.file, "blobs/1");
+        /* A caller that takes gzip takes the URL, and passes over what it
+         * doesn't take. */
+        cursor = 0;
+        check_eq(next_source(o, UAPI16_ACCEPT_URL | UAPI16_ACCEPT_GZIP, &cursor, &s), 1);
+        check_eq(s.index, 1);
+        check_eq(cursor, 2);
+        check_eq(s.refused, UAPI16_REFUSED_NONE);
+        check_eq(next_source(o, UAPI16_ACCEPT_URL | UAPI16_ACCEPT_GZIP, &cursor, &s), 0);
+        cursor = 2;
+        check_eq(next_source(o, UAPI16_ACCEPT_FILE, &cursor, &s), 1);
+        check_eq(s.index, 3);
+
+        /* The header fields of the URL, by the number of its source. */
+        check_eq(uapi16_file_object_source_http_header(o, 1, 0, &field), 0);
+        check_str(field.name, "Authorization");
+        check_str(field.value, "Bearer t");
+        check_eq(uapi16_file_object_source_http_header(o, 1, 1, &field), 0);
+        check_str(field.name, "Accept");
+        check_str(field.value, "*/*");
+        field = (uapi16_http_header_t) { .name = NULL, .value = NULL };
+        check_eq(uapi16_file_object_source_http_header(o, 1, 2, &field), -EINVAL);
+        check_eq(uapi16_file_object_source_http_header(o, 0, 0, &field), -EINVAL);
+        check_eq(uapi16_file_object_source_http_header(o, 4, 0, &field), -EINVAL);
+        check_eq(uapi16_file_object_source_http_header(o, SIZE_MAX, 0, &field), -EINVAL);
+        check_eq(uapi16_file_object_source_http_header(o, 1, 0, NULL), -EINVAL);
+        check_eq(uapi16_file_object_source_http_header(NULL, 1, 0, &field), -EINVAL);
+        check(!field.name && !field.value);
+
+        /* A struct larger than that of the library is cleared past it, and
+         * one that is smaller is none. */
+        memset(&larger, 0xa5, sizeof(larger));
+        cursor = 0;
+        check_eq(uapi16_file_object_next_source(o, SOURCE_KINDS, &cursor, &larger.source, sizeof(larger)), 1);
+        check_eq(larger.source.index, 0);
+        for (size_t i = 0; i < sizeof(larger.more); i++)
+                check_eq(larger.more[i], 0);
+        check_str(larger.source.file, "blobs/1");
+        memset(pattern, 0x5a, sizeof(pattern));
+        cursor = 0;
+        for (size_t size = 0; size < sizeof(uapi16_source_t); size += sizeof(uapi16_source_t) - 1)
+                check_eq(uapi16_file_object_next_source(o, SOURCE_KINDS, &cursor, (uapi16_source_t *) pattern,
+                                                        size),
+                         -EINVAL);
+        /* A call that is not valid stores nothing and moves nothing. */
+        check_eq(uapi16_file_object_next_source(NULL, SOURCE_KINDS, &cursor, &s, sizeof(s)), -EINVAL);
+        check_eq(uapi16_file_object_next_source(o, SOURCE_KINDS, NULL, &s, sizeof(s)), -EINVAL);
+        check_eq(uapi16_file_object_next_source(o, SOURCE_KINDS, &cursor, NULL, sizeof(s)), -EINVAL);
+        check_eq(uapi16_file_object_next_source(o, UAPI16_ACCEPT_FILE | (1 << 8), &cursor,
+                                                (uapi16_source_t *) pattern, sizeof(s)),
+                 -EINVAL);
+        check_eq(uapi16_file_object_next_source(o, UINT64_C(1) << 63, &cursor, (uapi16_source_t *) pattern,
+                                                sizeof(s)),
+                 -EINVAL);
+        check_eq(cursor, 0);
+        for (size_t i = 0; i < sizeof(pattern); i++)
+                check_eq(pattern[i], 0x5a);
+
+        /* Taking the contents objects away leaves the file of the own name. */
+        check_eq(uapi16_file_object_set_contents(o), 0);
+        only_source(o, SOURCE_KINDS, &s);
+        check_eq(s.flags, UAPI16_SOURCE_IMPLIED);
+        check_str(s.file, "x");
+        check_eq(uapi16_file_object_set_name(o, "y", NULL), 0);
+        only_source(o, SOURCE_KINDS, &s);
+        check_str(s.file, "y");
+
+        /* A part of a file with a hash of its own: read just the range,
+         * which a caller that can't refuses. */
+        c = make_contents("blobs/1");
+        check_eq(uapi16_contents_object_set_original_size(c, 5), 0);
+        check_eq(uapi16_contents_object_set_offset(c, 2), 0);
+        part = make_with_source("part", 2, "ll", &c);
+        only_source(part, SOURCE_KINDS, &s);
+        check_eq(s.flags, UAPI16_SOURCE_RANGE);
+        check_eq(s.refused, UAPI16_REFUSED_PART);
+        check_eq(s.offset, 2);
+        check_eq(s.stored_offset, 2);
+        check_eq(s.stored_size, 2);
+        check_same_hash(&s.stored_sha256, &ll);
+        check_eq(s.mask & UAPI16_SOURCE_HAS_DATA_SHA256, 0);
+        only_source(part, SOURCE_KINDS | UAPI16_ACCEPT_CUT, &s);
+        check_eq(s.refused, UAPI16_REFUSED_PART);
+        only_source(part, SOURCE_KINDS | UAPI16_ACCEPT_RANGE, &s);
+        check_eq(s.refused, UAPI16_REFUSED_NONE);
+        /* A part with only the hash of all of it: read all of it, check it,
+         * and cut the data out. */
+        c = make_contents("blobs/1");
+        check_eq(uapi16_contents_object_set_original_size(c, 5), 0);
+        check_eq(uapi16_contents_object_set_original_sha256(c, &hello), 0);
+        check_eq(uapi16_contents_object_set_offset(c, 2), 0);
+        whole = make_with_source("whole", 2, NULL, &c);
+        only_source(whole, SOURCE_KINDS | UAPI16_ACCEPT_RANGE, &s);
+        check_eq(s.flags, UAPI16_SOURCE_CUT);
+        check_eq(s.refused, UAPI16_REFUSED_PART);
+        check_eq(s.stored_offset, 0);
+        check_eq(s.stored_size, 5);
+        check_same_hash(&s.stored_sha256, &hello);
+        check_eq(s.cut_offset, 2);
+        check_eq(s.data_size, 2);
+        check_eq(s.mask & UAPI16_SOURCE_HAS_DATA_SHA256, 0);
+        only_source(whole, SOURCE_KINDS | UAPI16_ACCEPT_CUT, &s);
+        check_eq(s.refused, UAPI16_REFUSED_NONE);
+        /* No hash at all, which UNVERIFIED waives. */
+        c = make_contents("blobs/1");
+        check_eq(uapi16_contents_object_set_original_size(c, 5), 0);
+        check_eq(uapi16_contents_object_set_offset(c, 2), 0);
+        bare = make_with_source("bare", 2, NULL, &c);
+        only_source(bare, SOURCE_KINDS | UAPI16_ACCEPT_RANGE, &s);
+        check_eq(s.refused, UAPI16_REFUSED_UNVERIFIABLE);
+        check_eq(s.mask & (UAPI16_SOURCE_HAS_STORED_SHA256 | UAPI16_SOURCE_HAS_DATA_SHA256), 0);
+        only_source(bare, SOURCE_KINDS | UAPI16_ACCEPT_UNVERIFIED, &s);
+        check_eq(s.refused, UAPI16_REFUSED_PART);
+        only_source(bare, SOURCE_KINDS | UAPI16_ACCEPT_UNVERIFIED | UAPI16_ACCEPT_RANGE, &s);
+        check_eq(s.refused, UAPI16_REFUSED_NONE);
+        /* An encoded part: read all of it, check it, decode it, check that,
+         * cut the data out and check it. A URL of another scheme than http
+         * and https comes first. */
+        check_eq(uapi16_contents_object_new(&c), 0);
+        check_eq(uapi16_contents_object_set_url(c, "ftp://example.com/x"), 0);
+        check_eq(uapi16_contents_object_set_encoding(c, "zstd"), 0);
+        check_eq(uapi16_contents_object_set_encoded_size(c, 9), 0);
+        check_eq(uapi16_contents_object_set_encoded_sha256(c, &stored), 0);
+        check_eq(uapi16_contents_object_set_original_size(c, 5), 0);
+        check_eq(uapi16_contents_object_set_original_sha256(c, &hello), 0);
+        check_eq(uapi16_contents_object_set_offset(c, 2), 0);
+        encoded = make_with_source("encoded", 2, "ll", &c);
+        only_source(encoded, UAPI16_ACCEPT_URL, &s);
+        check_eq(s.refused, UAPI16_REFUSED_URL_SCHEME);
+        only_source(encoded, UAPI16_ACCEPT_URL | UAPI16_ACCEPT_URL_OTHER, &s);
+        check_eq(s.refused, UAPI16_REFUSED_ENCODING);
+        only_source(encoded, UAPI16_ACCEPT_URL | UAPI16_ACCEPT_URL_OTHER | UAPI16_ACCEPT_ZSTD, &s);
+        check_eq(s.refused, UAPI16_REFUSED_PART);
+        only_source(encoded, UAPI16_ACCEPT_URL | UAPI16_ACCEPT_URL_OTHER | UAPI16_ACCEPT_ZSTD | UAPI16_ACCEPT_CUT,
+                    &s);
+        check_eq(s.refused, UAPI16_REFUSED_NONE);
+        check_eq(s.flags, UAPI16_SOURCE_CUT);
+        check_eq(s.mask, UAPI16_SOURCE_HAS_URL | UAPI16_SOURCE_HAS_ENCODING | UAPI16_SOURCE_HAS_ENCODED_SIZE |
+                                 UAPI16_SOURCE_HAS_ENCODED_SHA256 | UAPI16_SOURCE_HAS_ORIGINAL_SIZE |
+                                 UAPI16_SOURCE_HAS_ORIGINAL_SHA256 | UAPI16_SOURCE_HAS_STORED_SIZE |
+                                 UAPI16_SOURCE_HAS_STORED_SHA256 | UAPI16_SOURCE_HAS_DECODED_SIZE |
+                                 UAPI16_SOURCE_HAS_DECODED_SHA256 | UAPI16_SOURCE_HAS_DATA_SIZE |
+                                 UAPI16_SOURCE_HAS_DATA_SHA256);
+        check_eq(s.encoded_size, 9);
+        check_same_hash(&s.encoded_sha256, &stored);
+        check_eq(s.stored_offset, 0);
+        check_eq(s.stored_size, 9);
+        check_same_hash(&s.stored_sha256, &stored);
+        check_eq(s.decoded_size, 5);
+        check_same_hash(&s.decoded_sha256, &hello);
+        check_eq(s.offset, 2);
+        check_eq(s.cut_offset, 2);
+        check_eq(s.data_size, 2);
+        check_same_hash(&s.data_sha256, &ll);
+        /* Data that is not known to be all of its file, which no hash of
+         * the data checks: read all of it, check it, and cut the data out,
+         * which a caller that can't refuses. So in an encoding. */
+        {
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *unsized = NULL, *zipped = NULL;
+
+                c = make_contents("a");
+                check_eq(uapi16_contents_object_set_original_sha256(c, &hello), 0);
+                unsized = make_with_source("unsized", 2, NULL, &c);
+                only_source(unsized, SOURCE_KINDS | UAPI16_ACCEPT_RANGE, &s);
+                check_eq(s.flags, UAPI16_SOURCE_CUT);
+                check_eq(s.refused, UAPI16_REFUSED_PART);
+                check_eq(s.mask & (UAPI16_SOURCE_HAS_STORED_SIZE | UAPI16_SOURCE_HAS_DATA_SHA256), 0);
+                check_same_hash(&s.stored_sha256, &hello);
+                check_eq(s.cut_offset, 0);
+                check_eq(s.data_size, 2);
+                only_source(unsized, SOURCE_KINDS | UAPI16_ACCEPT_CUT, &s);
+                check_eq(s.refused, UAPI16_REFUSED_NONE);
+                c = make_contents("a");
+                check_eq(uapi16_contents_object_set_encoding(c, "gzip"), 0);
+                check_eq(uapi16_contents_object_set_original_sha256(c, &hello), 0);
+                zipped = make_with_source("zipped", 2, NULL, &c);
+                only_source(zipped, SOURCE_KINDS | UAPI16_ACCEPT_GZIP | UAPI16_ACCEPT_RANGE, &s);
+                check_eq(s.flags, UAPI16_SOURCE_CUT);
+                check_eq(s.refused, UAPI16_REFUSED_PART);
+                check_same_hash(&s.decoded_sha256, &hello);
+                check_eq(s.data_size, 2);
+                only_source(zipped, SOURCE_KINDS | UAPI16_ACCEPT_GZIP | UAPI16_ACCEPT_CUT, &s);
+                check_eq(s.refused, UAPI16_REFUSED_NONE);
+        }
+        /* A part of a literal needs no range: the caller has all of it. */
+        {
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *carried = NULL;
+
+                check_eq(uapi16_contents_object_new(&c), 0);
+                check_eq(uapi16_contents_object_set_literal(c, "hello", 5), 0);
+                check_eq(uapi16_contents_object_set_offset(c, 2), 0);
+                carried = make_with_source("carried", 2, NULL, &c);
+                only_source(carried, SOURCE_KINDS, &s);
+                check_eq(s.flags, UAPI16_SOURCE_RANGE);
+                check_eq(s.refused, UAPI16_REFUSED_NONE);
+                check_eq(s.stored_offset, 2);
+                check_eq(s.stored_size, 2);
+                check_same(s.literal, s.literal_size, "hello", 5);
+        }
+        /* A scheme is http or https in any case. */
+        {
+                static const char *const urls[] = { "HTTP://example.com/x", "Https://example.com/x" };
+
+                for (size_t i = 0; i < ELEMENTSOF(urls); i++) {
+                        _cleanup_(uapi16_file_object_freep) uapi16_file_object *fetched = NULL;
+
+                        check_eq(uapi16_contents_object_new(&c), 0);
+                        check_eq(uapi16_contents_object_set_url(c, urls[i]), 0);
+                        fetched = make_with_source("fetched", 5, "hello", &c);
+                        only_source(fetched, UAPI16_ACCEPT_URL, &s);
+                        check_str(s.url, urls[i]);
+                        check_eq(s.refused, UAPI16_REFUSED_NONE);
+                }
+        }
+        /* The strings of the sources go with the contents objects they were
+         * made of, and a change of the type changes none of them: a
+         * symbolic link that loses its target with its feature and becomes
+         * a regular file has the file of its own name then. */
+        {
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *link = make_link("link", "target");
+
+                only_source(link, SOURCE_KINDS, &s);
+                check_eq(s.kind, UAPI16_SOURCE_LITERAL);
+                check_eq(retain_features(link, FEATURES(UAPI16_FEATURE_MODE)), 0);
+                check_eq(uapi16_file_object_set_type(link, S_IFREG), 0);
+                only_source(link, SOURCE_KINDS | UAPI16_ACCEPT_UNVERIFIED, &s);
+                check_eq(s.kind, UAPI16_SOURCE_FILE);
+                check(s.mask & UAPI16_SOURCE_HAS_FILE);
+                check_str(s.file, "link");
+        }
+
+        /* Objects a reader read, the one it fills again among them. */
+        reader = open_reader(fd);
+        check_eq(uapi16_reader_next(reader, &read, NULL), UAPI16_READ_FILE);
+        cursor = 0;
+        check_eq(next_source(read, SOURCE_KINDS, &cursor, &s), 1);
+        check_str(s.url, "https://example.com/a");
+        check_eq(s.refused, UAPI16_REFUSED_UNVERIFIABLE);
+        check_eq(uapi16_file_object_source_http_header(read, 0, 0, &field), 0);
+        check_str(field.name, "X-A");
+        check_str(field.value, "1");
+        check_eq(uapi16_reader_next(reader, &read, NULL), UAPI16_READ_FILE);
+        only_source(read, SOURCE_KINDS, &s);
+        check_eq(s.kind, UAPI16_SOURCE_LITERAL);
+        check_same(s.literal, s.literal_size, "to", 2);
+        check_eq(s.refused, UAPI16_REFUSED_NONE);
+        check_eq(uapi16_file_object_source_http_header(read, 0, 0, &field), -EINVAL);
+        check_ends(reader);
+
+        /* The bits of the content codings, whatever the case of their
+         * names. */
+        check_eq(uapi16_accept_encoding("gzip", &bit), 0);
+        check_eq(bit, UAPI16_ACCEPT_GZIP);
+        check_eq(uapi16_accept_encoding("GZip", &bit), 0);
+        check_eq(bit, UAPI16_ACCEPT_GZIP);
+        check_eq(uapi16_accept_encoding("deflate", &bit), 0);
+        check_eq(bit, UAPI16_ACCEPT_DEFLATE);
+        check_eq(uapi16_accept_encoding("br", &bit), 0);
+        check_eq(bit, UAPI16_ACCEPT_BR);
+        check_eq(uapi16_accept_encoding("zstd", &bit), 0);
+        check_eq(bit, UAPI16_ACCEPT_ZSTD);
+        check_eq(uapi16_accept_encoding("compress", &bit), 0);
+        check_eq(bit, UAPI16_ACCEPT_COMPRESS);
+        check_eq(uapi16_accept_encoding("dcb", &bit), 0);
+        check_eq(bit, UAPI16_ACCEPT_DCB);
+        check_eq(uapi16_accept_encoding("dcz", &bit), 0);
+        check_eq(bit, UAPI16_ACCEPT_DCZ);
+        bit = 77;
+        check_eq(uapi16_accept_encoding("xz", &bit), -ENODATA);
+        check_eq(uapi16_accept_encoding("identity", &bit), -ENODATA);
+        check_eq(uapi16_accept_encoding("", &bit), -ENODATA);
+        check_eq(uapi16_accept_encoding("\xff", &bit), -EINVAL);
+        check_eq(uapi16_accept_encoding(NULL, &bit), -EINVAL);
+        check_eq(uapi16_accept_encoding("gzip", NULL), -EINVAL);
+        check_eq(bit, 77);
+
+        /* The names of the refusals, which never change. */
+        check_str(uapi16_refused_name(UAPI16_REFUSED_NONE), "none");
+        check_str(uapi16_refused_name(UAPI16_REFUSED_URL_SCHEME), "urlScheme");
+        check_str(uapi16_refused_name(UAPI16_REFUSED_IDENTITY_ENCODING), "identityEncoding");
+        check_str(uapi16_refused_name(UAPI16_REFUSED_NO_FILE), "noFile");
+        check_str(uapi16_refused_name(UAPI16_REFUSED_ENCODING), "encoding");
+        check_str(uapi16_refused_name(UAPI16_REFUSED_CLIENT_HEADER_FIELD), "clientHeaderField");
+        check_str(uapi16_refused_name(UAPI16_REFUSED_UNVERIFIABLE), "unverifiable");
+        check_str(uapi16_refused_name(UAPI16_REFUSED_PART), "part");
+        check_str(uapi16_refused_name((uapi16_refused_t) 8), "unknown");
+        check_str(uapi16_refused_name((uapi16_refused_t) UINT64_MAX), "unknown");
 }
 
 /* The part of a manifest that its signature objects sign, with what a reader
@@ -12265,6 +12838,7 @@ int main(int argc, char *argv[]) {
                 { "contents objects", test_contents_objects },
                 { "own strings", test_own_strings },
                 { "wiped values", test_wiped_values },
+                { "sources", test_sources },
                 { "signed hashes", test_signed_hashes },
                 { "sha256", test_sha256 },
                 { "data checks", test_data_checks },

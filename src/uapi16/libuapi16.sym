@@ -162,6 +162,10 @@ global:
         uapi16_file_object_literal;
         uapi16_file_object_set_symlink_target;
         uapi16_file_object_symlink_target;
+        uapi16_file_object_next_source;
+        uapi16_file_object_source_http_header;
+        uapi16_accept_encoding;
+        uapi16_refused_name;
         uapi16_file_object_fs_label;
         uapi16_contents_object_new;
         uapi16_contents_object_free;

@@ -41,8 +41,9 @@ pointers under Miri:
     cargo +nightly miri test -p uapi16 --features capi --lib capi::tests::own_strings
 
 The same goes for capi::tests::through_pointers,
-capi::tests::the_root_of_a_reader and capi::tests::handed_over. A change
-to wipe.rs runs its tests, wipe::tests, under Miri too.
+capi::tests::the_root_of_a_reader, capi::tests::handed_over and
+capi::tests::sources_through_pointers. A change to wipe.rs runs its
+tests, wipe::tests, under Miri too.
 
 ## One behavior
 
@@ -54,8 +55,8 @@ to wipe.rs runs its tests, wipe::tests, under Miri too.
 ## Calls
 
 - A call that can fail returns an int: 0, or a negative errno.
-  uapi16_reader_next() and uapi16_reader_next_signature() return what
-  they read instead.
+  uapi16_reader_next(), uapi16_reader_next_signature() and
+  uapi16_file_object_next_source() return what they read instead.
 - What a call is given is checked first, and fails with -EINVAL, -E2BIG
   or -EBADF. Then the process, which fails with -ECHILD. Then the state
   of the object and its fields.
@@ -95,7 +96,9 @@ to wipe.rs runs its tests, wipe::tests, under Miri too.
 - Values that belong together come as one fixed struct, such as
   uapi16_flags_t. A struct that can grow carries its size and follows
   copy_struct_from_user() and copy_struct_to_user(), as
-  uapi16_features_t does.
+  uapi16_features_t does. A struct that only the library fills takes its
+  size as an argument of the call instead, as uapi16_source_t does, so a
+  caller needs no initializer.
 - A setter stores what it is given and checks the call alone. A writer
   checks the whole object.
 - A setter takes its field away with NULL, or with the NONE or UNSTATED
