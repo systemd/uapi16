@@ -10128,8 +10128,8 @@ static void check_signed_hash(const char *text, bool signatures, const uapi16_sh
                 check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_FILE);
                 check_str(name_of(file), "a");
                 check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
-                /* Asking now is too late, and changes nothing. */
-                check_eq(uapi16_reader_hash_signed_sha256(reader), -EINVAL);
+                /* Asking again is fine, also now: the reader hashes. */
+                check_eq(uapi16_reader_hash_signed_sha256(reader), 0);
                 if (signatures) {
                         check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_SIGNATURES);
                         check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
@@ -10149,15 +10149,18 @@ static void check_signed_hash(const char *text, bool signatures, const uapi16_sh
                 /* It stays. */
                 hash = untouched;
                 check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_END);
+                check_eq(uapi16_reader_hash_signed_sha256(reader), 0);
                 check_eq(uapi16_reader_signed_sha256(reader, &hash), 0);
                 check_same(&hash, sizeof(hash), expected, sizeof(*expected));
                 reader = uapi16_reader_free(reader);
                 hash = untouched;
         }
 
-        /* Not asked before the first read. */
+        /* Not asked before the first read: asking then fails, each time,
+         * and changes nothing. */
         reader = open_reader(late);
         check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_FILE);
+        check_eq(uapi16_reader_hash_signed_sha256(reader), -EINVAL);
         check_eq(uapi16_reader_hash_signed_sha256(reader), -EINVAL);
         if (signatures)
                 check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_SIGNATURES);

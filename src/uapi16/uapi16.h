@@ -1469,10 +1469,11 @@ UAPI16_NODISCARD int uapi16_reader_signed_len(const uapi16_reader *r, uint64_t *
 /**
  * Asks for the SHA-256 hash of the signed part of the manifest, which
  * uapi16_reader_signed_sha256() stores. The reader hashes the records as
- * it reads them, so it is asked before the first uapi16_reader_next(), and
- * a call after that fails with -EINVAL and changes nothing. A manifest can
- * be large and most callers don't need the hash, so a reader that was not
- * asked by then stops hashing there.
+ * it reads them, so it is asked before the first uapi16_reader_next(). A
+ * manifest can be large and most callers don't need the hash, so a reader
+ * that was not asked by then stops hashing there. Asking again is fine,
+ * also after that: a call returns 0 where the reader hashes, and fails
+ * with -EINVAL and changes nothing where it stopped.
  */
 UAPI16_NODISCARD int uapi16_reader_hash_signed_sha256(uapi16_reader *r);
 

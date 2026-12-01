@@ -81,10 +81,10 @@ pub struct Reader<R> {
     root: RootObject,
     /// Whether an error ended the reading.
     failed: bool,
-    /// Whether the hash of the signed part was asked for, see
-    /// [`Reader::hash_signed_sha256`]. None once next() was called, which
-    /// decides.
-    asked: Option<bool>,
+    /// Whether the signed part is hashed, see
+    /// [`Reader::hash_signed_sha256`]. None until the reader is asked for
+    /// the hash or next() is called, which decides.
+    hashes: Option<bool>,
 }
 
 impl<R: Read> Reader<R> {
@@ -98,7 +98,7 @@ impl<R: Read> Reader<R> {
             decoder: Decoder::new(),
             root: RootObject::default(),
             failed: false,
-            asked: Some(false),
+            hashes: None,
         };
         let Step::Root(root) = reader.pull()? else {
             unreachable!("a decoder hands out the root file object first");
@@ -147,17 +147,14 @@ impl<R: Read> Reader<R> {
     /// Asks for the SHA-256 hash of the signed part of the manifest, which
     /// [`Reader::signed_sha256`] returns. The reader hashes the records as
     /// it reads them, so it is asked before the first call of
-    /// [`Reader::next`]. Returns false for a call after that, which changes
-    /// nothing.
+    /// [`Reader::next`]. Returns whether it hashes: true for a reader that
+    /// was asked by then, however often it is asked, and false for a call
+    /// after that on one that was not, which changes nothing.
     ///
     /// A manifest can be large, and most callers have no use for the hash.
     /// So a reader that was not asked by then stops hashing there.
     pub fn hash_signed_sha256(&mut self) -> bool {
-        let Some(asked) = &mut self.asked else {
-            return false;
-        };
-        *asked = true;
-        true
+        *self.hashes.get_or_insert(true)
     }
 
     /// The SHA-256 hash of the signed part of the manifest: of the bytes at
@@ -210,7 +207,8 @@ impl<R: Read> Iterator for Reader<R> {
 
     fn next(&mut self) -> Option<Result<Object, Error>> {
         // The first call decides whether the signed part is hashed.
-        if self.asked.take() == Some(false) {
+        if self.hashes.is_none() {
+            self.hashes = Some(false);
             self.decoder.drop_hash();
         }
         if self.failed {
@@ -720,9 +718,10 @@ mod tests {
 
     /// A reader that was asked for the hash of the signed part before the
     /// first call of next() has it once it returned None after the trailer
-    /// object, and not before. One that was not asked has none, and one that
-    /// is asked after that call refuses. An input that has nothing now and
-    /// then, in the middle of records as well, gives the same hash.
+    /// object, and not before. It can be asked again, also after that call.
+    /// One that was not asked has none, and refuses to be asked after that
+    /// call. An input that has nothing now and then, in the middle of
+    /// records as well, gives the same hash.
     #[test]
     fn the_hash_of_the_signed_part() {
         let signed = sequence(&[
@@ -745,11 +744,12 @@ mod tests {
             while let Some(object) = reader.next() {
                 object.unwrap();
                 assert_eq!(reader.signed_sha256(), None);
-                // Too late, which changes nothing.
-                assert!(!reader.hash_signed_sha256());
+                // Asking again is fine: the reader hashes.
+                assert!(reader.hash_signed_sha256());
             }
             assert_eq!(reader.signed_sha256(), hash);
             assert!(reader.next().is_none());
+            assert!(reader.hash_signed_sha256());
             assert_eq!(reader.signed_sha256(), hash);
             // Not asked, and asked too late.
             let mut reader = Reader::open(&bytes[..]).unwrap();

@@ -4574,10 +4574,11 @@ unsafe extern "C" fn uapi16_reader_signed_len(r: *const uapi16_reader, ret: *mut
 
 /// Asks for the SHA-256 hash of the signed part of the manifest, which
 /// uapi16_reader_signed_sha256() stores. The reader hashes the records as
-/// it reads them, so it is asked before the first uapi16_reader_next(), and
-/// a call after that fails with -EINVAL and changes nothing. A manifest can
-/// be large and most callers don't need the hash, so a reader that was not
-/// asked by then stops hashing there.
+/// it reads them, so it is asked before the first uapi16_reader_next(). A
+/// manifest can be large and most callers don't need the hash, so a reader
+/// that was not asked by then stops hashing there. Asking again is fine,
+/// also after that: a call returns 0 where the reader hashes, and fails
+/// with -EINVAL and changes nothing where it stopped.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_reader_hash_signed_sha256(r: *mut uapi16_reader) -> c_int {
@@ -8717,8 +8718,8 @@ mod tests {
         child(check.finish().unwrap_err());
         child(records.file(&object(c"x")).unwrap_err());
         child(records.finish().unwrap_err());
-        // A reader fails for the process where it has the hash, and where
-        // it is asked too late.
+        // A reader fails for the process where it is asked for the hash of
+        // its signed part, and where it has it.
         child(reader.hash_signed_sha256().unwrap_err());
         child(reader.signed_sha256().unwrap_err());
         // An object of another process is none to give to an object of
@@ -9485,8 +9486,9 @@ mod tests {
     /// A reader that was asked for the hash of the signed part before its
     /// first read has it once the manifest is complete, whether it read the
     /// signature objects, passed over them or found none. It has none
-    /// before that, and none where it was asked too late. A read that is
-    /// refused decides nothing, and one that fails with EAGAIN does.
+    /// before that, and none where it was asked too late. It can be asked
+    /// again, also after its first read. A read that is refused decides
+    /// nothing, and one that fails with EAGAIN does.
     #[test]
     fn signed_hashes() {
         use uapi16_read_t::*;
@@ -9524,8 +9526,8 @@ mod tests {
             reader.hash_signed_sha256().unwrap();
             let mut read = next(&mut reader);
             assert_eq!(read, UAPI16_READ_FILE);
-            // Asking now is too late, and changes nothing.
-            assert_eq!(reader.hash_signed_sha256().unwrap_err().errno, libc::EINVAL);
+            // Asking again is fine, also now: the reader hashes.
+            reader.hash_signed_sha256().unwrap();
             while read != UAPI16_READ_END {
                 absent(reader.signed_sha256().unwrap_err());
                 read = match read {
@@ -9564,7 +9566,7 @@ mod tests {
         reader.hash_signed_sha256().unwrap();
         let nothing = reader.next(Kept::new().place()).unwrap_err();
         assert_eq!(nothing.errno, libc::EAGAIN);
-        assert_eq!(reader.hash_signed_sha256().unwrap_err().errno, libc::EINVAL);
+        reader.hash_signed_sha256().unwrap();
         into.write_all(rest.as_bytes()).unwrap();
         into.write_all(trailer.as_bytes()).unwrap();
         drop(into);
@@ -9585,7 +9587,7 @@ mod tests {
             assert_eq!(stored.bytes, [0; UAPI16_SHA256_SIZE]);
             assert_eq!(uapi16_reader_signed_sha256(&reader, &mut stored), 0);
             assert_eq!(stored.bytes, hash);
-            assert_eq!(uapi16_reader_hash_signed_sha256(&mut reader), -libc::EINVAL);
+            assert_eq!(uapi16_reader_hash_signed_sha256(&mut reader), 0);
         }
     }
 
