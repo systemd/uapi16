@@ -3687,10 +3687,8 @@ impl uapi16_writer {
         })
     }
 
-    /// The writer in the process that made it, unless it is finished: one
-    /// that is takes nothing more.
+    /// The writer, unless it is finished: one that is takes nothing more.
     fn writer(&mut self) -> Result<&mut Writer<Lent<File>>, uapi16_error> {
-        self.process.check()?;
         self.writer.open()
     }
 
