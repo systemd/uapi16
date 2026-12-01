@@ -53,25 +53,25 @@ static void closep(int *fd) {
                 close(*fd);
 }
 
-static int unhex(const char *hex, uapi16_sha256_digest_t *ret) {
+static int unhex(const char *hex, uapi16_sha256_digest_t *ret_digest) {
         for (size_t i = 0; i < UAPI16_SHA256_SIZE; i++) {
                 unsigned byte;
 
                 if (sscanf(hex + 2 * i, "%2x", &byte) != 1)
                         return -1;
-                ret->bytes[i] = (uint8_t) byte;
+                ret_digest->bytes[i] = (uint8_t) byte;
         }
         return 0;
 }
 
 /* Makes the file object of one record and adds it. */
 static int add(uapi16_manifest_writer *writer, const struct record *record,
-               uapi16_error **reterr) {
+               uapi16_error **reterr_error) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
         int r;
 
         /* A name that a manifest can't hold fails here. */
-        r = uapi16_file_object_new(record->name, &o, reterr);
+        r = uapi16_file_object_new(record->name, &o, reterr_error);
         if (r < 0)
                 return r;
 
@@ -115,7 +115,8 @@ static int add(uapi16_manifest_writer *writer, const struct record *record,
                 r = uapi16_contents_object_new(&contents);
                 if (r < 0)
                         return r;
-                r = uapi16_contents_object_set_file(contents, blob, reterr);
+                r = uapi16_contents_object_set_file(contents, blob,
+                                                    reterr_error);
                 if (r < 0)
                         return r;
                 r = uapi16_file_object_set_contents(o, &contents, 1);
@@ -124,7 +125,7 @@ static int add(uapi16_manifest_writer *writer, const struct record *record,
         }
 
         /* An object that is refused is not added, and the writer goes on. */
-        return uapi16_manifest_writer_add_object(writer, o, reterr);
+        return uapi16_manifest_writer_add_object(writer, o, reterr_error);
 }
 
 int main(int argc, char *argv[]) {

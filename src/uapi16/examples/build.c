@@ -48,13 +48,13 @@ static void closep(int *fd) {
                 close(*fd);
 }
 
-static void closedirp(DIR **d) {
-        if (*d)
-                closedir(*d);
+static void closedirp(DIR **dir) {
+        if (*dir)
+                closedir(*dir);
 }
 
-static int compare_links(const void *a, const void *b) {
-        const struct link *x = a, *y = b;
+static int compare_links(const void *link, const void *other) {
+        const struct link *x = link, *y = other;
 
         if (x->dev != y->dev)
                 return x->dev < y->dev ? -1 : 1;
@@ -63,8 +63,8 @@ static int compare_links(const void *a, const void *b) {
         return 0;
 }
 
-static void free_link(void *p) {
-        struct link *link = p;
+static void free_link(void *node) {
+        struct link *link = node;
 
         uapi16_file_object_free(link->object);
         free(link);
@@ -139,13 +139,14 @@ static int copy_and_hash(int in, int out, off_t size,
 
 /* Makes the file object of `name` from what stat() says of the file. */
 static int describe(const char *name, const struct stat *st,
-                    uapi16_file_object **ret, uapi16_error **reterr) {
+                    uapi16_file_object **ret_object,
+                    uapi16_error **reterr_error) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
         int r;
 
         /* A name that a manifest can't hold fails here, and
          * uapi16_error_name_problem() says why. */
-        r = uapi16_file_object_new(name, &o, reterr);
+        r = uapi16_file_object_new(name, &o, reterr_error);
         if (r < 0)
                 return r;
 
@@ -179,18 +180,18 @@ static int describe(const char *name, const struct stat *st,
         if (r < 0)
                 return r;
 
-        *ret = o;
+        *ret_object = o;
         o = NULL;
         return 0;
 }
 
-static int add_directory(struct build *b, int dir_fd, const char *name,
-                         uapi16_error **reterr);
+static int add_directory(struct build *build, int dir_fd, const char *name,
+                         uapi16_error **reterr_error);
 
 /* Puts the file `component` of the directory `dir_fd` into the image as
  * `name`, and adds its file object to the manifest. */
-static int add_file(struct build *b, int dir_fd, const char *component,
-                    const char *name, uapi16_error **reterr) {
+static int add_file(struct build *build, int dir_fd, const char *component,
+                    const char *name, uapi16_error **reterr_error) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
         struct link key = { 0 }, *link;
         struct stat st;
@@ -202,7 +203,7 @@ static int add_file(struct build *b, int dir_fd, const char *component,
         key.ino = st.st_ino;
 
         if (!S_ISDIR(st.st_mode) && st.st_nlink > 1) {
-                void *found = tfind(&key, &b->links, compare_links);
+                void *found = tfind(&key, &build->links, compare_links);
 
                 if (found) {
                         const char *earlier;
@@ -214,28 +215,30 @@ static int add_file(struct build *b, int dir_fd, const char *component,
                         r = uapi16_file_object_name(link->object, &earlier);
                         if (r < 0)
                                 return r;
-                        if (linkat(b->image_fd, earlier, b->image_fd, name,
-                                   0) < 0)
+                        if (linkat(build->image_fd, earlier, build->image_fd,
+                                   name, 0) < 0)
                                 return -errno;
                         r = uapi16_file_object_set_name(
-                                        link->object, name, reterr);
+                                        link->object, name, reterr_error);
                         if (r < 0)
                                 return r;
                         return uapi16_manifest_writer_add_object(
-                                        b->manifest, link->object, reterr);
+                                        build->manifest, link->object,
+                                        reterr_error);
                 }
         }
 
-        r = describe(name, &st, &o, reterr);
+        r = describe(name, &st, &o, reterr_error);
         if (r < 0)
                 return r;
 
         if (S_ISDIR(st.st_mode)) {
                 int fd;
 
-                if (mkdirat(b->image_fd, name, 0700) < 0)
+                if (mkdirat(build->image_fd, name, 0700) < 0)
                         return -errno;
-                r = uapi16_manifest_writer_add_object(b->manifest, o, reterr);
+                r = uapi16_manifest_writer_add_object(build->manifest, o,
+                                                      reterr_error);
                 if (r < 0)
                         return r;
                 fd = openat(dir_fd, component,
@@ -243,7 +246,7 @@ static int add_file(struct build *b, int dir_fd, const char *component,
                 if (fd < 0)
                         return -errno;
                 /* add_directory() closes the descriptor. */
-                return add_directory(b, fd, name, reterr);
+                return add_directory(build, fd, name, reterr_error);
         }
 
         if (S_ISREG(st.st_mode)) {
@@ -253,7 +256,7 @@ static int add_file(struct build *b, int dir_fd, const char *component,
 
                 in = openat(dir_fd, component,
                             O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-                out = openat(b->image_fd, name,
+                out = openat(build->image_fd, name,
                              O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
                 if (in < 0 || out < 0)
                         return -errno;
@@ -273,7 +276,7 @@ static int add_file(struct build *b, int dir_fd, const char *component,
                 if (n < 0)
                         return -errno;
                 target[n] = 0;
-                if (symlinkat(target, b->image_fd, name) < 0)
+                if (symlinkat(target, build->image_fd, name) < 0)
                         return -errno;
                 /* The target is bytes with a size. No NUL ends it. */
                 r = uapi16_file_object_set_target(o, target, (size_t) n);
@@ -281,38 +284,39 @@ static int add_file(struct build *b, int dir_fd, const char *component,
                         r = uapi16_file_object_set_size(o, (uint64_t) n);
                 if (r < 0)
                         return r;
-        } else if (mknodat(b->image_fd, name, st.st_mode, st.st_rdev) < 0)
+        } else if (mknodat(build->image_fd, name, st.st_mode, st.st_rdev) < 0)
                 return -errno;
 
         if (st.st_nlink > 1) {
                 /* The first name of a file with several. Its names share
                  * one token, which is any number: the manifest gets its
                  * own. The object is kept for the later names. */
-                r = uapi16_file_object_set_inode_token(o, ++b->tokens);
+                r = uapi16_file_object_set_inode_token(o, ++build->tokens);
                 if (r < 0)
                         return r;
                 link = malloc(sizeof(*link));
                 if (!link)
                         return -ENOMEM;
                 *link = key;
-                if (!tsearch(link, &b->links, compare_links)) {
+                if (!tsearch(link, &build->links, compare_links)) {
                         free(link);
                         return -ENOMEM;
                 }
                 link->object = o;
                 o = NULL;
                 return uapi16_manifest_writer_add_object(
-                                b->manifest, link->object, reterr);
+                                build->manifest, link->object, reterr_error);
         }
 
         /* The writer keeps a copy, so the object can go. */
-        return uapi16_manifest_writer_add_object(b->manifest, o, reterr);
+        return uapi16_manifest_writer_add_object(build->manifest, o,
+                                                 reterr_error);
 }
 
 /* Copies what is in the directory `dir_fd`, whose name in the image is
  * `name`, and closes the descriptor. */
-static int add_directory(struct build *b, int dir_fd, const char *name,
-                         uapi16_error **reterr) {
+static int add_directory(struct build *build, int dir_fd, const char *name,
+                         uapi16_error **reterr_error) {
         _cleanup_(closedirp) DIR *d = NULL;
         struct dirent *entry;
 
@@ -337,7 +341,8 @@ static int add_directory(struct build *b, int dir_fd, const char *name,
                              *name ? "/" : "", entry->d_name);
                 if (r < 0 || (size_t) r >= sizeof(child))
                         return -ENAMETOOLONG;
-                r = add_file(b, dirfd(d), entry->d_name, child, reterr);
+                r = add_file(build, dirfd(d), entry->d_name, child,
+                             reterr_error);
                 if (r < 0)
                         return r;
         }

@@ -36,20 +36,20 @@ static void closep(int *fd) {
                 close(*fd);
 }
 
-static void free_names(struct names *n) {
-        for (size_t i = 0; i < n->count; i++)
-                free(n->names[i]);
-        free(n->names);
+static void free_names(struct names *names) {
+        for (size_t i = 0; i < names->count; i++)
+                free(names->names[i]);
+        free(names->names);
 }
 
-static int by_bytes(const void *a, const void *b) {
+static int by_bytes(const void *name, const void *other) {
         /* The names of one directory by their bytes: strcmp(), and not the
          * order of the locale. */
-        return strcmp(*(char *const *) a, *(char *const *) b);
+        return strcmp(*(char *const *) name, *(char *const *) other);
 }
 
 /* The names in the directory `dir_fd`, sorted by their bytes. */
-static int list(int dir_fd, struct names *ret) {
+static int list(int dir_fd, struct names *ret_names) {
         struct names n = { 0 };
         struct dirent *entry;
         size_t room = 0;
@@ -101,7 +101,7 @@ static int list(int dir_fd, struct names *ret) {
         /* An empty directory has no names, and qsort() takes no NULL. */
         if (n.count > 0)
                 qsort(n.names, n.count, sizeof(char *), by_bytes);
-        *ret = n;
+        *ret_names = n;
         return 0;
 }
 
@@ -109,7 +109,7 @@ static int list(int dir_fd, struct names *ret) {
  * `name`, and writes the record of every file right after it stored it.
  * This closes the descriptor. */
 static int build(uapi16_writer *writer, int dir_fd, const char *name,
-                 uapi16_error **reterr) {
+                 uapi16_error **reterr_error) {
         _cleanup_(closep) int fd = dir_fd;
         _cleanup_(free_names) struct names n = { 0 };
         int r;
@@ -137,7 +137,7 @@ static int build(uapi16_writer *writer, int dir_fd, const char *name,
                 if (r < 0 || (size_t) r >= sizeof(child))
                         return -ENAMETOOLONG;
 
-                r = uapi16_file_object_new(child, &o, reterr);
+                r = uapi16_file_object_new(child, &o, reterr_error);
                 if (r < 0)
                         return r;
                 r = uapi16_file_object_set_type(o, st.st_mode);
@@ -153,7 +153,7 @@ static int build(uapi16_writer *writer, int dir_fd, const char *name,
 
                 /* The record goes out now. The writer refuses an object
                  * that is not where the order has it, and goes on. */
-                r = uapi16_writer_file(writer, o, reterr);
+                r = uapi16_writer_file(writer, o, reterr_error);
                 if (r < 0)
                         return r;
 
@@ -164,7 +164,7 @@ static int build(uapi16_writer *writer, int dir_fd, const char *name,
 
                         if (sub < 0)
                                 return -errno;
-                        r = build(writer, sub, child, reterr);
+                        r = build(writer, sub, child, reterr_error);
                         if (r < 0)
                                 return r;
                 }

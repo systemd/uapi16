@@ -38,14 +38,14 @@ static void closep(int *fd) {
                 close(*fd);
 }
 
-static int compare_links(const void *a, const void *b) {
-        const struct link *x = a, *y = b;
+static int compare_links(const void *link, const void *other) {
+        const struct link *x = link, *y = other;
 
         return x->token < y->token ? -1 : x->token > y->token;
 }
 
-static void free_link(void *p) {
-        struct link *link = p;
+static void free_link(void *node) {
+        struct link *link = node;
 
         free(link->name);
         free(link);
@@ -67,18 +67,19 @@ static int write_all(int fd, const void *data, size_t size) {
         return 0;
 }
 
-/* Copies the data of `o` from `in`, where it starts at `offset`, to `out`.
+/* Copies the data of `object` from `in`, where it starts at `offset`, to `out`.
  * The check sees every byte before it is written on. */
 static int copy_checked(int in, uint64_t offset, int out,
-                        const uapi16_file_object *o, uapi16_error **reterr) {
+                        const uapi16_file_object *object,
+                        uapi16_error **reterr_error) {
         _cleanup_(uapi16_data_check_freep) uapi16_data_check *check = NULL;
         static char buffer[1 << 16];
         uint64_t left = UINT64_MAX;
         int r;
 
         /* Without a size the data reaches to the end of its file. */
-        (void) uapi16_file_object_size(o, &left);
-        r = uapi16_data_check_new(o, &check);
+        (void) uapi16_file_object_size(object, &left);
+        r = uapi16_data_check_new(object, &check);
         if (r < 0)
                 return r;
 
@@ -95,7 +96,8 @@ static int copy_checked(int in, uint64_t offset, int out,
                 if (n == 0)
                         break; /* the end of the file: the finish says if
                                 * that is too early */
-                r = uapi16_data_check_update(check, buffer, (size_t) n, reterr);
+                r = uapi16_data_check_update(check, buffer, (size_t) n,
+                                             reterr_error);
                 if (r < 0)
                         return r;
                 r = write_all(out, buffer, (size_t) n);
@@ -107,12 +109,13 @@ static int copy_checked(int in, uint64_t offset, int out,
 
         /* The size and the hash the manifest gives for the file. If this
          * fails, what `out` got is not the data of the file. */
-        return uapi16_data_check_finish(check, NULL, reterr);
+        return uapi16_data_check_finish(check, NULL, reterr_error);
 }
 
-/* Makes the regular file `o` in the image. */
+/* Makes the regular file `object` in the image. */
 static int place_file(int image_fd, const uapi16_directory *source,
-                      const uapi16_file_object *o, uapi16_error **reterr) {
+                      const uapi16_file_object *object,
+                      uapi16_error **reterr_error) {
         _cleanup_(closep) int in = -1;
         _cleanup_(closep) int out = -1;
         uapi16_data_location_t location;
@@ -123,9 +126,9 @@ static int place_file(int image_fd, const uapi16_directory *source,
         size_t size;
         int r;
 
-        r = uapi16_file_object_name(o, &name);
+        r = uapi16_file_object_name(object, &name);
         if (r >= 0)
-                r = uapi16_file_object_data_location(o, &location);
+                r = uapi16_file_object_data_location(object, &location);
         if (r < 0)
                 return r;
 
@@ -139,16 +142,17 @@ static int place_file(int image_fd, const uapi16_directory *source,
         case UAPI16_DATA_LOCATION_LITERAL:
                 /* The manifest carries the data, and the reader has checked
                  * it against the hash. */
-                r = uapi16_file_object_literal(o, &literal, &size);
+                r = uapi16_file_object_literal(object, &literal, &size);
                 if (r >= 0)
                         r = write_all(out, literal, size);
                 break;
         case UAPI16_DATA_LOCATION_EXTERNAL:
                 /* The file is opened below the directory and nowhere else,
                  * whatever its name is. */
-                r = uapi16_directory_open_data(source, o, &in, &offset, reterr);
+                r = uapi16_directory_open_data(source, object, &in, &offset,
+                                               reterr_error);
                 if (r >= 0)
-                        r = copy_checked(in, offset, out, o, reterr);
+                        r = copy_checked(in, offset, out, object, reterr_error);
                 break;
         default:
                 /* Data at a URL or in an encoding. */
@@ -159,9 +163,10 @@ static int place_file(int image_fd, const uapi16_directory *source,
                 return r;
 
         /* A getter of a field the object does not have fails with -ENODATA. */
-        if (uapi16_file_object_mode(o, &mode) >= 0 && fchmod(out, mode) < 0)
+        if (uapi16_file_object_mode(object, &mode) >= 0 &&
+            fchmod(out, mode) < 0)
                 return -errno;
-        if (uapi16_file_object_mtime_nsec(o, &mtime) >= 0) {
+        if (uapi16_file_object_mtime_nsec(object, &mtime) >= 0) {
                 struct timespec times[2] = {
                         { .tv_nsec = UTIME_OMIT },
                         { .tv_sec = (time_t) (mtime / 1000000000),
@@ -174,9 +179,10 @@ static int place_file(int image_fd, const uapi16_directory *source,
         return 0;
 }
 
-/* Makes the file `o` in the image. */
+/* Makes the file `object` in the image. */
 static int place(int image_fd, const uapi16_directory *source, void **links,
-                 const uapi16_file_object *o, uapi16_error **reterr) {
+                 const uapi16_file_object *object,
+                 uapi16_error **reterr_error) {
         const void *target;
         char buffer[4096];
         uapi16_inode_token_t token;
@@ -185,14 +191,14 @@ static int place(int image_fd, const uapi16_directory *source, void **links,
         size_t size;
         int r;
 
-        r = uapi16_file_object_name(o, &name);
+        r = uapi16_file_object_name(object, &name);
         if (r >= 0)
-                r = uapi16_file_object_type(o, &type);
+                r = uapi16_file_object_type(object, &type);
         if (r < 0)
                 return r;
 
         /* -ENODATA says that the file has no other name. */
-        if (uapi16_file_object_inode_token(o, &token) >= 0) {
+        if (uapi16_file_object_inode_token(object, &token) >= 0) {
                 struct link key = { .token = token }, *link;
                 void *found = tfind(&key, links, compare_links);
 
@@ -217,11 +223,11 @@ static int place(int image_fd, const uapi16_directory *source, void **links,
         case S_IFDIR:
                 return mkdirat(image_fd, name, 0700) < 0 ? -errno : 0;
         case S_IFREG:
-                return place_file(image_fd, source, o, reterr);
+                return place_file(image_fd, source, object, reterr_error);
         case S_IFLNK:
                 /* The target is the data of a symbolic link. No NUL ends it.
                  * -ENODATA says that the manifest does not carry it. */
-                r = uapi16_file_object_literal(o, &target, &size);
+                r = uapi16_file_object_literal(object, &target, &size);
                 if (r < 0)
                         return r == -ENODATA ? -EOPNOTSUPP : r;
                 if (size >= sizeof(buffer))
