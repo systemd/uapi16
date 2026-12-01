@@ -3239,7 +3239,7 @@ static void check_child(const struct forked *p) {
         check_misuse(uapi16_reader_next_signature(p->signing, NULL, &e), &e, EINVAL);
         check_misuse(uapi16_reader_require_order(p->reader, UAPI16_ORDER_NONE, &e), &e, EINVAL);
         check_eq(uapi16_reader_signed_len(p->signing, NULL), -EINVAL);
-        check_eq(uapi16_reader_hash_signed(NULL), -EINVAL);
+        check_eq(uapi16_reader_hash_signed_sha256(NULL), -EINVAL);
         check_eq(uapi16_reader_signed_sha256(p->signing, NULL), -EINVAL);
         check_misuse(uapi16_writer_begin(p->o, -1, NULL, &no_records, &e), &e, EBADF);
         check_misuse(uapi16_writer_begin(p->o, fd, p->hello, &no_records, &e), &e, EINVAL);
@@ -3358,8 +3358,8 @@ static void check_child(const struct forked *p) {
         check_misuse(uapi16_reader_next_signature(p->reader, &no_signature, &e), &e, ECHILD);
         check_eq(uapi16_reader_signed_len(p->signing, &length), -ECHILD);
         check_eq(uapi16_reader_signed_len(p->reader, &length), -ECHILD);
-        check_eq(uapi16_reader_hash_signed(p->reader), -ECHILD);
-        check_eq(uapi16_reader_hash_signed(p->signing), -ECHILD);
+        check_eq(uapi16_reader_hash_signed_sha256(p->reader), -ECHILD);
+        check_eq(uapi16_reader_hash_signed_sha256(p->signing), -ECHILD);
         check_eq(uapi16_reader_signed_sha256(p->reader, &hash), -ECHILD);
         check_eq(uapi16_reader_signed_sha256(p->signing, &hash), -ECHILD);
         check_eq(length, 77);
@@ -9922,14 +9922,14 @@ static void check_signed_hash(const char *text, bool signatures, const uapi16_sh
                 check_eq(uapi16_reader_open(asked[i], &reader, NULL), 0);
                 check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
                 /* Asking twice is fine. */
-                check_eq(uapi16_reader_hash_signed(reader), 0);
-                check_eq(uapi16_reader_hash_signed(reader), 0);
+                check_eq(uapi16_reader_hash_signed_sha256(reader), 0);
+                check_eq(uapi16_reader_hash_signed_sha256(reader), 0);
                 check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
                 check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_FILE);
                 check_str(uapi16_file_object_name(file), "a");
                 check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
                 /* Asking now is too late, and changes nothing. */
-                check_eq(uapi16_reader_hash_signed(reader), -EINVAL);
+                check_eq(uapi16_reader_hash_signed_sha256(reader), -EINVAL);
                 if (signatures) {
                         check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_SIGNATURES);
                         check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
@@ -9958,7 +9958,7 @@ static void check_signed_hash(const char *text, bool signatures, const uapi16_sh
         /* Not asked before the first read. */
         reader = open_reader(late);
         check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_FILE);
-        check_eq(uapi16_reader_hash_signed(reader), -EINVAL);
+        check_eq(uapi16_reader_hash_signed_sha256(reader), -EINVAL);
         if (signatures)
                 check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_SIGNATURES);
         check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_END);
@@ -9994,21 +9994,21 @@ static void test_signed_hashes(void) {
 
         /* Without the trailer, and with data behind it. */
         reader = open_reader(cut);
-        check_eq(uapi16_reader_hash_signed(reader), 0);
+        check_eq(uapi16_reader_hash_signed_sha256(reader), 0);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
         check_broken(uapi16_reader_next(reader, &file, &e), &e, "noTrailer");
         check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
         reader = uapi16_reader_free(reader);
         reader = open_reader(behind);
-        check_eq(uapi16_reader_hash_signed(reader), 0);
+        check_eq(uapi16_reader_hash_signed_sha256(reader), 0);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         check_broken(uapi16_reader_next(reader, &file, &e), &e, "dataAfterTrailer");
         check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
 
         /* No reader is none to ask, and has no hash. The hash needs a place
          * to go to. */
-        check_eq(uapi16_reader_hash_signed(NULL), -EINVAL);
+        check_eq(uapi16_reader_hash_signed_sha256(NULL), -EINVAL);
         check_eq(uapi16_reader_signed_sha256(NULL, &hash), -EINVAL);
         check_eq(uapi16_reader_signed_sha256(reader, NULL), -EINVAL);
         check_eq(hash.bytes[0], 0);

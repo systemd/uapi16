@@ -82,7 +82,8 @@ pub struct Reader<R> {
     /// Whether an error ended the reading.
     failed: bool,
     /// Whether the hash of the signed part was asked for, see
-    /// [`Reader::hash_signed`]. None once next() was called, which decides.
+    /// [`Reader::hash_signed_sha256`]. None once next() was called, which
+    /// decides.
     asked: Option<bool>,
 }
 
@@ -151,7 +152,7 @@ impl<R: Read> Reader<R> {
     ///
     /// A manifest can be large, and most callers have no use for the hash.
     /// So a reader that was not asked by then stops hashing there.
-    pub fn hash_signed(&mut self) -> bool {
+    pub fn hash_signed_sha256(&mut self) -> bool {
         let Some(asked) = &mut self.asked else {
             return false;
         };
@@ -166,9 +167,9 @@ impl<R: Read> Reader<R> {
     /// same when the manifest is signed, or signed again, and so does a UUID
     /// or a serial number of a file system that is derived from it.
     ///
-    /// None unless [`Reader::hash_signed`] asked for it. The reader has it
-    /// once it returned None after the last object, which it does when it
-    /// read the trailer object, and not after an error.
+    /// None unless [`Reader::hash_signed_sha256`] asked for it. The reader
+    /// has it once it returned None after the last object, which it does
+    /// when it read the trailer object, and not after an error.
     pub fn signed_sha256(&self) -> Option<Sha256> {
         self.decoder.signed_sha256()
     }
@@ -738,14 +739,14 @@ mod tests {
         for bytes in [&with_signatures, &without] {
             // Asking twice is fine.
             let mut reader = Reader::open(&bytes[..]).unwrap();
-            assert!(reader.hash_signed());
-            assert!(reader.hash_signed());
+            assert!(reader.hash_signed_sha256());
+            assert!(reader.hash_signed_sha256());
             assert_eq!(reader.signed_sha256(), None);
             while let Some(object) = reader.next() {
                 object.unwrap();
                 assert_eq!(reader.signed_sha256(), None);
                 // Too late, which changes nothing.
-                assert!(!reader.hash_signed());
+                assert!(!reader.hash_signed_sha256());
             }
             assert_eq!(reader.signed_sha256(), hash);
             assert!(reader.next().is_none());
@@ -756,7 +757,7 @@ mod tests {
             assert_eq!(reader.signed_sha256(), None);
             let mut reader = Reader::open(&bytes[..]).unwrap();
             assert!(reader.next().unwrap().is_ok());
-            assert!(!reader.hash_signed());
+            assert!(!reader.hash_signed_sha256());
             assert!(reader.by_ref().all(|object| object.is_ok()));
             assert_eq!(reader.signed_sha256(), None);
         }
@@ -771,7 +772,7 @@ mod tests {
         ] {
             let bytes = [&signed[..], &sequence(behind)].concat();
             let mut reader = Reader::open(&bytes[..]).unwrap();
-            assert!(reader.hash_signed());
+            assert!(reader.hash_signed_sha256());
             let e = reader.by_ref().find_map(Result::err).unwrap();
             assert_eq!(e.kind(), ErrorKind::Manifest(problem));
             assert_eq!(reader.signed_sha256(), None);
@@ -788,7 +789,7 @@ mod tests {
                     said: false,
                 };
                 let mut reader = Reader::open(hiccups).unwrap();
-                assert!(reader.hash_signed());
+                assert!(reader.hash_signed_sha256());
                 reader.get_mut().blocking = true;
                 let mut blocked = 0;
                 while let Some(object) = reader.next() {

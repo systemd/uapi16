@@ -680,7 +680,7 @@ enum uapi16_read_t
         /**
          * The trailer was read and checked. The manifest is complete. From now
          * on uapi16_reader_signed_sha256() has the hash of its signed part,
-         * where uapi16_reader_hash_signed() asked for it.
+         * where uapi16_reader_hash_signed_sha256() asked for it.
          */
         UAPI16_READ_END = 0,
         /**
@@ -905,8 +905,9 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  *
  * The reader computes the SHA-256 hash of the signed part of the manifest
  * as it reads it, for a caller that asks for it with
- * uapi16_reader_hash_signed() before the first uapi16_reader_next().
- * uapi16_reader_signed_sha256() has it once the manifest is complete.
+ * uapi16_reader_hash_signed_sha256() before the first
+ * uapi16_reader_next(). uapi16_reader_signed_sha256() has it once the
+ * manifest is complete.
  *
  * Once one of the two failed to read an object, every later call of them
  * fails with UAPI16_ERROR_ENDED. EAGAIN of a descriptor that does not
@@ -1408,7 +1409,7 @@ UAPI16_NODISCARD int uapi16_reader_signed_len(const uapi16_reader *r, uint64_t *
  * be large and most callers don't need the hash, so a reader that was not
  * asked by then stops hashing there.
  */
-UAPI16_NODISCARD int uapi16_reader_hash_signed(uapi16_reader *r);
+UAPI16_NODISCARD int uapi16_reader_hash_signed_sha256(uapi16_reader *r);
 
 /**
  * Stores in `ret` the SHA-256 hash of the signed part of the manifest: of
@@ -1417,8 +1418,9 @@ UAPI16_NODISCARD int uapi16_reader_hash_signed(uapi16_reader *r);
  * to its record separator. So the hash stays the same when the manifest is
  * signed, or signed again, and so does a UUID or a serial number of a file
  * system that is derived from it. -ENODATA unless
- * uapi16_reader_hash_signed() asked for it, and until uapi16_reader_next()
- * or uapi16_reader_next_signature() returned UAPI16_READ_END.
+ * uapi16_reader_hash_signed_sha256() asked for it, and until
+ * uapi16_reader_next() or uapi16_reader_next_signature() returned
+ * UAPI16_READ_END.
  */
 UAPI16_NODISCARD
 int uapi16_reader_signed_sha256(const uapi16_reader *r,
