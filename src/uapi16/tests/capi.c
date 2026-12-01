@@ -220,6 +220,7 @@
 #define data_location_of(o)                                                                        \
         GOT(uapi16_data_location_t, uapi16_file_object_data_location, o, UAPI16_DATA_LOCATION_NONE)
 #define literal_of(o, ret_size) GOT_BYTES(uapi16_file_object_literal, o, ret_size)
+#define symlink_target_of(o, ret_size) GOT_BYTES(uapi16_file_object_symlink_target, o, ret_size)
 #define fs_label_of(o) GOT(const char *, uapi16_file_object_fs_label, o, NULL)
 #define file_of(c) GOT(const char *, uapi16_contents_object_file, c, NULL)
 #define url_of(c) GOT(const char *, uapi16_contents_object_url, c, NULL)
@@ -762,6 +763,30 @@ static int set_contents_file(uapi16_file_object *o, const char *file, uapi16_err
         return uapi16_file_object_add_contents(o, &c);
 }
 
+/* Gives `o` one contents object, which says that the data is the `size`
+ * bytes at `data`, which the manifest carries, in place of those it has. */
+static int set_literal(uapi16_file_object *o, const void *data, size_t size) {
+        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *c = make_contents(NULL);
+        int r;
+
+        r = uapi16_contents_object_set_literal(c, data, size);
+        if (r < 0)
+                return r;
+        r = uapi16_file_object_set_contents(o);
+        if (r < 0)
+                return r;
+        return uapi16_file_object_add_contents(o, &c);
+}
+
+/* A symbolic link `name` to `target`. */
+static uapi16_file_object *make_link(const char *name, const char *target) {
+        uapi16_file_object *o = make_object(name);
+
+        check_eq(uapi16_file_object_set_type(o, S_IFLNK), 0);
+        check_eq(uapi16_file_object_set_symlink_target(o, target, strlen(target)), 0);
+        return o;
+}
+
 /* Checks that the first contents object of `o` says that the data is in
  * the file `file`, from `offset` on. NULL is no contents object at all. */
 static void check_contents_file(const uapi16_file_object *o, const char *file, uint64_t offset) {
@@ -978,7 +1003,7 @@ static void test_report(void) {
         check_eq(uapi16_file_object_set_name(file, "other", &e), 0);
         check_eq(uapi16_manifest_writer_add_object(w, file, &e), 0);
         check_eq(uapi16_file_object_set_type(alias, S_IFLNK), 0);
-        check_eq(uapi16_file_object_set_target(alias, "d", 1), 0);
+        check_eq(uapi16_file_object_set_symlink_target(alias, "d", 1), 0);
         check_eq(uapi16_manifest_writer_add_object(w, alias, &e), 0);
         check_eq(uapi16_manifest_writer_finish(w, &listed, &e), 0);
         check_eq(files_of(listed), 2);
@@ -2301,7 +2326,7 @@ static void test_too_large(void) {
         /* A file object with that much data in the manifest is too large
          * as well. It is not added, and the writer is as it was. */
         check_eq(set_features(o, FEATURES(DEFAULT_FEATURES)), 0);
-        check_eq(uapi16_file_object_set_target(literal, value, RECORD_MAX), 0);
+        check_eq(set_literal(literal, value, RECORD_MAX), 0);
         w = open_writer(o);
         r = uapi16_manifest_writer_add_object(w, literal, &e);
         check_error(r, e, UAPI16_ERROR_TOO_LARGE, E2BIG, "literal", CHECK_PROBLEM);
@@ -3291,9 +3316,9 @@ struct forked {
         uapi16_manifest_writer *created, *opened, *finished;
         const uapi16_manifest_report *report;
         const uapi16_error *error;
-        /* A file object with every field, one with none but its data, and
-         * a root. */
-        uapi16_file_object *file, *hello, *root;
+        /* A file object with every field, one with none but its data, a
+         * root and a symbolic link. */
+        uapi16_file_object *file, *hello, *root, *link;
         /* A reader that hands out file objects, the root it handed out,
          * and a reader that hands out signature objects. */
         uapi16_reader *reader, *signing;
@@ -3561,7 +3586,15 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_inode_flags(p->file, &flags), -ECHILD);
         check_eq(uapi16_file_object_set_dos_attributes(p->file, FLAGS(0, 0)), -ECHILD);
         check_eq(uapi16_file_object_dos_attributes(p->file, &flags), -ECHILD);
-        check_eq(uapi16_file_object_set_target(p->file, "other", 5), -ECHILD);
+        /* A regular file takes no target, and fails for that after it
+         * fails for the process: its type is a field, which set_type()
+         * changes. */
+        check_eq(uapi16_file_object_set_symlink_target(p->file, "other", 5), -ECHILD);
+        check_eq(uapi16_file_object_set_symlink_target(p->hello, "other", 5), -ECHILD);
+        check_eq(uapi16_file_object_set_symlink_target(p->link, "other", 5), -ECHILD);
+        check_eq(uapi16_file_object_set_symlink_target(p->link, NULL, 5), -EINVAL);
+        check_eq(uapi16_file_object_symlink_target(p->link, &value, &size), -ECHILD);
+        check_eq(uapi16_file_object_symlink_target(p->file, &value, &size), -ECHILD);
         check_eq(uapi16_file_object_set_contents(p->file), -ECHILD);
         check_eq(uapi16_file_object_set_fs_label(p->file, "other"), -ECHILD);
         check_eq(uapi16_file_object_set_fs_uuid(p->file, &uuid), -ECHILD);
@@ -3844,6 +3877,7 @@ static void test_fork(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = make_object("dir/file");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *hello = make_hello("hello");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = make_object("");
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *link = make_link("link", "target");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *got = NULL, *no_object = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL, *signing = NULL, *written_back = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *records = NULL, *finished_records = NULL;
@@ -3889,7 +3923,7 @@ static void test_fork(void) {
         check_eq(uapi16_file_object_set_read_only(file, UAPI16_READ_ONLY_NO), 0);
         check_eq(uapi16_file_object_set_inode_flags(file, FLAGS(NODUMP_FL, NODUMP_FL)), 0);
         check_eq(uapi16_file_object_set_dos_attributes(file, FLAGS(DOS_HIDDEN, 0)), 0);
-        check_eq(uapi16_file_object_set_target(file, "target", 6), 0);
+        check_eq(set_literal(file, "target", 6), 0);
         check_eq(uapi16_file_object_set_fs_label(file, "label"), 0);
         check_eq(uapi16_file_object_set_fs_uuid(file, &uuid), 0);
         check_eq(uapi16_file_object_set_fat_serial(file, 7), 0);
@@ -3962,6 +3996,7 @@ static void test_fork(void) {
                 .file = file,
                 .hello = hello,
                 .root = root,
+                .link = link,
                 .reader = reader,
                 .reader_root = root_of(reader),
                 .signing = signing,
@@ -6163,12 +6198,31 @@ static void test_file_objects(void) {
         check_contents_file(o, "blobs/1", 0);
 
         /* The target of a symbolic link is in the manifest: bytes, which
-         * need not be text and of which the object keeps a copy. They are
-         * a field of the feature only on a symbolic link. */
-        memcpy(bytes, target, sizeof(bytes));
-        check_eq(uapi16_file_object_set_target(o, bytes, sizeof(bytes)), 0);
-        memset(bytes, 0, sizeof(bytes));
+         * need not be text and of which the object keeps a copy. Only a
+         * symbolic link has one, which is a field of the feature. A regular
+         * file takes none: the data a manifest carries for it is a contents
+         * object like any other, which is no target. */
+        size = 77;
+        value = NULL;
+        check_eq(uapi16_file_object_set_symlink_target(o, target, sizeof(target)), -EINVAL);
+        check_eq(uapi16_file_object_symlink_target(o, &value, &size), -ENODATA);
+        check_eq(set_literal(o, target, sizeof(target)), 0);
+        check_eq(uapi16_file_object_symlink_target(o, &value, &size), -ENODATA);
+        check(!value && size == 77);
         check_eq(data_location_of(o), UAPI16_DATA_LOCATION_LITERAL);
+        check_stated(o, features);
+        /* The size of a symbolic link is that of its target, which follows
+         * from it while the object gives none. */
+        check_eq(uapi16_file_object_set_size(o, UAPI16_SIZE_NONE), 0);
+        features = features_without(features, UAPI16_FEATURE_SIZE);
+        check_eq(uapi16_file_object_set_type(o, S_IFLNK), 0);
+        features = WITH(features, UAPI16_FEATURE_SYMLINK);
+        check_stated(o, features);
+        value = symlink_target_of(o, &size);
+        check_same(value, size, target, sizeof(target));
+        memcpy(bytes, target, sizeof(bytes));
+        check_eq(uapi16_file_object_set_symlink_target(o, bytes, sizeof(bytes)), 0);
+        memset(bytes, 0, sizeof(bytes));
         /* The target is the one contents object, a literal, in place of
          * those the object had. Data that the manifest carries is in no
          * file. */
@@ -6179,29 +6233,59 @@ static void test_file_objects(void) {
         value = contents_literal_of(contents, &size);
         check_same(value, size, target, 3);
         contents = uapi16_contents_object_free(contents);
-        value = literal_of(o, &size);
+        value = symlink_target_of(o, &size);
         check_same(value, size, target, 3);
-        check_eq(uapi16_file_object_set_target(o, target, sizeof(target)), 0);
-        value = literal_of(o, &size);
+        check_eq(uapi16_file_object_set_symlink_target(o, target, sizeof(target)), 0);
+        value = symlink_target_of(o, &size);
         check_same(value, size, target, sizeof(target));
-        check(literal_of(o, NULL));
+        check(symlink_target_of(o, NULL));
         check_stated(o, features);
-        check_eq(uapi16_file_object_set_type(o, S_IFLNK), 0);
-        features = WITH(features, UAPI16_FEATURE_SYMLINK);
-        check_stated(o, features);
-        check_eq(uapi16_file_object_set_target(o, NULL, 1), -EINVAL);
-        check_eq(uapi16_file_object_set_target(NULL, target, sizeof(target)), -EINVAL);
-        value = literal_of(o, &size);
+        /* A call that is not valid changes nothing and stores nothing. */
+        value = NULL;
+        size = 77;
+        check_eq(uapi16_file_object_set_symlink_target(o, NULL, 1), -EINVAL);
+        check_eq(uapi16_file_object_set_symlink_target(NULL, target, sizeof(target)), -EINVAL);
+        check_eq(uapi16_file_object_symlink_target(NULL, &value, &size), -EINVAL);
+        check_eq(uapi16_file_object_symlink_target(o, NULL, &size), -EINVAL);
+        check_eq(uapi16_file_object_symlink_target(o, &value, NULL), -EINVAL);
+        check(!value && size == 77);
+        value = symlink_target_of(o, &size);
         check_same(value, size, target, sizeof(target));
         /* A target of no bytes is one, and needs no pointer. */
-        check_eq(uapi16_file_object_set_target(o, unreadable(), 0), 0);
-        check_eq(data_location_of(o), UAPI16_DATA_LOCATION_LITERAL);
+        check_eq(uapi16_file_object_set_symlink_target(o, unreadable(), 0), 0);
         size = 77;
-        check(literal_of(o, &size));
+        check(symlink_target_of(o, &size));
         check_eq(size, 0);
-        check_eq(uapi16_file_object_set_target(o, NULL, 0), 0);
+        check_eq(uapi16_file_object_set_symlink_target(o, NULL, 0), 0);
         check_eq(data_location_of(o), UAPI16_DATA_LOCATION_LITERAL);
         check_stated(o, features);
+        /* The target is the literal the manifest carries whole and as it
+         * is: not a part of one, and not one in an encoding. */
+        check_eq(uapi16_contents_object_new(&contents), 0);
+        check_eq(uapi16_contents_object_set_literal(contents, "xto", 3), 0);
+        check_eq(uapi16_contents_object_set_offset(contents, 1), 0);
+        check_eq(uapi16_file_object_set_contents(o), 0);
+        check_eq(uapi16_file_object_add_contents(o, &contents), 0);
+        check(!symlink_target_of(o, &size));
+        check_eq(uapi16_contents_object_new(&contents), 0);
+        check_eq(uapi16_contents_object_set_literal(contents, "gz", 2), 0);
+        check_eq(uapi16_contents_object_set_encoding(contents, "gzip"), 0);
+        check_eq(uapi16_file_object_add_contents(o, &contents), 0);
+        check(!symlink_target_of(o, &size));
+        check_eq(uapi16_contents_object_new(&contents), 0);
+        check_eq(uapi16_contents_object_set_literal(contents, "to", 2), 0);
+        check_eq(uapi16_file_object_add_contents(o, &contents), 0);
+        value = symlink_target_of(o, &size);
+        check_same(value, size, "to", 2);
+        check_eq(uapi16_file_object_set_symlink_target(o, target, sizeof(target)), 0);
+        /* Nor is a literal of another size than the object gives. */
+        check_eq(uapi16_file_object_set_size(o, 2), 0);
+        check(!symlink_target_of(o, &size));
+        check_eq(uapi16_file_object_set_size(o, sizeof(target)), 0);
+        features = WITH(features, UAPI16_FEATURE_SIZE);
+        check_stated(o, features);
+        value = symlink_target_of(o, &size);
+        check_same(value, size, target, sizeof(target));
         /* What is neither a regular file nor a symbolic link with a target
          * has no data, and no object is no data. */
         check_eq(data_location_of(other), UAPI16_DATA_LOCATION_EXTERNAL);
@@ -6443,7 +6527,7 @@ static void test_retained_features(void) {
          * stays with UAPI16_FEATURE_SYMLINK, and goes without it. The link
          * is one still. */
         check_eq(uapi16_file_object_set_type(link, S_IFLNK), 0);
-        check_eq(uapi16_file_object_set_target(link, "to", 2), 0);
+        check_eq(uapi16_file_object_set_symlink_target(link, "to", 2), 0);
         check_stated(link, FEATURES(UAPI16_FEATURE_SYMLINK));
         check_eq(retain_features(link, FEATURES(UAPI16_FEATURE_SYMLINK, UAPI16_FEATURE_MODE)), 0);
         value = literal_of(link, &size);
@@ -6468,7 +6552,7 @@ static void test_retained_features(void) {
 
         /* Data that the manifest carries for a regular file belongs to no
          * feature, and stays. */
-        check_eq(uapi16_file_object_set_target(literal, "data", 4), 0);
+        check_eq(set_literal(literal, "data", 4), 0);
         check_eq(retain_features(literal, features_none()), 0);
         value = literal_of(literal, &size);
         check_same(value, size, "data", 4);
@@ -6569,6 +6653,10 @@ static void test_roots(void) {
                 check_eq(uapi16_file_object_set_type(root, no_root_types[i]), -EINVAL);
         check_eq(uapi16_file_object_set_type(root, 0), -EINVAL);
         check_eq(type_of(root), S_IFDIR);
+        /* So it has no target, and takes none. */
+        check_eq(uapi16_file_object_set_symlink_target(root, "to", 2), -EINVAL);
+        check_eq(uapi16_file_object_symlink_target(root, &value, &size), -ENODATA);
+        check(!value && size == 77);
 
         /* It keeps its name, and no other object takes the empty one. */
         check_misuse(uapi16_file_object_set_name(root, "name", &e), &e, EINVAL);
@@ -6594,7 +6682,7 @@ static void test_roots(void) {
                         check_eq(uapi16_file_object_set_sha256(refused, &hash), 0);
                         break;
                 case 2:
-                        check_eq(uapi16_file_object_set_target(refused, "target", 6), 0);
+                        check_eq(set_literal(refused, "target", 6), 0);
                         break;
                 case 3:
                         check_eq(set_contents_file(refused, "file", NULL), 0);
@@ -6860,7 +6948,7 @@ static void test_root_adds(void) {
                         check_eq(uapi16_file_object_set_sha256(refused, &hash), 0);
                         break;
                 case 2:
-                        check_eq(uapi16_file_object_set_target(refused, "target", 6), 0);
+                        check_eq(set_literal(refused, "target", 6), 0);
                         break;
                 case 3:
                         check_eq(set_contents_file(refused, "file", NULL), 0);
@@ -7168,7 +7256,7 @@ static void test_added_objects(void) {
 
         /* A symbolic link, a device node and a FIFO. */
         check_eq(uapi16_file_object_set_type(alias, S_IFLNK), 0);
-        check_eq(uapi16_file_object_set_target(alias, "tool", 4), 0);
+        check_eq(uapi16_file_object_set_symlink_target(alias, "tool", 4), 0);
         check_eq(uapi16_file_object_set_size(alias, 4), 0);
         check_eq(uapi16_manifest_writer_add_object(w, alias, &e), 0);
         check_eq(uapi16_file_object_set_type(null, S_IFCHR), 0);
@@ -7483,7 +7571,7 @@ static void test_records(void) {
         check_eq(uapi16_file_object_set_uid(file, 1), 0);
         check_eq(uapi16_file_object_set_gid(file, 2), 0);
         check_eq(uapi16_file_object_set_type(x, S_IFLNK), 0);
-        check_eq(uapi16_file_object_set_target(x, "file", 4), 0);
+        check_eq(uapi16_file_object_set_symlink_target(x, "file", 4), 0);
         check_eq(uapi16_file_object_set_size(b, 0), 0);
         check_eq(uapi16_signature_new("openpgp", &openpgp), 0);
         check_eq(uapi16_signature_set_key(openpgp, "\x01\xab", 2), 0);
@@ -9078,13 +9166,13 @@ static void test_refilled_objects(void) {
         check_eq(uapi16_file_object_set_read_only(a, UAPI16_READ_ONLY_YES), 0);
         check_eq(uapi16_file_object_set_inode_flags(a, FLAGS(INODE_FLAGS, NODUMP_FL | IMMUTABLE_FL)), 0);
         check_eq(uapi16_file_object_set_dos_attributes(a, FLAGS(DOS_ATTRIBUTES, DOS_HIDDEN)), 0);
-        check_eq(uapi16_file_object_set_target(a, "hello", 5), 0);
+        check_eq(set_literal(a, "hello", 5), 0);
         check_eq(uapi16_file_object_set_type(c, S_IFCHR), 0);
         check_eq(uapi16_file_object_set_mode(c, 0600), 0);
         check_eq(uapi16_file_object_set_major(c, 4), 0);
         check_eq(uapi16_file_object_set_minor(c, 5), 0);
         check_eq(uapi16_file_object_set_type(link, S_IFLNK), 0);
-        check_eq(uapi16_file_object_set_target(link, "to/somewhere", 12), 0);
+        check_eq(uapi16_file_object_set_symlink_target(link, "to/somewhere", 12), 0);
         check_eq(uapi16_file_object_set_size(g, 10), 0);
         check_eq(set_contents_file(g, "blobs/1", &e), 0);
         check_eq(uapi16_signature_new("openpgp", &openpgp), 0);
@@ -9226,7 +9314,7 @@ static void test_refilled_objects(void) {
         check_eq(uapi16_file_object_set_read_only(full, UAPI16_READ_ONLY_YES), 0);
         check_eq(uapi16_file_object_set_inode_flags(full, FLAGS(INODE_FLAGS, NODUMP_FL)), 0);
         check_eq(uapi16_file_object_set_dos_attributes(full, FLAGS(DOS_ATTRIBUTES, DOS_HIDDEN)), 0);
-        check_eq(uapi16_file_object_set_target(full, "target", 6), 0);
+        check_eq(set_literal(full, "target", 6), 0);
         check_eq(uapi16_file_object_set_fs_label(full, "label"), 0);
         check_eq(uapi16_file_object_set_fs_uuid(full, &uuid), 0);
         check_eq(uapi16_file_object_set_fat_serial(full, 7), 0);
@@ -10165,10 +10253,11 @@ static void test_own_strings(void) {
         check_eq(user_xattr_of(o, 0, &name, &bytes, &size), 0);
         check_str(name, "k");
         check_same(bytes, size, "alue", 4);
-        check_eq(uapi16_file_object_set_target(o, "target", 6), 0);
-        bytes = literal_of(o, &size);
-        check_eq(uapi16_file_object_set_target(o, (const char *) bytes + 1, size - 1), 0);
-        bytes = literal_of(o, &size);
+        check_eq(uapi16_file_object_set_type(o, S_IFLNK), 0);
+        check_eq(uapi16_file_object_set_symlink_target(o, "target", 6), 0);
+        bytes = symlink_target_of(o, &size);
+        check_eq(uapi16_file_object_set_symlink_target(o, (const char *) bytes + 1, size - 1), 0);
+        bytes = symlink_target_of(o, &size);
         check_same(bytes, size, "arget", 5);
 
         check_eq(uapi16_contents_object_set_file(c, file_of(c), NULL), 0);
@@ -11929,7 +12018,7 @@ static void test_opened_data(void) {
         e = uapi16_error_free(e);
         check_eq(uapi16_directory_open_data(d, root, &fd, &offset, NULL), -EOPNOTSUPP);
         check_eq(uapi16_file_object_set_name(other, "carried", &e), 0);
-        check_eq(uapi16_file_object_set_target(other, "data", 4), 0);
+        check_eq(set_literal(other, "data", 4), 0);
         check_eq(data_location_of(other), UAPI16_DATA_LOCATION_LITERAL);
         for (int is_link = 0; is_link < 2; is_link++) {
                 check_eq(uapi16_file_object_set_type(other, is_link ? S_IFLNK : S_IFREG), 0);

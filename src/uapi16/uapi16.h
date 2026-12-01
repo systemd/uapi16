@@ -1953,14 +1953,31 @@ int uapi16_file_object_dos_attributes(const uapi16_file_object *object,
 /**
  * Sets the target of a symbolic link: the `size` bytes at `target`, which
  * need not be UTF-8 and which no NUL ends. The manifest carries the target
- * itself. On a regular file they are the data of the file, which the
- * manifest carries the same way. The object has one contents object then,
- * with the bytes as its literal, in place of those it had.
+ * itself. The object gets one contents object with the bytes as its
+ * literal, in place of those it had, and what follows from it is filled
+ * in, such as the size. An object that is no symbolic link fails with
+ * -EINVAL: the data that a manifest carries for a regular file is a
+ * contents object like any other, see uapi16_contents_object_set_literal()
+ * and uapi16_file_object_add_contents().
  */
 UAPI16_NODISCARD
-int uapi16_file_object_set_target(uapi16_file_object *object,
-                                  const void *target,
-                                  size_t size);
+int uapi16_file_object_set_symlink_target(uapi16_file_object *object,
+                                          const void *target,
+                                          size_t size);
+
+/**
+ * Stores the target of a symbolic link in `ret_target`, and its size in
+ * `ret_size`: the literal the manifest carries for it, whole and as it is
+ * stored, the first there is. No NUL ends the bytes. -ENODATA for an
+ * object that is no symbolic link, and for one whose target the manifest
+ * doesn't carry that way: in an encoding, as a part of a literal, or in a
+ * file, or a literal of another size than the object gives. The bytes
+ * belong to the object.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_symlink_target(const uapi16_file_object *object,
+                                      const void **ret_target,
+                                      size_t *ret_size);
 
 /**
  * Takes all the contents objects of `object` away, as

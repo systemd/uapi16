@@ -2147,6 +2147,46 @@ impl FileObject {
         std::mem::take(&mut self.contents)
     }
 
+    /// The target of a symbolic link: the literal the manifest carries for
+    /// it, whole and as it is stored, the first there is. None for an
+    /// object that is no symbolic link, and for one whose target the
+    /// manifest doesn't carry that way: in an encoding, as a part of a
+    /// literal or in a file. A literal of another size than the object
+    /// gives is no target either.
+    pub fn symlink_target(&self) -> Option<&[u8]> {
+        if self.inode_type != InodeType::Symlink {
+            return None;
+        }
+        self.contents.iter().find_map(|contents| {
+            let literal = contents.literal()?;
+            let whole = contents.encoding.is_none()
+                && contents.offset == 0
+                && self.size.is_none_or(|size| size == literal.len() as u64);
+            whole.then_some(literal)
+        })
+    }
+
+    /// Sets the target of a symbolic link to `target`, which need not be
+    /// UTF-8. The object gets one contents object with the target as its
+    /// literal, in place of those it had, and fills in what follows from
+    /// it as [`FileObject::set_contents`] does. An object that is no
+    /// symbolic link takes no target, fails with
+    /// [`ErrorKind::InvalidArgument`], and stays as it is: the data that the
+    /// manifest carries for a regular file is a contents object like any
+    /// other, see [`FileObject::add_contents`].
+    pub fn set_symlink_target(&mut self, target: Vec<u8>) -> Result<(), Error> {
+        if self.inode_type != InodeType::Symlink {
+            let message = format!(
+                "'{}': only a symbolic link has a target, and this is a {}",
+                self.name.as_str().escape_debug(),
+                self.inode_type
+            );
+            return Err(Error::new(ErrorKind::InvalidArgument, message).named(self.name.as_str()));
+        }
+        self.set_contents(vec![ContentsObject::new(ContentsSource::Literal(target))]);
+        Ok(())
+    }
+
     /// States the feature `symlink` where the object is a symbolic link
     /// with contents objects, which are its target then, and takes it back
     /// where it is not.
@@ -4140,6 +4180,62 @@ mod tests {
         contents.add_http_header("X-A".into(), String::new());
         let headers: Vec<(&str, &str)> = contents.http_headers().collect();
         assert_eq!(headers, [("X-A", "")]);
+    }
+
+    /// Only a symbolic link has a target: the literal the manifest carries
+    /// whole for it, which set_symlink_target() gives it. An object of
+    /// another type takes none, and stays as it was.
+    #[test]
+    fn symlink_targets() {
+        let literal = |bytes: &[u8]| ContentsObject::new(ContentsSource::Literal(bytes.to_vec()));
+        let mut file = FileObject::new(NameBuf::new("x").unwrap());
+        let e = file.set_symlink_target(b"to".to_vec()).unwrap_err();
+        assert_eq!(
+            (e.kind(), e.field(), e.name()),
+            (ErrorKind::InvalidArgument, None, Some("x"))
+        );
+        assert!(file.contents().is_empty() && file.symlink_target().is_none());
+        file.add_contents(literal(b"data"));
+        assert_eq!(file.symlink_target(), None);
+        let mut directory = FileObject::new(NameBuf::new("d").unwrap());
+        directory.set_inode_type(InodeType::Directory);
+        assert!(directory.set_symlink_target(b"to".to_vec()).is_err());
+        assert!(directory.contents().is_empty());
+
+        let mut link = FileObject::new(NameBuf::new("l").unwrap());
+        link.set_inode_type(InodeType::Symlink);
+        assert_eq!(link.symlink_target(), None);
+        link.set_symlink_target(b"t\0\xff".to_vec()).unwrap();
+        assert_eq!(link.symlink_target(), Some(&b"t\0\xff"[..]));
+        assert_eq!(link.contents().len(), 1);
+        assert_eq!(link.contents()[0].literal(), Some(&b"t\0\xff"[..]));
+        assert_eq!(link.size(), Some(3));
+        assert!(link.filled_in().contains(Field::Size));
+        assert!(link.stated_features().contains(Features::SYMLINK));
+        link.set_symlink_target(Vec::new()).unwrap();
+        assert_eq!(link.symlink_target(), Some(&b""[..]));
+        // Neither a part of a literal, nor one in an encoding, nor a file
+        // is a target the manifest carries whole as it is. The first
+        // literal that is one is the target.
+        let part = ContentsObject {
+            offset: 1,
+            ..literal(b"xto")
+        };
+        let encoded = ContentsObject {
+            encoding: Some("gzip".into()),
+            ..literal(b"gz")
+        };
+        let in_file = ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
+        link.set_contents(vec![part, encoded, in_file]);
+        assert_eq!(link.symlink_target(), None);
+        link.add_contents(literal(b"to"));
+        link.add_contents(literal(b"no"));
+        assert_eq!(link.symlink_target(), Some(&b"to"[..]));
+        // Nor is one of another size than the object gives.
+        link.set_size(Some(3));
+        assert_eq!(link.symlink_target(), None);
+        link.set_size(Some(2));
+        assert_eq!(link.symlink_target(), Some(&b"to"[..]));
     }
 
     /// The fields of a partition change in place, and come out whole.

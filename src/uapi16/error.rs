@@ -321,6 +321,10 @@ pub enum ErrorKind {
     Tree(TreeProblem),
     /// Reading or writing failed.
     Io,
+    /// A call does not apply to the object it was made on, such as a
+    /// target for a file object that is no symbolic link. The C API fails
+    /// such a call with -EINVAL, as an invalid argument.
+    InvalidArgument,
 }
 
 /// A field of an object of a manifest.

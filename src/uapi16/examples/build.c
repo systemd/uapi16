@@ -279,7 +279,7 @@ static int add_file(struct build *build, int dir_fd, const char *component,
                 if (symlinkat(target, build->image_fd, name) < 0)
                         return -errno;
                 /* The target is bytes with a size. No NUL ends it. */
-                r = uapi16_file_object_set_target(o, target, (size_t) n);
+                r = uapi16_file_object_set_symlink_target(o, target, (size_t) n);
                 if (r >= 0)
                         r = uapi16_file_object_set_size(o, (uint64_t) n);
                 if (r < 0)

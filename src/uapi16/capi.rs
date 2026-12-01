@@ -2492,6 +2492,7 @@ impl uapi16_error {
     fn kind_of(error: &Error) -> (uapi16_error_kind_t, c_int) {
         match error.kind() {
             ErrorKind::Io => uapi16_error::io_kind_of(error),
+            ErrorKind::InvalidArgument => (uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, libc::EINVAL),
             ErrorKind::Tree(problem) => match problem {
                 TreeProblem::Duplicate => (uapi16_error_kind_t::UAPI16_ERROR_DUPLICATE, libc::EEXIST),
                 TreeProblem::Changed => (uapi16_error_kind_t::UAPI16_ERROR_CHANGED, libc::ESTALE),
@@ -3068,11 +3069,19 @@ impl uapi16_file_object {
         Ok(attributes)
     }
 
-    /// What uapi16_file_object_set_target() does.
-    fn set_target(&mut self, target: Bytes<'_>) -> Result<(), uapi16_error> {
-        let target = ContentsSource::Literal(target.get()?.to_vec());
-        self.file_mut()?.set_contents(vec![ContentsObject::new(target)]);
+    /// What uapi16_file_object_set_symlink_target() does. What the call is
+    /// given is checked first, then the process, and only then the type of
+    /// the object, which a call that sets the type changes: an object that
+    /// is no symbolic link is no valid one for the call.
+    fn set_symlink_target(&mut self, target: Bytes<'_>) -> Result<(), uapi16_error> {
+        let target = target.get()?.to_vec();
+        self.file_mut()?.set_symlink_target(target)?;
         Ok(())
+    }
+
+    /// What uapi16_file_object_symlink_target() stores.
+    fn symlink_target(&self) -> Result<&[u8], uapi16_error> {
+        self.file()?.symlink_target().ok_or_else(uapi16_error::absent)
     }
 
     /// What uapi16_file_object_set_contents() does: takes the contents
@@ -5601,12 +5610,15 @@ unsafe extern "C" fn uapi16_file_object_dos_attributes(
 
 /// Sets the target of a symbolic link: the `size` bytes at `target`, which
 /// need not be UTF-8 and which no NUL ends. The manifest carries the target
-/// itself. On a regular file they are the data of the file, which the
-/// manifest carries the same way. The object has one contents object then,
-/// with the bytes as its literal, in place of those it had.
+/// itself. The object gets one contents object with the bytes as its
+/// literal, in place of those it had, and what follows from it is filled
+/// in, such as the size. An object that is no symbolic link fails with
+/// -EINVAL: the data that a manifest carries for a regular file is a
+/// contents object like any other, see uapi16_contents_object_set_literal()
+/// and uapi16_file_object_add_contents().
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_target(
+unsafe extern "C" fn uapi16_file_object_set_symlink_target(
     object: *mut uapi16_file_object,
     target: *const c_void,
     size: usize,
@@ -5616,7 +5628,27 @@ unsafe extern "C" fn uapi16_file_object_set_target(
     let target = unsafe { Bytes::new(target, size) };
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.set_target(target)) }
+    unsafe { uapi16_file_object::change(object, |object| object.set_symlink_target(target)) }
+}
+
+/// Stores the target of a symbolic link in `ret_target`, and its size in
+/// `ret_size`: the literal the manifest carries for it, whole and as it is
+/// stored, the first there is. No NUL ends the bytes. -ENODATA for an
+/// object that is no symbolic link, and for one whose target the manifest
+/// doesn't carry that way: in an encoding, as a part of a literal, or in a
+/// file, or a literal of another size than the object gives. The bytes
+/// belong to the object.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_symlink_target(
+    object: *const uapi16_file_object,
+    ret_target: *mut *const c_void,
+    ret_size: *mut usize,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and each of `ret_target` and
+    // `ret_size` is NULL or valid for the write of what is stored there.
+    unsafe { uapi16_file_object::read_bytes(object, ret_target, ret_size, uapi16_file_object::symlink_target) }
 }
 
 /// Takes all the contents objects of `object` away, as
@@ -7352,6 +7384,7 @@ mod tests {
                 libc::EKEYEXPIRED,
             ),
             (ErrorKind::Io, UAPI16_ERROR_IO, libc::EIO),
+            (ErrorKind::InvalidArgument, UAPI16_ERROR_INVALID_ARGUMENT, libc::EINVAL),
         ] {
             assert_eq!(kind_and_errno(of(kind)), (c, errno), "{:?}", kind);
         }
@@ -8297,7 +8330,8 @@ mod tests {
             Some(uapi16_name_problem_t::UAPI16_NAME_PROBLEM_EMPTY)
         );
         o.set_type(libc::S_IFLNK).unwrap();
-        o.set_target(bytes(b"to\xff")).unwrap();
+        o.set_symlink_target(bytes(b"to\xff")).unwrap();
+        assert_eq!(o.symlink_target().unwrap(), b"to\xff");
         assert_eq!(
             o.data_location().unwrap(),
             uapi16_data_location_t::UAPI16_DATA_LOCATION_LITERAL
@@ -8363,7 +8397,10 @@ mod tests {
         let setters: [(&CStr, Setter); 6] = [
             (c"size", |o| o.file_mut().unwrap().set_size(Some(1))),
             (c"sha256", |o| o.file_mut().unwrap().set_sha256(Some(Sha256::EMPTY))),
-            (c"contents", |o| o.set_target(bytes(b"t")).unwrap()),
+            (c"contents", |o| {
+                let literal = ContentsObject::new(ContentsSource::Literal(b"t".to_vec()));
+                o.file_mut().unwrap().add_contents(literal)
+            }),
             (c"inodeToken", |o| o.set_inode_token(1).unwrap()),
             (c"major", |o| o.file_mut().unwrap().set_major(Some(1))),
             (c"flagHidden", |o| o.set_dos_attributes(flags(0x02, 0)).unwrap()),
@@ -8867,7 +8904,7 @@ mod tests {
         let unsupported = (uapi16_error_kind_t::UAPI16_ERROR_UNSUPPORTED, libc::EOPNOTSUPP);
         let mut link = object(c"l");
         link.set_type(libc::S_IFLNK).unwrap();
-        link.set_target(bytes(b"to")).unwrap();
+        link.set_symlink_target(bytes(b"to")).unwrap();
         let carried = directory.open_data(&link).unwrap_err();
         assert_eq!(carried.path.as_deref(), Some(c"l"));
         assert_eq!(kind(carried), unsupported);
@@ -8969,6 +9006,8 @@ mod tests {
         let mut finished = unsafe { options.open(descriptor(&nowhere)) }.unwrap();
         finished.finish().unwrap();
         let mut file = object(c"a");
+        let mut link = object(c"l");
+        link.set_type(libc::S_IFLNK).unwrap();
         let mut contents = in_file(c"blobs/1");
         let mut sha256 = uapi16_sha256::new();
         let mut check = uapi16_data_check::new(&file).unwrap();
@@ -8996,6 +9035,7 @@ mod tests {
         created.process = elsewhere;
         finished.process = elsewhere;
         file.process = elsewhere;
+        link.process = elsewhere;
         contents.process = elsewhere;
         sha256.process = elsewhere;
         check.process = elsewhere;
@@ -9021,6 +9061,12 @@ mod tests {
         child(file.contents_count().unwrap_err());
         child(file.set_contents().unwrap_err());
         child(file.check_validity(0).unwrap_err());
+        // A target goes to a symbolic link alone, which a call checks for
+        // after the process: the type is a field, which set_type() changes.
+        child(link.set_symlink_target(bytes(b"to")).unwrap_err());
+        child(link.symlink_target().unwrap_err());
+        child(file.symlink_target().unwrap_err());
+        child(file.set_symlink_target(bytes(b"to")).unwrap_err());
         // A file object of this process takes no contents object of
         // another one, and one of another process takes none of this one.
         // Each gives back what it was handed. A contents object of another
@@ -10498,8 +10544,32 @@ mod tests {
                 -libc::ENODATA
             );
             assert_eq!((literal, literal_size), (ptr::null(), 9));
-            assert_eq!(uapi16_file_object_set_target(o, c"to".as_ptr().cast(), 2), 0);
+            // Only a symbolic link takes a target.
+            let to = c"to".as_ptr().cast();
+            assert_eq!(got(uapi16_file_object_type, o), Ok(libc::S_IFREG));
+            assert_eq!(uapi16_file_object_set_symlink_target(o, to, 2), -libc::EINVAL);
+            assert_eq!(got_bytes(uapi16_file_object_symlink_target, o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_type(o, libc::S_IFLNK), 0);
+            assert_eq!(uapi16_file_object_set_symlink_target(o, to, 2), 0);
+            assert_eq!(got_bytes(uapi16_file_object_symlink_target, o), Ok(b"to".to_vec()));
             assert_eq!(got_bytes(uapi16_file_object_literal, o), Ok(b"to".to_vec()));
+            assert_eq!(uapi16_file_object_set_symlink_target(o, ptr::null(), 2), -libc::EINVAL);
+            assert_eq!(
+                uapi16_file_object_set_symlink_target(ptr::null_mut(), to, 2),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_symlink_target(o, &mut literal, ptr::null_mut()),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_symlink_target(o, ptr::null_mut(), &mut literal_size),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_symlink_target(ptr::null(), &mut literal, &mut literal_size),
+                -libc::EINVAL
+            );
             assert_eq!(
                 uapi16_file_object_literal(o, &mut literal, ptr::null_mut()),
                 -libc::EINVAL
@@ -10508,7 +10578,8 @@ mod tests {
                 uapi16_file_object_literal(o, ptr::null_mut(), &mut literal_size),
                 -libc::EINVAL
             );
-            assert_eq!(got(uapi16_file_object_type, o), Ok(libc::S_IFREG));
+            assert_eq!((literal, literal_size), (ptr::null(), 9));
+            assert_eq!(got(uapi16_file_object_type, o), Ok(libc::S_IFLNK));
             assert_eq!(got(uapi16_file_object_type, ptr::null()), Err(libc::EINVAL));
             assert_eq!(uapi16_file_object_inode_token(ptr::null(), &mut token), -libc::EINVAL);
             assert_eq!(got(uapi16_file_object_name, ptr::null()), Err(libc::EINVAL));
@@ -10721,13 +10792,17 @@ mod tests {
             assert_eq!(uapi16_file_object_user_xattr(o, 0, &mut xattr), 0);
             assert_eq!(CStr::from_ptr(xattr.name), c"k");
             assert_eq!(slice::from_raw_parts(xattr.value.cast::<u8>(), xattr.size), b"alue");
-            assert_eq!(uapi16_file_object_set_target(o, c"target".as_ptr().cast(), 6), 0);
-            assert_eq!(uapi16_file_object_literal(o, &mut data, &mut size), 0);
+            assert_eq!(uapi16_file_object_set_type(o, libc::S_IFLNK), 0);
             assert_eq!(
-                uapi16_file_object_set_target(o, data.cast::<u8>().add(1).cast(), size - 1),
+                uapi16_file_object_set_symlink_target(o, c"target".as_ptr().cast(), 6),
                 0
             );
-            assert_eq!(uapi16_file_object_literal(o, &mut data, &mut size), 0);
+            assert_eq!(uapi16_file_object_symlink_target(o, &mut data, &mut size), 0);
+            assert_eq!(
+                uapi16_file_object_set_symlink_target(o, data.cast::<u8>().add(1).cast(), size - 1),
+                0
+            );
+            assert_eq!(uapi16_file_object_symlink_target(o, &mut data, &mut size), 0);
             assert_eq!(slice::from_raw_parts(data.cast::<u8>(), size), b"arget");
             assert!(uapi16_file_object_free(o).is_null());
 

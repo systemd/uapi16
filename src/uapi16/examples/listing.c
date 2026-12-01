@@ -89,8 +89,8 @@ static int add(uapi16_manifest_writer *writer, const struct record *record,
         if (r >= 0 && !S_ISDIR(record->type))
                 r = uapi16_file_object_set_size(o, record->size);
         if (r >= 0 && record->target)
-                r = uapi16_file_object_set_target(o, record->target,
-                                                  strlen(record->target));
+                r = uapi16_file_object_set_symlink_target(
+                                o, record->target, strlen(record->target));
         if (r >= 0 && record->inode)
                 /* Any number will do: the manifest gets its own. */
                 r = uapi16_file_object_set_inode_token(o, record->inode);

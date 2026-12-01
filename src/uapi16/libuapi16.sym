@@ -81,7 +81,6 @@ global:
         uapi16_file_object_add_user_xattr;
         uapi16_file_object_user_xattrs;
         uapi16_file_object_set_read_only;
-        uapi16_file_object_set_target;
         uapi16_file_object_set_fs_label;
         uapi16_file_object_set_fs_uuid;
         uapi16_file_object_fs_uuid;
@@ -161,6 +160,8 @@ global:
         uapi16_file_object_contents_object;
         uapi16_file_object_data_location;
         uapi16_file_object_literal;
+        uapi16_file_object_set_symlink_target;
+        uapi16_file_object_symlink_target;
         uapi16_file_object_fs_label;
         uapi16_contents_object_new;
         uapi16_contents_object_free;
