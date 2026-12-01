@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::decode::{SizeAndHash, ROOT_RECORD};
 use crate::error::{Error, ErrorKind, Field, Problem, ValidityProblem};
 use crate::hex::Hex;
-use crate::{Features, Name, NameBuf, Order, Sha256, STRING_RULES};
+use crate::{Features, FilePath, FilePathBuf, Name, NameBuf, Order, Sha256, STRING_RULES};
 
 /// The inode type of a file object, its `type` field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1205,8 +1205,9 @@ pub enum ContentsSource {
     /// file of the object's own name, next to the manifest.
     #[default]
     Implied,
-    /// `file`: the data is in this file next to the manifest.
-    File(NameBuf),
+    /// `file`: the data is in this file next to the manifest. It can be one
+    /// that belongs to the manifest, which no file object can name.
+    File(FilePathBuf),
     /// `url`: the data is at this http or https URL.
     Url(String),
     /// `literal`: the data is in the manifest, and here.
@@ -1259,9 +1260,9 @@ impl ContentsObject {
     }
 
     /// The file next to the manifest the data is in, if `file` names one.
-    pub fn file(&self) -> Option<&Name> {
+    pub fn file(&self) -> Option<&FilePath> {
         match &self.source {
-            ContentsSource::File(name) => Some(name),
+            ContentsSource::File(path) => Some(path),
             _ => None,
         }
     }
@@ -4068,8 +4069,8 @@ mod tests {
         let literal = ContentsObject::new(ContentsSource::Literal(b"data".to_vec()));
         assert_eq!(literal.literal(), Some(&b"data"[..]));
         assert_eq!((literal.file(), literal.url(), literal.offset), (None, None, 0));
-        let file = ContentsObject::new(ContentsSource::File(NameBuf::new("blob").unwrap()));
-        assert_eq!(file.file().map(Name::as_str), Some("blob"));
+        let file = ContentsObject::new(ContentsSource::File(FilePathBuf::new("blob").unwrap()));
+        assert_eq!(file.file().map(FilePath::as_str), Some("blob"));
         let url = ContentsObject::new(ContentsSource::Url("https://example.com/x".to_string()));
         assert_eq!(url.url(), Some("https://example.com/x"));
     }
@@ -4183,7 +4184,7 @@ mod tests {
         let object = read(r#"{"name":"a","contents":[{"literal":"aGVsbG8="}]}"#);
         let mut contents = object.contents()[0].clone();
         assert_eq!((contents.encoded_size(), contents.original_size()), (Some(5), Some(5)));
-        contents.set_source(ContentsSource::File(NameBuf::new("blob").unwrap()));
+        contents.set_source(ContentsSource::File(FilePathBuf::new("blob").unwrap()));
         assert_eq!(
             (contents.encoded_size(), contents.original_size(), contents.filled_in()),
             (None, None, none)

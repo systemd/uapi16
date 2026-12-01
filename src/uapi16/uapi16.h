@@ -589,7 +589,9 @@ enum uapi16_name_problem_t
         UAPI16_NAME_PROBLEM_TOO_LONG = 3,
         /**
          * Its first component is Uapi16Manifest or begins with
-         * Uapi16Manifest., which the specification reserves.
+         * Uapi16Manifest., which the specification reserves for the manifest
+         * and what belongs to it. No file object has such a name, but the
+         * file a contents object names can.
          */
         UAPI16_NAME_PROBLEM_RESERVED = 4,
         /**
@@ -2066,10 +2068,11 @@ uapi16_contents_object *uapi16_contents_object_free(uapi16_contents_object *c);
  * of the place the object named. `file` is a path relative to the
  * directory of the manifest, which follows the rules of the name of a file
  * object: UTF-8 of 1 to 4095 bytes without control characters and without
- * Unicode noncharacters, components separated by single slashes, none of
- * them empty, "." or "..", and a first component that is not
- * "Uapi16Manifest" and does not begin with "Uapi16Manifest.". So it never
- * leads out of that directory. One that breaks a rule fails with
+ * Unicode noncharacters, and components separated by single slashes, none
+ * of them empty, "." or "..". So it never leads out of that directory. Its
+ * first component can be "Uapi16Manifest" or begin with "Uapi16Manifest.",
+ * which no name of a file object can: such a file belongs to the manifest,
+ * and can hold the data of file objects. One that breaks a rule fails with
  * UAPI16_ERROR_INVALID_ARGUMENT, and uapi16_error_name_problem() says
  * which. A `file` of NULL names no place: the data is in the file of the
  * file object's own name then.

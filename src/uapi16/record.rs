@@ -20,7 +20,7 @@ use crate::object::{
     ContentsObject, ContentsSource, DosFlags, FatSerial, FileObject, FileSystemIdentity, FilledIn, FlagStates,
     GptPartition, InodeAttributes, InodeFlags, InodeType, Mode, Uuid, Validity, ValidityWindow,
 };
-use crate::{NameBuf, Sha256, MAX_CONTENTS};
+use crate::{FilePathBuf, NameBuf, Sha256, MAX_CONTENTS};
 
 /// An error for bytes that are not what was written.
 fn damaged() -> io::Error {
@@ -136,13 +136,9 @@ impl<'a> RecordReader<'a> {
         String::from_utf8(self.bytes()?.to_vec()).map_err(|_| damaged())
     }
 
-    /// A name, which is the name of the root if it has no bytes.
-    fn name(&mut self) -> io::Result<NameBuf> {
-        let name = self.string()?;
-        if name.is_empty() {
-            return Ok(NameBuf::default());
-        }
-        NameBuf::new(name).map_err(|_| damaged())
+    /// The path of a file next to the manifest.
+    fn file_path(&mut self) -> io::Result<FilePathBuf> {
+        FilePathBuf::new(self.string()?).map_err(|_| damaged())
     }
 
     /// A mask that has no bits but those of `known`.
@@ -307,9 +303,9 @@ impl ContentsObject {
     fn to_record(&self, record: &mut RecordWriter<'_>) {
         match &self.source {
             ContentsSource::Implied => record.u8(ContentsObject::IMPLIED),
-            ContentsSource::File(name) => {
+            ContentsSource::File(path) => {
                 record.u8(ContentsObject::FILE);
-                record.bytes(name.as_str().as_bytes());
+                record.bytes(path.as_str().as_bytes());
             }
             ContentsSource::Url(url) => {
                 record.u8(ContentsObject::URL);
@@ -354,7 +350,7 @@ impl ContentsObject {
     fn from_record(record: &mut RecordReader<'_>) -> io::Result<ContentsObject> {
         let source = match record.u8()? {
             ContentsObject::IMPLIED => ContentsSource::Implied,
-            ContentsObject::FILE => ContentsSource::File(record.name()?),
+            ContentsObject::FILE => ContentsSource::File(record.file_path()?),
             ContentsObject::URL => ContentsSource::Url(record.string()?),
             ContentsObject::LITERAL => ContentsSource::Literal(record.bytes()?.to_vec()),
             _ => return Err(damaged()),
@@ -664,7 +660,7 @@ impl FileObject {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{everything, name};
+    use crate::testing::{everything, name, path};
 
     /// The bytes of `object`.
     fn bytes(object: &FileObject) -> Vec<u8> {
@@ -701,8 +697,12 @@ mod tests {
             |o| o.put_contents(vec![ContentsObject::default()]),
             |o| o.put_contents(vec![ContentsObject::new(ContentsSource::Literal(Vec::new()))]),
             |o| o.put_contents(vec![ContentsObject::new(ContentsSource::Url(String::new()))]),
-            |o| o.put_contents(vec![ContentsObject::new(ContentsSource::File(name("f")))]),
-            |o| o.put_contents(vec![ContentsObject::new(ContentsSource::File(NameBuf::default()))]),
+            |o| o.put_contents(vec![ContentsObject::new(ContentsSource::File(path("f")))]),
+            |o| {
+                o.put_contents(vec![ContentsObject::new(ContentsSource::File(path(
+                    "Uapi16Manifest.d/f",
+                )))])
+            },
             |o| o.set_flag_hidden(Some(false)),
             |o| o.set_flag_hidden(Some(true)),
             |o| o.inode_mut().set_flag_no_dump(Some(false)),

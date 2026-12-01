@@ -286,7 +286,6 @@
 [["@root","{\"name\":\"x\",\"contents\":[{\"file\":\"/abs\"}]}","@trailer"],"contents",1,"x","file","manifest object 1: contents file reference: name has an empty component: '/abs'"]
 [["@root","{\"name\":\"x\",\"contents\":[{\"file\":\"a/../b\"}]}","@trailer"],"contents",1,"x","file","manifest object 1: contents file reference: name contains a '.' or '..' component: 'a/../b'"]
 [["@root","{\"name\":\"x\",\"contents\":[{\"file\":\"\"}]}","@trailer"],"contents",1,"x","file","manifest object 1: contents file reference: name is empty: ''"]
-[["@root","{\"name\":\"x\",\"contents\":[{\"file\":\"Uapi16Manifest\"}]}","@trailer"],"contents",1,"x","file","manifest object 1: contents file reference: name is reserved for the manifest: 'Uapi16Manifest'"]
 [["@root","{\"name\":\"x\",\"contents\":[{\"file\":\"a\\nb\"}]}","@trailer"],"contents",1,"x","file","manifest object 1: contents file reference: name contains a control character: 'a\\nb'"]
 [["@root","{\"name\":\"x\",\"contents\":[{\"file\":5}]}","@trailer"],"fieldType",1,"x","file","manifest field 'file' is not a string"]
 [["@root","{\"name\":\"x\",\"contents\":[{\"url\":\"ftp://example.com/x\"}]}","@trailer"],"contents",1,"x","url","manifest object 1: contents URL 'ftp://example.com/x' is not http or https"]

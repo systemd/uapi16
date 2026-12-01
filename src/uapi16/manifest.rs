@@ -1693,11 +1693,7 @@ mod tests {
             original_sha256: Some(crate::Sha256::digest(b"abc")),
             ..crate::ContentsObject::new(crate::ContentsSource::Literal(b"xyz".to_vec()))
         };
-        let root = crate::ContentsObject::new(crate::ContentsSource::File(crate::NameBuf::default()));
-        let contents = [
-            (literal, crate::Problem::Contradiction, crate::Field::Literal),
-            (root, crate::Problem::InvalidContents, crate::Field::File),
-        ];
+        let contents = [(literal, crate::Problem::Contradiction, crate::Field::Literal)];
         for (contents, problem, field) in contents {
             let mut refused = FileObject::new(testing::name("x"));
             refused.set_size(Some(3));

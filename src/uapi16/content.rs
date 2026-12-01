@@ -12,7 +12,7 @@ use crate::digest::Sha256Context;
 use crate::directory::PinnedDirectory;
 use crate::error::{DataProblem, Error, ErrorKind, Field, SourceProblem, UnsupportedData};
 use crate::object::{ContentsObject, ContentsSource, FileObject, InodeType};
-use crate::{Name, Sha256};
+use crate::{FilePath, Name, Sha256};
 
 /// How much a provider copies at a time. It is also the smallest piece a
 /// file is hashed in.
@@ -49,7 +49,7 @@ pub enum DataLocation<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ExternalFile<'a> {
-    pub(crate) name: &'a Name,
+    pub(crate) name: &'a FilePath,
     pub(crate) offset: u64,
     pub(crate) original_size: Option<u64>,
     pub(crate) original_sha256: Option<Sha256>,
@@ -65,9 +65,9 @@ enum DataExtent {
 }
 
 impl<'a> ExternalFile<'a> {
-    /// The name of the file: the one a contents object names, or else the
+    /// The path of the file: the one a contents object names, or else the
     /// object's own name.
-    pub fn name(&self) -> &'a Name {
+    pub fn name(&self) -> &'a FilePath {
         self.name
     }
 
@@ -88,7 +88,7 @@ impl<'a> ExternalFile<'a> {
 
     /// The file `name` an object has its data in, by way of the contents
     /// object `contents` if one names it.
-    fn new(name: &'a Name, contents: Option<&'a ContentsObject>) -> ExternalFile<'a> {
+    fn new(name: &'a FilePath, contents: Option<&'a ContentsObject>) -> ExternalFile<'a> {
         ExternalFile {
             name,
             offset: contents.map_or(0, |contents| contents.offset),
@@ -230,7 +230,7 @@ impl FileObject {
     /// that has none, with the file of its own name.
     fn unencoded_data(&self) -> Option<(DataLocation<'_>, Option<&ContentsObject>)> {
         if self.contents().is_empty() {
-            let implied = DataLocation::External(ExternalFile::new(self.name(), None));
+            let implied = DataLocation::External(ExternalFile::new(self.name().as_file_path(), None));
             return (self.inode_type() == InodeType::Regular).then_some((implied, None));
         }
         let mut file = None;
@@ -240,11 +240,11 @@ impl FileObject {
                     let data = self.data_in_literal(literal, contents.offset);
                     return Some((DataLocation::Literal(data), Some(contents)));
                 }
-                ContentsSource::File(name) => {
-                    file.get_or_insert((name.as_name(), contents));
+                ContentsSource::File(path) => {
+                    file.get_or_insert((path.as_file_path(), contents));
                 }
                 ContentsSource::Implied => {
-                    file.get_or_insert((self.name(), contents));
+                    file.get_or_insert((self.name().as_file_path(), contents));
                 }
                 ContentsSource::Url(_) => {}
             }
@@ -595,7 +595,7 @@ pub(crate) trait Directory {
 
     /// Opens the regular file `file` names, and returns it with its
     /// size.
-    fn open(&self, file: &Name) -> Result<(Self::File, u64), OpenError>;
+    fn open(&self, file: &FilePath) -> Result<(Self::File, u64), OpenError>;
 }
 
 /// Takes the data of file objects from the files next to the manifest,
@@ -1310,7 +1310,7 @@ mod tests {
     impl Directory for &Files {
         type File = Counted;
 
-        fn open(&self, file: &Name) -> Result<(Counted, u64), OpenError> {
+        fn open(&self, file: &FilePath) -> Result<(Counted, u64), OpenError> {
             let (data, len, trouble) = match self.entries.borrow().get(file.as_str()) {
                 Some(Entry::File(data)) => (Rc::clone(data), data.len() as u64, None),
                 Some(Entry::Changed { data, len }) => (Rc::clone(data), *len, None),

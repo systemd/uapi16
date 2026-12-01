@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! The names of file objects: [`Name`] borrows one, and [`NameBuf`] owns
-//! one.
+//! one. And the paths of the files next to a manifest that contents
+//! objects name: [`FilePath`] borrows one, and [`FilePathBuf`] owns one.
 //!
-//! The crate denies unsafe code. One of the exceptions is here: the cast
-//! that makes a `&Name` of a `&str`, in `Name::from_str_unchecked()`. The
+//! The crate denies unsafe code. One of the exceptions is here: the casts
+//! that make a `&Name` and a `&FilePath` of a `&str`, in
+//! `Name::from_str_unchecked()` and `FilePath::from_str_unchecked()`. The
 //! others are the modules ioctl and nss, and the module capi where the
 //! feature of that name is on.
 
@@ -105,7 +107,7 @@ pub struct Name(str);
 pub struct NameBuf(String);
 
 /// Why a string or the name of a file is not the name of a file object, see
-/// [`Name`].
+/// [`Name`], or a string not a [`FilePath`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum NameProblem {
@@ -155,9 +157,10 @@ impl fmt::Display for NameProblem {
 
 impl std::error::Error for NameProblem {}
 
-/// A string that is not the name of a file object. It is the error of
-/// [`NameBuf::new`] and of the conversions of a string into a [`NameBuf`].
-/// It says why the string is not a name, and hands the string back.
+/// A string that is not the name of a file object, or not a [`FilePath`].
+/// It is the error of [`NameBuf::new`] and [`FilePathBuf::new`], and of the
+/// conversions of a string into one of the two. It says why the string is
+/// none, and hands the string back.
 ///
 /// ```
 /// use uapi16::{NameBuf, NameProblem};
@@ -210,22 +213,42 @@ impl Name {
     /// Takes `name` as the name of a file object, if it is one, without a
     /// copy. If it is not, the error says why.
     pub fn new(name: &str) -> Result<&Name, NameProblem> {
-        if name.is_empty() {
-            return Err(NameProblem::Empty);
-        }
-        if name.len() > Name::MAX_LEN {
-            return Err(NameProblem::TooLong);
-        }
+        Name::check_len(name)?;
         if Name::is_reserved(name) {
             return Err(NameProblem::Reserved);
         }
+        Name::check_path(name)?;
+        Ok(Name::from_str_unchecked(name))
+    }
+
+    /// Checks that `path` is neither empty nor longer than a name may be.
+    fn check_len(path: &str) -> Result<(), NameProblem> {
+        if path.is_empty() {
+            return Err(NameProblem::Empty);
+        }
+        if path.len() > Name::MAX_LEN {
+            return Err(NameProblem::TooLong);
+        }
+        Ok(())
+    }
+
+    /// Checks the text and the components of `path`, the rules that a name
+    /// and a [`FilePath`] both follow.
+    fn check_path(path: &str) -> Result<(), NameProblem> {
         // The separator is neither a control character nor a noncharacter,
         // so the text of the components is checked all at once.
-        Name::check_text(name)?;
-        for component in name.as_bytes().split(|&b| b == SEPARATOR_BYTE) {
+        Name::check_text(path)?;
+        for component in path.as_bytes().split(|&b| b == SEPARATOR_BYTE) {
             Name::check_component(component)?;
         }
-        Ok(Name::from_str_unchecked(name))
+        Ok(())
+    }
+
+    /// The file of this name next to a manifest, where a file object that
+    /// names no other one has its data. Every name is the path of one,
+    /// but the root's empty name, which no file has.
+    pub(crate) fn as_file_path(&self) -> &FilePath {
+        FilePath::from_str_unchecked(&self.0)
     }
 
     /// The string `name` as a name. Nothing is checked: the caller knows
@@ -668,6 +691,192 @@ impl TryFrom<&str> for NameBuf {
 
     fn try_from(name: &str) -> Result<NameBuf, NameError> {
         NameBuf::new(name)
+    }
+}
+
+/// The path of a file next to a manifest, relative to its directory, as
+/// the `file` of a contents object gives it.
+///
+/// A path follows the rules of a [`Name`] but one: its first component can
+/// be `Uapi16Manifest` or begin with `Uapi16Manifest.`, as the name of a
+/// file that belongs to the manifest does. Such a file can hold the data
+/// of file objects. So a path leads to a file below the directory of the
+/// manifest, and never out of it.
+///
+/// A `FilePath` is used behind a reference, as a `Name` is: a `&FilePath`
+/// borrows a path, and a [`FilePathBuf`] owns one.
+///
+/// ```
+/// use uapi16::{FilePath, Name, NameProblem};
+///
+/// let path = FilePath::new("Uapi16Manifest.d/blob")?;
+/// assert_eq!(path, "Uapi16Manifest.d/blob");
+/// assert_eq!(Name::new("Uapi16Manifest.d/blob"), Err(NameProblem::Reserved));
+/// assert_eq!(FilePath::new("../blob"), Err(NameProblem::ContainsDotComponent));
+/// assert_eq!(FilePath::new(""), Err(NameProblem::Empty));
+/// # Ok::<(), NameProblem>(())
+/// ```
+#[derive(PartialEq, Eq, Hash)]
+#[repr(transparent)]
+pub struct FilePath(str);
+
+/// The path of a file next to a manifest, owned. It is a [`FilePath`]
+/// wherever one is borrowed, and has its methods.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct FilePathBuf(String);
+
+impl FilePath {
+    /// Takes `path` as the path of a file next to a manifest, if it is one,
+    /// without a copy. If it is not, the error says why.
+    pub fn new(path: &str) -> Result<&FilePath, NameProblem> {
+        Name::check_len(path)?;
+        Name::check_path(path)?;
+        Ok(FilePath::from_str_unchecked(path))
+    }
+
+    /// The string `path` as a path. Nothing is checked: the caller knows
+    /// that it is a path, or the empty name of the root.
+    #[allow(unsafe_code)]
+    const fn from_str_unchecked(path: &str) -> &FilePath {
+        // SAFETY: `FilePath` is `#[repr(transparent)]` over `str`, so the
+        // two have the same layout, and a pointer to either carries the
+        // same length. The pointer comes from a reference, so it is valid
+        // for reads for as long as that reference is. The reference made of
+        // it is shared as well, and has the lifetime of the argument by the
+        // signature of this function. No unsafe code relies on a `FilePath`
+        // being a valid path, so a string that is none makes a wrong path
+        // and nothing worse.
+        unsafe { &*(path as *const str as *const FilePath) }
+    }
+
+    /// The path as a string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FilePathBuf {
+    /// Takes `path` as the path of a file next to a manifest, if it is one.
+    /// A `String` is taken as it is. If it is not a path, the error says why
+    /// and hands the string back.
+    pub fn new(path: impl Into<String>) -> Result<FilePathBuf, NameError> {
+        let path = path.into();
+        match FilePath::new(&path) {
+            Ok(_) => Ok(FilePathBuf(path)),
+            Err(problem) => Err(NameError { name: path, problem }),
+        }
+    }
+
+    /// The path, borrowed.
+    pub fn as_file_path(&self) -> &FilePath {
+        FilePath::from_str_unchecked(&self.0)
+    }
+}
+
+equal_to_strings!(FilePath, str);
+equal_to_strings!(FilePathBuf, str);
+equal_to_strings!(FilePathBuf, &str);
+
+impl Deref for FilePathBuf {
+    type Target = FilePath;
+
+    fn deref(&self) -> &FilePath {
+        self.as_file_path()
+    }
+}
+
+impl Borrow<FilePath> for FilePathBuf {
+    fn borrow(&self) -> &FilePath {
+        self.as_file_path()
+    }
+}
+
+impl ToOwned for FilePath {
+    type Owned = FilePathBuf;
+
+    fn to_owned(&self) -> FilePathBuf {
+        FilePathBuf(self.0.to_owned())
+    }
+}
+
+impl AsRef<str> for FilePath {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for FilePathBuf {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&FilePath> for FilePathBuf {
+    fn from(path: &FilePath) -> FilePathBuf {
+        path.to_owned()
+    }
+}
+
+impl From<FilePathBuf> for String {
+    fn from(path: FilePathBuf) -> String {
+        path.0
+    }
+}
+
+impl fmt::Display for FilePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(self.as_str())
+    }
+}
+
+impl fmt::Display for FilePathBuf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self.as_file_path(), f)
+    }
+}
+
+// Both forms print the same, as both forms of a name do.
+impl fmt::Debug for FilePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("FilePath").field(&self.as_str()).finish()
+    }
+}
+
+impl fmt::Debug for FilePathBuf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_file_path(), f)
+    }
+}
+
+impl<'a> TryFrom<&'a str> for &'a FilePath {
+    type Error = NameProblem;
+
+    fn try_from(path: &'a str) -> Result<&'a FilePath, NameProblem> {
+        FilePath::new(path)
+    }
+}
+
+impl FromStr for FilePathBuf {
+    type Err = NameError;
+
+    fn from_str(path: &str) -> Result<FilePathBuf, NameError> {
+        FilePathBuf::new(path)
+    }
+}
+
+impl TryFrom<String> for FilePathBuf {
+    type Error = NameError;
+
+    fn try_from(path: String) -> Result<FilePathBuf, NameError> {
+        FilePathBuf::new(path)
+    }
+}
+
+impl TryFrom<&str> for FilePathBuf {
+    type Error = NameError;
+
+    fn try_from(path: &str) -> Result<FilePathBuf, NameError> {
+        FilePathBuf::new(path)
     }
 }
 
@@ -1478,5 +1687,43 @@ mod tests {
                 assert_eq!(joined, Err(NameProblem::NotUtf8), "{:?} {:?}", parent, bytes);
             }
         }
+    }
+
+    /// A path follows the rules of a name but the reservation of the
+    /// manifest, and is refused for the same reasons otherwise. Every name
+    /// is one.
+    #[test]
+    fn file_paths() {
+        for path in [
+            "a",
+            "a/b",
+            "Uapi16Manifest",
+            "Uapi16Manifest.d/blob",
+            "Uapi16Manifest/x",
+        ] {
+            assert_eq!(FilePath::new(path).unwrap(), path);
+            assert_eq!(FilePathBuf::new(path).unwrap(), path);
+            assert_eq!(path.parse::<FilePathBuf>().unwrap().as_file_path().as_str(), path);
+        }
+        let long = "a".repeat(Name::MAX_LEN + 1);
+        for path in [
+            "",
+            "/a",
+            "a/",
+            "a//b",
+            ".",
+            "a/../b",
+            "a\x01",
+            "a\u{fffe}",
+            long.as_str(),
+        ] {
+            let problem = Name::new(path).unwrap_err();
+            assert_eq!(FilePath::new(path), Err(problem), "{:?}", path);
+            let error = FilePathBuf::new(path.to_owned()).unwrap_err();
+            assert_eq!((error.name_problem(), error.as_str()), (problem, path));
+        }
+        let name = Name::new("a/b").unwrap();
+        assert_eq!(name.as_file_path(), "a/b");
+        assert_eq!(format!("{:?}", FilePathBuf::new("a").unwrap()), r#"FilePath("a")"#);
     }
 }

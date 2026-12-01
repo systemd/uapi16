@@ -813,7 +813,7 @@ mod tests {
     use crate::object::{ContentsObject, ContentsSource, Mode};
     use crate::sort::Limits as SortLimits;
     use crate::sys::ScratchFile;
-    use crate::testing::{name, read_whole, write_whole, OpenFile, TempDir, Whole};
+    use crate::testing::{name, path, read_whole, write_whole, OpenFile, TempDir, Whole};
     use crate::tree::{DeviceNumber, Identity, MountId, Timestamp};
     use crate::{MAX_RECORD_SIZE, RECORD_SEPARATOR};
     use rustix::fs::FileType;
@@ -1750,7 +1750,7 @@ mod tests {
                 |o| {
                     o.put_contents(vec![ContentsObject {
                         http_headers: vec![("A".into(), "b".into())],
-                        ..ContentsObject::new(ContentsSource::File(name("a")))
+                        ..ContentsObject::new(ContentsSource::File(path("a")))
                     }]);
                 },
                 Problem::InvalidContents,
@@ -1797,23 +1797,16 @@ mod tests {
         }
         // A literal that is not the data its hash is of, and a contents
         // object that refers to the root.
-        let contents: [(Give, Problem, Field); 2] = [
-            (
-                |o| {
-                    o.put_contents(vec![ContentsObject {
-                        original_sha256: Some(Sha256::digest(b"abc")),
-                        ..ContentsObject::new(ContentsSource::Literal(b"xyz".to_vec()))
-                    }]);
-                },
-                Problem::Contradiction,
-                Field::Literal,
-            ),
-            (
-                |o| o.put_contents(vec![ContentsObject::new(ContentsSource::File(NameBuf::default()))]),
-                Problem::InvalidContents,
-                Field::File,
-            ),
-        ];
+        let contents: [(Give, Problem, Field); 1] = [(
+            |o| {
+                o.put_contents(vec![ContentsObject {
+                    original_sha256: Some(Sha256::digest(b"abc")),
+                    ..ContentsObject::new(ContentsSource::Literal(b"xyz".to_vec()))
+                }]);
+            },
+            Problem::Contradiction,
+            Field::Literal,
+        )];
         for (give, problem, field) in contents {
             let Add::Given(mut object) = given("refused", 0) else {
                 unreachable!()

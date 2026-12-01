@@ -99,7 +99,7 @@ use crate::name::NamePair;
 use crate::reader::Object as Record;
 use crate::sys::NewFile;
 use crate::{
-    AddFlags, ContentsObject, ContentsSource, DataCheck, DataLocation, FatSerial, Features, FileObject,
+    AddFlags, ContentsObject, ContentsSource, DataCheck, DataLocation, FatSerial, Features, FileObject, FilePath,
     FileSystemIdentity, InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter, Mode, Name,
     NameProblem, Order, PinnedDirectory, Reader, RootObject, Sha256, Sha256Context, SignatureObject, Uuid,
     ValidityWindow, Writer,
@@ -323,7 +323,9 @@ enum uapi16_name_problem_t {
     /// It is longer than 4095 bytes.
     UAPI16_NAME_PROBLEM_TOO_LONG = 3,
     /// Its first component is Uapi16Manifest or begins with
-    /// Uapi16Manifest., which the specification reserves.
+    /// Uapi16Manifest., which the specification reserves for the manifest
+    /// and what belongs to it. No file object has such a name, but the
+    /// file a contents object names can.
     UAPI16_NAME_PROBLEM_RESERVED = 4,
     /// It has a control character: ASCII 0 to 31 or 127.
     UAPI16_NAME_PROBLEM_CONTROL_CHARACTER = 5,
@@ -1372,6 +1374,16 @@ impl Name {
             return Ok(Name::ROOT);
         }
         Name::new(text).map_err(uapi16_error::bad_name)
+    }
+}
+
+impl FilePath {
+    /// The path a caller in C passes as `text`: that of a file next to the
+    /// manifest.
+    fn of_text(text: Text<'_>) -> Result<&FilePath, uapi16_error> {
+        let text = text.get()?.to_str();
+        let text = text.map_err(|_| uapi16_error::bad_name(NameProblem::NotUtf8))?;
+        FilePath::new(text).map_err(uapi16_error::bad_name)
     }
 }
 
@@ -3250,16 +3262,13 @@ impl uapi16_contents_object {
         let Some(file) = file.optional() else {
             return self.set_source(ContentsSource::Implied);
         };
-        let file = Name::of_text(file)?;
-        if file.is_root() {
-            return Err(uapi16_error::bad_name(NameProblem::Empty));
-        }
+        let file = FilePath::of_text(file)?;
         self.set_source(ContentsSource::File(file.to_owned()))
     }
 
     /// What uapi16_contents_object_file() stores.
     fn file(&self) -> Result<*const c_char, uapi16_error> {
-        Texts::stored(&self.texts.file, self.contents()?.file().map(Name::as_str))
+        Texts::stored(&self.texts.file, self.contents()?.file().map(FilePath::as_str))
     }
 
     /// What uapi16_contents_object_set_url() does.
@@ -5786,10 +5795,11 @@ unsafe extern "C" fn uapi16_contents_object_free(c: *mut uapi16_contents_object)
 /// of the place the object named. `file` is a path relative to the
 /// directory of the manifest, which follows the rules of the name of a file
 /// object: UTF-8 of 1 to 4095 bytes without control characters and without
-/// Unicode noncharacters, components separated by single slashes, none of
-/// them empty, "." or "..", and a first component that is not
-/// "Uapi16Manifest" and does not begin with "Uapi16Manifest.". So it never
-/// leads out of that directory. One that breaks a rule fails with
+/// Unicode noncharacters, and components separated by single slashes, none
+/// of them empty, "." or "..". So it never leads out of that directory. Its
+/// first component can be "Uapi16Manifest" or begin with "Uapi16Manifest.",
+/// which no name of a file object can: such a file belongs to the manifest,
+/// and can hold the data of file objects. One that breaks a rule fails with
 /// UAPI16_ERROR_INVALID_ARGUMENT, and uapi16_error_name_problem() says
 /// which. A `file` of NULL names no place: the data is in the file of the
 /// file object's own name then.
@@ -6686,8 +6696,8 @@ unsafe extern "C" fn uapi16_error_free(e: *mut uapi16_error) -> *mut uapi16_erro
 mod tests {
     use super::*;
     use crate::testing::TempDir;
-    use crate::NameBuf;
     use crate::Validity;
+    use crate::{FilePathBuf, NameBuf};
     use std::fs;
     use std::io::Seek;
     use std::mem::MaybeUninit;
@@ -8552,7 +8562,7 @@ mod tests {
         // A manifest can say how long that file is. A file of another size,
         // shorter or longer, is not the one it means.
         let mut sized = object(c"sized");
-        let mut contents = ContentsObject::new(ContentsSource::File(Name::new("blobs/1").unwrap().to_owned()));
+        let mut contents = ContentsObject::new(ContentsSource::File(FilePathBuf::new("blobs/1").unwrap()));
         for (original_size, fits) in [(10, true), (11, false), (9, false)] {
             contents.set_original_size(Some(original_size));
             sized.file_mut().unwrap().set_contents(vec![contents.clone()]);

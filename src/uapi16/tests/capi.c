@@ -1666,14 +1666,17 @@ static void test_names(void) {
         too_long[sizeof(too_long) - 1] = 0;
 
         /* A name that is none is refused for the rule it breaks: as the
-         * name of a new file object, as another name for one, and as the
-         * name of the file its data is in. The object stays as it was. */
+         * name of a new file object, as another name for one, and, but for
+         * the reservation of the manifest, as the name of the file its data
+         * is in. The object stays as it was. */
         for (size_t i = 0; i < ELEMENTSOF(no_names); i++) {
                 const char *no = no_names[i].name;
+                bool no_path = no_names[i].problem != UAPI16_NAME_PROBLEM_RESERVED;
 
                 check_eq(uapi16_file_object_new(no, &no_object, NULL), -EINVAL);
                 check_eq(uapi16_file_object_set_name(named, no, NULL), -EINVAL);
-                check_eq(uapi16_contents_object_set_file(contents, no, NULL), -EINVAL);
+                if (no_path)
+                        check_eq(uapi16_contents_object_set_file(contents, no, NULL), -EINVAL);
 
                 r = uapi16_file_object_new(no, &no_object, &e);
                 check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_NAME);
@@ -1686,15 +1689,28 @@ static void test_names(void) {
                 check_eq(uapi16_error_name_problem(e), no_names[i].problem);
                 e = uapi16_error_free(e);
 
-                r = uapi16_contents_object_set_file(contents, no, &e);
-                check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_NAME);
-                check_eq(uapi16_error_name_problem(e), no_names[i].problem);
-                e = uapi16_error_free(e);
+                if (no_path) {
+                        r = uapi16_contents_object_set_file(contents, no, &e);
+                        check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_NAME);
+                        check_eq(uapi16_error_name_problem(e), no_names[i].problem);
+                        e = uapi16_error_free(e);
+                }
 
                 check(!no_object);
                 check_str(name_of(named), "named");
                 check_str(file_of(contents), "blob");
         }
+
+        /* A file that belongs to the manifest can hold the data of a file
+         * object, although no file object can have its name. */
+        for (size_t i = 0; i < ELEMENTSOF(no_names); i++) {
+                if (no_names[i].problem != UAPI16_NAME_PROBLEM_RESERVED)
+                        continue;
+                check_eq(uapi16_contents_object_set_file(contents, no_names[i].name, &e), 0);
+                check_str(file_of(contents), no_names[i].name);
+        }
+        check_eq(uapi16_contents_object_set_file(contents, "blob", &e), 0);
+        check(!e);
 
         /* The empty name is the name of the root. No file has its data in
          * a file of that name, which is refused as a name that is empty. */

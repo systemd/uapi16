@@ -28,8 +28,8 @@ use crate::object::{
 };
 use crate::strict::{FieldTable, Key, Members, Skip, Strict};
 use crate::{
-    Features, Name, NameBuf, Order, Sha256, MAX_CONTENTS, MEDIA_TYPE, SIGNATURE_MEDIA_TYPE, TRAILER_MEDIA_TYPE,
-    USER_NAMESPACE,
+    Features, FilePath, Name, NameBuf, Order, Sha256, MAX_CONTENTS, MEDIA_TYPE, SIGNATURE_MEDIA_TYPE,
+    TRAILER_MEDIA_TYPE, USER_NAMESPACE,
 };
 
 /// The user and group ID that is -1 as an unsigned 32-bit integer,
@@ -1916,10 +1916,10 @@ impl<'a> Part<'a> for ContentsElement {
             match field {
                 Field::File => {
                     if let Some(file) = decoder.string(field, value) {
-                        let name = Name::new(file.as_ref())
+                        let path = FilePath::new(file.as_ref())
                             .map_err(|reason| Error::invalid_file_reference(subject, reason, &file));
-                        if let Some(name) = decoder.note_err(name) {
-                            contents.source = ContentsSource::File(name.to_owned());
+                        if let Some(path) = decoder.note_err(path) {
+                            contents.source = ContentsSource::File(path.to_owned());
                             places += 1;
                         }
                     }
@@ -2123,7 +2123,7 @@ mod tests {
     use super::*;
     use crate::error::ErrorKind;
     use crate::testing::{read_whole, sequence, EMPTY, HELLO, MAX_NESTING, ROOT, SIGNATURE, TRAILER, WORLD};
-    use crate::NameProblem;
+    use crate::{FilePathBuf, NameProblem};
 
     /// The file object of `record`, the record after the root file object.
     fn object(record: &str) -> FileObject {
@@ -2181,7 +2181,7 @@ mod tests {
         assert_eq!(o.sha256(), HELLO.parse().ok());
         assert_eq!(o.contents().len(), 2);
         assert_eq!(o.contents()[0].url(), Some("https://example.com/x"));
-        assert_eq!(o.contents()[1].file().map(Name::as_str), Some("blob"));
+        assert_eq!(o.contents()[1].file().map(FilePath::as_str), Some("blob"));
         assert_eq!((o.contents()[1].offset, o.contents()[1].original_size), (2, Some(7)));
         assert_eq!(o.contents()[1].original_sha256, WORLD.parse().ok());
         assert_eq!((o.validity().since_usec, o.validity().until_usec), (10, Some(20)));
@@ -2507,12 +2507,13 @@ mod tests {
             e.to_string(),
             "manifest object 1: name is reserved for the manifest: 'Uapi16Manifest/x'"
         );
-        // A contents object that refers to its file by what is not a name
-        // says why it is not one.
+        // A contents object that refers to its file by what is not a path
+        // says why it is not one. A file that belongs to the manifest is
+        // one, which no file object can be.
         for (file, reason) in [
             ("../x", NameProblem::ContainsDotComponent),
             ("a//b", NameProblem::EmptyComponent),
-            ("Uapi16Manifest.sig", NameProblem::Reserved),
+            ("", NameProblem::Empty),
         ] {
             let e = refused(&format!(r#"{{"name":"x","contents":[{{"file":"{}"}}]}}"#, file));
             assert_eq!(e.kind(), ErrorKind::Manifest(Problem::InvalidContents), "{}", file);
@@ -2523,6 +2524,8 @@ mod tests {
                 file
             );
         }
+        let object = object(r#"{"name":"x","contents":[{"file":"Uapi16Manifest.d/x"}]}"#);
+        assert_eq!(object.contents()[0].file().unwrap(), "Uapi16Manifest.d/x");
     }
 
     /// A `readOnly` the reader filled in is not one the object has: the
@@ -2596,7 +2599,7 @@ mod tests {
         );
         let mut beyond = hello();
         beyond.offset = 7;
-        let mut headers = ContentsObject::new(ContentsSource::File(NameBuf::new("a").unwrap()));
+        let mut headers = ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
         headers.http_headers = vec![("A".to_string(), "b".to_string())];
         let mut empty = file(Some(3), hello());
         empty.put_contents(Vec::new());
@@ -2636,7 +2639,7 @@ mod tests {
     #[test]
     fn set_contents_with_an_offset_beyond_the_data() {
         let file = |offset: u64, original_size: u64| {
-            let mut contents = ContentsObject::new(ContentsSource::File(NameBuf::new("a").unwrap()));
+            let mut contents = ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
             contents.set_offset(offset);
             contents.set_original_size(Some(original_size));
             contents
@@ -2649,7 +2652,7 @@ mod tests {
         encoded.set_encoding(Some("gzip".to_string()));
         encoded.set_original_size(Some(3));
         encoded.set_offset(4);
-        let whole = ContentsObject::new(ContentsSource::File(NameBuf::new("a").unwrap()));
+        let whole = ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
         for (size, contents) in [
             (None, vec![file(6, 5)]),
             (Some(1), vec![file(6, 5)]),
@@ -2681,7 +2684,7 @@ mod tests {
     #[test]
     fn filled_in_again() {
         let hash = Sha256::digest(b"hello");
-        let mut whole = ContentsObject::new(ContentsSource::File(NameBuf::new("blob").unwrap()));
+        let mut whole = ContentsObject::new(ContentsSource::File(FilePathBuf::new("blob").unwrap()));
         whole.set_original_size(Some(5));
         whole.set_original_sha256(Some(hash));
         let mut object = FileObject::new(NameBuf::new("x").unwrap());
@@ -3065,7 +3068,7 @@ mod tests {
         let hello: Option<Sha256> = HELLO.parse().ok();
         let world: Option<Sha256> = WORLD.parse().ok();
         let literal = || ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()));
-        let file = || ContentsObject::new(ContentsSource::File(NameBuf::new("a").unwrap()));
+        let file = || ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
         let set = |size: Option<u64>, sha256: Option<Sha256>, contents: Vec<ContentsObject>| {
             let mut object = FileObject::new(NameBuf::new("x").unwrap());
             object.set_size(size);
@@ -3249,14 +3252,6 @@ mod tests {
                 },
                 Field::HttpHeaders,
             ),
-            (
-                r#"{"name":"x","contents":[{"file":"","originalSize":5}]}"#,
-                ContentsObject {
-                    original_size: Some(5),
-                    ..ContentsObject::new(ContentsSource::File(NameBuf::default()))
-                },
-                Field::File,
-            ),
         ] {
             let e = refused(record);
             assert_eq!(
@@ -3334,7 +3329,7 @@ mod tests {
             );
         }
         assert_eq!(
-            contents(r#"{"file":"data/y.bin"}"#).file().map(Name::as_str),
+            contents(r#"{"file":"data/y.bin"}"#).file().map(FilePath::as_str),
             Some("data/y.bin")
         );
         for url in ["https://example.com/x", "http://example.com/x", "https://"] {
