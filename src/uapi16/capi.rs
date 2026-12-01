@@ -5017,8 +5017,8 @@ unsafe extern "C" fn uapi16_file_object_set_mode(o: *mut uapi16_file_object, st_
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_mode(o: *const uapi16_file_object, ret: *mut u32) -> c_int {
     // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid
-    // for the write of what is stored there.
+    // changes during the call, and `ret` is NULL or valid for the write of
+    // what is stored there.
     unsafe {
         uapi16_file_object::read(o, ret, |object| {
             object.inode()?.mode().map(Mode::bits).ok_or_else(uapi16_error::absent)
@@ -5040,8 +5040,8 @@ unsafe extern "C" fn uapi16_file_object_set_uid(o: *mut uapi16_file_object, uid:
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_uid(o: *const uapi16_file_object, ret: *mut u32) -> c_int {
     // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid
-    // for the write of what is stored there.
+    // changes during the call, and `ret` is NULL or valid for the write of
+    // what is stored there.
     unsafe { uapi16_file_object::read(o, ret, |object| object.inode()?.uid().ok_or_else(uapi16_error::absent)) }
 }
 
@@ -5059,8 +5059,8 @@ unsafe extern "C" fn uapi16_file_object_set_gid(o: *mut uapi16_file_object, gid:
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_gid(o: *const uapi16_file_object, ret: *mut u32) -> c_int {
     // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid
-    // for the write of what is stored there.
+    // changes during the call, and `ret` is NULL or valid for the write of
+    // what is stored there.
     unsafe { uapi16_file_object::read(o, ret, |object| object.inode()?.gid().ok_or_else(uapi16_error::absent)) }
 }
 
@@ -5128,8 +5128,8 @@ unsafe extern "C" fn uapi16_file_object_set_mtime_nsec(o: *mut uapi16_file_objec
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_mtime_nsec(o: *const uapi16_file_object, ret: *mut u64) -> c_int {
     // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid
-    // for the write of what is stored there.
+    // changes during the call, and `ret` is NULL or valid for the write of
+    // what is stored there.
     unsafe {
         uapi16_file_object::read(o, ret, |object| {
             object.inode()?.mtime_nsec().ok_or_else(uapi16_error::absent)
@@ -5156,8 +5156,8 @@ unsafe extern "C" fn uapi16_file_object_set_size(o: *mut uapi16_file_object, siz
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_size(o: *const uapi16_file_object, ret: *mut u64) -> c_int {
     // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid
-    // for the write of what is stored there.
+    // changes during the call, and `ret` is NULL or valid for the write of
+    // what is stored there.
     unsafe { uapi16_file_object::read(o, ret, |object| object.file()?.size().ok_or_else(uapi16_error::absent)) }
 }
 
@@ -5191,8 +5191,8 @@ unsafe extern "C" fn uapi16_file_object_sha256(
     ret: *mut uapi16_sha256_digest_t,
 ) -> c_int {
     // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid
-    // for the write of what is stored there.
+    // changes during the call, and `ret` is NULL or valid for the write of
+    // what is stored there.
     unsafe {
         uapi16_file_object::read(o, ret.cast::<[u8; UAPI16_SHA256_SIZE]>(), |object| {
             object
@@ -5218,8 +5218,8 @@ unsafe extern "C" fn uapi16_file_object_set_major(o: *mut uapi16_file_object, ma
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_major(o: *const uapi16_file_object, ret: *mut u64) -> c_int {
     // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid
-    // for the write of what is stored there.
+    // changes during the call, and `ret` is NULL or valid for the write of
+    // what is stored there.
     unsafe { uapi16_file_object::read(o, ret, |object| object.file()?.major().ok_or_else(uapi16_error::absent)) }
 }
 
@@ -5237,8 +5237,8 @@ unsafe extern "C" fn uapi16_file_object_set_minor(o: *mut uapi16_file_object, mi
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_minor(o: *const uapi16_file_object, ret: *mut u64) -> c_int {
     // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid
-    // for the write of what is stored there.
+    // changes during the call, and `ret` is NULL or valid for the write of
+    // what is stored there.
     unsafe { uapi16_file_object::read(o, ret, |object| object.file()?.minor().ok_or_else(uapi16_error::absent)) }
 }
 
@@ -5269,8 +5269,8 @@ unsafe extern "C" fn uapi16_file_object_inode_token(
     ret: *mut uapi16_inode_token_t,
 ) -> c_int {
     // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid
-    // for the write of what is stored there.
+    // changes during the call, and `ret` is NULL or valid for the write of
+    // what is stored there.
     unsafe {
         uapi16_file_object::read(o, ret, |object| {
             let token = object.file()?.inode_token().map(NonZeroU64::get);
@@ -5319,8 +5319,8 @@ unsafe extern "C" fn uapi16_file_object_add_user_xattr(
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_user_xattrs(o: *const uapi16_file_object, ret_count: *mut usize) -> c_int {
     // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret_count` is NULL or valid
-    // for the write of what is stored there.
+    // changes during the call, and `ret_count` is NULL or valid for the write
+    // of what is stored there.
     unsafe { uapi16_file_object::read(o, ret_count, |object| object.user_xattrs()) }
 }
 
@@ -5483,8 +5483,8 @@ unsafe extern "C" fn uapi16_file_object_set_contents(
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_contents(o: *const uapi16_file_object, ret_count: *mut usize) -> c_int {
     // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret_count` is NULL or valid
-    // for the write of what is stored there.
+    // changes during the call, and `ret_count` is NULL or valid for the write
+    // of what is stored there.
     unsafe { uapi16_file_object::read(o, ret_count, uapi16_file_object::contents_count) }
 }
 
@@ -5600,8 +5600,8 @@ unsafe extern "C" fn uapi16_file_object_set_fs_uuid(o: *mut uapi16_file_object, 
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_fs_uuid(o: *const uapi16_file_object, ret: *mut uapi16_uuid_t) -> c_int {
     // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid
-    // for the write of what is stored there.
+    // changes during the call, and `ret` is NULL or valid for the write of
+    // what is stored there.
     unsafe {
         uapi16_file_object::read(o, ret.cast::<[u8; UAPI16_UUID_SIZE]>(), |object| {
             object
@@ -5634,8 +5634,8 @@ unsafe extern "C" fn uapi16_file_object_set_fat_serial(o: *mut uapi16_file_objec
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_fat_serial(o: *const uapi16_file_object, ret: *mut u32) -> c_int {
     // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid
-    // for the write of what is stored there.
+    // changes during the call, and `ret` is NULL or valid for the write of
+    // what is stored there.
     unsafe {
         uapi16_file_object::read(o, ret, |object| {
             object
@@ -6693,7 +6693,6 @@ mod tests {
     use std::mem::MaybeUninit;
     use std::os::fd::AsRawFd;
 
-    /// The descriptor of `file` as a caller in C passes it.
     impl Process {
         /// A process that is not the one that is running. None where
         /// nothing tells the one that is running from another, as under
@@ -6706,6 +6705,7 @@ mod tests {
         }
     }
 
+    /// The descriptor of `file` as a caller in C passes it.
     fn descriptor(file: &File) -> Descriptor<'_> {
         Descriptor(file.as_raw_fd(), PhantomData)
     }
