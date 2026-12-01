@@ -145,6 +145,7 @@ int main(int argc, char *argv[]) {
         _cleanup_(uapi16_manifest_report_freep)
                 uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *error = NULL;
+        uint64_t files, directories, others;
         int r;
 
         if (argc != 3) {
@@ -199,9 +200,16 @@ int main(int argc, char *argv[]) {
                 return 1;
         }
 
-        printf("%" PRIu64 " records\n",
-               uapi16_manifest_report_files(report) +
-                               uapi16_manifest_report_directories(report) +
-                               uapi16_manifest_report_others(report));
+        r = uapi16_manifest_report_files(report, &files);
+        if (r >= 0)
+                r = uapi16_manifest_report_directories(report, &directories);
+        if (r >= 0)
+                r = uapi16_manifest_report_others(report, &others);
+        if (r < 0) {
+                fprintf(stderr, "report: %s\n", strerror(-r));
+                return 1;
+        }
+
+        printf("%" PRIu64 " records\n", files + directories + others);
         return 0;
 }

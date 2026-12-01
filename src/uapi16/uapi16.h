@@ -76,18 +76,22 @@
  *   calls.
  *
  * - After fork(), the child can't use the objects of its parent: a
- *   function that can fail fails with -ECHILD there.
+ *   function that can fail fails with -ECHILD there, and one that can't,
+ *   such as uapi16_reader_has_feature(), answers as in the parent. Reports
+ *   and errors are the exception: the child reads them as the parent does.
  *
  * - The library installs no signal handlers and changes no signal masks.
  *   A system call that a signal interrupts is made again. SIGPIPE behaves
  *   as with write(2).
  *
  * - A call that is not valid fails with -EINVAL: one with an object, a set
- *   or a string that is NULL, with no `ret` for an object other than a
- *   report, with a `reterr` that points to anything but NULL, or with a
- *   flag or an order that is unknown. A string that is NULL is valid where
- *   a call says what NULL does: the file and the encoding of a contents
- *   object. If memory runs out or the library panics, the process aborts.
+ *   or a string that is NULL, with no place for what it stores, with a
+ *   `reterr` that points to anything but NULL, or with a flag or an order
+ *   that is unknown. A string that is NULL is valid where a call says what
+ *   NULL does: the file and the encoding of a contents object. A place
+ *   that is NULL is valid for a report, which the caller does not want
+ *   then, and for the size uapi16_data_check_finish() stores. If memory
+ *   runs out or the library panics, the process aborts.
  *
  * - A call is checked in this order: what it is given first, which fails
  *   with -EINVAL, -E2BIG or -EBADF, then the process it is made in, which
@@ -132,7 +136,7 @@
  *   clear the rest of the set, drop what doesn't fit, and return 0.
  *
  * - A getter of a field that an object does not have fails with -ENODATA
- *   and stores nothing, or returns NULL for a string.
+ *   and stores nothing.
  *
  * - A file object that no thread changes can be read from any thread, and
  *   several threads can open files from one uapi16_directory at the same
@@ -377,9 +381,8 @@ enum uapi16_order_t
  {
         /**
          * No order. With options that have it, uapi16_writer_begin() writes a
-         * manifest that declares none, and uapi16_reader_order() returns it
-         * for such a manifest. The functions that sort refuse options that
-         * have it.
+         * manifest that declares none, for which uapi16_reader_order() fails
+         * with -ENODATA. The functions that sort refuse options that have it.
          */
         UAPI16_ORDER_NONE = 0,
         /**
@@ -617,7 +620,9 @@ enum uapi16_read_only_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
         /**
-         * The object does not say.
+         * The object does not say. uapi16_file_object_set_read_only() takes
+         * the field away with it, and uapi16_file_object_read_only() fails
+         * with -ENODATA for an object that does not say.
          */
         UAPI16_READ_ONLY_UNSTATED = 0,
         /**
@@ -787,13 +792,12 @@ typedef uint64_t uapi16_directory_flag_t;
  *
  * A setter stores what it is given and checks the call alone, as a setter
  * of a file object does, and a writer checks the contents objects with the
- * file object they belong to. A getter of a number that the object does
- * not have fails with -ENODATA and stores nothing, and a getter of a
- * string returns NULL for it. What a reader filled in reads like any other
- * value: the sizes and the hashes that follow from other fields. A setter
- * of the place, the encoding, a size or a hash takes those away, as they
- * may no longer follow. A setter says what takes its field away, where the
- * object can do without it.
+ * file object they belong to. A getter of a field that the object does not
+ * have fails with -ENODATA and stores nothing. What a reader filled in
+ * reads like any other value: the sizes and the hashes that follow from
+ * other fields. A setter of the place, the encoding, a size or a hash
+ * takes those away, as they may no longer follow. A setter says what takes
+ * its field away, where the object can do without it.
  *
  * The object keeps a copy of every string and of all bytes it is given.
  */
@@ -838,13 +842,12 @@ typedef struct uapi16_error uapi16_error;
  * no token and no DOS attributes.
  *
  * A setter stores what it is given and checks the call alone. A writer
- * checks the object when it gets it. A getter of a number that the object
- * does not have fails with -ENODATA and stores nothing, and a getter of a
- * string returns NULL for it. What a reader filled in reads like any other
- * value: a size and a hash that follow from other fields, and a flag that
- * is cleared, a file that is not read-only and extended attributes there
- * are none of, where the features of the manifest say so. A writer leaves
- * these out again.
+ * checks the object when it gets it. A getter of a field that the object
+ * does not have fails with -ENODATA and stores nothing. What a reader
+ * filled in reads like any other value: a size and a hash that follow from
+ * other fields, and a flag that is cleared, a file that is not read-only
+ * and extended attributes there are none of, where the features of the
+ * manifest say so. A writer leaves these out again.
  *
  * The object keeps a copy of every string, of all bytes and of every
  * contents object it is given.
@@ -1301,41 +1304,48 @@ int uapi16_manifest_writer_finish(uapi16_manifest_writer *w,
 uapi16_manifest_writer *uapi16_manifest_writer_free(uapi16_manifest_writer *w);
 
 /**
- * How many regular files the manifest lists. 0 for NULL, as for every
- * function of a report.
+ * Stores in `ret` how many regular files the manifest lists.
  */
-uint64_t uapi16_manifest_report_files(const uapi16_manifest_report *r);
+UAPI16_NODISCARD int uapi16_manifest_report_files(const uapi16_manifest_report *r, uint64_t *ret);
 
 /**
- * How many directories the manifest lists, the root among them.
+ * Stores in `ret` how many directories the manifest lists, the root among
+ * them.
  */
-uint64_t uapi16_manifest_report_directories(const uapi16_manifest_report *r);
+UAPI16_NODISCARD
+int uapi16_manifest_report_directories(const uapi16_manifest_report *r,
+                                       uint64_t *ret);
 
 /**
- * How many other files the manifest lists: symbolic links, FIFOs, device
- * nodes and sockets.
+ * Stores in `ret` how many other files the manifest lists: symbolic links,
+ * FIFOs, device nodes and sockets.
  */
-uint64_t uapi16_manifest_report_others(const uapi16_manifest_report *r);
+UAPI16_NODISCARD int uapi16_manifest_report_others(const uapi16_manifest_report *r, uint64_t *ret);
 
 /**
- * The sizes of the regular files, added up. The data of a file with more
- * than one name counts for each.
+ * Stores in `ret` the sizes of the regular files, added up. The data of a
+ * file with more than one name counts for each.
  */
-uint64_t uapi16_manifest_report_bytes(const uapi16_manifest_report *r);
+UAPI16_NODISCARD int uapi16_manifest_report_bytes(const uapi16_manifest_report *r, uint64_t *ret);
 
 /**
- * How many files UAPI16_ADD_GRACEFUL left out, a directory with everything
- * below it as one.
+ * Stores in `ret` how many files UAPI16_ADD_GRACEFUL left out, a directory
+ * with everything below it as one.
  */
-uint64_t uapi16_manifest_report_entries_omitted(const uapi16_manifest_report *r);
+UAPI16_NODISCARD
+int uapi16_manifest_report_entries_omitted(const uapi16_manifest_report *r,
+                                           uint64_t *ret);
 
 /**
- * How many fields were left out of the file objects: the names of owners
- * that the user database does not have, the user and group IDs 65535 and
- * 4294967295, modification times before 1970 or after 2554, and the UUID
- * or the volume serial number of a file system that gives none.
+ * Stores in `ret` how many fields were left out of the file objects: the
+ * names of owners that the user database does not have, the user and group
+ * IDs 65535 and 4294967295, modification times before 1970 or after 2554,
+ * and the UUID or the volume serial number of a file system that gives
+ * none.
  */
-uint64_t uapi16_manifest_report_fields_omitted(const uapi16_manifest_report *r);
+UAPI16_NODISCARD
+int uapi16_manifest_report_fields_omitted(const uapi16_manifest_report *r,
+                                          uint64_t *ret);
 
 /**
  * Frees a report. NULL is fine. Returns NULL.
@@ -1353,10 +1363,10 @@ uapi16_manifest_report *uapi16_manifest_report_free(uapi16_manifest_report *r);
 UAPI16_NODISCARD int uapi16_reader_open(int fd, uapi16_reader **ret, uapi16_error **reterr);
 
 /**
- * The root of the manifest: an object with the empty name. It belongs to
- * the reader and lives until the reader is freed. NULL for NULL.
+ * Stores the root of the manifest in `ret`: an object with the empty name.
+ * It belongs to the reader and lives until the reader is freed.
  */
-const uapi16_file_object *uapi16_reader_root(const uapi16_reader *r);
+UAPI16_NODISCARD int uapi16_reader_root(const uapi16_reader *r, const uapi16_file_object **ret);
 
 /**
  * Whether the manifest records the feature `feature`. A manifest that lists
@@ -1371,10 +1381,10 @@ bool uapi16_reader_has_feature(const uapi16_reader *r, uapi16_feature_t feature)
 UAPI16_NODISCARD int uapi16_reader_features(const uapi16_reader *r, uapi16_features_t *ret);
 
 /**
- * The order the manifest declares, or UAPI16_ORDER_NONE where it declares
- * none.
+ * Stores the order the manifest declares in `ret`. -ENODATA where it
+ * declares none.
  */
-uapi16_order_t uapi16_reader_order(const uapi16_reader *r);
+UAPI16_NODISCARD int uapi16_reader_order(const uapi16_reader *r, uapi16_order_t *ret);
 
 /**
  * Requires the manifest to declare the order `order`, as a caller does
@@ -1547,10 +1557,10 @@ uapi16_writer *uapi16_writer_free(uapi16_writer *w);
 UAPI16_NODISCARD int uapi16_signature_new(const char *mechanism, uapi16_signature **ret);
 
 /**
- * How the signature was made: its mechanism. NULL for NULL. The string
+ * Stores how the signature was made in `ret`: its mechanism. The string
  * belongs to the object.
  */
-const char *uapi16_signature_mechanism(const uapi16_signature *s);
+UAPI16_NODISCARD int uapi16_signature_mechanism(const uapi16_signature *s, const char **ret);
 
 /**
  * Sets what identifies the key, such as its fingerprint: the `size` bytes
@@ -1559,11 +1569,14 @@ const char *uapi16_signature_mechanism(const uapi16_signature *s);
 UAPI16_NODISCARD int uapi16_signature_set_key(uapi16_signature *s, const void *key, size_t size);
 
 /**
- * What identifies the key, and its size in `ret_size`, unless that is NULL.
- * No NUL ends the bytes. NULL and 0 where the object has none. The bytes
- * belong to the object.
+ * Stores what identifies the key in `ret`, and its size in `ret_size`. No
+ * NUL ends the bytes. -ENODATA where the object has none. The bytes belong
+ * to the object.
  */
-const void *uapi16_signature_key(const uapi16_signature *s, size_t *ret_size);
+UAPI16_NODISCARD
+int uapi16_signature_key(const uapi16_signature *s,
+                         const void **ret,
+                         size_t *ret_size);
 
 /**
  * Sets the signature: the `size` bytes at `data`. A `data` of NULL takes it
@@ -1572,11 +1585,14 @@ const void *uapi16_signature_key(const uapi16_signature *s, size_t *ret_size);
 UAPI16_NODISCARD int uapi16_signature_set_data(uapi16_signature *s, const void *data, size_t size);
 
 /**
- * The signature, and its size in `ret_size`, unless that is NULL. No NUL
- * ends the bytes. NULL and 0 where the object has none. The bytes belong to
- * the object.
+ * Stores the signature in `ret`, and its size in `ret_size`. No NUL ends
+ * the bytes. -ENODATA where the object has none. The bytes belong to the
+ * object.
  */
-const void *uapi16_signature_data(const uapi16_signature *s, size_t *ret_size);
+UAPI16_NODISCARD
+int uapi16_signature_data(const uapi16_signature *s,
+                          const void **ret,
+                          size_t *ret_size);
 
 /**
  * Frees a signature object. NULL is fine. Returns NULL.
@@ -1616,11 +1632,11 @@ int uapi16_file_object_set_name(uapi16_file_object *o,
                                 uapi16_error **reterr);
 
 /**
- * The name of the file: its path below the root. The root is the empty
- * string. NULL for NULL. The string belongs to the object and lives until
+ * Stores the name of the file in `ret`: its path below the root. The root
+ * is the empty string. The string belongs to the object and lives until
  * the name is set again or the object is freed.
  */
-const char *uapi16_file_object_name(const uapi16_file_object *o);
+UAPI16_NODISCARD int uapi16_file_object_name(const uapi16_file_object *o, const char **ret);
 
 /**
  * Sets the type of the file from an `st_mode` as stat() gives it: S_IFREG,
@@ -1634,10 +1650,10 @@ const char *uapi16_file_object_name(const uapi16_file_object *o);
 UAPI16_NODISCARD int uapi16_file_object_set_type(uapi16_file_object *o, uint32_t st_mode);
 
 /**
- * The type of the file, as the bits of the file type in an `st_mode`. An
- * object that was given none is a regular file. 0 for NULL.
+ * Stores the type of the file in `ret`, as the bits of the file type in an
+ * `st_mode`. An object that was given none is a regular file.
  */
-uint32_t uapi16_file_object_type(const uapi16_file_object *o);
+UAPI16_NODISCARD int uapi16_file_object_type(const uapi16_file_object *o, uint32_t *ret);
 
 /**
  * Sets the access mode from an `st_mode` as stat() gives it: the permission
@@ -1679,10 +1695,10 @@ UAPI16_NODISCARD int uapi16_file_object_gid(const uapi16_file_object *o, uint32_
 UAPI16_NODISCARD int uapi16_file_object_set_user_name(uapi16_file_object *o, const char *name);
 
 /**
- * The name of the owning user, or NULL where the object has none. The
- * string belongs to the object.
+ * Stores the name of the owning user in `ret`. The string belongs to the
+ * object.
  */
-const char *uapi16_file_object_user_name(const uapi16_file_object *o);
+UAPI16_NODISCARD int uapi16_file_object_user_name(const uapi16_file_object *o, const char **ret);
 
 /**
  * Sets the name of the owning group.
@@ -1690,10 +1706,10 @@ const char *uapi16_file_object_user_name(const uapi16_file_object *o);
 UAPI16_NODISCARD int uapi16_file_object_set_group_name(uapi16_file_object *o, const char *name);
 
 /**
- * The name of the owning group, or NULL where the object has none. The
- * string belongs to the object.
+ * Stores the name of the owning group in `ret`. The string belongs to the
+ * object.
  */
-const char *uapi16_file_object_group_name(const uapi16_file_object *o);
+UAPI16_NODISCARD int uapi16_file_object_group_name(const uapi16_file_object *o, const char **ret);
 
 /**
  * Sets the modification time, in nanoseconds since 1970.
@@ -1823,10 +1839,12 @@ int uapi16_file_object_set_read_only(uapi16_file_object *o,
                                      uapi16_read_only_t read_only);
 
 /**
- * Whether the file is read-only. UAPI16_READ_ONLY_UNSTATED where the object
- * does not say, and for NULL.
+ * Stores in `ret` whether the file is read-only: UAPI16_READ_ONLY_NO or
+ * UAPI16_READ_ONLY_YES. -ENODATA where the object does not say.
  */
-uapi16_read_only_t uapi16_file_object_read_only(const uapi16_file_object *o);
+UAPI16_NODISCARD
+int uapi16_file_object_read_only(const uapi16_file_object *o,
+                                 uapi16_read_only_t *ret);
 
 /**
  * Sets the Linux inode flags, as the bits FS_IOC_GETFLAGS gives: those in
@@ -1920,25 +1938,29 @@ int uapi16_file_object_contents_object(const uapi16_file_object *o,
                                        uapi16_contents_object **ret);
 
 /**
- * Where the data of the file is: the bytes of a regular file or the target
- * of a symbolic link. Only a contents object without an encoding and
- * without a URL counts. Of those, the first with a literal is taken,
- * wherever it is, and otherwise the first that names a file next to the
- * manifest, or no place, which is the file of the object's own name. A
+ * Stores in `ret` where the data of the file is: the bytes of a regular
+ * file or the target of a symbolic link. Only a contents object without an
+ * encoding and without a URL counts. Of those, the first with a literal is
+ * taken, wherever it is, and otherwise the first that names a file next to
+ * the manifest, or no place, which is the file of the object's own name. A
  * regular file without contents objects has its data in the file of its
- * own name. UAPI16_DATA_LOCATION_NONE for an object without data, and for
- * NULL.
+ * own name. UAPI16_DATA_LOCATION_NONE for an object without data.
  */
-uapi16_data_location_t uapi16_file_object_data_location(const uapi16_file_object *o);
+UAPI16_NODISCARD
+int uapi16_file_object_data_location(const uapi16_file_object *o,
+                                     uapi16_data_location_t *ret);
 
 /**
- * The data of the file where the manifest carries it itself, such as the
- * target of a symbolic link, and its size in `ret_size`, unless that is
- * NULL. Where the object gives a size, the data is that many bytes. No NUL
- * ends the bytes. NULL and 0 where the data is not in the manifest. The
- * bytes belong to the object.
+ * Stores the data of the file in `ret` where the manifest carries it
+ * itself, such as the target of a symbolic link, and its size in
+ * `ret_size`. Where the object gives a size, the data is that many bytes.
+ * No NUL ends the bytes. -ENODATA where the data is not in the manifest.
+ * The bytes belong to the object.
  */
-const void *uapi16_file_object_literal(const uapi16_file_object *o, size_t *ret_size);
+UAPI16_NODISCARD
+int uapi16_file_object_literal(const uapi16_file_object *o,
+                               const void **ret,
+                               size_t *ret_size);
 
 /**
  * Sets the label of the file system. Only the root has one.
@@ -1946,10 +1968,10 @@ const void *uapi16_file_object_literal(const uapi16_file_object *o, size_t *ret_
 UAPI16_NODISCARD int uapi16_file_object_set_fs_label(uapi16_file_object *o, const char *label);
 
 /**
- * The label of the file system, or NULL where the object has none. The
- * string belongs to the object.
+ * Stores the label of the file system in `ret`. The string belongs to the
+ * object.
  */
-const char *uapi16_file_object_fs_label(const uapi16_file_object *o);
+UAPI16_NODISCARD int uapi16_file_object_fs_label(const uapi16_file_object *o, const char **ret);
 
 /**
  * Sets the UUID of the file system to the one at `uuid`. Only the root has
@@ -2047,10 +2069,10 @@ int uapi16_contents_object_set_file(uapi16_contents_object *c,
                                     uapi16_error **reterr);
 
 /**
- * The file next to the manifest that the data is in, or NULL where the
- * object names none. The string belongs to the object.
+ * Stores the file next to the manifest that the data is in in `ret`.
+ * -ENODATA where the object names none. The string belongs to the object.
  */
-const char *uapi16_contents_object_file(const uapi16_contents_object *c);
+UAPI16_NODISCARD int uapi16_contents_object_file(const uapi16_contents_object *c, const char **ret);
 
 /**
  * Says that the data is at the URL `url`, in place of the place the object
@@ -2059,10 +2081,10 @@ const char *uapi16_contents_object_file(const uapi16_contents_object *c);
 UAPI16_NODISCARD int uapi16_contents_object_set_url(uapi16_contents_object *c, const char *url);
 
 /**
- * The URL the data is at, or NULL where the object names none. The string
- * belongs to the object.
+ * Stores the URL the data is at in `ret`. -ENODATA where the object names
+ * none. The string belongs to the object.
  */
-const char *uapi16_contents_object_url(const uapi16_contents_object *c);
+UAPI16_NODISCARD int uapi16_contents_object_url(const uapi16_contents_object *c, const char **ret);
 
 /**
  * Says that the data is the `size` bytes at `data`, which the manifest
@@ -2075,11 +2097,14 @@ int uapi16_contents_object_set_literal(uapi16_contents_object *c,
                                        size_t size);
 
 /**
- * The data that the manifest carries itself, and its size in `ret_size`,
- * unless that is NULL. No NUL ends the bytes. NULL and 0 where the object
- * names no literal. The bytes belong to the object.
+ * Stores the data that the manifest carries itself in `ret`, and its size
+ * in `ret_size`. No NUL ends the bytes. -ENODATA where the object names no
+ * literal. The bytes belong to the object.
  */
-const void *uapi16_contents_object_literal(const uapi16_contents_object *c, size_t *ret_size);
+UAPI16_NODISCARD
+int uapi16_contents_object_literal(const uapi16_contents_object *c,
+                                   const void **ret,
+                                   size_t *ret_size);
 
 /**
  * Sets the encoding the data is stored in, an HTTP content coding such as
@@ -2092,10 +2117,12 @@ int uapi16_contents_object_set_encoding(uapi16_contents_object *c,
                                         const char *encoding);
 
 /**
- * The encoding the data is stored in, or NULL where it is stored as it is.
- * The string belongs to the object.
+ * Stores the encoding the data is stored in in `ret`. -ENODATA where it is
+ * stored as it is. The string belongs to the object.
  */
-const char *uapi16_contents_object_encoding(const uapi16_contents_object *c);
+UAPI16_NODISCARD
+int uapi16_contents_object_encoding(const uapi16_contents_object *c,
+                                    const char **ret);
 
 /**
  * Sets the size of the data as it is stored, in bytes. UAPI16_SIZE_NONE

@@ -205,13 +205,17 @@ static int add_file(struct build *b, int dir_fd, const char *component,
                 void *found = tfind(&key, &b->links, compare_links);
 
                 if (found) {
+                        const char *earlier;
+
                         /* A later name of a file. The image gets a link, and
                          * the manifest the same object under the new name.
                          * Nothing is read again. */
                         link = *(struct link **) found;
-                        if (linkat(b->image_fd,
-                                   uapi16_file_object_name(link->object),
-                                   b->image_fd, name, 0) < 0)
+                        r = uapi16_file_object_name(link->object, &earlier);
+                        if (r < 0)
+                                return r;
+                        if (linkat(b->image_fd, earlier, b->image_fd, name,
+                                   0) < 0)
                                 return -errno;
                         r = uapi16_file_object_set_name(
                                         link->object, name, reterr);

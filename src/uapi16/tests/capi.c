@@ -176,6 +176,66 @@
                 }                                                                                  \
         } while (0)
 
+/* What the getter `getter` stores for `object` in a `type`: `none` where the
+ * object does not have the field, as the getter then stores nothing. Any
+ * other failure fails the test. */
+#define GOT(type, getter, object, none)                                                            \
+        ({                                                                                         \
+                type got_ = (none);                                                                \
+                int got_r_ = getter((object), &got_);                                              \
+                if (got_r_ < 0 && (got_r_ != -ENODATA || got_ != (none))) {                        \
+                        fprintf(stderr, "%s:%d: %s(%s) is %d\n", __FILE__, __LINE__, #getter,      \
+                                #object, got_r_);                                                  \
+                        abort();                                                                   \
+                }                                                                                  \
+                got_;                                                                              \
+        })
+
+/* The bytes the getter `getter` stores for `object`, with their size in
+ * `ret_size` unless that is NULL: NULL and 0 where the object does not have
+ * them, as the getter then stores nothing. Any other failure fails the
+ * test. */
+#define GOT_BYTES(getter, object, ret_size)                                                        \
+        ({                                                                                         \
+                const void *got_ = NULL;                                                           \
+                size_t got_size_ = 0, *got_ret_size_ = (ret_size);                                 \
+                int got_r_ = getter((object), &got_, &got_size_);                                  \
+                if (got_r_ < 0 && (got_r_ != -ENODATA || got_ || got_size_ != 0)) {                \
+                        fprintf(stderr, "%s:%d: %s(%s) is %d\n", __FILE__, __LINE__, #getter,      \
+                                #object, got_r_);                                                  \
+                        abort();                                                                   \
+                }                                                                                  \
+                if (got_ret_size_)                                                                 \
+                        *got_ret_size_ = got_size_;                                                \
+                got_;                                                                              \
+        })
+
+/* The getters most tests read as values. */
+#define name_of(o) GOT(const char *, uapi16_file_object_name, o, NULL)
+#define type_of(o) GOT(uint32_t, uapi16_file_object_type, o, 0)
+#define user_name_of(o) GOT(const char *, uapi16_file_object_user_name, o, NULL)
+#define group_name_of(o) GOT(const char *, uapi16_file_object_group_name, o, NULL)
+#define read_only_of(o) GOT(uapi16_read_only_t, uapi16_file_object_read_only, o, UAPI16_READ_ONLY_UNSTATED)
+#define data_location_of(o)                                                                        \
+        GOT(uapi16_data_location_t, uapi16_file_object_data_location, o, UAPI16_DATA_LOCATION_NONE)
+#define literal_of(o, ret_size) GOT_BYTES(uapi16_file_object_literal, o, ret_size)
+#define fs_label_of(o) GOT(const char *, uapi16_file_object_fs_label, o, NULL)
+#define file_of(c) GOT(const char *, uapi16_contents_object_file, c, NULL)
+#define url_of(c) GOT(const char *, uapi16_contents_object_url, c, NULL)
+#define encoding_of(c) GOT(const char *, uapi16_contents_object_encoding, c, NULL)
+#define contents_literal_of(c, ret_size) GOT_BYTES(uapi16_contents_object_literal, c, ret_size)
+#define mechanism_of(s) GOT(const char *, uapi16_signature_mechanism, s, NULL)
+#define key_of(s, ret_size) GOT_BYTES(uapi16_signature_key, s, ret_size)
+#define signature_data_of(s, ret_size) GOT_BYTES(uapi16_signature_data, s, ret_size)
+#define root_of(r) GOT(const uapi16_file_object *, uapi16_reader_root, r, NULL)
+#define order_of(r) GOT(uapi16_order_t, uapi16_reader_order, r, UAPI16_ORDER_NONE)
+#define files_of(r) GOT(uint64_t, uapi16_manifest_report_files, r, 0)
+#define directories_of(r) GOT(uint64_t, uapi16_manifest_report_directories, r, 0)
+#define others_of(r) GOT(uint64_t, uapi16_manifest_report_others, r, 0)
+#define bytes_of(r) GOT(uint64_t, uapi16_manifest_report_bytes, r, 0)
+#define entries_omitted_of(r) GOT(uint64_t, uapi16_manifest_report_entries_omitted, r, 0)
+#define fields_omitted_of(r) GOT(uint64_t, uapi16_manifest_report_fields_omitted, r, 0)
+
 static void closep(int *fd) {
         if (*fd >= 0)
                 close(*fd);
@@ -710,7 +770,7 @@ static void check_contents_file(const uapi16_file_object *o, const char *file, u
                 return;
         }
         check_eq(uapi16_file_object_contents_object(o, 0, &c), 0);
-        check_str(uapi16_contents_object_file(c), file);
+        check_str(file_of(c), file);
         check_eq(uapi16_contents_object_offset(c, &got), 0);
         check_eq(got, offset);
 }
@@ -730,9 +790,9 @@ static void check_listed(uapi16_manifest_writer *w, uint64_t files, uint64_t dir
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
 
         check_eq(uapi16_manifest_writer_finish(w, &report, NULL), 0);
-        check_eq(uapi16_manifest_report_files(report), files);
-        check_eq(uapi16_manifest_report_directories(report), directories);
-        check_eq(uapi16_manifest_report_others(report), others);
+        check_eq(files_of(report), files);
+        check_eq(directories_of(report), directories);
+        check_eq(others_of(report), others);
 }
 
 /* A reader of the manifest the file `fd` holds, from its start. Whoever
@@ -752,7 +812,7 @@ static uapi16_file_object *next_object(uapi16_reader *reader, const char *name) 
 
         check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_FILE);
         check(o);
-        check_str(uapi16_file_object_name(o), name);
+        check_str(name_of(o), name);
         return o;
 }
 
@@ -796,7 +856,7 @@ static int example(int out_dir_fd, int esp_fd, uint64_t *ret_files) {
 
         /* A call that succeeds leaves reterr alone. */
         check(!e);
-        *ret_files = uapi16_manifest_report_files(report);
+        *ret_files = files_of(report);
         return 0;
 }
 
@@ -822,7 +882,7 @@ static void test_example(void) {
         streamed = generate(o, tree, UAPI16_ADD_NONE, &streamed_size);
         check_same(streamed, streamed_size, created, created_size);
         check_eq(uapi16_manifest_generate_at(o, out, "again", tree, UAPI16_ADD_NONE, &report, NULL), 0);
-        check_eq(uapi16_manifest_report_files(report), 3);
+        check_eq(files_of(report), 3);
         again = read_file(out, "again", &again_size);
         check_same(again, again_size, created, created_size);
 
@@ -882,14 +942,15 @@ static void test_report(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *alias = make_object("alias");
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         struct timespec times[2] = { { .tv_sec = -1 }, { .tv_sec = -1 } };
+        uint64_t number = 77;
 
         check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
-        check_eq(uapi16_manifest_report_files(report), 3);
-        check_eq(uapi16_manifest_report_directories(report), 2);
-        check_eq(uapi16_manifest_report_others(report), 2);
-        check_eq(uapi16_manifest_report_bytes(report), 15);
-        check_eq(uapi16_manifest_report_entries_omitted(report), 0);
-        check_eq(uapi16_manifest_report_fields_omitted(report), 0);
+        check_eq(files_of(report), 3);
+        check_eq(directories_of(report), 2);
+        check_eq(others_of(report), 2);
+        check_eq(bytes_of(report), 15);
+        check_eq(entries_omitted_of(report), 0);
+        check_eq(fields_omitted_of(report), 0);
 
         /* What is left out is counted: a name with a control character, and
          * a modification time before 1970. */
@@ -898,9 +959,9 @@ static void test_report(void) {
         check_eq(set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_MTIME)), 0);
         empty(fd);
         check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_GRACEFUL, &skipped, &e), 0);
-        check_eq(uapi16_manifest_report_files(skipped), 3);
-        check_eq(uapi16_manifest_report_entries_omitted(skipped), 1);
-        check_eq(uapi16_manifest_report_fields_omitted(skipped), 1);
+        check_eq(files_of(skipped), 3);
+        check_eq(entries_omitted_of(skipped), 1);
+        check_eq(fields_omitted_of(skipped), 1);
 
         /* The report of file objects counts each of them: two names of one
          * file are two files with the data of each, and the directory that
@@ -915,21 +976,29 @@ static void test_report(void) {
         check_eq(uapi16_file_object_set_target(alias, "d", 1), 0);
         check_eq(uapi16_manifest_writer_add_object(w, alias, &e), 0);
         check_eq(uapi16_manifest_writer_finish(w, &listed, &e), 0);
-        check_eq(uapi16_manifest_report_files(listed), 2);
-        check_eq(uapi16_manifest_report_directories(listed), 2);
-        check_eq(uapi16_manifest_report_others(listed), 1);
-        check_eq(uapi16_manifest_report_bytes(listed), 10);
-        check_eq(uapi16_manifest_report_entries_omitted(listed), 0);
-        check_eq(uapi16_manifest_report_fields_omitted(listed), 0);
+        check_eq(files_of(listed), 2);
+        check_eq(directories_of(listed), 2);
+        check_eq(others_of(listed), 1);
+        check_eq(bytes_of(listed), 10);
+        check_eq(entries_omitted_of(listed), 0);
+        check_eq(fields_omitted_of(listed), 0);
         check(!e);
 
-        /* No report counts nothing. */
-        check_eq(uapi16_manifest_report_files(NULL), 0);
-        check_eq(uapi16_manifest_report_directories(NULL), 0);
-        check_eq(uapi16_manifest_report_others(NULL), 0);
-        check_eq(uapi16_manifest_report_bytes(NULL), 0);
-        check_eq(uapi16_manifest_report_entries_omitted(NULL), 0);
-        check_eq(uapi16_manifest_report_fields_omitted(NULL), 0);
+        /* No report is none to count, and a count needs a place to go
+         * to. A call that is not valid stores nothing. */
+        check_eq(uapi16_manifest_report_files(NULL, &number), -EINVAL);
+        check_eq(uapi16_manifest_report_directories(NULL, &number), -EINVAL);
+        check_eq(uapi16_manifest_report_others(NULL, &number), -EINVAL);
+        check_eq(uapi16_manifest_report_bytes(NULL, &number), -EINVAL);
+        check_eq(uapi16_manifest_report_entries_omitted(NULL, &number), -EINVAL);
+        check_eq(uapi16_manifest_report_fields_omitted(NULL, &number), -EINVAL);
+        check_eq(number, 77);
+        check_eq(uapi16_manifest_report_files(listed, NULL), -EINVAL);
+        check_eq(uapi16_manifest_report_directories(listed, NULL), -EINVAL);
+        check_eq(uapi16_manifest_report_others(listed, NULL), -EINVAL);
+        check_eq(uapi16_manifest_report_bytes(listed, NULL), -EINVAL);
+        check_eq(uapi16_manifest_report_entries_omitted(listed, NULL), -EINVAL);
+        check_eq(uapi16_manifest_report_fields_omitted(listed, NULL), -EINVAL);
 
         /* Freeing returns NULL, and takes NULL. */
         report = uapi16_manifest_report_free(report);
@@ -1114,8 +1183,8 @@ static void test_misuse(void) {
         check_eq(size_of(fd), 0);
         check_eq(uapi16_manifest_writer_add_object(w, file, &e), 0);
         check_eq(uapi16_manifest_writer_finish(w, &report, &e), 0);
-        check_eq(uapi16_manifest_report_files(report), 1);
-        check_eq(uapi16_manifest_report_directories(report), 2);
+        check_eq(files_of(report), 1);
+        check_eq(directories_of(report), 2);
         check(size_of(fd) > 0);
         report = uapi16_manifest_report_free(report);
         check_ended(uapi16_manifest_writer_add_object(w, file, &e), &e);
@@ -1182,13 +1251,13 @@ static void test_walk(void) {
         report = uapi16_manifest_report_free(report);
         reader = open_reader(fd);
         check_recorded(reader, FEATURES(DEFAULT_FEATURES));
-        check_eq(uapi16_reader_order(reader), UAPI16_ORDER_CODEPOINT);
+        check_eq(order_of(reader), UAPI16_ORDER_CODEPOINT);
 
         /* The top of the tree is the root, with what stat() says of it. */
-        root = uapi16_reader_root(reader);
+        root = root_of(reader);
         check_eq(fstat(tree, &st), 0);
-        check_str(uapi16_file_object_name(root), "");
-        check_eq(uapi16_file_object_type(root), S_IFDIR);
+        check_str(name_of(root), "");
+        check_eq(type_of(root), S_IFDIR);
         {
                 uint32_t mode = 0, uid = 0, gid = 0;
 
@@ -1214,7 +1283,7 @@ static void test_walk(void) {
                 if (i > 0)
                         check_eq(uapi16_name_compare(names[i - 1], names[i]), UAPI16_NAME_BEFORE);
                 check_eq(fstatat(tree, names[i], &st, AT_SYMLINK_NOFOLLOW), 0);
-                check_eq(uapi16_file_object_type(file), st.st_mode & S_IFMT);
+                check_eq(type_of(file), st.st_mode & S_IFMT);
 
                 switch (st.st_mode & S_IFMT) {
                 case S_IFREG:
@@ -1224,17 +1293,17 @@ static void test_walk(void) {
                         check_eq(size, 5);
                         check_eq(uapi16_file_object_sha256(file, &hash), 0);
                         check_hash(&hash, st.st_nlink > 1 ? SHA256_OF_TWICE : SHA256_OF_HELLO);
-                        check_eq(uapi16_file_object_data_location(file), UAPI16_DATA_LOCATION_EXTERNAL);
-                        check(!uapi16_file_object_literal(file, NULL));
+                        check_eq(data_location_of(file), UAPI16_DATA_LOCATION_EXTERNAL);
+                        check(!literal_of(file, NULL));
                         break;
                 case S_IFLNK:
                         /* A symbolic link is recorded with its target, and
                          * is not followed: nothing is listed below it. It
                          * has no access mode. */
-                        target = uapi16_file_object_literal(file, &target_size);
+                        target = literal_of(file, &target_size);
                         check(target);
                         check_same(target, target_size, "a", 1);
-                        check_eq(uapi16_file_object_data_location(file), UAPI16_DATA_LOCATION_LITERAL);
+                        check_eq(data_location_of(file), UAPI16_DATA_LOCATION_LITERAL);
                         check_eq(uapi16_file_object_size(file, &size), 0);
                         check_eq(size, 1);
                         check_eq(uapi16_file_object_mode(file, &mode), -ENODATA);
@@ -1243,7 +1312,7 @@ static void test_walk(void) {
                         /* A directory and a FIFO have no data. */
                         check_eq(uapi16_file_object_size(file, &size), -ENODATA);
                         check_eq(uapi16_file_object_sha256(file, &hash), -ENODATA);
-                        check_eq(uapi16_file_object_data_location(file), UAPI16_DATA_LOCATION_NONE);
+                        check_eq(data_location_of(file), UAPI16_DATA_LOCATION_NONE);
                         break;
                 }
                 if (!S_ISLNK(st.st_mode)) {
@@ -1279,18 +1348,18 @@ static void test_walk(void) {
         check_eq(set_features(o, features_none()), 0);
         empty(fd);
         check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
-        check_eq(uapi16_manifest_report_bytes(report), 15);
+        check_eq(bytes_of(report), 15);
         report = uapi16_manifest_report_free(report);
         reader = open_reader(fd);
         check_recorded(reader, features_none());
-        check_stated(uapi16_reader_root(reader), features_none());
+        check_stated(root_of(reader), features_none());
         for (size_t i = 0; i < ELEMENTSOF(names); i++) {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = next_object(reader, names[i]);
 
                 check_eq(fstatat(tree, names[i], &st, AT_SYMLINK_NOFOLLOW), 0);
-                check_eq(uapi16_file_object_type(file), st.st_mode & S_IFMT);
+                check_eq(type_of(file), st.st_mode & S_IFMT);
                 check_stated(file, features_none());
-                check(!uapi16_file_object_literal(file, NULL));
+                check(!literal_of(file, NULL));
         }
         check_ends(reader);
         reader = uapi16_reader_free(reader);
@@ -1317,13 +1386,13 @@ static void test_walk(void) {
                 check_eq(mtime, (uint64_t) st.st_mtim.tv_sec * UINT64_C(1000000000) +
                                         (uint64_t) st.st_mtim.tv_nsec);
                 if (owner) {
-                        check_str(uapi16_file_object_user_name(file), owner->pw_name);
-                        check_eq(uapi16_manifest_report_fields_omitted(report), 0);
+                        check_str(user_name_of(file), owner->pw_name);
+                        check_eq(fields_omitted_of(report), 0);
                 } else {
-                        check(!uapi16_file_object_user_name(file));
-                        check(uapi16_manifest_report_fields_omitted(report) > 0);
+                        check(!user_name_of(file));
+                        check(fields_omitted_of(report) > 0);
                 }
-                check(!uapi16_file_object_group_name(file));
+                check(!group_name_of(file));
         }
         check(!e);
 }
@@ -1362,7 +1431,7 @@ static void test_walk_xattrs(void) {
         check_eq(r, 0);
         check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, NULL, &e), 0);
         reader = open_reader(fd);
-        check_eq(uapi16_file_object_user_xattrs(uapi16_reader_root(reader), &count), 0);
+        check_eq(uapi16_file_object_user_xattrs(root_of(reader), &count), 0);
         check_eq(count, 0);
 
         with = next_object(reader, "with");
@@ -1496,8 +1565,8 @@ static void test_error_places(void) {
         /* None changed its object: the file object has its name and its
          * data where they were, the contents object names no file, and the
          * check has seen none of the data. */
-        check_str(uapi16_file_object_name(file), "file");
-        check(!uapi16_contents_object_file(contents));
+        check_str(name_of(file), "file");
+        check(!file_of(contents));
         check_eq(uapi16_data_check_update(data, "hello", 5, NULL), 0);
         check_eq(uapi16_data_check_finish(data, &size, NULL), 0);
         check_eq(size, 5);
@@ -1508,7 +1577,7 @@ static void test_error_places(void) {
         first = next_object(reader, "a");
         check_eq(uapi16_reader_next(reader, &no_object, NULL), UAPI16_READ_SIGNATURES);
         check_eq(uapi16_reader_next_signature(reader, &no_signature, NULL), UAPI16_READ_SIGNATURE);
-        check_str(uapi16_signature_mechanism(no_signature), "openpgp");
+        check_str(mechanism_of(no_signature), "openpgp");
 
         /* None added anything to the writer or finished it, and none wrote
          * a record or finished the writer of records. */
@@ -1616,8 +1685,8 @@ static void test_names(void) {
                 e = uapi16_error_free(e);
 
                 check(!no_object);
-                check_str(uapi16_file_object_name(named), "named");
-                check_str(uapi16_contents_object_file(contents), "blob");
+                check_str(name_of(named), "named");
+                check_str(file_of(contents), "blob");
         }
 
         /* The empty name is the name of the root. No file has its data in
@@ -1626,22 +1695,22 @@ static void test_names(void) {
         check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_NAME);
         check_eq(uapi16_error_name_problem(e), UAPI16_NAME_PROBLEM_EMPTY);
         e = uapi16_error_free(e);
-        check_str(uapi16_contents_object_file(contents), "blob");
+        check_str(file_of(contents), "blob");
 
         /* The longest name is one, and so is one that is not ASCII. A
          * manifest lists them as they are. */
         too_long[NAME_OF_OBJECT_MAX] = 0;
         check_eq(uapi16_file_object_new(too_long, &longest, &e), 0);
-        check_str(uapi16_file_object_name(longest), too_long);
+        check_str(name_of(longest), too_long);
         check_eq(uapi16_file_object_new("b/\xc3\xa9", &accented, &e), 0);
-        check_str(uapi16_file_object_name(accented), "b/\xc3\xa9");
+        check_str(name_of(accented), "b/\xc3\xa9");
         check_eq(set_contents_file(accented, too_long, &e), 0);
         check_eq(uapi16_manifest_writer_open(o, fd, &w, &e), 0);
         check_eq(uapi16_manifest_writer_add_object(w, longest, &e), 0);
         check_eq(uapi16_manifest_writer_add_object(w, accented, &e), 0);
         check_eq(uapi16_manifest_writer_finish(w, &report, &e), 0);
-        check_eq(uapi16_manifest_report_files(report), 2);
-        check_eq(uapi16_manifest_report_directories(report), 2);
+        check_eq(files_of(report), 2);
+        check_eq(directories_of(report), 2);
         report = uapi16_manifest_report_free(report);
         w = uapi16_manifest_writer_free(w);
         written = read_all(fd, &written_size);
@@ -1746,7 +1815,7 @@ static void check_unwritable(int tree, const char *in, const char *raw, int erro
 
         r = uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_GRACEFUL, &report, NULL);
         check_eq(r, 0);
-        check_eq(uapi16_manifest_report_entries_omitted(report), 1);
+        check_eq(entries_omitted_of(report), 1);
         check(size_of(fd) > 0);
 }
 
@@ -1857,7 +1926,7 @@ static void test_changes(void) {
 
         /* Once it changes no more, it is a file like any other. */
         check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
-        check_eq(uapi16_manifest_report_bytes(report), 10);
+        check_eq(bytes_of(report), 10);
         check(!e);
 }
 
@@ -1926,8 +1995,8 @@ static void test_errors(void) {
 
                         check_eq(set_features(o, unhashed), 0);
                         check_eq(uapi16_manifest_generate(o, fd, top, UAPI16_ADD_NONE, &report, &e), 0);
-                        check_eq(uapi16_manifest_report_files(report), 1);
-                        check_eq(uapi16_manifest_report_bytes(report), HASHED_MAX + 1);
+                        check_eq(files_of(report), 1);
+                        check_eq(bytes_of(report), HASHED_MAX + 1);
                         report = uapi16_manifest_report_free(report);
                         empty(fd);
 
@@ -2058,7 +2127,7 @@ static void test_errors(void) {
         check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
         {
                 _cleanup_(uapi16_reader_freep) uapi16_reader *reader = open_reader(fd);
-                const uapi16_file_object *root = uapi16_reader_root(reader);
+                const uapi16_file_object *root = root_of(reader);
                 uapi16_uuid_t uuid;
                 uint32_t serial = 77;
                 int no_uuid, no_serial;
@@ -2070,7 +2139,7 @@ static void test_errors(void) {
                 check(no_uuid == 0 || no_uuid == -ENODATA);
                 check(no_serial == 0 || no_serial == -ENODATA);
                 check(no_uuid == -ENODATA || no_serial == -ENODATA);
-                check_eq(uapi16_manifest_report_fields_omitted(report),
+                check_eq(fields_omitted_of(report),
                          (uint64_t) (no_uuid == -ENODATA) + (uint64_t) (no_serial == -ENODATA));
         }
         report = uapi16_manifest_report_free(report);
@@ -2082,13 +2151,13 @@ static void test_errors(void) {
         check_eq(uapi16_manifest_writer_open(o, fd, &w, &e), 0);
         check_eq(uapi16_manifest_writer_add_object(w, x, &e), 0);
         check_eq(uapi16_manifest_writer_finish(w, &report, &e), 0);
-        check_eq(uapi16_manifest_report_files(report), 1);
-        check_eq(uapi16_manifest_report_fields_omitted(report), 0);
+        check_eq(files_of(report), 1);
+        check_eq(fields_omitted_of(report), 0);
         report = uapi16_manifest_report_free(report);
         w = uapi16_manifest_writer_free(w);
         {
                 _cleanup_(uapi16_reader_freep) uapi16_reader *reader = open_reader(fd);
-                const uapi16_file_object *root = uapi16_reader_root(reader);
+                const uapi16_file_object *root = root_of(reader);
                 uapi16_uuid_t uuid;
                 uint32_t serial = 77;
 
@@ -2299,8 +2368,8 @@ static int loop_in_namespace(const char *source, const char *target, uid_t uid, 
 
         /* Without crossing it, the mount point is an empty directory. */
         check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
-        check_eq(uapi16_manifest_report_directories(report), 3);
-        check_eq(uapi16_manifest_report_files(report), 1);
+        check_eq(directories_of(report), 3);
+        check_eq(files_of(report), 1);
         report = uapi16_manifest_report_free(report);
         empty(fd);
 
@@ -2383,11 +2452,11 @@ static int no_uuid_in_namespace(const char *target, uid_t uid, gid_t gid) {
 
         check_eq(set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FS_UUID)), 0);
         check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
-        check_eq(uapi16_manifest_report_files(report), 1);
-        check_eq(uapi16_manifest_report_fields_omitted(report), 1);
+        check_eq(files_of(report), 1);
+        check_eq(fields_omitted_of(report), 1);
         reader = open_reader(fd);
         check_recorded(reader, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FS_UUID));
-        check_eq(uapi16_file_object_fs_uuid(uapi16_reader_root(reader), &uuid), -ENODATA);
+        check_eq(uapi16_file_object_fs_uuid(root_of(reader), &uuid), -ENODATA);
         return EXIT_SUCCESS;
 }
 
@@ -2457,7 +2526,7 @@ static void check_freed_in_a_child(int dir) {
         check_eq(WEXITSTATUS(status), EXIT_SUCCESS);
         check_eq(count_entries(dir, "."), 1);
         check_eq(uapi16_manifest_writer_finish(w, &report, &e), 0);
-        check_eq(uapi16_manifest_report_files(report), 1);
+        check_eq(files_of(report), 1);
         check_eq(count_entries(dir, "."), 1);
         check_eq(faccessat(dir, "manifest", F_OK, 0), 0);
         check_eq(unlinkat(dir, "manifest", 0), 0);
@@ -2491,10 +2560,10 @@ static void test_fat(void) {
         check(tree >= 0);
         check_eq(set_features(o, features), 0);
         check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
-        check_eq(uapi16_manifest_report_fields_omitted(report), 1);
+        check_eq(fields_omitted_of(report), 1);
         reader = open_reader(fd);
         check_recorded(reader, features);
-        root = uapi16_reader_root(reader);
+        root = root_of(reader);
         check_eq(uapi16_file_object_fat_serial(root, &serial), 0);
         check_eq(uapi16_file_object_fs_uuid(root, &uuid), -ENODATA);
 
@@ -2812,7 +2881,7 @@ static void test_no_descriptors(void) {
          * it: no duplicate is made, which there is no room for. */
         check_eq(uapi16_reader_open(manifest, &reader, &e), 0);
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
-        check_str(uapi16_file_object_name(got), "a");
+        check_str(name_of(got), "a");
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_END);
         reader = uapi16_reader_free(reader);
         check_eq(uapi16_writer_begin(o, written, NULL, &records, &e), 0);
@@ -3105,7 +3174,7 @@ static void test_signals(void) {
         check_eq(sigaction(SIGALRM, &count, &old_alarm), 0);
         save_signals(&during);
         check_eq(setitimer(ITIMER_REAL, &often, NULL), 0);
-        r = uapi16_writer_begin(o, pipe_fds[1], uapi16_reader_root(source), &copy, &e);
+        r = uapi16_writer_begin(o, pipe_fds[1], root_of(source), &copy, &e);
         while (r == 0) {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
 
@@ -3195,9 +3264,10 @@ struct forked {
         /* A file object with every field, one with none but its data, and
          * a root. */
         uapi16_file_object *file, *hello, *root;
-        /* A reader that hands out file objects, and one that hands out
-         * signature objects. */
+        /* A reader that hands out file objects, the root it handed out,
+         * and a reader that hands out signature objects. */
         uapi16_reader *reader, *signing;
+        const uapi16_file_object *reader_root;
         uapi16_writer *records, *finished_records;
         uapi16_signature *signature;
         /* A contents object with every field. */
@@ -3242,6 +3312,10 @@ static void check_child(const struct forked *p) {
         uapi16_file_object *theirs = p->hello;
         uapi16_signature *their_signature = p->signature;
         const char *name = NULL, *text = NULL;
+        const uapi16_file_object *root = NULL;
+        uapi16_read_only_t read_only = 77;
+        uapi16_data_location_t location = 77;
+        uapi16_order_t order = 77;
         const void *value = NULL;
         uapi16_error *e = NULL;
         int r;
@@ -3506,7 +3580,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_mode(p->hello, &small), -ECHILD);
         check_eq(uapi16_file_object_inode_token(p->hello, &token), -ECHILD);
         check_eq(uapi16_file_object_user_xattrs(p->hello, &count), -ECHILD);
-        check_eq(uapi16_file_object_mode(uapi16_reader_root(p->reader), &small), -ECHILD);
+        check_eq(uapi16_file_object_mode(p->reader_root, &small), -ECHILD);
         check_eq(uapi16_file_object_set_type(p->root, S_IFDIR), -ECHILD);
 
         /* No check is made of the data of such an object, a check takes no
@@ -3526,32 +3600,37 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_sha256_update_zeros(p->finished_sha, 2), -ECHILD);
         check(!no_data && number == 77 && token == 77 && hash.bytes[0] == 0);
 
-        /* What can't fail gives what the object has, as in the parent. */
-        check_str(uapi16_file_object_name(p->file), "dir/file");
-        check_eq(uapi16_file_object_type(p->file), S_IFREG);
-        check_str(uapi16_file_object_user_name(p->file), "user");
-        check_str(uapi16_file_object_group_name(p->file), "group");
-        check_eq(uapi16_file_object_read_only(p->file), UAPI16_READ_ONLY_NO);
-        check_eq(uapi16_file_object_data_location(p->file), UAPI16_DATA_LOCATION_LITERAL);
-        value = uapi16_file_object_literal(p->file, &size);
-        check_same(value, size, "target", 6);
-        check_str(uapi16_file_object_fs_label(p->file), "label");
-        check(uapi16_file_object_has_stated_feature(p->file, UAPI16_FEATURE_MODE));
-        check_str(uapi16_signature_mechanism(p->signature), "openpgp");
-        value = uapi16_signature_key(p->signature, &size);
-        check_same(value, size, "key", 3);
-        check(!uapi16_signature_data(p->signature, &size));
-        check_eq(size, 0);
-        check_str(uapi16_contents_object_url(p->contents), "https://example.com/blob");
-        check_str(uapi16_contents_object_encoding(p->contents), "gzip");
-        check(!uapi16_contents_object_file(p->contents));
+        /* A getter fails for the process as well, before it looks for its
+         * field, and stores nothing. */
+        text = NULL;
+        value = NULL;
         size = 77;
-        check(!uapi16_contents_object_literal(p->contents, &size));
-        check_eq(size, 0);
-        check_str(uapi16_file_object_name(uapi16_reader_root(p->reader)), "");
+        small = 77;
+        check_eq(uapi16_file_object_name(p->file, &text), -ECHILD);
+        check_eq(uapi16_file_object_type(p->file, &small), -ECHILD);
+        check_eq(uapi16_file_object_user_name(p->file, &text), -ECHILD);
+        check_eq(uapi16_file_object_group_name(p->file, &text), -ECHILD);
+        check_eq(uapi16_file_object_read_only(p->file, &read_only), -ECHILD);
+        check_eq(uapi16_file_object_data_location(p->file, &location), -ECHILD);
+        check_eq(uapi16_file_object_literal(p->file, &value, &size), -ECHILD);
+        check_eq(uapi16_file_object_fs_label(p->file, &text), -ECHILD);
+        check_eq(uapi16_file_object_name(p->reader_root, &text), -ECHILD);
+        check_eq(uapi16_signature_mechanism(p->signature, &text), -ECHILD);
+        check_eq(uapi16_signature_key(p->signature, &value, &size), -ECHILD);
+        check_eq(uapi16_signature_data(p->signature, &value, &size), -ECHILD);
+        check_eq(uapi16_contents_object_url(p->contents, &text), -ECHILD);
+        check_eq(uapi16_contents_object_encoding(p->contents, &text), -ECHILD);
+        check_eq(uapi16_contents_object_file(p->contents, &text), -ECHILD);
+        check_eq(uapi16_contents_object_literal(p->contents, &value, &size), -ECHILD);
+        check_eq(uapi16_reader_root(p->reader, &root), -ECHILD);
+        check_eq(uapi16_reader_order(p->reader, &order), -ECHILD);
+        check(!text && small == 77 && read_only == 77 && location == 77);
+        check(!value && size == 77 && !root && order == 77);
+
+        /* What can't fail gives what the object has, as in the parent. */
+        check(uapi16_file_object_has_stated_feature(p->file, UAPI16_FEATURE_MODE));
         check(uapi16_reader_has_feature(p->reader, UAPI16_FEATURE_MODE));
         check(!uapi16_reader_has_feature(p->reader, UAPI16_FEATURE_MTIME));
-        check_eq(uapi16_reader_order(p->reader), UAPI16_ORDER_CODEPOINT);
         check_eq(uapi16_name_compare("a/x", "a-b"), UAPI16_NAME_BEFORE);
         check_str(uapi16_feature_name(UAPI16_FEATURE_MODE), "mode");
         check_eq(uapi16_feature_from_name("mode"), UAPI16_FEATURE_MODE);
@@ -3568,7 +3647,7 @@ static void check_child(const struct forked *p) {
         check_same_features(features, EVERY_FEATURE);
 
         /* Reports and errors are read as in the parent. */
-        check_eq(uapi16_manifest_report_files(p->report), 3);
+        check_eq(files_of(p->report), 3);
         check_eq(uapi16_error_kind(p->error), UAPI16_ERROR_INVALID_ARGUMENT);
         check_eq(uapi16_error_errno(p->error), EINVAL);
         check_eq(uapi16_error_name_problem(p->error), UAPI16_NAME_PROBLEM_EMPTY_COMPONENT);
@@ -3576,7 +3655,7 @@ static void check_child(const struct forked *p) {
 
         /* What the child makes itself is its own, and works. */
         check_eq(uapi16_manifest_generate_at(mine, p->out, "child", p->tree, UAPI16_ADD_NONE, &no_report, &e), 0);
-        check_eq(uapi16_manifest_report_files(no_report), 3);
+        check_eq(files_of(no_report), 3);
         check_eq(uapi16_file_object_new("mine", &object, &e), 0);
         check_eq(uapi16_file_object_set_size(object, 2), 0);
         check_eq(uapi16_signature_new("pkcs7", &signature), 0);
@@ -3598,19 +3677,20 @@ static void check_child(const struct forked *p) {
 
         /* An object of the parent is none for a reader of the child to
          * fill: the read fails before it reads anything, and leaves the
-         * object where it is and as it is. The reader hands out its first
-         * file object after that, and its first signature object. */
+         * object where it is, the parent's still. The reader hands out its
+         * first file object after that, and its first signature object. */
         check_misuse(uapi16_reader_next(reader, &theirs, &e), &e, ECHILD);
         check(theirs == p->hello);
-        check_str(uapi16_file_object_name(p->hello), "hello");
+        check_eq(uapi16_file_object_name(p->hello, &text), -ECHILD);
         check_eq(uapi16_reader_next(reader, &no_object, &e), UAPI16_READ_FILE);
-        check_str(uapi16_file_object_name(no_object), "mine");
+        check_str(name_of(no_object), "mine");
         check_eq(uapi16_reader_next(reader, &no_object, &e), UAPI16_READ_SIGNATURES);
         check_misuse(uapi16_reader_next_signature(reader, &their_signature, &e), &e, ECHILD);
         check(their_signature == p->signature);
-        check_str(uapi16_signature_mechanism(p->signature), "openpgp");
+        check_eq(uapi16_signature_mechanism(p->signature, &text), -ECHILD);
+        check(!text);
         check_eq(uapi16_reader_next_signature(reader, &no_signature, &e), UAPI16_READ_SIGNATURE);
-        check_str(uapi16_signature_mechanism(no_signature), "pkcs7");
+        check_str(mechanism_of(no_signature), "pkcs7");
         check_eq(uapi16_reader_next_signature(reader, &no_signature, &e), UAPI16_READ_END);
 
         /* A directory of the parent opens nothing here, and a directory of
@@ -3635,7 +3715,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_contents(own, &count), 0);
         check_eq(count, 1);
         check_eq(uapi16_file_object_contents_object(own, 0, &no_contents), 0);
-        check_str(uapi16_contents_object_url(no_contents), "https://example.com/child");
+        check_str(url_of(no_contents), "https://example.com/child");
 
         /* An object of the parent is none for a writer of the child to
          * take either: a file object and a root for a writer, a file
@@ -3845,6 +3925,7 @@ static void test_fork(void) {
                 .hello = hello,
                 .root = root,
                 .reader = reader,
+                .reader_root = root_of(reader),
                 .signing = signing,
                 .records = records,
                 .finished_records = finished_records,
@@ -3894,8 +3975,8 @@ static void test_fork(void) {
         check_eq(uapi16_manifest_writer_finish(opened, &second, &e), 0);
         check(!e);
         check_ended(uapi16_manifest_writer_add_object(finished, hello, &e), &e);
-        check_eq(uapi16_manifest_report_files(first), 1);
-        check_eq(uapi16_manifest_report_files(second), 1);
+        check_eq(files_of(first), 1);
+        check_eq(files_of(second), 1);
         opened = uapi16_manifest_writer_free(opened);
         r = uapi16_manifest_writer_open(for_partitions, fd, &none, &e);
         check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_FEATURE);
@@ -3917,7 +3998,7 @@ static void test_fork(void) {
         }
         check_ends(reader);
         check_eq(uapi16_reader_next_signature(signing, &read_signature, &e), UAPI16_READ_SIGNATURE);
-        check_str(uapi16_signature_mechanism(read_signature), "openpgp");
+        check_str(mechanism_of(read_signature), "openpgp");
         read_signature = uapi16_signature_free(read_signature);
         check_eq(uapi16_reader_next_signature(signing, &read_signature, &e), UAPI16_READ_END);
 
@@ -3932,7 +4013,7 @@ static void test_fork(void) {
         got = uapi16_file_object_free(got);
         check_eq(uapi16_reader_next(written_back, &got, &e), UAPI16_READ_SIGNATURES);
         check_eq(uapi16_reader_next_signature(written_back, &read_signature, &e), UAPI16_READ_SIGNATURE);
-        key = uapi16_signature_key(read_signature, &key_size);
+        key = key_of(read_signature, &key_size);
         check_same(key, key_size, "key", 3);
         read_signature = uapi16_signature_free(read_signature);
         check_eq(uapi16_reader_next_signature(written_back, &read_signature, &e), UAPI16_READ_END);
@@ -4041,11 +4122,11 @@ static void check_scratch_files(int fd) {
 
                 scratch_name(name, inode, 'a');
                 check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_FILE);
-                check_str(uapi16_file_object_name(o), name);
+                check_str(name_of(o), name);
                 check_eq(uapi16_file_object_inode_token(o, &first), 0);
                 scratch_name(name, inode, 'b');
                 check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_FILE);
-                check_str(uapi16_file_object_name(o), name);
+                check_str(name_of(o), name);
                 check_eq(uapi16_file_object_inode_token(o, &second), 0);
                 check_eq(second, first);
                 check(first != last);
@@ -4108,7 +4189,7 @@ static void test_scratch_files(void) {
                         return;
                 check_eq(r, 0);
                 check(!e);
-                check_eq(uapi16_manifest_report_files(report), 2 * SCRATCH_INODES);
+                check_eq(files_of(report), 2 * SCRATCH_INODES);
                 report = uapi16_manifest_report_free(report);
                 if (created) {
                         created_fd = openat(out, "created", O_RDONLY | O_CLOEXEC);
@@ -4762,28 +4843,33 @@ static int first_calls_at_once(void) {
 }
 
 /* A string that the library makes when it is first asked for, and keeps:
- * the function that asks for it, the object it is a string of, and what the
- * thread that asked first got. */
+ * the function that asks for it, which stores it and returns 0, the object
+ * it is a string of, what a child of a fork() gets instead of the string,
+ * and what the thread that asked first got. */
 struct ask {
-        const char *(*string)(const void *object);
+        int (*string)(const void *object, const char **ret);
         const void *object;
+        /* 0, where the child gets the string, or -ECHILD for an object of
+         * its parent. */
+        int in_a_child;
         const char *got;
         /* Whether the thread went through its ask without being held, as
          * with the shared library, which shows nothing. */
         bool not_held;
 };
 
-static const char *ask_feature_name(const void *object) {
+static int ask_feature_name(const void *object, const char **ret) {
         (void) object;
-        return uapi16_feature_name(UAPI16_FEATURE_MODE);
+        *ret = uapi16_feature_name(UAPI16_FEATURE_MODE);
+        return 0;
 }
 
-static const char *ask_object_name(const void *object) {
-        return uapi16_file_object_name(object);
+static int ask_object_name(const void *object, const char **ret) {
+        return uapi16_file_object_name(object, ret);
 }
 
-static const char *ask_mechanism(const void *object) {
-        return uapi16_signature_mechanism(object);
+static int ask_mechanism(const void *object, const char **ret) {
+        return uapi16_signature_mechanism(object, ret);
 }
 
 /* Asks for a string for the first time, and is held in the malloc() that
@@ -4793,7 +4879,7 @@ static void *first_ask(void *argument) {
         struct ask *ask = argument;
 
         hold_malloc = true;
-        ask->got = ask->string(ask->object);
+        check_eq(ask->string(ask->object, &ask->got), 0);
         /* An ask that allocated past the malloc() of this program was not
          * held, and whoever waits for that goes on now. */
         if (hold_malloc) {
@@ -4805,8 +4891,9 @@ static void *first_ask(void *argument) {
 }
 
 /* A thread is in its first ask for a string, and a child is forked then.
- * The child has no such thread. It asks for the same string and gets it:
- * it waits for nothing that the thread of its parent was about to do.
+ * The child has no such thread. It asks for the same string and gets it,
+ * or -ECHILD for an object of its parent: it waits for nothing that the
+ * thread of its parent was about to do.
  * With `here`, this thread asks as well while the other one is held, and
  * both get the one string that is kept. */
 static void fork_in_a_first_ask(struct ask *ask, bool here) {
@@ -4824,14 +4911,17 @@ static void fork_in_a_first_ask(struct ask *ask, bool here) {
         pid = fork();
         check(pid >= 0);
         if (pid == 0) {
+                int r;
+
                 alarm(FIRST_CALL_SECONDS);
-                _exit(ask->string(ask->object) ? EXIT_SUCCESS : EXIT_FAILURE);
+                r = ask->string(ask->object, &got);
+                _exit(r == ask->in_a_child && (r < 0 || got) ? EXIT_SUCCESS : EXIT_FAILURE);
         }
         check_eq(waitpid(pid, &status, 0), pid);
         check(WIFEXITED(status));
         check_eq(WEXITSTATUS(status), EXIT_SUCCESS);
         if (here)
-                got = ask->string(ask->object);
+                check_eq(ask->string(ask->object, &got), 0);
         check_eq(sem_post(&malloc_released), 0);
         check_eq(pthread_join(thread, NULL), 0);
         check(ask->got);
@@ -4845,15 +4935,16 @@ static void fork_in_a_first_ask(struct ask *ask, bool here) {
  * a child is forked while another thread asks for a string that the
  * library makes then, see fork_in_a_first_ask(): for a name that is a
  * constant of the library, for a string of a file object and for the one
- * of a signature object. The name is one that nothing asked for yet in
- * this process, and two threads ask for it at once. An object is used by
- * one thread at a time. Returns what the process exits with. */
+ * of a signature object. The child gets the name, and -ECHILD for the two
+ * objects. The name is one that nothing asked for yet in this process, and
+ * two threads ask for it at once. An object is used by one thread at a
+ * time. Returns what the process exits with. */
 static int fork_in_the_first_ask(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = make_object("name");
         _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
         struct ask name = { .string = ask_feature_name };
-        struct ask of_object = { .string = ask_object_name, .object = o };
-        struct ask of_signature = { .string = ask_mechanism };
+        struct ask of_object = { .string = ask_object_name, .object = o, .in_a_child = -ECHILD };
+        struct ask of_signature = { .string = ask_mechanism, .in_a_child = -ECHILD };
 
         check_eq(uapi16_signature_new("mechanism", &signature), 0);
         of_signature.object = signature;
@@ -5050,7 +5141,7 @@ static int linked_name(const char *path, enum linked how) {
         } else {
                 check_eq(r, 0);
                 check(!e);
-                check_eq(uapi16_manifest_report_files(report), 1);
+                check_eq(files_of(report), 1);
         }
 
         /* The file has its name, and the manifest in it is whole. What is
@@ -5157,7 +5248,7 @@ static int without_wipe_on_fork(void) {
                 r = uapi16_manifest_writer_finish(untold.writer, &report, &e);
                 if (!no_room(r)) {
                         check_eq(r, 0);
-                        check_eq(uapi16_manifest_report_files(report), 2 * SCRATCH_INODES);
+                        check_eq(files_of(report), 2 * SCRATCH_INODES);
                 }
         }
         uapi16_manifest_writer_free(untold.writer);
@@ -5291,13 +5382,13 @@ static void *finish_in_thread(void *argument) {
 static void *read_in_thread(void *argument) {
         struct step *step = argument;
 
-        step->files = uapi16_manifest_report_files(step->report);
+        step->files = files_of(step->report);
         check_eq(uapi16_error_errno(step->error), EBADMSG);
         check_str(uapi16_error_path(step->error), "refused");
         check_str(uapi16_error_field(step->error), "fsLabel");
-        check_str(uapi16_file_object_name(step->got), "a");
-        check_str(uapi16_file_object_name(step->file), "hello");
-        check_str(uapi16_signature_mechanism(step->signature), "openpgp");
+        check_str(name_of(step->got), "a");
+        check_str(name_of(step->file), "hello");
+        check_str(mechanism_of(step->signature), "openpgp");
         return NULL;
 }
 
@@ -5347,10 +5438,10 @@ static void *read_shared(void *argument) {
                 const char *name = NULL;
                 const void *value = NULL;
 
-                check_str(uapi16_file_object_name(shared->file), "dir/file");
-                check_str(uapi16_file_object_user_name(shared->file), "user");
-                check_str(uapi16_file_object_group_name(shared->file), "group");
-                check_eq(uapi16_file_object_type(shared->file), S_IFREG);
+                check_str(name_of(shared->file), "dir/file");
+                check_str(user_name_of(shared->file), "user");
+                check_str(group_name_of(shared->file), "group");
+                check_eq(type_of(shared->file), S_IFREG);
                 check_eq(uapi16_file_object_mode(shared->file, &mode), 0);
                 check_eq(mode, 0644);
                 check_eq(uapi16_file_object_size(shared->file, &size), 0);
@@ -5365,13 +5456,13 @@ static void *read_shared(void *argument) {
                 check_eq(uapi16_file_object_inode_flags(shared->file, &flags), 0);
                 check_eq(flags.stated, NODUMP_FL);
                 check_eq(flags.set, 0);
-                check_eq(uapi16_file_object_read_only(shared->file), UAPI16_READ_ONLY_NO);
-                check_eq(uapi16_file_object_data_location(shared->file), UAPI16_DATA_LOCATION_EXTERNAL);
+                check_eq(read_only_of(shared->file), UAPI16_READ_ONLY_NO);
+                check_eq(data_location_of(shared->file), UAPI16_DATA_LOCATION_EXTERNAL);
                 check(uapi16_file_object_has_stated_feature(shared->file, UAPI16_FEATURE_USER_XATTR));
                 check_eq(uapi16_file_object_check_validity(shared->file, 0, NULL), 0);
 
-                check_eq(uapi16_manifest_report_files(shared->report), 1);
-                check_eq(uapi16_manifest_report_bytes(shared->report), 5);
+                check_eq(files_of(shared->report), 1);
+                check_eq(bytes_of(shared->report), 5);
                 check_eq(uapi16_error_kind(shared->error), UAPI16_ERROR_MANIFEST);
                 check_eq(uapi16_error_errno(shared->error), EBADMSG);
                 check_str(uapi16_error_path(shared->error), "refused");
@@ -5498,17 +5589,27 @@ static void test_file_objects(void) {
         uint32_t small = 77;
         uapi16_flags_t flags = FLAGS(77, 77);
         uapi16_xattr_t xattr;
+        uapi16_read_only_t read_only = 77;
+        uapi16_data_location_t location = 77;
         size_t count = 77, size = 77;
         const void *value = NULL;
 
-        /* A new object is a regular file that says nothing else. */
+        /* A new object is a regular file that says nothing else. A getter
+         * of a field it does not have fails with -ENODATA, and stores
+         * nothing. */
         check_eq(uapi16_file_object_new("dir/file", &o, &e), 0);
         check(o && !e);
-        name = uapi16_file_object_name(o);
+        check_eq(uapi16_file_object_name(o, &name), 0);
         check_str(name, "dir/file");
-        check_eq(uapi16_file_object_type(o), S_IFREG);
+        check_eq(type_of(o), S_IFREG);
         check_stated(o, features_none());
-        check_eq(uapi16_file_object_read_only(o), UAPI16_READ_ONLY_UNSTATED);
+        user = NULL;
+        check_eq(uapi16_file_object_user_name(o, &user), -ENODATA);
+        check_eq(uapi16_file_object_group_name(o, &user), -ENODATA);
+        check_eq(uapi16_file_object_fs_label(o, &user), -ENODATA);
+        check_eq(uapi16_file_object_read_only(o, &read_only), -ENODATA);
+        check_eq(uapi16_file_object_literal(o, &value, &size), -ENODATA);
+        check(!user && read_only == 77 && !value && size == 77);
         check_eq(uapi16_file_object_check_validity(o, 0, &e), 0);
         check_eq(uapi16_file_object_check_validity(o, UINT64_MAX, NULL), 0);
 
@@ -5523,31 +5624,36 @@ static void test_file_objects(void) {
          * that stays until the name is set again. */
         check_eq(uapi16_file_object_set_name(o, text, &e), 0);
         text[0] = 'C';
-        name = uapi16_file_object_name(o);
+        name = name_of(o);
         check_str(name, "copied");
         check_eq(uapi16_file_object_set_uid(o, 0), 0);
         check_str(name, "copied");
         check_eq(uapi16_file_object_set_name(o, "dir/file", NULL), 0);
-        check_str(uapi16_file_object_name(o), "dir/file");
+        check_str(name_of(o), "dir/file");
         check_misuse(uapi16_file_object_set_name(NULL, "x", &e), &e, EINVAL);
         check_misuse(uapi16_file_object_set_name(o, NULL, &e), &e, EINVAL);
-        check_str(uapi16_file_object_name(o), "dir/file");
-        check(!uapi16_file_object_name(NULL));
+        check_str(name_of(o), "dir/file");
+        name = NULL;
+        check_eq(uapi16_file_object_name(NULL, &name), -EINVAL);
+        check_eq(uapi16_file_object_name(o, NULL), -EINVAL);
+        check(!name);
         features = WITH(features, UAPI16_FEATURE_UID);
 
         /* The type, as the bits of the file type in an st_mode. The other
          * bits are not read, and bits that are no type are refused. */
         for (size_t i = 0; i < ELEMENTSOF(types); i++) {
                 check_eq(uapi16_file_object_set_type(o, types[i] | 0755), 0);
-                check_eq(uapi16_file_object_type(o), types[i]);
+                check_eq(type_of(o), types[i]);
         }
         for (size_t i = 0; i < ELEMENTSOF(no_types); i++) {
                 check_eq(uapi16_file_object_set_type(o, no_types[i]), -EINVAL);
-                check_eq(uapi16_file_object_type(o), S_IFSOCK);
+                check_eq(type_of(o), S_IFSOCK);
         }
         check_eq(uapi16_file_object_set_type(o, S_IFREG), 0);
         check_eq(uapi16_file_object_set_type(NULL, S_IFREG), -EINVAL);
-        check_eq(uapi16_file_object_type(NULL), 0);
+        check_eq(uapi16_file_object_type(NULL, &small), -EINVAL);
+        check_eq(uapi16_file_object_type(o, NULL), -EINVAL);
+        check_eq(small, 77);
 
         /* The access mode: the permission bits with the set-user-ID, the
          * set-group-ID and the sticky bit. The bits of the file type are
@@ -5557,7 +5663,7 @@ static void test_file_objects(void) {
         check_eq(uapi16_file_object_set_mode(o, S_IFDIR | 04755), 0);
         check_eq(uapi16_file_object_mode(o, &small), 0);
         check_eq(small, 04755);
-        check_eq(uapi16_file_object_type(o), S_IFREG);
+        check_eq(type_of(o), S_IFREG);
         check_eq(uapi16_file_object_set_mode(o, 07777), 0);
         check_eq(uapi16_file_object_mode(o, &small), 0);
         check_eq(small, 07777);
@@ -5599,34 +5705,38 @@ static void test_file_objects(void) {
 
         /* The owner, by its names. A string that is handed out belongs to
          * the object and stays while other fields change. */
-        check(!uapi16_file_object_user_name(o));
-        check(!uapi16_file_object_group_name(o));
+        check(!user_name_of(o));
+        check(!group_name_of(o));
         text[0] = 'c';
         check_eq(uapi16_file_object_set_user_name(o, text), 0);
         check_eq(uapi16_file_object_set_group_name(o, text), 0);
         text[0] = 'C';
-        user = uapi16_file_object_user_name(o);
-        group = uapi16_file_object_group_name(o);
+        user = user_name_of(o);
+        group = group_name_of(o);
         check_str(user, "copied");
         check_str(group, "copied");
         check_eq(uapi16_file_object_set_group_name(o, "group"), 0);
         check_str(user, "copied");
-        check_str(uapi16_file_object_group_name(o), "group");
+        check_str(group_name_of(o), "group");
         /* A string lives until its field is set again: the one that
          * uapi16_file_object_group_name() handed out before is gone now,
          * and is not read here. The address sanitizer would say so. A
          * string stays where it is while other fields are set, which the
          * line above checks. */
         check_eq(uapi16_file_object_set_user_name(o, "user"), 0);
-        check_str(uapi16_file_object_user_name(o), "user");
+        check_str(user_name_of(o), "user");
         check_eq(uapi16_file_object_set_user_name(o, NULL), -EINVAL);
         check_eq(uapi16_file_object_set_group_name(o, NULL), -EINVAL);
         check_eq(uapi16_file_object_set_user_name(NULL, "user"), -EINVAL);
         check_eq(uapi16_file_object_set_group_name(NULL, "group"), -EINVAL);
-        check_str(uapi16_file_object_user_name(o), "user");
-        check_str(uapi16_file_object_group_name(o), "group");
-        check(!uapi16_file_object_user_name(NULL));
-        check(!uapi16_file_object_group_name(NULL));
+        check_str(user_name_of(o), "user");
+        check_str(group_name_of(o), "group");
+        user = group = NULL;
+        check_eq(uapi16_file_object_user_name(NULL, &user), -EINVAL);
+        check_eq(uapi16_file_object_group_name(NULL, &group), -EINVAL);
+        check_eq(uapi16_file_object_user_name(o, NULL), -EINVAL);
+        check_eq(uapi16_file_object_group_name(o, NULL), -EINVAL);
+        check(!user && !group);
         features = WITH(features, UAPI16_FEATURE_USER_NAME, UAPI16_FEATURE_GROUP_NAME);
         check_stated(o, features);
 
@@ -5809,20 +5919,23 @@ static void test_file_objects(void) {
         check_eq(count, 0);
 
         /* Whether the file is read-only: three answers, and no other. */
-        check_eq(uapi16_file_object_read_only(o), UAPI16_READ_ONLY_UNSTATED);
+        check_eq(read_only_of(o), UAPI16_READ_ONLY_UNSTATED);
         check_eq(uapi16_file_object_set_read_only(o, UAPI16_READ_ONLY_YES), 0);
-        check_eq(uapi16_file_object_read_only(o), UAPI16_READ_ONLY_YES);
+        check_eq(read_only_of(o), UAPI16_READ_ONLY_YES);
         check_stated(o, WITH(features, UAPI16_FEATURE_READ_ONLY));
         check_eq(uapi16_file_object_set_read_only(o, 3), -EINVAL);
         check_eq(uapi16_file_object_set_read_only(o, UINT64_MAX), -EINVAL);
-        check_eq(uapi16_file_object_read_only(o), UAPI16_READ_ONLY_YES);
+        check_eq(read_only_of(o), UAPI16_READ_ONLY_YES);
         check_eq(uapi16_file_object_set_read_only(o, UAPI16_READ_ONLY_UNSTATED), 0);
-        check_eq(uapi16_file_object_read_only(o), UAPI16_READ_ONLY_UNSTATED);
+        check_eq(read_only_of(o), UAPI16_READ_ONLY_UNSTATED);
         check_stated(o, features);
         check_eq(uapi16_file_object_set_read_only(o, UAPI16_READ_ONLY_NO), 0);
-        check_eq(uapi16_file_object_read_only(o), UAPI16_READ_ONLY_NO);
+        check_eq(read_only_of(o), UAPI16_READ_ONLY_NO);
         check_eq(uapi16_file_object_set_read_only(NULL, UAPI16_READ_ONLY_YES), -EINVAL);
-        check_eq(uapi16_file_object_read_only(NULL), UAPI16_READ_ONLY_UNSTATED);
+        read_only = 77;
+        check_eq(uapi16_file_object_read_only(NULL, &read_only), -EINVAL);
+        check_eq(uapi16_file_object_read_only(o, NULL), -EINVAL);
+        check_eq(read_only, 77);
         features = WITH(features, UAPI16_FEATURE_READ_ONLY);
         check_stated(o, features);
 
@@ -5904,7 +6017,7 @@ static void test_file_objects(void) {
         check_eq(flags.stated, 77);
         check_eq(flags.set, 77);
         /* The read-only attribute of DOS is the one field for both. */
-        check_eq(uapi16_file_object_read_only(o), UAPI16_READ_ONLY_NO);
+        check_eq(read_only_of(o), UAPI16_READ_ONLY_NO);
         for (size_t i = 0; i < ELEMENTSOF(dos_attributes); i++)
                 features = WITH(features, dos_attributes[i].feature);
         check_stated(o, features);
@@ -5913,17 +6026,17 @@ static void test_file_objects(void) {
          * name next to the manifest, unless a contents object names
          * another place. */
         count = size = 77;
-        check_eq(uapi16_file_object_data_location(o), UAPI16_DATA_LOCATION_EXTERNAL);
-        check(!uapi16_file_object_literal(o, &size));
+        check_eq(data_location_of(o), UAPI16_DATA_LOCATION_EXTERNAL);
+        check(!literal_of(o, &size));
         check_eq(size, 0);
-        check(!uapi16_file_object_literal(o, NULL));
+        check(!literal_of(o, NULL));
         check_eq(uapi16_file_object_contents(o, &count), 0);
         check_eq(count, 0);
         check_eq(uapi16_file_object_contents_object(o, 0, &contents), -EINVAL);
         check(!contents);
         check_eq(set_contents_file(o, "blobs/1", &e), 0);
-        check_eq(uapi16_file_object_data_location(o), UAPI16_DATA_LOCATION_EXTERNAL);
-        check(!uapi16_file_object_literal(o, &size));
+        check_eq(data_location_of(o), UAPI16_DATA_LOCATION_EXTERNAL);
+        check(!literal_of(o, &size));
         check_stated(o, features);
         check_contents_file(o, "blobs/1", 0);
         /* The object keeps copies of the contents objects it is given, in
@@ -5934,7 +6047,7 @@ static void test_file_objects(void) {
         list[0] = first;
         list[1] = second;
         check_eq(uapi16_file_object_set_contents(o, list, 2), 0);
-        check_str(uapi16_contents_object_file(first), "blobs/2");
+        check_str(file_of(first), "blobs/2");
         check_eq(uapi16_contents_object_set_file(first, "blobs/4", &e), 0);
         second = uapi16_contents_object_free(second);
         check_eq(uapi16_file_object_contents(o, &count), 0);
@@ -5943,7 +6056,7 @@ static void test_file_objects(void) {
         /* It hands out copies of them, which are the caller's: a change of
          * one changes no other. */
         check_eq(uapi16_file_object_contents_object(o, 1, &contents), 0);
-        check_str(uapi16_contents_object_file(contents), "blobs/3");
+        check_str(file_of(contents), "blobs/3");
         check_eq(uapi16_contents_object_offset(contents, &offset), 0);
         check_eq(offset, 5);
         check_eq(uapi16_contents_object_set_offset(contents, 6), 0);
@@ -5989,66 +6102,71 @@ static void test_file_objects(void) {
         memcpy(bytes, target, sizeof(bytes));
         check_eq(uapi16_file_object_set_target(o, bytes, sizeof(bytes)), 0);
         memset(bytes, 0, sizeof(bytes));
-        check_eq(uapi16_file_object_data_location(o), UAPI16_DATA_LOCATION_LITERAL);
+        check_eq(data_location_of(o), UAPI16_DATA_LOCATION_LITERAL);
         /* The target is the one contents object, a literal, in place of
          * those the object had. Data that the manifest carries is in no
          * file. */
         check_eq(uapi16_file_object_contents(o, &count), 0);
         check_eq(count, 1);
         check_eq(uapi16_file_object_contents_object(o, 0, &contents), 0);
-        check(!uapi16_contents_object_file(contents));
-        value = uapi16_contents_object_literal(contents, &size);
+        check(!file_of(contents));
+        value = contents_literal_of(contents, &size);
         check_same(value, size, target, 3);
         contents = uapi16_contents_object_free(contents);
-        value = uapi16_file_object_literal(o, &size);
+        value = literal_of(o, &size);
         check_same(value, size, target, 3);
         check_eq(uapi16_file_object_set_target(o, target, sizeof(target)), 0);
-        value = uapi16_file_object_literal(o, &size);
+        value = literal_of(o, &size);
         check_same(value, size, target, sizeof(target));
-        check(uapi16_file_object_literal(o, NULL));
+        check(literal_of(o, NULL));
         check_stated(o, features);
         check_eq(uapi16_file_object_set_type(o, S_IFLNK), 0);
         features = WITH(features, UAPI16_FEATURE_SYMLINK);
         check_stated(o, features);
         check_eq(uapi16_file_object_set_target(o, NULL, 1), -EINVAL);
         check_eq(uapi16_file_object_set_target(NULL, target, sizeof(target)), -EINVAL);
-        value = uapi16_file_object_literal(o, &size);
+        value = literal_of(o, &size);
         check_same(value, size, target, sizeof(target));
         /* A target of no bytes is one, and needs no pointer. */
         check_eq(uapi16_file_object_set_target(o, unreadable(), 0), 0);
-        check_eq(uapi16_file_object_data_location(o), UAPI16_DATA_LOCATION_LITERAL);
+        check_eq(data_location_of(o), UAPI16_DATA_LOCATION_LITERAL);
         size = 77;
-        check(uapi16_file_object_literal(o, &size));
+        check(literal_of(o, &size));
         check_eq(size, 0);
         check_eq(uapi16_file_object_set_target(o, NULL, 0), 0);
-        check_eq(uapi16_file_object_data_location(o), UAPI16_DATA_LOCATION_LITERAL);
+        check_eq(data_location_of(o), UAPI16_DATA_LOCATION_LITERAL);
         check_stated(o, features);
         /* What is neither a regular file nor a symbolic link with a target
          * has no data, and no object is no data. */
-        check_eq(uapi16_file_object_data_location(other), UAPI16_DATA_LOCATION_EXTERNAL);
+        check_eq(data_location_of(other), UAPI16_DATA_LOCATION_EXTERNAL);
         for (size_t i = 0; i < ELEMENTSOF(types); i++) {
                 check_eq(uapi16_file_object_set_type(other, types[i]), 0);
-                check_eq(uapi16_file_object_data_location(other),
+                check_eq(data_location_of(other),
                          types[i] == S_IFREG ? UAPI16_DATA_LOCATION_EXTERNAL : 0);
-                check(!uapi16_file_object_literal(other, &size));
+                check(!literal_of(other, &size));
         }
-        check_eq(uapi16_file_object_data_location(NULL), UAPI16_DATA_LOCATION_NONE);
+        value = NULL;
         size = 77;
-        check(!uapi16_file_object_literal(NULL, &size));
-        check_eq(size, 0);
-        check(!uapi16_file_object_literal(NULL, NULL));
+        check_eq(uapi16_file_object_data_location(NULL, &location), -EINVAL);
+        check_eq(uapi16_file_object_data_location(o, NULL), -EINVAL);
+        check_eq(uapi16_file_object_literal(NULL, &value, &size), -EINVAL);
+        check_eq(uapi16_file_object_literal(o, &value, NULL), -EINVAL);
+        check_eq(uapi16_file_object_literal(o, NULL, &size), -EINVAL);
+        check(location == 77 && !value && size == 77);
 
         /* The identity of the file system, which only the root has in a
          * manifest. A setter stores it on any object. */
-        check(!uapi16_file_object_fs_label(o));
+        check(!fs_label_of(o));
         text[0] = 'c';
         check_eq(uapi16_file_object_set_fs_label(o, text), 0);
         text[0] = 'C';
-        label = uapi16_file_object_fs_label(o);
+        label = fs_label_of(o);
         check_str(label, "copied");
         check_eq(uapi16_file_object_set_fs_label(o, NULL), -EINVAL);
         check_eq(uapi16_file_object_set_fs_label(NULL, "label"), -EINVAL);
-        check(!uapi16_file_object_fs_label(NULL));
+        check_eq(uapi16_file_object_fs_label(NULL, &user), -EINVAL);
+        check_eq(uapi16_file_object_fs_label(o, NULL), -EINVAL);
+        check_str(label, "copied");
         features = WITH(features, UAPI16_FEATURE_FS_LABEL);
         check_stated(o, features);
         check_eq(uapi16_file_object_fs_uuid(o, &read_uuid), -ENODATA);
@@ -6084,7 +6202,7 @@ static void test_file_objects(void) {
         check_same_features(features, FEATURES_OF_TREES);
         check_stated(NULL, features_none());
         check_str(label, "copied");
-        check_str(uapi16_file_object_name(o), "dir/file");
+        check_str(name_of(o), "dir/file");
 
         /* A check of when it may be used needs an object. */
         check_misuse(uapi16_file_object_check_validity(NULL, 0, &e), &e, EINVAL);
@@ -6153,9 +6271,9 @@ static void test_retained_features(void) {
                        UAPI16_FEATURE_FLAG_NO_DUMP, UAPI16_FEATURE_FLAG_APPEND_ONLY,
                        UAPI16_FEATURE_FLAG_HIDDEN, UAPI16_FEATURE_FLAG_ARCHIVE);
         check_stated(o, all);
-        name = uapi16_file_object_name(o);
-        user = uapi16_file_object_user_name(o);
-        group = uapi16_file_object_group_name(o);
+        name = name_of(o);
+        user = user_name_of(o);
+        group = group_name_of(o);
         check_eq(user_xattr_of(o, 0, &xattr, &value, &size), 0);
         check(name && user && group && xattr && value);
 
@@ -6173,9 +6291,9 @@ static void test_retained_features(void) {
         check_eq(retain_features(o, all), 0);
         check_eq(retain_features(o, every), 0);
         check_stated(o, all);
-        check(uapi16_file_object_name(o) == name);
-        check(uapi16_file_object_user_name(o) == user);
-        check(uapi16_file_object_group_name(o) == group);
+        check(name_of(o) == name);
+        check(user_name_of(o) == user);
+        check(group_name_of(o) == group);
         check_eq(user_xattr_of(o, 0, &again, NULL, NULL), 0);
         check(again == xattr);
         check_str(xattr, "key");
@@ -6190,7 +6308,7 @@ static void test_retained_features(void) {
         }
         check_eq(retain_features(NULL, kept), -EINVAL);
         check_stated(o, all);
-        check(uapi16_file_object_group_name(o) == group);
+        check(group_name_of(o) == group);
 
         /* The four features of the manifest: the fields of these stay, and
          * those of the others are gone. The flag of the feature that stays
@@ -6213,21 +6331,21 @@ static void test_retained_features(void) {
         check_eq(uapi16_file_object_inode_token(o, &token), -ENODATA);
         check_eq(uapi16_file_object_user_xattrs(o, &count), -ENODATA);
         check_eq(user_xattr_of(o, 0, &again, NULL, NULL), -EINVAL);
-        check_eq(uapi16_file_object_read_only(o), UAPI16_READ_ONLY_UNSTATED);
+        check_eq(read_only_of(o), UAPI16_READ_ONLY_UNSTATED);
         check_eq(uapi16_file_object_dos_attributes(o, &flags), 0);
         check_eq(flags.stated, 0);
         check_eq(flags.set, 0);
         check(small == 77 && number == 77 && token == 77 && count == 77 && hash.bytes[0] == 0);
         /* The string of the field that stays is where it was, and the one
          * of the field that went is none. */
-        check(uapi16_file_object_user_name(o) == user);
+        check(user_name_of(o) == user);
         check_str(user, "user");
-        check(!uapi16_file_object_group_name(o));
+        check(!group_name_of(o));
         /* The name, the type and where the data is belong to no feature. */
-        check(uapi16_file_object_name(o) == name);
+        check(name_of(o) == name);
         check_str(name, "file");
-        check_eq(uapi16_file_object_type(o), S_IFREG);
-        check_eq(uapi16_file_object_data_location(o), UAPI16_DATA_LOCATION_EXTERNAL);
+        check_eq(type_of(o), S_IFREG);
+        check_eq(data_location_of(o), UAPI16_DATA_LOCATION_EXTERNAL);
 
         /* The writer takes it now, with the file its data is in. */
         check_eq(uapi16_writer_file(w, o, &e), 0);
@@ -6243,14 +6361,14 @@ static void test_retained_features(void) {
          * the data is. */
         check_eq(retain_features(o, features_none()), 0);
         check_stated(o, features_none());
-        check(!uapi16_file_object_user_name(o));
+        check(!user_name_of(o));
         check_eq(uapi16_file_object_mode(o, &small), -ENODATA);
         check_eq(uapi16_file_object_size(o, &number), -ENODATA);
         check_eq(uapi16_file_object_inode_flags(o, &flags), 0);
         check_eq(flags.stated, 0);
-        check(uapi16_file_object_name(o) == name);
-        check_eq(uapi16_file_object_type(o), S_IFREG);
-        check_eq(uapi16_file_object_data_location(o), UAPI16_DATA_LOCATION_EXTERNAL);
+        check(name_of(o) == name);
+        check_eq(type_of(o), S_IFREG);
+        check_eq(data_location_of(o), UAPI16_DATA_LOCATION_EXTERNAL);
         /* The file the data of a regular file is in belongs to no feature,
          * and stays. */
         check_contents_file(o, "blobs/1", 0);
@@ -6262,17 +6380,17 @@ static void test_retained_features(void) {
         check_eq(uapi16_file_object_set_target(link, "to", 2), 0);
         check_stated(link, FEATURES(UAPI16_FEATURE_SYMLINK));
         check_eq(retain_features(link, FEATURES(UAPI16_FEATURE_SYMLINK, UAPI16_FEATURE_MODE)), 0);
-        value = uapi16_file_object_literal(link, &size);
+        value = literal_of(link, &size);
         check_same(value, size, "to", 2);
-        check_eq(uapi16_file_object_data_location(link), UAPI16_DATA_LOCATION_LITERAL);
+        check_eq(data_location_of(link), UAPI16_DATA_LOCATION_LITERAL);
         check_eq(retain_features(link, FEATURES(UAPI16_FEATURE_MODE)), 0);
         size = 77;
-        check(!uapi16_file_object_literal(link, &size));
+        check(!literal_of(link, &size));
         check_eq(size, 0);
-        check_eq(uapi16_file_object_data_location(link), UAPI16_DATA_LOCATION_NONE);
+        check_eq(data_location_of(link), UAPI16_DATA_LOCATION_NONE);
         check_stated(link, features_none());
-        check_eq(uapi16_file_object_type(link), S_IFLNK);
-        check_str(uapi16_file_object_name(link), "link");
+        check_eq(type_of(link), S_IFLNK);
+        check_str(name_of(link), "link");
         /* So does the file a symbolic link has its target in: the object
          * names it with the feature, and names none without it. */
         check_eq(set_contents_file(link, "blobs/target", &e), 0);
@@ -6286,9 +6404,9 @@ static void test_retained_features(void) {
          * feature, and stays. */
         check_eq(uapi16_file_object_set_target(literal, "data", 4), 0);
         check_eq(retain_features(literal, features_none()), 0);
-        value = uapi16_file_object_literal(literal, &size);
+        value = literal_of(literal, &size);
         check_same(value, size, "data", 4);
-        check_eq(uapi16_file_object_data_location(literal), UAPI16_DATA_LOCATION_LITERAL);
+        check_eq(data_location_of(literal), UAPI16_DATA_LOCATION_LITERAL);
 
         /* What only the root has goes and stays by its features as well:
          * the label, the UUID and the volume serial number of the file
@@ -6297,7 +6415,7 @@ static void test_retained_features(void) {
         check_eq(uapi16_file_object_set_fs_label(root, "label"), 0);
         check_eq(uapi16_file_object_set_fs_uuid(root, &uuid), 0);
         check_eq(uapi16_file_object_set_fat_serial(root, 7), 0);
-        label = uapi16_file_object_fs_label(root);
+        label = fs_label_of(root);
         check_str(label, "label");
         all = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_FS_LABEL, UAPI16_FEATURE_FS_UUID,
                        UAPI16_FEATURE_FAT_SERIAL);
@@ -6305,7 +6423,7 @@ static void test_retained_features(void) {
         all = FEATURES(UAPI16_FEATURE_FS_LABEL, UAPI16_FEATURE_FS_UUID);
         check_eq(retain_features(root, all), 0);
         check_stated(root, all);
-        check(uapi16_file_object_fs_label(root) == label);
+        check(fs_label_of(root) == label);
         check_str(label, "label");
         check_eq(uapi16_file_object_fs_uuid(root, &read_uuid), 0);
         check_eq(memcmp(&read_uuid, &uuid, sizeof(uuid)), 0);
@@ -6314,12 +6432,12 @@ static void test_retained_features(void) {
         check_eq(uapi16_file_object_mode(root, &small), -ENODATA);
         check_eq(small, 77);
         check_eq(retain_features(root, FEATURES(UAPI16_FEATURE_FS_UUID)), 0);
-        check(!uapi16_file_object_fs_label(root));
+        check(!fs_label_of(root));
         check_eq(uapi16_file_object_fs_uuid(root, &read_uuid), 0);
         check_stated(root, FEATURES(UAPI16_FEATURE_FS_UUID));
         /* It is the root still. */
-        check_str(uapi16_file_object_name(root), "");
-        check_eq(uapi16_file_object_type(root), S_IFDIR);
+        check_str(name_of(root), "");
+        check_eq(type_of(root), S_IFDIR);
         for (size_t i = 0; i < ELEMENTSOF(no_features); i++)
                 check_eq(retain_features(root, FEATURES(no_features[i])), -EINVAL);
         check_stated(root, FEATURES(UAPI16_FEATURE_FS_UUID));
@@ -6373,10 +6491,10 @@ static void test_roots(void) {
         /* The empty name makes the root, which is a directory. */
         check_eq(uapi16_file_object_new("", &root, &e), 0);
         check(root && !e);
-        check_str(uapi16_file_object_name(root), "");
-        check_eq(uapi16_file_object_type(root), S_IFDIR);
+        check_str(name_of(root), "");
+        check_eq(type_of(root), S_IFDIR);
         check_stated(root, features_none());
-        check_eq(uapi16_file_object_data_location(root), UAPI16_DATA_LOCATION_NONE);
+        check_eq(data_location_of(root), UAPI16_DATA_LOCATION_NONE);
 
         /* It takes the type of a directory and no other. */
         check_eq(uapi16_file_object_set_type(root, S_IFDIR), 0);
@@ -6384,15 +6502,15 @@ static void test_roots(void) {
         for (size_t i = 0; i < ELEMENTSOF(no_root_types); i++)
                 check_eq(uapi16_file_object_set_type(root, no_root_types[i]), -EINVAL);
         check_eq(uapi16_file_object_set_type(root, 0), -EINVAL);
-        check_eq(uapi16_file_object_type(root), S_IFDIR);
+        check_eq(type_of(root), S_IFDIR);
 
         /* It keeps its name, and no other object takes the empty one. */
         check_misuse(uapi16_file_object_set_name(root, "name", &e), &e, EINVAL);
         check_eq(uapi16_file_object_set_name(root, "name", NULL), -EINVAL);
-        check_str(uapi16_file_object_name(root), "");
+        check_str(name_of(root), "");
         check_misuse(uapi16_file_object_set_name(other, "", &e), &e, EINVAL);
         check_eq(uapi16_file_object_set_name(other, "", NULL), -EINVAL);
-        check_str(uapi16_file_object_name(other), "other");
+        check_str(name_of(other), "other");
 
         /* A setter stores what only another file object has in a manifest,
          * and a writer of records refuses to begin with such a root, for
@@ -6510,19 +6628,19 @@ static void test_roots(void) {
         w = uapi16_writer_free(w);
         reader = open_reader(written);
         check_recorded(reader, FEATURES_OF_TREES);
-        check_eq(uapi16_reader_order(reader), UAPI16_ORDER_CODEPOINT);
-        got = uapi16_reader_root(reader);
+        check_eq(order_of(reader), UAPI16_ORDER_CODEPOINT);
+        got = root_of(reader);
         check(got);
-        check_str(uapi16_file_object_name(got), "");
-        check_eq(uapi16_file_object_type(got), S_IFDIR);
+        check_str(name_of(got), "");
+        check_eq(type_of(got), S_IFDIR);
         check_eq(uapi16_file_object_mode(got, &small), 0);
         check_eq(small, 0555);
         check_eq(uapi16_file_object_uid(got, &small), 0);
         check_eq(small, 1);
         check_eq(uapi16_file_object_gid(got, &small), 0);
         check_eq(small, 2);
-        check_str(uapi16_file_object_user_name(got), "user");
-        check_str(uapi16_file_object_group_name(got), "group");
+        check_str(user_name_of(got), "user");
+        check_str(group_name_of(got), "group");
         check_eq(uapi16_file_object_mtime_nsec(got, &number), 0);
         check_eq(number, 3);
         check_eq(uapi16_file_object_user_xattrs(got, &count), 0);
@@ -6530,11 +6648,11 @@ static void test_roots(void) {
         check_eq(user_xattr_of(got, 0, &name, &value, &size), 0);
         check_str(name, "k");
         check_same(value, size, "v", 1);
-        check_eq(uapi16_file_object_read_only(got), UAPI16_READ_ONLY_YES);
+        check_eq(read_only_of(got), UAPI16_READ_ONLY_YES);
         check_eq(uapi16_file_object_inode_flags(got, &flags), 0);
         check_eq(flags.stated, INODE_FLAGS);
         check_eq(flags.set, NODUMP_FL);
-        check_str(uapi16_file_object_fs_label(got), "label");
+        check_str(fs_label_of(got), "label");
         check_eq(uapi16_file_object_fs_uuid(got, &read_uuid), 0);
         check_eq(memcmp(&read_uuid, &uuid, sizeof(uuid)), 0);
         check_eq(uapi16_file_object_fat_serial(got, &small), 0);
@@ -6552,19 +6670,21 @@ static void test_roots(void) {
         check_eq(token, 77);
         check_eq(uapi16_file_object_dos_attributes(got, &flags), 0);
         check_eq(flags.stated, 0);
-        check_eq(uapi16_file_object_data_location(got), UAPI16_DATA_LOCATION_NONE);
-        check(!uapi16_file_object_literal(got, NULL));
+        check_eq(data_location_of(got), UAPI16_DATA_LOCATION_NONE);
+        check(!literal_of(got, NULL));
         /* It belongs to the reader, and is there while the reader reads
          * on. */
         {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = next_object(reader, "plain");
 
                 check_ends(reader);
-                check_str(uapi16_file_object_fs_label(got), "label");
-                check_str(uapi16_file_object_name(uapi16_reader_root(reader)), "");
+                check_str(fs_label_of(got), "label");
+                check_str(name_of(root_of(reader)), "");
         }
-        check(!uapi16_reader_root(NULL));
-        check(!e);
+        got = NULL;
+        check_eq(uapi16_reader_root(NULL, &got), -EINVAL);
+        check_eq(uapi16_reader_root(reader, NULL), -EINVAL);
+        check(!got && !e);
 }
 
 /*
@@ -6703,9 +6823,9 @@ static void test_root_adds(void) {
                 check_eq(uapi16_manifest_writer_add_object(w, refused, NULL), -EBADMSG);
         }
         check_eq(uapi16_manifest_writer_finish(w, &report, &e), 0);
-        check_eq(uapi16_manifest_report_files(report), 1);
-        check_eq(uapi16_manifest_report_directories(report), 1);
-        check_eq(uapi16_manifest_report_others(report), 0);
+        check_eq(files_of(report), 1);
+        check_eq(directories_of(report), 1);
+        check_eq(others_of(report), 0);
         report = uapi16_manifest_report_free(report);
         w = uapi16_manifest_writer_free(w);
 
@@ -6714,17 +6834,17 @@ static void test_root_adds(void) {
          * features, as it says the other flags. */
         reader = open_reader(listed);
         check_recorded(reader, FEATURES_OF_TREES);
-        got = uapi16_reader_root(reader);
-        check_str(uapi16_file_object_name(got), "");
-        check_eq(uapi16_file_object_type(got), S_IFDIR);
+        got = root_of(reader);
+        check_str(name_of(got), "");
+        check_eq(type_of(got), S_IFDIR);
         check_eq(uapi16_file_object_mode(got, &small), 0);
         check_eq(small, 0555);
         check_eq(uapi16_file_object_uid(got, &small), 0);
         check_eq(small, 1);
         check_eq(uapi16_file_object_gid(got, &small), 0);
         check_eq(small, 2);
-        check_str(uapi16_file_object_user_name(got), "user");
-        check_str(uapi16_file_object_group_name(got), "group");
+        check_str(user_name_of(got), "user");
+        check_str(group_name_of(got), "group");
         check_eq(uapi16_file_object_mtime_nsec(got, &number), 0);
         check_eq(number, 3);
         check_eq(uapi16_file_object_user_xattrs(got, &count), 0);
@@ -6732,11 +6852,11 @@ static void test_root_adds(void) {
         check_eq(user_xattr_of(got, 0, &name, &value, &size), 0);
         check_str(name, "k");
         check_same(value, size, "v", 1);
-        check_eq(uapi16_file_object_read_only(got), UAPI16_READ_ONLY_YES);
+        check_eq(read_only_of(got), UAPI16_READ_ONLY_YES);
         check_eq(uapi16_file_object_inode_flags(got, &flags), 0);
         check_eq(flags.stated, INODE_FLAGS);
         check_eq(flags.set, NODUMP_FL);
-        check_str(uapi16_file_object_fs_label(got), "label");
+        check_str(fs_label_of(got), "label");
         check_eq(uapi16_file_object_fs_uuid(got, &read_uuid), 0);
         check_eq(memcmp(&read_uuid, &uuid, sizeof(uuid)), 0);
         check_eq(uapi16_file_object_fat_serial(got, &small), 0);
@@ -6784,15 +6904,15 @@ static void test_root_adds(void) {
         check_eq(uapi16_manifest_writer_add_object(w, plain, &e), 0);
         check_eq(uapi16_manifest_writer_add_object(w, second, &e), 0);
         check_eq(uapi16_manifest_writer_finish(w, &report, &e), 0);
-        check_eq(uapi16_manifest_report_files(report), 1);
-        check_eq(uapi16_manifest_report_directories(report), 1);
+        check_eq(files_of(report), 1);
+        check_eq(directories_of(report), 1);
         report = uapi16_manifest_report_free(report);
         w = uapi16_manifest_writer_free(w);
         reader = open_reader(narrow_fd);
-        got = uapi16_reader_root(reader);
+        got = root_of(reader);
         check_eq(uapi16_file_object_mode(got, &small), 0);
         check_eq(small, 0750);
-        check_str(uapi16_file_object_fs_label(got), "first");
+        check_str(fs_label_of(got), "first");
         check_eq(uapi16_file_object_fs_uuid(got, &read_uuid), 0);
         check_eq(memcmp(&read_uuid, &uuid, sizeof(uuid)), 0);
         small = 77;
@@ -6811,15 +6931,15 @@ static void test_root_adds(void) {
                 check_eq(uapi16_manifest_writer_finish(w, &report, &e), 0);
                 /* The root, and the directory of the file, which the
                  * writer made up. */
-                check_eq(uapi16_manifest_report_directories(report), 2);
+                check_eq(directories_of(report), 2);
                 report = uapi16_manifest_report_free(report);
                 w = uapi16_manifest_writer_free(w);
                 reader = open_reader(bare_fd);
-                got = uapi16_reader_root(reader);
+                got = root_of(reader);
                 check_stated(got, features_none());
                 small = 77;
                 check_eq(uapi16_file_object_mode(got, &small), -ENODATA);
-                check(!uapi16_file_object_fs_label(got));
+                check(!fs_label_of(got));
                 check_eq(uapi16_file_object_fs_uuid(got, &read_uuid), -ENODATA);
                 check_eq(uapi16_file_object_fat_serial(got, &small), -ENODATA);
                 check_eq(small, 77);
@@ -6849,12 +6969,12 @@ static void test_root_adds(void) {
                         if (has_it >= 0)
                                 check_eq(uapi16_manifest_writer_add_object(w, has_it ? with : nothing, &e), 0);
                         check_eq(uapi16_manifest_writer_finish(w, &report, &e), 0);
-                        check_eq(uapi16_manifest_report_fields_omitted(report), 0);
+                        check_eq(fields_omitted_of(report), 0);
                         report = uapi16_manifest_report_free(report);
                         w = uapi16_manifest_writer_free(w);
                         reader = open_reader(bare_fd);
                         check_recorded(reader, FEATURES(DEFAULT_FEATURES, of_the_root[i]));
-                        got = uapi16_reader_root(reader);
+                        got = root_of(reader);
                         small = 77;
                         if (has_it <= 0) {
                                 check_stated(got, features_none());
@@ -6891,7 +7011,7 @@ static void test_root_adds(void) {
                         features_listed(read_roots[i].features, ELEMENTSOF(read_roots[i].features));
 
                 check_eq(set_features(recording, recorded), 0);
-                got = uapi16_reader_root(source);
+                got = root_of(source);
                 check(got);
                 w = open_writer(o);
                 r = uapi16_manifest_writer_add_object(w, got, &e);
@@ -7035,10 +7155,10 @@ static void test_added_objects(void) {
          * the root, dev, run and usr/libexec. */
         check_eq(size_of(fd), 0);
         check_eq(uapi16_manifest_writer_finish(w, &report, &e), 0);
-        check_eq(uapi16_manifest_report_files(report), 4);
-        check_eq(uapi16_manifest_report_directories(report), 6);
-        check_eq(uapi16_manifest_report_others(report), 3);
-        check_eq(uapi16_manifest_report_bytes(report), 16);
+        check_eq(files_of(report), 4);
+        check_eq(directories_of(report), 6);
+        check_eq(others_of(report), 3);
+        check_eq(bytes_of(report), 16);
         w = uapi16_manifest_writer_free(w);
         listed = read_all(fd, &listed_size);
         check_manifest(listed, listed_size);
@@ -7049,9 +7169,9 @@ static void test_added_objects(void) {
          * nothing, as no object was added for it. */
         reader = open_reader(fd);
         check_recorded(reader, features);
-        check_eq(uapi16_reader_order(reader), UAPI16_ORDER_CODEPOINT);
+        check_eq(order_of(reader), UAPI16_ORDER_CODEPOINT);
         check_eq(uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, &e), 0);
-        check_stated(uapi16_reader_root(reader), features_none());
+        check_stated(root_of(reader), features_none());
         {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *got = next_object(reader, "b-first");
                 uapi16_inode_token_t token = 0;
@@ -7059,7 +7179,7 @@ static void test_added_objects(void) {
 
                 /* The file that comes first in the manifest is its first
                  * file with more than one name. */
-                check_eq(uapi16_file_object_type(got), S_IFREG);
+                check_eq(type_of(got), S_IFREG);
                 check_eq(uapi16_file_object_size(got, &size), 0);
                 check_eq(size, 3);
                 check_eq(uapi16_file_object_inode_token(got, &token), 0);
@@ -7072,7 +7192,7 @@ static void test_added_objects(void) {
 
                 /* A directory that was not added says nothing but that it
                  * is one. */
-                check_eq(uapi16_file_object_type(got), S_IFDIR);
+                check_eq(type_of(got), S_IFDIR);
                 check_eq(uapi16_file_object_mode(got, &mode), -ENODATA);
                 check_eq(mode, 77);
                 check_stated(got, features_none());
@@ -7083,7 +7203,7 @@ static void test_added_objects(void) {
                 uint64_t major = 0, minor = 0, size = 77;
                 uint32_t mode = 0;
 
-                check_eq(uapi16_file_object_type(got), S_IFCHR);
+                check_eq(type_of(got), S_IFCHR);
                 check_eq(uapi16_file_object_mode(got, &mode), 0);
                 check_eq(mode, 0666);
                 check_eq(uapi16_file_object_major(got, &major), 0);
@@ -7091,7 +7211,7 @@ static void test_added_objects(void) {
                 check_eq(uapi16_file_object_minor(got, &minor), 0);
                 check_eq(minor, 3);
                 check_eq(uapi16_file_object_size(got, &size), -ENODATA);
-                check_eq(uapi16_file_object_data_location(got), UAPI16_DATA_LOCATION_NONE);
+                check_eq(data_location_of(got), UAPI16_DATA_LOCATION_NONE);
                 check_stated(got, FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_DEVICE));
         }
         {
@@ -7100,8 +7220,8 @@ static void test_added_objects(void) {
                         next_object(reader, "run/fifo");
                 uint32_t mode = 0;
 
-                check_eq(uapi16_file_object_type(run), S_IFDIR);
-                check_eq(uapi16_file_object_type(got), S_IFIFO);
+                check_eq(type_of(run), S_IFDIR);
+                check_eq(type_of(got), S_IFIFO);
                 check_eq(uapi16_file_object_mode(got, &mode), 0);
                 check_eq(mode, 0600);
         }
@@ -7113,10 +7233,10 @@ static void test_added_objects(void) {
 
                 /* The directory that was added twice is what its first
                  * object said. */
-                check_eq(uapi16_file_object_type(got), S_IFDIR);
+                check_eq(type_of(got), S_IFDIR);
                 check_eq(uapi16_file_object_mode(got, &mode), 0);
                 check_eq(mode, 0755);
-                check_eq(uapi16_file_object_type(first), S_IFDIR);
+                check_eq(type_of(first), S_IFDIR);
                 check_eq(uapi16_file_object_mode(first, &mode), 0);
                 check_eq(mode, 0751);
         }
@@ -7128,10 +7248,10 @@ static void test_added_objects(void) {
                 size_t target_size = 0;
                 const void *target;
 
-                check_eq(uapi16_file_object_type(got), S_IFLNK);
-                target = uapi16_file_object_literal(got, &target_size);
+                check_eq(type_of(got), S_IFLNK);
+                target = literal_of(got, &target_size);
                 check_same(target, target_size, "tool", 4);
-                check_eq(uapi16_file_object_data_location(got), UAPI16_DATA_LOCATION_LITERAL);
+                check_eq(data_location_of(got), UAPI16_DATA_LOCATION_LITERAL);
                 check_eq(uapi16_file_object_size(got, &size), 0);
                 check_eq(size, 4);
                 check_eq(uapi16_file_object_mode(got, &mode), -ENODATA);
@@ -7150,15 +7270,15 @@ static void test_added_objects(void) {
                 if (i == 1)
                         plain = next_object(reader, "usr/libexec");
                 got = next_object(reader, i == 0 ? "usr/bin/tool" : "usr/libexec/tool");
-                check_eq(uapi16_file_object_type(got), S_IFREG);
+                check_eq(type_of(got), S_IFREG);
                 check_eq(uapi16_file_object_mode(got, &mode), 0);
                 check_eq(mode, 0755);
                 check_eq(uapi16_file_object_uid(got, &uid), 0);
                 check_eq(uid, 0);
                 check_eq(uapi16_file_object_gid(got, &gid), 0);
                 check_eq(gid, 12);
-                check_str(uapi16_file_object_user_name(got), "root");
-                check_str(uapi16_file_object_group_name(got), "staff");
+                check_str(user_name_of(got), "root");
+                check_str(group_name_of(got), "staff");
                 check_eq(uapi16_file_object_mtime_nsec(got, &time), 0);
                 check_eq(time, mtime);
                 check_eq(uapi16_file_object_size(got, &size), 0);
@@ -7167,8 +7287,8 @@ static void test_added_objects(void) {
                 check_hash(&hash, SHA256_OF_HELLO);
                 check_eq(uapi16_file_object_inode_token(got, &token), 0);
                 check_eq(token, 2);
-                check_eq(uapi16_file_object_data_location(got), UAPI16_DATA_LOCATION_EXTERNAL);
-                check(!uapi16_file_object_literal(got, NULL));
+                check_eq(data_location_of(got), UAPI16_DATA_LOCATION_EXTERNAL);
+                check(!literal_of(got, NULL));
                 check_stated(got, of_a_regular_file);
         }
         {
@@ -7245,8 +7365,8 @@ static void test_refused_objects(void) {
         e = uapi16_error_free(e);
 
         check_eq(uapi16_manifest_writer_finish(w, &report, &e), 0);
-        check_eq(uapi16_manifest_report_files(report), 2);
-        check_eq(uapi16_manifest_report_others(report), 0);
+        check_eq(files_of(report), 2);
+        check_eq(others_of(report), 0);
         check_eq(uapi16_manifest_writer_finish(never, NULL, &e), 0);
         w = uapi16_manifest_writer_free(w);
         never = uapi16_manifest_writer_free(never);
@@ -7435,7 +7555,7 @@ static void test_records(void) {
          * them. */
         reader = open_reader(written);
         check_recorded(reader, FEATURES(DEFAULT_FEATURES));
-        check_eq(uapi16_reader_order(reader), UAPI16_ORDER_CODEPOINT);
+        check_eq(order_of(reader), UAPI16_ORDER_CODEPOINT);
         got = next_object(reader, "a");
         got = uapi16_file_object_free(got);
         got = next_object(reader, "a/file");
@@ -7466,16 +7586,16 @@ static void test_records(void) {
         check_eq(uapi16_reader_signed_len(reader, &number), 0);
         check_eq(number, signed_size);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
-        check_str(uapi16_signature_mechanism(signature), "openpgp");
-        bytes = uapi16_signature_key(signature, &size);
+        check_str(mechanism_of(signature), "openpgp");
+        bytes = key_of(signature, &size);
         check_same(bytes, size, "\x01\xab", 2);
-        bytes = uapi16_signature_data(signature, &size);
+        bytes = signature_data_of(signature, &size);
         check_same(bytes, size, data, sizeof(data));
         signature = uapi16_signature_free(signature);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
-        check_str(uapi16_signature_mechanism(signature), "pkcs7");
-        check(!uapi16_signature_key(signature, &size));
-        check(!uapi16_signature_data(signature, &size));
+        check_str(mechanism_of(signature), "pkcs7");
+        check(!key_of(signature, &size));
+        check(!signature_data_of(signature, &size));
         signature = uapi16_signature_free(signature);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_END);
         reader = uapi16_reader_free(reader);
@@ -7552,16 +7672,16 @@ static void test_record_fields(void) {
         /* The root said nothing. The manifest says by its features that
          * it is not read-only, has no extended attributes and none of the
          * flags, which is none of its fields. */
-        check_eq(uapi16_file_object_read_only(uapi16_reader_root(reader)), UAPI16_READ_ONLY_NO);
-        check_eq(uapi16_file_object_user_xattrs(uapi16_reader_root(reader), &count), 0);
+        check_eq(read_only_of(root_of(reader)), UAPI16_READ_ONLY_NO);
+        check_eq(uapi16_file_object_user_xattrs(root_of(reader), &count), 0);
         check_eq(count, 0);
-        check_eq(uapi16_file_object_inode_flags(uapi16_reader_root(reader), &flags), 0);
+        check_eq(uapi16_file_object_inode_flags(root_of(reader), &flags), 0);
         check_eq(flags.stated, INODE_FLAGS);
         check_eq(flags.set, 0);
-        check_stated(uapi16_reader_root(reader), features_none());
+        check_stated(root_of(reader), features_none());
 
         got = next_object(reader, "d");
-        check_eq(uapi16_file_object_read_only(got), UAPI16_READ_ONLY_NO);
+        check_eq(read_only_of(got), UAPI16_READ_ONLY_NO);
         check_eq(uapi16_file_object_user_xattrs(got, &count), 0);
         check_eq(count, 3);
         check_eq(user_xattr_of(got, 0, &name, &value, &value_size), 0);
@@ -7589,7 +7709,7 @@ static void test_record_fields(void) {
         got = next_object(reader, "d/f");
         check_eq(uapi16_file_object_mode(got, &mode), 0);
         check_eq(mode, 0444);
-        check_eq(uapi16_file_object_read_only(got), UAPI16_READ_ONLY_YES);
+        check_eq(read_only_of(got), UAPI16_READ_ONLY_YES);
         check_eq(uapi16_file_object_user_xattrs(got, &count), 0);
         check_eq(count, 0);
         check_eq(uapi16_file_object_inode_flags(got, &flags), 0);
@@ -7610,7 +7730,7 @@ static void test_record_fields(void) {
         /* The file that said nothing has what the features say, and no
          * field of them. */
         got = next_object(reader, "plain");
-        check_eq(uapi16_file_object_read_only(got), UAPI16_READ_ONLY_NO);
+        check_eq(read_only_of(got), UAPI16_READ_ONLY_NO);
         check_eq(uapi16_file_object_user_xattrs(got, &count), 0);
         check_eq(count, 0);
         check_eq(uapi16_file_object_inode_flags(got, &flags), 0);
@@ -7651,7 +7771,7 @@ static void test_copies(void) {
 
         reader = open_reader(original);
         check_recorded(reader, features);
-        check_eq(uapi16_writer_begin(o, copy, uapi16_reader_root(reader), &w, &e), 0);
+        check_eq(uapi16_writer_begin(o, copy, root_of(reader), &w, &e), 0);
         for (;;) {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
                 int r = uapi16_reader_next(reader, &file, &e);
@@ -7659,12 +7779,12 @@ static void test_copies(void) {
                 if (r == UAPI16_READ_END)
                         break;
                 check_eq(r, UAPI16_READ_FILE);
-                if (strcmp(uapi16_file_object_name(file), "a/file") == 0) {
-                        check_eq(uapi16_file_object_read_only(file), UAPI16_READ_ONLY_YES);
+                if (strcmp(name_of(file), "a/file") == 0) {
+                        check_eq(read_only_of(file), UAPI16_READ_ONLY_YES);
                         check(uapi16_file_object_has_stated_feature(file, UAPI16_FEATURE_READ_ONLY));
                         read_only = true;
                 } else {
-                        check_eq(uapi16_file_object_read_only(file), UAPI16_READ_ONLY_NO);
+                        check_eq(read_only_of(file), UAPI16_READ_ONLY_NO);
                         check(!uapi16_file_object_has_stated_feature(file, UAPI16_FEATURE_READ_ONLY));
                 }
                 check_eq(uapi16_writer_file(w, file, &e), 0);
@@ -7766,7 +7886,7 @@ static void test_no_order(void) {
         check_manifest(text, text_size);
         check(!strstr(text, "\"order\""));
         reader = open_reader(unsorted);
-        check_eq(uapi16_reader_order(reader), UAPI16_ORDER_NONE);
+        check_eq(order_of(reader), UAPI16_ORDER_NONE);
         r = uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, &e);
         check_eq(uapi16_error_kind(e), UAPI16_ERROR_MANIFEST);
         check_refused(r, &e, "noOrder", "", "order");
@@ -7774,7 +7894,7 @@ static void test_no_order(void) {
         check_eq(uapi16_reader_require_order(reader, UAPI16_ORDER_NONE, NULL), -EINVAL);
         for (size_t i = 0; i < ELEMENTSOF(unordered_names); i++) {
                 check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
-                check_str(uapi16_file_object_name(got), unordered_names[i]);
+                check_str(name_of(got), unordered_names[i]);
         }
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_END);
         reader = uapi16_reader_free(reader);
@@ -7817,12 +7937,12 @@ static void test_no_order(void) {
         check_eq(uapi16_writer_finish(w, &e), 0);
         w = uapi16_writer_free(w);
         reader = open_reader(sorted);
-        check_eq(uapi16_reader_order(reader), UAPI16_ORDER_CODEPOINT);
+        check_eq(order_of(reader), UAPI16_ORDER_CODEPOINT);
         check_eq(uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, &e), 0);
         check_misuse(uapi16_reader_require_order(reader, UAPI16_ORDER_NONE, &e), &e, EINVAL);
         for (size_t i = 0; i < ELEMENTSOF(ordered_names); i++) {
                 check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
-                check_str(uapi16_file_object_name(got), ordered_names[i]);
+                check_str(name_of(got), ordered_names[i]);
         }
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_END);
         reader = uapi16_reader_free(reader);
@@ -7840,7 +7960,7 @@ static void test_no_order(void) {
         check_eq(uapi16_manifest_generate_at(o, out, "generated", tree, UAPI16_ADD_NONE, &report, &e), 0);
         report = uapi16_manifest_report_free(report);
         check_eq(uapi16_manifest_generate(o, into, tree, UAPI16_ADD_NONE, &report, &e), 0);
-        check_eq(uapi16_manifest_report_files(report), 3);
+        check_eq(files_of(report), 3);
         check(size_of(into) > 0);
         check(!e);
 }
@@ -7914,11 +8034,11 @@ static void test_reading(void) {
         check_misuse(uapi16_reader_next_signature(NULL, &signature, &e), &e, EINVAL);
         check_misuse(uapi16_reader_next_signature(reader, NULL, &e), &e, EINVAL);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
-        check_str(uapi16_file_object_name(file), "a");
+        check_str(name_of(file), "a");
         file = uapi16_file_object_free(file);
         check_eq(uapi16_reader_next_signature(reader, &signature, NULL), -EINVAL);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
-        check_str(uapi16_file_object_name(file), "b");
+        check_str(name_of(file), "b");
         file = uapi16_file_object_free(file);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_END);
         check_eq(uapi16_reader_signed_len(reader, &length), -ENODATA);
@@ -7929,7 +8049,7 @@ static void test_reading(void) {
         for (int again = 0; again < 2; again++) {
                 check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_END);
                 check(signature == mine);
-                check_str(uapi16_signature_mechanism(signature), "mine");
+                check_str(mechanism_of(signature), "mine");
         }
         signature = uapi16_signature_free(signature);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_END);
@@ -7963,10 +8083,10 @@ static void test_reading(void) {
         file = uapi16_file_object_free(file);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
-        check_str(uapi16_signature_mechanism(signature), "openpgp");
+        check_str(mechanism_of(signature), "openpgp");
         signature = uapi16_signature_free(signature);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
-        check_str(uapi16_signature_mechanism(signature), "pkcs7");
+        check_str(mechanism_of(signature), "pkcs7");
         signature = uapi16_signature_free(signature);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_END);
         length = 77;
@@ -7980,7 +8100,7 @@ static void test_reading(void) {
         file = uapi16_file_object_free(file);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
-        check_str(uapi16_signature_mechanism(signature), "openpgp");
+        check_str(mechanism_of(signature), "openpgp");
         signature = uapi16_signature_free(signature);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_END);
         reader = uapi16_reader_free(reader);
@@ -8094,7 +8214,7 @@ static void test_no_blocking(void) {
         check_eq(uapi16_reader_open(from, &reader, &e), 0);
         check_eq(write(into, begin, strlen(begin)), (ssize_t) strlen(begin));
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
-        check_str(uapi16_file_object_name(file), "a");
+        check_str(name_of(file), "a");
         for (int with_half = 0; with_half < 2; with_half++) {
                 if (with_half)
                         check_eq(write(into, half, strlen(half)), (ssize_t) strlen(half));
@@ -8102,13 +8222,13 @@ static void test_no_blocking(void) {
                 check_error(r, e, UAPI16_ERROR_IO, EAGAIN, NULL, CHECK_RECORD);
                 e = uapi16_error_free(e);
                 check_eq(uapi16_reader_next(reader, &file, NULL), -EAGAIN);
-                check_str(uapi16_file_object_name(file), "a");
+                check_str(name_of(file), "a");
         }
         check_eq(write(into, rest, strlen(rest)), (ssize_t) strlen(rest));
         check_eq(close(into), 0);
         into = -1;
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
-        check_str(uapi16_file_object_name(file), "b");
+        check_str(name_of(file), "b");
         check_eq(uapi16_file_object_size(file, &size), 0);
         check_eq(size, 7);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_END);
@@ -8154,6 +8274,8 @@ static void test_manifests(void) {
         uapi16_sha256_digest_t hash;
         uint64_t number = 77;
         size_t size = 77;
+        const uapi16_file_object *root = NULL;
+        uapi16_order_t order = 77;
         const void *literal;
         int r;
 
@@ -8162,12 +8284,12 @@ static void test_manifests(void) {
          * name, which says nothing here. */
         reader = open_reader(ordered);
         check_recorded(reader, FEATURES(DEFAULT_FEATURES));
-        check_eq(uapi16_reader_order(reader), UAPI16_ORDER_CODEPOINT);
+        check_eq(order_of(reader), UAPI16_ORDER_CODEPOINT);
         check_eq(uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, &e), 0);
         check_eq(uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, NULL), 0);
-        check_str(uapi16_file_object_name(uapi16_reader_root(reader)), "");
-        check_eq(uapi16_file_object_type(uapi16_reader_root(reader)), S_IFDIR);
-        check_stated(uapi16_reader_root(reader), features_none());
+        check_str(name_of(root_of(reader)), "");
+        check_eq(type_of(root_of(reader)), S_IFDIR);
+        check_stated(root_of(reader), features_none());
         /* An order that is none is no order to require. */
         check_misuse(uapi16_reader_require_order(reader, UAPI16_ORDER_NONE, &e), &e, EINVAL);
         check_misuse(uapi16_reader_require_order(reader, 2, &e), &e, EINVAL);
@@ -8176,15 +8298,18 @@ static void test_manifests(void) {
         reader = uapi16_reader_free(reader);
 
         /* No reader says nothing. */
-        check(!uapi16_reader_root(NULL));
+        check_eq(uapi16_reader_root(NULL, &root), -EINVAL);
         check_recorded(NULL, features_none());
-        check_eq(uapi16_reader_order(NULL), UAPI16_ORDER_NONE);
+        check_eq(uapi16_reader_order(NULL, &order), -EINVAL);
+        check(!root && order == 77);
 
         /* A manifest that declares no order has none, and a caller that
          * relies on one is told: the rule, and the root with its field and
          * its record. Its file objects come in the order they are in. */
         reader = open_reader(unordered);
-        check_eq(uapi16_reader_order(reader), UAPI16_ORDER_NONE);
+        check_eq(uapi16_reader_order(reader, &order), -ENODATA);
+        check_eq(uapi16_reader_order(reader, NULL), -EINVAL);
+        check_eq(order, 77);
         r = uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, &e);
         check_record(e, 0);
         check_refused(r, &e, "noOrder", "", "order");
@@ -8224,7 +8349,7 @@ static void test_manifests(void) {
          * same string every time, also once the error is freed. */
         reader = open_reader(featured);
         check_recorded(reader, FEATURES(UAPI16_FEATURE_SIZE, UAPI16_FEATURE_MTIME));
-        check_eq(uapi16_reader_order(reader), UAPI16_ORDER_NONE);
+        check_eq(order_of(reader), UAPI16_ORDER_NONE);
         file = next_object(reader, "a");
         check_eq(uapi16_file_object_mtime_nsec(file, &number), 0);
         check_eq(number, 7);
@@ -8283,8 +8408,8 @@ static void test_manifests(void) {
          * none of the fields of the object. */
         reader = open_reader(data);
         file = next_object(reader, "literal");
-        check_eq(uapi16_file_object_data_location(file), UAPI16_DATA_LOCATION_LITERAL);
-        literal = uapi16_file_object_literal(file, &size);
+        check_eq(data_location_of(file), UAPI16_DATA_LOCATION_LITERAL);
+        literal = literal_of(file, &size);
         check_same(literal, size, "hello", 5);
         check_eq(uapi16_file_object_size(file, &number), 0);
         check_eq(number, 5);
@@ -8296,23 +8421,23 @@ static void test_manifests(void) {
         check_stated(file, FEATURES(UAPI16_FEATURE_SIZE));
         file = uapi16_file_object_free(file);
         file = next_object(reader, "other");
-        check_eq(uapi16_file_object_data_location(file), UAPI16_DATA_LOCATION_EXTERNAL);
-        check(!uapi16_file_object_literal(file, &size));
+        check_eq(data_location_of(file), UAPI16_DATA_LOCATION_EXTERNAL);
+        check(!literal_of(file, &size));
         check_eq(size, 0);
         file = uapi16_file_object_free(file);
         file = next_object(reader, "own");
-        check_eq(uapi16_file_object_data_location(file), UAPI16_DATA_LOCATION_EXTERNAL);
+        check_eq(data_location_of(file), UAPI16_DATA_LOCATION_EXTERNAL);
         file = uapi16_file_object_free(file);
         file = next_object(reader, "remote");
-        check_eq(uapi16_file_object_data_location(file), UAPI16_DATA_LOCATION_UNSUPPORTED);
-        check(!uapi16_file_object_literal(file, &size));
+        check_eq(data_location_of(file), UAPI16_DATA_LOCATION_UNSUPPORTED);
+        check(!literal_of(file, &size));
         number = 77;
         check_eq(uapi16_file_object_size(file, &number), -ENODATA);
         check_eq(number, 77);
         file = uapi16_file_object_free(file);
         file = next_object(reader, "without");
-        check_eq(uapi16_file_object_type(file), S_IFIFO);
-        check_eq(uapi16_file_object_data_location(file), UAPI16_DATA_LOCATION_NONE);
+        check_eq(type_of(file), S_IFIFO);
+        check_eq(data_location_of(file), UAPI16_DATA_LOCATION_NONE);
         file = uapi16_file_object_free(file);
         check_ends(reader);
         check(!e);
@@ -8343,7 +8468,7 @@ static void test_validity(void) {
         /* The window of the root is that of the manifest: the reader and
          * its root say the same of it. */
         reader = open_reader(windows);
-        root = uapi16_reader_root(reader);
+        root = root_of(reader);
         /* An error about when a manifest may be used is about its root,
          * which is the empty string. */
         r = uapi16_reader_check_validity(reader, 999, &e);
@@ -8404,7 +8529,7 @@ static void test_validity(void) {
         check_error(r, e, UAPI16_ERROR_REVOKED, EKEYREVOKED, "", 0);
         e = uapi16_error_free(e);
         check_eq(uapi16_reader_check_validity(reader, UINT64_MAX, NULL), -EKEYREVOKED);
-        check_eq(uapi16_file_object_check_validity(uapi16_reader_root(reader), 1500, NULL), -EKEYREVOKED);
+        check_eq(uapi16_file_object_check_validity(root_of(reader), 1500, NULL), -EKEYREVOKED);
         reader = uapi16_reader_free(reader);
         reader = open_reader(always);
         check_eq(uapi16_reader_check_validity(reader, 0, &e), 0);
@@ -8438,15 +8563,15 @@ static void check_same_contents(const uapi16_contents_object *a, const uapi16_co
         int r;
 
         check(a && b && a != b);
-        check_same_text(uapi16_contents_object_file(a), uapi16_contents_object_file(b));
-        check_same_text(uapi16_contents_object_url(a), uapi16_contents_object_url(b));
-        bytes_a = uapi16_contents_object_literal(a, &size_a);
-        bytes_b = uapi16_contents_object_literal(b, &size_b);
+        check_same_text(file_of(a), file_of(b));
+        check_same_text(url_of(a), url_of(b));
+        bytes_a = contents_literal_of(a, &size_a);
+        bytes_b = contents_literal_of(b, &size_b);
         check(!bytes_a == !bytes_b);
         check_eq(size_a, size_b);
         if (bytes_a)
                 check_same(bytes_a, size_a, bytes_b, size_b);
-        check_same_text(uapi16_contents_object_encoding(a), uapi16_contents_object_encoding(b));
+        check_same_text(encoding_of(a), encoding_of(b));
         r = uapi16_contents_object_encoded_size(a, &number_a);
         check_eq(uapi16_contents_object_encoded_size(b, &number_b), r);
         check_eq(number_a, number_b);
@@ -8507,8 +8632,8 @@ static void check_same_object(const uapi16_file_object *a, const uapi16_file_obj
         int r;
 
         check(a && b && a != b);
-        check_same_text(uapi16_file_object_name(a), uapi16_file_object_name(b));
-        check_eq(uapi16_file_object_type(a), uapi16_file_object_type(b));
+        check_same_text(name_of(a), name_of(b));
+        check_eq(type_of(a), type_of(b));
         r = uapi16_file_object_mode(a, &small_a);
         check_eq(uapi16_file_object_mode(b, &small_b), r);
         check_eq(small_a, small_b);
@@ -8518,8 +8643,8 @@ static void check_same_object(const uapi16_file_object *a, const uapi16_file_obj
         r = uapi16_file_object_gid(a, &small_a);
         check_eq(uapi16_file_object_gid(b, &small_b), r);
         check_eq(small_a, small_b);
-        check_same_text(uapi16_file_object_user_name(a), uapi16_file_object_user_name(b));
-        check_same_text(uapi16_file_object_group_name(a), uapi16_file_object_group_name(b));
+        check_same_text(user_name_of(a), user_name_of(b));
+        check_same_text(group_name_of(a), group_name_of(b));
         r = uapi16_file_object_mtime_nsec(a, &number_a);
         check_eq(uapi16_file_object_mtime_nsec(b, &number_b), r);
         check_eq(number_a, number_b);
@@ -8555,7 +8680,7 @@ static void check_same_object(const uapi16_file_object *a, const uapi16_file_obj
                 if (r == 0)
                         check_same(bytes_a, size_a, bytes_b, size_b);
         }
-        check_eq(uapi16_file_object_read_only(a), uapi16_file_object_read_only(b));
+        check_eq(read_only_of(a), read_only_of(b));
         flags_a = flags_b = FLAGS(77, 77);
         r = uapi16_file_object_inode_flags(a, &flags_a);
         check_eq(uapi16_file_object_inode_flags(b, &flags_b), r);
@@ -8566,7 +8691,7 @@ static void check_same_object(const uapi16_file_object *a, const uapi16_file_obj
         check_eq(uapi16_file_object_dos_attributes(b, &flags_b), r);
         check_eq(flags_a.stated, flags_b.stated);
         check_eq(flags_a.set, flags_b.set);
-        check_eq(uapi16_file_object_data_location(a), uapi16_file_object_data_location(b));
+        check_eq(data_location_of(a), data_location_of(b));
         count_a = count_b = 77;
         r = uapi16_file_object_contents(a, &count_a);
         check_eq(uapi16_file_object_contents(b, &count_b), r);
@@ -8580,13 +8705,13 @@ static void check_same_object(const uapi16_file_object *a, const uapi16_file_obj
                 check_same_contents(contents_a, contents_b);
         }
         size_a = size_b = 77;
-        bytes_a = uapi16_file_object_literal(a, &size_a);
-        bytes_b = uapi16_file_object_literal(b, &size_b);
+        bytes_a = literal_of(a, &size_a);
+        bytes_b = literal_of(b, &size_b);
         check(!bytes_a == !bytes_b);
         check_eq(size_a, size_b);
         if (bytes_a)
                 check_same(bytes_a, size_a, bytes_b, size_b);
-        check_same_text(uapi16_file_object_fs_label(a), uapi16_file_object_fs_label(b));
+        check_same_text(fs_label_of(a), fs_label_of(b));
         r = uapi16_file_object_fs_uuid(a, &uuid_a);
         check_eq(uapi16_file_object_fs_uuid(b, &uuid_b), r);
         check_eq(memcmp(&uuid_a, &uuid_b, sizeof(uuid_a)), 0);
@@ -8618,13 +8743,13 @@ static void check_bare_object(const uapi16_file_object *o, const char *name) {
         uapi16_contents_object *contents = NULL;
         const void *value = NULL;
 
-        check_str(uapi16_file_object_name(o), name);
-        check_eq(uapi16_file_object_type(o), S_IFREG);
+        check_str(name_of(o), name);
+        check_eq(type_of(o), S_IFREG);
         check_eq(uapi16_file_object_mode(o, &small), -ENODATA);
         check_eq(uapi16_file_object_uid(o, &small), -ENODATA);
         check_eq(uapi16_file_object_gid(o, &small), -ENODATA);
-        check(!uapi16_file_object_user_name(o));
-        check(!uapi16_file_object_group_name(o));
+        check(!user_name_of(o));
+        check(!group_name_of(o));
         check_eq(uapi16_file_object_mtime_nsec(o, &number), -ENODATA);
         check_eq(uapi16_file_object_size(o, &number), -ENODATA);
         check_eq(uapi16_file_object_sha256(o, &hash), -ENODATA);
@@ -8633,7 +8758,7 @@ static void check_bare_object(const uapi16_file_object *o, const char *name) {
         check_eq(uapi16_file_object_inode_token(o, &token), -ENODATA);
         check_eq(uapi16_file_object_user_xattrs(o, &count), -ENODATA);
         check_eq(user_xattr_of(o, 0, &xattr, &value, &size), -EINVAL);
-        check_eq(uapi16_file_object_read_only(o), UAPI16_READ_ONLY_UNSTATED);
+        check_eq(read_only_of(o), UAPI16_READ_ONLY_UNSTATED);
         check_eq(uapi16_file_object_inode_flags(o, &flags), 0);
         check_eq(flags.stated, 0);
         check_eq(flags.set, 0);
@@ -8643,13 +8768,13 @@ static void check_bare_object(const uapi16_file_object *o, const char *name) {
         check_eq(flags.set, 0);
         /* The data of a regular file that says nothing is in the file of
          * its own name, which takes no contents object. */
-        check_eq(uapi16_file_object_data_location(o), UAPI16_DATA_LOCATION_EXTERNAL);
+        check_eq(data_location_of(o), UAPI16_DATA_LOCATION_EXTERNAL);
         check_eq(uapi16_file_object_contents(o, &contents_count), 0);
         check_eq(contents_count, 0);
         check_eq(uapi16_file_object_contents_object(o, 0, &contents), -EINVAL);
-        check(!uapi16_file_object_literal(o, &size));
+        check(!literal_of(o, &size));
         check_eq(size, 0);
-        check(!uapi16_file_object_fs_label(o));
+        check(!fs_label_of(o));
         check_eq(uapi16_file_object_fs_uuid(o, &uuid), -ENODATA);
         check_eq(uapi16_file_object_fat_serial(o, &small), -ENODATA);
         check_stated(o, features_none());
@@ -8940,16 +9065,16 @@ static void test_refilled_objects(void) {
                 if (i == 0)
                         first = kept;
                 check(kept && kept == first);
-                check_str(uapi16_file_object_name(kept), names[i]);
+                check_str(name_of(kept), names[i]);
                 check_same_object(kept, renewed);
                 if (i == 0) {
                         /* The first one is not what the writer was given
                          * for nothing: it has its fields. */
-                        check_str(uapi16_file_object_user_name(kept), "user");
+                        check_str(user_name_of(kept), "user");
                         check_eq(uapi16_file_object_user_xattrs(kept, &count), 0);
                         check_eq(count, 2);
-                        check_eq(uapi16_file_object_read_only(kept), UAPI16_READ_ONLY_YES);
-                        bytes = uapi16_file_object_literal(kept, &size);
+                        check_eq(read_only_of(kept), UAPI16_READ_ONLY_YES);
+                        bytes = literal_of(kept, &size);
                         check_same(bytes, size, "hello", 5);
                 }
                 if (i % 2 == 0)
@@ -8959,10 +9084,10 @@ static void test_refilled_objects(void) {
                  * reader fills in what the features say of a file that
                  * says nothing: it is not read-only, it has no extended
                  * attributes, and none of its flags is set. */
-                check_eq(uapi16_file_object_type(kept), S_IFREG);
+                check_eq(type_of(kept), S_IFREG);
                 check_eq(uapi16_file_object_mode(kept, &mode), -ENODATA);
-                check(!uapi16_file_object_user_name(kept));
-                check(!uapi16_file_object_group_name(kept));
+                check(!user_name_of(kept));
+                check(!group_name_of(kept));
                 check_eq(uapi16_file_object_size(kept, &number), -ENODATA);
                 check_eq(uapi16_file_object_sha256(kept, &hash), -ENODATA);
                 check_eq(uapi16_file_object_major(kept, &number), -ENODATA);
@@ -8973,15 +9098,15 @@ static void test_refilled_objects(void) {
                 check_eq(uapi16_file_object_user_xattrs(kept, &count), 0);
                 check_eq(count, 0);
                 check_eq(user_xattr_of(kept, 0, &name, &bytes, &size), -EINVAL);
-                check_eq(uapi16_file_object_read_only(kept), UAPI16_READ_ONLY_NO);
+                check_eq(read_only_of(kept), UAPI16_READ_ONLY_NO);
                 check_eq(uapi16_file_object_inode_flags(kept, &flags), 0);
                 check_eq(flags.stated, INODE_FLAGS);
                 check_eq(flags.set, 0);
                 check_eq(uapi16_file_object_dos_attributes(kept, &flags), 0);
                 check_eq(flags.stated, DOS_ATTRIBUTES);
                 check_eq(flags.set, 0);
-                check_eq(uapi16_file_object_data_location(kept), UAPI16_DATA_LOCATION_EXTERNAL);
-                check(!uapi16_file_object_literal(kept, &size));
+                check_eq(data_location_of(kept), UAPI16_DATA_LOCATION_EXTERNAL);
+                check(!literal_of(kept, &size));
                 check_eq(size, 0);
                 check_stated(kept, features_none());
         }
@@ -8993,23 +9118,23 @@ static void test_refilled_objects(void) {
          * the second. */
         check_eq(uapi16_reader_next_signature(reusing, &signature, &e), UAPI16_READ_SIGNATURE);
         first_signature = signature;
-        check_str(uapi16_signature_mechanism(signature), "openpgp");
-        bytes = uapi16_signature_key(signature, &size);
+        check_str(mechanism_of(signature), "openpgp");
+        bytes = key_of(signature, &size);
         check_same(bytes, size, "key", 3);
-        bytes = uapi16_signature_data(signature, &size);
+        bytes = signature_data_of(signature, &size);
         check_same(bytes, size, binary, sizeof(binary));
         check_eq(uapi16_reader_next_signature(reusing, &signature, &e), UAPI16_READ_SIGNATURE);
         check(signature == first_signature);
-        check_str(uapi16_signature_mechanism(signature), "pkcs7");
+        check_str(mechanism_of(signature), "pkcs7");
         size = 77;
-        check(!uapi16_signature_key(signature, &size));
+        check(!key_of(signature, &size));
         check_eq(size, 0);
         size = 77;
-        check(!uapi16_signature_data(signature, &size));
+        check(!signature_data_of(signature, &size));
         check_eq(size, 0);
         check_eq(uapi16_reader_next_signature(reusing, &signature, &e), UAPI16_READ_END);
         check(signature == first_signature);
-        check_str(uapi16_signature_mechanism(signature), "pkcs7");
+        check_str(mechanism_of(signature), "pkcs7");
 
         /* An object the caller made itself is one to fill as well. This
          * one has every field a setter sets, and every string and all the
@@ -9038,17 +9163,17 @@ static void test_refilled_objects(void) {
         check_eq(uapi16_file_object_set_fs_label(full, "label"), 0);
         check_eq(uapi16_file_object_set_fs_uuid(full, &uuid), 0);
         check_eq(uapi16_file_object_set_fat_serial(full, 7), 0);
-        check_str(uapi16_file_object_name(full), "full");
-        check_str(uapi16_file_object_user_name(full), "user");
-        check_str(uapi16_file_object_group_name(full), "group");
-        check_str(uapi16_file_object_fs_label(full), "label");
+        check_str(name_of(full), "full");
+        check_str(user_name_of(full), "user");
+        check_str(group_name_of(full), "group");
+        check_str(fs_label_of(full), "label");
         check_eq(uapi16_file_object_user_xattrs(full, &count), 0);
         check_eq(count, 2);
         for (size_t i = 0; i < count; i++) {
                 check_eq(user_xattr_of(full, i, &name, &bytes, &size), 0);
                 check(name && bytes && size > 0);
         }
-        bytes = uapi16_file_object_literal(full, &size);
+        bytes = literal_of(full, &size);
         check_same(bytes, size, "target", 6);
         check_eq(uapi16_file_object_sha256(full, &hash), 0);
         check(uapi16_file_object_has_stated_feature(full, UAPI16_FEATURE_SHA256));
@@ -9063,19 +9188,19 @@ static void test_refilled_objects(void) {
         check_eq(uapi16_signature_new("openpgp", &mine), 0);
         check_eq(uapi16_signature_set_key(mine, "mine", 4), 0);
         check_eq(uapi16_signature_set_data(mine, binary, sizeof(binary)), 0);
-        check_str(uapi16_signature_mechanism(mine), "openpgp");
-        check(uapi16_signature_key(mine, &size));
-        check(uapi16_signature_data(mine, &size));
+        check_str(mechanism_of(mine), "openpgp");
+        check(key_of(mine, &size));
+        check(signature_data_of(mine, &size));
         first_signature = mine;
         check_eq(uapi16_reader_next(reader, &full, &e), UAPI16_READ_SIGNATURES);
         check_eq(uapi16_reader_next_signature(reader, &mine, &e), UAPI16_READ_SIGNATURE);
         check(mine == first_signature);
-        check_str(uapi16_signature_mechanism(mine), "pkcs7");
+        check_str(mechanism_of(mine), "pkcs7");
         size = 77;
-        check(!uapi16_signature_key(mine, &size));
+        check(!key_of(mine, &size));
         check_eq(size, 0);
         size = 77;
-        check(!uapi16_signature_data(mine, &size));
+        check(!signature_data_of(mine, &size));
         check_eq(size, 0);
         check_eq(uapi16_reader_next_signature(reader, &mine, &e), UAPI16_READ_END);
         reader = uapi16_reader_free(reader);
@@ -9143,13 +9268,13 @@ static void test_kept_objects(void) {
          * each with its record. */
         reader = open_reader(signed_fd);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
-        check_str(uapi16_file_object_name(file), "a");
+        check_str(name_of(file), "a");
         kept = file;
         file = NULL;
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         check(file && file != kept);
-        check_str(uapi16_file_object_name(kept), "a");
-        check_str(uapi16_file_object_name(file), "b");
+        check_str(name_of(kept), "a");
+        check_str(name_of(file), "b");
         was = file;
 
         /* A read that is not valid leaves the object as it is: one whose
@@ -9158,12 +9283,12 @@ static void test_kept_objects(void) {
          * the caller as it is. */
         check_eq(uapi16_reader_next(reader, &file, &held), -EINVAL);
         check(file == was);
-        check_str(uapi16_file_object_name(file), "b");
+        check_str(name_of(file), "b");
         was_signature = mine;
         check_misuse(uapi16_reader_next_signature(reader, &mine, &e), &e, EINVAL);
         check(mine == was_signature);
-        check_str(uapi16_signature_mechanism(mine), "mine");
-        bytes = uapi16_signature_key(mine, &size);
+        check_str(mechanism_of(mine), "mine");
+        bytes = key_of(mine, &size);
         check_same(bytes, size, "key", 3);
         check_misuse(uapi16_reader_next_signature(reader, &no_signature, &e), &e, EINVAL);
         check(!no_signature);
@@ -9172,29 +9297,29 @@ static void test_kept_objects(void) {
          * there is no object. */
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
         check(file == was);
-        check_str(uapi16_file_object_name(file), "b");
+        check_str(name_of(file), "b");
 
         /* A signature object, and the trailer, which leaves the signature
          * object and the file object as they are, whichever of the two
          * reads it and however often. */
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
-        check_str(uapi16_signature_mechanism(signature), "openpgp");
+        check_str(mechanism_of(signature), "openpgp");
         was_signature = signature;
         check_eq(uapi16_reader_next_signature(reader, &signature, &held), -EINVAL);
         check(signature == was_signature);
-        check_str(uapi16_signature_mechanism(signature), "openpgp");
+        check_str(mechanism_of(signature), "openpgp");
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_END);
         check(signature == was_signature);
-        check_str(uapi16_signature_mechanism(signature), "openpgp");
+        check_str(mechanism_of(signature), "openpgp");
         check_eq(uapi16_reader_next_signature(reader, &no_signature, &e), UAPI16_READ_END);
         check(!no_signature);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_END);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_END);
         check(file == was);
-        check_str(uapi16_file_object_name(file), "b");
+        check_str(name_of(file), "b");
         check_eq(uapi16_reader_next(reader, &none, &e), UAPI16_READ_END);
         check(!none);
-        check_str(uapi16_file_object_name(kept), "a");
+        check_str(name_of(kept), "a");
         reader = uapi16_reader_free(reader);
 
         /* At the end of a manifest without signature objects a caller
@@ -9204,17 +9329,17 @@ static void test_kept_objects(void) {
         reader = open_reader(plain);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         check(file == was);
-        check_str(uapi16_file_object_name(file), "a");
+        check_str(name_of(file), "a");
         was = own;
         check_eq(uapi16_reader_next(reader, &own, &e), UAPI16_READ_END);
         check(own == was);
-        check_str(uapi16_file_object_name(own), "own");
+        check_str(name_of(own), "own");
         check_eq(uapi16_file_object_size(own, &number), 0);
         check_eq(number, 5);
         was_mine = mine;
         check_eq(uapi16_reader_next_signature(reader, &mine, &e), UAPI16_READ_END);
         check(mine == was_mine);
-        check_str(uapi16_signature_mechanism(mine), "mine");
+        check_str(mechanism_of(mine), "mine");
         check_eq(uapi16_reader_next_signature(reader, &no_signature, &e), UAPI16_READ_END);
         check(!no_signature && !e);
         reader = uapi16_reader_free(reader);
@@ -9226,18 +9351,18 @@ static void test_kept_objects(void) {
         was = file;
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         check(file == was);
-        check_str(uapi16_file_object_name(file), "b");
+        check_str(name_of(file), "b");
         r = uapi16_reader_next(reader, &file, &e);
         check_refused(r, &e, "outOfOrder", "a", NULL);
         check(file == was);
-        check_str(uapi16_file_object_name(file), "b");
+        check_str(name_of(file), "b");
         check_ended(uapi16_reader_next(reader, &file, &e), &e);
         check(file == was);
-        check_str(uapi16_file_object_name(file), "b");
+        check_str(name_of(file), "b");
         check_eq(uapi16_reader_next(reader, &none, NULL), -ESTALE);
         check(!none);
         check_ended(uapi16_reader_next_signature(reader, &mine, &e), &e);
-        check_str(uapi16_signature_mechanism(mine), "mine");
+        check_str(mechanism_of(mine), "mine");
         reader = uapi16_reader_free(reader);
 
         /* The same for a signature object: a file object after it fails
@@ -9250,7 +9375,7 @@ static void test_kept_objects(void) {
         r = uapi16_reader_next_signature(reader, &signature, &e);
         check_refused(r, &e, "fileAfterSignature", NULL, NULL);
         check(signature == was_signature);
-        check_str(uapi16_signature_mechanism(signature), "openpgp");
+        check_str(mechanism_of(signature), "openpgp");
         check_ended(uapi16_reader_next_signature(reader, &signature, &e), &e);
         check(signature == was_signature);
         check_eq(uapi16_reader_next_signature(reader, &no_signature, NULL), -ESTALE);
@@ -9439,15 +9564,12 @@ static void test_signatures(void) {
         check_eq(uapi16_signature_new(mechanism, &s), 0);
         check(s);
         mechanism[0] = 'O';
-        name = uapi16_signature_mechanism(s);
+        check_eq(uapi16_signature_mechanism(s, &name), 0);
         check_str(name, "openpgp");
-        check(!uapi16_signature_key(s, &size));
-        check_eq(size, 0);
-        size = 77;
-        check(!uapi16_signature_data(s, &size));
-        check_eq(size, 0);
-        check(!uapi16_signature_key(s, NULL));
-        check(!uapi16_signature_data(s, NULL));
+        bytes = NULL;
+        check_eq(uapi16_signature_key(s, &bytes, &size), -ENODATA);
+        check_eq(uapi16_signature_data(s, &bytes, &size), -ENODATA);
+        check(!bytes && size == 77);
 
         /* It needs a mechanism, and a place to go to. */
         check_eq(uapi16_signature_new(NULL, &none), -EINVAL);
@@ -9457,15 +9579,13 @@ static void test_signatures(void) {
         /* The key and the data are bytes, of which it keeps a copy. */
         check_eq(uapi16_signature_set_key(s, key, strlen(key)), 0);
         key[0] = 'A';
-        bytes = uapi16_signature_key(s, &size);
+        bytes = key_of(s, &size);
         check_same(bytes, size, "a key", 5);
-        check(uapi16_signature_key(s, NULL));
-        check(!uapi16_signature_data(s, &size));
+        check(!signature_data_of(s, NULL));
         check_eq(uapi16_signature_set_data(s, binary, sizeof(binary)), 0);
-        bytes = uapi16_signature_data(s, &size);
+        bytes = signature_data_of(s, &size);
         check_same(bytes, size, binary, sizeof(binary));
-        check(uapi16_signature_data(s, NULL));
-        bytes = uapi16_signature_key(s, &size);
+        bytes = key_of(s, &size);
         check_same(bytes, size, "a key", 5);
         check_str(name, "openpgp");
 
@@ -9473,35 +9593,36 @@ static void test_signatures(void) {
          * empty. The pointer is not looked at. */
         check_eq(uapi16_signature_set_key(s, unreadable(), 0), 0);
         size = 77;
-        check(uapi16_signature_key(s, &size));
+        check(key_of(s, &size));
         check_eq(size, 0);
         check_eq(uapi16_signature_set_data(s, "", 0), 0);
         size = 77;
-        check(uapi16_signature_data(s, &size));
+        check(signature_data_of(s, &size));
         check_eq(size, 0);
 
         /* NULL takes them away, whatever the size. */
         check_eq(uapi16_signature_set_key(s, NULL, 0), 0);
-        size = 77;
-        check(!uapi16_signature_key(s, &size));
-        check_eq(size, 0);
+        check(!key_of(s, NULL));
         check_eq(uapi16_signature_set_data(s, NULL, 5), 0);
-        size = 77;
-        check(!uapi16_signature_data(s, &size));
-        check_eq(size, 0);
+        check(!signature_data_of(s, NULL));
 
-        /* No object is none to set anything on, and has nothing. */
+        /* No object is none to set anything on, and has nothing. What a
+         * getter gets needs a place to go to, and a call that is not valid
+         * stores nothing. */
         check_eq(uapi16_signature_set_key(NULL, "k", 1), -EINVAL);
         check_eq(uapi16_signature_set_data(NULL, "d", 1), -EINVAL);
-        check(!uapi16_signature_mechanism(NULL));
+        name = NULL;
+        bytes = NULL;
         size = 77;
-        check(!uapi16_signature_key(NULL, &size));
-        check_eq(size, 0);
-        size = 77;
-        check(!uapi16_signature_data(NULL, &size));
-        check_eq(size, 0);
-        check(!uapi16_signature_key(NULL, NULL));
-        check(!uapi16_signature_data(NULL, NULL));
+        check_eq(uapi16_signature_mechanism(NULL, &name), -EINVAL);
+        check_eq(uapi16_signature_key(NULL, &bytes, &size), -EINVAL);
+        check_eq(uapi16_signature_data(NULL, &bytes, &size), -EINVAL);
+        check_eq(uapi16_signature_mechanism(s, NULL), -EINVAL);
+        check_eq(uapi16_signature_key(s, NULL, &size), -EINVAL);
+        check_eq(uapi16_signature_key(s, &bytes, NULL), -EINVAL);
+        check_eq(uapi16_signature_data(s, NULL, &size), -EINVAL);
+        check_eq(uapi16_signature_data(s, &bytes, NULL), -EINVAL);
+        check(!name && !bytes && size == 77);
 
         /* Written and read back: one with a key and data, one with a key
          * that is empty and no data, and one with neither. */
@@ -9522,27 +9643,27 @@ static void test_signatures(void) {
         reader = open_reader(written);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
         check_eq(uapi16_reader_next_signature(reader, &got, &e), UAPI16_READ_SIGNATURE);
-        check_str(uapi16_signature_mechanism(got), "openpgp");
-        bytes = uapi16_signature_key(got, &size);
+        check_str(mechanism_of(got), "openpgp");
+        bytes = key_of(got, &size);
         check_same(bytes, size, binary, sizeof(binary));
-        bytes = uapi16_signature_data(got, &size);
+        bytes = signature_data_of(got, &size);
         check_same(bytes, size, "data", 4);
         got = uapi16_signature_free(got);
         check_eq(uapi16_reader_next_signature(reader, &got, &e), UAPI16_READ_SIGNATURE);
-        check_str(uapi16_signature_mechanism(got), "openpgp");
+        check_str(mechanism_of(got), "openpgp");
         size = 77;
-        check(uapi16_signature_key(got, &size));
+        check(key_of(got, &size));
         check_eq(size, 0);
-        check(!uapi16_signature_data(got, &size));
+        check(!signature_data_of(got, &size));
         got = uapi16_signature_free(got);
         check_eq(uapi16_reader_next_signature(reader, &got, &e), UAPI16_READ_SIGNATURE);
-        check_str(uapi16_signature_mechanism(got), "pkcs7");
-        check(!uapi16_signature_key(got, &size));
-        check(!uapi16_signature_data(got, &size));
+        check_str(mechanism_of(got), "pkcs7");
+        check(!key_of(got, &size));
+        check(!signature_data_of(got, &size));
         /* What a reader handed out is the caller's, to change and to
          * free. */
         check_eq(uapi16_signature_set_key(got, "mine", 4), 0);
-        bytes = uapi16_signature_key(got, &size);
+        bytes = key_of(got, &size);
         check_same(bytes, size, "mine", 4);
         got = uapi16_signature_free(got);
         check_eq(uapi16_reader_next_signature(reader, &got, &e), UAPI16_READ_END);
@@ -9586,12 +9707,13 @@ static void test_contents_objects(void) {
          * nothing else. */
         check_eq(uapi16_contents_object_new(&c), 0);
         check(c);
-        check(!uapi16_contents_object_file(c));
-        check(!uapi16_contents_object_url(c));
-        check(!uapi16_contents_object_literal(c, &size));
-        check_eq(size, 0);
-        check(!uapi16_contents_object_literal(c, NULL));
-        check(!uapi16_contents_object_encoding(c));
+        file = NULL;
+        bytes = NULL;
+        check_eq(uapi16_contents_object_file(c, &file), -ENODATA);
+        check_eq(uapi16_contents_object_url(c, &file), -ENODATA);
+        check_eq(uapi16_contents_object_literal(c, &bytes, &size), -ENODATA);
+        check_eq(uapi16_contents_object_encoding(c, &file), -ENODATA);
+        check(!file && !bytes && size == 77);
         check_eq(uapi16_contents_object_encoded_size(c, &number), -ENODATA);
         check_eq(uapi16_contents_object_encoded_sha256(c, &read_hash), -ENODATA);
         check_eq(uapi16_contents_object_original_size(c, &number), -ENODATA);
@@ -9612,26 +9734,26 @@ static void test_contents_objects(void) {
          * before, and keeps a copy of what it is given. The string of a
          * place stays until the object names another one. */
         check_eq(uapi16_contents_object_set_file(c, "blobs/1", &e), 0);
-        file = uapi16_contents_object_file(c);
+        file = file_of(c);
         check_str(file, "blobs/1");
-        check(uapi16_contents_object_file(c) == file);
+        check(file_of(c) == file);
         check_eq(uapi16_contents_object_set_url(c, url), 0);
         url[0] = 'H';
-        check(!uapi16_contents_object_file(c));
-        check_str(uapi16_contents_object_url(c), "https://example.com/blob");
+        check(!file_of(c));
+        check_str(url_of(c), "https://example.com/blob");
         check_eq(uapi16_contents_object_set_literal(c, binary, sizeof(binary)), 0);
-        check(!uapi16_contents_object_url(c));
-        bytes = uapi16_contents_object_literal(c, &size);
+        check(!url_of(c));
+        bytes = contents_literal_of(c, &size);
         check_same(bytes, size, binary, sizeof(binary));
-        check(uapi16_contents_object_literal(c, NULL));
+        check(contents_literal_of(c, NULL));
         /* A literal of no bytes is one, and its pointer is not read. */
         check_eq(uapi16_contents_object_set_literal(c, unreadable(), 0), 0);
         size = 77;
-        check(uapi16_contents_object_literal(c, &size));
+        check(contents_literal_of(c, &size));
         check_eq(size, 0);
         check_eq(uapi16_contents_object_set_file(c, "blobs/1", &e), 0);
         size = 77;
-        check(!uapi16_contents_object_literal(c, &size));
+        check(!contents_literal_of(c, &size));
         check_eq(size, 0);
         /* A file is a name as a file object has one, but for the empty
          * one, see test_names(). One that is refused leaves the object as
@@ -9640,12 +9762,12 @@ static void test_contents_objects(void) {
         check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_NAME);
         check_eq(uapi16_error_name_problem(e), UAPI16_NAME_PROBLEM_EMPTY_COMPONENT);
         e = uapi16_error_free(e);
-        check_str(uapi16_contents_object_file(c), "blobs/1");
+        check_str(file_of(c), "blobs/1");
 
         /* How the data is stored, all of it, and where the data of the file
          * object starts in it. */
         check_eq(uapi16_contents_object_set_encoding(c, "gzip"), 0);
-        check_str(uapi16_contents_object_encoding(c), "gzip");
+        check_str(encoding_of(c), "gzip");
         check_eq(uapi16_contents_object_set_encoded_size(c, 25), 0);
         check_eq(uapi16_contents_object_encoded_size(c, &number), 0);
         check_eq(number, 25);
@@ -9714,14 +9836,21 @@ static void test_contents_objects(void) {
         check_eq(uapi16_contents_object_http_headers(c, NULL), -EINVAL);
         check_eq(http_header_of(NULL, 0, &name, &value), -EINVAL);
         check(number == 77 && count == 77 && !name && !value);
-        check(!uapi16_contents_object_file(NULL));
-        check(!uapi16_contents_object_url(NULL));
-        check(!uapi16_contents_object_encoding(NULL));
+        file = NULL;
+        bytes = NULL;
         size = 77;
-        check(!uapi16_contents_object_literal(NULL, &size));
-        check_eq(size, 0);
-        check_str(uapi16_contents_object_file(c), "blobs/1");
-        check_str(uapi16_contents_object_encoding(c), "gzip");
+        check_eq(uapi16_contents_object_file(NULL, &file), -EINVAL);
+        check_eq(uapi16_contents_object_url(NULL, &file), -EINVAL);
+        check_eq(uapi16_contents_object_encoding(NULL, &file), -EINVAL);
+        check_eq(uapi16_contents_object_literal(NULL, &bytes, &size), -EINVAL);
+        check_eq(uapi16_contents_object_file(c, NULL), -EINVAL);
+        check_eq(uapi16_contents_object_url(c, NULL), -EINVAL);
+        check_eq(uapi16_contents_object_encoding(c, NULL), -EINVAL);
+        check_eq(uapi16_contents_object_literal(c, &bytes, NULL), -EINVAL);
+        check_eq(uapi16_contents_object_literal(c, NULL, &size), -EINVAL);
+        check(!file && !bytes && size == 77);
+        check_str(file_of(c), "blobs/1");
+        check_str(encoding_of(c), "gzip");
         check_eq(uapi16_contents_object_http_headers(c, &count), 0);
         check_eq(count, 2);
 
@@ -9748,11 +9877,11 @@ static void test_contents_objects(void) {
         list[1] = at_url;
         check_eq(uapi16_file_object_set_size(part, 2), 0);
         check_eq(uapi16_file_object_set_contents(part, list, 2), 0);
-        check_eq(uapi16_file_object_data_location(part), UAPI16_DATA_LOCATION_UNSUPPORTED);
+        check_eq(data_location_of(part), UAPI16_DATA_LOCATION_UNSUPPORTED);
         check_eq(uapi16_contents_object_new(&literal), 0);
         check_eq(uapi16_contents_object_set_literal(literal, binary, sizeof(binary)), 0);
         check_eq(uapi16_file_object_set_contents(carried, &literal, 1), 0);
-        check_eq(uapi16_file_object_data_location(carried), UAPI16_DATA_LOCATION_LITERAL);
+        check_eq(data_location_of(carried), UAPI16_DATA_LOCATION_LITERAL);
         /* The literal gives the size of the data. */
         check_eq(uapi16_file_object_size(carried, &number), 0);
         check_eq(number, sizeof(binary));
@@ -9813,11 +9942,11 @@ static void test_contents_objects(void) {
          * fields. Taking away what is not there is fine. */
         check_eq(uapi16_contents_object_set_file(c, NULL, &e), 0);
         check(!e);
-        check(!uapi16_contents_object_file(c));
-        check(!uapi16_contents_object_url(c));
-        check(!uapi16_contents_object_literal(c, NULL));
+        check(!file_of(c));
+        check(!url_of(c));
+        check(!contents_literal_of(c, NULL));
         check_eq(uapi16_contents_object_set_encoding(c, NULL), 0);
-        check(!uapi16_contents_object_encoding(c));
+        check(!encoding_of(c));
         check_eq(uapi16_contents_object_set_encoded_size(c, UAPI16_SIZE_NONE), 0);
         check_eq(uapi16_contents_object_set_encoded_sha256(c, NULL), 0);
         check_eq(uapi16_contents_object_set_original_size(c, UAPI16_SIZE_NONE), 0);
@@ -9888,17 +10017,17 @@ static void test_own_strings(void) {
         const void *bytes = NULL;
         size_t size = 77;
 
-        check_eq(uapi16_file_object_set_name(o, uapi16_file_object_name(o), NULL), 0);
-        check_str(uapi16_file_object_name(o), "a");
+        check_eq(uapi16_file_object_set_name(o, name_of(o), NULL), 0);
+        check_str(name_of(o), "a");
         check_eq(uapi16_file_object_set_user_name(o, "user"), 0);
-        check_eq(uapi16_file_object_set_user_name(o, uapi16_file_object_user_name(o)), 0);
-        check_str(uapi16_file_object_user_name(o), "user");
+        check_eq(uapi16_file_object_set_user_name(o, user_name_of(o)), 0);
+        check_str(user_name_of(o), "user");
         check_eq(uapi16_file_object_set_group_name(o, "group"), 0);
-        check_eq(uapi16_file_object_set_group_name(o, uapi16_file_object_group_name(o)), 0);
-        check_str(uapi16_file_object_group_name(o), "group");
+        check_eq(uapi16_file_object_set_group_name(o, group_name_of(o)), 0);
+        check_str(group_name_of(o), "group");
         check_eq(uapi16_file_object_set_fs_label(o, "label"), 0);
-        check_eq(uapi16_file_object_set_fs_label(o, uapi16_file_object_fs_label(o)), 0);
-        check_str(uapi16_file_object_fs_label(o), "label");
+        check_eq(uapi16_file_object_set_fs_label(o, fs_label_of(o)), 0);
+        check_str(fs_label_of(o), "label");
         check_eq(uapi16_file_object_set_user_xattrs(o), 0);
         check_eq(uapi16_file_object_add_user_xattr(o, "k", "value", 5), 0);
         check_eq(user_xattr_of(o, 0, &name, &bytes, &size), 0);
@@ -9907,19 +10036,19 @@ static void test_own_strings(void) {
         check_str(name, "k");
         check_same(bytes, size, "alue", 4);
         check_eq(uapi16_file_object_set_target(o, "target", 6), 0);
-        bytes = uapi16_file_object_literal(o, &size);
+        bytes = literal_of(o, &size);
         check_eq(uapi16_file_object_set_target(o, (const char *) bytes + 1, size - 1), 0);
-        bytes = uapi16_file_object_literal(o, &size);
+        bytes = literal_of(o, &size);
         check_same(bytes, size, "arget", 5);
 
-        check_eq(uapi16_contents_object_set_file(c, uapi16_contents_object_file(c), NULL), 0);
-        check_str(uapi16_contents_object_file(c), "blobs/1");
+        check_eq(uapi16_contents_object_set_file(c, file_of(c), NULL), 0);
+        check_str(file_of(c), "blobs/1");
         check_eq(uapi16_contents_object_set_url(c, "https://example.com/"), 0);
-        check_eq(uapi16_contents_object_set_url(c, uapi16_contents_object_url(c)), 0);
-        check_str(uapi16_contents_object_url(c), "https://example.com/");
+        check_eq(uapi16_contents_object_set_url(c, url_of(c)), 0);
+        check_str(url_of(c), "https://example.com/");
         check_eq(uapi16_contents_object_set_encoding(c, "gzip"), 0);
-        check_eq(uapi16_contents_object_set_encoding(c, uapi16_contents_object_encoding(c)), 0);
-        check_str(uapi16_contents_object_encoding(c), "gzip");
+        check_eq(uapi16_contents_object_set_encoding(c, encoding_of(c)), 0);
+        check_str(encoding_of(c), "gzip");
         check_eq(uapi16_contents_object_add_http_header(c, "Accept", "*/*"), 0);
         check_eq(http_header_of(c, 0, &name, &value), 0);
         check_eq(uapi16_contents_object_add_http_header(c, name, value), 0);
@@ -9927,21 +10056,21 @@ static void test_own_strings(void) {
         check_str(name, "Accept");
         check_str(value, "*/*");
         check_eq(uapi16_contents_object_set_literal(c, "literal", 7), 0);
-        bytes = uapi16_contents_object_literal(c, &size);
+        bytes = contents_literal_of(c, &size);
         check_eq(uapi16_contents_object_set_literal(c, (const char *) bytes + 1, size - 1), 0);
-        bytes = uapi16_contents_object_literal(c, &size);
+        bytes = contents_literal_of(c, &size);
         check_same(bytes, size, "iteral", 6);
 
         check_eq(uapi16_signature_new("openpgp", &s), 0);
         check_eq(uapi16_signature_set_key(s, "key", 3), 0);
-        bytes = uapi16_signature_key(s, &size);
+        bytes = key_of(s, &size);
         check_eq(uapi16_signature_set_key(s, (const char *) bytes + 1, size - 1), 0);
-        bytes = uapi16_signature_key(s, &size);
+        bytes = key_of(s, &size);
         check_same(bytes, size, "ey", 2);
         check_eq(uapi16_signature_set_data(s, "data", 4), 0);
-        bytes = uapi16_signature_data(s, &size);
+        bytes = signature_data_of(s, &size);
         check_eq(uapi16_signature_set_data(s, (const char *) bytes + 1, size - 1), 0);
-        bytes = uapi16_signature_data(s, &size);
+        bytes = signature_data_of(s, &size);
         check_same(bytes, size, "ata", 3);
 }
 
@@ -9981,7 +10110,7 @@ static void check_signed_hash(const char *text, bool signatures, const uapi16_sh
                 check_eq(uapi16_reader_hash_signed_sha256(reader), 0);
                 check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
                 check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_FILE);
-                check_str(uapi16_file_object_name(file), "a");
+                check_str(name_of(file), "a");
                 check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
                 /* Asking now is too late, and changes nothing. */
                 check_eq(uapi16_reader_hash_signed_sha256(reader), -EINVAL);
@@ -11516,18 +11645,18 @@ static void test_opened_data(void) {
          * comes from the manifest below. */
         check_eq(uapi16_file_object_set_name(file, "fifo", &e), 0);
         check_eq(uapi16_file_object_set_type(file, S_IFIFO), 0);
-        check_eq(uapi16_file_object_data_location(file), UAPI16_DATA_LOCATION_NONE);
+        check_eq(data_location_of(file), UAPI16_DATA_LOCATION_NONE);
         r = uapi16_directory_open_data(d, file, &fd, &offset, &e);
         check_error(r, e, UAPI16_ERROR_UNSUPPORTED, EOPNOTSUPP, "fifo", 0);
         e = uapi16_error_free(e);
-        check_eq(uapi16_file_object_data_location(root), UAPI16_DATA_LOCATION_NONE);
+        check_eq(data_location_of(root), UAPI16_DATA_LOCATION_NONE);
         r = uapi16_directory_open_data(d, root, &fd, &offset, &e);
         check_error(r, e, UAPI16_ERROR_UNSUPPORTED, EOPNOTSUPP, "", 0);
         e = uapi16_error_free(e);
         check_eq(uapi16_directory_open_data(d, root, &fd, &offset, NULL), -EOPNOTSUPP);
         check_eq(uapi16_file_object_set_name(other, "carried", &e), 0);
         check_eq(uapi16_file_object_set_target(other, "data", 4), 0);
-        check_eq(uapi16_file_object_data_location(other), UAPI16_DATA_LOCATION_LITERAL);
+        check_eq(data_location_of(other), UAPI16_DATA_LOCATION_LITERAL);
         for (int is_link = 0; is_link < 2; is_link++) {
                 check_eq(uapi16_file_object_set_type(other, is_link ? S_IFLNK : S_IFREG), 0);
                 r = uapi16_directory_open_data(d, other, &fd, &offset, &e);
@@ -11589,7 +11718,7 @@ static void test_opened_data(void) {
          * size is not the one it means: this one has 10 bytes, and the
          * manifest says 11. Nothing is stored. */
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
-        check_str(uapi16_file_object_name(got), "longer");
+        check_str(name_of(got), "longer");
         /* The object says which file its data is in and where it starts
          * there, as the manifest has it, and the size the manifest gives
          * for that file, which the open holds the file against. */
@@ -11606,7 +11735,7 @@ static void test_opened_data(void) {
         check_eq(fd, -7);
         check_eq(offset, 7);
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
-        check_str(uapi16_file_object_name(got), "part");
+        check_str(name_of(got), "part");
         check_contents_file(got, "blobs/1", 2);
         check_eq(uapi16_directory_open_data(d, got, &fd, &offset, &e), 0);
         check_eq(offset, 2);
@@ -11616,7 +11745,7 @@ static void test_opened_data(void) {
         check_same(data, n, "234", 3);
         check_eq(close(fd), 0);
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
-        check_str(uapi16_file_object_name(got), "rest");
+        check_str(name_of(got), "rest");
         check_contents_file(got, "blobs/1", 4);
         check_eq(uapi16_directory_open_data(d, got, &fd, &offset, &e), 0);
         check_eq(offset, 4);
@@ -11625,7 +11754,7 @@ static void test_opened_data(void) {
         check_eq(close(fd), 0);
         /* The manifest says 9 bytes, and the file is longer. */
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
-        check_str(uapi16_file_object_name(got), "shorter");
+        check_str(name_of(got), "shorter");
         fd = -7;
         offset = 7;
         r = uapi16_directory_open_data(d, got, &fd, &offset, &e);
@@ -11634,15 +11763,15 @@ static void test_opened_data(void) {
         check_eq(fd, -7);
         check_eq(offset, 7);
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
-        check_str(uapi16_file_object_name(got), "url");
-        check_eq(uapi16_file_object_data_location(got), UAPI16_DATA_LOCATION_UNSUPPORTED);
+        check_str(name_of(got), "url");
+        check_eq(data_location_of(got), UAPI16_DATA_LOCATION_UNSUPPORTED);
         /* Data that is in no file: the object that was filled again has
          * the contents object of its record alone, which names the URL. */
         check_eq(uapi16_file_object_contents(got, &count), 0);
         check_eq(count, 1);
         check_eq(uapi16_file_object_contents_object(got, 0, &contents), 0);
-        check(!uapi16_contents_object_file(contents));
-        check_str(uapi16_contents_object_url(contents), "https://example.com/x");
+        check(!file_of(contents));
+        check_str(url_of(contents), "https://example.com/x");
         contents = uapi16_contents_object_free(contents);
         fd = -7;
         r = uapi16_directory_open_data(d, got, &fd, &offset, &e);
@@ -11651,7 +11780,7 @@ static void test_opened_data(void) {
         check_eq(fd, -7);
         /* A file that is as long as the manifest says is opened. */
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
-        check_str(uapi16_file_object_name(got), "whole");
+        check_str(name_of(got), "whole");
         check_eq(uapi16_directory_open_data(d, got, &fd, &offset, &e), 0);
         check_eq(offset, 0);
         n = read_from(fd, offset, data, sizeof(data));
@@ -11660,7 +11789,7 @@ static void test_opened_data(void) {
         check_contents_file(got, "blobs/1", 0);
         /* The same object, filled again, names the file of its record. */
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
-        check_str(uapi16_file_object_name(got), "zz");
+        check_str(name_of(got), "zz");
         check_contents_file(got, "blobs/2", 1);
         check_eq(uapi16_file_object_contents_object(got, 0, &contents), 0);
         original = 77;

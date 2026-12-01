@@ -105,18 +105,22 @@ after_includes = '''
  *   calls.
  *
  * - After fork(), the child can't use the objects of its parent: a
- *   function that can fail fails with -ECHILD there.
+ *   function that can fail fails with -ECHILD there, and one that can't,
+ *   such as uapi16_reader_has_feature(), answers as in the parent. Reports
+ *   and errors are the exception: the child reads them as the parent does.
  *
  * - The library installs no signal handlers and changes no signal masks.
  *   A system call that a signal interrupts is made again. SIGPIPE behaves
  *   as with write(2).
  *
  * - A call that is not valid fails with -EINVAL: one with an object, a set
- *   or a string that is NULL, with no `ret` for an object other than a
- *   report, with a `reterr` that points to anything but NULL, or with a
- *   flag or an order that is unknown. A string that is NULL is valid where
- *   a call says what NULL does: the file and the encoding of a contents
- *   object. If memory runs out or the library panics, the process aborts.
+ *   or a string that is NULL, with no place for what it stores, with a
+ *   `reterr` that points to anything but NULL, or with a flag or an order
+ *   that is unknown. A string that is NULL is valid where a call says what
+ *   NULL does: the file and the encoding of a contents object. A place
+ *   that is NULL is valid for a report, which the caller does not want
+ *   then, and for the size uapi16_data_check_finish() stores. If memory
+ *   runs out or the library panics, the process aborts.
  *
  * - A call is checked in this order: what it is given first, which fails
  *   with -EINVAL, -E2BIG or -EBADF, then the process it is made in, which
@@ -161,7 +165,7 @@ after_includes = '''
  *   clear the rest of the set, drop what doesn't fit, and return 0.
  *
  * - A getter of a field that an object does not have fails with -ENODATA
- *   and stores nothing, or returns NULL for a string.
+ *   and stores nothing.
  *
  * - A file object that no thread changes can be read from any thread, and
  *   several threads can open files from one uapi16_directory at the same

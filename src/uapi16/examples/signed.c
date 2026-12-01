@@ -153,8 +153,15 @@ static int read_signed(const char *path, uapi16_error **reterr) {
 
         /* The file objects come first. One object serves the whole loop:
          * each call clears it and fills it again. */
-        while ((r = uapi16_reader_next(reader, &o, reterr)) == UAPI16_READ_FILE)
-                printf("%s\n", uapi16_file_object_name(o));
+        while ((r = uapi16_reader_next(reader, &o, reterr)) ==
+               UAPI16_READ_FILE) {
+                const char *name;
+
+                r = uapi16_file_object_name(o, &name);
+                if (r < 0)
+                        return r;
+                printf("%s\n", name);
+        }
         if (r < 0)
                 return r;
         if (r == UAPI16_READ_END) {
@@ -184,11 +191,20 @@ static int read_signed(const char *path, uapi16_error **reterr) {
 
         while ((r = uapi16_reader_next_signature(reader, &s, reterr)) ==
                UAPI16_READ_SIGNATURE) {
+                const char *mechanism;
+                const void *data;
                 size_t size;
-                const void *data = uapi16_signature_data(s, &size);
 
-                printf("a signature by %s: %s\n", uapi16_signature_mechanism(s),
-                       data && size == sizeof(expected) &&
+                r = uapi16_signature_mechanism(s, &mechanism);
+                if (r < 0)
+                        return r;
+                /* -ENODATA says that the object carries no signature, which
+                 * is a bad one. */
+                r = uapi16_signature_data(s, &data, &size);
+                if (r < 0 && r != -ENODATA)
+                        return r;
+                printf("a signature by %s: %s\n", mechanism,
+                       r >= 0 && size == sizeof(expected) &&
                                !memcmp(data, expected, size) ? "good" : "bad");
         }
         if (r < 0)
