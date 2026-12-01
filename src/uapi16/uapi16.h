@@ -27,19 +27,20 @@
  *   negative errno. uapi16_error_errno() can't fail and returns an errno
  *   as a positive number.
  *
- * - `reterr` is NULL or points to NULL. Unless it is NULL, a call that
- *   fails stores a new error there, which the caller frees with
+ * - `reterr_error` is NULL or points to NULL. Unless it is NULL, a call
+ *   that fails stores a new error there, which the caller frees with
  *   uapi16_error_free(). A call that succeeds does not write to it. A
- *   call whose `reterr` points to anything but NULL fails with -EINVAL
- *   before it does anything, and leaves what is there as it is.
+ *   call whose `reterr_error` points to anything but NULL fails with
+ *   -EINVAL before it does anything, and leaves what is there as it is.
  *
- * - Every call that makes an object stores it in `ret` if it succeeds,
- *   and does not write to `ret` if it fails. uapi16_reader_next() and
- *   uapi16_reader_next_signature() are the one exception: `*ret` is NULL
- *   or an object of the caller, which is cleared and filled again, and
- *   which stays the caller's whatever the call returns. A caller that
- *   does not want a report passes NULL for its `ret`. Every other object
- *   needs its `ret`.
+ * - Every call that makes an object stores it in its `ret_` argument,
+ *   such as `ret_reader`, if it succeeds, and does not write to it if it
+ *   fails. uapi16_reader_next() and uapi16_reader_next_signature() are
+ *   the one exception: `*ret_object` and `*ret_signature` are NULL or an
+ *   object of the caller, which is cleared and filled again, and which
+ *   stays the caller's whatever the call returns. A caller that does not
+ *   want a report passes NULL for its `ret_report`. Every other object
+ *   needs its `ret_` argument.
  *
  * - Descriptors are borrowed. An object that keeps a descriptor borrows
  *   the caller's until its free function returns, and never closes it: a
@@ -86,12 +87,12 @@
  *
  * - A call that is not valid fails with -EINVAL: one with an object, a set
  *   or a string that is NULL, with no place for what it stores, with a
- *   `reterr` that points to anything but NULL, or with a flag or an order
- *   that is unknown. A string that is NULL is valid where a call says what
- *   NULL does: the file and the encoding of a contents object. A place
- *   that is NULL is valid for a report, which the caller does not want
- *   then, and for the size uapi16_data_check_finish() stores. If memory
- *   runs out or the library panics, the process aborts.
+ *   `reterr_error` that points to anything but NULL, or with a flag or an
+ *   order that is unknown. A string that is NULL is valid where a call
+ *   says what NULL does: the file and the encoding of a contents object. A
+ *   place that is NULL is valid for a report, which the caller does not
+ *   want then, and for the size uapi16_data_check_finish() stores. If
+ *   memory runs out or the library panics, the process aborts.
  *
  * - A call is checked in this order: what it is given first, which fails
  *   with -EINVAL, -E2BIG or -EBADF, then the process it is made in, which
@@ -485,7 +486,7 @@ enum uapi16_error_kind_t
         UAPI16_ERROR_UNSUPPORTED = 8,
         /**
          * The call is not a valid one. EINVAL for a NULL object, set or
-         * string, no `ret` for an object other than a report, an unknown flag
+         * string, no place for an object other than a report, an unknown flag
          * or order and a name that is none. EBADF for a negative descriptor.
          * ECHILD in a child of fork(). EINVAL for options with a feature of
          * partitions, which a call that makes a manifest writer checks after
@@ -698,7 +699,7 @@ enum uapi16_read_t
          */
         UAPI16_READ_END = 0,
         /**
-         * One file object was read, and is in `ret`.
+         * One file object was read, and is in `ret_object`.
          */
         UAPI16_READ_FILE = 1,
         /**
@@ -707,7 +708,7 @@ enum uapi16_read_t
          */
         UAPI16_READ_SIGNATURES = 2,
         /**
-         * One signature object was read, and is in `ret`. Only
+         * One signature object was read, and is in `ret_signature`. Only
          * uapi16_reader_next_signature() returns this.
          */
         UAPI16_READ_SIGNATURE = 3,
@@ -831,9 +832,9 @@ typedef struct uapi16_data_check uapi16_data_check;
 typedef struct uapi16_directory uapi16_directory;
 
 /**
- * Why a call failed. A call that fails stores one where its `reterr`
- * points to, unless `reterr` is NULL, and uapi16_error_free() frees it.
- * `reterr` has to point to NULL: a call that finds anything else there,
+ * Why a call failed. A call that fails stores one where its `reterr_error`
+ * points to, unless `reterr_error` is NULL, and uapi16_error_free() frees it.
+ * `reterr_error` has to point to NULL: a call that finds anything else there,
  * such as an error that was not freed, fails with -EINVAL before it does
  * anything, and leaves what is there as it is.
  */
@@ -1072,23 +1073,23 @@ extern "C" {
 
 /**
  * Makes options with the default features, the code point order and no
- * syncing, and stores them in `ret`. The default features are those of a
- * manifest that lists none: UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID,
+ * syncing, and stores them in `ret_options`. The default features are those
+ * of a manifest that lists none: UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID,
  * UAPI16_FEATURE_GID, UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256,
  * UAPI16_FEATURE_SYMLINK, UAPI16_FEATURE_DEVICE and
  * UAPI16_FEATURE_HARDLINK. They are freed with
  * uapi16_manifest_options_free().
  */
-UAPI16_NODISCARD int uapi16_manifest_options_new(uapi16_manifest_options **ret);
+UAPI16_NODISCARD int uapi16_manifest_options_new(uapi16_manifest_options **ret_options);
 
 /**
- * Sets the features to record to those of the set `s`, and no others. The
- * features of partitions are taken here, and refused when a manifest writer
- * is made.
+ * Sets the features to record to those of the set `features`, and no others.
+ * The features of partitions are taken here, and refused when a manifest
+ * writer is made.
  */
 UAPI16_NODISCARD
-int uapi16_manifest_options_set_features(uapi16_manifest_options *o,
-                                         const uapi16_features_t *s);
+int uapi16_manifest_options_set_features(uapi16_manifest_options *options,
+                                         const uapi16_features_t *features);
 
 /**
  * Sets the order of the file objects. UAPI16_ORDER_CODEPOINT is the only
@@ -1096,7 +1097,7 @@ int uapi16_manifest_options_set_features(uapi16_manifest_options *o,
  * order, and any other number fails with -EINVAL.
  */
 UAPI16_NODISCARD
-int uapi16_manifest_options_set_order(uapi16_manifest_options *o,
+int uapi16_manifest_options_set_order(uapi16_manifest_options *options,
                                       uapi16_order_t order);
 
 /**
@@ -1113,19 +1114,19 @@ int uapi16_manifest_options_set_order(uapi16_manifest_options *o,
  * uapi16_manifest_generate() write to a descriptor of the caller, which
  * the caller syncs.
  */
-UAPI16_NODISCARD int uapi16_manifest_options_set_sync(uapi16_manifest_options *o, bool sync);
+UAPI16_NODISCARD int uapi16_manifest_options_set_sync(uapi16_manifest_options *options, bool sync);
 
 /**
  * Frees options. NULL is fine. Returns NULL, so that
- * `o = uapi16_manifest_options_free(o);` clears the pointer. A writer
- * that was made with them does not need them any more.
+ * `options = uapi16_manifest_options_free(options);` clears the pointer. A
+ * writer that was made with them does not need them any more.
  */
-uapi16_manifest_options *uapi16_manifest_options_free(uapi16_manifest_options *o);
+uapi16_manifest_options *uapi16_manifest_options_free(uapi16_manifest_options *options);
 
 /**
  * Writes the manifest of the directory `top_fd` and everything below it
  * to a new file `name` in the directory `dir_fd`, and stores a report of
- * what it lists in `ret`, unless that is NULL. It is
+ * what it lists in `ret_report`, unless that is NULL. It is
  * uapi16_manifest_writer_create_at(), a walk of `top_fd` as the root, and
  * uapi16_manifest_writer_finish() in one call. `name` is what
  * uapi16_manifest_writer_create_at() takes, and `flags` is a set of
@@ -1163,34 +1164,34 @@ uapi16_manifest_options *uapi16_manifest_options_free(uapi16_manifest_options *o
  * directory while the walk reads it.
  */
 UAPI16_NODISCARD
-int uapi16_manifest_generate_at(const uapi16_manifest_options *o,
+int uapi16_manifest_generate_at(const uapi16_manifest_options *options,
                                 int dir_fd,
                                 const char *name,
                                 int top_fd,
                                 uapi16_add_flags_t flags,
-                                uapi16_manifest_report **ret,
-                                uapi16_error **reterr);
+                                uapi16_manifest_report **ret_report,
+                                uapi16_error **reterr_error);
 
 /**
  * Writes the manifest of the directory `top_fd` and everything below it
- * to the descriptor `fd`, and stores a report of what it lists in `ret`,
- * unless that is NULL. It is uapi16_manifest_writer_open(), a walk of
- * `top_fd` as the root, and uapi16_manifest_writer_finish() in one call.
- * `flags` is a set of uapi16_add_flag_t, and the walk is the one of
+ * to the descriptor `fd`, and stores a report of what it lists in
+ * `ret_report`, unless that is NULL. It is uapi16_manifest_writer_open(), a
+ * walk of `top_fd` as the root, and uapi16_manifest_writer_finish() in one
+ * call. `flags` is a set of uapi16_add_flag_t, and the walk is the one of
  * uapi16_manifest_generate_at(). The manifest is sorted, so options whose
  * order is UAPI16_ORDER_NONE fail with -EINVAL.
  */
 UAPI16_NODISCARD
-int uapi16_manifest_generate(const uapi16_manifest_options *o,
+int uapi16_manifest_generate(const uapi16_manifest_options *options,
                              int fd,
                              int top_fd,
                              uapi16_add_flags_t flags,
-                             uapi16_manifest_report **ret,
-                             uapi16_error **reterr);
+                             uapi16_manifest_report **ret_report,
+                             uapi16_error **reterr_error);
 
 /**
  * Makes a writer for a new manifest file `name` in the directory
- * `dir_fd`, and stores it in `ret`. The file appears when
+ * `dir_fd`, and stores it in `ret_writer`. The file appears when
  * uapi16_manifest_writer_finish() gives it its name, with the whole
  * manifest in it. Until then nothing has the name, and a writer that is
  * freed instead leaves nothing behind. The writer sorts, so options whose
@@ -1228,15 +1229,15 @@ int uapi16_manifest_generate(const uapi16_manifest_options *o,
  * uapi16_manifest_writer_finish().
  */
 UAPI16_NODISCARD
-int uapi16_manifest_writer_create_at(const uapi16_manifest_options *o,
+int uapi16_manifest_writer_create_at(const uapi16_manifest_options *options,
                                      int dir_fd,
                                      const char *name,
-                                     uapi16_manifest_writer **ret,
-                                     uapi16_error **reterr);
+                                     uapi16_manifest_writer **ret_writer,
+                                     uapi16_error **reterr_error);
 
 /**
  * Makes a writer for a manifest that is written to the descriptor `fd`,
- * and stores it in `ret`. Nothing is written before
+ * and stores it in `ret_writer`. Nothing is written before
  * uapi16_manifest_writer_finish(), and the manifest is complete once that
  * returns 0. The writer borrows `fd` until it is freed: the caller keeps it
  * open until then, and closes it itself. The writer sorts, so options whose
@@ -1252,14 +1253,14 @@ int uapi16_manifest_writer_create_at(const uapi16_manifest_options *o,
  * change the manifest.
  */
 UAPI16_NODISCARD
-int uapi16_manifest_writer_open(const uapi16_manifest_options *o,
+int uapi16_manifest_writer_open(const uapi16_manifest_options *options,
                                 int fd,
-                                uapi16_manifest_writer **ret,
-                                uapi16_error **reterr);
+                                uapi16_manifest_writer **ret_writer,
+                                uapi16_error **reterr_error);
 
 /**
- * Adds the file object `o`. It is checked as a writer of records checks a
- * file object, but for where it comes, which
+ * Adds the file object `object`. It is checked as a writer of records checks
+ * a file object, but for where it comes, which
  * uapi16_manifest_writer_finish() checks. An object that is refused is not
  * added, and the writer is as it was. The writer keeps a copy: the caller
  * can change the object, add it again under another name, or free it.
@@ -1279,12 +1280,12 @@ int uapi16_manifest_writer_open(const uapi16_manifest_options *o,
  * first of them.
  */
 UAPI16_NODISCARD
-int uapi16_manifest_writer_add_object(uapi16_manifest_writer *w,
-                                      const uapi16_file_object *o,
-                                      uapi16_error **reterr);
+int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
+                                      const uapi16_file_object *object,
+                                      uapi16_error **reterr_error);
 
 /**
- * Writes the manifest, and stores a report of what it lists in `ret`,
+ * Writes the manifest, and stores a report of what it lists in `ret_report`,
  * unless that is NULL. With uapi16_manifest_writer_create_at() the file
  * gets its name now, unless something took the name since, which is
  * UAPI16_ERROR_EXISTS. Where something fails once the file has its name,
@@ -1298,103 +1299,116 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *w,
  *
  * The writer is finished after this, whether it succeeded or failed. A
  * later finish writes nothing and returns what this one returned, with a
- * report of its own in `ret`. Every later add fails with
+ * report of its own in `ret_report`. Every later add fails with
  * UAPI16_ERROR_ENDED, and uapi16_manifest_writer_free() frees it.
  */
 UAPI16_NODISCARD
-int uapi16_manifest_writer_finish(uapi16_manifest_writer *w,
-                                  uapi16_manifest_report **ret,
-                                  uapi16_error **reterr);
+int uapi16_manifest_writer_finish(uapi16_manifest_writer *writer,
+                                  uapi16_manifest_report **ret_report,
+                                  uapi16_error **reterr_error);
 
 /**
  * Frees a writer. One that was not finished writes nothing and leaves no
  * file behind. NULL is fine. Returns NULL. The descriptor of the caller
  * stays open.
  */
-uapi16_manifest_writer *uapi16_manifest_writer_free(uapi16_manifest_writer *w);
+uapi16_manifest_writer *uapi16_manifest_writer_free(uapi16_manifest_writer *writer);
 
 /**
- * Stores in `ret` how many regular files the manifest lists.
- */
-UAPI16_NODISCARD int uapi16_manifest_report_files(const uapi16_manifest_report *r, uint64_t *ret);
-
-/**
- * Stores in `ret` how many directories the manifest lists, the root among
- * them.
+ * Stores in `ret_files` how many regular files the manifest lists.
  */
 UAPI16_NODISCARD
-int uapi16_manifest_report_directories(const uapi16_manifest_report *r,
-                                       uint64_t *ret);
+int uapi16_manifest_report_files(const uapi16_manifest_report *report,
+                                 uint64_t *ret_files);
 
 /**
- * Stores in `ret` how many other files the manifest lists: symbolic links,
- * FIFOs, device nodes and sockets.
- */
-UAPI16_NODISCARD int uapi16_manifest_report_others(const uapi16_manifest_report *r, uint64_t *ret);
-
-/**
- * Stores in `ret` the sizes of the regular files, added up. The data of a
- * file with more than one name counts for each.
- */
-UAPI16_NODISCARD int uapi16_manifest_report_bytes(const uapi16_manifest_report *r, uint64_t *ret);
-
-/**
- * Stores in `ret` how many files UAPI16_ADD_GRACEFUL left out, a directory
- * with everything below it as one.
+ * Stores in `ret_directories` how many directories the manifest lists, the
+ * root among them.
  */
 UAPI16_NODISCARD
-int uapi16_manifest_report_entries_omitted(const uapi16_manifest_report *r,
-                                           uint64_t *ret);
+int uapi16_manifest_report_directories(const uapi16_manifest_report *report,
+                                       uint64_t *ret_directories);
 
 /**
- * Stores in `ret` how many fields were left out of the file objects: the
- * names of owners that the user database does not have, the user and group
- * IDs 65535 and 4294967295, modification times before 1970 or after 2554,
- * and the UUID or the volume serial number of a file system that gives
+ * Stores in `ret_others` how many other files the manifest lists: symbolic
+ * links, FIFOs, device nodes and sockets.
+ */
+UAPI16_NODISCARD
+int uapi16_manifest_report_others(const uapi16_manifest_report *report,
+                                  uint64_t *ret_others);
+
+/**
+ * Stores in `ret_bytes` the sizes of the regular files, added up. The data of
+ * a file with more than one name counts for each.
+ */
+UAPI16_NODISCARD
+int uapi16_manifest_report_bytes(const uapi16_manifest_report *report,
+                                 uint64_t *ret_bytes);
+
+/**
+ * Stores in `ret_entries_omitted` how many files UAPI16_ADD_GRACEFUL left
+ * out, a directory with everything below it as one.
+ */
+UAPI16_NODISCARD
+int uapi16_manifest_report_entries_omitted(const uapi16_manifest_report *report,
+                                           uint64_t *ret_entries_omitted);
+
+/**
+ * Stores in `ret_fields_omitted` how many fields were left out of the file
+ * objects: the names of owners that the user database does not have, the user
+ * and group IDs 65535 and 4294967295, modification times before 1970 or after
+ * 2554, and the UUID or the volume serial number of a file system that gives
  * none.
  */
 UAPI16_NODISCARD
-int uapi16_manifest_report_fields_omitted(const uapi16_manifest_report *r,
-                                          uint64_t *ret);
+int uapi16_manifest_report_fields_omitted(const uapi16_manifest_report *report,
+                                          uint64_t *ret_fields_omitted);
 
 /**
  * Frees a report. NULL is fine. Returns NULL.
  */
-uapi16_manifest_report *uapi16_manifest_report_free(uapi16_manifest_report *r);
+uapi16_manifest_report *uapi16_manifest_report_free(uapi16_manifest_report *report);
 
 /**
  * Starts to read a manifest from the descriptor `fd`, reads its root, and
- * stores the reader in `ret`. The reader borrows `fd` until it is freed:
- * the caller keeps it open until then, and closes it itself. On a
+ * stores the reader in `ret_reader`. The reader borrows `fd` until it is
+ * freed: the caller keeps it open until then, and closes it itself. On a
  * descriptor that does not block, EAGAIN fails the open and loses what it
  * read, so the descriptor has to block, or already hold the root and the
  * start of the next record.
  */
-UAPI16_NODISCARD int uapi16_reader_open(int fd, uapi16_reader **ret, uapi16_error **reterr);
+UAPI16_NODISCARD
+int uapi16_reader_open(int fd,
+                       uapi16_reader **ret_reader,
+                       uapi16_error **reterr_error);
 
 /**
- * Stores the root of the manifest in `ret`: an object with the empty name.
- * It belongs to the reader and lives until the reader is freed.
+ * Stores the root of the manifest in `ret_root`: an object with the empty
+ * name. It belongs to the reader and lives until the reader is freed.
  */
-UAPI16_NODISCARD int uapi16_reader_root(const uapi16_reader *r, const uapi16_file_object **ret);
+UAPI16_NODISCARD
+int uapi16_reader_root(const uapi16_reader *reader,
+                       const uapi16_file_object **ret_root);
 
 /**
  * Whether the manifest records the feature `feature`. A manifest that lists
  * no features records the default features. false for a number that is no
  * feature, and for NULL.
  */
-bool uapi16_reader_has_feature(const uapi16_reader *r, uapi16_feature_t feature);
+bool uapi16_reader_has_feature(const uapi16_reader *reader, uapi16_feature_t feature);
 
 /**
- * Stores the features the manifest records in `ret`.
+ * Stores the features the manifest records in `ret_features`.
  */
-UAPI16_NODISCARD int uapi16_reader_features(const uapi16_reader *r, uapi16_features_t *ret);
+UAPI16_NODISCARD
+int uapi16_reader_features(const uapi16_reader *reader,
+                           uapi16_features_t *ret_features);
 
 /**
- * Stores the order the manifest declares in `ret`. -ENODATA where it
+ * Stores the order the manifest declares in `ret_order`. -ENODATA where it
  * declares none.
  */
-UAPI16_NODISCARD int uapi16_reader_order(const uapi16_reader *r, uapi16_order_t *ret);
+UAPI16_NODISCARD int uapi16_reader_order(const uapi16_reader *reader, uapi16_order_t *ret_order);
 
 /**
  * Requires the manifest to declare the order `order`, as a caller does
@@ -1405,9 +1419,9 @@ UAPI16_NODISCARD int uapi16_reader_order(const uapi16_reader *r, uapi16_order_t 
  * with -EINVAL.
  */
 UAPI16_NODISCARD
-int uapi16_reader_require_order(const uapi16_reader *r,
+int uapi16_reader_require_order(const uapi16_reader *reader,
                                 uapi16_order_t order,
-                                uapi16_error **reterr);
+                                uapi16_error **reterr_error);
 
 /**
  * Checks that the manifest may be used at the time `now_usec`, in
@@ -1415,63 +1429,67 @@ int uapi16_reader_require_order(const uapi16_reader *r,
  * is inside its validity window.
  */
 UAPI16_NODISCARD
-int uapi16_reader_check_validity(const uapi16_reader *r,
+int uapi16_reader_check_validity(const uapi16_reader *reader,
                                  uint64_t now_usec,
-                                 uapi16_error **reterr);
+                                 uapi16_error **reterr_error);
 
 /**
  * Reads on, and returns what it read as a uapi16_read_t, or a negative
  * errno:
  *
- * - UAPI16_READ_FILE: one file object, which is in `*ret`.
+ * - UAPI16_READ_FILE: one file object, which is in `*ret_object`.
  * - UAPI16_READ_SIGNATURES: the file objects have ended, and signature
  *   objects follow. The next call passes over them, and checks them.
  * - UAPI16_READ_END: the trailer was read and checked, and the manifest is
  *   complete. Every later call returns this again.
  *
- * `ret` points to NULL or to a file object of the caller. Where it points
- * to NULL, a file object that is read is stored there as a new object.
+ * `ret_object` points to NULL or to a file object of the caller. Where it
+ * points to NULL, a file object that is read is stored there as a new object.
  * Where it points to an object, that object is cleared and filled again,
  * and nothing of what it held before is left: the strings and bytes its
  * getters returned before are gone with it. So one object serves a whole
  * loop, as the buffer of getline() does. A call that reads no file object
- * leaves `*ret` as it is. The object stays the caller's, to free with
+ * leaves `*ret_object` as it is. The object stays the caller's, to free with
  * uapi16_file_object_free(), also after a call that failed.
  */
 UAPI16_NODISCARD
-int uapi16_reader_next(uapi16_reader *r,
-                       uapi16_file_object **ret,
-                       uapi16_error **reterr);
+int uapi16_reader_next(uapi16_reader *reader,
+                       uapi16_file_object **ret_object,
+                       uapi16_error **reterr_error);
 
 /**
  * Reads the next signature object, and returns what it read as a
  * uapi16_read_t, or a negative errno:
  *
- * - UAPI16_READ_SIGNATURE: one signature object, which is in `*ret`.
+ * - UAPI16_READ_SIGNATURE: one signature object, which is in
+ *   `*ret_signature`.
  * - UAPI16_READ_END: the trailer was read and checked, and the manifest is
  *   complete. Every later call returns this again.
  *
  * The signature objects come after the file objects: a call before
  * uapi16_reader_next() returned UAPI16_READ_SIGNATURES or UAPI16_READ_END
- * fails with -EINVAL. `ret` points to NULL or to a signature object of the
- * caller, and is used as uapi16_reader_next() uses its `ret`. The object is
- * freed with uapi16_signature_free().
+ * fails with -EINVAL. `ret_signature` points to NULL or to a signature object
+ * of the caller, and is used as uapi16_reader_next() uses its
+ * `ret_signature`. The object is freed with uapi16_signature_free().
  */
 UAPI16_NODISCARD
-int uapi16_reader_next_signature(uapi16_reader *r,
-                                 uapi16_signature **ret,
-                                 uapi16_error **reterr);
+int uapi16_reader_next_signature(uapi16_reader *reader,
+                                 uapi16_signature **ret_signature,
+                                 uapi16_error **reterr_error);
 
 /**
- * Stores in `ret` how many bytes at the start of the manifest its signature
- * objects sign: all that comes before the record of the first of them, up
- * to its record separator. -ENODATA before uapi16_reader_next() returned
- * UAPI16_READ_SIGNATURES, and so for a manifest without signature objects.
+ * Stores in `ret_signed_len` how many bytes at the start of the manifest its
+ * signature objects sign: all that comes before the record of the first of
+ * them, up to its record separator. -ENODATA before uapi16_reader_next()
+ * returned UAPI16_READ_SIGNATURES, and so for a manifest without signature
+ * objects.
  *
  * The library does not verify signatures. With this number and the
  * signature objects a caller can.
  */
-UAPI16_NODISCARD int uapi16_reader_signed_len(const uapi16_reader *r, uint64_t *ret);
+UAPI16_NODISCARD
+int uapi16_reader_signed_len(const uapi16_reader *reader,
+                             uint64_t *ret_signed_len);
 
 /**
  * Asks for the SHA-256 hash of the signed part of the manifest, which
@@ -1482,70 +1500,70 @@ UAPI16_NODISCARD int uapi16_reader_signed_len(const uapi16_reader *r, uint64_t *
  * also after that: a call returns 0 where the reader hashes, and fails
  * with -EINVAL and changes nothing where it stopped.
  */
-UAPI16_NODISCARD int uapi16_reader_hash_signed_sha256(uapi16_reader *r);
+UAPI16_NODISCARD int uapi16_reader_hash_signed_sha256(uapi16_reader *reader);
 
 /**
- * Stores in `ret` the SHA-256 hash of the signed part of the manifest: of
- * the bytes uapi16_reader_signed_len() counts, or in a manifest without
- * signature objects of all that comes before the record of the trailer, up
- * to its record separator. So the hash stays the same when the manifest is
- * signed, or signed again, and so does a UUID or a serial number of a file
- * system that is derived from it. -ENODATA unless
+ * Stores in `ret_signed_sha256` the SHA-256 hash of the signed part of the
+ * manifest: of the bytes uapi16_reader_signed_len() counts, or in a manifest
+ * without signature objects of all that comes before the record of the
+ * trailer, up to its record separator. So the hash stays the same when the
+ * manifest is signed, or signed again, and so does a UUID or a serial number
+ * of a file system that is derived from it. -ENODATA unless
  * uapi16_reader_hash_signed_sha256() asked for it, and until
  * uapi16_reader_next() or uapi16_reader_next_signature() returned
  * UAPI16_READ_END.
  */
 UAPI16_NODISCARD
-int uapi16_reader_signed_sha256(const uapi16_reader *r,
-                                uapi16_sha256_digest_t *ret);
+int uapi16_reader_signed_sha256(const uapi16_reader *reader,
+                                uapi16_sha256_digest_t *ret_signed_sha256);
 
 /**
  * Frees a reader, and its root with it. NULL is fine. Returns NULL. The
  * descriptor of the caller stays open.
  */
-uapi16_reader *uapi16_reader_free(uapi16_reader *r);
+uapi16_reader *uapi16_reader_free(uapi16_reader *reader);
 
 /**
  * Starts a manifest on the descriptor `fd` with the root `root`, and stores
- * the writer in `ret`. The features and the order are those of the options
- * `o`, and options with UAPI16_ORDER_NONE make a manifest that declares no
- * order. `root` is an object with the empty name, or NULL for a root that
- * says nothing. The writer borrows `fd` until it is freed: the caller keeps
- * it open until then, and closes it itself.
+ * the writer in `ret_writer`. The features and the order are those of the
+ * options `options`, and options with UAPI16_ORDER_NONE make a manifest that
+ * declares no order. `root` is an object with the empty name, or NULL for a
+ * root that says nothing. The writer borrows `fd` until it is freed: the
+ * caller keeps it open until then, and closes it itself.
  */
 UAPI16_NODISCARD
-int uapi16_writer_begin(const uapi16_manifest_options *o,
+int uapi16_writer_begin(const uapi16_manifest_options *options,
                         int fd,
                         const uapi16_file_object *root,
-                        uapi16_writer **ret,
-                        uapi16_error **reterr);
+                        uapi16_writer **ret_writer,
+                        uapi16_error **reterr_error);
 
 /**
- * Writes the file object `o`. The writer checks it as a reader does: it has
- * no field of a feature the manifest does not record, it comes right after
- * the object of its directory, and it keeps to the order. An object that is
- * refused is not written, and the writer goes on as if it had not been
- * given it.
+ * Writes the file object `object`. The writer checks it as a reader does: it
+ * has no field of a feature the manifest does not record, it comes right
+ * after the object of its directory, and it keeps to the order. An object
+ * that is refused is not written, and the writer goes on as if it had not
+ * been given it.
  *
  * In a manifest that declares no order, the order of the names is not
  * checked. A name that comes again right after the entries of the directory
  * it names is still refused. One that comes again later is not found.
  */
 UAPI16_NODISCARD
-int uapi16_writer_file(uapi16_writer *w,
-                       const uapi16_file_object *o,
-                       uapi16_error **reterr);
+int uapi16_writer_file(uapi16_writer *writer,
+                       const uapi16_file_object *object,
+                       uapi16_error **reterr_error);
 
 /**
- * Writes the signature object `s`. No file object can follow it: it would
- * be one the signature does not cover. The signature objects of a manifest
- * sign the manifest up to the first of them, which is all that the writer
- * wrote to its descriptor before the first call of this.
+ * Writes the signature object `signature`. No file object can follow it: it
+ * would be one the signature does not cover. The signature objects of a
+ * manifest sign the manifest up to the first of them, which is all that the
+ * writer wrote to its descriptor before the first call of this.
  */
 UAPI16_NODISCARD
-int uapi16_writer_signature(uapi16_writer *w,
-                            const uapi16_signature *s,
-                            uapi16_error **reterr);
+int uapi16_writer_signature(uapi16_writer *writer,
+                            const uapi16_signature *signature,
+                            uapi16_error **reterr_error);
 
 /**
  * Ends the manifest with its trailer. The writer is finished after this,
@@ -1554,68 +1572,76 @@ int uapi16_writer_signature(uapi16_writer *w,
  * UAPI16_ERROR_ENDED, and uapi16_writer_free() frees it. A writer that a
  * write ended takes no finish either.
  */
-UAPI16_NODISCARD int uapi16_writer_finish(uapi16_writer *w, uapi16_error **reterr);
+UAPI16_NODISCARD int uapi16_writer_finish(uapi16_writer *writer, uapi16_error **reterr_error);
 
 /**
  * Frees a writer of records. NULL is fine. Returns NULL. The descriptor of
  * the caller stays open.
  */
-uapi16_writer *uapi16_writer_free(uapi16_writer *w);
+uapi16_writer *uapi16_writer_free(uapi16_writer *writer);
 
 /**
  * Makes a signature object of the mechanism `mechanism`, without a key and
- * without data, and stores it in `ret`. The specification has "openpgp" and
- * "pkcs7".
+ * without data, and stores it in `ret_signature`. The specification has
+ * "openpgp" and "pkcs7".
  */
-UAPI16_NODISCARD int uapi16_signature_new(const char *mechanism, uapi16_signature **ret);
+UAPI16_NODISCARD int uapi16_signature_new(const char *mechanism, uapi16_signature **ret_signature);
 
 /**
- * Stores how the signature was made in `ret`: its mechanism. The string
- * belongs to the object.
+ * Stores how the signature was made in `ret_mechanism`: its mechanism. The
+ * string belongs to the object.
  */
-UAPI16_NODISCARD int uapi16_signature_mechanism(const uapi16_signature *s, const char **ret);
+UAPI16_NODISCARD
+int uapi16_signature_mechanism(const uapi16_signature *signature,
+                               const char **ret_mechanism);
 
 /**
  * Sets what identifies the key, such as its fingerprint: the `size` bytes
  * at `key`. A `key` of NULL takes it away.
  */
-UAPI16_NODISCARD int uapi16_signature_set_key(uapi16_signature *s, const void *key, size_t size);
+UAPI16_NODISCARD
+int uapi16_signature_set_key(uapi16_signature *signature,
+                             const void *key,
+                             size_t size);
 
 /**
- * Stores what identifies the key in `ret`, and its size in `ret_size`. No
+ * Stores what identifies the key in `ret_key`, and its size in `ret_size`. No
  * NUL ends the bytes. -ENODATA where the object has none. The bytes belong
  * to the object.
  */
 UAPI16_NODISCARD
-int uapi16_signature_key(const uapi16_signature *s,
-                         const void **ret,
+int uapi16_signature_key(const uapi16_signature *signature,
+                         const void **ret_key,
                          size_t *ret_size);
 
 /**
  * Sets the signature: the `size` bytes at `data`. A `data` of NULL takes it
  * away.
  */
-UAPI16_NODISCARD int uapi16_signature_set_data(uapi16_signature *s, const void *data, size_t size);
+UAPI16_NODISCARD
+int uapi16_signature_set_data(uapi16_signature *signature,
+                              const void *data,
+                              size_t size);
 
 /**
- * Stores the signature in `ret`, and its size in `ret_size`. No NUL ends
+ * Stores the signature in `ret_data`, and its size in `ret_size`. No NUL ends
  * the bytes. -ENODATA where the object has none. The bytes belong to the
  * object.
  */
 UAPI16_NODISCARD
-int uapi16_signature_data(const uapi16_signature *s,
-                          const void **ret,
+int uapi16_signature_data(const uapi16_signature *signature,
+                          const void **ret_data,
                           size_t *ret_size);
 
 /**
  * Frees a signature object. NULL is fine. Returns NULL.
  */
-uapi16_signature *uapi16_signature_free(uapi16_signature *s);
+uapi16_signature *uapi16_signature_free(uapi16_signature *signature);
 
 /**
  * Makes a file object for the regular file `name` that says nothing else
- * about it, and stores it in `ret`. `name` is the path of the file below
- * the root of the tree, as a manifest has it: components separated by
+ * about it, and stores it in `ret_object`. `name` is the path of the file
+ * below the root of the tree, as a manifest has it: components separated by
  * single slashes, none of them empty, "." or "..". The empty string makes
  * the root. A name that a manifest can't hold fails with
  * UAPI16_ERROR_INVALID_ARGUMENT, and uapi16_error_name_problem() says which
@@ -1623,14 +1649,14 @@ uapi16_signature *uapi16_signature_free(uapi16_signature *s);
  */
 UAPI16_NODISCARD
 int uapi16_file_object_new(const char *name,
-                           uapi16_file_object **ret,
-                           uapi16_error **reterr);
+                           uapi16_file_object **ret_object,
+                           uapi16_error **reterr_error);
 
 /**
  * Frees a file object. NULL is fine. Returns NULL. An object of
  * uapi16_reader_root() belongs to its reader and is not freed with this.
  */
-uapi16_file_object *uapi16_file_object_free(uapi16_file_object *o);
+uapi16_file_object *uapi16_file_object_free(uapi16_file_object *object);
 
 /**
  * Gives the object the name `name`, which uapi16_file_object_new() checks
@@ -1640,16 +1666,18 @@ uapi16_file_object *uapi16_file_object_free(uapi16_file_object *o);
  * no other object takes the empty one: both fail with -EINVAL.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_set_name(uapi16_file_object *o,
+int uapi16_file_object_set_name(uapi16_file_object *object,
                                 const char *name,
-                                uapi16_error **reterr);
+                                uapi16_error **reterr_error);
 
 /**
- * Stores the name of the file in `ret`: its path below the root. The root
- * is the empty string. The string belongs to the object and lives until
+ * Stores the name of the file in `ret_name`: its path below the root. The
+ * root is the empty string. The string belongs to the object and lives until
  * the name is set again or the object is freed.
  */
-UAPI16_NODISCARD int uapi16_file_object_name(const uapi16_file_object *o, const char **ret);
+UAPI16_NODISCARD
+int uapi16_file_object_name(const uapi16_file_object *object,
+                            const char **ret_name);
 
 /**
  * Sets the type of the file from an `st_mode` as stat() gives it: S_IFREG,
@@ -1660,79 +1688,88 @@ UAPI16_NODISCARD int uapi16_file_object_name(const uapi16_file_object *o, const 
  * objects are filled in again then, as a reader fills them in, where the
  * type has data.
  */
-UAPI16_NODISCARD int uapi16_file_object_set_type(uapi16_file_object *o, uint32_t st_mode);
+UAPI16_NODISCARD int uapi16_file_object_set_type(uapi16_file_object *object, uint32_t st_mode);
 
 /**
- * Stores the type of the file in `ret`, as the bits of the file type in an
- * `st_mode`. An object that was given none is a regular file.
+ * Stores the type of the file in `ret_type`, as the bits of the file type in
+ * an `st_mode`. An object that was given none is a regular file.
  */
-UAPI16_NODISCARD int uapi16_file_object_type(const uapi16_file_object *o, uint32_t *ret);
+UAPI16_NODISCARD int uapi16_file_object_type(const uapi16_file_object *object, uint32_t *ret_type);
 
 /**
  * Sets the access mode from an `st_mode` as stat() gives it: the permission
  * bits with the set-user-ID, the set-group-ID and the sticky bit. The bits
  * of the file type are not read.
  */
-UAPI16_NODISCARD int uapi16_file_object_set_mode(uapi16_file_object *o, uint32_t st_mode);
+UAPI16_NODISCARD int uapi16_file_object_set_mode(uapi16_file_object *object, uint32_t st_mode);
 
 /**
- * Stores the access mode in `ret`: the permission bits with the
+ * Stores the access mode in `ret_mode`: the permission bits with the
  * set-user-ID, the set-group-ID and the sticky bit, and no bits of a file
  * type.
  */
-UAPI16_NODISCARD int uapi16_file_object_mode(const uapi16_file_object *o, uint32_t *ret);
+UAPI16_NODISCARD int uapi16_file_object_mode(const uapi16_file_object *object, uint32_t *ret_mode);
 
 /**
  * Sets the user ID of the owner.
  */
-UAPI16_NODISCARD int uapi16_file_object_set_uid(uapi16_file_object *o, uint32_t uid);
+UAPI16_NODISCARD int uapi16_file_object_set_uid(uapi16_file_object *object, uint32_t uid);
 
 /**
- * Stores the user ID of the owner in `ret`.
+ * Stores the user ID of the owner in `ret_uid`.
  */
-UAPI16_NODISCARD int uapi16_file_object_uid(const uapi16_file_object *o, uint32_t *ret);
+UAPI16_NODISCARD int uapi16_file_object_uid(const uapi16_file_object *object, uint32_t *ret_uid);
 
 /**
  * Sets the group ID of the owner.
  */
-UAPI16_NODISCARD int uapi16_file_object_set_gid(uapi16_file_object *o, uint32_t gid);
+UAPI16_NODISCARD int uapi16_file_object_set_gid(uapi16_file_object *object, uint32_t gid);
 
 /**
- * Stores the group ID of the owner in `ret`.
+ * Stores the group ID of the owner in `ret_gid`.
  */
-UAPI16_NODISCARD int uapi16_file_object_gid(const uapi16_file_object *o, uint32_t *ret);
+UAPI16_NODISCARD int uapi16_file_object_gid(const uapi16_file_object *object, uint32_t *ret_gid);
 
 /**
  * Sets the name of the owning user.
  */
-UAPI16_NODISCARD int uapi16_file_object_set_user_name(uapi16_file_object *o, const char *name);
+UAPI16_NODISCARD int uapi16_file_object_set_user_name(uapi16_file_object *object, const char *name);
 
 /**
- * Stores the name of the owning user in `ret`. The string belongs to the
- * object.
+ * Stores the name of the owning user in `ret_user_name`. The string belongs
+ * to the object.
  */
-UAPI16_NODISCARD int uapi16_file_object_user_name(const uapi16_file_object *o, const char **ret);
+UAPI16_NODISCARD
+int uapi16_file_object_user_name(const uapi16_file_object *object,
+                                 const char **ret_user_name);
 
 /**
  * Sets the name of the owning group.
  */
-UAPI16_NODISCARD int uapi16_file_object_set_group_name(uapi16_file_object *o, const char *name);
+UAPI16_NODISCARD
+int uapi16_file_object_set_group_name(uapi16_file_object *object,
+                                      const char *name);
 
 /**
- * Stores the name of the owning group in `ret`. The string belongs to the
- * object.
+ * Stores the name of the owning group in `ret_group_name`. The string belongs
+ * to the object.
  */
-UAPI16_NODISCARD int uapi16_file_object_group_name(const uapi16_file_object *o, const char **ret);
+UAPI16_NODISCARD
+int uapi16_file_object_group_name(const uapi16_file_object *object,
+                                  const char **ret_group_name);
 
 /**
  * Sets the modification time, in nanoseconds since 1970.
  */
-UAPI16_NODISCARD int uapi16_file_object_set_mtime_nsec(uapi16_file_object *o, uint64_t nsec);
+UAPI16_NODISCARD int uapi16_file_object_set_mtime_nsec(uapi16_file_object *object, uint64_t nsec);
 
 /**
- * Stores the modification time in `ret`, in nanoseconds since 1970.
+ * Stores the modification time in `ret_mtime_nsec`, in nanoseconds since
+ * 1970.
  */
-UAPI16_NODISCARD int uapi16_file_object_mtime_nsec(const uapi16_file_object *o, uint64_t *ret);
+UAPI16_NODISCARD
+int uapi16_file_object_mtime_nsec(const uapi16_file_object *object,
+                                  uint64_t *ret_mtime_nsec);
 
 /**
  * Sets the size of the data in bytes. For a symbolic link that is the
@@ -1741,12 +1778,12 @@ UAPI16_NODISCARD int uapi16_file_object_mtime_nsec(const uapi16_file_object *o, 
  * reader fills them in, so a size can stay after UAPI16_SIZE_NONE, though
  * the object no longer gives it.
  */
-UAPI16_NODISCARD int uapi16_file_object_set_size(uapi16_file_object *o, uint64_t size);
+UAPI16_NODISCARD int uapi16_file_object_set_size(uapi16_file_object *object, uint64_t size);
 
 /**
- * Stores the size of the data in `ret`, in bytes.
+ * Stores the size of the data in `ret_size`, in bytes.
  */
-UAPI16_NODISCARD int uapi16_file_object_size(const uapi16_file_object *o, uint64_t *ret);
+UAPI16_NODISCARD int uapi16_file_object_size(const uapi16_file_object *object, uint64_t *ret_size);
 
 /**
  * Sets the SHA-256 hash of the data to the one at `sha256`. A size and a
@@ -1754,35 +1791,39 @@ UAPI16_NODISCARD int uapi16_file_object_size(const uapi16_file_object *o, uint64
  * a reader fills them in.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_set_sha256(uapi16_file_object *o,
+int uapi16_file_object_set_sha256(uapi16_file_object *object,
                                   const uapi16_sha256_digest_t *sha256);
 
 /**
- * Stores the SHA-256 hash of the data in `ret`.
+ * Stores the SHA-256 hash of the data in `ret_sha256`.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_sha256(const uapi16_file_object *o,
-                              uapi16_sha256_digest_t *ret);
+int uapi16_file_object_sha256(const uapi16_file_object *object,
+                              uapi16_sha256_digest_t *ret_sha256);
 
 /**
  * Sets the major number of a device node.
  */
-UAPI16_NODISCARD int uapi16_file_object_set_major(uapi16_file_object *o, uint64_t major);
+UAPI16_NODISCARD int uapi16_file_object_set_major(uapi16_file_object *object, uint64_t major);
 
 /**
- * Stores the major number of a device node in `ret`.
+ * Stores the major number of a device node in `ret_major`.
  */
-UAPI16_NODISCARD int uapi16_file_object_major(const uapi16_file_object *o, uint64_t *ret);
+UAPI16_NODISCARD
+int uapi16_file_object_major(const uapi16_file_object *object,
+                             uint64_t *ret_major);
 
 /**
  * Sets the minor number of a device node.
  */
-UAPI16_NODISCARD int uapi16_file_object_set_minor(uapi16_file_object *o, uint64_t minor);
+UAPI16_NODISCARD int uapi16_file_object_set_minor(uapi16_file_object *object, uint64_t minor);
 
 /**
- * Stores the minor number of a device node in `ret`.
+ * Stores the minor number of a device node in `ret_minor`.
  */
-UAPI16_NODISCARD int uapi16_file_object_minor(const uapi16_file_object *o, uint64_t *ret);
+UAPI16_NODISCARD
+int uapi16_file_object_minor(const uapi16_file_object *object,
+                             uint64_t *ret_minor);
 
 /**
  * Sets the token of the file. The objects that carry the same token are
@@ -1794,23 +1835,23 @@ UAPI16_NODISCARD int uapi16_file_object_minor(const uapi16_file_object *o, uint6
  * files itself: from 1, in the order they first come in the manifest.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_set_inode_token(uapi16_file_object *o,
+int uapi16_file_object_set_inode_token(uapi16_file_object *object,
                                        uapi16_inode_token_t token);
 
 /**
- * Stores the token of the file in `ret`. -ENODATA where the object has
- * none: a file of no other name.
+ * Stores the token of the file in `ret_inode_token`. -ENODATA where the
+ * object has none: a file of no other name.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_inode_token(const uapi16_file_object *o,
-                                   uapi16_inode_token_t *ret);
+int uapi16_file_object_inode_token(const uapi16_file_object *object,
+                                   uapi16_inode_token_t *ret_inode_token);
 
 /**
  * Makes the object list its extended attributes of the user namespace, and
  * lists none: the file has none, until uapi16_file_object_add_user_xattr()
  * adds one. An object that does not list them says nothing about them.
  */
-UAPI16_NODISCARD int uapi16_file_object_set_user_xattrs(uapi16_file_object *o);
+UAPI16_NODISCARD int uapi16_file_object_set_user_xattrs(uapi16_file_object *object);
 
 /**
  * Adds the extended attribute `name` of the user namespace with the `size`
@@ -1819,7 +1860,7 @@ UAPI16_NODISCARD int uapi16_file_object_set_user_xattrs(uapi16_file_object *o);
  * lists its extended attributes after this.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_add_user_xattr(uapi16_file_object *o,
+int uapi16_file_object_add_user_xattr(uapi16_file_object *object,
                                       const char *name,
                                       const void *value,
                                       size_t size);
@@ -1828,18 +1869,20 @@ int uapi16_file_object_add_user_xattr(uapi16_file_object *o,
  * Stores in `ret_count` how many extended attributes of the user namespace
  * the object lists. -ENODATA where it says nothing about them.
  */
-UAPI16_NODISCARD int uapi16_file_object_user_xattrs(const uapi16_file_object *o, size_t *ret_count);
+UAPI16_NODISCARD
+int uapi16_file_object_user_xattrs(const uapi16_file_object *object,
+                                   size_t *ret_count);
 
 /**
- * Stores in `ret` the extended attribute number `i`, counting from 0 in the
- * order of the names. An `i` that is not below the count of
+ * Stores in `ret_user_xattr` the extended attribute number `index`, counting
+ * from 0 in the order of the names. An `index` that is not below the count of
  * uapi16_file_object_user_xattrs() fails with -EINVAL. The name and the
  * value belong to the object and live until it is changed or freed.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_user_xattr(const uapi16_file_object *o,
-                                  size_t i,
-                                  uapi16_xattr_t *ret);
+int uapi16_file_object_user_xattr(const uapi16_file_object *object,
+                                  size_t index,
+                                  uapi16_xattr_t *ret_user_xattr);
 
 /**
  * Sets whether the file is read-only: UAPI16_READ_ONLY_YES or
@@ -1848,16 +1891,17 @@ int uapi16_file_object_user_xattr(const uapi16_file_object *o,
  * attribute of DOS too.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_set_read_only(uapi16_file_object *o,
+int uapi16_file_object_set_read_only(uapi16_file_object *object,
                                      uapi16_read_only_t read_only);
 
 /**
- * Stores in `ret` whether the file is read-only: UAPI16_READ_ONLY_NO or
- * UAPI16_READ_ONLY_YES. -ENODATA where the object does not say.
+ * Stores in `ret_read_only` whether the file is read-only:
+ * UAPI16_READ_ONLY_NO or UAPI16_READ_ONLY_YES. -ENODATA where the object does
+ * not say.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_read_only(const uapi16_file_object *o,
-                                 uapi16_read_only_t *ret);
+int uapi16_file_object_read_only(const uapi16_file_object *object,
+                                 uapi16_read_only_t *ret_read_only);
 
 /**
  * Sets the Linux inode flags, as the bits FS_IOC_GETFLAGS gives: those in
@@ -1868,17 +1912,17 @@ int uapi16_file_object_read_only(const uapi16_file_object *o,
  * taken away from the object.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_set_inode_flags(uapi16_file_object *o,
+int uapi16_file_object_set_inode_flags(uapi16_file_object *object,
                                        uapi16_flags_t flags);
 
 /**
- * Stores in `ret` the Linux inode flags the object says something about,
- * and those of them that are set, as the bits FS_IOC_GETFLAGS gives. An
- * object that says nothing about any flag stores 0 in both.
+ * Stores in `ret_inode_flags` the Linux inode flags the object says something
+ * about, and those of them that are set, as the bits FS_IOC_GETFLAGS gives.
+ * An object that says nothing about any flag stores 0 in both.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_inode_flags(const uapi16_file_object *o,
-                                   uapi16_flags_t *ret);
+int uapi16_file_object_inode_flags(const uapi16_file_object *object,
+                                   uapi16_flags_t *ret_inode_flags);
 
 /**
  * Sets the DOS attributes hidden, system and archive, as the bits a
@@ -1889,17 +1933,17 @@ int uapi16_file_object_inode_flags(const uapi16_file_object *o,
  * read-only attribute is uapi16_file_object_set_read_only().
  */
 UAPI16_NODISCARD
-int uapi16_file_object_set_dos_attributes(uapi16_file_object *o,
+int uapi16_file_object_set_dos_attributes(uapi16_file_object *object,
                                           uapi16_flags_t attributes);
 
 /**
- * Stores in `ret` the DOS attributes the object says something about, and
- * those of them that are set, as the bits a directory entry of FAT has. An
- * object that says nothing about any of them stores 0 in both.
+ * Stores in `ret_dos_attributes` the DOS attributes the object says something
+ * about, and those of them that are set, as the bits a directory entry of FAT
+ * has. An object that says nothing about any of them stores 0 in both.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_dos_attributes(const uapi16_file_object *o,
-                                      uapi16_flags_t *ret);
+int uapi16_file_object_dos_attributes(const uapi16_file_object *object,
+                                      uapi16_flags_t *ret_dos_attributes);
 
 /**
  * Sets the target of a symbolic link: the `size` bytes at `target`, which
@@ -1909,7 +1953,7 @@ int uapi16_file_object_dos_attributes(const uapi16_file_object *o,
  * with the bytes as its literal, in place of those it had.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_set_target(uapi16_file_object *o,
+int uapi16_file_object_set_target(uapi16_file_object *object,
                                   const void *target,
                                   size_t size);
 
@@ -1928,7 +1972,7 @@ int uapi16_file_object_set_target(uapi16_file_object *o,
  * object gives the size of all of it.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_set_contents(uapi16_file_object *o,
+int uapi16_file_object_set_contents(uapi16_file_object *object,
                                     uapi16_contents_object *const *contents,
                                     size_t count);
 
@@ -1937,78 +1981,87 @@ int uapi16_file_object_set_contents(uapi16_file_object *o,
  * file without any has its data in the file of its own name next to the
  * manifest.
  */
-UAPI16_NODISCARD int uapi16_file_object_contents(const uapi16_file_object *o, size_t *ret_count);
+UAPI16_NODISCARD
+int uapi16_file_object_contents(const uapi16_file_object *object,
+                                size_t *ret_count);
 
 /**
- * Makes a copy of contents object number `i` of `o`, counting from 0 in
- * their order, and stores it in `ret`. A change of the copy does not
- * change `o`. An `i` that is not below the count of
+ * Makes a copy of contents object number `index` of `object`, counting from 0
+ * in their order, and stores it in `ret_contents`. A change of the copy does
+ * not change `object`. An `index` that is not below the count of
  * uapi16_file_object_contents() fails with -EINVAL.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_contents_object(const uapi16_file_object *o,
-                                       size_t i,
-                                       uapi16_contents_object **ret);
+int uapi16_file_object_contents_object(const uapi16_file_object *object,
+                                       size_t index,
+                                       uapi16_contents_object **ret_contents);
 
 /**
- * Stores in `ret` where the data of the file is: the bytes of a regular
- * file or the target of a symbolic link. Only a contents object without an
- * encoding and without a URL counts. Of those, the first with a literal is
- * taken, wherever it is, and otherwise the first that names a file next to
- * the manifest, or no place, which is the file of the object's own name. A
- * regular file without contents objects has its data in the file of its
- * own name. UAPI16_DATA_LOCATION_NONE for an object without data.
+ * Stores in `ret_data_location` where the data of the file is: the bytes of a
+ * regular file or the target of a symbolic link. Only a contents object
+ * without an encoding and without a URL counts. Of those, the first with a
+ * literal is taken, wherever it is, and otherwise the first that names a file
+ * next to the manifest, or no place, which is the file of the object's own
+ * name. A regular file without contents objects has its data in the file of
+ * its own name. UAPI16_DATA_LOCATION_NONE for an object without data.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_data_location(const uapi16_file_object *o,
-                                     uapi16_data_location_t *ret);
+int uapi16_file_object_data_location(const uapi16_file_object *object,
+                                     uapi16_data_location_t *ret_data_location);
 
 /**
- * Stores the data of the file in `ret` where the manifest carries it
+ * Stores the data of the file in `ret_literal` where the manifest carries it
  * itself, such as the target of a symbolic link, and its size in
  * `ret_size`. Where the object gives a size, the data is that many bytes.
  * No NUL ends the bytes. -ENODATA where the data is not in the manifest.
  * The bytes belong to the object.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_literal(const uapi16_file_object *o,
-                               const void **ret,
+int uapi16_file_object_literal(const uapi16_file_object *object,
+                               const void **ret_literal,
                                size_t *ret_size);
 
 /**
  * Sets the label of the file system. Only the root has one.
  */
-UAPI16_NODISCARD int uapi16_file_object_set_fs_label(uapi16_file_object *o, const char *label);
+UAPI16_NODISCARD int uapi16_file_object_set_fs_label(uapi16_file_object *object, const char *label);
 
 /**
- * Stores the label of the file system in `ret`. The string belongs to the
- * object.
+ * Stores the label of the file system in `ret_fs_label`. The string belongs
+ * to the object.
  */
-UAPI16_NODISCARD int uapi16_file_object_fs_label(const uapi16_file_object *o, const char **ret);
+UAPI16_NODISCARD
+int uapi16_file_object_fs_label(const uapi16_file_object *object,
+                                const char **ret_fs_label);
 
 /**
  * Sets the UUID of the file system to the one at `uuid`. Only the root has
  * one.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_set_fs_uuid(uapi16_file_object *o,
+int uapi16_file_object_set_fs_uuid(uapi16_file_object *object,
                                    const uapi16_uuid_t *uuid);
 
 /**
- * Stores the UUID of the file system in `ret`.
+ * Stores the UUID of the file system in `ret_fs_uuid`.
  */
-UAPI16_NODISCARD int uapi16_file_object_fs_uuid(const uapi16_file_object *o, uapi16_uuid_t *ret);
+UAPI16_NODISCARD
+int uapi16_file_object_fs_uuid(const uapi16_file_object *object,
+                               uapi16_uuid_t *ret_fs_uuid);
 
 /**
  * Sets the volume serial number of a FAT or exFAT file system. Only the
  * root has one.
  */
-UAPI16_NODISCARD int uapi16_file_object_set_fat_serial(uapi16_file_object *o, uint32_t serial);
+UAPI16_NODISCARD int uapi16_file_object_set_fat_serial(uapi16_file_object *object, uint32_t serial);
 
 /**
- * Stores the volume serial number of a FAT or exFAT file system in `ret`.
+ * Stores the volume serial number of a FAT or exFAT file system in
+ * `ret_fat_serial`.
  */
-UAPI16_NODISCARD int uapi16_file_object_fat_serial(const uapi16_file_object *o, uint32_t *ret);
+UAPI16_NODISCARD
+int uapi16_file_object_fat_serial(const uapi16_file_object *object,
+                                  uint32_t *ret_fat_serial);
 
 /**
  * Whether the object has the fields of the feature `feature`. A manifest
@@ -2016,28 +2069,29 @@ UAPI16_NODISCARD int uapi16_file_object_fat_serial(const uapi16_file_object *o, 
  * What a reader filled in does not count. false for a number that is no
  * feature, and for NULL.
  */
-bool uapi16_file_object_has_stated_feature(const uapi16_file_object *o, uapi16_feature_t feature);
+bool uapi16_file_object_has_stated_feature(const uapi16_file_object *object,
+                                           uapi16_feature_t feature);
 
 /**
- * Stores the features whose fields the object has in `ret`, as
- * uapi16_file_object_has_stated_feature() counts them.
+ * Stores the features whose fields the object has in `ret_stated_features`,
+ * as uapi16_file_object_has_stated_feature() counts them.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_stated_features(const uapi16_file_object *o,
-                                       uapi16_features_t *ret);
+int uapi16_file_object_stated_features(const uapi16_file_object *object,
+                                       uapi16_features_t *ret_stated_features);
 
 /**
- * Takes away the fields of every feature that is not in the set `s`. So a
- * caller sets all it knows of a file and keeps what its manifest records.
- * The name, the type and what belongs to no feature stay. The target of a
- * symbolic link goes without UAPI16_FEATURE_SYMLINK. The contents objects
- * of a regular file belong to no feature, and stay. An object whose data
- * starts at an offset in a file reaches to the end of it once its size
+ * Takes away the fields of every feature that is not in the set `features`.
+ * So a caller sets all it knows of a file and keeps what its manifest
+ * records. The name, the type and what belongs to no feature stay. The target
+ * of a symbolic link goes without UAPI16_FEATURE_SYMLINK. The contents
+ * objects of a regular file belong to no feature, and stay. An object whose
+ * data starts at an offset in a file reaches to the end of it once its size
  * goes, and a hash that stays no longer fits.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_retain_features(uapi16_file_object *o,
-                                       const uapi16_features_t *s);
+int uapi16_file_object_retain_features(uapi16_file_object *object,
+                                       const uapi16_features_t *features);
 
 /**
  * Checks that the object may be used at the time `now_usec`, in
@@ -2047,21 +2101,21 @@ int uapi16_file_object_retain_features(uapi16_file_object *o,
  * which come before it in the manifest.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_check_validity(const uapi16_file_object *o,
+int uapi16_file_object_check_validity(const uapi16_file_object *object,
                                       uint64_t now_usec,
-                                      uapi16_error **reterr);
+                                      uapi16_error **reterr_error);
 
 /**
  * Makes a contents object that names no place and says nothing else, and
- * stores it in `ret`: the data is in the file of the file object's own name
- * next to the manifest, from its start, as it is stored.
+ * stores it in `ret_contents`: the data is in the file of the file object's
+ * own name next to the manifest, from its start, as it is stored.
  */
-UAPI16_NODISCARD int uapi16_contents_object_new(uapi16_contents_object **ret);
+UAPI16_NODISCARD int uapi16_contents_object_new(uapi16_contents_object **ret_contents);
 
 /**
  * Frees a contents object. NULL is fine. Returns NULL.
  */
-uapi16_contents_object *uapi16_contents_object_free(uapi16_contents_object *c);
+uapi16_contents_object *uapi16_contents_object_free(uapi16_contents_object *contents);
 
 /**
  * Says that the data is in the file `file` next to the manifest, in place
@@ -2078,27 +2132,33 @@ uapi16_contents_object *uapi16_contents_object_free(uapi16_contents_object *c);
  * file object's own name then.
  */
 UAPI16_NODISCARD
-int uapi16_contents_object_set_file(uapi16_contents_object *c,
+int uapi16_contents_object_set_file(uapi16_contents_object *contents,
                                     const char *file,
-                                    uapi16_error **reterr);
+                                    uapi16_error **reterr_error);
 
 /**
- * Stores the file next to the manifest that the data is in in `ret`.
+ * Stores the file next to the manifest that the data is in in `ret_file`.
  * -ENODATA where the object names none. The string belongs to the object.
  */
-UAPI16_NODISCARD int uapi16_contents_object_file(const uapi16_contents_object *c, const char **ret);
+UAPI16_NODISCARD
+int uapi16_contents_object_file(const uapi16_contents_object *contents,
+                                const char **ret_file);
 
 /**
  * Says that the data is at the URL `url`, in place of the place the object
  * named. A writer takes http and https URLs.
  */
-UAPI16_NODISCARD int uapi16_contents_object_set_url(uapi16_contents_object *c, const char *url);
+UAPI16_NODISCARD
+int uapi16_contents_object_set_url(uapi16_contents_object *contents,
+                                   const char *url);
 
 /**
- * Stores the URL the data is at in `ret`. -ENODATA where the object names
+ * Stores the URL the data is at in `ret_url`. -ENODATA where the object names
  * none. The string belongs to the object.
  */
-UAPI16_NODISCARD int uapi16_contents_object_url(const uapi16_contents_object *c, const char **ret);
+UAPI16_NODISCARD
+int uapi16_contents_object_url(const uapi16_contents_object *contents,
+                               const char **ret_url);
 
 /**
  * Says that the data is the `size` bytes at `data`, which the manifest
@@ -2106,18 +2166,18 @@ UAPI16_NODISCARD int uapi16_contents_object_url(const uapi16_contents_object *c,
  * not be UTF-8, and no NUL ends them.
  */
 UAPI16_NODISCARD
-int uapi16_contents_object_set_literal(uapi16_contents_object *c,
+int uapi16_contents_object_set_literal(uapi16_contents_object *contents,
                                        const void *data,
                                        size_t size);
 
 /**
- * Stores the data that the manifest carries itself in `ret`, and its size
- * in `ret_size`. No NUL ends the bytes. -ENODATA where the object names no
- * literal. The bytes belong to the object.
+ * Stores the data that the manifest carries itself in `ret_literal`, and its
+ * size in `ret_size`. No NUL ends the bytes. -ENODATA where the object names
+ * no literal. The bytes belong to the object.
  */
 UAPI16_NODISCARD
-int uapi16_contents_object_literal(const uapi16_contents_object *c,
-                                   const void **ret,
+int uapi16_contents_object_literal(const uapi16_contents_object *contents,
+                                   const void **ret_literal,
                                    size_t *ret_size);
 
 /**
@@ -2127,96 +2187,104 @@ int uapi16_contents_object_literal(const uapi16_contents_object *c,
  * it is then.
  */
 UAPI16_NODISCARD
-int uapi16_contents_object_set_encoding(uapi16_contents_object *c,
+int uapi16_contents_object_set_encoding(uapi16_contents_object *contents,
                                         const char *encoding);
 
 /**
- * Stores the encoding the data is stored in in `ret`. -ENODATA where it is
- * stored as it is. The string belongs to the object.
+ * Stores the encoding the data is stored in in `ret_encoding`. -ENODATA where
+ * it is stored as it is. The string belongs to the object.
  */
 UAPI16_NODISCARD
-int uapi16_contents_object_encoding(const uapi16_contents_object *c,
-                                    const char **ret);
+int uapi16_contents_object_encoding(const uapi16_contents_object *contents,
+                                    const char **ret_encoding);
 
 /**
  * Sets the size of the data as it is stored, in bytes. UAPI16_SIZE_NONE
  * takes it away.
  */
 UAPI16_NODISCARD
-int uapi16_contents_object_set_encoded_size(uapi16_contents_object *c,
+int uapi16_contents_object_set_encoded_size(uapi16_contents_object *contents,
                                             uint64_t size);
 
 /**
- * Stores the size of the data as it is stored in `ret`, in bytes.
+ * Stores the size of the data as it is stored in `ret_encoded_size`, in
+ * bytes.
  */
 UAPI16_NODISCARD
-int uapi16_contents_object_encoded_size(const uapi16_contents_object *c,
-                                        uint64_t *ret);
+int uapi16_contents_object_encoded_size(const uapi16_contents_object *contents,
+                                        uint64_t *ret_encoded_size);
 
 /**
  * Sets the SHA-256 hash of the data as it is stored to the one at
  * `sha256`. A `sha256` of NULL takes it away.
  */
 UAPI16_NODISCARD
-int uapi16_contents_object_set_encoded_sha256(uapi16_contents_object *c,
+int uapi16_contents_object_set_encoded_sha256(uapi16_contents_object *contents,
                                               const uapi16_sha256_digest_t *sha256);
 
 /**
- * Stores the SHA-256 hash of the data as it is stored in `ret`.
+ * Stores the SHA-256 hash of the data as it is stored in
+ * `ret_encoded_sha256`.
  */
 UAPI16_NODISCARD
-int uapi16_contents_object_encoded_sha256(const uapi16_contents_object *c,
-                                          uapi16_sha256_digest_t *ret);
+int uapi16_contents_object_encoded_sha256(const uapi16_contents_object *contents,
+                                          uapi16_sha256_digest_t *ret_encoded_sha256);
 
 /**
  * Sets the size of all of the decoded data, in bytes. The data of the file
  * object can be a part of it. UAPI16_SIZE_NONE takes it away.
  */
 UAPI16_NODISCARD
-int uapi16_contents_object_set_original_size(uapi16_contents_object *c,
+int uapi16_contents_object_set_original_size(uapi16_contents_object *contents,
                                              uint64_t size);
 
 /**
- * Stores the size of all of the decoded data in `ret`, in bytes.
+ * Stores the size of all of the decoded data in `ret_original_size`, in
+ * bytes.
  */
 UAPI16_NODISCARD
-int uapi16_contents_object_original_size(const uapi16_contents_object *c,
-                                         uint64_t *ret);
+int uapi16_contents_object_original_size(const uapi16_contents_object *contents,
+                                         uint64_t *ret_original_size);
 
 /**
  * Sets the SHA-256 hash of all of the decoded data to the one at `sha256`.
  * A `sha256` of NULL takes it away.
  */
 UAPI16_NODISCARD
-int uapi16_contents_object_set_original_sha256(uapi16_contents_object *c,
+int uapi16_contents_object_set_original_sha256(uapi16_contents_object *contents,
                                                const uapi16_sha256_digest_t *sha256);
 
 /**
- * Stores the SHA-256 hash of all of the decoded data in `ret`.
+ * Stores the SHA-256 hash of all of the decoded data in
+ * `ret_original_sha256`.
  */
 UAPI16_NODISCARD
-int uapi16_contents_object_original_sha256(const uapi16_contents_object *c,
-                                           uapi16_sha256_digest_t *ret);
+int uapi16_contents_object_original_sha256(const uapi16_contents_object *contents,
+                                           uapi16_sha256_digest_t *ret_original_sha256);
 
 /**
  * Sets where the data of the file object starts in the decoded data. 0 is
  * the start, which is where it starts in an object that was given no
  * offset.
  */
-UAPI16_NODISCARD int uapi16_contents_object_set_offset(uapi16_contents_object *c, uint64_t offset);
+UAPI16_NODISCARD
+int uapi16_contents_object_set_offset(uapi16_contents_object *contents,
+                                      uint64_t offset);
 
 /**
  * Stores where the data of the file object starts in the decoded data in
- * `ret`.
+ * `ret_offset`.
  */
-UAPI16_NODISCARD int uapi16_contents_object_offset(const uapi16_contents_object *c, uint64_t *ret);
+UAPI16_NODISCARD
+int uapi16_contents_object_offset(const uapi16_contents_object *contents,
+                                  uint64_t *ret_offset);
 
 /**
  * Takes the header fields of the HTTP requests for the data away: the
  * requests have none, until uapi16_contents_object_add_http_header() adds
  * one.
  */
-UAPI16_NODISCARD int uapi16_contents_object_set_http_headers(uapi16_contents_object *c);
+UAPI16_NODISCARD int uapi16_contents_object_set_http_headers(uapi16_contents_object *contents);
 
 /**
  * Adds the header field `name` with the value `value` to the HTTP requests
@@ -2227,7 +2295,7 @@ UAPI16_NODISCARD int uapi16_contents_object_set_http_headers(uapi16_contents_obj
  * of their names, so a reader hands them out in that order.
  */
 UAPI16_NODISCARD
-int uapi16_contents_object_add_http_header(uapi16_contents_object *c,
+int uapi16_contents_object_add_http_header(uapi16_contents_object *contents,
                                            const char *name,
                                            const char *value);
 
@@ -2236,34 +2304,34 @@ int uapi16_contents_object_add_http_header(uapi16_contents_object *c,
  * requests for the data.
  */
 UAPI16_NODISCARD
-int uapi16_contents_object_http_headers(const uapi16_contents_object *c,
+int uapi16_contents_object_http_headers(const uapi16_contents_object *contents,
                                         size_t *ret_count);
 
 /**
- * Stores in `ret` header field number `i`, counting from 0 in their order.
- * An `i` that is not below the count of
+ * Stores in `ret_http_header` header field number `index`, counting from 0 in
+ * their order. An `index` that is not below the count of
  * uapi16_contents_object_http_headers() fails with -EINVAL. The strings
  * belong to the object and live until it is changed or freed.
  */
 UAPI16_NODISCARD
-int uapi16_contents_object_http_header(const uapi16_contents_object *c,
-                                       size_t i,
-                                       uapi16_http_header_t *ret);
+int uapi16_contents_object_http_header(const uapi16_contents_object *contents,
+                                       size_t index,
+                                       uapi16_http_header_t *ret_http_header);
 
 /**
  * Makes a directory from the descriptor `dir_fd`, which may be opened with
- * O_PATH, and stores it in `ret`. `flags` is a set of
+ * O_PATH, and stores it in `ret_directory`. `flags` is a set of
  * uapi16_directory_flag_t. The directory borrows `dir_fd` until it is
  * freed: the caller keeps it open until then, and closes it itself.
  */
 UAPI16_NODISCARD
 int uapi16_directory_new(int dir_fd,
                          uapi16_directory_flags_t flags,
-                         uapi16_directory **ret,
-                         uapi16_error **reterr);
+                         uapi16_directory **ret_directory,
+                         uapi16_error **reterr_error);
 
 /**
- * Opens the file the data of `o` is in, for reading, and stores a new
+ * Opens the file the data of `object` is in, for reading, and stores a new
  * descriptor in `ret_fd`, which the caller closes. The descriptor is open
  * for reading, and blocks as a regular file does. Where the data starts in
  * the file is stored in `ret_offset`. Both `ret_fd` and `ret_offset` are
@@ -2285,25 +2353,27 @@ int uapi16_directory_new(int dir_fd,
  * checked against it.
  */
 UAPI16_NODISCARD
-int uapi16_directory_open_data(const uapi16_directory *d,
-                               const uapi16_file_object *o,
+int uapi16_directory_open_data(const uapi16_directory *directory,
+                               const uapi16_file_object *object,
                                int *ret_fd,
                                uint64_t *ret_offset,
-                               uapi16_error **reterr);
+                               uapi16_error **reterr_error);
 
 /**
  * Frees a directory. NULL is fine. Returns NULL. The descriptor of the
  * caller stays open, and so do those that uapi16_directory_open_data()
  * stored.
  */
-uapi16_directory *uapi16_directory_free(uapi16_directory *d);
+uapi16_directory *uapi16_directory_free(uapi16_directory *directory);
 
 /**
- * Makes a check of the data of `o`, of which nothing has passed yet, and
- * stores it in `ret`. The check keeps what it needs of the object, which
- * can be changed or freed after the call.
+ * Makes a check of the data of `object`, of which nothing has passed yet, and
+ * stores it in `ret_check`. The check keeps what it needs of the object,
+ * which can be changed or freed after the call.
  */
-UAPI16_NODISCARD int uapi16_data_check_new(const uapi16_file_object *o, uapi16_data_check **ret);
+UAPI16_NODISCARD
+int uapi16_data_check_new(const uapi16_file_object *object,
+                          uapi16_data_check **ret_check);
 
 /**
  * Takes the `size` bytes at `data` as the next bytes of the data. Fails
@@ -2311,10 +2381,10 @@ UAPI16_NODISCARD int uapi16_data_check_new(const uapi16_file_object *o, uapi16_d
  * would make the data larger than the size the object gives.
  */
 UAPI16_NODISCARD
-int uapi16_data_check_update(uapi16_data_check *c,
+int uapi16_data_check_update(uapi16_data_check *check,
                              const void *data,
                              size_t size,
-                             uapi16_error **reterr);
+                             uapi16_error **reterr_error);
 
 /**
  * Takes `size` zero bytes as the next bytes of the data, such as a hole of
@@ -2322,9 +2392,9 @@ int uapi16_data_check_update(uapi16_data_check *c,
  * uapi16_data_check_update() does.
  */
 UAPI16_NODISCARD
-int uapi16_data_check_update_zeros(uapi16_data_check *c,
+int uapi16_data_check_update_zeros(uapi16_data_check *check,
                                    uint64_t size,
-                                   uapi16_error **reterr);
+                                   uapi16_error **reterr_error);
 
 /**
  * Checks the data that passed against the size and the hash the object
@@ -2335,98 +2405,101 @@ int uapi16_data_check_update_zeros(uapi16_data_check *c,
  * what this one returned, and a later update fails with -ESTALE.
  */
 UAPI16_NODISCARD
-int uapi16_data_check_finish(uapi16_data_check *c,
+int uapi16_data_check_finish(uapi16_data_check *check,
                              uint64_t *ret_size,
-                             uapi16_error **reterr);
+                             uapi16_error **reterr_error);
 
 /**
  * Frees a check. NULL is fine. Returns NULL.
  */
-uapi16_data_check *uapi16_data_check_free(uapi16_data_check *c);
+uapi16_data_check *uapi16_data_check_free(uapi16_data_check *check);
 
 /**
- * Makes a computation that has taken no data yet, and stores it in `ret`.
- * It is freed with uapi16_sha256_free().
+ * Makes a computation that has taken no data yet, and stores it in
+ * `ret_sha256`. It is freed with uapi16_sha256_free().
  */
-UAPI16_NODISCARD int uapi16_sha256_new(uapi16_sha256 **ret);
+UAPI16_NODISCARD int uapi16_sha256_new(uapi16_sha256 **ret_sha256);
 
 /**
  * Takes the `size` bytes at `data` as more of the data.
  */
-UAPI16_NODISCARD int uapi16_sha256_update(uapi16_sha256 *s, const void *data, size_t size);
+UAPI16_NODISCARD int uapi16_sha256_update(uapi16_sha256 *sha256, const void *data, size_t size);
 
 /**
  * Takes `size` zero bytes as more of the data, such as a hole of a sparse
  * file that the caller did not read.
  */
-UAPI16_NODISCARD int uapi16_sha256_update_zeros(uapi16_sha256 *s, uint64_t size);
+UAPI16_NODISCARD int uapi16_sha256_update_zeros(uapi16_sha256 *sha256, uint64_t size);
 
 /**
- * Ends the computation and stores the hash of all the data in `ret`. A
+ * Ends the computation and stores the hash of all the data in `ret_digest`. A
  * later finish stores the same hash, and a later update fails with
  * -ESTALE.
  */
-UAPI16_NODISCARD int uapi16_sha256_finish(uapi16_sha256 *s, uapi16_sha256_digest_t *ret);
+UAPI16_NODISCARD
+int uapi16_sha256_finish(uapi16_sha256 *sha256,
+                         uapi16_sha256_digest_t *ret_digest);
 
 /**
  * Frees a computation. NULL is fine. Returns NULL.
  */
-uapi16_sha256 *uapi16_sha256_free(uapi16_sha256 *s);
+uapi16_sha256 *uapi16_sha256_free(uapi16_sha256 *sha256);
 
 /**
  * Compares two names the way a manifest in code point order lists its file
  * objects: component by component, each by its bytes, so that the name of
  * a directory comes right before the names below it. Returns one of
- * uapi16_name_order_t as an int: UAPI16_NAME_BEFORE where `a` comes before
- * `b`, UAPI16_NAME_SAME where they are the same, and UAPI16_NAME_AFTER
- * where `a` comes after `b`. A comparison function of qsort() returns that
- * as it is. This is not the order of strcmp(): "a/x" comes before "a-b".
+ * uapi16_name_order_t as an int: UAPI16_NAME_BEFORE where `name` comes before
+ * `other`, UAPI16_NAME_SAME where they are the same, and UAPI16_NAME_AFTER
+ * where `name` comes after `other`. A comparison function of qsort() returns
+ * that as it is. This is not the order of strcmp(): "a/x" comes before "a-b".
  * NULL is the empty name, which comes first. Strings that are not UTF-8 are
  * no names, and they compare after the replacement.
  */
-UAPI16_NODISCARD int uapi16_name_compare(const char *a, const char *b);
+UAPI16_NODISCARD int uapi16_name_compare(const char *name, const char *other);
 
 /**
- * Adds the feature `feature` to the set `s`.
+ * Adds the feature `feature` to the set `features`.
  */
-UAPI16_NODISCARD int uapi16_features_add(uapi16_features_t *s, uapi16_feature_t feature);
+UAPI16_NODISCARD int uapi16_features_add(uapi16_features_t *features, uapi16_feature_t feature);
 
 /**
- * Takes the feature `feature` out of the set `s`.
+ * Takes the feature `feature` out of the set `features`.
  */
-UAPI16_NODISCARD int uapi16_features_remove(uapi16_features_t *s, uapi16_feature_t feature);
+UAPI16_NODISCARD int uapi16_features_remove(uapi16_features_t *features, uapi16_feature_t feature);
 
 /**
- * Whether the feature `feature` is in the set `s`. false for NULL.
+ * Whether the feature `feature` is in the set `features`. false for NULL.
  */
-bool uapi16_features_has(const uapi16_features_t *s, uapi16_feature_t feature);
+bool uapi16_features_has(const uapi16_features_t *features, uapi16_feature_t feature);
 
 /**
- * The lowest feature of the set `s` above `after`. UAPI16_FEATURE_NONE as
- * `after` gives the first one, and UAPI16_FEATURE_NONE comes back after the
- * last one, and for NULL.
+ * The lowest feature of the set `features` above `after`. UAPI16_FEATURE_NONE
+ * as `after` gives the first one, and UAPI16_FEATURE_NONE comes back after
+ * the last one, and for NULL.
  */
-uapi16_feature_t uapi16_features_next(const uapi16_features_t *s, uapi16_feature_t after);
+uapi16_feature_t uapi16_features_next(const uapi16_features_t *features, uapi16_feature_t after);
 
 /**
- * Adds the features of the set `other` to the set `s`.
+ * Adds the features of the set `other` to the set `features`.
  */
-void uapi16_features_union(uapi16_features_t *s, const uapi16_features_t *other);
+void uapi16_features_union(uapi16_features_t *features, const uapi16_features_t *other);
 
 /**
- * Keeps the features of the set `s` that the set `other` has as well.
+ * Keeps the features of the set `features` that the set `other` has as well.
  */
-void uapi16_features_intersect(uapi16_features_t *s, const uapi16_features_t *other);
+void uapi16_features_intersect(uapi16_features_t *features, const uapi16_features_t *other);
 
 /**
- * Takes the features of the set `other` out of the set `s`.
+ * Takes the features of the set `other` out of the set `features`.
  */
-void uapi16_features_subtract(uapi16_features_t *s, const uapi16_features_t *other);
+void uapi16_features_subtract(uapi16_features_t *features, const uapi16_features_t *other);
 
 /**
- * Whether the sets `a` and `b` have the same features. false for NULL.
+ * Whether the sets `features` and `other` have the same features. false for
+ * NULL.
  */
-bool uapi16_features_equal(const uapi16_features_t *a, const uapi16_features_t *b);
+bool uapi16_features_equal(const uapi16_features_t *features, const uapi16_features_t *other);
 
 /**
  * The name the specification has for the feature `feature`, such as
@@ -2442,26 +2515,26 @@ const char *uapi16_feature_name(uapi16_feature_t feature);
 uapi16_feature_t uapi16_feature_from_name(const char *name);
 
 /**
- * Stores the default features in `ret`: those of a manifest that lists
- * none, and those of new options.
+ * Stores the default features in `ret_features`: those of a manifest that
+ * lists none, and those of new options.
  */
-UAPI16_NODISCARD int uapi16_features_default(uapi16_features_t *ret);
+UAPI16_NODISCARD int uapi16_features_default(uapi16_features_t *ret_features);
 
 /**
- * Stores every feature this library has in `ret`.
+ * Stores every feature this library has in `ret_features`.
  */
-UAPI16_NODISCARD int uapi16_features_known(uapi16_features_t *ret);
+UAPI16_NODISCARD int uapi16_features_known(uapi16_features_t *ret_features);
 
 /**
  * What kind of error this is. 0 for NULL.
  */
-uapi16_error_kind_t uapi16_error_kind(const uapi16_error *e);
+uapi16_error_kind_t uapi16_error_kind(const uapi16_error *error);
 
 /**
  * The errno of the error, a positive number as errno has it. The call
  * that failed returned it negated. 0 for NULL.
  */
-UAPI16_NODISCARD int uapi16_error_errno(const uapi16_error *e);
+UAPI16_NODISCARD int uapi16_error_errno(const uapi16_error *error);
 
 /**
  * The name of the file the error is about, as the manifest has it, or
@@ -2469,21 +2542,21 @@ UAPI16_NODISCARD int uapi16_error_errno(const uapi16_error *e);
  * string. For a name a manifest can't hold, it is the name of the
  * directory the file is in. The string belongs to the error.
  */
-const char *uapi16_error_path(const uapi16_error *e);
+const char *uapi16_error_path(const uapi16_error *error);
 
 /**
  * For UAPI16_ERROR_HARDLINK_MISMATCH, the other name of the inode, which
  * the file of uapi16_error_path() was compared with. NULL for any other
  * error. The string belongs to the error.
  */
-const char *uapi16_error_hardlink_path(const uapi16_error *e);
+const char *uapi16_error_hardlink_path(const uapi16_error *error);
 
 /**
  * The feature the error is about: for UAPI16_ERROR_UNSUPPORTED the one
  * that can't be read, and for a feature of partitions that feature.
  * UAPI16_FEATURE_NONE if the error is about no feature.
  */
-uapi16_feature_t uapi16_error_feature(const uapi16_error *e);
+uapi16_feature_t uapi16_error_feature(const uapi16_error *error);
 
 /**
  * For UAPI16_ERROR_UNWRITABLE_NAME, the name of the file as its directory
@@ -2492,30 +2565,30 @@ uapi16_feature_t uapi16_error_feature(const uapi16_error *e);
  * For any other error this returns NULL and stores 0. The bytes belong to
  * the error.
  */
-const void *uapi16_error_raw_name(const uapi16_error *e, size_t *ret_size);
+const void *uapi16_error_raw_name(const uapi16_error *error, size_t *ret_size);
 
 /**
  * Which rule of a name the name breaks: for UAPI16_ERROR_UNWRITABLE_NAME
  * the name of uapi16_error_raw_name(), and for a name passed to a file
  * object that is no name, that one. 0 for any other error.
  */
-uapi16_name_problem_t uapi16_error_name_problem(const uapi16_error *e);
+uapi16_name_problem_t uapi16_error_name_problem(const uapi16_error *error);
 
 /**
  * The field the error is about, as the specification spells it, such as
  * "mode" or "inodeToken". NULL if the error is about no field. The string
  * is a constant of the library.
  */
-const char *uapi16_error_field(const uapi16_error *e);
+const char *uapi16_error_field(const uapi16_error *error);
 
 /**
- * Stores in `ret` the number of the record the error is about, counting
- * from 0, which is the record of the root. For a reader that is the record
- * that failed, and for a writer of records the number the record it refused
- * would have had. -ENODATA if the error is about no record, as no error of
- * a manifest writer is.
+ * Stores in `ret_record` the number of the record the error is about,
+ * counting from 0, which is the record of the root. For a reader that is the
+ * record that failed, and for a writer of records the number the record it
+ * refused would have had. -ENODATA if the error is about no record, as no
+ * error of a manifest writer is.
  */
-UAPI16_NODISCARD int uapi16_error_record(const uapi16_error *e, uint64_t *ret);
+UAPI16_NODISCARD int uapi16_error_record(const uapi16_error *error, uint64_t *ret_record);
 
 /**
  * For UAPI16_ERROR_MANIFEST and UAPI16_ERROR_TOO_LARGE, the rule of the
@@ -2532,12 +2605,12 @@ UAPI16_NODISCARD int uapi16_error_record(const uapi16_error *e, uint64_t *ret);
  * "fieldNotPermitted", "contradiction", "contents", "signature" and
  * "extendedAttributes".
  */
-const char *uapi16_error_problem(const uapi16_error *e);
+const char *uapi16_error_problem(const uapi16_error *error);
 
 /**
  * Frees an error. NULL is fine. Returns NULL.
  */
-uapi16_error *uapi16_error_free(uapi16_error *e);
+uapi16_error *uapi16_error_free(uapi16_error *error);
 
 #ifdef __cplusplus
 }  // extern "C"
@@ -2547,86 +2620,87 @@ uapi16_error *uapi16_error_free(uapi16_error *e);
  * What UAPI16_FEATURES_SET() is made of.
  */
 #ifdef __cplusplus
-#  define UAPI16_FEATURES_U64_(x) static_cast<uint64_t>(x)
+#  define UAPI16_FEATURES_U64_(value) static_cast<uint64_t>(value)
 #else
-#  define UAPI16_FEATURES_U64_(x) ((uint64_t) (x))
+#  define UAPI16_FEATURES_U64_(value) ((uint64_t) (value))
 #endif
-#define UAPI16_FEATURES_BIT_(w, f) \
-        (UAPI16_FEATURES_U64_((f) != 0 && ((UAPI16_FEATURES_U64_(f) - 1) >> 6) == (w)) << ((UAPI16_FEATURES_U64_(f) - 1) & 63))
-#define UAPI16_FEATURES_OR_1(w, a) UAPI16_FEATURES_BIT_(w, a)
-#define UAPI16_FEATURES_OR_2(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_1(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_3(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_2(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_4(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_3(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_5(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_4(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_6(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_5(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_7(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_6(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_8(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_7(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_9(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_8(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_10(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_9(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_11(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_10(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_12(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_11(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_13(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_12(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_14(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_13(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_15(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_14(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_16(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_15(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_17(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_16(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_18(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_17(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_19(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_18(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_20(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_19(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_21(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_20(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_22(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_21(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_23(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_22(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_24(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_23(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_25(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_24(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_26(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_25(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_27(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_26(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_28(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_27(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_29(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_28(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_30(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_29(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_31(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_30(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_32(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_31(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_33(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_32(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_34(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_33(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_35(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_34(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_36(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_35(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_37(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_36(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_38(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_37(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_39(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_38(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_40(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_39(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_41(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_40(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_42(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_41(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_43(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_42(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_44(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_43(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_45(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_44(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_46(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_45(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_47(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_46(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_48(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_47(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_49(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_48(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_50(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_49(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_51(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_50(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_52(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_51(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_53(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_52(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_54(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_53(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_55(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_54(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_56(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_55(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_57(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_56(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_58(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_57(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_59(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_58(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_60(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_59(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_61(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_60(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_62(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_61(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_63(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_62(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_64(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_63(w, __VA_ARGS__)
-#define UAPI16_FEATURES_COUNT_N_(_1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15, _16, _17, _18, _19, _20, _21, _22, _23, _24, _25, _26, _27, _28, _29, _30, _31, _32, _33, _34, _35, _36, _37, _38, _39, _40, _41, _42, _43, _44, _45, _46, _47, _48, _49, _50, _51, _52, _53, _54, _55, _56, _57, _58, _59, _60, _61, _62, _63, _64, N, ...) N
+#define UAPI16_FEATURES_BIT_(word, feature) \
+        (UAPI16_FEATURES_U64_((feature) != 0 && ((UAPI16_FEATURES_U64_(feature) - 1) >> 6) == (word)) \
+         << ((UAPI16_FEATURES_U64_(feature) - 1) & 63))
+#define UAPI16_FEATURES_OR_1(word, feature) UAPI16_FEATURES_BIT_(word, feature)
+#define UAPI16_FEATURES_OR_2(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_1(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_3(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_2(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_4(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_3(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_5(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_4(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_6(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_5(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_7(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_6(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_8(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_7(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_9(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_8(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_10(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_9(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_11(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_10(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_12(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_11(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_13(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_12(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_14(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_13(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_15(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_14(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_16(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_15(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_17(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_16(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_18(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_17(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_19(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_18(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_20(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_19(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_21(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_20(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_22(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_21(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_23(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_22(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_24(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_23(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_25(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_24(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_26(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_25(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_27(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_26(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_28(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_27(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_29(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_28(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_30(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_29(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_31(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_30(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_32(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_31(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_33(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_32(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_34(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_33(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_35(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_34(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_36(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_35(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_37(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_36(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_38(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_37(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_39(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_38(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_40(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_39(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_41(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_40(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_42(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_41(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_43(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_42(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_44(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_43(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_45(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_44(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_46(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_45(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_47(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_46(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_48(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_47(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_49(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_48(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_50(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_49(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_51(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_50(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_52(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_51(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_53(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_52(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_54(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_53(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_55(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_54(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_56(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_55(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_57(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_56(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_58(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_57(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_59(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_58(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_60(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_59(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_61(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_60(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_62(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_61(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_63(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_62(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_64(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_63(word, __VA_ARGS__)
+#define UAPI16_FEATURES_COUNT_N_(_1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15, _16, _17, _18, _19, _20, _21, _22, _23, _24, _25, _26, _27, _28, _29, _30, _31, _32, _33, _34, _35, _36, _37, _38, _39, _40, _41, _42, _43, _44, _45, _46, _47, _48, _49, _50, _51, _52, _53, _54, _55, _56, _57, _58, _59, _60, _61, _62, _63, _64, count, ...) count
 #define UAPI16_FEATURES_COUNT_(...) UAPI16_FEATURES_COUNT_N_(__VA_ARGS__, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
-#define UAPI16_FEATURES_CAT2_(a, b) a##b
-#define UAPI16_FEATURES_CAT_(a, b) UAPI16_FEATURES_CAT2_(a, b)
-#define UAPI16_FEATURES_OR_(w, ...) \
-        UAPI16_FEATURES_CAT_(UAPI16_FEATURES_OR_, UAPI16_FEATURES_COUNT_(__VA_ARGS__))(w, __VA_ARGS__)
+#define UAPI16_FEATURES_CAT2_(prefix, suffix) prefix##suffix
+#define UAPI16_FEATURES_CAT_(prefix, suffix) UAPI16_FEATURES_CAT2_(prefix, suffix)
+#define UAPI16_FEATURES_OR_(word, ...) \
+        UAPI16_FEATURES_CAT_(UAPI16_FEATURES_OR_, UAPI16_FEATURES_COUNT_(__VA_ARGS__))(word, __VA_ARGS__)
 
 /**
  * A set of the features given, up to 64 of them:
- * `uapi16_features_t s = UAPI16_FEATURES_SET(UAPI16_FEATURE_MTIME, UAPI16_FEATURE_SIZE);`.
+ * `uapi16_features_t features = UAPI16_FEATURES_SET(UAPI16_FEATURE_MTIME, UAPI16_FEATURE_SIZE);`.
  * UAPI16_FEATURE_NONE among them is passed over, and so is a number the set
  * has no room for.
  */
@@ -2637,7 +2711,7 @@ uapi16_error *uapi16_error_free(uapi16_error *e);
         } }
 
 /**
- * A set without features: `uapi16_features_t s = UAPI16_FEATURES_EMPTY;`.
+ * A set without features: `uapi16_features_t features = UAPI16_FEATURES_EMPTY;`.
  */
 #define UAPI16_FEATURES_EMPTY { sizeof(uapi16_features_t), { 0 } }
 
@@ -2645,64 +2719,64 @@ uapi16_error *uapi16_error_free(uapi16_error *e);
  * For __attribute__((cleanup(...))): each frees the object that its
  * argument points to, unless that is NULL.
  */
-static inline void uapi16_manifest_options_freep(uapi16_manifest_options **o) {
-        if (*o)
-                *o = uapi16_manifest_options_free(*o);
+static inline void uapi16_manifest_options_freep(uapi16_manifest_options **options) {
+        if (*options)
+                *options = uapi16_manifest_options_free(*options);
 }
 
-static inline void uapi16_manifest_writer_freep(uapi16_manifest_writer **w) {
-        if (*w)
-                *w = uapi16_manifest_writer_free(*w);
+static inline void uapi16_manifest_writer_freep(uapi16_manifest_writer **writer) {
+        if (*writer)
+                *writer = uapi16_manifest_writer_free(*writer);
 }
 
-static inline void uapi16_manifest_report_freep(uapi16_manifest_report **r) {
-        if (*r)
-                *r = uapi16_manifest_report_free(*r);
+static inline void uapi16_manifest_report_freep(uapi16_manifest_report **report) {
+        if (*report)
+                *report = uapi16_manifest_report_free(*report);
 }
 
-static inline void uapi16_error_freep(uapi16_error **e) {
-        if (*e)
-                *e = uapi16_error_free(*e);
+static inline void uapi16_error_freep(uapi16_error **error) {
+        if (*error)
+                *error = uapi16_error_free(*error);
 }
 
-static inline void uapi16_file_object_freep(uapi16_file_object **o) {
-        if (*o)
-                *o = uapi16_file_object_free(*o);
+static inline void uapi16_file_object_freep(uapi16_file_object **object) {
+        if (*object)
+                *object = uapi16_file_object_free(*object);
 }
 
-static inline void uapi16_contents_object_freep(uapi16_contents_object **c) {
-        if (*c)
-                *c = uapi16_contents_object_free(*c);
+static inline void uapi16_contents_object_freep(uapi16_contents_object **contents) {
+        if (*contents)
+                *contents = uapi16_contents_object_free(*contents);
 }
 
-static inline void uapi16_writer_freep(uapi16_writer **w) {
-        if (*w)
-                *w = uapi16_writer_free(*w);
+static inline void uapi16_writer_freep(uapi16_writer **writer) {
+        if (*writer)
+                *writer = uapi16_writer_free(*writer);
 }
 
-static inline void uapi16_signature_freep(uapi16_signature **s) {
-        if (*s)
-                *s = uapi16_signature_free(*s);
+static inline void uapi16_signature_freep(uapi16_signature **signature) {
+        if (*signature)
+                *signature = uapi16_signature_free(*signature);
 }
 
-static inline void uapi16_sha256_freep(uapi16_sha256 **s) {
-        if (*s)
-                *s = uapi16_sha256_free(*s);
+static inline void uapi16_sha256_freep(uapi16_sha256 **sha256) {
+        if (*sha256)
+                *sha256 = uapi16_sha256_free(*sha256);
 }
 
-static inline void uapi16_reader_freep(uapi16_reader **r) {
-        if (*r)
-                *r = uapi16_reader_free(*r);
+static inline void uapi16_reader_freep(uapi16_reader **reader) {
+        if (*reader)
+                *reader = uapi16_reader_free(*reader);
 }
 
-static inline void uapi16_directory_freep(uapi16_directory **d) {
-        if (*d)
-                *d = uapi16_directory_free(*d);
+static inline void uapi16_directory_freep(uapi16_directory **directory) {
+        if (*directory)
+                *directory = uapi16_directory_free(*directory);
 }
 
-static inline void uapi16_data_check_freep(uapi16_data_check **c) {
-        if (*c)
-                *c = uapi16_data_check_free(*c);
+static inline void uapi16_data_check_freep(uapi16_data_check **check) {
+        if (*check)
+                *check = uapi16_data_check_free(*check);
 }
 
 #endif /* UAPI16_H */
