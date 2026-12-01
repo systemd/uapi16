@@ -399,7 +399,9 @@ enum uapi16_name_order_t {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 enum uapi16_read_t {
-    /// The trailer was read and checked. The manifest is complete.
+    /// The trailer was read and checked. The manifest is complete. From now
+    /// on uapi16_reader_signed_sha256() has the hash of its signed part,
+    /// where uapi16_reader_hash_signed() asked for it.
     UAPI16_READ_END = 0,
     /// One file object was read, and is in `ret`.
     UAPI16_READ_FILE = 1,
@@ -3304,6 +3306,11 @@ impl uapi16_signature {
 /// then. A caller that does not goes on with uapi16_reader_next(), which
 /// passes over them. The signature objects are checked and not verified.
 ///
+/// The reader computes the SHA-256 hash of the signed part of the manifest
+/// as it reads it, for a caller that asks for it with
+/// uapi16_reader_hash_signed() before the first uapi16_reader_next().
+/// uapi16_reader_signed_sha256() has it once the manifest is complete.
+///
 /// Once one of the two failed to read an object, every later call of them
 /// fails with UAPI16_ERROR_ENDED. EAGAIN of a descriptor that does not
 /// block is the exception: the reader lost nothing, and reads on with the
@@ -3391,6 +3398,23 @@ impl uapi16_reader {
     fn signed_len(&self) -> Result<u64, uapi16_error> {
         self.process.check()?;
         self.reader.signed_len().ok_or_else(uapi16_error::absent)
+    }
+
+    /// What uapi16_reader_hash_signed() does. The first uapi16_reader_next()
+    /// that is not refused decides, also one that fails with EAGAIN.
+    fn hash_signed(&mut self) -> Result<(), uapi16_error> {
+        self.process.check()?;
+        if !self.reader.hash_signed() {
+            return Err(uapi16_error::misuse());
+        }
+        Ok(())
+    }
+
+    /// What uapi16_reader_signed_sha256() does.
+    fn signed_sha256(&self) -> Result<[u8; Sha256::SIZE], uapi16_error> {
+        self.process.check()?;
+        let hash = self.reader.signed_sha256();
+        hash.map(<[u8; Sha256::SIZE]>::from).ok_or_else(uapi16_error::absent)
     }
 
     /// Reads the next object of the manifest, or None once its trailer was
@@ -4457,6 +4481,37 @@ unsafe extern "C" fn uapi16_reader_signed_len(r: *const uapi16_reader, ret: *mut
         _ => Err(uapi16_error::misuse()),
     };
     ErrorPlace::NONE.returned(got)
+}
+
+/// Asks for the SHA-256 hash of the signed part of the manifest, which
+/// uapi16_reader_signed_sha256() stores. The reader hashes the records as
+/// it reads them, so it is asked before the first uapi16_reader_next(), and
+/// a call after that fails with -EINVAL and changes nothing. A manifest can
+/// be large and most callers don't need the hash, so a reader that was not
+/// asked by then stops hashing there.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_reader_hash_signed(r: *mut uapi16_reader) -> c_int {
+    // SAFETY: by the rules of the caller `r` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_reader::change(r, uapi16_reader::hash_signed) }
+}
+
+/// Stores in `ret` the SHA-256 hash of the signed part of the manifest: of
+/// the bytes uapi16_reader_signed_len() counts, or in a manifest without
+/// signature objects of all that comes before the record of the trailer, up
+/// to its record separator. So the hash stays the same when the manifest is
+/// signed, or signed again, and so does a UUID or a serial number of a file
+/// system that is derived from it. -ENODATA unless
+/// uapi16_reader_hash_signed() asked for it, and until uapi16_reader_next()
+/// or uapi16_reader_next_signature() returned UAPI16_READ_END.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_reader_signed_sha256(r: *const uapi16_reader, ret: *mut uapi16_sha256_digest_t) -> c_int {
+    // SAFETY: by the rules of the caller `r` is NULL or an object that
+    // nothing changes during the call, and `ret` is NULL or valid for the
+    // write of what is stored there.
+    unsafe { uapi16_reader::read(r, ret.cast(), uapi16_reader::signed_sha256) }
 }
 
 /// Frees a reader, and its root with it. NULL is fine. Returns NULL. The
@@ -8454,6 +8509,23 @@ mod tests {
         let mut check = uapi16_data_check::new(&file).unwrap();
         // SAFETY: as above.
         let mut records = unsafe { uapi16_writer::begin(&options, descriptor(&nowhere), None) }.unwrap();
+        // A reader at the end of its manifest, with the hash of its signed
+        // part.
+        let scratch = TempDir::new("capi-process-reader");
+        let mut manifest = tempfile(&scratch);
+        let least = concat!(
+            "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
+            "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
+        );
+        manifest.write_all(least.as_bytes()).unwrap();
+        manifest.rewind().unwrap();
+        // SAFETY: `manifest` stays open until the test ends, and the reader
+        // is dropped before that.
+        let mut reader = unsafe { reader_of(&manifest) };
+        reader.hash_signed().unwrap();
+        let read = reader.next(Kept::new().place()).unwrap();
+        assert_eq!(read, uapi16_read_t::UAPI16_READ_END);
+        reader.signed_sha256().unwrap();
 
         options.process = elsewhere;
         created.process = elsewhere;
@@ -8463,6 +8535,7 @@ mod tests {
         sha256.process = elsewhere;
         check.process = elsewhere;
         records.process = elsewhere;
+        reader.process = elsewhere;
 
         child(options.set_features(Features::NONE).unwrap_err());
         child(options.set_order(1).unwrap_err());
@@ -8505,6 +8578,10 @@ mod tests {
         child(check.finish().unwrap_err());
         child(records.file(&object(c"x")).unwrap_err());
         child(records.finish().unwrap_err());
+        // A reader fails for the process where it has the hash, and where
+        // it is asked too late.
+        child(reader.hash_signed().unwrap_err());
+        child(reader.signed_sha256().unwrap_err());
         // An object of another process is none to give to an object of
         // this one either: a file object to the two writers, a root to a
         // writer of records that begins, and a signature object.
@@ -9261,6 +9338,113 @@ mod tests {
         let read = &kept.get().unwrap().object;
         assert_eq!((read.name().as_str(), read.size()), ("b", Some(7)));
         assert_eq!(reader.next(kept.place()).unwrap(), UAPI16_READ_END);
+    }
+
+    /// A reader that was asked for the hash of the signed part before its
+    /// first read has it once the manifest is complete, whether it read the
+    /// signature objects, passed over them or found none. It has none
+    /// before that, and none where it was asked too late. A read that is
+    /// refused decides nothing, and one that fails with EAGAIN does.
+    #[test]
+    fn signed_hashes() {
+        use uapi16_read_t::*;
+        let out = TempDir::new("capi-signed-hashes");
+        let signed = concat!(
+            "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
+            "\x1e \n",
+            "\x1e{\"name\":\"a\"}\n",
+        );
+        let signature = "\x1e{\"mediaType\":\"application/vnd.uapi.16.signature\",\"mechanism\":\"pkcs7\"}\n";
+        let trailer = "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
+        let hash = <[u8; Sha256::SIZE]>::from(Sha256::digest(signed.as_bytes()));
+        let manifest = |behind: &[&str]| {
+            let mut file = tempfile(&out);
+            file.write_all(signed.as_bytes()).unwrap();
+            file.write_all(behind.concat().as_bytes()).unwrap();
+            file.rewind().unwrap();
+            file
+        };
+        let absent = |e: uapi16_error| assert_eq!(e.errno, libc::ENODATA);
+        let next = |reader: &mut uapi16_reader| reader.next(Kept::new().place()).unwrap();
+        let next_signature = |reader: &mut uapi16_reader| reader.next_signature(Kept::new().place()).unwrap();
+
+        for (behind, take) in [
+            (&[signature, trailer][..], false),
+            (&[signature, trailer], true),
+            (&[trailer], false),
+        ] {
+            let file = manifest(behind);
+            // SAFETY: here and below, a reader is dropped before its file.
+            let mut reader = unsafe { reader_of(&file) };
+            absent(reader.signed_sha256().unwrap_err());
+            // Asking twice is fine.
+            reader.hash_signed().unwrap();
+            reader.hash_signed().unwrap();
+            let mut read = next(&mut reader);
+            assert_eq!(read, UAPI16_READ_FILE);
+            // Asking now is too late, and changes nothing.
+            assert_eq!(reader.hash_signed().unwrap_err().errno, libc::EINVAL);
+            while read != UAPI16_READ_END {
+                absent(reader.signed_sha256().unwrap_err());
+                read = match read {
+                    UAPI16_READ_SIGNATURES | UAPI16_READ_SIGNATURE if take => next_signature(&mut reader),
+                    _ => next(&mut reader),
+                };
+            }
+            assert_eq!(reader.signed_sha256().unwrap(), hash);
+            assert_eq!(next(&mut reader), UAPI16_READ_END);
+            assert_eq!(reader.signed_sha256().unwrap(), hash);
+        }
+        let file = manifest(&[trailer]);
+        // SAFETY: as above.
+        let mut reader = unsafe { reader_of(&file) };
+        assert_eq!(next(&mut reader), UAPI16_READ_FILE);
+        assert_eq!(reader.hash_signed().unwrap_err().errno, libc::EINVAL);
+        assert_eq!(next(&mut reader), UAPI16_READ_END);
+        absent(reader.signed_sha256().unwrap_err());
+
+        // A pipe that does not block, which has nothing more in the middle
+        // of a record of the signed part.
+        let mut ends = [0; 2];
+        // SAFETY: pipe2() stores two descriptors in the array.
+        let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) };
+        assert_eq!(made, 0);
+        // SAFETY: the two are new descriptors, which nothing else has.
+        let (from, mut into) = unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) };
+        let (begin, rest) = signed.split_at(signed.len() - "\"a\"}\n".len());
+        into.write_all(begin.as_bytes()).unwrap();
+        // SAFETY: the reader is dropped before `from`.
+        let mut reader = unsafe { reader_of(&from) };
+        // SAFETY: the reader is one that nothing else uses, and NULL is no
+        // place for an object.
+        let refused = unsafe { uapi16_reader_next(&mut reader, ptr::null_mut(), ptr::null_mut()) };
+        assert_eq!(refused, -libc::EINVAL);
+        reader.hash_signed().unwrap();
+        let nothing = reader.next(Kept::new().place()).unwrap_err();
+        assert_eq!(nothing.errno, libc::EAGAIN);
+        assert_eq!(reader.hash_signed().unwrap_err().errno, libc::EINVAL);
+        into.write_all(rest.as_bytes()).unwrap();
+        into.write_all(trailer.as_bytes()).unwrap();
+        drop(into);
+        assert_eq!(next(&mut reader), UAPI16_READ_FILE);
+        assert_eq!(next(&mut reader), UAPI16_READ_END);
+        assert_eq!(reader.signed_sha256().unwrap(), hash);
+
+        // The two calls as C makes them, which take no NULL.
+        let mut stored = uapi16_sha256_digest_t {
+            bytes: [0; UAPI16_SHA256_SIZE],
+        };
+        // SAFETY: NULL is no reader, the reader is one that nothing else
+        // uses, and `stored` is a local.
+        unsafe {
+            assert_eq!(uapi16_reader_hash_signed(ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_reader_signed_sha256(ptr::null(), &mut stored), -libc::EINVAL);
+            assert_eq!(uapi16_reader_signed_sha256(&reader, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(stored.bytes, [0; UAPI16_SHA256_SIZE]);
+            assert_eq!(uapi16_reader_signed_sha256(&reader, &mut stored), 0);
+            assert_eq!(stored.bytes, hash);
+            assert_eq!(uapi16_reader_hash_signed(&mut reader), -libc::EINVAL);
+        }
     }
 
     /// The root of a reader as C uses it: the pointer is taken once, and the

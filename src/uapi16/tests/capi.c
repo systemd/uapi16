@@ -3239,6 +3239,8 @@ static void check_child(const struct forked *p) {
         check_misuse(uapi16_reader_next_signature(p->signing, NULL, &e), &e, EINVAL);
         check_misuse(uapi16_reader_require_order(p->reader, UAPI16_ORDER_NONE, &e), &e, EINVAL);
         check_eq(uapi16_reader_signed_len(p->signing, NULL), -EINVAL);
+        check_eq(uapi16_reader_hash_signed(NULL), -EINVAL);
+        check_eq(uapi16_reader_signed_sha256(p->signing, NULL), -EINVAL);
         check_misuse(uapi16_writer_begin(p->o, -1, NULL, &no_records, &e), &e, EBADF);
         check_misuse(uapi16_writer_begin(p->o, fd, p->hello, &no_records, &e), &e, EINVAL);
         check_misuse(uapi16_writer_file(p->records, NULL, &e), &e, EINVAL);
@@ -3345,7 +3347,9 @@ static void check_child(const struct forked *p) {
 
         /* A reader reads nothing here, whatever comes next in its
          * manifest: a file object, a signature object, or a call that is
-         * too early for one. */
+         * too early for one. A call that is too late, as one that asks for
+         * the hash of the signed part is by now, fails for the process as
+         * well. */
         check_misuse(uapi16_reader_require_order(p->reader, UAPI16_ORDER_CODEPOINT, &e), &e, ECHILD);
         check_misuse(uapi16_reader_check_validity(p->reader, 0, &e), &e, ECHILD);
         check_misuse(uapi16_reader_next(p->reader, &no_object, &e), &e, ECHILD);
@@ -3354,8 +3358,12 @@ static void check_child(const struct forked *p) {
         check_misuse(uapi16_reader_next_signature(p->reader, &no_signature, &e), &e, ECHILD);
         check_eq(uapi16_reader_signed_len(p->signing, &length), -ECHILD);
         check_eq(uapi16_reader_signed_len(p->reader, &length), -ECHILD);
+        check_eq(uapi16_reader_hash_signed(p->reader), -ECHILD);
+        check_eq(uapi16_reader_hash_signed(p->signing), -ECHILD);
+        check_eq(uapi16_reader_signed_sha256(p->reader, &hash), -ECHILD);
+        check_eq(uapi16_reader_signed_sha256(p->signing, &hash), -ECHILD);
         check_eq(length, 77);
-        check(!no_object && !no_signature);
+        check(!no_object && !no_signature && hash.bytes[0] == 0);
 
         /* A writer of records writes nothing here. */
         check_misuse(uapi16_writer_file(p->records, p->hello, &e), &e, ECHILD);
@@ -9882,6 +9890,131 @@ static void test_own_strings(void) {
         check_same(bytes, size, "ata", 3);
 }
 
+/* The part of a manifest that its signature objects sign, with what a reader
+ * passes over in it, which is signed as well: the root, a record of
+ * whitespace, a file object, an object of a media type nobody knows, and
+ * another record of whitespace. */
+#define HASHED_PART ROOT RS " \n" FILE_OBJECT("a") RS "{\"mediaType\":\"application/x-other\"}\n" RS "\n"
+
+/*
+ * Checks what readers of the manifest `text` say of the hash of its signed
+ * part, which is `expected`. `text` has the file object "a", and signature
+ * objects after it where `signatures` says so. A reader that is asked before
+ * its first read has the hash once the manifest is complete, from a file and
+ * from a pipe, and none before. One that is asked later refuses, and has
+ * none. A call that fails stores nothing.
+ */
+static void check_signed_hash(const char *text, bool signatures, const uapi16_sha256_digest_t *expected) {
+        _cleanup_(closep) int from_file = manifest_file(text), from_pipe = manifest_pipe(text);
+        _cleanup_(closep) int late = manifest_file(text);
+        const int asked[] = { from_file, from_pipe };
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
+        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        uapi16_sha256_digest_t hash, untouched;
+
+        memset(&untouched, 0x77, sizeof(untouched));
+        hash = untouched;
+
+        /* The signature objects of the file are passed over, and those of
+         * the pipe are read. */
+        for (size_t i = 0; i < ELEMENTSOF(asked); i++) {
+                check_eq(uapi16_reader_open(asked[i], &reader, NULL), 0);
+                check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
+                /* Asking twice is fine. */
+                check_eq(uapi16_reader_hash_signed(reader), 0);
+                check_eq(uapi16_reader_hash_signed(reader), 0);
+                check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
+                check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_FILE);
+                check_str(uapi16_file_object_name(file), "a");
+                check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
+                /* Asking now is too late, and changes nothing. */
+                check_eq(uapi16_reader_hash_signed(reader), -EINVAL);
+                if (signatures) {
+                        check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_SIGNATURES);
+                        check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
+                }
+                if (signatures && asked[i] == from_pipe) {
+                        check_eq(uapi16_reader_next_signature(reader, &signature, NULL), UAPI16_READ_SIGNATURE);
+                        check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
+                        check_eq(uapi16_reader_next_signature(reader, &signature, NULL), UAPI16_READ_SIGNATURE);
+                        check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
+                        check_eq(uapi16_reader_next_signature(reader, &signature, NULL), UAPI16_READ_END);
+                } else {
+                        check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_END);
+                }
+                check_same(&hash, sizeof(hash), &untouched, sizeof(untouched));
+                check_eq(uapi16_reader_signed_sha256(reader, &hash), 0);
+                check_same(&hash, sizeof(hash), expected, sizeof(*expected));
+                /* It stays. */
+                hash = untouched;
+                check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_END);
+                check_eq(uapi16_reader_signed_sha256(reader, &hash), 0);
+                check_same(&hash, sizeof(hash), expected, sizeof(*expected));
+                reader = uapi16_reader_free(reader);
+                hash = untouched;
+        }
+
+        /* Not asked before the first read. */
+        reader = open_reader(late);
+        check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_FILE);
+        check_eq(uapi16_reader_hash_signed(reader), -EINVAL);
+        if (signatures)
+                check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_SIGNATURES);
+        check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_END);
+        check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
+        check_same(&hash, sizeof(hash), &untouched, sizeof(untouched));
+}
+
+/*
+ * The SHA-256 hash of the signed part of a manifest: of all that comes before
+ * the record of the first signature object, up to its record separator, or
+ * before the record of the trailer where there is none. A reader computes it
+ * as it reads, where it was asked for it before its first read, and has it
+ * once the manifest is complete. A manifest that breaks a rule after its
+ * signed part has none.
+ */
+static void test_signed_hashes(void) {
+        _cleanup_(closep) int cut = manifest_file(HASHED_PART SIGNATURE_OBJECT("openpgp"));
+        _cleanup_(closep) int behind = manifest_file(HASHED_PART TRAILER RS);
+        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *s = make_sha256();
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        uapi16_sha256_digest_t expected, hash = { .bytes = { 0 } };
+
+        check_eq(uapi16_sha256_update(s, HASHED_PART, strlen(HASHED_PART)), 0);
+        check_eq(uapi16_sha256_finish(s, &expected), 0);
+
+        /* With two signature objects and whitespace between them, and
+         * without any. */
+        check_signed_hash(HASHED_PART SIGNATURE_OBJECT("openpgp") RS " \n" SIGNATURE_OBJECT("pkcs7") TRAILER, true,
+                          &expected);
+        check_signed_hash(HASHED_PART TRAILER, false, &expected);
+
+        /* Without the trailer, and with data behind it. */
+        reader = open_reader(cut);
+        check_eq(uapi16_reader_hash_signed(reader), 0);
+        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
+        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
+        check_broken(uapi16_reader_next(reader, &file, &e), &e, "noTrailer");
+        check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
+        reader = uapi16_reader_free(reader);
+        reader = open_reader(behind);
+        check_eq(uapi16_reader_hash_signed(reader), 0);
+        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
+        check_broken(uapi16_reader_next(reader, &file, &e), &e, "dataAfterTrailer");
+        check_eq(uapi16_reader_signed_sha256(reader, &hash), -ENODATA);
+
+        /* No reader is none to ask, and has no hash. The hash needs a place
+         * to go to. */
+        check_eq(uapi16_reader_hash_signed(NULL), -EINVAL);
+        check_eq(uapi16_reader_signed_sha256(NULL, &hash), -EINVAL);
+        check_eq(uapi16_reader_signed_sha256(reader, NULL), -EINVAL);
+        check_eq(hash.bytes[0], 0);
+        check(!e);
+}
+
 /* The SHA-256 hash of data that comes in pieces. */
 static void test_sha256(void) {
         _cleanup_(uapi16_sha256_freep) uapi16_sha256 *s = make_sha256();
@@ -11584,6 +11717,7 @@ int main(int argc, char *argv[]) {
                 { "signatures", test_signatures },
                 { "contents objects", test_contents_objects },
                 { "own strings", test_own_strings },
+                { "signed hashes", test_signed_hashes },
                 { "sha256", test_sha256 },
                 { "data checks", test_data_checks },
                 { "zeros", test_zeros },

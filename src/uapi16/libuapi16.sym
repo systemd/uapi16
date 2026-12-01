@@ -186,4 +186,6 @@ global:
         uapi16_contents_object_http_headers;
         uapi16_contents_object_http_header;
         uapi16_sha256_new;
+        uapi16_reader_hash_signed;
+        uapi16_reader_signed_sha256;
 } LIBUAPI16_0.1.0;

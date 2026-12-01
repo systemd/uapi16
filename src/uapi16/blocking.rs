@@ -13,6 +13,7 @@ use crate::error::{Error, ErrorKind};
 use crate::object::{FileObject, RootObject, SignatureObject};
 use crate::reader::{Decoder, Object, Step};
 use crate::writer::Encoder;
+use crate::Sha256;
 
 /// How much is read from the input at a time.
 pub(crate) const READ_SIZE: usize = 64 * 1024;
@@ -80,6 +81,9 @@ pub struct Reader<R> {
     root: RootObject,
     /// Whether an error ended the reading.
     failed: bool,
+    /// Whether the hash of the signed part was asked for, see
+    /// [`Reader::hash_signed`]. None once next() was called, which decides.
+    asked: Option<bool>,
 }
 
 impl<R: Read> Reader<R> {
@@ -93,6 +97,7 @@ impl<R: Read> Reader<R> {
             decoder: Decoder::new(),
             root: RootObject::default(),
             failed: false,
+            asked: Some(false),
         };
         let Step::Root(root) = reader.pull()? else {
             unreachable!("a decoder hands out the root file object first");
@@ -138,6 +143,36 @@ impl<R: Read> Reader<R> {
         self.decoder.signed_len()
     }
 
+    /// Asks for the SHA-256 hash of the signed part of the manifest, which
+    /// [`Reader::signed_sha256`] returns. The reader hashes the records as
+    /// it reads them, so it is asked before the first call of
+    /// [`Reader::next`]. Returns false for a call after that, which changes
+    /// nothing.
+    ///
+    /// A manifest can be large, and most callers have no use for the hash.
+    /// So a reader that was not asked by then stops hashing there.
+    pub fn hash_signed(&mut self) -> bool {
+        let Some(asked) = &mut self.asked else {
+            return false;
+        };
+        *asked = true;
+        true
+    }
+
+    /// The SHA-256 hash of the signed part of the manifest: of the bytes at
+    /// its start that [`Reader::signed_len`] counts, or in a manifest
+    /// without signature objects of all that comes before the record of the
+    /// trailer object, up to its record separator. So the hash stays the
+    /// same when the manifest is signed, or signed again, and so does a UUID
+    /// or a serial number of a file system that is derived from it.
+    ///
+    /// None unless [`Reader::hash_signed`] asked for it. The reader has it
+    /// once it returned None after the last object, which it does when it
+    /// read the trailer object, and not after an error.
+    pub fn signed_sha256(&self) -> Option<Sha256> {
+        self.decoder.signed_sha256()
+    }
+
     /// Feeds the decoder until it takes a step other than [`Step::Input`].
     fn pull(&mut self) -> Result<Step, Error> {
         loop {
@@ -173,6 +208,10 @@ impl<R: Read> Iterator for Reader<R> {
     type Item = Result<Object, Error>;
 
     fn next(&mut self) -> Option<Result<Object, Error>> {
+        // The first call decides whether the signed part is hashed.
+        if self.asked.take() == Some(false) {
+            self.decoder.drop_hash();
+        }
         if self.failed {
             return None;
         }
@@ -676,6 +715,94 @@ mod tests {
             said: false,
         };
         assert!(would_block(&Reader::open(hiccups).unwrap_err()));
+    }
+
+    /// A reader that was asked for the hash of the signed part before the
+    /// first call of next() has it once it returned None after the trailer
+    /// object, and not before. One that was not asked has none, and one that
+    /// is asked after that call refuses. An input that has nothing now and
+    /// then, in the middle of records as well, gives the same hash.
+    #[test]
+    fn the_hash_of_the_signed_part() {
+        let signed = sequence(&[
+            ROOT,
+            " ",
+            r#"{"name":"a","size":0}"#,
+            "\n\n",
+            r#"{"mediaType":"application/x-other"}"#,
+            r#"{"name":"b","type":"dir"}"#,
+        ]);
+        let hash = Some(Sha256::digest(&signed));
+        let with_signatures = [&signed[..], &sequence(&[SIGNATURE, " ", SIGNATURE, TRAILER])].concat();
+        let without = [&signed[..], &sequence(&[TRAILER])].concat();
+        for bytes in [&with_signatures, &without] {
+            // Asking twice is fine.
+            let mut reader = Reader::open(&bytes[..]).unwrap();
+            assert!(reader.hash_signed());
+            assert!(reader.hash_signed());
+            assert_eq!(reader.signed_sha256(), None);
+            while let Some(object) = reader.next() {
+                object.unwrap();
+                assert_eq!(reader.signed_sha256(), None);
+                // Too late, which changes nothing.
+                assert!(!reader.hash_signed());
+            }
+            assert_eq!(reader.signed_sha256(), hash);
+            assert!(reader.next().is_none());
+            assert_eq!(reader.signed_sha256(), hash);
+            // Not asked, and asked too late.
+            let mut reader = Reader::open(&bytes[..]).unwrap();
+            assert!(reader.by_ref().all(|object| object.is_ok()));
+            assert_eq!(reader.signed_sha256(), None);
+            let mut reader = Reader::open(&bytes[..]).unwrap();
+            assert!(reader.next().unwrap().is_ok());
+            assert!(!reader.hash_signed());
+            assert!(reader.by_ref().all(|object| object.is_ok()));
+            assert_eq!(reader.signed_sha256(), None);
+        }
+        // A manifest that fails after its signed part has no hash.
+        for (behind, problem) in [
+            (
+                &[SIGNATURE, r#"{"name":"c"}"#, TRAILER][..],
+                Problem::FileAfterSignature,
+            ),
+            (&[SIGNATURE], Problem::NoTrailer),
+            (&[TRAILER, ""], Problem::DataAfterTrailer),
+        ] {
+            let bytes = [&signed[..], &sequence(behind)].concat();
+            let mut reader = Reader::open(&bytes[..]).unwrap();
+            assert!(reader.hash_signed());
+            let e = reader.by_ref().find_map(Result::err).unwrap();
+            assert_eq!(e.kind(), ErrorKind::Manifest(problem));
+            assert_eq!(reader.signed_sha256(), None);
+        }
+        // No record is hashed twice where the input has nothing for a
+        // while.
+        let would_block = |e: &Error| e.io_error().map(io::Error::kind) == Some(io::ErrorKind::WouldBlock);
+        for bytes in [&with_signatures, &without] {
+            for step in [1, 2, 7, 4096] {
+                let hiccups = Hiccups {
+                    bytes,
+                    step,
+                    blocking: false,
+                    said: false,
+                };
+                let mut reader = Reader::open(hiccups).unwrap();
+                assert!(reader.hash_signed());
+                reader.get_mut().blocking = true;
+                let mut blocked = 0;
+                while let Some(object) = reader.next() {
+                    match object {
+                        Ok(_) => {}
+                        Err(e) if would_block(&e) => blocked += 1,
+                        Err(e) => panic!("{} at a time: {}", step, e),
+                    }
+                    assert_eq!(reader.signed_sha256(), None, "{} at a time", step);
+                }
+                assert!(blocked > 0, "{} at a time", step);
+                assert_eq!(reader.signed_sha256(), hash, "{} at a time", step);
+            }
+        }
     }
 
     /// No record is larger than MAX_RECORD_SIZE, its record separator

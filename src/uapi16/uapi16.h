@@ -678,7 +678,9 @@ enum uapi16_read_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
         /**
-         * The trailer was read and checked. The manifest is complete.
+         * The trailer was read and checked. The manifest is complete. From now
+         * on uapi16_reader_signed_sha256() has the hash of its signed part,
+         * where uapi16_reader_hash_signed() asked for it.
          */
         UAPI16_READ_END = 0,
         /**
@@ -900,6 +902,11 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  * caller that wants them reads them with uapi16_reader_next_signature()
  * then. A caller that does not goes on with uapi16_reader_next(), which
  * passes over them. The signature objects are checked and not verified.
+ *
+ * The reader computes the SHA-256 hash of the signed part of the manifest
+ * as it reads it, for a caller that asks for it with
+ * uapi16_reader_hash_signed() before the first uapi16_reader_next().
+ * uapi16_reader_signed_sha256() has it once the manifest is complete.
  *
  * Once one of the two failed to read an object, every later call of them
  * fails with UAPI16_ERROR_ENDED. EAGAIN of a descriptor that does not
@@ -1392,6 +1399,30 @@ int uapi16_reader_next_signature(uapi16_reader *r,
  * signature objects a caller can.
  */
 UAPI16_NODISCARD int uapi16_reader_signed_len(const uapi16_reader *r, uint64_t *ret);
+
+/**
+ * Asks for the SHA-256 hash of the signed part of the manifest, which
+ * uapi16_reader_signed_sha256() stores. The reader hashes the records as
+ * it reads them, so it is asked before the first uapi16_reader_next(), and
+ * a call after that fails with -EINVAL and changes nothing. A manifest can
+ * be large and most callers don't need the hash, so a reader that was not
+ * asked by then stops hashing there.
+ */
+UAPI16_NODISCARD int uapi16_reader_hash_signed(uapi16_reader *r);
+
+/**
+ * Stores in `ret` the SHA-256 hash of the signed part of the manifest: of
+ * the bytes uapi16_reader_signed_len() counts, or in a manifest without
+ * signature objects of all that comes before the record of the trailer, up
+ * to its record separator. So the hash stays the same when the manifest is
+ * signed, or signed again, and so does a UUID or a serial number of a file
+ * system that is derived from it. -ENODATA unless
+ * uapi16_reader_hash_signed() asked for it, and until uapi16_reader_next()
+ * or uapi16_reader_next_signature() returned UAPI16_READ_END.
+ */
+UAPI16_NODISCARD
+int uapi16_reader_signed_sha256(const uapi16_reader *r,
+                                uapi16_sha256_digest_t *ret);
 
 /**
  * Frees a reader, and its root with it. NULL is fine. Returns NULL. The
