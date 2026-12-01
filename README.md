@@ -70,6 +70,9 @@ Changes go in as pull requests on GitHub. Every commit carries a
 it the author certifies the Developer Certificate of Origin in the file
 DCO. Merge commits don't need one.
 
+HACKING.md has the rules the code follows, how to check a change
+against them, and the policy on the use of LLMs and AI tools.
+
 ## License
 
 LGPL-2.1-or-later, see LICENSE.
