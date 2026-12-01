@@ -50,15 +50,16 @@
 //! knows: uapi16_features_add() and uapi16_features_remove() take any
 //! number that the set of the caller has room for, and a call that takes
 //! the set checks its features. The pointers are turned into references,
-//! borrowed descriptors, strings and slices where a function begins, in
-//! [`Descriptor`], [`Text`], [`Bytes`], [`Place`], [`Refill`],
-//! [`ErrorPlace`] and [`Object`], and everything after that is safe code.
-//! The exceptions are [`Lent`], which holds a descriptor that a caller
-//! lends to an object, [`SetWords`] and [`SetWordsMut`], which read and
-//! write a set of features of a caller word by word, since it can be
-//! shorter or longer than the library's, and two types that have nothing of
-//! a caller: [`ForkCheck`], which maps the page that tells a child of a
-//! fork(), and [`OnceBox`], which keeps what is made once.
+//! borrowed descriptors, strings and slices where a function begins, a
+//! string and bytes where a call reads them, in [`Descriptor`], [`Text`],
+//! [`Bytes`], [`Place`], [`Refill`], [`ErrorPlace`] and [`Object`], and
+//! everything after that is safe code. The exceptions are [`Lent`], which
+//! holds a descriptor that a caller lends to an object, [`SetWords`] and
+//! [`SetWordsMut`], which read and write a set of features of a caller word
+//! by word, since it can be shorter or longer than the library's, and two
+//! types that have nothing of a caller: [`ForkCheck`], which maps the page
+//! that tells a child of a fork(), and [`OnceBox`], which keeps what is
+//! made once.
 //!
 //! A panic does not unwind into C: a function with the C ABI aborts the
 //! process instead. So does an allocation that fails.
@@ -616,7 +617,8 @@ impl<T> OnceBox<T> {
             // SAFETY: `value` came from Box::into_raw() in get_or_init() and
             // was stored, so the cell owns it. Nothing borrows it any more:
             // every borrow of it is one of the cell, which is borrowed
-            // mutably here.
+            // mutably here. A caller that passes it back to a call has it
+            // read and copied before, see Text.
             drop(unsafe { Box::from_raw(value) });
         }
     }
@@ -1243,8 +1245,15 @@ impl Write for Lent<File> {
 }
 
 /// A string as a caller passes it: NULL, or NUL-terminated.
+///
+/// It stays the caller's pointer until a call reads it. A caller can pass a
+/// string of the object that the call changes, such as the name of a file
+/// object to uapi16_file_object_set_name() of that object, and the change
+/// frees it. So a call copies what it reads before it changes anything, and
+/// no reference to the string is left then, not even one in an argument or
+/// in a closure, which would have to stay valid for as long as they last.
 #[derive(Clone, Copy, Debug)]
-struct Text<'a>(Option<&'a CStr>);
+struct Text<'a>(*const c_char, PhantomData<&'a CStr>);
 
 impl<'a> Text<'a> {
     /// The string `text` of a caller.
@@ -1252,30 +1261,34 @@ impl<'a> Text<'a> {
     /// # Safety
     ///
     /// `text` is NULL, or points to bytes that end in a NUL and that are
-    /// valid and do not change for `'a`.
+    /// valid and do not change for `'a`, but for the call itself, which can
+    /// free them once it read them.
     unsafe fn new(text: *const c_char) -> Text<'a> {
-        if text.is_null() {
-            return Text(None);
-        }
-        // SAFETY: `text` is not NULL, so it points to bytes that end in a
-        // NUL and stay as they are for `'a`, as the caller says.
-        Text(Some(unsafe { CStr::from_ptr(text) }))
+        Text(text, PhantomData)
+    }
+
+    /// The string, or None for NULL.
+    fn read(self) -> Option<&'a CStr> {
+        // SAFETY: the pointer is NULL, or points to bytes that end in a NUL
+        // and stay as they are for `'a`, as whoever made the string said,
+        // and no call has freed them before it read them.
+        (!self.0.is_null()).then(|| unsafe { CStr::from_ptr(self.0) })
     }
 
     /// The string, which has to be one.
     fn get(self) -> Result<&'a CStr, uapi16_error> {
-        self.0.ok_or_else(uapi16_error::misuse)
+        self.read().ok_or_else(uapi16_error::misuse)
     }
 
     /// The string, where NULL is none.
     fn optional(self) -> Option<Text<'a>> {
-        self.0.map(|text| Text(Some(text)))
+        (!self.0.is_null()).then_some(self)
     }
 
     /// The string as text, whatever it is: NULL is the empty string, and
     /// bytes that are not UTF-8 become the replacement character.
     fn lossy(self) -> Cow<'a, str> {
-        self.0.map_or(Cow::Borrowed(""), CStr::to_string_lossy)
+        self.read().map_or(Cow::Borrowed(""), CStr::to_string_lossy)
     }
 }
 
@@ -1561,9 +1574,11 @@ impl<'a, T: Object> Refill<'a, T> {
     }
 }
 
-/// Bytes as a caller passes them: a pointer and how many there are.
+/// Bytes as a caller passes them: a pointer and how many there are. They
+/// stay the caller's pointer until a call reads them, as a string does, see
+/// [`Text`]: they can be bytes of the object that the call changes.
 #[derive(Clone, Copy, Debug)]
-struct Bytes<'a>(Option<&'a [u8]>);
+struct Bytes<'a>(Option<(*const u8, usize)>, PhantomData<&'a [u8]>);
 
 impl<'a> Bytes<'a> {
     /// The `size` bytes at `data` of a caller. Where `size` is 0 there are
@@ -1574,23 +1589,28 @@ impl<'a> Bytes<'a> {
     /// # Safety
     ///
     /// Unless `size` is 0 or over `isize::MAX`, `data` is NULL or valid for
-    /// the read of `size` bytes, which do not change for `'a`.
+    /// the read of `size` bytes, which do not change for `'a`, but for the
+    /// call itself, which can free them once it read them.
     unsafe fn new(data: *const c_void, size: usize) -> Bytes<'a> {
-        if size == 0 {
-            return Bytes(Some(&[]));
-        }
-        if data.is_null() || isize::try_from(size).is_err() {
-            return Bytes(None);
-        }
-        // SAFETY: `size` is not 0 and not over isize::MAX, and `data` is
-        // not NULL, so it is valid for the read of `size` bytes that stay
-        // as they are for `'a`, as the caller says.
-        Bytes(Some(unsafe { slice::from_raw_parts(data.cast::<u8>(), size) }))
+        let bytes = match size {
+            0 => Some((ptr::null(), 0)),
+            _ if data.is_null() || isize::try_from(size).is_err() => None,
+            _ => Some((data.cast::<u8>(), size)),
+        };
+        Bytes(bytes, PhantomData)
     }
 
     /// The bytes, which have to be there.
     fn get(self) -> Result<&'a [u8], uapi16_error> {
-        self.0.ok_or_else(uapi16_error::misuse)
+        match self.0 {
+            None => Err(uapi16_error::misuse()),
+            Some((_, 0)) => Ok(&[]),
+            // SAFETY: the size is not 0 and not over isize::MAX, and the
+            // pointer is not NULL, so it is valid for the read of as many
+            // bytes that stay as they are for `'a`, as whoever made the bytes
+            // said, and no call has freed them before it read them.
+            Some((data, size)) => Ok(unsafe { slice::from_raw_parts(data, size) }),
+        }
     }
 }
 
@@ -2798,7 +2818,7 @@ impl uapi16_file_object {
 
     /// What uapi16_file_object_add_user_xattr() does.
     fn add_user_xattr(&mut self, name: Text<'_>, value: Bytes<'_>) -> Result<(), uapi16_error> {
-        let (name, value) = (uapi16_file_object::text(name)?, value.get()?);
+        let (name, value) = (uapi16_file_object::text(name)?, value.get()?.to_vec());
         self.inode_mut()?.insert_user_xattr(name, value);
         self.texts.xattr_names.reset();
         Ok(())
@@ -6505,7 +6525,9 @@ mod tests {
 
     /// The string `text` as a caller in C passes it.
     fn text(text: &CStr) -> Text<'_> {
-        Text(Some(text))
+        // SAFETY: the string ends in a NUL and stays as it is for as long as
+        // it is borrowed.
+        unsafe { Text::new(text.as_ptr()) }
     }
 
     /// The numbers C has for the features `features`, in their order.
@@ -6602,7 +6624,9 @@ mod tests {
 
     /// The bytes `bytes` as a caller in C passes them.
     fn bytes(bytes: &[u8]) -> Bytes<'_> {
-        Bytes(Some(bytes))
+        // SAFETY: the bytes stay as they are for as long as they are
+        // borrowed.
+        unsafe { Bytes::new(bytes.as_ptr().cast(), bytes.len()) }
     }
 
     /// A tree with a directory and two files.
@@ -7489,7 +7513,7 @@ mod tests {
         };
         assert_eq!(Name::of_text(text(c"")).unwrap(), Name::ROOT);
         assert_eq!(Name::of_text(text(c"a/b")).unwrap().as_str(), "a/b");
-        assert_eq!(misuse(Name::of_text(Text(None)).unwrap_err()), None);
+        assert_eq!(misuse(Name::of_text(Text(ptr::null(), PhantomData)).unwrap_err()), None);
         for (name, problem) in [
             (c"a//b", uapi16_name_problem_t::UAPI16_NAME_PROBLEM_EMPTY_COMPONENT),
             (c"a/../b", uapi16_name_problem_t::UAPI16_NAME_PROBLEM_DOT_COMPONENT),
@@ -7540,7 +7564,7 @@ mod tests {
         for name in [c"", c"/m", c"./m", c"../m", c"sub/../m", c"sub/"] {
             misuse(file_name(name).unwrap_err());
         }
-        misuse(uapi16_manifest_options::file_name(Text(None)).unwrap_err());
+        misuse(uapi16_manifest_options::file_name(Text(ptr::null(), PhantomData)).unwrap_err());
 
         // No bytes are no pointer to look at. Some bytes need one.
         // SAFETY: nothing is read for a size of 0, and NULL is not read
@@ -7582,7 +7606,7 @@ mod tests {
         unsafe { Place::<u64>::new(ptr::null_mut()) }.store(1);
 
         // A string that is no UTF-8 has an order all the same.
-        assert_eq!(Text(None).lossy(), "");
+        assert_eq!(Text(ptr::null(), PhantomData).lossy(), "");
         assert_eq!(text(c"a\xffb").lossy(), "a\u{fffd}b");
     }
 
@@ -7635,7 +7659,10 @@ mod tests {
         assert_eq!((user, group), (c"root", c"wheel"));
         assert_eq!(o.user_name(), o.user_name());
         assert_eq!(o.set_user_name(text(c"\xff")).unwrap_err().errno, libc::EINVAL);
-        assert_eq!(o.set_user_name(Text(None)).unwrap_err().errno, libc::EINVAL);
+        assert_eq!(
+            o.set_user_name(Text(ptr::null(), PhantomData)).unwrap_err().errno,
+            libc::EINVAL
+        );
         assert_eq!(o.object.inode().user_name(), Some("root"));
 
         o.set_inode_token(7).unwrap();
@@ -7811,7 +7838,7 @@ mod tests {
         let setters: [(&CStr, Setter); 6] = [
             (c"size", |o| o.file_mut().unwrap().set_size(Some(1))),
             (c"sha256", |o| o.file_mut().unwrap().set_sha256(Some(Sha256::EMPTY))),
-            (c"contents", |o| o.set_target(Bytes(Some(b"t"))).unwrap()),
+            (c"contents", |o| o.set_target(bytes(b"t")).unwrap()),
             (c"inodeToken", |o| o.set_inode_token(1).unwrap()),
             (c"major", |o| o.file_mut().unwrap().set_major(Some(1))),
             (c"flagHidden", |o| o.set_dos_attributes(0x02, 0).unwrap()),
@@ -8506,7 +8533,7 @@ mod tests {
         assert_eq!(options.set_order(9).unwrap_err().errno, libc::EINVAL);
         assert_eq!(file.set_type(0).unwrap_err().errno, libc::EINVAL);
         assert_eq!(file.set_name(text(c"a//b")).unwrap_err().errno, libc::EINVAL);
-        assert_eq!(sha256.update(Bytes(None)).unwrap_err().errno, libc::EINVAL);
+        assert_eq!(sha256.update(Bytes(None, PhantomData)).unwrap_err().errno, libc::EINVAL);
         let nowhere_to = Descriptor(-1, PhantomData);
         // SAFETY: it is no descriptor, so nothing borrows it.
         let no_descriptor = unsafe { options.open(nowhere_to) }.err().unwrap();
@@ -9901,5 +9928,119 @@ mod tests {
         send::<uapi16_directory>();
         sync::<uapi16_directory>();
         send::<uapi16_data_check>();
+    }
+
+    /// A call takes a string or bytes of the object it changes, and copies
+    /// them before it frees them: the name, the owners, the label, an
+    /// extended attribute and the target of a file object, the file, the
+    /// URL, the encoding, a header field and the literal of a contents
+    /// object, and the key and the signature of a signature object. Miri
+    /// holds the calls to that, as no reference to what they are given may
+    /// last into the change.
+    #[test]
+    fn own_strings() {
+        let (mut size, mut name, mut value) = (0, ptr::null(), ptr::null());
+        // SAFETY: every object is made once, used as the functions say, and
+        // freed once. What an object hands out is its own when it is passed
+        // back, and read again only after the call that changed it.
+        unsafe {
+            let mut o: *mut uapi16_file_object = ptr::null_mut();
+            assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut o, ptr::null_mut()), 0);
+            assert_eq!(
+                uapi16_file_object_set_name(o, uapi16_file_object_name(o), ptr::null_mut()),
+                0
+            );
+            assert_eq!(CStr::from_ptr(uapi16_file_object_name(o)), c"a");
+            assert_eq!(uapi16_file_object_set_user_name(o, c"user".as_ptr()), 0);
+            assert_eq!(uapi16_file_object_set_user_name(o, uapi16_file_object_user_name(o)), 0);
+            assert_eq!(CStr::from_ptr(uapi16_file_object_user_name(o)), c"user");
+            assert_eq!(uapi16_file_object_set_group_name(o, c"group".as_ptr()), 0);
+            assert_eq!(
+                uapi16_file_object_set_group_name(o, uapi16_file_object_group_name(o)),
+                0
+            );
+            assert_eq!(CStr::from_ptr(uapi16_file_object_group_name(o)), c"group");
+            assert_eq!(uapi16_file_object_set_fs_label(o, c"label".as_ptr()), 0);
+            assert_eq!(uapi16_file_object_set_fs_label(o, uapi16_file_object_fs_label(o)), 0);
+            assert_eq!(CStr::from_ptr(uapi16_file_object_fs_label(o)), c"label");
+            assert_eq!(uapi16_file_object_set_user_xattrs(o), 0);
+            assert_eq!(
+                uapi16_file_object_add_user_xattr(o, c"k".as_ptr(), c"value".as_ptr().cast(), 5),
+                0
+            );
+            assert_eq!(uapi16_file_object_user_xattr(o, 0, &mut name, &mut value, &mut size), 0);
+            assert_eq!(
+                uapi16_file_object_add_user_xattr(o, name, value.cast::<u8>().add(1).cast(), size - 1),
+                0
+            );
+            assert_eq!(uapi16_file_object_user_xattr(o, 0, &mut name, &mut value, &mut size), 0);
+            assert_eq!(CStr::from_ptr(name), c"k");
+            assert_eq!(slice::from_raw_parts(value.cast::<u8>(), size), b"alue");
+            assert_eq!(uapi16_file_object_set_target(o, c"target".as_ptr().cast(), 6), 0);
+            let target = uapi16_file_object_literal(o, &mut size);
+            assert_eq!(
+                uapi16_file_object_set_target(o, target.cast::<u8>().add(1).cast(), size - 1),
+                0
+            );
+            let target = uapi16_file_object_literal(o, &mut size);
+            assert_eq!(slice::from_raw_parts(target.cast::<u8>(), size), b"arget");
+            assert!(uapi16_file_object_free(o).is_null());
+
+            let mut c: *mut uapi16_contents_object = ptr::null_mut();
+            assert_eq!(uapi16_contents_object_new(&mut c), 0);
+            assert_eq!(
+                uapi16_contents_object_set_file(c, c"blobs/1".as_ptr(), ptr::null_mut()),
+                0
+            );
+            assert_eq!(
+                uapi16_contents_object_set_file(c, uapi16_contents_object_file(c), ptr::null_mut()),
+                0
+            );
+            assert_eq!(CStr::from_ptr(uapi16_contents_object_file(c)), c"blobs/1");
+            assert_eq!(uapi16_contents_object_set_url(c, c"https://example.com/".as_ptr()), 0);
+            assert_eq!(uapi16_contents_object_set_url(c, uapi16_contents_object_url(c)), 0);
+            assert_eq!(CStr::from_ptr(uapi16_contents_object_url(c)), c"https://example.com/");
+            assert_eq!(uapi16_contents_object_set_encoding(c, c"gzip".as_ptr()), 0);
+            assert_eq!(
+                uapi16_contents_object_set_encoding(c, uapi16_contents_object_encoding(c)),
+                0
+            );
+            assert_eq!(CStr::from_ptr(uapi16_contents_object_encoding(c)), c"gzip");
+            assert_eq!(
+                uapi16_contents_object_add_http_header(c, c"Accept".as_ptr(), c"*/*".as_ptr()),
+                0
+            );
+            let (mut header, mut field) = (ptr::null(), ptr::null());
+            assert_eq!(uapi16_contents_object_http_header(c, 0, &mut header, &mut field), 0);
+            assert_eq!(uapi16_contents_object_add_http_header(c, header, field), 0);
+            assert_eq!(uapi16_contents_object_http_header(c, 1, &mut header, &mut field), 0);
+            assert_eq!((CStr::from_ptr(header), CStr::from_ptr(field)), (c"Accept", c"*/*"));
+            assert_eq!(uapi16_contents_object_set_literal(c, c"literal".as_ptr().cast(), 7), 0);
+            let literal = uapi16_contents_object_literal(c, &mut size);
+            assert_eq!(
+                uapi16_contents_object_set_literal(c, literal.cast::<u8>().add(1).cast(), size - 1),
+                0
+            );
+            let literal = uapi16_contents_object_literal(c, &mut size);
+            assert_eq!(slice::from_raw_parts(literal.cast::<u8>(), size), b"iteral");
+            assert!(uapi16_contents_object_free(c).is_null());
+
+            let mut s: *mut uapi16_signature = ptr::null_mut();
+            assert_eq!(uapi16_signature_new(c"openpgp".as_ptr(), &mut s), 0);
+            assert_eq!(uapi16_signature_set_key(s, c"key".as_ptr().cast(), 3), 0);
+            let key = uapi16_signature_key(s, &mut size);
+            assert_eq!(uapi16_signature_set_key(s, key.cast::<u8>().add(1).cast(), size - 1), 0);
+            let key = uapi16_signature_key(s, &mut size);
+            assert_eq!(slice::from_raw_parts(key.cast::<u8>(), size), b"ey");
+            assert_eq!(uapi16_signature_set_data(s, c"data".as_ptr().cast(), 4), 0);
+            let data = uapi16_signature_data(s, &mut size);
+            assert_eq!(
+                uapi16_signature_set_data(s, data.cast::<u8>().add(1).cast(), size - 1),
+                0
+            );
+            let data = uapi16_signature_data(s, &mut size);
+            assert_eq!(slice::from_raw_parts(data.cast::<u8>(), size), b"ata");
+            assert!(uapi16_signature_free(s).is_null());
+        }
     }
 }

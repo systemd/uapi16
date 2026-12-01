@@ -9782,6 +9782,78 @@ static void test_contents_objects(void) {
         check(!uapi16_contents_object_free(NULL));
 }
 
+/*
+ * A call takes a string or bytes of the object it changes, and copies them
+ * before it frees them: the name, the owners, the label, an extended
+ * attribute and the target of a file object, the file, the URL, the
+ * encoding, a header field and the literal of a contents object, and the
+ * key and the signature of a signature object.
+ */
+static void test_own_strings(void) {
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = make_object("a");
+        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *c = make_contents("blobs/1");
+        _cleanup_(uapi16_signature_freep) uapi16_signature *s = NULL;
+        const char *name = NULL, *value = NULL;
+        const void *bytes = NULL;
+        size_t size = 77;
+
+        check_eq(uapi16_file_object_set_name(o, uapi16_file_object_name(o), NULL), 0);
+        check_str(uapi16_file_object_name(o), "a");
+        check_eq(uapi16_file_object_set_user_name(o, "user"), 0);
+        check_eq(uapi16_file_object_set_user_name(o, uapi16_file_object_user_name(o)), 0);
+        check_str(uapi16_file_object_user_name(o), "user");
+        check_eq(uapi16_file_object_set_group_name(o, "group"), 0);
+        check_eq(uapi16_file_object_set_group_name(o, uapi16_file_object_group_name(o)), 0);
+        check_str(uapi16_file_object_group_name(o), "group");
+        check_eq(uapi16_file_object_set_fs_label(o, "label"), 0);
+        check_eq(uapi16_file_object_set_fs_label(o, uapi16_file_object_fs_label(o)), 0);
+        check_str(uapi16_file_object_fs_label(o), "label");
+        check_eq(uapi16_file_object_set_user_xattrs(o), 0);
+        check_eq(uapi16_file_object_add_user_xattr(o, "k", "value", 5), 0);
+        check_eq(uapi16_file_object_user_xattr(o, 0, &name, &bytes, &size), 0);
+        check_eq(uapi16_file_object_add_user_xattr(o, name, (const char *) bytes + 1, size - 1), 0);
+        check_eq(uapi16_file_object_user_xattr(o, 0, &name, &bytes, &size), 0);
+        check_str(name, "k");
+        check_same(bytes, size, "alue", 4);
+        check_eq(uapi16_file_object_set_target(o, "target", 6), 0);
+        bytes = uapi16_file_object_literal(o, &size);
+        check_eq(uapi16_file_object_set_target(o, (const char *) bytes + 1, size - 1), 0);
+        bytes = uapi16_file_object_literal(o, &size);
+        check_same(bytes, size, "arget", 5);
+
+        check_eq(uapi16_contents_object_set_file(c, uapi16_contents_object_file(c), NULL), 0);
+        check_str(uapi16_contents_object_file(c), "blobs/1");
+        check_eq(uapi16_contents_object_set_url(c, "https://example.com/"), 0);
+        check_eq(uapi16_contents_object_set_url(c, uapi16_contents_object_url(c)), 0);
+        check_str(uapi16_contents_object_url(c), "https://example.com/");
+        check_eq(uapi16_contents_object_set_encoding(c, "gzip"), 0);
+        check_eq(uapi16_contents_object_set_encoding(c, uapi16_contents_object_encoding(c)), 0);
+        check_str(uapi16_contents_object_encoding(c), "gzip");
+        check_eq(uapi16_contents_object_add_http_header(c, "Accept", "*/*"), 0);
+        check_eq(uapi16_contents_object_http_header(c, 0, &name, &value), 0);
+        check_eq(uapi16_contents_object_add_http_header(c, name, value), 0);
+        check_eq(uapi16_contents_object_http_header(c, 1, &name, &value), 0);
+        check_str(name, "Accept");
+        check_str(value, "*/*");
+        check_eq(uapi16_contents_object_set_literal(c, "literal", 7), 0);
+        bytes = uapi16_contents_object_literal(c, &size);
+        check_eq(uapi16_contents_object_set_literal(c, (const char *) bytes + 1, size - 1), 0);
+        bytes = uapi16_contents_object_literal(c, &size);
+        check_same(bytes, size, "iteral", 6);
+
+        check_eq(uapi16_signature_new("openpgp", &s), 0);
+        check_eq(uapi16_signature_set_key(s, "key", 3), 0);
+        bytes = uapi16_signature_key(s, &size);
+        check_eq(uapi16_signature_set_key(s, (const char *) bytes + 1, size - 1), 0);
+        bytes = uapi16_signature_key(s, &size);
+        check_same(bytes, size, "ey", 2);
+        check_eq(uapi16_signature_set_data(s, "data", 4), 0);
+        bytes = uapi16_signature_data(s, &size);
+        check_eq(uapi16_signature_set_data(s, (const char *) bytes + 1, size - 1), 0);
+        bytes = uapi16_signature_data(s, &size);
+        check_same(bytes, size, "ata", 3);
+}
+
 /* The SHA-256 hash of data that comes in pieces. */
 static void test_sha256(void) {
         _cleanup_(uapi16_sha256_freep) uapi16_sha256 *s = make_sha256();
@@ -11483,6 +11555,7 @@ int main(int argc, char *argv[]) {
                 { "validity", test_validity },
                 { "signatures", test_signatures },
                 { "contents objects", test_contents_objects },
+                { "own strings", test_own_strings },
                 { "sha256", test_sha256 },
                 { "data checks", test_data_checks },
                 { "zeros", test_zeros },
