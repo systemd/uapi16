@@ -921,10 +921,13 @@ impl StatedFeatures {
 /// sizes and hashes of the same object follow from also drops those that
 /// a reader filled in when it is set: they are None then. These are the
 /// size and the hash of a file object, and the sizes, the hashes, the
-/// encoding and the source of a contents object. The next reader of the
-/// manifest fills them in again. The contents objects of a file object
-/// fill in again what follows from them when they are set, see
-/// [`FileObject::set_contents`].
+/// encoding and the source of a contents object. A file object fills in
+/// again what follows from its type, its size, its hash and its contents
+/// objects when any of them is set, see [`FileObject::set_contents`].
+/// [`FileObject::retain_features`] takes away a size and a hash that
+/// follow along with their features, and fills in nothing. A contents
+/// object fills them in again once it is set on a file object, and the
+/// next reader of the manifest does.
 ///
 /// `==` of the objects compares these marks too. Equal objects are the
 /// same record, and a writer writes or refuses them alike. An object with a
@@ -1988,8 +1991,20 @@ impl FileObject {
         self.inode_type
     }
 
-    /// Sets `type`.
+    /// Sets `type`, and fills in again what follows from the size, the hash
+    /// and the contents objects, as [`FileObject::set_contents`] does: only
+    /// an object of a type that has data has any of them, see
+    /// [`InodeType::has_data`]. What a reader filled in is dropped first.
     pub fn set_inode_type(&mut self, inode_type: InodeType) {
+        self.drop_filled_in();
+        self.put_inode_type(inode_type);
+        self.fill_in_from_contents();
+    }
+
+    /// Sets `type`, but drops and fills in nothing. A reader does so with
+    /// the type in a record, which it checks and fills in with the rest of
+    /// the object.
+    pub(crate) fn put_inode_type(&mut self, inode_type: InodeType) {
         self.inode_type = inode_type;
         self.state_target();
     }
@@ -2001,8 +2016,20 @@ impl FileObject {
         self.size
     }
 
-    /// Sets `size`, and drops what a reader filled in, see [`FilledIn`].
+    /// Sets `size`, and fills in again what follows from it, from the hash
+    /// and from the contents objects, as [`FileObject::set_contents`] does:
+    /// what a reader filled in is dropped first. None takes away the size
+    /// the object states, and one that follows from the contents objects is
+    /// filled in again then.
     pub fn set_size(&mut self, size: Option<u64>) {
+        self.put_size(size);
+        self.fill_in_from_contents();
+    }
+
+    /// Sets `size` and drops what a reader filled in, but fills in nothing
+    /// again. A reader does so with the size in a record, which it checks
+    /// and fills in with the rest of the object.
+    pub(crate) fn put_size(&mut self, size: Option<u64>) {
         self.drop_filled_in();
         self.size = size;
         self.stated.put(Features::SIZE, size.is_some());
@@ -2013,8 +2040,20 @@ impl FileObject {
         self.sha256
     }
 
-    /// Sets `sha256`, and drops what a reader filled in, see [`FilledIn`].
+    /// Sets `sha256`, and fills in again what follows from it, from the
+    /// size and from the contents objects, as [`FileObject::set_contents`]
+    /// does: what a reader filled in is dropped first. None takes away the
+    /// hash the object states, and one that follows from the contents
+    /// objects is filled in again then.
     pub fn set_sha256(&mut self, sha256: Option<Sha256>) {
+        self.put_sha256(sha256);
+        self.fill_in_from_contents();
+    }
+
+    /// Sets `sha256` and drops what a reader filled in, but fills in
+    /// nothing again. A reader does so with the hash in a record, which it
+    /// checks and fills in with the rest of the object.
+    pub(crate) fn put_sha256(&mut self, sha256: Option<Sha256>) {
         self.drop_filled_in();
         self.sha256 = sha256;
         self.stated.put(Features::SHA256, sha256.is_some());
@@ -2323,14 +2362,16 @@ impl FileObject {
             Field::InodeToken => self.set_inode_token(None),
             Field::Major => self.set_major(None),
             Field::Minor => self.set_minor(None),
+            // A size or a hash that follows from other fields goes with its
+            // feature too, so it is not filled in again.
             Field::Sha256 => {
                 if self.sha256.is_some() {
-                    self.set_sha256(None);
+                    self.put_sha256(None);
                 }
             }
             Field::Size => {
                 if self.size.is_some() {
-                    self.set_size(None);
+                    self.put_size(None);
                 }
             }
             // The other fields are those of a partition, which goes with
@@ -3824,7 +3865,7 @@ mod tests {
         // The same contents objects are no target on any other file.
         for inode_type in [InodeType::Regular, InodeType::Directory] {
             let mut other = link.clone();
-            other.set_inode_type(inode_type);
+            other.put_inode_type(inode_type);
             let before = other.clone();
             other.retain_features(Features::NONE);
             assert_eq!(other, before, "{}", inode_type);
@@ -4304,8 +4345,8 @@ mod tests {
             &[
                 |o| o.set_name(NameBuf::new("g").unwrap()),
                 |o| o.set_inode_type(InodeType::Symlink),
-                |o| o.set_size(None),
-                |o| o.set_sha256(None),
+                |o| o.put_size(None),
+                |o| o.put_sha256(None),
                 |o| o.put_contents(Vec::new()),
                 |o| o.contents_mut()[0].offset = 1,
                 |o| o.set_inode_token(None),

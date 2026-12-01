@@ -1542,7 +1542,9 @@ const char *uapi16_file_object_name(const uapi16_file_object *o);
  * S_IFDIR, S_IFLNK, S_IFIFO, S_IFCHR, S_IFBLK or S_IFSOCK. Only the bits of
  * the file type are read, and bits that are none of these fail with
  * -EINVAL. The root is a directory: S_IFDIR is fine for it, and any other
- * type fails with -EINVAL.
+ * type fails with -EINVAL. A size and a hash that follow from the contents
+ * objects are filled in again then, as a reader fills them in, where the
+ * type has data.
  */
 UAPI16_NODISCARD int uapi16_file_object_set_type(uapi16_file_object *o, uint32_t st_mode);
 
@@ -1620,7 +1622,10 @@ UAPI16_NODISCARD int uapi16_file_object_mtime_nsec(const uapi16_file_object *o, 
 
 /**
  * Sets the size of the data in bytes. For a symbolic link that is the
- * length of its target. UAPI16_SIZE_NONE takes it away.
+ * length of its target. UAPI16_SIZE_NONE takes it away. A size and a hash
+ * that follow from the contents objects are filled in again then, as a
+ * reader fills them in, so a size can stay after UAPI16_SIZE_NONE, though
+ * the object no longer gives it.
  */
 UAPI16_NODISCARD int uapi16_file_object_set_size(uapi16_file_object *o, uint64_t size);
 
@@ -1630,7 +1635,9 @@ UAPI16_NODISCARD int uapi16_file_object_set_size(uapi16_file_object *o, uint64_t
 UAPI16_NODISCARD int uapi16_file_object_size(const uapi16_file_object *o, uint64_t *ret);
 
 /**
- * Sets the SHA-256 hash of the data to the one at `sha256`.
+ * Sets the SHA-256 hash of the data to the one at `sha256`. A size and a
+ * hash that follow from the contents objects are filled in again then, as
+ * a reader fills them in.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_sha256(uapi16_file_object *o,

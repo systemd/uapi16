@@ -9499,7 +9499,10 @@ static void test_contents_objects(void) {
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *c = NULL, *none = NULL;
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *in_file = NULL, *at_url = NULL;
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *literal = NULL, *got = NULL;
+        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *whole = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *part = make_object("part");
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *hashed = make_object("hashed");
+        _cleanup_(uapi16_data_check_freep) uapi16_data_check *data = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *carried = make_object("carried");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *read = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
@@ -9777,6 +9780,31 @@ static void test_contents_objects(void) {
         check_eq(uapi16_contents_object_set_encoding(c, NULL), 0);
         check_eq(uapi16_contents_object_set_encoded_size(c, UAPI16_SIZE_NONE), 0);
         check_eq(uapi16_contents_object_set_original_sha256(c, NULL), 0);
+
+        /* The hash that follows from a contents object stays when the size
+         * is set after the contents objects, and a check holds the data
+         * against it. UAPI16_SIZE_NONE takes away the size the object
+         * states, and the one that follows stays. */
+        check_eq(uapi16_contents_object_new(&whole), 0);
+        check_eq(uapi16_contents_object_set_file(whole, "blobs/hello", &e), 0);
+        check_eq(uapi16_contents_object_set_original_size(whole, 5), 0);
+        check_eq(uapi16_contents_object_set_original_sha256(whole, &hash), 0);
+        check_eq(uapi16_file_object_set_contents(hashed, &whole, 1), 0);
+        check_eq(uapi16_file_object_set_size(hashed, 5), 0);
+        memset(&read_hash, 0, sizeof(read_hash));
+        check_eq(uapi16_file_object_sha256(hashed, &read_hash), 0);
+        check_same(&read_hash, sizeof(read_hash), &hash, sizeof(hash));
+        check_eq(uapi16_data_check_new(hashed, &data), 0);
+        check_eq(uapi16_data_check_update(data, "HELLO", 5, &e), 0);
+        r = uapi16_data_check_finish(data, &number, &e);
+        check_error(r, e, UAPI16_ERROR_HASH_MISMATCH, EBADMSG, "hashed", 0);
+        e = uapi16_error_free(e);
+        data = uapi16_data_check_free(data);
+        check_eq(uapi16_file_object_set_size(hashed, UAPI16_SIZE_NONE), 0);
+        number = 77;
+        check_eq(uapi16_file_object_size(hashed, &number), 0);
+        check_eq(number, 5);
+        check_stated(hashed, features_none());
 
         /* Freeing returns NULL, and takes NULL. */
         check(!uapi16_contents_object_free(NULL));
