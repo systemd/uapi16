@@ -39,16 +39,14 @@ const INVALID_ID: u32 = u32::MAX;
 /// The user and group ID that is -1 as an unsigned 16-bit integer, which
 /// the legacy 16-bit system calls take for no ID.
 const INVALID_ID_16: u32 = u16::MAX as u32;
-/// The schemes a URL can have.
-const URL_SCHEMES: [&str; 2] = ["http://", "https://"];
+/// The symbols the scheme of a URL may have after its first letter,
+/// besides letters and digits, RFC 3986's scheme.
+const URL_SCHEME_SYMBOLS: &[u8] = b"+-.";
 /// The symbols an HTTP field name may have besides letters and digits,
 /// RFC 9110's tchar.
 const TOKEN_SYMBOLS: &[u8] = b"!#$%&'*+-.^_`|~";
 /// What the value of an HTTP header field cannot have.
 const LINE_BREAKS: [char; 2] = ['\r', '\n'];
-/// The encoding that stands for none in HTTP, which a manifest does not
-/// take.
-const IDENTITY_ENCODING: &str = "identity";
 
 /// What a record holds.
 pub(crate) enum DecodedObject {
@@ -952,13 +950,23 @@ impl ContentsObject {
         (self.original_size, self.original_sha256) = (data.original.size, data.original.sha256);
     }
 
-    /// Checks `url` as the URL of the data: an http or an https one.
+    /// Checks `url` as the URL of the data: an absolute URI, as RFC 3986
+    /// has it, which starts with its scheme and a colon. A scheme is a
+    /// letter, and letters, digits, "+", "-" and "." after it. The
+    /// specification has http and https alone, but this takes any scheme,
+    /// so that a URL of another one fails its contents object and not the
+    /// manifest. A consumer refuses it.
     pub(crate) fn check_url(url: &str, subject: Subject<'_>) -> Result<(), Error> {
-        if !URL_SCHEMES.iter().any(|scheme| url.starts_with(scheme)) {
+        let absolute = url.split_once(':').is_some_and(|(scheme, _)| {
+            let mut bytes = scheme.bytes();
+            bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+                && bytes.all(|b| b.is_ascii_alphanumeric() || URL_SCHEME_SYMBOLS.contains(&b))
+        });
+        if !absolute {
             return Err(Error::manifest(
                 Problem::InvalidContents,
                 format!(
-                    "{}: contents URL '{}' is not http or https",
+                    "{}: contents URL '{}' is not an absolute URI",
                     subject,
                     url.escape_debug()
                 ),
@@ -968,12 +976,14 @@ impl ContentsObject {
         Ok(())
     }
 
-    /// Checks `encoding` as the encoding of the data: a content coding of
-    /// HTTP other than the one that stands for none, in lower case. HTTP
-    /// does not tell upper case from lower case, so a reader lowers the case
-    /// of what it reads first.
+    /// Checks `encoding` as the encoding of the data: the name of a content
+    /// coding of HTTP, in lower case. HTTP does not tell upper case from
+    /// lower case, so a reader lowers the case of what it reads first. The
+    /// name of the one that stands for none, identity, is taken too, so
+    /// that it fails its contents object and not the manifest. A consumer
+    /// refuses it.
     pub(crate) fn check_encoding(encoding: &str, subject: Subject<'_>) -> Result<(), Error> {
-        let wrong = if encoding.is_empty() || encoding.eq_ignore_ascii_case(IDENTITY_ENCODING) {
+        let wrong = if encoding.is_empty() {
             "is not permitted"
         } else if encoding.bytes().any(|b| b.is_ascii_uppercase()) {
             "is not in lower case"
@@ -3274,25 +3284,24 @@ mod tests {
                 assert!(agrees.filled_in().contains(Field::EncodedSize), "{}", record);
             }
         }
-        // A contents object with a value a reader refuses: a URL that is
-        // neither http nor https, the encoding that stands for none, a name
-        // that is not one of an HTTP header field, and the name of the root
-        // as the file.
-        let ftp = || ContentsObject::new(ContentsSource::Url("ftp://example.com/x".into()));
+        // A contents object with a value a reader refuses: a URL that is no
+        // absolute URI, an encoding without a name, and a name that is not
+        // one of an HTTP header field.
+        let relative = || ContentsObject::new(ContentsSource::Url("example.com/x".into()));
         let https = || ContentsObject::new(ContentsSource::Url("https://example.com/x".into()));
         for (record, contents, field) in [
             (
-                r#"{"name":"x","contents":[{"url":"ftp://example.com/x","originalSize":5}]}"#,
+                r#"{"name":"x","contents":[{"url":"example.com/x","originalSize":5}]}"#,
                 ContentsObject {
                     original_size: Some(5),
-                    ..ftp()
+                    ..relative()
                 },
                 Field::Url,
             ),
             (
-                r#"{"name":"x","contents":[{"literal":"aGVsbG8=","encoding":"identity","originalSize":5}]}"#,
+                r#"{"name":"x","contents":[{"literal":"aGVsbG8=","encoding":"","originalSize":5}]}"#,
                 ContentsObject {
-                    encoding: Some("identity".into()),
+                    encoding: Some(String::new()),
                     original_size: Some(5),
                     ..literal()
                 },
@@ -3344,6 +3353,45 @@ mod tests {
         assert_eq!((object.size(), object.sha256()), (None, None));
         assert!(object.filled_in().is_empty());
         assert!(object.contents().iter().all(|contents| *contents == one));
+    }
+
+    /// A reader takes a URL of any scheme and the encoding that stands for
+    /// none, which a consumer refuses, and the writer writes them back as
+    /// they were. A URL that is no absolute URI and an encoding without a
+    /// name are refused by both, see refused.jsonl and the tests of the
+    /// writer.
+    #[test]
+    fn takes_any_scheme_and_identity() {
+        for (contents, url, encoding) in [
+            (r#"{"url":"ftp://example.com/x"}"#, Some("ftp://example.com/x"), None),
+            (
+                r#"{"url":"HTTPS://example.com/x"}"#,
+                Some("HTTPS://example.com/x"),
+                None,
+            ),
+            (r#"{"url":"HTTP://example.com/x"}"#, Some("HTTP://example.com/x"), None),
+            (
+                r#"{"url":"Https://example.com/x"}"#,
+                Some("Https://example.com/x"),
+                None,
+            ),
+            (r#"{"url":"file:///srv/x"}"#, Some("file:///srv/x"), None),
+            (r#"{"url":"urn:x-a.b+c:d"}"#, Some("urn:x-a.b+c:d"), None),
+            (r#"{"file":"a","encoding":"identity"}"#, None, Some("identity")),
+            (r#"{"file":"a","encoding":"IDENTITY"}"#, None, Some("identity")),
+            (
+                r#"{"url":"ftp://example.com/x","encoding":"Identity"}"#,
+                Some("ftp://example.com/x"),
+                Some("identity"),
+            ),
+        ] {
+            let record = format!(r#"{{"name":"x","contents":[{}]}}"#, contents);
+            let read = object(&record);
+            assert_eq!(read.contents()[0].url(), url, "{}", record);
+            assert_eq!(read.contents()[0].encoding(), encoding, "{}", record);
+            let written = crate::testing::record(&read);
+            assert_eq!(object(&written), read, "{}", written);
+        }
     }
 
     #[test]

@@ -1209,7 +1209,9 @@ pub enum ContentsSource {
     /// `file`: the data is in this file next to the manifest. It can be one
     /// that belongs to the manifest, which no file object can name.
     File(FilePathBuf),
-    /// `url`: the data is at this http or https URL.
+    /// `url`: the data is at this URL. The specification has http and https
+    /// URLs alone, but a reader and a writer take a URL of any scheme, an
+    /// absolute URI, and a consumer refuses what it can't fetch.
     Url(String),
     /// `literal`: the data is in the manifest, and here.
     Literal(Vec<u8>),
@@ -2093,8 +2095,8 @@ impl FileObject {
     /// does, see [`FilledIn`]: what each contents object says of its own
     /// data, and the size and the hash of the data of the file. Only a
     /// contents object a reader takes gives anything. Where one has a value
-    /// a reader refuses, such as a URL that is neither http nor https, or
-    /// fields that contradict each other, nothing is filled in for it, and
+    /// a reader refuses, such as a URL that is no absolute URI, or fields
+    /// that contradict each other, nothing is filled in for it, and
     /// the size and the hash of the file are not filled in either. What a
     /// reader filled in that no longer follows is dropped, and what the
     /// object states stays. A writer refuses an object whose fields

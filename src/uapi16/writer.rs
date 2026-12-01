@@ -1825,7 +1825,7 @@ mod tests {
                 ..GptPartition::default()
             })
         }
-        let cases: [(Give, Problem, Field); 19] = [
+        let cases: [(Give, Problem, Field); 20] = [
             (
                 |o| o.inode_mut().set_uid(Some(u32::MAX)),
                 Problem::FieldOutOfRange,
@@ -1870,14 +1870,18 @@ mod tests {
             ),
             (|o| o.set_gpt(gpt("x\0")), Problem::InvalidString, Field::GptLabel),
             (|o| o.set_gpt(gpt("a\tb")), Problem::WrongFieldType, Field::GptLabel),
+            // A URL that is no absolute URI and an encoding without a name,
+            // which a reader refuses. A URL of any scheme and the encoding
+            // that stands for none it takes, as a reader does.
             (
-                |o| {
-                    o.put_contents(vec![ContentsObject::new(ContentsSource::Url(
-                        "ftp://example.com/x".into(),
-                    ))])
-                },
+                |o| o.put_contents(vec![ContentsObject::new(ContentsSource::Url("example.com/x".into()))]),
                 Problem::InvalidContents,
                 Field::Url,
+            ),
+            (
+                |o| o.put_contents(vec![encoded("")]),
+                Problem::InvalidContents,
+                Field::Encoding,
             ),
             (
                 |o| o.put_contents(vec![encoded("Identity")]),

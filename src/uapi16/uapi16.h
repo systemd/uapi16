@@ -2157,7 +2157,10 @@ int uapi16_contents_object_file(const uapi16_contents_object *contents,
 
 /**
  * Says that the data is at the URL `url`, in place of the place the object
- * named. A writer takes http and https URLs.
+ * named. The specification has http and https URLs alone, but a writer
+ * takes a URL of any scheme, as a reader does: an absolute URI, a scheme
+ * and a colon in front of what else it has. A consumer refuses what it
+ * can't fetch.
  */
 UAPI16_NODISCARD
 int uapi16_contents_object_set_url(uapi16_contents_object *contents,
@@ -2193,9 +2196,10 @@ int uapi16_contents_object_literal(const uapi16_contents_object *contents,
 
 /**
  * Sets the encoding the data is stored in, an HTTP content coding such as
- * "gzip". A writer takes a name in lower case, but not an empty one or
- * "identity". An `encoding` of NULL takes it away: the data is stored as
- * it is then.
+ * "gzip". A writer takes a name in lower case, but not an empty one. It
+ * takes "identity", which stands for no encoding, as a reader does, and a
+ * consumer refuses it. An `encoding` of NULL takes it away: the data is
+ * stored as it is then.
  */
 UAPI16_NODISCARD
 int uapi16_contents_object_set_encoding(uapi16_contents_object *contents,

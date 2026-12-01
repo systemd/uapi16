@@ -9772,6 +9772,7 @@ static void test_contents_objects(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *hashed = make_object("hashed");
         _cleanup_(uapi16_data_check_freep) uapi16_data_check *data = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *carried = make_object("carried");
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *fetched = make_object("fetched");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *read = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         uapi16_sha256_digest_t hash, original, read_hash = { .bytes = { 0 } };
@@ -10002,25 +10003,39 @@ static void test_contents_objects(void) {
         check(!e);
 
         /* A writer refuses what a reader refuses: header fields without a
-         * URL, a URL that is neither http nor https, an encoding that is
-         * none, data that starts past the end of all of it, and more than
+         * URL, a URL that is no absolute URI, an encoding without a name,
+         * data that starts past the end of all of it, and more than
          * UAPI16_CONTENTS_MAX contents objects. It goes on as if it had not
-         * been given the object. */
+         * been given the object. It takes what a reader takes, a URL of
+         * any scheme and the encoding that stands for none among it, which
+         * a consumer refuses. */
         w = begin_records(o, refused);
         none = make_contents("blobs/1");
         check_eq(uapi16_contents_object_add_http_header(none, "Accept", "*/*"), 0);
         check_eq(uapi16_file_object_set_contents(part), 0);
         check_eq(uapi16_file_object_add_contents(part, &none), 0);
         check_refused(uapi16_writer_file(w, part, &e), &e, "contents", "part", "httpHeaders");
-        check_eq(uapi16_contents_object_set_url(at_url, "ftp://example.com/blob"), 0);
+        check_eq(uapi16_contents_object_set_url(at_url, "example.com/blob"), 0);
         check_eq(uapi16_file_object_set_contents(part), 0);
         check_eq(uapi16_file_object_add_contents(part, &at_url), 0);
         check_refused(uapi16_writer_file(w, part, &e), &e, "contents", "part", "url");
         check_eq(uapi16_contents_object_new(&none), 0);
-        check_eq(uapi16_contents_object_set_encoding(none, "identity"), 0);
+        check_eq(uapi16_contents_object_set_encoding(none, ""), 0);
         check_eq(uapi16_file_object_set_contents(part), 0);
         check_eq(uapi16_file_object_add_contents(part, &none), 0);
         check_refused(uapi16_writer_file(w, part, &e), &e, "contents", "part", "encoding");
+        check_eq(uapi16_contents_object_new(&none), 0);
+        check_eq(uapi16_contents_object_set_url(none, "ftp://example.com/blob"), 0);
+        check_eq(uapi16_contents_object_set_encoding(none, "identity"), 0);
+        check_eq(uapi16_file_object_add_contents(fetched, &none), 0);
+        /* A scheme is a scheme in any case. */
+        check_eq(uapi16_contents_object_new(&none), 0);
+        check_eq(uapi16_contents_object_set_url(none, "HTTP://example.com/blob"), 0);
+        check_eq(uapi16_file_object_add_contents(fetched, &none), 0);
+        check_eq(uapi16_contents_object_new(&none), 0);
+        check_eq(uapi16_contents_object_set_url(none, "Https://example.com/blob"), 0);
+        check_eq(uapi16_file_object_add_contents(fetched, &none), 0);
+        check_eq(uapi16_writer_file(w, fetched, &e), 0);
         check_eq(uapi16_contents_object_new(&none), 0);
         check_eq(uapi16_contents_object_set_original_size(none, 3), 0);
         check_eq(uapi16_contents_object_set_offset(none, 4), 0);
@@ -10042,6 +10057,14 @@ static void test_contents_objects(void) {
         check_eq(uapi16_writer_file(w, part, &e), 0);
         check_eq(uapi16_writer_finish(w, &e), 0);
         check(!e);
+        /* A reader reads back what the writer took, as it was. */
+        reader = uapi16_reader_free(reader);
+        reader = open_reader(refused);
+        check_eq(uapi16_reader_next(reader, &read, &e), UAPI16_READ_FILE);
+        check_same_object(fetched, read);
+        check_eq(uapi16_reader_next(reader, &read, &e), UAPI16_READ_FILE);
+        check_same_object(part, read);
+        check_eq(uapi16_reader_next(reader, &read, &e), UAPI16_READ_END);
 
         /* A setter takes away what the object can do without: a file of
          * NULL the place, NULL the encoding and a hash, UAPI16_SIZE_NONE a

@@ -49,6 +49,7 @@ to wipe.rs runs its tests, wipe::tests, under Miri too.
 - The Rust API and the C API behave the same. A change to what a call
   does goes into both, in the same series.
 - They differ only where the language forces it.
+- The writer takes what the reader takes, and refuses what it refuses.
 
 ## Calls
 
