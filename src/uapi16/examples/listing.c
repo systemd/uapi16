@@ -98,6 +98,8 @@ static int add(uapi16_manifest_writer *writer, const struct record *record,
                 return r;
 
         if (record->sha256) {
+                _cleanup_(uapi16_contents_object_freep)
+                        uapi16_contents_object *contents = NULL;
                 char blob[sizeof("blobs/") + 2 * UAPI16_SHA256_SIZE];
                 uapi16_sha256_digest_t hash;
 
@@ -107,9 +109,16 @@ static int add(uapi16_manifest_writer *writer, const struct record *record,
                 if (r < 0)
                         return r;
                 /* The store has the data under the name of its hash, next to
-                 * the manifest. */
+                 * the manifest. The object keeps a copy of the contents
+                 * object. */
                 snprintf(blob, sizeof(blob), "blobs/%s", record->sha256);
-                r = uapi16_file_object_set_contents_file(o, blob, reterr);
+                r = uapi16_contents_object_new(&contents);
+                if (r < 0)
+                        return r;
+                r = uapi16_contents_object_set_file(contents, blob, reterr);
+                if (r < 0)
+                        return r;
+                r = uapi16_file_object_set_contents(o, &contents, 1);
                 if (r < 0)
                         return r;
         }

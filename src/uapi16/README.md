@@ -83,6 +83,12 @@ builds manifests, reads and writes them record by record, and checks the
 data of the files they list. uapi16.h declares its functions and says
 what each of them does. What holds for all of them is at its top.
 
+Unlike the Rust API, the C library can still break callers within a
+minor version before 1.0: a release can take away a function or change
+how it is called. libuapi16.sym moves such a function to the node of
+that release, so a program that was built against an earlier release
+fails to find it instead of calling it the old way.
+
 examples/ has six programs that use it:
 
 - generate.c writes the manifest of a directory.

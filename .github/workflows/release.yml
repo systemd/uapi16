@@ -292,27 +292,29 @@ jobs:
           echo "the layout is right, with the license files of $(wc -l < "$RUNNER_TEMP/crates") crates"
 
       - name: Check what the shared library exports
-        # Functions and nothing else, all at LIBUAPI16_0.1.0, as many as
-        # 0.1.0 has. GNU ld also lists the node as an absolute symbol of
-        # its name, which is no export.
-        env:
-          EXPORTS: 132
+        # Functions and nothing else, each at the node libuapi16.sym lists
+        # it under, and every function it lists. GNU ld also lists each node
+        # as an absolute symbol of its name, which is no export.
         run: |
           so=$RUNNER_TEMP/unpacked/$NAME/lib/libuapi16.so.$VERSION
           exports=$(nm -D --defined-only --with-symbol-versions "$so" |
-            sed '/ A LIBUAPI16_0\.1\.0$/d')
-          other=$(echo "$exports" | grep -v ' T uapi16_[a-z0-9_]*@@LIBUAPI16_0\.1\.0$' || true)
+            sed '/ A LIBUAPI16_[0-9.]*$/d')
+          other=$(echo "$exports" | grep -v ' T uapi16_[a-z0-9_]*@@LIBUAPI16_[0-9.]*$' || true)
           if [ -n "$other" ]; then
-            echo "::error::$so exports more than functions at LIBUAPI16_0.1.0:"
+            echo "::error::$so exports more than functions:"
             echo "$other"
             exit 1
           fi
-          count=$(echo "$exports" | wc -l)
-          if [ "$count" != "$EXPORTS" ]; then
-            echo "::error::$so exports $count functions and not $EXPORTS"
+          exported=$(echo "$exports" | sed 's/^.* //' | LC_ALL=C sort)
+          listed=$(sed -n '/^LIBUAPI16_[0-9.]* {$/{s/ {$//;h;d;}; /^[[:space:]]*uapi16_[a-z0-9_]*;$/{s/^[[:space:]]*//;s/;$//;G;s/\n/@@/;p;}' \
+            "$GITHUB_WORKSPACE/src/uapi16/libuapi16.sym" | LC_ALL=C sort)
+          if [ "$exported" != "$listed" ]; then
+            echo "::error::$so does not export what libuapi16.sym lists, at its nodes"
+            LC_ALL=C comm -23 <(echo "$listed") <(echo "$exported") | sed 's/^/missing: /'
+            LC_ALL=C comm -13 <(echo "$listed") <(echo "$exported") | sed 's/^/not listed: /'
             exit 1
           fi
-          echo "$count functions at LIBUAPI16_0.1.0"
+          echo "$(echo "$exported" | wc -l) functions at the nodes of libuapi16.sym"
 
       - name: Check the glibc the shared library and fsmanifest need
         # No symbol of a glibc newer than 2.34, and none of GLIBC_PRIVATE.

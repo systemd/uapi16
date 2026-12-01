@@ -1301,6 +1301,13 @@ impl ContentsObject {
         self.http_headers = headers;
     }
 
+    /// Adds a header field to `httpHeaders`, after those it has. The C API
+    /// adds them one at a time.
+    #[cfg(feature = "capi")]
+    pub(crate) fn push_http_header(&mut self, name: String, value: String) {
+        self.http_headers.push((name, value));
+    }
+
     /// `encoding`: the HTTP content coding the data is stored in, in
     /// lower case. None is no encoding.
     pub fn encoding(&self) -> Option<&str> {

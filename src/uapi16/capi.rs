@@ -22,6 +22,10 @@
 //! - Bytes are a pointer and a size. Unless the size is 0, the pointer is
 //!   NULL or valid for the read of that many bytes, which do not change
 //!   during the call.
+//! - A list of objects is a pointer and a count. Unless the count is 0,
+//!   the pointer is NULL or aligned and valid for the read of that many
+//!   pointers, which do not change during the call. Each of them is an
+//!   object, as above.
 //! - A set of features is NULL, or aligned as a uint64_t and valid for the
 //!   read of its size, which is its first 8 bytes. Where that is a size a
 //!   set can have, the set is valid for the read of as many bytes, and for
@@ -38,7 +42,7 @@
 //!   call. One that an object keeps stays open until the object is freed.
 //!
 //! Everything else is checked before it is used: an object, a set, a
-//! string, bytes or a `ret` that is NULL, a `reterr` that points to
+//! string, bytes, a list or a `ret` that is NULL, a `reterr` that points to
 //! anything but NULL, a descriptor that is negative, the size of a set, a
 //! flag, a bit or a number that nothing here knows, a name of a file object
 //! that is not UTF-8 or that is none for another reason, and a name of a
@@ -94,7 +98,7 @@ use crate::name::NamePair;
 use crate::reader::Object as Record;
 use crate::sys::NewFile;
 use crate::{
-    AddFlags, ContentsObject, ContentsSource, DataCheck, DataLocation, ExternalFile, FatSerial, Features, FileObject,
+    AddFlags, ContentsObject, ContentsSource, DataCheck, DataLocation, FatSerial, Features, FileObject,
     FileSystemIdentity, InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter, Mode, Name,
     NameProblem, Order, PinnedDirectory, Reader, RootObject, Sha256, Sha256Context, SignatureObject, Uuid,
     ValidityWindow, Writer,
@@ -419,6 +423,25 @@ type uapi16_inode_token_t = u64;
 // cbindgen writes only the constants that are pub.
 #[allow(unreachable_pub)]
 pub const UAPI16_INODE_TOKEN_NONE: uapi16_inode_token_t = 0;
+
+/// The number that is no size, see uapi16_file_object_set_size() and
+/// uapi16_contents_object_set_encoded_size(). No data is that long.
+#[allow(unreachable_pub)]
+pub const UAPI16_SIZE_NONE: u64 = u64::MAX;
+
+/// A size as a setter takes it, where UAPI16_SIZE_NONE is none.
+fn size_in(size: u64) -> Option<u64> {
+    (size != UAPI16_SIZE_NONE).then_some(size)
+}
+
+/// The most contents objects a writer takes for a file object, see
+/// uapi16_file_object_set_contents().
+// It is for C, and Rust has MAX_CONTENTS, which the assertion below holds it
+// to. rustc 1.85 doesn't count that as a use.
+#[allow(unreachable_pub, dead_code)]
+pub const UAPI16_CONTENTS_MAX: usize = 256;
+
+const _: () = assert!(UAPI16_CONTENTS_MAX == crate::MAX_CONTENTS);
 
 // How many bytes a UUID has, and how many uint64_t that is. cbindgen writes
 // only the constants that are pub, and it takes a number or one name as
@@ -1244,6 +1267,11 @@ impl<'a> Text<'a> {
         self.0.ok_or_else(uapi16_error::misuse)
     }
 
+    /// The string, where NULL is none.
+    fn optional(self) -> Option<Text<'a>> {
+        self.0.map(|text| Text(Some(text)))
+    }
+
     /// The string as text, whatever it is: NULL is the empty string, and
     /// bytes that are not UTF-8 become the replacement character.
     fn lossy(self) -> Cow<'a, str> {
@@ -1420,6 +1448,73 @@ trait Object: Sized {
             }
         });
         reterr.returned(stored)
+    }
+
+    /// What a setter returns that changes the object `o` points to with
+    /// `set`: 0, or a negative errno. NULL is no object.
+    ///
+    /// # Safety
+    ///
+    /// `o` is NULL, or an object of a caller that nothing else uses during
+    /// the call.
+    unsafe fn change(o: *mut Self, set: impl FnOnce(&mut Self) -> Result<(), uapi16_error>) -> c_int {
+        // SAFETY: `o` is NULL or an object nothing else uses now, as the
+        // caller says.
+        let object = unsafe { o.as_mut() };
+        ErrorPlace::NONE.returned(object.ok_or_else(uapi16_error::misuse).and_then(set))
+    }
+
+    /// What a getter returns that stores in `ret` what `get` reads of the
+    /// object `o` points to: 0, or a negative errno, for which nothing is
+    /// stored. NULL is no object, and no place to store anything.
+    ///
+    /// # Safety
+    ///
+    /// `o` is NULL, or an object of a caller that nothing changes during
+    /// the call. `ret` is NULL, or valid for the write of a `T`.
+    unsafe fn read<T>(o: *const Self, ret: *mut T, get: impl FnOnce(&Self) -> Result<T, uapi16_error>) -> c_int {
+        // SAFETY: `o` is NULL or an object nothing changes now, as the
+        // caller says.
+        let object = unsafe { o.as_ref() };
+        // SAFETY: `ret` is NULL or valid for the write of a `T`, as the
+        // caller says.
+        let ret = unsafe { Place::new(ret) };
+        let got = match (object, ret.needed()) {
+            (Some(object), Ok(ret)) => get(object).map(|value| ret.store(value)),
+            _ => Err(uapi16_error::misuse()),
+        };
+        ErrorPlace::NONE.returned(got)
+    }
+
+    /// The `count` objects at `list` of a caller, in their order. Where
+    /// `count` is 0 there are none, and `list` is not looked at. NULL is no
+    /// list, as is a count of pointers that nothing in memory has, and NULL
+    /// in a list is no object.
+    ///
+    /// # Safety
+    ///
+    /// Unless `count` is 0 or more pointers than isize::MAX bytes hold,
+    /// `list` is NULL or aligned and valid for the read of `count` pointers,
+    /// which do not change during the call. Each of them is NULL or an
+    /// object that nothing changes for `'a`.
+    unsafe fn list<'a>(list: *const *mut Self, count: usize) -> Result<Vec<&'a Self>, uapi16_error> {
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        if list.is_null() || count > isize::MAX as usize / size_of::<*mut Self>() {
+            return Err(uapi16_error::misuse());
+        }
+        // SAFETY: `count` is not 0, its pointers are no more bytes than
+        // isize::MAX, and `list` is not NULL, so it is aligned and valid for
+        // the read of `count` pointers that do not change during the call,
+        // as the caller says.
+        let pointers = unsafe { slice::from_raw_parts(list, count) };
+        let objects = pointers.iter().map(|&object| {
+            // SAFETY: each pointer is NULL or an object that nothing changes
+            // for `'a`, as the caller says.
+            unsafe { object.as_ref() }.ok_or_else(uapi16_error::misuse)
+        });
+        objects.collect()
     }
 }
 
@@ -2328,10 +2423,6 @@ struct Texts {
     user_name: OnceBox<Option<CString>>,
     group_name: OnceBox<Option<CString>>,
     fs_label: OnceBox<Option<CString>>,
-    /// The name of the file the data is in, where that is another one than
-    /// the object's own. It is handed out only while the object names that
-    /// file, and made again once it names another one.
-    contents_file: OnceBox<Option<CString>>,
     /// The names of the extended attributes, in their order.
     xattr_names: OnceBox<Box<[CString]>>,
 }
@@ -2364,7 +2455,8 @@ impl Texts {
 /// are none of, where the features of the manifest say so. A writer leaves
 /// these out again.
 ///
-/// The object keeps a copy of every string and of all bytes it is given.
+/// The object keeps a copy of every string, of all bytes and of every
+/// contents object it is given.
 #[derive(Debug)]
 struct uapi16_file_object {
     /// What the object says of the file. The root is here as well, under
@@ -2803,35 +2895,29 @@ impl uapi16_file_object {
         Ok(())
     }
 
-    /// What uapi16_file_object_set_contents_file() does. The empty name is
-    /// that of the root, which is no file next to a manifest.
-    fn set_contents_file(&mut self, file: Text<'_>) -> Result<(), uapi16_error> {
-        let file = Name::of_text(file)?;
-        if file.is_root() {
-            return Err(uapi16_error::bad_name(NameProblem::Empty));
-        }
-        let file = ContentsSource::File(file.to_owned());
-        self.file_mut()?.set_contents(vec![ContentsObject::new(file)]);
-        self.texts.contents_file.reset();
+    /// What uapi16_file_object_set_contents() does: copies of the contents
+    /// objects `contents`, in their order. What a call is given is checked
+    /// first, then the process of the object and those of the contents
+    /// objects.
+    fn set_contents(&mut self, contents: &[&uapi16_contents_object]) -> Result<(), uapi16_error> {
+        self.process.check()?;
+        let contents = contents.iter().map(|object| object.contents().cloned());
+        self.object.set_contents(contents.collect::<Result<_, _>>()?);
         Ok(())
     }
 
-    /// The file the data of the object is in and where the data starts in
-    /// it, where that is another file than the one of its own name.
-    fn other_file(&self) -> Option<ExternalFile<'_>> {
-        match self.object.data_location() {
-            Ok(DataLocation::External(file)) if file.name() != self.object.name() => Some(file),
-            _ => None,
-        }
+    /// What uapi16_file_object_contents() does.
+    fn contents_count(&self) -> Result<usize, uapi16_error> {
+        Ok(self.file()?.contents().len())
     }
 
-    /// What uapi16_file_object_contents_file() does: the name of that file,
-    /// as a string of the object, and where the data starts in it.
-    fn contents_file(&self) -> Result<(*const c_char, u64), uapi16_error> {
+    /// What uapi16_file_object_contents_object() does: a copy of contents
+    /// object number `i`.
+    fn contents_object(&self, i: usize) -> Result<uapi16_contents_object, uapi16_error> {
+        // What a call is given comes first, then the process.
+        let contents = self.object.contents().get(i).ok_or_else(uapi16_error::misuse)?;
         self.process.check()?;
-        let file = self.other_file().ok_or_else(uapi16_error::absent)?;
-        let name = Texts::optional(&self.texts.contents_file, Some(file.name().as_str()));
-        Ok((name, file.offset()))
+        Ok(uapi16_contents_object::of(contents.clone()))
     }
 
     /// What uapi16_file_object_data_location() does: where the data is.
@@ -2937,6 +3023,178 @@ impl uapi16_file_object {
             self.object.check_validity(now_usec)?;
         }
         Ok(())
+    }
+}
+
+/// The strings of a contents object as C takes them, made when a caller
+/// first asks for them, as those of a file object are, see [`Texts`].
+#[derive(Debug, Default)]
+struct ContentsTexts {
+    file: OnceBox<Option<CString>>,
+    url: OnceBox<Option<CString>>,
+    encoding: OnceBox<Option<CString>>,
+    /// The names and the values of the header fields, in their order.
+    http_headers: OnceBox<Box<[(CString, CString)]>>,
+}
+
+/// A contents object: one place the data of a file object can be taken
+/// from, and how the data is stored there. Made by
+/// uapi16_contents_object_new() and by uapi16_file_object_contents_object(),
+/// and freed by uapi16_contents_object_free().
+///
+/// It names one place at most: a file next to the manifest, a URL, or the
+/// data itself, which the manifest carries as a literal. One that names
+/// none has the data in the file of the file object's own name next to the
+/// manifest. The data can be stored in an encoding, such as gzip. The
+/// encoded size and hash are those of the data as it is stored, and the
+/// original ones those of all of the decoded data. The data of the file
+/// object is the part of the decoded data that starts at the offset.
+///
+/// A setter stores what it is given and checks the call alone, as a setter
+/// of a file object does, and a writer checks the contents objects with the
+/// file object they belong to. A getter of a number that the object does
+/// not have fails with -ENODATA and stores nothing, and a getter of a
+/// string returns NULL for it. What a reader filled in reads like any other
+/// value: the sizes and the hashes that follow from other fields. A setter
+/// of the place, the encoding, a size or a hash takes those away, as they
+/// may no longer follow. A setter says what takes its field away, where the
+/// object can do without it.
+///
+/// The object keeps a copy of every string and of all bytes it is given.
+#[derive(Debug)]
+struct uapi16_contents_object {
+    contents: ContentsObject,
+    texts: ContentsTexts,
+    process: Process,
+}
+
+impl Object for uapi16_contents_object {}
+
+impl uapi16_contents_object {
+    /// The object of this process for the contents object `contents`.
+    fn of(contents: ContentsObject) -> uapi16_contents_object {
+        uapi16_contents_object {
+            contents,
+            texts: ContentsTexts::default(),
+            process: Process::current(),
+        }
+    }
+
+    /// The contents object, to change it, in the process that made the
+    /// object.
+    fn contents_mut(&mut self) -> Result<&mut ContentsObject, uapi16_error> {
+        self.process.check()?;
+        Ok(&mut self.contents)
+    }
+
+    /// The contents object, in the process that made the object.
+    fn contents(&self) -> Result<&ContentsObject, uapi16_error> {
+        self.process.check()?;
+        Ok(&self.contents)
+    }
+
+    /// Makes `source` the place the object names, in place of the one it
+    /// named. The strings of that one go with it.
+    fn set_source(&mut self, source: ContentsSource) -> Result<(), uapi16_error> {
+        self.contents_mut()?.set_source(source);
+        self.texts.file.reset();
+        self.texts.url.reset();
+        Ok(())
+    }
+
+    /// What uapi16_contents_object_set_file() does. NULL names no place,
+    /// and the empty name is that of the root, which is no file next to a
+    /// manifest.
+    fn set_file(&mut self, file: Text<'_>) -> Result<(), uapi16_error> {
+        let Some(file) = file.optional() else {
+            return self.set_source(ContentsSource::Implied);
+        };
+        let file = Name::of_text(file)?;
+        if file.is_root() {
+            return Err(uapi16_error::bad_name(NameProblem::Empty));
+        }
+        self.set_source(ContentsSource::File(file.to_owned()))
+    }
+
+    /// What uapi16_contents_object_file() does.
+    fn file(&self) -> *const c_char {
+        Texts::optional(&self.texts.file, self.contents.file().map(Name::as_str))
+    }
+
+    /// What uapi16_contents_object_set_url() does.
+    fn set_url(&mut self, url: Text<'_>) -> Result<(), uapi16_error> {
+        let url = uapi16_file_object::text(url)?;
+        self.set_source(ContentsSource::Url(url))
+    }
+
+    /// What uapi16_contents_object_url() does.
+    fn url(&self) -> *const c_char {
+        Texts::optional(&self.texts.url, self.contents.url())
+    }
+
+    /// What uapi16_contents_object_set_literal() does.
+    fn set_literal(&mut self, data: Bytes<'_>) -> Result<(), uapi16_error> {
+        let data = data.get()?.to_vec();
+        self.set_source(ContentsSource::Literal(data))
+    }
+
+    /// What uapi16_contents_object_literal() does.
+    fn literal(&self) -> Option<&[u8]> {
+        self.contents.literal()
+    }
+
+    /// What uapi16_contents_object_set_encoding() does: NULL takes the
+    /// encoding away.
+    fn set_encoding(&mut self, encoding: Text<'_>) -> Result<(), uapi16_error> {
+        let encoding = encoding.optional().map(uapi16_file_object::text).transpose()?;
+        self.contents_mut()?.set_encoding(encoding);
+        self.texts.encoding.reset();
+        Ok(())
+    }
+
+    /// What uapi16_contents_object_encoding() does.
+    fn encoding(&self) -> *const c_char {
+        Texts::optional(&self.texts.encoding, self.contents.encoding())
+    }
+
+    /// What uapi16_contents_object_set_http_headers() does.
+    fn set_http_headers(&mut self) -> Result<(), uapi16_error> {
+        self.contents_mut()?.set_http_headers(Vec::new());
+        self.texts.http_headers.reset();
+        Ok(())
+    }
+
+    /// What uapi16_contents_object_add_http_header() does.
+    fn add_http_header(&mut self, name: Text<'_>, value: Text<'_>) -> Result<(), uapi16_error> {
+        let (name, value) = (uapi16_file_object::text(name)?, uapi16_file_object::text(value)?);
+        self.contents_mut()?.push_http_header(name, value);
+        self.texts.http_headers.reset();
+        Ok(())
+    }
+
+    /// What uapi16_contents_object_http_headers() does.
+    fn http_headers(&self) -> Result<usize, uapi16_error> {
+        Ok(self.contents()?.http_headers().len())
+    }
+
+    /// What uapi16_contents_object_http_header() does: the name and the
+    /// value of header field number `i`. The header fields are copied once
+    /// for all of them.
+    fn http_header(&self, i: usize) -> Result<(*const c_char, *const c_char), uapi16_error> {
+        // What a call is given comes first, then the process, and the
+        // strings are made after both.
+        if i >= self.contents.http_headers().len() {
+            return Err(uapi16_error::misuse());
+        }
+        self.process.check()?;
+        let listed = || {
+            let text = |text: &str| CString::new(text).unwrap_or_default();
+            let headers = self.contents.http_headers();
+            headers.map(|(name, value)| (text(name), text(value))).collect()
+        };
+        let headers = self.texts.http_headers.get_or_init(listed);
+        let (name, value) = headers.get(i).ok_or_else(uapi16_error::misuse)?;
+        Ok((name.as_ptr(), value.as_ptr()))
     }
 }
 
@@ -4400,51 +4658,6 @@ unsafe extern "C" fn uapi16_signature_free(s: *mut uapi16_signature) -> *mut uap
     unsafe { uapi16_signature::free(s) }
 }
 
-impl uapi16_file_object {
-    /// What a setter returns that changes the object `o` points to with
-    /// `set`: 0, or a negative errno. NULL is no object.
-    ///
-    /// # Safety
-    ///
-    /// `o` is NULL, or an object of a caller that nothing else uses during
-    /// the call.
-    unsafe fn change(
-        o: *mut uapi16_file_object,
-        set: impl FnOnce(&mut uapi16_file_object) -> Result<(), uapi16_error>,
-    ) -> c_int {
-        // SAFETY: `o` is NULL or an object nothing else uses now, as the
-        // caller says.
-        let object = unsafe { o.as_mut() };
-        ErrorPlace::NONE.returned(object.ok_or_else(uapi16_error::misuse).and_then(set))
-    }
-
-    /// What a getter returns that stores in `ret` what `get` reads of the
-    /// object `o` points to: 0, or a negative errno, for which nothing is
-    /// stored. NULL is no object, and no place to store anything.
-    ///
-    /// # Safety
-    ///
-    /// `o` is NULL, or an object of a caller that nothing changes during
-    /// the call. `ret` is NULL, or valid for the write of a `T`.
-    unsafe fn read<T>(
-        o: *const uapi16_file_object,
-        ret: *mut T,
-        get: impl FnOnce(&uapi16_file_object) -> Result<T, uapi16_error>,
-    ) -> c_int {
-        // SAFETY: `o` is NULL or an object nothing changes now, as the
-        // caller says.
-        let object = unsafe { o.as_ref() };
-        // SAFETY: `ret` is NULL or valid for the write of a `T`, as the
-        // caller says.
-        let ret = unsafe { Place::new(ret) };
-        let got = match (object, ret.needed()) {
-            (Some(object), Ok(ret)) => get(object).map(|value| ret.store(value)),
-            _ => Err(uapi16_error::misuse()),
-        };
-        ErrorPlace::NONE.returned(got)
-    }
-}
-
 /// Makes a file object for the regular file `name` that says nothing else
 /// about it, and stores it in `ret`. `name` is the path of the file below
 /// the root of the tree, as a manifest has it: components separated by
@@ -4683,13 +4896,14 @@ unsafe extern "C" fn uapi16_file_object_mtime_nsec(o: *const uapi16_file_object,
 }
 
 /// Sets the size of the data in bytes. For a symbolic link that is the
-/// length of its target.
+/// length of its target. UAPI16_SIZE_NONE takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_size(o: *mut uapi16_file_object, size: u64) -> c_int {
+    let size = size_in(size);
     // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
     // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.file_mut().map(|file| file.set_size(Some(size)))) }
+    unsafe { uapi16_file_object::change(o, |object| object.file_mut().map(|file| file.set_size(size))) }
 }
 
 /// Stores the size of the data in `ret`, in bytes.
@@ -5000,7 +5214,8 @@ unsafe extern "C" fn uapi16_file_object_dos_attributes(
 /// Sets the target of a symbolic link: the `size` bytes at `target`, which
 /// need not be UTF-8 and which no NUL ends. The manifest carries the target
 /// itself. On a regular file they are the data of the file, which the
-/// manifest carries the same way.
+/// manifest carries the same way. The object has one contents object then,
+/// with the bytes as its literal, in place of those it had.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_target(
@@ -5016,66 +5231,78 @@ unsafe extern "C" fn uapi16_file_object_set_target(
     unsafe { uapi16_file_object::change(o, |object| object.set_target(target)) }
 }
 
-/// Says that the data of the file is in the file `file` next to the
-/// manifest, under another name than its own. `file` is a name as
-/// uapi16_file_object_new() takes one, but for the empty one. A name that is
-/// none fails as it does there. Without this, the data of a regular file is
-/// in the file of its own name next to the manifest.
+/// Sets where the data of the file can be taken from: the `count` contents
+/// objects at `contents`, in their order, in place of those the object had.
+/// A consumer takes the data from one it can use, and
+/// uapi16_file_object_data_location() says which one this library takes.
+/// The call does not change them, and the object keeps a copy of each, so
+/// they can be changed or freed after it. A `count` of 0 takes them all
+/// away, and `contents` is not read then. A writer takes
+/// UAPI16_CONTENTS_MAX of them at most.
+/// Without contents objects, the data of a regular file is in the file of
+/// its own name next to the manifest. What follows from them is filled in
+/// as a reader fills it in, such as the size of the data where a contents
+/// object gives the size of all of it.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_contents_file(
+unsafe extern "C" fn uapi16_file_object_set_contents(
     o: *mut uapi16_file_object,
-    file: *const c_char,
-    reterr: *mut *mut uapi16_error,
+    contents: *const *mut uapi16_contents_object,
+    count: usize,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
-    // nothing else uses during the call.
-    let object = unsafe { o.as_mut() };
-    // SAFETY: by the rules of the caller `file` is NULL or a string that
-    // does not change during the call.
-    let file = unsafe { Text::new(file) };
-    let set = match object {
-        Some(object) if reterr.is_clear() => object.set_contents_file(file),
-        _ => Err(uapi16_error::misuse()),
-    };
-    reterr.returned(set)
+    // SAFETY: by the rules of the caller `contents` is a list of objects:
+    // unless `count` is 0, it is NULL or aligned and valid for the read of
+    // `count` pointers that do not change during the call, and each of them
+    // is NULL or an object that nothing changes during the call.
+    let contents = unsafe { uapi16_contents_object::list(contents, count) };
+    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
+    // else uses during the call.
+    unsafe { uapi16_file_object::change(o, |object| object.set_contents(&contents?)) }
 }
 
-/// The file the data of `o` is in, where that is another file than the one
-/// of its own name, and where the data starts in it. -ENODATA where the
-/// object names no such file. Both `ret_file` and `ret_offset` are needed: a
-/// NULL one fails with -EINVAL.
+/// Stores in `ret_count` how many contents objects the object has. A regular
+/// file without any has its data in the file of its own name next to the
+/// manifest.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_contents_file(
+unsafe extern "C" fn uapi16_file_object_contents(o: *const uapi16_file_object, ret_count: *mut usize) -> c_int {
+    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
+    // changes during the call, and `ret_count` is NULL or valid
+    // for the write of what is stored there.
+    unsafe { uapi16_file_object::read(o, ret_count, uapi16_file_object::contents_count) }
+}
+
+/// Makes a copy of contents object number `i` of `o`, counting from 0 in
+/// their order, and stores it in `ret`. A change of the copy does not
+/// change `o`. An `i` that is not below the count of
+/// uapi16_file_object_contents() fails with -EINVAL.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_contents_object(
     o: *const uapi16_file_object,
-    ret_file: *mut *const c_char,
-    ret_offset: *mut u64,
+    i: usize,
+    ret: *mut *mut uapi16_contents_object,
 ) -> c_int {
     // SAFETY: by the rules of the caller `o` is NULL or an object that
     // nothing changes during the call.
     let object = unsafe { o.as_ref() };
-    // SAFETY: by the rules of the caller `ret_file` and `ret_offset` are
-    // NULL or valid for the write of a pointer and of a number.
-    let (ret_file, ret_offset) = unsafe { (Place::new(ret_file), Place::new(ret_offset)) };
-    let read = match (object, ret_file.needed(), ret_offset.needed()) {
-        (Some(object), Ok(ret_file), Ok(ret_offset)) => object.contents_file().map(|(file, offset)| {
-            ret_file.store(file);
-            ret_offset.store(offset);
-        }),
+    let made = match object {
+        Some(object) if !ret.is_null() => object.contents_object(i),
         _ => Err(uapi16_error::misuse()),
     };
-    ErrorPlace::NONE.returned(read)
+    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
+    // write of a pointer.
+    unsafe { uapi16_contents_object::returned(made, ret, ErrorPlace::NONE) }
 }
 
 /// Where the data of the file is: the bytes of a regular file or the target
-/// of a symbolic link. A literal is taken first. Otherwise the data is in
-/// the file next to the manifest that the object refers to, or in the file
-/// of its own name where it is a regular file and refers to none.
-/// UAPI16_DATA_LOCATION_NONE for an object without data, and for NULL.
+/// of a symbolic link. Only a contents object without an encoding and
+/// without a URL counts. Of those, the first with a literal is taken,
+/// wherever it is, and otherwise the first that names a file next to the
+/// manifest, or no place, which is the file of the object's own name. A
+/// regular file without contents objects has its data in the file of its
+/// own name. UAPI16_DATA_LOCATION_NONE for an object without data, and for
+/// NULL.
 #[no_mangle]
 unsafe extern "C" fn uapi16_file_object_data_location(o: *const uapi16_file_object) -> DataLocationNumber {
     // SAFETY: by the rules of the caller `o` is NULL or an object that
@@ -5238,11 +5465,10 @@ unsafe extern "C" fn uapi16_file_object_stated_features(
 /// Takes away the fields of every feature that is not in the set `s`. So a
 /// caller sets all it knows of a file and keeps what its manifest records.
 /// The name, the type and what belongs to no feature stay. The target of a
-/// symbolic link goes without UAPI16_FEATURE_SYMLINK. The data a manifest
-/// carries of a regular file and the file its data is in belong to no
-/// feature, and stay. An object whose data starts at an offset in a file
-/// reaches to the end of it once its size goes, and a hash that stays no
-/// longer fits.
+/// symbolic link goes without UAPI16_FEATURE_SYMLINK. The contents objects
+/// of a regular file belong to no feature, and stay. An object whose data
+/// starts at an offset in a file reaches to the end of it once its size
+/// goes, and a hash that stays no longer fits.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_retain_features(
@@ -5280,6 +5506,395 @@ unsafe extern "C" fn uapi16_file_object_check_validity(
         _ => Err(uapi16_error::misuse()),
     };
     reterr.returned(checked)
+}
+
+impl uapi16_contents_object {
+    /// What a setter of a size, a hash or the offset returns that stores
+    /// `set` of what it is given in the contents object `c` points to.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Object::change`].
+    unsafe fn put(c: *mut uapi16_contents_object, set: impl FnOnce(&mut ContentsObject)) -> c_int {
+        // SAFETY: `c` is NULL or an object that nothing else uses during the
+        // call, as the caller says.
+        unsafe { uapi16_contents_object::change(c, |object| object.contents_mut().map(set)) }
+    }
+
+    /// A hash as a setter takes it: the one at `sha256`, where NULL is
+    /// none.
+    ///
+    /// # Safety
+    ///
+    /// `sha256` is NULL or valid for the read of a hash.
+    unsafe fn sha256_in(sha256: *const uapi16_sha256_digest_t) -> Option<Sha256> {
+        // SAFETY: `sha256` is NULL or valid for the read of a hash, which is
+        // its bytes, as the caller says.
+        let sha256 = unsafe { sha256.cast::<[u8; UAPI16_SHA256_SIZE]>().as_ref() };
+        sha256.copied().map(Sha256::from)
+    }
+}
+
+/// Makes a contents object that names no place and says nothing else, and
+/// stores it in `ret`: the data is in the file of the file object's own name
+/// next to the manifest, from its start, as it is stored.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_new(ret: *mut *mut uapi16_contents_object) -> c_int {
+    let made = if ret.is_null() {
+        Err(uapi16_error::misuse())
+    } else {
+        Ok(uapi16_contents_object::of(ContentsObject::default()))
+    };
+    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
+    // write of a pointer.
+    unsafe { uapi16_contents_object::returned(made, ret, ErrorPlace::NONE) }
+}
+
+/// Frees a contents object. NULL is fine. Returns NULL.
+#[no_mangle]
+unsafe extern "C" fn uapi16_contents_object_free(c: *mut uapi16_contents_object) -> *mut uapi16_contents_object {
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing uses any more.
+    unsafe { uapi16_contents_object::free(c) }
+}
+
+/// Says that the data is in the file `file` next to the manifest, in place
+/// of the place the object named. `file` is a name as
+/// uapi16_file_object_new() takes one, but for the empty one. A name that is
+/// none fails as it does there. A `file` of NULL names no place: the data
+/// is in the file of the file object's own name then.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_set_file(
+    c: *mut uapi16_contents_object,
+    file: *const c_char,
+    reterr: *mut *mut uapi16_error,
+) -> c_int {
+    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
+    // read and the write of a pointer that nothing else uses now.
+    let reterr = unsafe { ErrorPlace::new(reterr) };
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing else uses during the call.
+    let object = unsafe { c.as_mut() };
+    // SAFETY: by the rules of the caller `file` is NULL or a string that
+    // does not change during the call.
+    let file = unsafe { Text::new(file) };
+    let set = match object {
+        Some(object) if reterr.is_clear() => object.set_file(file),
+        _ => Err(uapi16_error::misuse()),
+    };
+    reterr.returned(set)
+}
+
+/// The file next to the manifest that the data is in, or NULL where the
+/// object names none. The string belongs to the object.
+#[no_mangle]
+unsafe extern "C" fn uapi16_contents_object_file(c: *const uapi16_contents_object) -> *const c_char {
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing changes during the call.
+    let object = unsafe { c.as_ref() };
+    object.map_or(ptr::null(), uapi16_contents_object::file)
+}
+
+/// Says that the data is at the URL `url`, in place of the place the object
+/// named. A writer takes http and https URLs.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_set_url(c: *mut uapi16_contents_object, url: *const c_char) -> c_int {
+    // SAFETY: by the rules of the caller `url` is NULL or a string that does
+    // not change during the call.
+    let url = unsafe { Text::new(url) };
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_contents_object::change(c, |object| object.set_url(url)) }
+}
+
+/// The URL the data is at, or NULL where the object names none. The string
+/// belongs to the object.
+#[no_mangle]
+unsafe extern "C" fn uapi16_contents_object_url(c: *const uapi16_contents_object) -> *const c_char {
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing changes during the call.
+    let object = unsafe { c.as_ref() };
+    object.map_or(ptr::null(), uapi16_contents_object::url)
+}
+
+/// Says that the data is the `size` bytes at `data`, which the manifest
+/// carries itself, in place of the place the object named. The bytes need
+/// not be UTF-8, and no NUL ends them.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_set_literal(
+    c: *mut uapi16_contents_object,
+    data: *const c_void,
+    size: usize,
+) -> c_int {
+    // SAFETY: by the rules of the caller `data` is NULL or valid for the read
+    // of `size` bytes, unless `size` is 0.
+    let data = unsafe { Bytes::new(data, size) };
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_contents_object::change(c, |object| object.set_literal(data)) }
+}
+
+/// The data that the manifest carries itself, and its size in `ret_size`,
+/// unless that is NULL. No NUL ends the bytes. NULL and 0 where the object
+/// names no literal. The bytes belong to the object.
+#[no_mangle]
+unsafe extern "C" fn uapi16_contents_object_literal(
+    c: *const uapi16_contents_object,
+    ret_size: *mut usize,
+) -> *const c_void {
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing changes during the call.
+    let object = unsafe { c.as_ref() };
+    // SAFETY: by the rules of the caller `ret_size` is NULL or valid for
+    // the write of a size.
+    let ret_size = unsafe { Place::new(ret_size) };
+    let literal = object.and_then(uapi16_contents_object::literal);
+    ret_size.store(literal.map_or(0, <[u8]>::len));
+    literal.map_or(ptr::null(), |literal| literal.as_ptr().cast())
+}
+
+/// Sets the encoding the data is stored in, an HTTP content coding such as
+/// "gzip". A writer takes a name in lower case, but not an empty one or
+/// "identity". An `encoding` of NULL takes it away: the data is stored as
+/// it is then.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_set_encoding(
+    c: *mut uapi16_contents_object,
+    encoding: *const c_char,
+) -> c_int {
+    // SAFETY: by the rules of the caller `encoding` is NULL or a string that
+    // does not change during the call.
+    let encoding = unsafe { Text::new(encoding) };
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_contents_object::change(c, |object| object.set_encoding(encoding)) }
+}
+
+/// The encoding the data is stored in, or NULL where it is stored as it is.
+/// The string belongs to the object.
+#[no_mangle]
+unsafe extern "C" fn uapi16_contents_object_encoding(c: *const uapi16_contents_object) -> *const c_char {
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing changes during the call.
+    let object = unsafe { c.as_ref() };
+    object.map_or(ptr::null(), uapi16_contents_object::encoding)
+}
+
+/// Sets the size of the data as it is stored, in bytes. UAPI16_SIZE_NONE
+/// takes it away.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_set_encoded_size(c: *mut uapi16_contents_object, size: u64) -> c_int {
+    let size = size_in(size);
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_contents_object::put(c, |contents| contents.set_encoded_size(size)) }
+}
+
+/// Stores the size of the data as it is stored in `ret`, in bytes.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_encoded_size(c: *const uapi16_contents_object, ret: *mut u64) -> c_int {
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing changes during the call, and `ret` is NULL or valid for the
+    // write of what is stored there.
+    unsafe {
+        uapi16_contents_object::read(c, ret, |object| {
+            object.contents()?.encoded_size().ok_or_else(uapi16_error::absent)
+        })
+    }
+}
+
+/// Sets the SHA-256 hash of the data as it is stored to the one at
+/// `sha256`. A `sha256` of NULL takes it away.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_set_encoded_sha256(
+    c: *mut uapi16_contents_object,
+    sha256: *const uapi16_sha256_digest_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `sha256` is NULL or valid for the
+    // read of a hash.
+    let sha256 = unsafe { uapi16_contents_object::sha256_in(sha256) };
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_contents_object::put(c, |contents| contents.set_encoded_sha256(sha256)) }
+}
+
+/// Stores the SHA-256 hash of the data as it is stored in `ret`.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_encoded_sha256(
+    c: *const uapi16_contents_object,
+    ret: *mut uapi16_sha256_digest_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing changes during the call, and `ret` is NULL or valid for the
+    // write of what is stored there.
+    unsafe {
+        uapi16_contents_object::read(c, ret.cast(), |object| {
+            let sha256 = object.contents()?.encoded_sha256();
+            sha256.map(<[u8; Sha256::SIZE]>::from).ok_or_else(uapi16_error::absent)
+        })
+    }
+}
+
+/// Sets the size of all of the decoded data, in bytes. The data of the file
+/// object can be a part of it. UAPI16_SIZE_NONE takes it away.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_set_original_size(c: *mut uapi16_contents_object, size: u64) -> c_int {
+    let size = size_in(size);
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_contents_object::put(c, |contents| contents.set_original_size(size)) }
+}
+
+/// Stores the size of all of the decoded data in `ret`, in bytes.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_original_size(c: *const uapi16_contents_object, ret: *mut u64) -> c_int {
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing changes during the call, and `ret` is NULL or valid for the
+    // write of what is stored there.
+    unsafe {
+        uapi16_contents_object::read(c, ret, |object| {
+            object.contents()?.original_size().ok_or_else(uapi16_error::absent)
+        })
+    }
+}
+
+/// Sets the SHA-256 hash of all of the decoded data to the one at `sha256`.
+/// A `sha256` of NULL takes it away.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_set_original_sha256(
+    c: *mut uapi16_contents_object,
+    sha256: *const uapi16_sha256_digest_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `sha256` is NULL or valid for the
+    // read of a hash.
+    let sha256 = unsafe { uapi16_contents_object::sha256_in(sha256) };
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_contents_object::put(c, |contents| contents.set_original_sha256(sha256)) }
+}
+
+/// Stores the SHA-256 hash of all of the decoded data in `ret`.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_original_sha256(
+    c: *const uapi16_contents_object,
+    ret: *mut uapi16_sha256_digest_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing changes during the call, and `ret` is NULL or valid for the
+    // write of what is stored there.
+    unsafe {
+        uapi16_contents_object::read(c, ret.cast(), |object| {
+            let sha256 = object.contents()?.original_sha256();
+            sha256.map(<[u8; Sha256::SIZE]>::from).ok_or_else(uapi16_error::absent)
+        })
+    }
+}
+
+/// Sets where the data of the file object starts in the decoded data. 0 is
+/// the start, which is where it starts in an object that was given no
+/// offset.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_set_offset(c: *mut uapi16_contents_object, offset: u64) -> c_int {
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_contents_object::put(c, |contents| contents.set_offset(offset)) }
+}
+
+/// Stores where the data of the file object starts in the decoded data in
+/// `ret`.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_offset(c: *const uapi16_contents_object, ret: *mut u64) -> c_int {
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing changes during the call, and `ret` is NULL or valid for the
+    // write of what is stored there.
+    unsafe { uapi16_contents_object::read(c, ret, |object| Ok(object.contents()?.offset())) }
+}
+
+/// Takes the header fields of the HTTP requests for the data away: the
+/// requests have none, until uapi16_contents_object_add_http_header() adds
+/// one.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_set_http_headers(c: *mut uapi16_contents_object) -> c_int {
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_contents_object::change(c, uapi16_contents_object::set_http_headers) }
+}
+
+/// Adds the header field `name` with the value `value` to the HTTP requests
+/// for the data at the URL. A writer takes header fields only with a URL,
+/// with names that HTTP allows, values without a line break, and no name
+/// twice, whatever its case. It writes them in the order of their names, so
+/// a reader hands them out in that order.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_add_http_header(
+    c: *mut uapi16_contents_object,
+    name: *const c_char,
+    value: *const c_char,
+) -> c_int {
+    // SAFETY: by the rules of the caller `name` and `value` are NULL or
+    // strings that do not change during the call.
+    let (name, value) = unsafe { (Text::new(name), Text::new(value)) };
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_contents_object::change(c, |object| object.add_http_header(name, value)) }
+}
+
+/// Stores in `ret_count` how many header fields the object has for the HTTP
+/// requests for the data.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_http_headers(
+    c: *const uapi16_contents_object,
+    ret_count: *mut usize,
+) -> c_int {
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing changes during the call, and `ret_count` is NULL or valid for
+    // the write of what is stored there.
+    unsafe { uapi16_contents_object::read(c, ret_count, uapi16_contents_object::http_headers) }
+}
+
+/// Stores the name and the value of header field number `i`, counting from
+/// 0 in their order. Either can be NULL. An `i` that is not below the count
+/// of uapi16_contents_object_http_headers() fails with -EINVAL. The strings
+/// belong to the object and live until it is changed or freed.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_contents_object_http_header(
+    c: *const uapi16_contents_object,
+    i: usize,
+    ret_name: *mut *const c_char,
+    ret_value: *mut *const c_char,
+) -> c_int {
+    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // nothing changes during the call.
+    let object = unsafe { c.as_ref() };
+    // SAFETY: by the rules of the caller each of the two is NULL or valid
+    // for the write of what is stored there.
+    let (ret_name, ret_value) = unsafe { (Place::new(ret_name), Place::new(ret_value)) };
+    let got = object
+        .ok_or_else(uapi16_error::misuse)
+        .and_then(|object| object.http_header(i));
+    ErrorPlace::NONE.returned(got.map(|(name, value)| {
+        ret_name.store(name);
+        ret_value.store(value);
+    }))
 }
 
 /// Makes a directory from the descriptor `dir_fd`, which may be opened with
@@ -5992,6 +6607,13 @@ mod tests {
     /// A file object of the C API with the name `name`.
     fn object(name: &CStr) -> uapi16_file_object {
         uapi16_file_object::new(text(name)).unwrap()
+    }
+
+    /// A contents object of the C API that names the file `file`.
+    fn in_file(file: &CStr) -> uapi16_contents_object {
+        let mut contents = uapi16_contents_object::of(ContentsObject::default());
+        contents.set_file(text(file)).unwrap();
+        contents
     }
 
     /// The numbers of the enums, which never change: C callers are built
@@ -7070,30 +7692,44 @@ mod tests {
         o.set_dos_attributes(0x02 | 0x20 | 0x01, 0x20 | 0x04).unwrap();
         assert_eq!(o.dos_attributes().unwrap(), (0x02 | 0x20, 0x20));
 
-        // Where the data is. An object that refers to another file names
-        // it, with a string of its own that stays until it refers to
-        // another one.
+        // Where the data is. A regular file without contents objects has
+        // it in the file of its own name. The object keeps copies of the
+        // contents objects it is given, in their order, and hands out
+        // copies of them.
         assert_eq!(o.data_location(), uapi16_data_location_t::UAPI16_DATA_LOCATION_EXTERNAL);
         assert_eq!(o.literal(), None);
-        absent(o.contents_file().unwrap_err());
-        o.set_contents_file(text(c"blobs/1")).unwrap();
+        assert_eq!(o.contents_count().unwrap(), 0);
+        assert_eq!(o.contents_object(0).unwrap_err().errno, libc::EINVAL);
+        let mut part = in_file(c"blobs/1");
+        part.contents_mut().unwrap().set_offset(2);
+        o.set_contents(&[&part, &in_file(c"blobs/2")]).unwrap();
+        part.set_file(text(c"blobs/3")).unwrap();
         assert_eq!(o.data_location(), uapi16_data_location_t::UAPI16_DATA_LOCATION_EXTERNAL);
-        let named = |o: &uapi16_file_object| {
-            let (file, offset) = o.contents_file().unwrap();
-            // SAFETY: the name is a string of the object, which is not
-            // changed while this reads it.
-            (unsafe { CStr::from_ptr(file) }.to_owned(), offset)
+        assert_eq!(o.contents_count().unwrap(), 2);
+        let named = |o: &uapi16_file_object, i| {
+            let contents = o.contents_object(i).unwrap();
+            // SAFETY: the name is a string of the contents object, which is
+            // not changed while this reads it.
+            let file = unsafe { CStr::from_ptr(contents.file()) }.to_owned();
+            (file, contents.contents().unwrap().offset())
         };
-        assert_eq!(named(&o), (c"blobs/1".to_owned(), 0));
-        assert_eq!(o.contents_file().unwrap().0, o.contents_file().unwrap().0);
-        o.set_contents_file(text(c"blobs/2")).unwrap();
-        assert_eq!(named(&o), (c"blobs/2".to_owned(), 0));
-        // The file of its own name is no other file.
-        let own = CString::new(o.object.name().as_str()).unwrap();
-        o.set_contents_file(text(&own)).unwrap();
-        absent(o.contents_file().unwrap_err());
-        o.set_contents_file(text(c"blobs/1")).unwrap();
-        let empty = o.set_contents_file(text(c"")).unwrap_err();
+        assert_eq!(named(&o, 0), (c"blobs/1".to_owned(), 2));
+        assert_eq!(named(&o, 1), (c"blobs/2".to_owned(), 0));
+        assert_eq!(o.contents_object(2).unwrap_err().errno, libc::EINVAL);
+        // The strings of a contents object stay until it names another
+        // place.
+        let mut copy = o.contents_object(0).unwrap();
+        assert_eq!(copy.file(), copy.file());
+        assert!(copy.url().is_null());
+        copy.set_url(text(c"https://example.com/1")).unwrap();
+        assert!(copy.file().is_null());
+        // SAFETY: the URL is a string of the contents object, which is not
+        // changed while this reads it.
+        assert_eq!(unsafe { CStr::from_ptr(copy.url()) }, c"https://example.com/1");
+        assert_eq!(named(&o, 0), (c"blobs/1".to_owned(), 2));
+        o.set_contents(&[]).unwrap();
+        assert_eq!(o.contents_count().unwrap(), 0);
+        let empty = copy.set_file(text(c"")).unwrap_err();
         assert_eq!(
             empty.name_problem,
             Some(uapi16_name_problem_t::UAPI16_NAME_PROBLEM_EMPTY)
@@ -7442,7 +8078,7 @@ mod tests {
         o.set_user_xattrs().unwrap();
         o.add_user_xattr(text(c"key"), bytes(b"value")).unwrap();
         o.set_inode_token(4).unwrap();
-        o.set_contents_file(text(c"blobs/1")).unwrap();
+        o.set_contents(&[&in_file(c"blobs/1")]).unwrap();
         let (name, user, group) = (o.name(), o.user_name(), o.group_name());
         assert!(!user.is_null() && !group.is_null());
         assert_eq!(o.user_xattr(0).map(|(name, _, _)| name.is_null()).ok(), Some(false));
@@ -7615,7 +8251,7 @@ mod tests {
         );
         // The file the object refers to.
         let mut blob = object(c"elsewhere");
-        blob.set_contents_file(text(c"blobs/1")).unwrap();
+        blob.set_contents(&[&in_file(c"blobs/1")]).unwrap();
         assert_eq!(read(directory.open_data(&blob).unwrap()), (b"0123456789".to_vec(), 0));
         // A manifest can say how long that file is. A file of another size,
         // shorter or longer, is not the one it means.
@@ -7762,6 +8398,7 @@ mod tests {
         let mut finished = unsafe { options.open(descriptor(&nowhere)) }.unwrap();
         finished.finish().unwrap();
         let mut file = object(c"a");
+        let mut contents = in_file(c"blobs/1");
         let mut sha256 = uapi16_sha256::new();
         let mut check = uapi16_data_check::new(&file).unwrap();
         // SAFETY: as above.
@@ -7771,6 +8408,7 @@ mod tests {
         created.process = elsewhere;
         finished.process = elsewhere;
         file.process = elsewhere;
+        contents.process = elsewhere;
         sha256.process = elsewhere;
         check.process = elsewhere;
         records.process = elsewhere;
@@ -7791,8 +8429,24 @@ mod tests {
         child(file.set_mode(0o644).unwrap_err());
         child(file.set_name(text(c"b")).unwrap_err());
         child(file.user_xattrs().unwrap_err());
-        child(file.contents_file().unwrap_err());
+        child(file.contents_count().unwrap_err());
+        child(file.set_contents(&[]).unwrap_err());
         child(file.check_validity(0).unwrap_err());
+        // A file object of this process takes no contents object of
+        // another one, and a contents object of another one changes and
+        // says nothing. One that is not given what it takes fails for that
+        // first.
+        child(object(c"b").set_contents(&[&in_file(c"c"), &contents]).unwrap_err());
+        child(contents.set_file(text(c"d")).unwrap_err());
+        child(contents.set_url(text(c"https://example.com/")).unwrap_err());
+        child(contents.set_literal(bytes(b"x")).unwrap_err());
+        child(contents.set_encoding(text(c"gzip")).unwrap_err());
+        child(contents.add_http_header(text(c"Accept"), text(c"*/*")).unwrap_err());
+        child(contents.contents().unwrap_err());
+        child(contents.http_headers().unwrap_err());
+        assert_eq!(contents.set_file(text(c"")).unwrap_err().errno, libc::EINVAL);
+        assert_eq!(contents.http_header(0).unwrap_err().errno, libc::EINVAL);
+        assert_eq!(file.contents_object(0).unwrap_err().errno, libc::EINVAL);
         child(uapi16_data_check::new(&file).unwrap_err());
         child(sha256.update(bytes(b"x")).unwrap_err());
         child(sha256.finish().unwrap_err());
@@ -8195,7 +8849,7 @@ mod tests {
             .unwrap();
         full.set_inode_flags(0x20 | 0x10, 0x20).unwrap();
         full.set_dos_attributes(0x02 | 0x20, 0x20).unwrap();
-        full.set_contents_file(text(c"blobs/1")).unwrap();
+        full.set_contents(&[&in_file(c"blobs/1")]).unwrap();
         let mut options = uapi16_manifest_options::new();
         options.set_features(full.stated_features()).unwrap();
         let manifest = tempfile(&out);

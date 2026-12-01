@@ -114,8 +114,9 @@ after_includes = '''
  * - A call that is not valid fails with -EINVAL: one with an object, a set
  *   or a string that is NULL, with no `ret` for an object other than a
  *   report, with a `reterr` that points to anything but NULL, or with a
- *   flag or an order that is unknown. If memory runs out or the library
- *   panics, the process aborts.
+ *   flag or an order that is unknown. A string that is NULL is valid where
+ *   a call says what NULL does: the file and the encoding of a contents
+ *   object. If memory runs out or the library panics, the process aborts.
  *
  * - A call is checked in this order: what it is given first, which fails
  *   with -EINVAL, -E2BIG or -EBADF, then the process it is made in, which
@@ -306,6 +307,11 @@ static inline void uapi16_error_freep(uapi16_error **e) {
 static inline void uapi16_file_object_freep(uapi16_file_object **o) {
         if (*o)
                 *o = uapi16_file_object_free(*o);
+}
+
+static inline void uapi16_contents_object_freep(uapi16_contents_object **c) {
+        if (*c)
+                *c = uapi16_contents_object_free(*c);
 }
 
 static inline void uapi16_writer_freep(uapi16_writer **w) {

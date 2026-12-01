@@ -85,8 +85,9 @@
  * - A call that is not valid fails with -EINVAL: one with an object, a set
  *   or a string that is NULL, with no `ret` for an object other than a
  *   report, with a `reterr` that points to anything but NULL, or with a
- *   flag or an order that is unknown. If memory runs out or the library
- *   panics, the process aborts.
+ *   flag or an order that is unknown. A string that is NULL is valid where
+ *   a call says what NULL does: the file and the encoding of a contents
+ *   object. If memory runs out or the library panics, the process aborts.
  *
  * - A call is checked in this order: what it is given first, which fails
  *   with -EINVAL, -E2BIG or -EBADF, then the process it is made in, which
@@ -150,6 +151,18 @@
 #else
 #  define UAPI16_NODISCARD
 #endif
+
+/**
+ * The number that is no size, see uapi16_file_object_set_size() and
+ * uapi16_contents_object_set_encoded_size(). No data is that long.
+ */
+#define UAPI16_SIZE_NONE UINT64_MAX
+
+/**
+ * The most contents objects a writer takes for a file object, see
+ * uapi16_file_object_set_contents().
+ */
+#define UAPI16_CONTENTS_MAX 256
 
 /**
  * The size of a UUID in bytes: the length of uapi16_uuid_t's bytes.
@@ -757,6 +770,34 @@ typedef uint64_t uapi16_directory_flag_t;
 #endif // __cplusplus
 
 /**
+ * A contents object: one place the data of a file object can be taken
+ * from, and how the data is stored there. Made by
+ * uapi16_contents_object_new() and by uapi16_file_object_contents_object(),
+ * and freed by uapi16_contents_object_free().
+ *
+ * It names one place at most: a file next to the manifest, a URL, or the
+ * data itself, which the manifest carries as a literal. One that names
+ * none has the data in the file of the file object's own name next to the
+ * manifest. The data can be stored in an encoding, such as gzip. The
+ * encoded size and hash are those of the data as it is stored, and the
+ * original ones those of all of the decoded data. The data of the file
+ * object is the part of the decoded data that starts at the offset.
+ *
+ * A setter stores what it is given and checks the call alone, as a setter
+ * of a file object does, and a writer checks the contents objects with the
+ * file object they belong to. A getter of a number that the object does
+ * not have fails with -ENODATA and stores nothing, and a getter of a
+ * string returns NULL for it. What a reader filled in reads like any other
+ * value: the sizes and the hashes that follow from other fields. A setter
+ * of the place, the encoding, a size or a hash takes those away, as they
+ * may no longer follow. A setter says what takes its field away, where the
+ * object can do without it.
+ *
+ * The object keeps a copy of every string and of all bytes it is given.
+ */
+typedef struct uapi16_contents_object uapi16_contents_object;
+
+/**
  * Holds the data of a file object against the size and the hash the
  * object gives, as the data passes. Made by uapi16_data_check_new(), and
  * freed by uapi16_data_check_free().
@@ -803,7 +844,8 @@ typedef struct uapi16_error uapi16_error;
  * are none of, where the features of the manifest say so. A writer leaves
  * these out again.
  *
- * The object keeps a copy of every string and of all bytes it is given.
+ * The object keeps a copy of every string, of all bytes and of every
+ * contents object it is given.
  */
 typedef struct uapi16_file_object uapi16_file_object;
 
@@ -1577,7 +1619,7 @@ UAPI16_NODISCARD int uapi16_file_object_mtime_nsec(const uapi16_file_object *o, 
 
 /**
  * Sets the size of the data in bytes. For a symbolic link that is the
- * length of its target.
+ * length of its target. UAPI16_SIZE_NONE takes it away.
  */
 UAPI16_NODISCARD int uapi16_file_object_set_size(uapi16_file_object *o, uint64_t size);
 
@@ -1748,7 +1790,8 @@ int uapi16_file_object_dos_attributes(const uapi16_file_object *o,
  * Sets the target of a symbolic link: the `size` bytes at `target`, which
  * need not be UTF-8 and which no NUL ends. The manifest carries the target
  * itself. On a regular file they are the data of the file, which the
- * manifest carries the same way.
+ * manifest carries the same way. The object has one contents object then,
+ * with the bytes as its literal, in place of those it had.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_target(uapi16_file_object *o,
@@ -1756,34 +1799,51 @@ int uapi16_file_object_set_target(uapi16_file_object *o,
                                   size_t size);
 
 /**
- * Says that the data of the file is in the file `file` next to the
- * manifest, under another name than its own. `file` is a name as
- * uapi16_file_object_new() takes one, but for the empty one. A name that is
- * none fails as it does there. Without this, the data of a regular file is
- * in the file of its own name next to the manifest.
+ * Sets where the data of the file can be taken from: the `count` contents
+ * objects at `contents`, in their order, in place of those the object had.
+ * A consumer takes the data from one it can use, and
+ * uapi16_file_object_data_location() says which one this library takes.
+ * The call does not change them, and the object keeps a copy of each, so
+ * they can be changed or freed after it. A `count` of 0 takes them all
+ * away, and `contents` is not read then. A writer takes
+ * UAPI16_CONTENTS_MAX of them at most.
+ * Without contents objects, the data of a regular file is in the file of
+ * its own name next to the manifest. What follows from them is filled in
+ * as a reader fills it in, such as the size of the data where a contents
+ * object gives the size of all of it.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_set_contents_file(uapi16_file_object *o,
-                                         const char *file,
-                                         uapi16_error **reterr);
+int uapi16_file_object_set_contents(uapi16_file_object *o,
+                                    uapi16_contents_object *const *contents,
+                                    size_t count);
 
 /**
- * The file the data of `o` is in, where that is another file than the one
- * of its own name, and where the data starts in it. -ENODATA where the
- * object names no such file. Both `ret_file` and `ret_offset` are needed: a
- * NULL one fails with -EINVAL.
+ * Stores in `ret_count` how many contents objects the object has. A regular
+ * file without any has its data in the file of its own name next to the
+ * manifest.
+ */
+UAPI16_NODISCARD int uapi16_file_object_contents(const uapi16_file_object *o, size_t *ret_count);
+
+/**
+ * Makes a copy of contents object number `i` of `o`, counting from 0 in
+ * their order, and stores it in `ret`. A change of the copy does not
+ * change `o`. An `i` that is not below the count of
+ * uapi16_file_object_contents() fails with -EINVAL.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_contents_file(const uapi16_file_object *o,
-                                     const char **ret_file,
-                                     uint64_t *ret_offset);
+int uapi16_file_object_contents_object(const uapi16_file_object *o,
+                                       size_t i,
+                                       uapi16_contents_object **ret);
 
 /**
  * Where the data of the file is: the bytes of a regular file or the target
- * of a symbolic link. A literal is taken first. Otherwise the data is in
- * the file next to the manifest that the object refers to, or in the file
- * of its own name where it is a regular file and refers to none.
- * UAPI16_DATA_LOCATION_NONE for an object without data, and for NULL.
+ * of a symbolic link. Only a contents object without an encoding and
+ * without a URL counts. Of those, the first with a literal is taken,
+ * wherever it is, and otherwise the first that names a file next to the
+ * manifest, or no place, which is the file of the object's own name. A
+ * regular file without contents objects has its data in the file of its
+ * own name. UAPI16_DATA_LOCATION_NONE for an object without data, and for
+ * NULL.
  */
 uapi16_data_location_t uapi16_file_object_data_location(const uapi16_file_object *o);
 
@@ -1851,11 +1911,10 @@ int uapi16_file_object_stated_features(const uapi16_file_object *o,
  * Takes away the fields of every feature that is not in the set `s`. So a
  * caller sets all it knows of a file and keeps what its manifest records.
  * The name, the type and what belongs to no feature stay. The target of a
- * symbolic link goes without UAPI16_FEATURE_SYMLINK. The data a manifest
- * carries of a regular file and the file its data is in belong to no
- * feature, and stay. An object whose data starts at an offset in a file
- * reaches to the end of it once its size goes, and a hash that stays no
- * longer fits.
+ * symbolic link goes without UAPI16_FEATURE_SYMLINK. The contents objects
+ * of a regular file belong to no feature, and stay. An object whose data
+ * starts at an offset in a file reaches to the end of it once its size
+ * goes, and a hash that stays no longer fits.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_retain_features(uapi16_file_object *o,
@@ -1872,6 +1931,193 @@ UAPI16_NODISCARD
 int uapi16_file_object_check_validity(const uapi16_file_object *o,
                                       uint64_t now_usec,
                                       uapi16_error **reterr);
+
+/**
+ * Makes a contents object that names no place and says nothing else, and
+ * stores it in `ret`: the data is in the file of the file object's own name
+ * next to the manifest, from its start, as it is stored.
+ */
+UAPI16_NODISCARD int uapi16_contents_object_new(uapi16_contents_object **ret);
+
+/**
+ * Frees a contents object. NULL is fine. Returns NULL.
+ */
+uapi16_contents_object *uapi16_contents_object_free(uapi16_contents_object *c);
+
+/**
+ * Says that the data is in the file `file` next to the manifest, in place
+ * of the place the object named. `file` is a name as
+ * uapi16_file_object_new() takes one, but for the empty one. A name that is
+ * none fails as it does there. A `file` of NULL names no place: the data
+ * is in the file of the file object's own name then.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_set_file(uapi16_contents_object *c,
+                                    const char *file,
+                                    uapi16_error **reterr);
+
+/**
+ * The file next to the manifest that the data is in, or NULL where the
+ * object names none. The string belongs to the object.
+ */
+const char *uapi16_contents_object_file(const uapi16_contents_object *c);
+
+/**
+ * Says that the data is at the URL `url`, in place of the place the object
+ * named. A writer takes http and https URLs.
+ */
+UAPI16_NODISCARD int uapi16_contents_object_set_url(uapi16_contents_object *c, const char *url);
+
+/**
+ * The URL the data is at, or NULL where the object names none. The string
+ * belongs to the object.
+ */
+const char *uapi16_contents_object_url(const uapi16_contents_object *c);
+
+/**
+ * Says that the data is the `size` bytes at `data`, which the manifest
+ * carries itself, in place of the place the object named. The bytes need
+ * not be UTF-8, and no NUL ends them.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_set_literal(uapi16_contents_object *c,
+                                       const void *data,
+                                       size_t size);
+
+/**
+ * The data that the manifest carries itself, and its size in `ret_size`,
+ * unless that is NULL. No NUL ends the bytes. NULL and 0 where the object
+ * names no literal. The bytes belong to the object.
+ */
+const void *uapi16_contents_object_literal(const uapi16_contents_object *c, size_t *ret_size);
+
+/**
+ * Sets the encoding the data is stored in, an HTTP content coding such as
+ * "gzip". A writer takes a name in lower case, but not an empty one or
+ * "identity". An `encoding` of NULL takes it away: the data is stored as
+ * it is then.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_set_encoding(uapi16_contents_object *c,
+                                        const char *encoding);
+
+/**
+ * The encoding the data is stored in, or NULL where it is stored as it is.
+ * The string belongs to the object.
+ */
+const char *uapi16_contents_object_encoding(const uapi16_contents_object *c);
+
+/**
+ * Sets the size of the data as it is stored, in bytes. UAPI16_SIZE_NONE
+ * takes it away.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_set_encoded_size(uapi16_contents_object *c,
+                                            uint64_t size);
+
+/**
+ * Stores the size of the data as it is stored in `ret`, in bytes.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_encoded_size(const uapi16_contents_object *c,
+                                        uint64_t *ret);
+
+/**
+ * Sets the SHA-256 hash of the data as it is stored to the one at
+ * `sha256`. A `sha256` of NULL takes it away.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_set_encoded_sha256(uapi16_contents_object *c,
+                                              const uapi16_sha256_digest_t *sha256);
+
+/**
+ * Stores the SHA-256 hash of the data as it is stored in `ret`.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_encoded_sha256(const uapi16_contents_object *c,
+                                          uapi16_sha256_digest_t *ret);
+
+/**
+ * Sets the size of all of the decoded data, in bytes. The data of the file
+ * object can be a part of it. UAPI16_SIZE_NONE takes it away.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_set_original_size(uapi16_contents_object *c,
+                                             uint64_t size);
+
+/**
+ * Stores the size of all of the decoded data in `ret`, in bytes.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_original_size(const uapi16_contents_object *c,
+                                         uint64_t *ret);
+
+/**
+ * Sets the SHA-256 hash of all of the decoded data to the one at `sha256`.
+ * A `sha256` of NULL takes it away.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_set_original_sha256(uapi16_contents_object *c,
+                                               const uapi16_sha256_digest_t *sha256);
+
+/**
+ * Stores the SHA-256 hash of all of the decoded data in `ret`.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_original_sha256(const uapi16_contents_object *c,
+                                           uapi16_sha256_digest_t *ret);
+
+/**
+ * Sets where the data of the file object starts in the decoded data. 0 is
+ * the start, which is where it starts in an object that was given no
+ * offset.
+ */
+UAPI16_NODISCARD int uapi16_contents_object_set_offset(uapi16_contents_object *c, uint64_t offset);
+
+/**
+ * Stores where the data of the file object starts in the decoded data in
+ * `ret`.
+ */
+UAPI16_NODISCARD int uapi16_contents_object_offset(const uapi16_contents_object *c, uint64_t *ret);
+
+/**
+ * Takes the header fields of the HTTP requests for the data away: the
+ * requests have none, until uapi16_contents_object_add_http_header() adds
+ * one.
+ */
+UAPI16_NODISCARD int uapi16_contents_object_set_http_headers(uapi16_contents_object *c);
+
+/**
+ * Adds the header field `name` with the value `value` to the HTTP requests
+ * for the data at the URL. A writer takes header fields only with a URL,
+ * with names that HTTP allows, values without a line break, and no name
+ * twice, whatever its case. It writes them in the order of their names, so
+ * a reader hands them out in that order.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_add_http_header(uapi16_contents_object *c,
+                                           const char *name,
+                                           const char *value);
+
+/**
+ * Stores in `ret_count` how many header fields the object has for the HTTP
+ * requests for the data.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_http_headers(const uapi16_contents_object *c,
+                                        size_t *ret_count);
+
+/**
+ * Stores the name and the value of header field number `i`, counting from
+ * 0 in their order. Either can be NULL. An `i` that is not below the count
+ * of uapi16_contents_object_http_headers() fails with -EINVAL. The strings
+ * belong to the object and live until it is changed or freed.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_http_header(const uapi16_contents_object *c,
+                                       size_t i,
+                                       const char **ret_name,
+                                       const char **ret_value);
 
 /**
  * Makes a directory from the descriptor `dir_fd`, which may be opened with
@@ -2289,6 +2535,11 @@ static inline void uapi16_error_freep(uapi16_error **e) {
 static inline void uapi16_file_object_freep(uapi16_file_object **o) {
         if (*o)
                 *o = uapi16_file_object_free(*o);
+}
+
+static inline void uapi16_contents_object_freep(uapi16_contents_object **c) {
+        if (*c)
+                *c = uapi16_contents_object_free(*c);
 }
 
 static inline void uapi16_writer_freep(uapi16_writer **w) {

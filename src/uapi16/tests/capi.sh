@@ -50,22 +50,22 @@ static_libs=$(pkg-config --static --libs uapi16 | sed 's/-luapi16/-l:libuapi16.a
 includedir=$(pkg-config --variable=includedir uapi16 | sed 's/\\ / /g')
 
 # The shared library exports the functions uapi16.h declares, each at the
-# node of the release that added it, and nothing else. So far that is
-# LIBUAPI16_0.1.0 for every function. A node never changes once it is
-# released, so a release that adds functions adds its node here. GNU ld
-# also lists each version node as an absolute symbol of its name, which is
-# no export. lld lists none. Both lists are sorted by their bytes, as the C
-# locale sorts. The exports are sorted again once their nodes are cut off,
-# since "@" sorts after the digits that a longer name can go on with.
+# node of the release that added it or last changed how it is called, and
+# nothing else. libuapi16.sym lists each function under its node. GNU ld also lists each version node as an
+# absolute symbol of its name, which is no export. lld lists none. The
+# lists are sorted by their bytes, as the C locale sorts. The exports are
+# sorted again once their nodes are cut off, since "@" sorts after the
+# digits that a longer name can go on with.
 shared=$libdir/libuapi16.so.0
 [ -e "$shared" ] || fail "$shared is missing"
 declared=$(sed -n '/^static /d; s/^UAPI16_NODISCARD //; s/^[a-z][^(]*[ *]\(uapi16_[a-z0-9_]*\)(.*/\1/p' \
 	"$includedir/uapi16.h" | LC_ALL=C sort)
 exported=$(nm -D --defined-only --with-symbol-versions "$shared" |
 	sed '/ A LIBUAPI16_[0-9.]*$/d; s/^.* //' | LC_ALL=C sort)
+listed=$(sed -n '/^LIBUAPI16_[0-9.]* {$/{s/ {$//;h;d;}; /^[[:space:]]*uapi16_[a-z0-9_]*;$/{s/^[[:space:]]*//;s/;$//;G;s/\n/@@/;p;}' \
+	"$here/../libuapi16.sym" | LC_ALL=C sort)
 [ -n "$declared" ] || fail "$includedir/uapi16.h declares no functions"
-elsewhere=$(echo "$exported" | grep -v '@@LIBUAPI16_0\.1\.0$' || true)
-[ -z "$elsewhere" ] || fail "$shared does not export at LIBUAPI16_0.1.0:" $elsewhere
+[ "$exported" = "$listed" ] || fail "$shared does not export at the nodes of libuapi16.sym:" $exported
 [ "$(echo "$exported" | sed 's/@@.*//' | LC_ALL=C sort)" = "$declared" ] ||
 	fail "$shared does not export what uapi16.h declares:" $exported
 echo "ok symbols ($(echo "$declared" | wc -l))"

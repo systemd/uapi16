@@ -615,6 +615,49 @@ static uapi16_file_object *make_hello(const char *name) {
         return o;
 }
 
+/* A contents object that names the file `file` next to the manifest, and
+ * says nothing else. NULL names none. */
+static uapi16_contents_object *make_contents(const char *file) {
+        uapi16_contents_object *c = NULL;
+
+        check_eq(uapi16_contents_object_new(&c), 0);
+        check(c);
+        if (file)
+                check_eq(uapi16_contents_object_set_file(c, file, NULL), 0);
+        return c;
+}
+
+/* Gives `o` one contents object, which says that the data is in the file
+ * `file` next to the manifest. A name that is none fails as it does for
+ * uapi16_contents_object_set_file(), and leaves `o` as it was. */
+static int set_contents_file(uapi16_file_object *o, const char *file, uapi16_error **reterr) {
+        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *c = make_contents(NULL);
+        int r;
+
+        r = uapi16_contents_object_set_file(c, file, reterr);
+        if (r < 0)
+                return r;
+        return uapi16_file_object_set_contents(o, &c, 1);
+}
+
+/* Checks that the first contents object of `o` says that the data is in
+ * the file `file`, from `offset` on. NULL is no contents object at all. */
+static void check_contents_file(const uapi16_file_object *o, const char *file, uint64_t offset) {
+        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *c = NULL;
+        size_t count = 77;
+        uint64_t got = 77;
+
+        check_eq(uapi16_file_object_contents(o, &count), 0);
+        if (!file) {
+                check_eq(count, 0);
+                return;
+        }
+        check_eq(uapi16_file_object_contents_object(o, 0, &c), 0);
+        check_str(uapi16_contents_object_file(c), file);
+        check_eq(uapi16_contents_object_offset(c, &got), 0);
+        check_eq(got, offset);
+}
+
 /* A writer for the options `o`, which writes nowhere a test looks. */
 static uapi16_manifest_writer *open_writer(const uapi16_manifest_options *o) {
         uapi16_manifest_writer *w = NULL;
@@ -1309,6 +1352,7 @@ static void test_error_places(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *labelled = make_object("labelled");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *linked = make_object("linked");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *first = NULL, *no_object = NULL;
+        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents = make_contents(NULL);
         _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL, *no_signature = NULL;
         _cleanup_(uapi16_directory_freep) uapi16_directory *directory = NULL, *no_directory = NULL;
         _cleanup_(uapi16_data_check_freep) uapi16_data_check *data = NULL;
@@ -1354,7 +1398,7 @@ static void test_error_places(void) {
                 check_eq(uapi16_writer_finish(records, &e), -EINVAL);
                 check_eq(uapi16_file_object_new("new", &no_object, &e), -EINVAL);
                 check_eq(uapi16_file_object_set_name(file, "renamed", &e), -EINVAL);
-                check_eq(uapi16_file_object_set_contents_file(file, "elsewhere", &e), -EINVAL);
+                check_eq(uapi16_contents_object_set_file(contents, "elsewhere", &e), -EINVAL);
                 check_eq(uapi16_file_object_check_validity(file, 0, &e), -EINVAL);
                 check_eq(uapi16_directory_new(tree, UAPI16_DIRECTORY_NONE, &no_directory, &e), -EINVAL);
                 check_eq(uapi16_directory_open_data(directory, linked, &opened, &offset, &e), -EINVAL);
@@ -1391,8 +1435,10 @@ static void test_error_places(void) {
         check_eq(open_descriptors(), before);
 
         /* None changed its object: the file object has its name and its
-         * data where they were, and the check has seen none of the data. */
+         * data where they were, the contents object names no file, and the
+         * check has seen none of the data. */
         check_str(uapi16_file_object_name(file), "file");
+        check(!uapi16_contents_object_file(contents));
         check_eq(uapi16_data_check_update(data, "hello", 5, NULL), 0);
         check_eq(uapi16_data_check_finish(data, &size, NULL), 0);
         check_eq(size, 5);
@@ -1474,6 +1520,7 @@ static void test_names(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *named = make_object("named");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *longest = NULL, *accented = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *no_object = NULL;
+        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents = make_contents("blob");
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         _cleanup_(freep) char *written = NULL;
         size_t written_size;
@@ -1491,7 +1538,7 @@ static void test_names(void) {
 
                 check_eq(uapi16_file_object_new(no, &no_object, NULL), -EINVAL);
                 check_eq(uapi16_file_object_set_name(named, no, NULL), -EINVAL);
-                check_eq(uapi16_file_object_set_contents_file(named, no, NULL), -EINVAL);
+                check_eq(uapi16_contents_object_set_file(contents, no, NULL), -EINVAL);
 
                 r = uapi16_file_object_new(no, &no_object, &e);
                 check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_NAME);
@@ -1504,21 +1551,23 @@ static void test_names(void) {
                 check_eq(uapi16_error_name_problem(e), no_names[i].problem);
                 e = uapi16_error_free(e);
 
-                r = uapi16_file_object_set_contents_file(named, no, &e);
+                r = uapi16_contents_object_set_file(contents, no, &e);
                 check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_NAME);
                 check_eq(uapi16_error_name_problem(e), no_names[i].problem);
                 e = uapi16_error_free(e);
 
                 check(!no_object);
                 check_str(uapi16_file_object_name(named), "named");
+                check_str(uapi16_contents_object_file(contents), "blob");
         }
 
         /* The empty name is the name of the root. No file has its data in
          * a file of that name, which is refused as a name that is empty. */
-        r = uapi16_file_object_set_contents_file(named, "", &e);
+        r = uapi16_contents_object_set_file(contents, "", &e);
         check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_NAME);
         check_eq(uapi16_error_name_problem(e), UAPI16_NAME_PROBLEM_EMPTY);
         e = uapi16_error_free(e);
+        check_str(uapi16_contents_object_file(contents), "blob");
 
         /* The longest name is one, and so is one that is not ASCII. A
          * manifest lists them as they are. */
@@ -1527,7 +1576,7 @@ static void test_names(void) {
         check_str(uapi16_file_object_name(longest), too_long);
         check_eq(uapi16_file_object_new("b/\xc3\xa9", &accented, &e), 0);
         check_str(uapi16_file_object_name(accented), "b/\xc3\xa9");
-        check_eq(uapi16_file_object_set_contents_file(accented, too_long, &e), 0);
+        check_eq(set_contents_file(accented, too_long, &e), 0);
         check_eq(uapi16_manifest_writer_open(o, fd, &w, &e), 0);
         check_eq(uapi16_manifest_writer_add_object(w, longest, &e), 0);
         check_eq(uapi16_manifest_writer_add_object(w, accented, &e), 0);
@@ -3095,6 +3144,8 @@ struct forked {
         uapi16_reader *reader, *signing;
         uapi16_writer *records, *finished_records;
         uapi16_signature *signature;
+        /* A contents object with every field. */
+        uapi16_contents_object *contents;
         uapi16_sha256 *sha, *finished_sha;
         uapi16_data_check *data, *finished_data;
         uapi16_directory *directory;
@@ -3121,6 +3172,7 @@ static void check_child(const struct forked *p) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *no_object = NULL, *object = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *own = NULL;
         _cleanup_(uapi16_signature_freep) uapi16_signature *no_signature = NULL, *signature = NULL;
+        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *no_contents = NULL, *contents = NULL;
         _cleanup_(uapi16_directory_freep) uapi16_directory *no_directory = NULL, *directory = NULL;
         _cleanup_(uapi16_data_check_freep) uapi16_data_check *no_data = NULL, *data = NULL;
         _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = NULL;
@@ -3132,9 +3184,8 @@ static void check_child(const struct forked *p) {
         uint32_t small = 77, stated = 77, set = 77;
         size_t count = 77, size = 77, begun;
         uapi16_file_object *theirs = p->hello;
-        const char *contents_file = NULL;
         uapi16_signature *their_signature = p->signature;
-        const char *name = NULL;
+        const char *name = NULL, *text = NULL;
         const void *value = NULL;
         uapi16_error *e = NULL;
         int r;
@@ -3186,7 +3237,18 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_add_user_xattr(p->file, "k", NULL, 1), -EINVAL);
         check_eq(uapi16_file_object_mode(p->file, NULL), -EINVAL);
         check_eq(uapi16_file_object_set_name(p->file, "a//b", NULL), -EINVAL);
-        check_eq(uapi16_file_object_set_contents_file(p->file, NULL, NULL), -EINVAL);
+        check_eq(uapi16_file_object_set_contents(p->file, NULL, 1), -EINVAL);
+        check_eq(uapi16_file_object_contents(p->file, NULL), -EINVAL);
+        check_eq(uapi16_file_object_contents_object(p->file, 1, &no_contents), -EINVAL);
+        check_eq(uapi16_file_object_contents_object(p->file, 0, NULL), -EINVAL);
+        check_eq(uapi16_contents_object_set_file(p->contents, "a//b", NULL), -EINVAL);
+        check_eq(uapi16_contents_object_set_url(p->contents, NULL), -EINVAL);
+        check_eq(uapi16_contents_object_set_literal(p->contents, NULL, 1), -EINVAL);
+        check_eq(uapi16_contents_object_set_encoding(p->contents, "\xff"), -EINVAL);
+        check_eq(uapi16_contents_object_original_size(p->contents, NULL), -EINVAL);
+        check_eq(uapi16_contents_object_add_http_header(p->contents, "Accept", NULL), -EINVAL);
+        check_eq(uapi16_contents_object_http_header(p->contents, 1, &name, &text), -EINVAL);
+        check(!no_contents && !name && !text);
         check_eq(uapi16_data_check_new(p->file, NULL), -EINVAL);
         check_misuse(uapi16_data_check_update(p->data, NULL, 1, &e), &e, EINVAL);
         check_eq(uapi16_sha256_update(p->sha, NULL, 1), -EINVAL);
@@ -3317,8 +3379,9 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_minor(p->file, &number), -ECHILD);
         check_eq(uapi16_file_object_set_inode_token(p->file, 9), -ECHILD);
         check_eq(uapi16_file_object_inode_token(p->file, &token), -ECHILD);
-        check_eq(uapi16_file_object_contents_file(p->file, &contents_file, &number), -ECHILD);
-        check(!contents_file);
+        check_eq(uapi16_file_object_contents(p->file, &count), -ECHILD);
+        check_eq(uapi16_file_object_contents_object(p->file, 0, &no_contents), -ECHILD);
+        check(!no_contents);
         check_eq(uapi16_file_object_set_user_xattrs(p->file), -ECHILD);
         check_eq(uapi16_file_object_add_user_xattr(p->file, "other", "v", 1), -ECHILD);
         check_eq(uapi16_file_object_user_xattrs(p->file, &count), -ECHILD);
@@ -3329,7 +3392,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_set_dos_attributes(p->file, 0, 0), -ECHILD);
         check_eq(uapi16_file_object_dos_attributes(p->file, &stated, &set), -ECHILD);
         check_eq(uapi16_file_object_set_target(p->file, "other", 5), -ECHILD);
-        check_misuse(uapi16_file_object_set_contents_file(p->file, "other", &e), &e, ECHILD);
+        check_eq(uapi16_file_object_set_contents(p->file, NULL, 0), -ECHILD);
         check_eq(uapi16_file_object_set_fs_label(p->file, "other"), -ECHILD);
         check_eq(uapi16_file_object_set_fs_uuid(p->file, &uuid), -ECHILD);
         check_eq(uapi16_file_object_fs_uuid(p->file, &read_uuid), -ECHILD);
@@ -3348,6 +3411,31 @@ static void check_child(const struct forked *p) {
         check_eq(count, 77);
         check_eq(size, 77);
         check(stated == 77 && set == 77 && !name && !value && hash.bytes[0] == 0 && read_uuid.bytes[0] == 0);
+
+        /* Neither is a contents object. */
+        check_misuse(uapi16_contents_object_set_file(p->contents, "other", &e), &e, ECHILD);
+        check_eq(uapi16_contents_object_set_url(p->contents, "https://example.com/other"), -ECHILD);
+        check_eq(uapi16_contents_object_set_literal(p->contents, "other", 5), -ECHILD);
+        check_eq(uapi16_contents_object_set_encoding(p->contents, "zstd"), -ECHILD);
+        check_eq(uapi16_contents_object_set_encoded_size(p->contents, 9), -ECHILD);
+        check_eq(uapi16_contents_object_encoded_size(p->contents, &number), -ECHILD);
+        check_eq(uapi16_contents_object_set_encoded_sha256(p->contents, &hash), -ECHILD);
+        check_eq(uapi16_contents_object_encoded_sha256(p->contents, &hash), -ECHILD);
+        check_eq(uapi16_contents_object_set_original_size(p->contents, 9), -ECHILD);
+        check_eq(uapi16_contents_object_original_size(p->contents, &number), -ECHILD);
+        check_eq(uapi16_contents_object_set_original_sha256(p->contents, &hash), -ECHILD);
+        check_eq(uapi16_contents_object_original_sha256(p->contents, &hash), -ECHILD);
+        check_eq(uapi16_contents_object_set_offset(p->contents, 9), -ECHILD);
+        check_eq(uapi16_contents_object_offset(p->contents, &number), -ECHILD);
+        check_misuse(uapi16_contents_object_set_file(p->contents, NULL, &e), &e, ECHILD);
+        check_eq(uapi16_contents_object_set_encoding(p->contents, NULL), -ECHILD);
+        check_eq(uapi16_contents_object_set_encoded_size(p->contents, UAPI16_SIZE_NONE), -ECHILD);
+        check_eq(uapi16_contents_object_set_encoded_sha256(p->contents, NULL), -ECHILD);
+        check_eq(uapi16_contents_object_set_http_headers(p->contents), -ECHILD);
+        check_eq(uapi16_contents_object_add_http_header(p->contents, "Accept", "*/*"), -ECHILD);
+        check_eq(uapi16_contents_object_http_headers(p->contents, &count), -ECHILD);
+        check_eq(uapi16_contents_object_http_header(p->contents, 0, &name, &text), -ECHILD);
+        check(number == 77 && count == 77 && !name && !text && hash.bytes[0] == 0);
 
         /* One without a field fails for the process too, and not for the
          * field, and so does the root of a reader. */
@@ -3389,6 +3477,12 @@ static void check_child(const struct forked *p) {
         value = uapi16_signature_key(p->signature, &size);
         check_same(value, size, "key", 3);
         check(!uapi16_signature_data(p->signature, &size));
+        check_eq(size, 0);
+        check_str(uapi16_contents_object_url(p->contents), "https://example.com/blob");
+        check_str(uapi16_contents_object_encoding(p->contents), "gzip");
+        check(!uapi16_contents_object_file(p->contents));
+        size = 77;
+        check(!uapi16_contents_object_literal(p->contents, &size));
         check_eq(size, 0);
         check_str(uapi16_file_object_name(uapi16_reader_root(p->reader)), "");
         check(uapi16_reader_has_feature(p->reader, UAPI16_FEATURE_MODE));
@@ -3467,6 +3561,18 @@ static void check_child(const struct forked *p) {
         check_eq(offset, 0);
         check(!e);
 
+        /* A file object of the child takes a contents object of the child,
+         * and none of the parent, and keeps what it had then. */
+        check_eq(uapi16_contents_object_new(&contents), 0);
+        check_eq(uapi16_contents_object_set_url(contents, "https://example.com/child"), 0);
+        check_eq(uapi16_file_object_set_contents(own, &contents, 1), 0);
+        check_eq(uapi16_file_object_set_contents(own, &p->contents, 1), -ECHILD);
+        count = 77;
+        check_eq(uapi16_file_object_contents(own, &count), 0);
+        check_eq(count, 1);
+        check_eq(uapi16_file_object_contents_object(own, 0, &no_contents), 0);
+        check_str(uapi16_contents_object_url(no_contents), "https://example.com/child");
+
         /* An object of the parent is none for a writer of the child to
          * take either: a file object and a root for a writer, a file
          * object and a signature object for a writer of records, and a
@@ -3517,6 +3623,7 @@ static void check_child(const struct forked *p) {
         check(!uapi16_writer_free(p->records));
         check(!uapi16_writer_free(p->finished_records));
         check(!uapi16_signature_free(p->signature));
+        check(!uapi16_contents_object_free(p->contents));
         check(!uapi16_sha256_free(p->sha));
         check(!uapi16_sha256_free(p->finished_sha));
         check(!uapi16_data_check_free(p->data));
@@ -3561,6 +3668,7 @@ static void test_fork(void) {
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL, *signing = NULL, *written_back = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *records = NULL, *finished_records = NULL;
         _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL, *read_signature = NULL;
+        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents = NULL;
         _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = uapi16_sha256_new();
         _cleanup_(uapi16_sha256_freep) uapi16_sha256 *finished_sha = uapi16_sha256_new();
         _cleanup_(uapi16_data_check_freep) uapi16_data_check *data = NULL, *finished_data = NULL;
@@ -3634,6 +3742,17 @@ static void test_fork(void) {
         check_eq(uapi16_signature_new("openpgp", &signature), 0);
         check_eq(uapi16_signature_set_key(signature, "key", 3), 0);
         records = begin_records(o, written);
+
+        /* A contents object with every field. */
+        check_eq(uapi16_contents_object_new(&contents), 0);
+        check_eq(uapi16_contents_object_set_url(contents, "https://example.com/blob"), 0);
+        check_eq(uapi16_contents_object_set_encoding(contents, "gzip"), 0);
+        check_eq(uapi16_contents_object_set_encoded_size(contents, 3), 0);
+        check_eq(uapi16_contents_object_set_encoded_sha256(contents, &hash), 0);
+        check_eq(uapi16_contents_object_set_original_size(contents, 6), 0);
+        check_eq(uapi16_contents_object_set_original_sha256(contents, &hash), 0);
+        check_eq(uapi16_contents_object_set_offset(contents, 1), 0);
+        check_eq(uapi16_contents_object_add_http_header(contents, "Accept", "*/*"), 0);
         check_eq(uapi16_writer_file(records, hello, &e), 0);
         begun = size_of(written);
         finished_records = begin_records(o, null_fd);
@@ -3668,6 +3787,7 @@ static void test_fork(void) {
                 .records = records,
                 .finished_records = finished_records,
                 .signature = signature,
+                .contents = contents,
                 .sha = sha,
                 .finished_sha = finished_sha,
                 .data = data,
@@ -5308,7 +5428,8 @@ static void test_file_objects(void) {
         uapi16_uuid_t read_uuid = { .bytes = { 0 } };
         char text[] = "copied", bytes[] = { 'b', 0, 'c' };
         const char *name, *user, *group, *label, *xattr_name = NULL;
-        const char *contents_file = NULL, *other_file = NULL;
+        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents = NULL, *first = NULL, *second = NULL;
+        uapi16_contents_object *list[2] = { NULL, NULL };
         uapi16_features_t features = features_none();
         uint64_t number = 77, offset = 77;
         uapi16_inode_token_t token = 77;
@@ -5463,9 +5584,16 @@ static void test_file_objects(void) {
         check_eq(uapi16_file_object_set_size(o, 0), 0);
         check_eq(uapi16_file_object_size(o, &number), 0);
         check_eq(number, 0);
-        check_eq(uapi16_file_object_set_size(o, UINT64_MAX), 0);
+        check_eq(uapi16_file_object_set_size(o, UINT64_MAX - 1), 0);
         check_eq(uapi16_file_object_size(o, &number), 0);
-        check_eq(number, UINT64_MAX);
+        check_eq(number, UINT64_MAX - 1);
+        /* UAPI16_SIZE_NONE takes the size away, and its feature with it. */
+        check_eq(uapi16_file_object_set_size(o, UAPI16_SIZE_NONE), 0);
+        number = 77;
+        check_eq(uapi16_file_object_size(o, &number), -ENODATA);
+        check_eq(number, 77);
+        check_stated(o, WITH(features, UAPI16_FEATURE_MTIME));
+        check_eq(uapi16_file_object_set_size(o, UINT64_MAX - 1), 0);
         check_eq(uapi16_file_object_set_size(NULL, 1), -EINVAL);
         check_eq(uapi16_file_object_size(NULL, &number), -EINVAL);
         check_eq(uapi16_file_object_size(o, NULL), -EINVAL);
@@ -5716,51 +5844,78 @@ static void test_file_objects(void) {
         check_stated(o, features);
 
         /* Where the data is. That of a regular file is in the file of its
-         * name next to the manifest, unless the object refers to another
-         * file. */
-        size = 77;
+         * name next to the manifest, unless a contents object names
+         * another place. */
+        count = size = 77;
         check_eq(uapi16_file_object_data_location(o), UAPI16_DATA_LOCATION_EXTERNAL);
         check(!uapi16_file_object_literal(o, &size));
         check_eq(size, 0);
         check(!uapi16_file_object_literal(o, NULL));
-        check_eq(uapi16_file_object_contents_file(o, &contents_file, &offset), -ENODATA);
-        check(!contents_file);
-        check_eq(offset, 77);
-        check_eq(uapi16_file_object_set_contents_file(o, "blobs/1", &e), 0);
+        check_eq(uapi16_file_object_contents(o, &count), 0);
+        check_eq(count, 0);
+        check_eq(uapi16_file_object_contents_object(o, 0, &contents), -EINVAL);
+        check(!contents);
+        check_eq(set_contents_file(o, "blobs/1", &e), 0);
         check_eq(uapi16_file_object_data_location(o), UAPI16_DATA_LOCATION_EXTERNAL);
         check(!uapi16_file_object_literal(o, &size));
-        check_misuse(uapi16_file_object_set_contents_file(o, NULL, &e), &e, EINVAL);
-        check_misuse(uapi16_file_object_set_contents_file(NULL, "blobs/1", &e), &e, EINVAL);
         check_stated(o, features);
-        /* The object says which file that is, and that the data starts at
-         * its beginning. The name is a string of the object, which stays
-         * until the object refers to another file. Both places are needed,
-         * and a call that fails stores nothing. */
-        check_eq(uapi16_file_object_contents_file(o, &contents_file, &offset), 0);
-        check_str(contents_file, "blobs/1");
-        check_eq(offset, 0);
+        check_contents_file(o, "blobs/1", 0);
+        /* The object keeps copies of the contents objects it is given, in
+         * their order, and leaves those of the caller as they are. */
+        first = make_contents("blobs/2");
+        second = make_contents("blobs/3");
+        check_eq(uapi16_contents_object_set_offset(second, 5), 0);
+        list[0] = first;
+        list[1] = second;
+        check_eq(uapi16_file_object_set_contents(o, list, 2), 0);
+        check_str(uapi16_contents_object_file(first), "blobs/2");
+        check_eq(uapi16_contents_object_set_file(first, "blobs/4", &e), 0);
+        second = uapi16_contents_object_free(second);
+        check_eq(uapi16_file_object_contents(o, &count), 0);
+        check_eq(count, 2);
+        check_contents_file(o, "blobs/2", 0);
+        /* It hands out copies of them, which are the caller's: a change of
+         * one changes no other. */
+        check_eq(uapi16_file_object_contents_object(o, 1, &contents), 0);
+        check_str(uapi16_contents_object_file(contents), "blobs/3");
+        check_eq(uapi16_contents_object_offset(contents, &offset), 0);
+        check_eq(offset, 5);
+        check_eq(uapi16_contents_object_set_offset(contents, 6), 0);
+        contents = uapi16_contents_object_free(contents);
+        check_eq(uapi16_file_object_contents_object(o, 1, &contents), 0);
         offset = 77;
-        check_eq(uapi16_file_object_contents_file(o, &other_file, &offset), 0);
-        check(other_file == contents_file);
-        check_eq(uapi16_file_object_set_contents_file(o, "blobs/2", &e), 0);
-        check_eq(uapi16_file_object_contents_file(o, &contents_file, &offset), 0);
-        check_str(contents_file, "blobs/2");
-        contents_file = NULL;
-        offset = 77;
-        check_eq(uapi16_file_object_contents_file(NULL, &contents_file, &offset), -EINVAL);
-        check_eq(uapi16_file_object_contents_file(o, NULL, &offset), -EINVAL);
-        check_eq(uapi16_file_object_contents_file(o, &contents_file, NULL), -EINVAL);
-        check_eq(uapi16_file_object_contents_file(o, NULL, NULL), -EINVAL);
-        check(!contents_file);
-        check_eq(offset, 77);
-        /* A file of the object's own name is no other file. */
-        check_eq(uapi16_file_object_set_contents_file(o, uapi16_file_object_name(o), &e), 0);
-        check_eq(uapi16_file_object_contents_file(o, &contents_file, &offset), -ENODATA);
-        check_eq(uapi16_file_object_set_contents_file(o, "blobs/1", &e), 0);
-        /* The file stays with any features, as it belongs to none. */
+        check_eq(uapi16_contents_object_offset(contents, &offset), 0);
+        check_eq(offset, 5);
+        contents = uapi16_contents_object_free(contents);
+        /* A call that is not valid changes nothing and stores nothing. */
+        count = 77;
+        list[1] = NULL;
+        check_eq(uapi16_file_object_contents_object(o, 2, &contents), -EINVAL);
+        check_eq(uapi16_file_object_contents_object(o, SIZE_MAX, &contents), -EINVAL);
+        check_eq(uapi16_file_object_contents_object(o, 0, NULL), -EINVAL);
+        check_eq(uapi16_file_object_contents_object(NULL, 0, &contents), -EINVAL);
+        check_eq(uapi16_file_object_contents(NULL, &count), -EINVAL);
+        check_eq(uapi16_file_object_contents(o, NULL), -EINVAL);
+        check_eq(uapi16_file_object_set_contents(NULL, list, 1), -EINVAL);
+        check_eq(uapi16_file_object_set_contents(o, NULL, 1), -EINVAL);
+        check_eq(uapi16_file_object_set_contents(o, list, 2), -EINVAL);
+        check_eq(uapi16_file_object_set_contents(o, list, SIZE_MAX), -EINVAL);
+        check(!contents);
+        check_eq(count, 77);
+        check_eq(uapi16_file_object_contents(o, &count), 0);
+        check_eq(count, 2);
+        check_contents_file(o, "blobs/2", 0);
+        /* A count of 0 takes them all away, and no list is read for it,
+         * NULL or not. */
+        check_eq(uapi16_file_object_set_contents(o, unreadable(), 0), 0);
+        check_eq(uapi16_file_object_contents(o, &count), 0);
+        check_eq(count, 0);
+        check_eq(uapi16_file_object_set_contents(o, NULL, 0), 0);
+        check_eq(set_contents_file(o, "blobs/1", &e), 0);
+        /* The contents objects stay with any features, as they belong to
+         * none. */
         check_eq(retain_features(o, features), 0);
-        check_eq(uapi16_file_object_contents_file(o, &contents_file, &offset), 0);
-        check_str(contents_file, "blobs/1");
+        check_contents_file(o, "blobs/1", 0);
 
         /* The target of a symbolic link is in the manifest: bytes, which
          * need not be text and of which the object keeps a copy. They are
@@ -5769,12 +5924,16 @@ static void test_file_objects(void) {
         check_eq(uapi16_file_object_set_target(o, bytes, sizeof(bytes)), 0);
         memset(bytes, 0, sizeof(bytes));
         check_eq(uapi16_file_object_data_location(o), UAPI16_DATA_LOCATION_LITERAL);
-        /* Data that the manifest carries is in no other file. */
-        contents_file = NULL;
-        offset = 77;
-        check_eq(uapi16_file_object_contents_file(o, &contents_file, &offset), -ENODATA);
-        check(!contents_file);
-        check_eq(offset, 77);
+        /* The target is the one contents object, a literal, in place of
+         * those the object had. Data that the manifest carries is in no
+         * file. */
+        check_eq(uapi16_file_object_contents(o, &count), 0);
+        check_eq(count, 1);
+        check_eq(uapi16_file_object_contents_object(o, 0, &contents), 0);
+        check(!uapi16_contents_object_file(contents));
+        value = uapi16_contents_object_literal(contents, &size);
+        check_same(value, size, target, 3);
+        contents = uapi16_contents_object_free(contents);
         value = uapi16_file_object_literal(o, &size);
         check_same(value, size, target, 3);
         check_eq(uapi16_file_object_set_target(o, target, sizeof(target)), 0);
@@ -5900,11 +6059,10 @@ static void test_retained_features(void) {
         uapi16_uuid_t read_uuid = { .bytes = { 0 } };
         uint32_t small = 77, stated = 77, set = 77;
         uapi16_features_t all;
-        uint64_t number = 77, offset = 77;
+        uint64_t number = 77;
         uapi16_inode_token_t token = 77;
         size_t count = 77, size = 77, text_size;
         const char *name, *user, *group, *label, *xattr = NULL, *again = NULL;
-        const char *contents_file = NULL;
         const void *value = NULL;
         int r;
 
@@ -5921,7 +6079,7 @@ static void test_retained_features(void) {
         check_eq(uapi16_file_object_set_read_only(o, UAPI16_READ_ONLY_NO), 0);
         check_eq(uapi16_file_object_set_inode_flags(o, NODUMP_FL | APPEND_FL, NODUMP_FL), 0);
         check_eq(uapi16_file_object_set_dos_attributes(o, DOS_HIDDEN | DOS_ARCHIVE, DOS_HIDDEN), 0);
-        check_eq(uapi16_file_object_set_contents_file(o, "blobs/1", &e), 0);
+        check_eq(set_contents_file(o, "blobs/1", &e), 0);
         all = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID, UAPI16_FEATURE_GID,
                        UAPI16_FEATURE_USER_NAME, UAPI16_FEATURE_GROUP_NAME, UAPI16_FEATURE_MTIME,
                        UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256, UAPI16_FEATURE_HARDLINK,
@@ -6029,9 +6187,7 @@ static void test_retained_features(void) {
         check_eq(uapi16_file_object_data_location(o), UAPI16_DATA_LOCATION_EXTERNAL);
         /* The file the data of a regular file is in belongs to no feature,
          * and stays. */
-        check_eq(uapi16_file_object_contents_file(o, &contents_file, &offset), 0);
-        check_str(contents_file, "blobs/1");
-        check_eq(offset, 0);
+        check_contents_file(o, "blobs/1", 0);
 
         /* The target of a symbolic link is the field of a feature: it
          * stays with UAPI16_FEATURE_SYMLINK, and goes without it. The link
@@ -6053,17 +6209,12 @@ static void test_retained_features(void) {
         check_str(uapi16_file_object_name(link), "link");
         /* So does the file a symbolic link has its target in: the object
          * names it with the feature, and names none without it. */
-        check_eq(uapi16_file_object_set_contents_file(link, "blobs/target", &e), 0);
+        check_eq(set_contents_file(link, "blobs/target", &e), 0);
         check_stated(link, FEATURES(UAPI16_FEATURE_SYMLINK));
         check_eq(retain_features(link, FEATURES(UAPI16_FEATURE_SYMLINK)), 0);
-        check_eq(uapi16_file_object_contents_file(link, &contents_file, &offset), 0);
-        check_str(contents_file, "blobs/target");
+        check_contents_file(link, "blobs/target", 0);
         check_eq(retain_features(link, FEATURES(UAPI16_FEATURE_MODE)), 0);
-        contents_file = NULL;
-        offset = 77;
-        check_eq(uapi16_file_object_contents_file(link, &contents_file, &offset), -ENODATA);
-        check(!contents_file);
-        check_eq(offset, 77);
+        check_contents_file(link, NULL, 0);
 
         /* Data that the manifest carries for a regular file belongs to no
          * feature, and stays. */
@@ -6195,7 +6346,7 @@ static void test_roots(void) {
                         check_eq(uapi16_file_object_set_target(refused, "target", 6), 0);
                         break;
                 case 3:
-                        check_eq(uapi16_file_object_set_contents_file(refused, "file", NULL), 0);
+                        check_eq(set_contents_file(refused, "file", NULL), 0);
                         break;
                 case 4:
                         check_eq(uapi16_file_object_set_inode_token(refused, 1), 0);
@@ -6460,7 +6611,7 @@ static void test_root_adds(void) {
                         check_eq(uapi16_file_object_set_target(refused, "target", 6), 0);
                         break;
                 case 3:
-                        check_eq(uapi16_file_object_set_contents_file(refused, "file", NULL), 0);
+                        check_eq(set_contents_file(refused, "file", NULL), 0);
                         break;
                 case 4:
                         check_eq(uapi16_file_object_set_inode_token(refused, 1), 0);
@@ -6745,7 +6896,7 @@ static void test_added_objects(void) {
         check_eq(uapi16_file_object_set_user_name(tool, "root"), 0);
         check_eq(uapi16_file_object_set_group_name(tool, "staff"), 0);
         check_eq(uapi16_file_object_set_mtime_nsec(tool, mtime), 0);
-        check_eq(uapi16_file_object_set_contents_file(tool, "blobs/2cf24dba", &e), 0);
+        check_eq(set_contents_file(tool, "blobs/2cf24dba", &e), 0);
         check_eq(uapi16_file_object_set_inode_token(tool, 700), 0);
         check_eq(uapi16_manifest_writer_add_object(w, tool, &e), 0);
 
@@ -8205,14 +8356,77 @@ static void check_same_text(const char *a, const char *b) {
 }
 
 /*
+ * Checks that the contents objects `a` and `b` say the same, through every
+ * getter a contents object has: uapi16_contents_object_file(), _url(),
+ * _literal(), _encoding(), _encoded_size(), _encoded_sha256(),
+ * _original_size(), _original_sha256(), _offset(), _http_headers() and
+ * _http_header(). A getter that fails for one fails the same way for the
+ * other. The header fields can come in another order, as a writer writes
+ * them in the order of their names.
+ */
+static void check_same_contents(const uapi16_contents_object *a, const uapi16_contents_object *b) {
+        uapi16_sha256_digest_t hash_a = { .bytes = { 0 } }, hash_b = { .bytes = { 0 } };
+        uint64_t number_a = 77, number_b = 77;
+        size_t size_a = 77, size_b = 77;
+        const void *bytes_a, *bytes_b;
+        int r;
+
+        check(a && b && a != b);
+        check_same_text(uapi16_contents_object_file(a), uapi16_contents_object_file(b));
+        check_same_text(uapi16_contents_object_url(a), uapi16_contents_object_url(b));
+        bytes_a = uapi16_contents_object_literal(a, &size_a);
+        bytes_b = uapi16_contents_object_literal(b, &size_b);
+        check(!bytes_a == !bytes_b);
+        check_eq(size_a, size_b);
+        if (bytes_a)
+                check_same(bytes_a, size_a, bytes_b, size_b);
+        check_same_text(uapi16_contents_object_encoding(a), uapi16_contents_object_encoding(b));
+        r = uapi16_contents_object_encoded_size(a, &number_a);
+        check_eq(uapi16_contents_object_encoded_size(b, &number_b), r);
+        check_eq(number_a, number_b);
+        r = uapi16_contents_object_encoded_sha256(a, &hash_a);
+        check_eq(uapi16_contents_object_encoded_sha256(b, &hash_b), r);
+        check_same(&hash_a, sizeof(hash_a), &hash_b, sizeof(hash_b));
+        r = uapi16_contents_object_original_size(a, &number_a);
+        check_eq(uapi16_contents_object_original_size(b, &number_b), r);
+        check_eq(number_a, number_b);
+        r = uapi16_contents_object_original_sha256(a, &hash_a);
+        check_eq(uapi16_contents_object_original_sha256(b, &hash_b), r);
+        check_same(&hash_a, sizeof(hash_a), &hash_b, sizeof(hash_b));
+        r = uapi16_contents_object_offset(a, &number_a);
+        check_eq(uapi16_contents_object_offset(b, &number_b), r);
+        check_eq(number_a, number_b);
+        r = uapi16_contents_object_http_headers(a, &size_a);
+        check_eq(uapi16_contents_object_http_headers(b, &size_b), r);
+        check_eq(size_a, size_b);
+        for (size_t i = 0; r == 0 && i < size_a; i++) {
+                const char *name_a = NULL, *value_a = NULL;
+                size_t found = 0;
+
+                check_eq(uapi16_contents_object_http_header(a, i, &name_a, &value_a), 0);
+                for (size_t j = 0; j < size_b; j++) {
+                        const char *name_b = NULL, *value_b = NULL;
+
+                        check_eq(uapi16_contents_object_http_header(b, j, &name_b, &value_b), 0);
+                        if (strcmp(name_a, name_b) == 0) {
+                                check_str(value_a, value_b);
+                                found++;
+                        }
+                }
+                check_eq(found, 1);
+        }
+}
+
+/*
  * Checks that the file objects `a` and `b` say the same, through every
  * getter a file object has: uapi16_file_object_name(), _type(), _mode(),
  * _uid(), _gid(), _user_name(), _group_name(), _mtime_nsec(), _size(),
  * _sha256(), _major(), _minor(), _inode_token(), _user_xattrs(),
  * _user_xattr(), _read_only(), _inode_flags(), _dos_attributes(),
- * _data_location(), _contents_file(), _literal(), _fs_label(),
- * _fs_uuid(), _fat_serial(), _stated_feature() and _check_validity(). A
- * getter that fails for one fails the same way for the other.
+ * _data_location(), _contents(), _contents_object(), _literal(),
+ * _fs_label(), _fs_uuid(), _fat_serial(), _stated_feature() and
+ * _check_validity(), and their contents objects through every getter of
+ * theirs. A getter that fails for one fails the same way for the other.
  */
 static void check_same_object(const uapi16_file_object *a, const uapi16_file_object *b) {
         static const uint64_t times[] = { 0, 15, 25, UINT64_MAX };
@@ -8284,14 +8498,17 @@ static void check_same_object(const uapi16_file_object *a, const uapi16_file_obj
         check_eq(small_a, small_b);
         check_eq(set_a, set_b);
         check_eq(uapi16_file_object_data_location(a), uapi16_file_object_data_location(b));
-        {
-                const char *file_a = NULL, *file_b = NULL;
+        count_a = count_b = 77;
+        r = uapi16_file_object_contents(a, &count_a);
+        check_eq(uapi16_file_object_contents(b, &count_b), r);
+        check_eq(count_a, count_b);
+        for (size_t i = 0; r == 0 && i < count_a; i++) {
+                _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents_a = NULL;
+                _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents_b = NULL;
 
-                number_a = number_b = 77;
-                r = uapi16_file_object_contents_file(a, &file_a, &number_a);
-                check_eq(uapi16_file_object_contents_file(b, &file_b, &number_b), r);
-                check_same_text(file_a, file_b);
-                check_eq(number_a, number_b);
+                check_eq(uapi16_file_object_contents_object(a, i, &contents_a), 0);
+                check_eq(uapi16_file_object_contents_object(b, i, &contents_b), 0);
+                check_same_contents(contents_a, contents_b);
         }
         size_a = size_b = 77;
         bytes_a = uapi16_file_object_literal(a, &size_a);
@@ -8326,8 +8543,9 @@ static void check_bare_object(const uapi16_file_object *o, const char *name) {
         uint32_t small = 77, stated = 77, set = 77;
         uint64_t number = 77;
         uapi16_inode_token_t token = 77;
-        size_t count = 77, size = 77;
-        const char *xattr = NULL, *contents_file = NULL;
+        size_t count = 77, size = 77, contents_count = 77;
+        const char *xattr = NULL;
+        uapi16_contents_object *contents = NULL;
         const void *value = NULL;
 
         check_str(uapi16_file_object_name(o), name);
@@ -8354,9 +8572,11 @@ static void check_bare_object(const uapi16_file_object *o, const char *name) {
         check_eq(stated, 0);
         check_eq(set, 0);
         /* The data of a regular file that says nothing is in the file of
-         * its own name, so it names no other file. */
+         * its own name, which takes no contents object. */
         check_eq(uapi16_file_object_data_location(o), UAPI16_DATA_LOCATION_EXTERNAL);
-        check_eq(uapi16_file_object_contents_file(o, &contents_file, &number), -ENODATA);
+        check_eq(uapi16_file_object_contents(o, &contents_count), 0);
+        check_eq(contents_count, 0);
+        check_eq(uapi16_file_object_contents_object(o, 0, &contents), -EINVAL);
         check(!uapi16_file_object_literal(o, &size));
         check_eq(size, 0);
         check(!uapi16_file_object_fs_label(o));
@@ -8370,7 +8590,7 @@ static void check_bare_object(const uapi16_file_object *o, const char *name) {
         check_eq(number, 77);
         check_eq(token, 77);
         check_eq(count, 77);
-        check(!xattr && !contents_file && !value && hash.bytes[0] == 0 && uuid.bytes[0] == 0);
+        check(!xattr && !contents && !value && hash.bytes[0] == 0 && uuid.bytes[0] == 0);
 }
 
 /* How many records fill_writer() writes at most, and how many it writes
@@ -8603,7 +8823,7 @@ static void test_refilled_objects(void) {
         check_eq(uapi16_file_object_set_type(link, S_IFLNK), 0);
         check_eq(uapi16_file_object_set_target(link, "to/somewhere", 12), 0);
         check_eq(uapi16_file_object_set_size(g, 10), 0);
-        check_eq(uapi16_file_object_set_contents_file(g, "blobs/1", &e), 0);
+        check_eq(set_contents_file(g, "blobs/1", &e), 0);
         check_eq(uapi16_signature_new("openpgp", &openpgp), 0);
         check_eq(uapi16_signature_set_key(openpgp, "key", 3), 0);
         check_eq(uapi16_signature_set_data(openpgp, binary, sizeof(binary)), 0);
@@ -9259,6 +9479,298 @@ static void test_signatures(void) {
 
         /* Freeing returns NULL, and takes NULL. */
         check(!uapi16_signature_free(NULL));
+}
+
+static void test_contents_objects(void) {
+        static const char binary[] = { 'a', 0, 'b', (char) 0xff };
+        _cleanup_(closep) int written = scratch_file(), refused = scratch_file();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *c = NULL, *none = NULL;
+        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *in_file = NULL, *at_url = NULL;
+        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *literal = NULL, *got = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *part = make_object("part");
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *carried = make_object("carried");
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *read = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        uapi16_sha256_digest_t hash, original, read_hash = { .bytes = { 0 } };
+        uapi16_contents_object *list[2], *many[UAPI16_CONTENTS_MAX + 1];
+        char url[] = "https://example.com/blob", header[] = "Accept";
+        const char *file, *name = NULL, *value = NULL;
+        uint64_t number = 77;
+        size_t count = 77, size = 77;
+        const void *bytes;
+        int r;
+
+        unhex(SHA256_OF_HELLO, &hash);
+        unhex(SHA256_OF_ABC, &original);
+
+        /* A new one names no place: the data is in the file of the file
+         * object's own name, from its start, as it is stored. It says
+         * nothing else. */
+        check_eq(uapi16_contents_object_new(&c), 0);
+        check(c);
+        check(!uapi16_contents_object_file(c));
+        check(!uapi16_contents_object_url(c));
+        check(!uapi16_contents_object_literal(c, &size));
+        check_eq(size, 0);
+        check(!uapi16_contents_object_literal(c, NULL));
+        check(!uapi16_contents_object_encoding(c));
+        check_eq(uapi16_contents_object_encoded_size(c, &number), -ENODATA);
+        check_eq(uapi16_contents_object_encoded_sha256(c, &read_hash), -ENODATA);
+        check_eq(uapi16_contents_object_original_size(c, &number), -ENODATA);
+        check_eq(uapi16_contents_object_original_sha256(c, &read_hash), -ENODATA);
+        check_eq(number, 77);
+        check_eq(read_hash.bytes[0], 0);
+        check_eq(uapi16_contents_object_offset(c, &number), 0);
+        check_eq(number, 0);
+        check_eq(uapi16_contents_object_http_headers(c, &count), 0);
+        check_eq(count, 0);
+        check_eq(uapi16_contents_object_http_header(c, 0, &name, &value), -EINVAL);
+        check(!name && !value);
+
+        /* It needs a place to go to. */
+        check_eq(uapi16_contents_object_new(NULL), -EINVAL);
+
+        /* It names a file, a URL or a literal, each in place of the one
+         * before, and keeps a copy of what it is given. The string of a
+         * place stays until the object names another one. */
+        check_eq(uapi16_contents_object_set_file(c, "blobs/1", &e), 0);
+        file = uapi16_contents_object_file(c);
+        check_str(file, "blobs/1");
+        check(uapi16_contents_object_file(c) == file);
+        check_eq(uapi16_contents_object_set_url(c, url), 0);
+        url[0] = 'H';
+        check(!uapi16_contents_object_file(c));
+        check_str(uapi16_contents_object_url(c), "https://example.com/blob");
+        check_eq(uapi16_contents_object_set_literal(c, binary, sizeof(binary)), 0);
+        check(!uapi16_contents_object_url(c));
+        bytes = uapi16_contents_object_literal(c, &size);
+        check_same(bytes, size, binary, sizeof(binary));
+        check(uapi16_contents_object_literal(c, NULL));
+        /* A literal of no bytes is one, and its pointer is not read. */
+        check_eq(uapi16_contents_object_set_literal(c, unreadable(), 0), 0);
+        size = 77;
+        check(uapi16_contents_object_literal(c, &size));
+        check_eq(size, 0);
+        check_eq(uapi16_contents_object_set_file(c, "blobs/1", &e), 0);
+        size = 77;
+        check(!uapi16_contents_object_literal(c, &size));
+        check_eq(size, 0);
+        /* A file is a name as a file object has one, but for the empty
+         * one, see test_names(). One that is refused leaves the object as
+         * it was. */
+        r = uapi16_contents_object_set_file(c, "a//b", &e);
+        check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_NAME);
+        check_eq(uapi16_error_name_problem(e), UAPI16_NAME_PROBLEM_EMPTY_COMPONENT);
+        e = uapi16_error_free(e);
+        check_str(uapi16_contents_object_file(c), "blobs/1");
+
+        /* How the data is stored, all of it, and where the data of the file
+         * object starts in it. */
+        check_eq(uapi16_contents_object_set_encoding(c, "gzip"), 0);
+        check_str(uapi16_contents_object_encoding(c), "gzip");
+        check_eq(uapi16_contents_object_set_encoded_size(c, 25), 0);
+        check_eq(uapi16_contents_object_encoded_size(c, &number), 0);
+        check_eq(number, 25);
+        check_eq(uapi16_contents_object_set_encoded_sha256(c, &hash), 0);
+        check_eq(uapi16_contents_object_encoded_sha256(c, &read_hash), 0);
+        check_same(&read_hash, sizeof(read_hash), &hash, sizeof(hash));
+        check_eq(uapi16_contents_object_set_original_size(c, 3), 0);
+        check_eq(uapi16_contents_object_original_size(c, &number), 0);
+        check_eq(number, 3);
+        check_eq(uapi16_contents_object_set_original_sha256(c, &original), 0);
+        check_eq(uapi16_contents_object_original_sha256(c, &read_hash), 0);
+        check_same(&read_hash, sizeof(read_hash), &original, sizeof(original));
+        check_eq(uapi16_contents_object_set_offset(c, 1), 0);
+        check_eq(uapi16_contents_object_offset(c, &number), 0);
+        check_eq(number, 1);
+
+        /* The header fields of the HTTP requests for the data, in the
+         * order they were added, of which the object keeps copies. Either
+         * part can be left out. */
+        check_eq(uapi16_contents_object_add_http_header(c, header, "*/*"), 0);
+        header[0] = 'a';
+        check_eq(uapi16_contents_object_add_http_header(c, "Authorization", "Bearer x"), 0);
+        check_eq(uapi16_contents_object_http_headers(c, &count), 0);
+        check_eq(count, 2);
+        check_eq(uapi16_contents_object_http_header(c, 0, &name, &value), 0);
+        check_str(name, "Accept");
+        check_str(value, "*/*");
+        check_eq(uapi16_contents_object_http_header(c, 1, &name, NULL), 0);
+        check_str(name, "Authorization");
+        check_eq(uapi16_contents_object_http_header(c, 1, NULL, &value), 0);
+        check_str(value, "Bearer x");
+        check_eq(uapi16_contents_object_http_header(c, 1, NULL, NULL), 0);
+        name = value = NULL;
+        check_eq(uapi16_contents_object_http_header(c, 2, &name, &value), -EINVAL);
+        check_eq(uapi16_contents_object_http_header(c, SIZE_MAX, &name, &value), -EINVAL);
+        check(!name && !value);
+
+        /* A call that is not valid changes nothing and stores nothing. A
+         * string has to be UTF-8. */
+        number = count = 77;
+        check_misuse(uapi16_contents_object_set_file(NULL, "blobs/1", &e), &e, EINVAL);
+        check_eq(uapi16_contents_object_set_url(NULL, url), -EINVAL);
+        check_eq(uapi16_contents_object_set_url(c, NULL), -EINVAL);
+        check_eq(uapi16_contents_object_set_url(c, "https://\xff"), -EINVAL);
+        check_eq(uapi16_contents_object_set_literal(NULL, "x", 1), -EINVAL);
+        check_eq(uapi16_contents_object_set_literal(c, NULL, 1), -EINVAL);
+        check_eq(uapi16_contents_object_set_encoding(NULL, "gzip"), -EINVAL);
+        check_eq(uapi16_contents_object_set_encoding(c, "\xff"), -EINVAL);
+        check_eq(uapi16_contents_object_set_encoded_size(NULL, 1), -EINVAL);
+        check_eq(uapi16_contents_object_set_encoded_sha256(NULL, &hash), -EINVAL);
+        check_eq(uapi16_contents_object_set_original_size(NULL, 1), -EINVAL);
+        check_eq(uapi16_contents_object_set_original_sha256(NULL, &hash), -EINVAL);
+        check_eq(uapi16_contents_object_set_offset(NULL, 1), -EINVAL);
+        check_eq(uapi16_contents_object_set_http_headers(NULL), -EINVAL);
+        check_eq(uapi16_contents_object_add_http_header(NULL, "Accept", "*/*"), -EINVAL);
+        check_eq(uapi16_contents_object_add_http_header(c, NULL, "*/*"), -EINVAL);
+        check_eq(uapi16_contents_object_add_http_header(c, "Accept", NULL), -EINVAL);
+        check_eq(uapi16_contents_object_encoded_size(NULL, &number), -EINVAL);
+        check_eq(uapi16_contents_object_encoded_size(c, NULL), -EINVAL);
+        check_eq(uapi16_contents_object_encoded_sha256(c, NULL), -EINVAL);
+        check_eq(uapi16_contents_object_original_size(NULL, &number), -EINVAL);
+        check_eq(uapi16_contents_object_original_sha256(NULL, &read_hash), -EINVAL);
+        check_eq(uapi16_contents_object_offset(NULL, &number), -EINVAL);
+        check_eq(uapi16_contents_object_offset(c, NULL), -EINVAL);
+        check_eq(uapi16_contents_object_http_headers(NULL, &count), -EINVAL);
+        check_eq(uapi16_contents_object_http_headers(c, NULL), -EINVAL);
+        check_eq(uapi16_contents_object_http_header(NULL, 0, &name, &value), -EINVAL);
+        check(number == 77 && count == 77 && !name && !value);
+        check(!uapi16_contents_object_file(NULL));
+        check(!uapi16_contents_object_url(NULL));
+        check(!uapi16_contents_object_encoding(NULL));
+        size = 77;
+        check(!uapi16_contents_object_literal(NULL, &size));
+        check_eq(size, 0);
+        check_str(uapi16_contents_object_file(c), "blobs/1");
+        check_str(uapi16_contents_object_encoding(c), "gzip");
+        check_eq(uapi16_contents_object_http_headers(c, &count), 0);
+        check_eq(count, 2);
+
+        /* Written and read back with their file objects, as they were: a
+         * part of all of the data in a file, which is at a URL as well,
+         * both stored in an encoding, and data that the manifest carries.
+         * A reader takes the first of them it can use. */
+        check_eq(uapi16_contents_object_new(&in_file), 0);
+        check_eq(uapi16_contents_object_set_file(in_file, "blobs/1", &e), 0);
+        check_eq(uapi16_contents_object_set_encoding(in_file, "gzip"), 0);
+        check_eq(uapi16_contents_object_set_encoded_size(in_file, 25), 0);
+        check_eq(uapi16_contents_object_set_encoded_sha256(in_file, &hash), 0);
+        check_eq(uapi16_contents_object_set_original_size(in_file, 3), 0);
+        check_eq(uapi16_contents_object_set_original_sha256(in_file, &original), 0);
+        check_eq(uapi16_contents_object_set_offset(in_file, 1), 0);
+        check_eq(uapi16_contents_object_new(&at_url), 0);
+        check_eq(uapi16_contents_object_set_url(at_url, "https://example.com/blob"), 0);
+        check_eq(uapi16_contents_object_set_encoding(at_url, "zstd"), 0);
+        check_eq(uapi16_contents_object_set_original_size(at_url, 3), 0);
+        check_eq(uapi16_contents_object_set_offset(at_url, 1), 0);
+        check_eq(uapi16_contents_object_add_http_header(at_url, "Authorization", "Bearer x"), 0);
+        check_eq(uapi16_contents_object_add_http_header(at_url, "Accept", "*/*"), 0);
+        list[0] = in_file;
+        list[1] = at_url;
+        check_eq(uapi16_file_object_set_size(part, 2), 0);
+        check_eq(uapi16_file_object_set_contents(part, list, 2), 0);
+        check_eq(uapi16_file_object_data_location(part), UAPI16_DATA_LOCATION_UNSUPPORTED);
+        check_eq(uapi16_contents_object_new(&literal), 0);
+        check_eq(uapi16_contents_object_set_literal(literal, binary, sizeof(binary)), 0);
+        check_eq(uapi16_file_object_set_contents(carried, &literal, 1), 0);
+        check_eq(uapi16_file_object_data_location(carried), UAPI16_DATA_LOCATION_LITERAL);
+        /* The literal gives the size of the data. */
+        check_eq(uapi16_file_object_size(carried, &number), 0);
+        check_eq(number, sizeof(binary));
+        w = begin_records(o, written);
+        check_eq(uapi16_writer_file(w, carried, &e), 0);
+        check_eq(uapi16_writer_file(w, part, &e), 0);
+        check_eq(uapi16_writer_finish(w, &e), 0);
+        w = uapi16_writer_free(w);
+        reader = open_reader(written);
+        check_eq(uapi16_reader_next(reader, &read, &e), UAPI16_READ_FILE);
+        check_same_object(carried, read);
+        check_eq(uapi16_reader_next(reader, &read, &e), UAPI16_READ_FILE);
+        check_same_object(part, read);
+        count = 77;
+        check_eq(uapi16_file_object_contents(read, &count), 0);
+        check_eq(count, 2);
+        check_eq(uapi16_file_object_contents_object(read, 1, &got), 0);
+        check_same_contents(at_url, got);
+        check_eq(uapi16_contents_object_http_header(got, 0, &name, NULL), 0);
+        check_str(name, "Accept");
+        name = NULL;
+        check_eq(uapi16_reader_next(reader, &read, &e), UAPI16_READ_END);
+        check(!e);
+
+        /* A writer refuses what a reader refuses: header fields without a
+         * URL, a URL that is neither http nor https, an encoding that is
+         * none, data that starts past the end of all of it, and more than
+         * UAPI16_CONTENTS_MAX contents objects. It goes on as if it had not
+         * been given the object. */
+        w = begin_records(o, refused);
+        check_eq(uapi16_file_object_set_contents(part, &c, 1), 0);
+        check_refused(uapi16_writer_file(w, part, &e), &e, "contents", "part", "httpHeaders");
+        check_eq(uapi16_contents_object_set_url(at_url, "ftp://example.com/blob"), 0);
+        check_eq(uapi16_file_object_set_contents(part, &at_url, 1), 0);
+        check_refused(uapi16_writer_file(w, part, &e), &e, "contents", "part", "url");
+        check_eq(uapi16_contents_object_new(&none), 0);
+        check_eq(uapi16_contents_object_set_encoding(none, "identity"), 0);
+        check_eq(uapi16_file_object_set_contents(part, &none, 1), 0);
+        check_refused(uapi16_writer_file(w, part, &e), &e, "contents", "part", "encoding");
+        none = uapi16_contents_object_free(none);
+        check_eq(uapi16_contents_object_new(&none), 0);
+        check_eq(uapi16_contents_object_set_original_size(none, 3), 0);
+        check_eq(uapi16_contents_object_set_offset(none, 4), 0);
+        check_eq(uapi16_file_object_set_contents(part, &none, 1), 0);
+        check_refused(uapi16_writer_file(w, part, &e), &e, "contents", "part", "offset");
+        for (size_t i = 0; i < UAPI16_CONTENTS_MAX + 1; i++)
+                many[i] = in_file;
+        check_eq(uapi16_file_object_set_contents(part, many, UAPI16_CONTENTS_MAX + 1), 0);
+        check_refused(uapi16_writer_file(w, part, &e), &e, "contents", "part", "contents");
+        check_eq(uapi16_file_object_set_contents(part, many, UAPI16_CONTENTS_MAX), 0);
+        check_eq(uapi16_writer_file(w, part, &e), 0);
+        check_eq(uapi16_writer_finish(w, &e), 0);
+        check(!e);
+
+        /* A setter takes away what the object can do without: a file of
+         * NULL the place, NULL the encoding and a hash, UAPI16_SIZE_NONE a
+         * size, and uapi16_contents_object_set_http_headers() the header
+         * fields. Taking away what is not there is fine. */
+        check_eq(uapi16_contents_object_set_file(c, NULL, &e), 0);
+        check(!e);
+        check(!uapi16_contents_object_file(c));
+        check(!uapi16_contents_object_url(c));
+        check(!uapi16_contents_object_literal(c, NULL));
+        check_eq(uapi16_contents_object_set_encoding(c, NULL), 0);
+        check(!uapi16_contents_object_encoding(c));
+        check_eq(uapi16_contents_object_set_encoded_size(c, UAPI16_SIZE_NONE), 0);
+        check_eq(uapi16_contents_object_set_encoded_sha256(c, NULL), 0);
+        check_eq(uapi16_contents_object_set_original_size(c, UAPI16_SIZE_NONE), 0);
+        check_eq(uapi16_contents_object_set_original_sha256(c, NULL), 0);
+        number = 77;
+        memset(&read_hash, 0, sizeof(read_hash));
+        check_eq(uapi16_contents_object_encoded_size(c, &number), -ENODATA);
+        check_eq(uapi16_contents_object_encoded_sha256(c, &read_hash), -ENODATA);
+        check_eq(uapi16_contents_object_original_size(c, &number), -ENODATA);
+        check_eq(uapi16_contents_object_original_sha256(c, &read_hash), -ENODATA);
+        check_eq(number, 77);
+        check_eq(read_hash.bytes[0], 0);
+        check_eq(uapi16_contents_object_set_http_headers(c), 0);
+        count = 77;
+        check_eq(uapi16_contents_object_http_headers(c, &count), 0);
+        check_eq(count, 0);
+        check_eq(uapi16_contents_object_http_header(c, 0, &name, &value), -EINVAL);
+        check(!name && !value);
+        check_eq(uapi16_contents_object_add_http_header(c, "Accept", "*/*"), 0);
+        check_eq(uapi16_contents_object_http_headers(c, &count), 0);
+        check_eq(count, 1);
+        check_eq(uapi16_contents_object_set_file(c, NULL, NULL), 0);
+        check_eq(uapi16_contents_object_set_encoding(c, NULL), 0);
+        check_eq(uapi16_contents_object_set_encoded_size(c, UAPI16_SIZE_NONE), 0);
+        check_eq(uapi16_contents_object_set_original_sha256(c, NULL), 0);
+
+        /* Freeing returns NULL, and takes NULL. */
+        check(!uapi16_contents_object_free(NULL));
 }
 
 /* The SHA-256 hash of data that comes in pieces. */
@@ -10549,15 +11061,15 @@ static void test_opened_data(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *other = make_object("a/none");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = make_object("");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *got = NULL;
+        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents = NULL;
         _cleanup_(uapi16_data_check_freep) uapi16_data_check *c = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL, *held = NULL;
         struct opening opening;
         struct opener openers[OPENERS];
         pthread_t threads[OPENERS];
         uapi16_sha256_digest_t hash;
-        uint64_t offset = 77, size = 0, contents_offset = 77;
-        const char *contents_file = NULL;
-        size_t before, n;
+        uint64_t offset = 77, size = 0, original = 77;
+        size_t before, n, count = 77;
         struct stat st;
         char data[64];
         int r;
@@ -10736,7 +11248,7 @@ static void test_opened_data(void) {
          * points to something fails for that first. None of them opens
          * anything, also where the object has a file that could be
          * opened. */
-        check_eq(uapi16_file_object_set_contents_file(blob, "blobs/1", &e), 0);
+        check_eq(set_contents_file(blob, "blobs/1", &e), 0);
         check_misuse(uapi16_directory_open_data(NULL, blob, &fd, &offset, &e), &e, EINVAL);
         check_misuse(uapi16_directory_open_data(d, NULL, &fd, &offset, &e), &e, EINVAL);
         check_misuse(uapi16_directory_open_data(d, blob, NULL, &offset, &e), &e, EINVAL);
@@ -10780,10 +11292,13 @@ static void test_opened_data(void) {
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
         check_str(uapi16_file_object_name(got), "longer");
         /* The object says which file its data is in and where it starts
-         * there, as the manifest has it. */
-        check_eq(uapi16_file_object_contents_file(got, &contents_file, &contents_offset), 0);
-        check_str(contents_file, "blobs/1");
-        check_eq(contents_offset, 0);
+         * there, as the manifest has it, and the size the manifest gives
+         * for that file, which the open holds the file against. */
+        check_contents_file(got, "blobs/1", 0);
+        check_eq(uapi16_file_object_contents_object(got, 0, &contents), 0);
+        check_eq(uapi16_contents_object_original_size(contents, &original), 0);
+        check_eq(original, 11);
+        contents = uapi16_contents_object_free(contents);
         fd = -7;
         offset = 7;
         r = uapi16_directory_open_data(d, got, &fd, &offset, &e);
@@ -10793,9 +11308,7 @@ static void test_opened_data(void) {
         check_eq(offset, 7);
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
         check_str(uapi16_file_object_name(got), "part");
-        check_eq(uapi16_file_object_contents_file(got, &contents_file, &contents_offset), 0);
-        check_str(contents_file, "blobs/1");
-        check_eq(contents_offset, 2);
+        check_contents_file(got, "blobs/1", 2);
         check_eq(uapi16_directory_open_data(d, got, &fd, &offset, &e), 0);
         check_eq(offset, 2);
         check_eq(uapi16_file_object_size(got, &size), 0);
@@ -10805,9 +11318,7 @@ static void test_opened_data(void) {
         check_eq(close(fd), 0);
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
         check_str(uapi16_file_object_name(got), "rest");
-        check_eq(uapi16_file_object_contents_file(got, &contents_file, &contents_offset), 0);
-        check_str(contents_file, "blobs/1");
-        check_eq(contents_offset, 4);
+        check_contents_file(got, "blobs/1", 4);
         check_eq(uapi16_directory_open_data(d, got, &fd, &offset, &e), 0);
         check_eq(offset, 4);
         n = read_from(fd, offset, data, sizeof(data));
@@ -10826,13 +11337,14 @@ static void test_opened_data(void) {
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
         check_str(uapi16_file_object_name(got), "url");
         check_eq(uapi16_file_object_data_location(got), UAPI16_DATA_LOCATION_UNSUPPORTED);
-        /* Data that is in no file is in no other file: the object that was
-         * filled again names none, and nothing is stored. */
-        contents_file = NULL;
-        contents_offset = 77;
-        check_eq(uapi16_file_object_contents_file(got, &contents_file, &contents_offset), -ENODATA);
-        check(!contents_file);
-        check_eq(contents_offset, 77);
+        /* Data that is in no file: the object that was filled again has
+         * the contents object of its record alone, which names the URL. */
+        check_eq(uapi16_file_object_contents(got, &count), 0);
+        check_eq(count, 1);
+        check_eq(uapi16_file_object_contents_object(got, 0, &contents), 0);
+        check(!uapi16_contents_object_file(contents));
+        check_str(uapi16_contents_object_url(contents), "https://example.com/x");
+        contents = uapi16_contents_object_free(contents);
         fd = -7;
         r = uapi16_directory_open_data(d, got, &fd, &offset, &e);
         check_error(r, e, UAPI16_ERROR_UNSUPPORTED, EOPNOTSUPP, "url", 0);
@@ -10846,14 +11358,16 @@ static void test_opened_data(void) {
         n = read_from(fd, offset, data, sizeof(data));
         check_same(data, n, "0123456789", 10);
         check_eq(close(fd), 0);
-        check_eq(uapi16_file_object_contents_file(got, &contents_file, &contents_offset), 0);
-        check_str(contents_file, "blobs/1");
+        check_contents_file(got, "blobs/1", 0);
         /* The same object, filled again, names the file of its record. */
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
         check_str(uapi16_file_object_name(got), "zz");
-        check_eq(uapi16_file_object_contents_file(got, &contents_file, &contents_offset), 0);
-        check_str(contents_file, "blobs/2");
-        check_eq(contents_offset, 1);
+        check_contents_file(got, "blobs/2", 1);
+        check_eq(uapi16_file_object_contents_object(got, 0, &contents), 0);
+        original = 77;
+        check_eq(uapi16_contents_object_original_size(contents, &original), -ENODATA);
+        check_eq(original, 77);
+        contents = uapi16_contents_object_free(contents);
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_END);
 
         /* What was opened is read and held against a check of the same
@@ -10957,6 +11471,7 @@ int main(int argc, char *argv[]) {
                 { "error records", test_error_records },
                 { "validity", test_validity },
                 { "signatures", test_signatures },
+                { "contents objects", test_contents_objects },
                 { "sha256", test_sha256 },
                 { "data checks", test_data_checks },
                 { "zeros", test_zeros },
