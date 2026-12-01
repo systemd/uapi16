@@ -139,10 +139,11 @@ mod error;
 mod features;
 mod hardlink;
 mod hex;
-// The ioctls rustix has no call for and the lookups in the user database
-// are the only unsafe code of the crate without the C API, but for the one
-// cast of the module name. Each is in a module of its own, which says what
-// it makes sure of. Only the module sys calls them.
+// The ioctls rustix has no call for, the lookups in the user database and
+// the wipe of the values of HTTP header fields are the only unsafe code of
+// the crate without the C API, but for the one cast of the module name.
+// Each is in a module of its own, which says what it makes sure of. Only
+// the module sys calls the first two.
 #[allow(unsafe_code)]
 mod ioctl;
 mod listing;
@@ -162,6 +163,8 @@ mod strict;
 mod sys;
 mod tree;
 mod walk;
+#[allow(unsafe_code)]
+mod wipe;
 mod writer;
 
 pub use blocking::{Reader, Writer};

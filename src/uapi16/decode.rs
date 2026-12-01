@@ -27,6 +27,7 @@ use crate::object::{
     InodeAttributes, InodeFlags, InodeType, Mode, RootObject, SignatureObject, Uuid, Validity,
 };
 use crate::strict::{FieldTable, Key, Members, Skip, Strict};
+use crate::wipe::WipedString;
 use crate::{
     Features, FilePath, Name, NameBuf, Order, Sha256, MAX_CONTENTS, MEDIA_TYPE, SIGNATURE_MEDIA_TYPE,
     TRAILER_MEDIA_TYPE, USER_NAMESPACE,
@@ -990,7 +991,7 @@ impl ContentsObject {
     /// at a URL: a name is a token as RFC 9110 has it, and none comes twice
     /// in any case. A value has no line break.
     pub(crate) fn check_headers<'h>(
-        headers: impl IntoIterator<Item = &'h (String, String)>,
+        headers: impl IntoIterator<Item = &'h (String, WipedString)>,
         subject: Subject<'_>,
     ) -> Result<(), Error> {
         let mut names = HashSet::new();
@@ -1989,7 +1990,7 @@ impl<'a> Part<'a> for ContentsElement {
 struct HeaderFields;
 
 impl<'a> Part<'a> for HeaderFields {
-    type Value = Vec<(String, String)>;
+    type Value = Vec<(String, WipedString)>;
 
     fn object<A: MapAccess<'a>>(self, decoder: &mut RecordDecoder<'a>, map: A) -> Parsed<'a, Self::Value, A::Error> {
         let field = Field::HttpHeaders;
@@ -2000,7 +2001,7 @@ impl<'a> Part<'a> for HeaderFields {
             match members.value(decoder.seed(Scalar))? {
                 // A header field that is null is not there.
                 Value::Null => {}
-                Value::String(value) => headers.push((name.into_owned(), value.into_owned())),
+                Value::String(value) => headers.push((name.into_owned(), WipedString::from(value.into_owned()))),
                 _ => decoder.note_error(Problem::InvalidContents, field, || {
                     format!(
                         "{}: the value of HTTP header field '{}' is not a string",
@@ -2600,7 +2601,7 @@ mod tests {
         let mut beyond = hello();
         beyond.offset = 7;
         let mut headers = ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
-        headers.http_headers = vec![("A".to_string(), "b".to_string())];
+        headers.http_headers = vec![("A".to_string(), "b".into())];
         let mut empty = file(Some(3), hello());
         empty.put_contents(Vec::new());
         empty.set_sha256(EMPTY.parse().ok());
@@ -3302,15 +3303,11 @@ mod tests {
         // The header fields of a request for a URL, sorted by nothing but
         // the manifest.
         let headers = contents(r#"{"url":"https://example.com/x","httpHeaders":{"X-Foo":"bar","Authorization":"t"}}"#);
-        assert_eq!(
-            headers.http_headers,
-            [
-                ("X-Foo".to_string(), "bar".to_string()),
-                ("Authorization".to_string(), "t".to_string())
-            ]
-        );
+        let listed: Vec<(&str, &str)> = headers.http_headers().collect();
+        assert_eq!(listed, [("X-Foo", "bar"), ("Authorization", "t")]);
         let headers = contents(r#"{"url":"https://example.com/x","httpHeaders":{"A":null,"B":"c","b":null}}"#);
-        assert_eq!(headers.http_headers, [("B".to_string(), "c".to_string())]);
+        let listed: Vec<(&str, &str)> = headers.http_headers().collect();
+        assert_eq!(listed, [("B", "c")]);
         for refused_headers in [
             r#"{"file":"y","httpHeaders":{"A":"b"}}"#,
             r#"{"url":"https://example.com/x","httpHeaders":{"A b":"c"}}"#,

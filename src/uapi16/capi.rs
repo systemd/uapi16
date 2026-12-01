@@ -7,10 +7,10 @@
 //! cbindgen.toml has.
 //!
 //! With the feature, this module has unsafe code as well, next to the
-//! modules ioctl and nss and the one cast of the module name. A caller in C
-//! hands over pointers and numbers, and nothing can check what a pointer
-//! leads to. So every function takes this on trust, which the SAFETY
-//! comments call the rules of the caller:
+//! modules ioctl, nss and wipe and the one cast of the module name. A
+//! caller in C hands over pointers and numbers, and nothing can check what
+//! a pointer leads to. So every function takes this on trust, which the
+//! SAFETY comments call the rules of the caller:
 //!
 //! - An object is NULL, or a pointer that a function of this module
 //!   returned and that was not freed since. No two calls use an object at
@@ -98,6 +98,7 @@ use crate::ioctl::DosAttributes;
 use crate::name::NamePair;
 use crate::reader::Object as Record;
 use crate::sys::NewFile;
+use crate::wipe::WipedCString;
 use crate::{
     AddFlags, ContentsObject, ContentsSource, DataCheck, DataLocation, FatSerial, Features, FileObject, FilePath,
     FileSystemIdentity, InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter, Mode, Name,
@@ -518,7 +519,12 @@ struct uapi16_xattr_t {
 
 /// A header field of the HTTP requests for the data at the URL of a
 /// contents object, as uapi16_contents_object_http_header() hands it out.
-/// The strings belong to the contents object.
+/// The strings belong to the contents object. A value can carry a
+/// credential, so the library overwrites the copies an object keeps with
+/// zeroes before it frees them. Copies elsewhere are not overwritten:
+/// those of the caller, those in the buffers a reader reads a manifest
+/// into and in those of its JSON parser, what a writer writes, and the
+/// records a manifest writer sorts.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 struct uapi16_http_header_t {
@@ -3197,8 +3203,10 @@ struct ContentsTexts {
     file: OnceBox<Option<CString>>,
     url: OnceBox<Option<CString>>,
     encoding: OnceBox<Option<CString>>,
-    /// The names and the values of the header fields, in their order.
-    http_headers: OnceBox<Box<[(CString, CString)]>>,
+    /// The names and the values of the header fields, in their order. A
+    /// value is overwritten with zeroes when it goes, as the one of the
+    /// contents object is.
+    http_headers: OnceBox<Box<[(CString, WipedCString)]>>,
 }
 
 /// A contents object: one place the data of a file object can be taken
@@ -3324,10 +3332,15 @@ impl uapi16_contents_object {
         Ok(())
     }
 
-    /// What uapi16_contents_object_add_http_header() does.
+    /// What uapi16_contents_object_add_http_header() does. What the call is
+    /// given is checked first, then the process, and the value is copied
+    /// only after both, into the copy the object keeps: a call that fails
+    /// leaves no copy of it behind.
     fn add_http_header(&mut self, name: Text<'_>, value: Text<'_>) -> Result<(), uapi16_error> {
-        let (name, value) = (uapi16_file_object::text(name)?, uapi16_file_object::text(value)?);
-        self.contents_mut()?.insert_http_header(name, value);
+        let name = uapi16_file_object::text(name)?;
+        let value = value.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
+        let contents = self.contents_mut()?;
+        contents.insert_http_header(name, value.to_owned());
         self.texts.http_headers.reset();
         Ok(())
     }
@@ -3349,7 +3362,9 @@ impl uapi16_contents_object {
         let listed = || {
             let text = |text: &str| CString::new(text).unwrap_or_default();
             let headers = self.contents.http_headers();
-            headers.map(|(name, value)| (text(name), text(value))).collect()
+            headers
+                .map(|(name, value)| (text(name), WipedCString::new(value)))
+                .collect()
         };
         let headers = self.texts.http_headers.get_or_init(listed);
         let (name, value) = headers.get(index).ok_or_else(uapi16_error::misuse)?;
@@ -6259,7 +6274,9 @@ unsafe extern "C" fn uapi16_contents_object_set_http_headers(contents: *mut uapi
 /// case, the name `name` and the value `value` where the object has it
 /// already. A writer takes header fields only with a URL, with names that
 /// HTTP allows and values without a line break. It writes them in the order
-/// of their names, so a reader hands them out in that order.
+/// of their names, so a reader hands them out in that order. A value can
+/// carry a credential, so the object overwrites the one it replaces with
+/// zeroes, and so it does with every value it frees.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_add_http_header(
@@ -6292,7 +6309,8 @@ unsafe extern "C" fn uapi16_contents_object_http_headers(
 /// Stores in `ret_http_header` header field number `index`, counting from 0 in
 /// their order. An `index` that is not below the count of
 /// uapi16_contents_object_http_headers() fails with -EINVAL. The strings
-/// belong to the object and live until it is changed or freed.
+/// belong to the object and live until it is changed or freed. The value
+/// is overwritten with zeroes then, as the one the object keeps is.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_http_header(

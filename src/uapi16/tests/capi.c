@@ -25,6 +25,7 @@
 #include <limits.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
+#include <malloc.h>
 #include <pthread.h>
 #include <pwd.h>
 #include <sched.h>
@@ -4561,6 +4562,30 @@ void *__wrap_malloc(size_t size) {
                         check_eq(errno, EINTR);
         }
         return __real_malloc(size);
+}
+
+/*
+ * The free() of everything that is linked into this program, which the
+ * linker makes it with --wrap=free, as it makes malloc(). It is the free()
+ * of the C library. While a thread of a test sets `freed.marker`, it looks
+ * at every block the thread frees first: it counts them, and those that
+ * still hold the marker. The shared library frees past it, so nothing of
+ * that one is looked at.
+ */
+void __real_free(void *address);
+void __wrap_free(void *address);
+static _Thread_local struct {
+        const char *marker;
+        size_t blocks, marked;
+} freed;
+
+void __wrap_free(void *address) {
+        if (address && freed.marker) {
+                freed.blocks++;
+                if (memmem(address, malloc_usable_size(address), freed.marker, strlen(freed.marker)))
+                        freed.marked++;
+        }
+        __real_free(address);
 }
 
 /* Whether the kernel has memory that is wiped in a child of a fork(), by
@@ -10119,6 +10144,141 @@ static void test_own_strings(void) {
         check_same(bytes, size, "ata", 3);
 }
 
+/* The value of a header field that the tests look for in what is freed. The
+ * library overwrites the copies an object keeps, and not the buffers a
+ * reader reads the text of a manifest into. So a manifest gives the value
+ * with an escape, so that its text doesn't hold it. */
+#define SECRET "secret-of-uapi16"
+#define SECRET_IN_JSON "s\\u0065cret-of-uapi16"
+
+/* Starts to look at what this thread frees for `marker`, see __wrap_free(). */
+static void look_for(const char *marker) {
+        freed.marker = marker;
+        freed.blocks = freed.marked = 0;
+}
+
+/* Stops looking, and checks that blocks were freed, none of them with the
+ * marker in it. */
+static void check_wiped(void) {
+        freed.marker = NULL;
+        check(freed.blocks > 0);
+        check_eq(freed.marked, 0);
+}
+
+/* Stops looking, and checks that no block that was freed had the marker in
+ * it, where any was freed at all. */
+static void check_unmarked(void) {
+        freed.marker = NULL;
+        check_eq(freed.marked, 0);
+}
+
+/*
+ * The value of a header field can carry a credential, so the library
+ * overwrites the copies an object keeps with zeroes before their memory is
+ * freed: when a field of the name takes its place, when the fields are
+ * taken away and when the object is freed, the copy a getter hands out
+ * among them, and when a reader fills a file object again. A call that adds
+ * a field makes no copy it frees, also where it fails. That can be seen
+ * where the free() of the library is that of the test, as for the static
+ * library.
+ */
+static void test_wiped_values(void) {
+        static const char manifest[] = ROOT RS
+                "{\"name\":\"a\",\"contents\":[{\"url\":\"https://example.com/a\","
+                "\"httpHeaders\":{\"Authorization\":\"Bearer " SECRET_IN_JSON "\"}}]}\n" FILE_OBJECT(
+                        "b") TRAILER;
+        _cleanup_(closep) int fd = manifest_file(manifest);
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
+        uapi16_contents_object *c = make_contents(NULL), *copy = NULL;
+        const char *value = NULL;
+        char *mine;
+        int r;
+
+        /* The test sees what it frees itself. */
+        look_for(SECRET);
+        mine = strdup("Bearer " SECRET);
+        check(mine);
+        free(mine);
+        check_eq(freed.marked, 1);
+
+        /* What the library frees, where it sees that. */
+        check_eq(uapi16_contents_object_set_url(c, "https://example.com/a"), 0);
+        look_for(SECRET);
+        check_eq(uapi16_contents_object_set_url(c, "https://example.com/b"), 0);
+        freed.marker = NULL;
+        if (freed.blocks == 0) {
+                fprintf(stderr, "skipping the wiped values: the library frees past the test\n");
+                check(!uapi16_contents_object_free(c));
+                return;
+        }
+
+        /* A call that fails leaves no copy behind: here one in a child of
+         * fork(), with an object of its parent, where the library tells a
+         * child. */
+        if (wipes_on_fork()) {
+                pid_t pid;
+                int status;
+
+                fflush(NULL);
+                pid = fork();
+                check(pid >= 0);
+                if (pid == 0) {
+                        look_for(SECRET);
+                        r = uapi16_contents_object_add_http_header(c, "Authorization", "Bearer " SECRET);
+                        check_eq(r, -ECHILD);
+                        check_unmarked();
+                        _exit(EXIT_SUCCESS);
+                }
+                check_eq(waitpid(pid, &status, 0), pid);
+                check(WIFEXITED(status));
+                check_eq(WEXITSTATUS(status), EXIT_SUCCESS);
+        }
+
+        /* A field is added, and the object keeps the copy of its value it
+         * hands out. A field of the same name, in any case, takes its
+         * place. */
+        look_for(SECRET);
+        check_eq(uapi16_contents_object_add_http_header(c, "Authorization", "Bearer " SECRET), 0);
+        check_eq(http_header_of(c, 0, NULL, &value), 0);
+        check_unmarked();
+        check_str(value, "Bearer " SECRET);
+        look_for(SECRET);
+        check_eq(uapi16_contents_object_add_http_header(c, "authorization", "Bearer x"), 0);
+        check_wiped();
+        check_eq(http_header_of(c, 0, NULL, &value), 0);
+        check_str(value, "Bearer x");
+
+        /* The fields are taken away. */
+        check_eq(uapi16_contents_object_add_http_header(c, "Authorization", "Bearer " SECRET), 0);
+        check_eq(http_header_of(c, 0, NULL, &value), 0);
+        look_for(SECRET);
+        check_eq(uapi16_contents_object_set_http_headers(c), 0);
+        check_wiped();
+
+        /* The object is freed. */
+        check_eq(uapi16_contents_object_add_http_header(c, "Authorization", "Bearer " SECRET), 0);
+        check_eq(http_header_of(c, 0, NULL, &value), 0);
+        look_for(SECRET);
+        check(!uapi16_contents_object_free(c));
+        check_wiped();
+
+        /* A reader fills a file object again, and a copy of its contents
+         * object is freed. */
+        reader = open_reader(fd);
+        check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_FILE);
+        check_eq(uapi16_file_object_contents_object(o, 0, &copy), 0);
+        check_eq(http_header_of(copy, 0, NULL, &value), 0);
+        check_str(value, "Bearer " SECRET);
+        look_for(SECRET);
+        check(!uapi16_contents_object_free(copy));
+        check_wiped();
+        look_for(SECRET);
+        check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_FILE);
+        check_wiped();
+        check_str(name_of(o), "b");
+}
+
 /* The part of a manifest that its signature objects sign, with what a reader
  * passes over in it, which is signed as well: the root, a record of
  * whitespace, a file object, an object of a media type nobody knows, and
@@ -11954,6 +12114,7 @@ int main(int argc, char *argv[]) {
                 { "signatures", test_signatures },
                 { "contents objects", test_contents_objects },
                 { "own strings", test_own_strings },
+                { "wiped values", test_wiped_values },
                 { "signed hashes", test_signed_hashes },
                 { "sha256", test_sha256 },
                 { "data checks", test_data_checks },

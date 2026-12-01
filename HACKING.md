@@ -41,7 +41,8 @@ pointers under Miri:
     cargo +nightly miri test -p uapi16 --features capi --lib capi::tests::own_strings
 
 The same goes for capi::tests::through_pointers and
-capi::tests::the_root_of_a_reader.
+capi::tests::the_root_of_a_reader. A change to wipe.rs runs its tests,
+wipe::tests, under Miri too.
 
 ## One behavior
 
@@ -118,7 +119,7 @@ capi::tests::the_root_of_a_reader.
 ## Unsafe code
 
 - The crate denies unsafe code. The exceptions are the casts in name.rs,
-  the modules ioctl and nss, and the module capi.
+  the modules ioctl, nss and wipe, and the module capi.
 - Every unsafe block has a `// SAFETY:` comment that says why it holds.
   Every unsafe function has a `# Safety` section that says what its
   caller promises.

@@ -19,6 +19,7 @@ use crate::object::{
     InodeType, RootObject, SignatureObject, Validity, ValidityWindow,
 };
 use crate::sequence::SequenceCheck;
+use crate::wipe::WipedString;
 use crate::{
     Features, FilePath, Order, Sha256, MAX_CONTENTS, MAX_RECORD_SIZE, MEDIA_TYPE, RECORD_END, RECORD_SEPARATOR,
     SIGNATURE_MEDIA_TYPE, STRING_RULES, TRAILER_MEDIA_TYPE, USER_NAMESPACE,
@@ -762,8 +763,8 @@ impl ContentsObject {
 
     /// The header fields in the order of their names, which is the order
     /// they are written in.
-    fn sorted_headers(&self) -> Vec<&(String, String)> {
-        let mut headers: Vec<&(String, String)> = self.http_headers.iter().collect();
+    fn sorted_headers(&self) -> Vec<&(String, WipedString)> {
+        let mut headers: Vec<&(String, WipedString)> = self.http_headers.iter().collect();
         headers.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
         headers
     }
@@ -802,7 +803,7 @@ impl Fields for ContentsObject {
         fields.string(Field::Encoding, self.encoding.as_deref())?;
         fields.string(Field::File, self.file().map(FilePath::as_str))?;
         let headers = Some(self.sorted_headers()).filter(|headers| !headers.is_empty());
-        let headers = headers.map(|headers| Entries(headers.into_iter().map(|(name, value)| (name, value))));
+        let headers = headers.map(|headers| Entries(headers.into_iter().map(|(name, value)| (name, value.as_str()))));
         fields.put(Field::HttpHeaders, headers.as_ref())?;
         fields.display(Field::Literal, self.literal().map(Base64))?;
         // The specification implies an offset of 0.

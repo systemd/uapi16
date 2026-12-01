@@ -1044,7 +1044,12 @@ typedef union {
 /**
  * A header field of the HTTP requests for the data at the URL of a
  * contents object, as uapi16_contents_object_http_header() hands it out.
- * The strings belong to the contents object.
+ * The strings belong to the contents object. A value can carry a
+ * credential, so the library overwrites the copies an object keeps with
+ * zeroes before it frees them. Copies elsewhere are not overwritten:
+ * those of the caller, those in the buffers a reader reads a manifest
+ * into and in those of its JSON parser, what a writer writes, and the
+ * records a manifest writer sorts.
  */
 typedef struct {
         /**
@@ -2292,7 +2297,9 @@ UAPI16_NODISCARD int uapi16_contents_object_set_http_headers(uapi16_contents_obj
  * case, the name `name` and the value `value` where the object has it
  * already. A writer takes header fields only with a URL, with names that
  * HTTP allows and values without a line break. It writes them in the order
- * of their names, so a reader hands them out in that order.
+ * of their names, so a reader hands them out in that order. A value can
+ * carry a credential, so the object overwrites the one it replaces with
+ * zeroes, and so it does with every value it frees.
  */
 UAPI16_NODISCARD
 int uapi16_contents_object_add_http_header(uapi16_contents_object *contents,
@@ -2311,7 +2318,8 @@ int uapi16_contents_object_http_headers(const uapi16_contents_object *contents,
  * Stores in `ret_http_header` header field number `index`, counting from 0 in
  * their order. An `index` that is not below the count of
  * uapi16_contents_object_http_headers() fails with -EINVAL. The strings
- * belong to the object and live until it is changed or freed.
+ * belong to the object and live until it is changed or freed. The value
+ * is overwritten with zeroes then, as the one the object keeps is.
  */
 UAPI16_NODISCARD
 int uapi16_contents_object_http_header(const uapi16_contents_object *contents,

@@ -86,11 +86,12 @@ rm "$work/linked" "$work/linked-too"
 # written for a shell to read, with a backslash before a space in a path,
 # so the shell reads it once more here.
 #
-# The test holds a call of the library in its malloc(), see capi.c. With
-# --wrap=malloc the linker gives everything it links into the program the
-# malloc() of the test: the test itself and the static library. The shared
-# library keeps the one of the C library.
-wrap="-Wl,--wrap=malloc"
+# The test holds a call of the library in its malloc(), and looks at what
+# the library frees in its free(), see capi.c. With --wrap=malloc and
+# --wrap=free the linker gives everything it links into the program the
+# malloc() and the free() of the test: the test itself and the static
+# library. The shared library keeps those of the C library.
+wrap="-Wl,--wrap=malloc -Wl,--wrap=free"
 eval "\$cc \$cflags \$warnings -pthread $includes -o \"\$work/capi-shared\" \"\$here/capi.c\" \
 	\$wrap $shared_libs -Xlinker -rpath -Xlinker \"\$libdir\""
 eval "\$cc \$cflags \$warnings -pthread $includes -o \"\$work/capi-static\" \"\$here/capi.c\" \

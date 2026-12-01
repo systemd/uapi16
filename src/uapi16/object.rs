@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::decode::{SizeAndHash, ROOT_RECORD};
 use crate::error::{Error, ErrorKind, Field, Problem, ValidityProblem};
 use crate::hex::Hex;
+use crate::wipe::WipedString;
 use crate::{Features, FilePath, FilePathBuf, Name, NameBuf, Order, Sha256, STRING_RULES};
 
 /// The inode type of a file object, its `type` field.
@@ -1229,7 +1230,9 @@ pub enum ContentsSource {
 #[non_exhaustive]
 pub struct ContentsObject {
     pub(crate) source: ContentsSource,
-    pub(crate) http_headers: Vec<(String, String)>,
+    /// The header fields. A value can carry a credential, so it is
+    /// overwritten with zeroes when it goes away.
+    pub(crate) http_headers: Vec<(String, WipedString)>,
     pub(crate) encoding: Option<String>,
     pub(crate) encoded_size: Option<u64>,
     pub(crate) encoded_sha256: Option<Sha256>,
@@ -1294,15 +1297,28 @@ impl ContentsObject {
 
     /// `httpHeaders`: the header fields of the HTTP requests for the data
     /// at `url`, by name, in the order the manifest lists them.
+    ///
+    /// A value can carry a credential, such as the token of an
+    /// `Authorization` field. So the contents object overwrites the copy it
+    /// keeps with zeroes when that goes away: when the object is dropped,
+    /// and when a setter replaces it. Its Debug shows none of it. Copies
+    /// elsewhere are not overwritten: those of the caller, those in the
+    /// buffers a [`Reader`](crate::Reader) reads a manifest into and in
+    /// those of its JSON parser, what a [`Writer`](crate::Writer) writes,
+    /// and the records a [`ManifestWriter`](crate::ManifestWriter) sorts.
     pub fn http_headers(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
         self.http_headers
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str()))
     }
 
-    /// Sets `httpHeaders`.
+    /// Sets `httpHeaders`. The values the object had are overwritten with
+    /// zeroes.
     pub fn set_http_headers(&mut self, headers: Vec<(String, String)>) {
-        self.http_headers = headers;
+        self.http_headers = headers
+            .into_iter()
+            .map(|(name, value)| (name, WipedString::from(value)))
+            .collect();
     }
 
     /// Sets the header field `name` of `httpHeaders` to `value`: in place
@@ -1310,6 +1326,7 @@ impl ContentsObject {
     /// The C API adds them one at a time.
     #[cfg(feature = "capi")]
     pub(crate) fn insert_http_header(&mut self, name: String, value: String) {
+        let value = WipedString::from(value);
         let mut fields = self.http_headers.iter_mut();
         match fields.find(|(had, _)| had.eq_ignore_ascii_case(&name)) {
             Some(field) => *field = (name, value),
