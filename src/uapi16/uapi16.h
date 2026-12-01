@@ -1985,10 +1985,16 @@ uapi16_contents_object *uapi16_contents_object_free(uapi16_contents_object *c);
 
 /**
  * Says that the data is in the file `file` next to the manifest, in place
- * of the place the object named. `file` is a name as
- * uapi16_file_object_new() takes one, but for the empty one. A name that is
- * none fails as it does there. A `file` of NULL names no place: the data
- * is in the file of the file object's own name then.
+ * of the place the object named. `file` is a path relative to the
+ * directory of the manifest, which follows the rules of the name of a file
+ * object: UTF-8 of 1 to 4095 bytes without control characters and without
+ * Unicode noncharacters, components separated by single slashes, none of
+ * them empty, "." or "..", and a first component that is not
+ * "Uapi16Manifest" and does not begin with "Uapi16Manifest.". So it never
+ * leads out of that directory. One that breaks a rule fails with
+ * UAPI16_ERROR_INVALID_ARGUMENT, and uapi16_error_name_problem() says
+ * which. A `file` of NULL names no place: the data is in the file of the
+ * file object's own name then.
  */
 UAPI16_NODISCARD
 int uapi16_contents_object_set_file(uapi16_contents_object *c,
