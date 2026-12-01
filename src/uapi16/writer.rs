@@ -20,8 +20,8 @@ use crate::object::{
 };
 use crate::sequence::SequenceCheck;
 use crate::{
-    Features, Name, NameProblem, Order, Sha256, MAX_CONTENTS, MAX_RECORD_SIZE, MEDIA_TYPE, RECORD_END,
-    RECORD_SEPARATOR, SIGNATURE_MEDIA_TYPE, STRING_RULES, TRAILER_MEDIA_TYPE, USER_NAMESPACE,
+    Features, FilePath, Order, Sha256, MAX_CONTENTS, MAX_RECORD_SIZE, MEDIA_TYPE, RECORD_END, RECORD_SEPARATOR,
+    SIGNATURE_MEDIA_TYPE, STRING_RULES, TRAILER_MEDIA_TYPE, USER_NAMESPACE,
 };
 
 /// The most room for a record that an [`Encoder`] keeps from one record to
@@ -740,12 +740,6 @@ impl ContentsObject {
         if let Some(encoding) = &self.encoding {
             ContentsObject::check_encoding(encoding, subject)?;
         }
-        // Every name is one a reader takes for a file, but the root's: it is
-        // empty.
-        if let Some(file) = self.file().filter(|file| file.is_root()) {
-            let reason = NameProblem::Empty;
-            return Err(Error::invalid_file_reference(subject, reason, file.as_str()));
-        }
         // A reader checks the header fields in the order they are written.
         if !self.http_headers.is_empty() {
             ContentsObject::check_headers(self.sorted_headers(), subject)?;
@@ -806,7 +800,7 @@ impl Fields for ContentsObject {
         fields.display(Field::EncodedSha256, encoded_sha256)?;
         fields.unsigned(Field::EncodedSize, encoded_size)?;
         fields.string(Field::Encoding, self.encoding.as_deref())?;
-        fields.string(Field::File, self.file().map(Name::as_str))?;
+        fields.string(Field::File, self.file().map(FilePath::as_str))?;
         let headers = Some(self.sorted_headers()).filter(|headers| !headers.is_empty());
         let headers = headers.map(|headers| Entries(headers.into_iter().map(|(name, value)| (name, value))));
         fields.put(Field::HttpHeaders, headers.as_ref())?;
@@ -859,8 +853,8 @@ mod tests {
     use crate::error::ErrorKind;
     use crate::object::{ContentsSource, DosFlags, FatSerial, InodeFlags, Mode, Uuid};
     use crate::testing::{
-        directory, everything, json, name, read_whole, record, recording_all, sequence, write_whole, written, Whole,
-        EMPTY, HELLO, ROOT, SIGNATURE, TRAILER, WORLD,
+        directory, everything, json, name, path, read_whole, record, recording_all, sequence, write_whole, written,
+        Whole, EMPTY, HELLO, ROOT, SIGNATURE, TRAILER, WORLD,
     };
     use crate::{NameBuf, Sha256, Writer};
     use std::collections::BTreeMap;
@@ -1505,13 +1499,13 @@ mod tests {
         object.set_size(Some(0));
         object.set_sha256(Some(empty));
         // With an encoding, that of the encoded and of the original data.
-        let mut encoded = ContentsObject::new(ContentsSource::File(name("x.gz")));
+        let mut encoded = ContentsObject::new(ContentsSource::File(path("x.gz")));
         encoded.encoding = Some("gzip".into());
         (encoded.encoded_size, encoded.encoded_sha256) = (Some(0), Some(empty));
         (encoded.original_size, encoded.original_sha256) = (Some(0), Some(empty));
         // Without an encoding, the encoded size and hash next to the
         // original ones, which say the same.
-        let mut plain = ContentsObject::new(ContentsSource::File(name("x")));
+        let mut plain = ContentsObject::new(ContentsSource::File(path("x")));
         (plain.encoded_size, plain.encoded_sha256) = (Some(0), Some(empty));
         (plain.original_size, plain.original_sha256) = (Some(0), Some(empty));
         object.put_contents(vec![encoded, plain]);
@@ -1537,7 +1531,7 @@ mod tests {
         let mut only = FileObject::new(name("y"));
         only.put_contents(vec![ContentsObject {
             encoded_size: Some(5),
-            ..ContentsObject::new(ContentsSource::File(name("y")))
+            ..ContentsObject::new(ContentsSource::File(path("y")))
         }]);
         assert_eq!(
             record(&only),
@@ -1651,7 +1645,7 @@ mod tests {
                 |o| {
                     o.put_contents(vec![ContentsObject {
                         http_headers: vec![("A".into(), "b".into())],
-                        ..ContentsObject::new(ContentsSource::File(name("a")))
+                        ..ContentsObject::new(ContentsSource::File(path("a")))
                     }]);
                     o.inode_mut().set_uid(Some(65535));
                 },
@@ -1814,7 +1808,7 @@ mod tests {
         fn encoded(encoding: &str) -> ContentsObject {
             ContentsObject {
                 encoding: Some(encoding.into()),
-                ..ContentsObject::new(ContentsSource::File(name("x.gz")))
+                ..ContentsObject::new(ContentsSource::File(path("x.gz")))
             }
         }
         /// Gives `object` the extended attribute `name`, without a value.
@@ -1830,7 +1824,7 @@ mod tests {
                 ..GptPartition::default()
             })
         }
-        let cases: [(Give, Problem, Field); 20] = [
+        let cases: [(Give, Problem, Field); 19] = [
             (
                 |o| o.inode_mut().set_uid(Some(u32::MAX)),
                 Problem::FieldOutOfRange,
@@ -1921,11 +1915,6 @@ mod tests {
                 Problem::InvalidContents,
                 Field::Contents,
             ),
-            (
-                |o| o.put_contents(vec![ContentsObject::new(ContentsSource::File(NameBuf::default()))]),
-                Problem::InvalidContents,
-                Field::File,
-            ),
         ];
         let (root, _) = recording_all();
         for (give, problem, field) in cases {
@@ -1940,29 +1929,8 @@ mod tests {
                 object
             );
         }
-        // A contents object can't refer to the root. Name::ROOT, the default
-        // name and the parent of a name at the top are all the name of the
-        // root. A reader refuses the record a writer would write for such an
-        // object with the same error, only without the name of the object,
-        // which it doesn't know yet.
-        for file in [
-            Name::ROOT.to_owned(),
-            NameBuf::default(),
-            name("a").parent().unwrap().to_owned(),
-        ] {
-            let mut object = FileObject::new(name("x"));
-            object.put_contents(vec![ContentsObject::new(ContentsSource::File(file))]);
-            let mut writer = Writer::begin(Vec::new(), &root).unwrap();
-            let e = writer.file(&object).unwrap_err();
-            assert_eq!(
-                (e.kind(), e.field(), e.to_string()),
-                (
-                    ErrorKind::Manifest(Problem::InvalidContents),
-                    Some(Field::File),
-                    "manifest object 1 (x): contents file reference: name is empty: ''".to_string()
-                )
-            );
-        }
+        // A contents object can't refer to the root, which no path names. A
+        // reader refuses a record that has one that does.
         let (_, root_text) = recording_all();
         let record = r#"{"contents":[{"file":""}],"name":"x"}"#;
         let e = read_whole(&sequence(&[&root_text, record, TRAILER])).unwrap_err();
@@ -2045,7 +2013,7 @@ mod tests {
         }
         /// Contents in the file "x".
         fn file() -> ContentsObject {
-            ContentsObject::new(ContentsSource::File(name("x")))
+            ContentsObject::new(ContentsSource::File(path("x")))
         }
         /// The literal "hello".
         fn hello() -> ContentsObject {

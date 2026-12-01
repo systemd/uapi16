@@ -28,8 +28,8 @@ use crate::object::{
 };
 use crate::strict::{FieldTable, Key, Members, Skip, Strict};
 use crate::{
-    Features, Name, NameBuf, Order, Sha256, MAX_CONTENTS, MEDIA_TYPE, SIGNATURE_MEDIA_TYPE, TRAILER_MEDIA_TYPE,
-    USER_NAMESPACE,
+    Features, FilePath, Name, NameBuf, Order, Sha256, MAX_CONTENTS, MEDIA_TYPE, SIGNATURE_MEDIA_TYPE,
+    TRAILER_MEDIA_TYPE, USER_NAMESPACE,
 };
 
 /// The user and group ID that is -1 as an unsigned 32-bit integer,
@@ -397,7 +397,7 @@ impl Draft {
         };
         let object = &mut *self.object;
         object.set_name(name);
-        object.set_inode_type(self.inode_type.unwrap_or(InodeType::Regular));
+        object.put_inode_type(self.inode_type.unwrap_or(InodeType::Regular));
         let subject = Subject::new(object, record_number);
         object.check_permitted_fields(subject)?;
         if let Some(field) = self.root_only {
@@ -479,8 +479,14 @@ impl FileObject {
     /// object either, as a reader refuses its record and a writer refuses
     /// the object. Where there are more than [`MAX_CONTENTS`] of them,
     /// nothing is filled in at all, neither for the object nor for any of
-    /// them.
+    /// them. Nothing is filled in for an object of a type that has no data,
+    /// which a writer refuses with any of them. `readOnly` and `mode` play no
+    /// part, as the size and the hash follow from neither, see
+    /// [`FileObject::check_data`].
     pub(crate) fn fill_in_from_contents(&mut self) {
+        if !self.inode_type().has_data() {
+            return;
+        }
         // A reader refuses the record of an object with more than
         // MAX_CONTENTS contents objects, and nothing follows from them.
         if self.contents().len() > MAX_CONTENTS {
@@ -511,7 +517,7 @@ impl FileObject {
             return;
         }
         let subject = Subject::new(self, ROOT_RECORD);
-        if let Ok(data) = self.check_consistency(subject, self.contents().iter().map(ContentsObject::data)) {
+        if let Ok(data) = self.check_data(subject, self.contents().iter().map(ContentsObject::data)) {
             self.fill_in_data(data);
         }
     }
@@ -534,6 +540,19 @@ impl FileObject {
         contents_data: impl Iterator<Item = ContentsData> + Clone,
     ) -> Result<SizeAndHash, Error> {
         self.inode().check_read_only(subject)?;
+        self.check_data(subject, contents_data)
+    }
+
+    /// What [`FileObject::check_consistency`] checks of the data alone: the
+    /// size and the hash of the object, those of its contents objects, and
+    /// the data in its literals, but not `readOnly` and `mode`, which none
+    /// of them follow from. Returns the size and the hash of the data, as
+    /// that does.
+    fn check_data(
+        &self,
+        subject: Subject<'_>,
+        contents_data: impl Iterator<Item = ContentsData> + Clone,
+    ) -> Result<SizeAndHash, Error> {
         // The size and the hash of the object and those of its contents
         // objects have to agree where they are about the same data. A part
         // of the data of a contents object, of the size the object gives,
@@ -1536,7 +1555,7 @@ impl<'a> RecordDecoder<'a> {
                     }
                 }
             }
-            Field::Size => object.set_size(self.unsigned(field, value)),
+            Field::Size => object.put_size(self.unsigned(field, value)),
             Field::Mode => object.inode_mut().set_mode(self.mode(field, value)),
             Field::Uid => object.inode_mut().set_uid(self.id(field, value)),
             Field::Gid => object.inode_mut().set_gid(self.id(field, value)),
@@ -1588,7 +1607,7 @@ impl<'a> RecordDecoder<'a> {
                 draft.root_only.get_or_insert(field);
                 draft.order = self.order(field, value);
             }
-            Field::Sha256 => object.set_sha256(self.digest(field, value)),
+            Field::Sha256 => object.put_sha256(self.digest(field, value)),
             Field::ValidSinceUSec => {
                 object.validity_mut().since_usec = self.unsigned(field, value).unwrap_or_default();
             }
@@ -1897,10 +1916,10 @@ impl<'a> Part<'a> for ContentsElement {
             match field {
                 Field::File => {
                     if let Some(file) = decoder.string(field, value) {
-                        let name = Name::new(file.as_ref())
+                        let path = FilePath::new(file.as_ref())
                             .map_err(|reason| Error::invalid_file_reference(subject, reason, &file));
-                        if let Some(name) = decoder.note_err(name) {
-                            contents.source = ContentsSource::File(name.to_owned());
+                        if let Some(path) = decoder.note_err(path) {
+                            contents.source = ContentsSource::File(path.to_owned());
                             places += 1;
                         }
                     }
@@ -2104,7 +2123,7 @@ mod tests {
     use super::*;
     use crate::error::ErrorKind;
     use crate::testing::{read_whole, sequence, EMPTY, HELLO, MAX_NESTING, ROOT, SIGNATURE, TRAILER, WORLD};
-    use crate::NameProblem;
+    use crate::{FilePathBuf, NameProblem};
 
     /// The file object of `record`, the record after the root file object.
     fn object(record: &str) -> FileObject {
@@ -2162,7 +2181,7 @@ mod tests {
         assert_eq!(o.sha256(), HELLO.parse().ok());
         assert_eq!(o.contents().len(), 2);
         assert_eq!(o.contents()[0].url(), Some("https://example.com/x"));
-        assert_eq!(o.contents()[1].file().map(Name::as_str), Some("blob"));
+        assert_eq!(o.contents()[1].file().map(FilePath::as_str), Some("blob"));
         assert_eq!((o.contents()[1].offset, o.contents()[1].original_size), (2, Some(7)));
         assert_eq!(o.contents()[1].original_sha256, WORLD.parse().ok());
         assert_eq!((o.validity().since_usec, o.validity().until_usec), (10, Some(20)));
@@ -2488,12 +2507,13 @@ mod tests {
             e.to_string(),
             "manifest object 1: name is reserved for the manifest: 'Uapi16Manifest/x'"
         );
-        // A contents object that refers to its file by what is not a name
-        // says why it is not one.
+        // A contents object that refers to its file by what is not a path
+        // says why it is not one. A file that belongs to the manifest is
+        // one, which no file object can be.
         for (file, reason) in [
             ("../x", NameProblem::ContainsDotComponent),
             ("a//b", NameProblem::EmptyComponent),
-            ("Uapi16Manifest.sig", NameProblem::Reserved),
+            ("", NameProblem::Empty),
         ] {
             let e = refused(&format!(r#"{{"name":"x","contents":[{{"file":"{}"}}]}}"#, file));
             assert_eq!(e.kind(), ErrorKind::Manifest(Problem::InvalidContents), "{}", file);
@@ -2504,6 +2524,8 @@ mod tests {
                 file
             );
         }
+        let object = object(r#"{"name":"x","contents":[{"file":"Uapi16Manifest.d/x"}]}"#);
+        assert_eq!(object.contents()[0].file().unwrap(), "Uapi16Manifest.d/x");
     }
 
     /// A `readOnly` the reader filled in is not one the object has: the
@@ -2577,7 +2599,7 @@ mod tests {
         );
         let mut beyond = hello();
         beyond.offset = 7;
-        let mut headers = ContentsObject::new(ContentsSource::File(NameBuf::new("a").unwrap()));
+        let mut headers = ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
         headers.http_headers = vec![("A".to_string(), "b".to_string())];
         let mut empty = file(Some(3), hello());
         empty.put_contents(Vec::new());
@@ -2617,7 +2639,7 @@ mod tests {
     #[test]
     fn set_contents_with_an_offset_beyond_the_data() {
         let file = |offset: u64, original_size: u64| {
-            let mut contents = ContentsObject::new(ContentsSource::File(NameBuf::new("a").unwrap()));
+            let mut contents = ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
             contents.set_offset(offset);
             contents.set_original_size(Some(original_size));
             contents
@@ -2630,7 +2652,7 @@ mod tests {
         encoded.set_encoding(Some("gzip".to_string()));
         encoded.set_original_size(Some(3));
         encoded.set_offset(4);
-        let whole = ContentsObject::new(ContentsSource::File(NameBuf::new("a").unwrap()));
+        let whole = ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
         for (size, contents) in [
             (None, vec![file(6, 5)]),
             (Some(1), vec![file(6, 5)]),
@@ -2653,6 +2675,47 @@ mod tests {
         object.set_contents(contents);
         assert_eq!(object.size(), None);
         assert!(!object.filled_in().contains(Field::Size));
+    }
+
+    /// A file object fills in again what follows from its contents objects
+    /// when its size or its hash is set, in whatever order the three come,
+    /// and whatever `readOnly` and `mode` say. Taking away a size or a hash
+    /// that follows leaves it filled in.
+    #[test]
+    fn filled_in_again() {
+        let hash = Sha256::digest(b"hello");
+        let mut whole = ContentsObject::new(ContentsSource::File(FilePathBuf::new("blob").unwrap()));
+        whole.set_original_size(Some(5));
+        whole.set_original_sha256(Some(hash));
+        let mut object = FileObject::new(NameBuf::new("x").unwrap());
+        object.set_contents(vec![whole]);
+        assert_eq!((object.size(), object.sha256()), (Some(5), Some(hash)));
+        // A size that is set keeps the hash that follows, and a hash that is
+        // set keeps the size.
+        object.set_size(Some(5));
+        assert_eq!(object.sha256(), Some(hash));
+        assert!(object.filled_in().contains(Field::Sha256) && !object.filled_in().contains(Field::Size));
+        object.set_size(None);
+        object.set_sha256(Some(hash));
+        assert_eq!(object.size(), Some(5));
+        assert!(object.filled_in().contains(Field::Size) && !object.filled_in().contains(Field::Sha256));
+        // Taken away, both follow again.
+        object.set_sha256(None);
+        assert_eq!((object.size(), object.sha256()), (Some(5), Some(hash)));
+        assert!(object.filled_in().contains(Field::Size) && object.filled_in().contains(Field::Sha256));
+        // A part of the data has no hash that follows.
+        object.set_size(Some(3));
+        assert_eq!(object.sha256(), None);
+        // `readOnly` and `mode` that contradict each other leave the size
+        // and the hash to follow, though a writer refuses the object.
+        object.set_size(None);
+        object.inode_mut().set_read_only(Some(true));
+        object.inode_mut().set_mode(Some(Mode::new(0o644).unwrap()));
+        object.set_size(Some(5));
+        assert_eq!(object.sha256(), Some(hash));
+        assert!(object
+            .check_consistency(Subject::new(&object, ROOT_RECORD), std::iter::empty())
+            .is_err());
     }
 
     /// `gptFlags` holds the flags that `gptFlagNoAuto`,
@@ -3005,7 +3068,7 @@ mod tests {
         let hello: Option<Sha256> = HELLO.parse().ok();
         let world: Option<Sha256> = WORLD.parse().ok();
         let literal = || ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()));
-        let file = || ContentsObject::new(ContentsSource::File(NameBuf::new("a").unwrap()));
+        let file = || ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
         let set = |size: Option<u64>, sha256: Option<Sha256>, contents: Vec<ContentsObject>| {
             let mut object = FileObject::new(NameBuf::new("x").unwrap());
             object.set_size(size);
@@ -3189,14 +3252,6 @@ mod tests {
                 },
                 Field::HttpHeaders,
             ),
-            (
-                r#"{"name":"x","contents":[{"file":"","originalSize":5}]}"#,
-                ContentsObject {
-                    original_size: Some(5),
-                    ..ContentsObject::new(ContentsSource::File(NameBuf::default()))
-                },
-                Field::File,
-            ),
         ] {
             let e = refused(record);
             assert_eq!(
@@ -3274,7 +3329,7 @@ mod tests {
             );
         }
         assert_eq!(
-            contents(r#"{"file":"data/y.bin"}"#).file().map(Name::as_str),
+            contents(r#"{"file":"data/y.bin"}"#).file().map(FilePath::as_str),
             Some("data/y.bin")
         );
         for url in ["https://example.com/x", "http://example.com/x", "https://"] {

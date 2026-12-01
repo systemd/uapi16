@@ -13,7 +13,7 @@ use rustix::fs::{FileType, Mode, OFlags};
 
 use crate::content::{Directory, ExternalFile, OpenError};
 use crate::sys::{pathrs_io_error, PinnedFile};
-use crate::{Error, FileObject, Name};
+use crate::{Error, FileObject, FilePath};
 
 /// The directory on the host the files of a manifest are taken from: the
 /// one the manifest lives in, or the one the caller chose instead. It is
@@ -143,11 +143,12 @@ impl PinnedDirectory {
 
     /// Pins the file `file` names below the directory and checks that it
     /// is a regular file. Returns it with its size.
-    fn pin(&self, file: &Name) -> Result<(Handle, u64), OpenError> {
-        let path = if file.is_root() {
-            PinnedDirectory::ITSELF
-        } else {
-            file.as_str()
+    fn pin(&self, file: &FilePath) -> Result<(Handle, u64), OpenError> {
+        // The root's empty name, which a root with contents objects has its
+        // data in, is the directory itself, which is no regular file.
+        let path = match file.as_str() {
+            "" => PinnedDirectory::ITSELF,
+            path => path,
         };
         let pinned = self.root.resolve(path).map_err(pathrs_io_error)?;
         let stat = rustix::fs::fstat(&pinned).map_err(io::Error::from)?;
@@ -171,7 +172,7 @@ impl Directory for PinnedDirectory {
 
     /// Opens the file: pinned, checked to be a regular file, and only then
     /// opened for reading.
-    fn open(&self, file: &Name) -> Result<(File, u64), OpenError> {
+    fn open(&self, file: &FilePath) -> Result<(File, u64), OpenError> {
         let (pinned, len) = self.pin(file)?;
         Ok((PinnedDirectory::reopen(&pinned)?, len))
     }
@@ -183,8 +184,8 @@ mod tests {
     use crate::sys::{EmptyPath, EMPTYPATH};
     use crate::testing::TempDir;
     use crate::{
-        ContentsObject, ContentsSource, DataCheck, DataLocation, DataProblem, DirectoryProvider, ErrorKind, NameBuf,
-        Sha256, Sha256Context, SourceProblem,
+        ContentsObject, ContentsSource, DataCheck, DataLocation, DataProblem, DirectoryProvider, ErrorKind,
+        FilePathBuf, Name, NameBuf, Sha256, Sha256Context, SourceProblem,
     };
     use rustix::fs::{SeekFrom, CWD};
     use rustix::io::Errno;
@@ -196,7 +197,7 @@ mod tests {
     /// What `dir` has under `name`: the text of a regular file, or why it
     /// has none.
     fn text(dir: &PinnedDirectory, name: &str) -> Result<String, Opened> {
-        let (mut file, len) = dir.open(Name::new(name).unwrap()).map_err(Opened::from)?;
+        let (mut file, len) = dir.open(FilePath::new(name).unwrap()).map_err(Opened::from)?;
         let mut text = String::new();
         file.read_to_string(&mut text).unwrap();
         assert_eq!(text.len() as u64, len, "{}", name);
@@ -242,7 +243,7 @@ mod tests {
         // itself, which the root file object names.
         assert_eq!(text(&plain, "sub"), Err(Opened::NotRegular));
         assert_eq!(
-            plain.open(Name::ROOT).map(|_| ()).map_err(Opened::from),
+            plain.open(Name::ROOT.as_file_path()).map(|_| ()).map_err(Opened::from),
             Err(Opened::NotRegular)
         );
         assert_eq!(text(&plain, "missing"), Err(Opened::Errno(libc::ENOENT)));
@@ -295,7 +296,7 @@ mod tests {
         };
         for state in [EmptyPath::UNKNOWN, EmptyPath::MISSING] {
             EMPTYPATH.store(state, Ordering::Relaxed);
-            let (handle, _) = directory.pin(Name::new("file").unwrap()).unwrap();
+            let (handle, _) = directory.pin(FilePath::new("file").unwrap()).unwrap();
             fs::rename(dir.join("file"), dir.join("moved")).unwrap();
             fs::write(dir.join("file"), b"impostor").unwrap();
             assert_eq!(read(&mut PinnedDirectory::reopen(&handle).unwrap()), "pinned");
@@ -332,7 +333,7 @@ mod tests {
         assert_eq!(text(&directory, "fifo"), Err(Opened::NotRegular));
         assert_eq!(text(&directory, "file").as_deref(), Ok("data"));
         // The file is the one that was pinned, open for reading only.
-        let (file, len) = directory.open(Name::new("file").unwrap()).unwrap();
+        let (file, len) = directory.open(FilePath::new("file").unwrap()).unwrap();
         assert_eq!(len, 4);
         let flags = rustix::fs::fcntl_getfl(&file).unwrap();
         assert_eq!(flags & OFlags::RWMODE, OFlags::RDONLY);
@@ -342,7 +343,7 @@ mod tests {
     /// The contents object that has the data in the file `file`, from
     /// `offset` on.
     fn in_file(file: &str, offset: u64) -> ContentsObject {
-        let mut contents = ContentsObject::new(ContentsSource::File(NameBuf::new(file).unwrap()));
+        let mut contents = ContentsObject::new(ContentsSource::File(FilePathBuf::new(file).unwrap()));
         contents.set_offset(offset);
         contents
     }

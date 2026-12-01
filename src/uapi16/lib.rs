@@ -173,7 +173,7 @@ pub use error::{
 };
 pub use features::{Features, Order, UnknownFeature};
 pub use manifest::{ManifestOptions, ManifestReport, ManifestWriter};
-pub use name::{Name, NameBuf, NameError, NameProblem};
+pub use name::{FilePath, FilePathBuf, Name, NameBuf, NameError, NameProblem};
 pub use object::{
     ContentsObject, ContentsSource, FatSerial, FileObject, FileSystemIdentity, FilledIn, GptPartition, InodeAttributes,
     InodeType, InvalidFatSerial, InvalidMode, InvalidUuid, Mode, RootObject, SignatureObject, UnknownInodeType, Uuid,
@@ -218,8 +218,9 @@ pub(crate) const STRING_RULES: strict::StringRules =
 pub(crate) mod testing {
     use super::blocking::READ_SIZE;
     use super::{
-        ContentsObject, ContentsSource, Error, Features, FileObject, GptPartition, InodeType, Mode, NameBuf, Object,
-        Reader, RootObject, Sha256, SignatureObject, Uuid, Validity, Writer, RECORD_END, RECORD_SEPARATOR,
+        ContentsObject, ContentsSource, Error, Features, FileObject, FilePathBuf, GptPartition, InodeType, Mode,
+        NameBuf, Object, Reader, RootObject, Sha256, SignatureObject, Uuid, Validity, Writer, RECORD_END,
+        RECORD_SEPARATOR,
     };
     use crate::strict::{ParseError, Skip, Strict};
     use crate::tree::{InodeId, Status};
@@ -483,6 +484,12 @@ pub(crate) mod testing {
         NameBuf::new(name).unwrap()
     }
 
+    /// The path `path` of a file next to a manifest, which the test knows
+    /// to be one.
+    pub(crate) fn path(path: &str) -> FilePathBuf {
+        FilePathBuf::new(path).unwrap()
+    }
+
     /// The records `writer` wrote after `root`, without the frame of
     /// each: the separator in front and the newline behind.
     pub(crate) fn written(root: &RootObject, write: impl FnOnce(&mut Writer<Vec<u8>>)) -> Vec<String> {
@@ -550,7 +557,7 @@ pub(crate) mod testing {
             bytes[Uuid::SIZE - 1] = last;
             Uuid::new(bytes)
         };
-        let mut encoded = ContentsObject::new(ContentsSource::File(name("blob.gz")));
+        let mut encoded = ContentsObject::new(ContentsSource::File(path("blob.gz")));
         encoded.encoding = Some("gzip".into());
         encoded.encoded_size = Some(3);
         encoded.encoded_sha256 = Some(Sha256::digest(b"gz"));

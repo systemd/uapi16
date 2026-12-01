@@ -36,6 +36,7 @@ int main(int argc, char *argv[]) {
         _cleanup_(uapi16_error_freep) uapi16_error *error = NULL;
         _cleanup_(closep) int top_fd = -1;
         _cleanup_(closep) int out_fd = -1;
+        uint64_t files, directories, others, bytes, omitted;
         int r;
 
         if (argc != 4) {
@@ -53,8 +54,9 @@ int main(int argc, char *argv[]) {
         }
 
         /* A setter of options fails only for a call that is not valid. */
-        options = uapi16_manifest_options_new();
-        r = uapi16_features_default(&features);
+        r = uapi16_manifest_options_new(&options);
+        if (r >= 0)
+                r = uapi16_features_default(&features);
         if (r >= 0) {
                 uapi16_features_union(&features, &more);
                 r = uapi16_manifest_options_set_features(options, &features);
@@ -94,16 +96,27 @@ int main(int argc, char *argv[]) {
                 return 1;
         }
 
+        r = uapi16_manifest_report_files(report, &files);
+        if (r >= 0)
+                r = uapi16_manifest_report_directories(report, &directories);
+        if (r >= 0)
+                r = uapi16_manifest_report_others(report, &others);
+        if (r >= 0)
+                r = uapi16_manifest_report_bytes(report, &bytes);
+        if (r >= 0)
+                r = uapi16_manifest_report_entries_omitted(report, &omitted);
+        if (r < 0) {
+                fprintf(stderr, "report: %s\n", strerror(-r));
+                return 1;
+        }
+
         printf("%" PRIu64 " files, %" PRIu64 " directories, %" PRIu64
                " others, %" PRIu64 " bytes\n",
-               uapi16_manifest_report_files(report),
-               uapi16_manifest_report_directories(report),
-               uapi16_manifest_report_others(report),
-               uapi16_manifest_report_bytes(report));
-        if (uapi16_manifest_report_entries_omitted(report) > 0)
+               files, directories, others, bytes);
+        if (omitted > 0)
                 fprintf(stderr,
                         "%" PRIu64 " files have names a manifest can't hold "
                         "and were left out\n",
-                        uapi16_manifest_report_entries_omitted(report));
+                        omitted);
         return 0;
 }

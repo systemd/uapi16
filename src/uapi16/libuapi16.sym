@@ -2,20 +2,27 @@
 
 /*
  * The symbols of libuapi16.so: the functions uapi16.h declares, each under
- * the node of the release that added it. Nothing else is exported.
+ * the node of the release that added it or last changed how it is called.
+ * Nothing else is exported.
  *
- * A node is never changed once it is released. A release that adds
- * functions adds a node for them, which names the node before it:
+ * A release that adds functions adds a node for them, which names the
+ * node before it:
  *
  *     LIBUAPI16_0.1.1 {
  *     global:
  *             uapi16_...;
  *     } LIBUAPI16_0.1.0;
+ *
+ * From 1.0 on a node is never changed once it is released. Before 1.0 a
+ * release can still take away a function that an earlier one added, or
+ * change how it is called, which moves it to the node of the release that
+ * changed it.
+ * Either way a program that was built against the earlier release fails
+ * to find the function, instead of calling it the old way.
  */
 
 LIBUAPI16_0.1.0 {
 global:
-        uapi16_manifest_options_new;
         uapi16_manifest_options_set_features;
         uapi16_manifest_options_set_order;
         uapi16_manifest_options_set_sync;
@@ -27,18 +34,10 @@ global:
         uapi16_manifest_writer_add_object;
         uapi16_manifest_writer_finish;
         uapi16_manifest_writer_free;
-        uapi16_manifest_report_files;
-        uapi16_manifest_report_directories;
-        uapi16_manifest_report_others;
-        uapi16_manifest_report_bytes;
-        uapi16_manifest_report_entries_omitted;
-        uapi16_manifest_report_fields_omitted;
         uapi16_manifest_report_free;
         uapi16_reader_open;
-        uapi16_reader_root;
         uapi16_reader_has_feature;
         uapi16_reader_features;
-        uapi16_reader_order;
         uapi16_reader_require_order;
         uapi16_reader_check_validity;
         uapi16_reader_next;
@@ -51,18 +50,13 @@ global:
         uapi16_writer_finish;
         uapi16_writer_free;
         uapi16_signature_new;
-        uapi16_signature_mechanism;
         uapi16_signature_set_key;
-        uapi16_signature_key;
         uapi16_signature_set_data;
-        uapi16_signature_data;
         uapi16_signature_free;
         uapi16_file_object_new;
         uapi16_file_object_free;
         uapi16_file_object_set_name;
-        uapi16_file_object_name;
         uapi16_file_object_set_type;
-        uapi16_file_object_type;
         uapi16_file_object_set_mode;
         uapi16_file_object_mode;
         uapi16_file_object_set_uid;
@@ -70,9 +64,7 @@ global:
         uapi16_file_object_set_gid;
         uapi16_file_object_gid;
         uapi16_file_object_set_user_name;
-        uapi16_file_object_user_name;
         uapi16_file_object_set_group_name;
-        uapi16_file_object_group_name;
         uapi16_file_object_set_mtime_nsec;
         uapi16_file_object_mtime_nsec;
         uapi16_file_object_set_size;
@@ -88,20 +80,9 @@ global:
         uapi16_file_object_set_user_xattrs;
         uapi16_file_object_add_user_xattr;
         uapi16_file_object_user_xattrs;
-        uapi16_file_object_user_xattr;
         uapi16_file_object_set_read_only;
-        uapi16_file_object_read_only;
-        uapi16_file_object_set_inode_flags;
-        uapi16_file_object_inode_flags;
-        uapi16_file_object_set_dos_attributes;
-        uapi16_file_object_dos_attributes;
         uapi16_file_object_set_target;
-        uapi16_file_object_set_contents_file;
-        uapi16_file_object_contents_file;
-        uapi16_file_object_data_location;
-        uapi16_file_object_literal;
         uapi16_file_object_set_fs_label;
-        uapi16_file_object_fs_label;
         uapi16_file_object_set_fs_uuid;
         uapi16_file_object_fs_uuid;
         uapi16_file_object_set_fat_serial;
@@ -118,7 +99,6 @@ global:
         uapi16_data_check_update_zeros;
         uapi16_data_check_finish;
         uapi16_data_check_free;
-        uapi16_sha256_new;
         uapi16_sha256_update;
         uapi16_sha256_update_zeros;
         uapi16_sha256_finish;
@@ -150,3 +130,62 @@ global:
 local:
         *;
 };
+
+LIBUAPI16_0.1.1 {
+global:
+        uapi16_manifest_options_new;
+        uapi16_manifest_report_files;
+        uapi16_manifest_report_directories;
+        uapi16_manifest_report_others;
+        uapi16_manifest_report_bytes;
+        uapi16_manifest_report_entries_omitted;
+        uapi16_manifest_report_fields_omitted;
+        uapi16_reader_root;
+        uapi16_reader_order;
+        uapi16_signature_mechanism;
+        uapi16_signature_key;
+        uapi16_signature_data;
+        uapi16_file_object_name;
+        uapi16_file_object_type;
+        uapi16_file_object_user_name;
+        uapi16_file_object_group_name;
+        uapi16_file_object_user_xattr;
+        uapi16_file_object_read_only;
+        uapi16_file_object_set_inode_flags;
+        uapi16_file_object_inode_flags;
+        uapi16_file_object_set_dos_attributes;
+        uapi16_file_object_dos_attributes;
+        uapi16_file_object_set_contents;
+        uapi16_file_object_contents;
+        uapi16_file_object_contents_object;
+        uapi16_file_object_data_location;
+        uapi16_file_object_literal;
+        uapi16_file_object_fs_label;
+        uapi16_contents_object_new;
+        uapi16_contents_object_free;
+        uapi16_contents_object_set_file;
+        uapi16_contents_object_file;
+        uapi16_contents_object_set_url;
+        uapi16_contents_object_url;
+        uapi16_contents_object_set_literal;
+        uapi16_contents_object_literal;
+        uapi16_contents_object_set_encoding;
+        uapi16_contents_object_encoding;
+        uapi16_contents_object_set_encoded_size;
+        uapi16_contents_object_encoded_size;
+        uapi16_contents_object_set_encoded_sha256;
+        uapi16_contents_object_encoded_sha256;
+        uapi16_contents_object_set_original_size;
+        uapi16_contents_object_original_size;
+        uapi16_contents_object_set_original_sha256;
+        uapi16_contents_object_original_sha256;
+        uapi16_contents_object_set_offset;
+        uapi16_contents_object_offset;
+        uapi16_contents_object_set_http_headers;
+        uapi16_contents_object_add_http_header;
+        uapi16_contents_object_http_headers;
+        uapi16_contents_object_http_header;
+        uapi16_sha256_new;
+        uapi16_reader_hash_signed_sha256;
+        uapi16_reader_signed_sha256;
+} LIBUAPI16_0.1.0;

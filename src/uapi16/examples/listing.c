@@ -98,6 +98,8 @@ static int add(uapi16_manifest_writer *writer, const struct record *record,
                 return r;
 
         if (record->sha256) {
+                _cleanup_(uapi16_contents_object_freep)
+                        uapi16_contents_object *contents = NULL;
                 char blob[sizeof("blobs/") + 2 * UAPI16_SHA256_SIZE];
                 uapi16_sha256_digest_t hash;
 
@@ -107,9 +109,16 @@ static int add(uapi16_manifest_writer *writer, const struct record *record,
                 if (r < 0)
                         return r;
                 /* The store has the data under the name of its hash, next to
-                 * the manifest. */
+                 * the manifest. The object keeps a copy of the contents
+                 * object. */
                 snprintf(blob, sizeof(blob), "blobs/%s", record->sha256);
-                r = uapi16_file_object_set_contents_file(o, blob, reterr);
+                r = uapi16_contents_object_new(&contents);
+                if (r < 0)
+                        return r;
+                r = uapi16_contents_object_set_file(contents, blob, reterr);
+                if (r < 0)
+                        return r;
+                r = uapi16_file_object_set_contents(o, &contents, 1);
                 if (r < 0)
                         return r;
         }
@@ -136,6 +145,7 @@ int main(int argc, char *argv[]) {
         _cleanup_(uapi16_manifest_report_freep)
                 uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *error = NULL;
+        uint64_t files, directories, others;
         int r;
 
         if (argc != 3) {
@@ -148,8 +158,9 @@ int main(int argc, char *argv[]) {
                 return 1;
         }
 
-        options = uapi16_manifest_options_new();
-        r = uapi16_manifest_options_set_features(options, &features);
+        r = uapi16_manifest_options_new(&options);
+        if (r >= 0)
+                r = uapi16_manifest_options_set_features(options, &features);
         if (r < 0) {
                 fprintf(stderr, "options: %s\n", strerror(-r));
                 return 1;
@@ -189,9 +200,16 @@ int main(int argc, char *argv[]) {
                 return 1;
         }
 
-        printf("%" PRIu64 " records\n",
-               uapi16_manifest_report_files(report) +
-                               uapi16_manifest_report_directories(report) +
-                               uapi16_manifest_report_others(report));
+        r = uapi16_manifest_report_files(report, &files);
+        if (r >= 0)
+                r = uapi16_manifest_report_directories(report, &directories);
+        if (r >= 0)
+                r = uapi16_manifest_report_others(report, &others);
+        if (r < 0) {
+                fprintf(stderr, "report: %s\n", strerror(-r));
+                return 1;
+        }
+
+        printf("%" PRIu64 " records\n", files + directories + others);
         return 0;
 }

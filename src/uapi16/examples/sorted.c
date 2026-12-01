@@ -194,8 +194,9 @@ int main(int argc, char *argv[]) {
 
         /* The options say what the manifest records. The order is the code
          * point order unless set. */
-        options = uapi16_manifest_options_new();
-        r = uapi16_manifest_options_set_features(options, &features);
+        r = uapi16_manifest_options_new(&options);
+        if (r >= 0)
+                r = uapi16_manifest_options_set_features(options, &features);
         /* This writes the root, which says nothing here. The writer borrows
          * standard output until it is freed, and never closes it. */
         if (r >= 0)

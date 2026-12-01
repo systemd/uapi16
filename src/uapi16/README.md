@@ -43,9 +43,8 @@ resolver 3, the default of edition 2024, so that cargo picks versions
 that build, or pin such a dependency, for example with
 `cargo update -p sha2 --precise 0.11.0`.
 
-A new minor release, such as 0.2.0, may change the API in ways that
-break callers. Releases within a minor version, such as 0.1.1 after
-0.1.0, stay compatible.
+Before 1.0, a release may change the API in ways that break callers,
+also one within a minor version, such as 0.1.1 after 0.1.0.
 
 ## Building a manifest
 
@@ -82,6 +81,11 @@ With the feature capi, the crate is also a C library, libuapi16. It
 builds manifests, reads and writes them record by record, and checks the
 data of the files they list. uapi16.h declares its functions and says
 what each of them does. What holds for all of them is at its top.
+
+So can a release of the C library: it can take away a function or
+change how it is called. libuapi16.sym moves such a function to the node
+of that release, so a program that was built against an earlier release
+fails to find it instead of calling it the old way.
 
 examples/ has six programs that use it:
 

@@ -115,12 +115,19 @@ static int place_file(int image_fd, const uapi16_directory *source,
                       const uapi16_file_object *o, uapi16_error **reterr) {
         _cleanup_(closep) int in = -1;
         _cleanup_(closep) int out = -1;
-        const char *name = uapi16_file_object_name(o);
+        uapi16_data_location_t location;
         uint64_t offset, mtime;
         const void *literal;
+        const char *name;
         uint32_t mode;
         size_t size;
         int r;
+
+        r = uapi16_file_object_name(o, &name);
+        if (r >= 0)
+                r = uapi16_file_object_data_location(o, &location);
+        if (r < 0)
+                return r;
 
         out = openat(image_fd, name,
                      O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
@@ -128,12 +135,13 @@ static int place_file(int image_fd, const uapi16_directory *source,
         if (out < 0)
                 return -errno;
 
-        switch (uapi16_file_object_data_location(o)) {
+        switch (location) {
         case UAPI16_DATA_LOCATION_LITERAL:
                 /* The manifest carries the data, and the reader has checked
                  * it against the hash. */
-                literal = uapi16_file_object_literal(o, &size);
-                r = write_all(out, literal, size);
+                r = uapi16_file_object_literal(o, &literal, &size);
+                if (r >= 0)
+                        r = write_all(out, literal, size);
                 break;
         case UAPI16_DATA_LOCATION_EXTERNAL:
                 /* The file is opened below the directory and nowhere else,
@@ -169,11 +177,19 @@ static int place_file(int image_fd, const uapi16_directory *source,
 /* Makes the file `o` in the image. */
 static int place(int image_fd, const uapi16_directory *source, void **links,
                  const uapi16_file_object *o, uapi16_error **reterr) {
-        const char *name = uapi16_file_object_name(o);
         const void *target;
         char buffer[4096];
         uapi16_inode_token_t token;
+        const char *name;
+        uint32_t type;
         size_t size;
+        int r;
+
+        r = uapi16_file_object_name(o, &name);
+        if (r >= 0)
+                r = uapi16_file_object_type(o, &type);
+        if (r < 0)
+                return r;
 
         /* -ENODATA says that the file has no other name. */
         if (uapi16_file_object_inode_token(o, &token) >= 0) {
@@ -197,15 +213,18 @@ static int place(int image_fd, const uapi16_directory *source, void **links,
                 }
         }
 
-        switch (uapi16_file_object_type(o)) {
+        switch (type) {
         case S_IFDIR:
                 return mkdirat(image_fd, name, 0700) < 0 ? -errno : 0;
         case S_IFREG:
                 return place_file(image_fd, source, o, reterr);
         case S_IFLNK:
-                /* The target is the data of a symbolic link. No NUL ends it. */
-                target = uapi16_file_object_literal(o, &size);
-                if (!target || size >= sizeof(buffer))
+                /* The target is the data of a symbolic link. No NUL ends it.
+                 * -ENODATA says that the manifest does not carry it. */
+                r = uapi16_file_object_literal(o, &target, &size);
+                if (r < 0)
+                        return r == -ENODATA ? -EOPNOTSUPP : r;
+                if (size >= sizeof(buffer))
                         return -EOPNOTSUPP;
                 memcpy(buffer, target, size);
                 buffer[size] = 0;
@@ -280,8 +299,12 @@ int main(int argc, char *argv[]) {
                 r = uapi16_file_object_check_validity(o, now, &error);
                 if (r >= 0)
                         r = place(image_fd, source, &links, o, &error);
-                if (r < 0 && !error)
-                        fprintf(stderr, "'%s': ", uapi16_file_object_name(o));
+                if (r < 0 && !error) {
+                        const char *name;
+
+                        if (uapi16_file_object_name(o, &name) >= 0)
+                                fprintf(stderr, "'%s': ", name);
+                }
         }
         tdestroy(links, free_link);
 

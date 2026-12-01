@@ -79,7 +79,9 @@ static int copy_and_hash(int in, int out, off_t size,
         off_t at = 0;
         int r;
 
-        sha = uapi16_sha256_new();
+        r = uapi16_sha256_new(&sha);
+        if (r < 0)
+                return r;
         while (at < size) {
                 off_t data, end;
 
@@ -203,13 +205,17 @@ static int add_file(struct build *b, int dir_fd, const char *component,
                 void *found = tfind(&key, &b->links, compare_links);
 
                 if (found) {
+                        const char *earlier;
+
                         /* A later name of a file. The image gets a link, and
                          * the manifest the same object under the new name.
                          * Nothing is read again. */
                         link = *(struct link **) found;
-                        if (linkat(b->image_fd,
-                                   uapi16_file_object_name(link->object),
-                                   b->image_fd, name, 0) < 0)
+                        r = uapi16_file_object_name(link->object, &earlier);
+                        if (r < 0)
+                                return r;
+                        if (linkat(b->image_fd, earlier, b->image_fd, name,
+                                   0) < 0)
                                 return -errno;
                         r = uapi16_file_object_set_name(
                                         link->object, name, reterr);
@@ -373,8 +379,9 @@ int main(int argc, char *argv[]) {
 
         /* What this tool records: the default features, the times, and the
          * identity of the file system it makes. */
-        options = uapi16_manifest_options_new();
-        r = uapi16_features_default(&features);
+        r = uapi16_manifest_options_new(&options);
+        if (r >= 0)
+                r = uapi16_features_default(&features);
         if (r >= 0)
                 r = uapi16_features_add(&features, UAPI16_FEATURE_MTIME);
         if (r >= 0)
