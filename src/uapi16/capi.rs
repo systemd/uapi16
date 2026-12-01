@@ -4650,7 +4650,7 @@ unsafe extern "C" fn uapi16_reader_signed_sha256(r: *const uapi16_reader, ret: *
     // SAFETY: by the rules of the caller `r` is NULL or an object that
     // nothing changes during the call, and `ret` is NULL or valid for the
     // write of what is stored there.
-    unsafe { uapi16_reader::read(r, ret.cast(), uapi16_reader::signed_sha256) }
+    unsafe { uapi16_reader::read(r, ret.cast::<[u8; UAPI16_SHA256_SIZE]>(), uapi16_reader::signed_sha256) }
 }
 
 /// Frees a reader, and its root with it. NULL is fine. Returns NULL. The
@@ -5196,7 +5196,7 @@ unsafe extern "C" fn uapi16_file_object_sha256(
     // changes during the call, and `ret` is NULL or valid
     // for the write of what is stored there.
     unsafe {
-        uapi16_file_object::read(o, ret.cast(), |object| {
+        uapi16_file_object::read(o, ret.cast::<[u8; UAPI16_SHA256_SIZE]>(), |object| {
             object
                 .file()?
                 .sha256()
@@ -5605,7 +5605,7 @@ unsafe extern "C" fn uapi16_file_object_fs_uuid(o: *const uapi16_file_object, re
     // changes during the call, and `ret` is NULL or valid
     // for the write of what is stored there.
     unsafe {
-        uapi16_file_object::read(o, ret.cast(), |object| {
+        uapi16_file_object::read(o, ret.cast::<[u8; UAPI16_UUID_SIZE]>(), |object| {
             object
                 .file_system()?
                 .uuid()
@@ -5971,7 +5971,7 @@ unsafe extern "C" fn uapi16_contents_object_encoded_sha256(
     // nothing changes during the call, and `ret` is NULL or valid for the
     // write of what is stored there.
     unsafe {
-        uapi16_contents_object::read(c, ret.cast(), |object| {
+        uapi16_contents_object::read(c, ret.cast::<[u8; UAPI16_SHA256_SIZE]>(), |object| {
             let sha256 = object.contents()?.encoded_sha256();
             sha256.map(<[u8; Sha256::SIZE]>::from).ok_or_else(uapi16_error::absent)
         })
@@ -6030,7 +6030,7 @@ unsafe extern "C" fn uapi16_contents_object_original_sha256(
     // nothing changes during the call, and `ret` is NULL or valid for the
     // write of what is stored there.
     unsafe {
-        uapi16_contents_object::read(c, ret.cast(), |object| {
+        uapi16_contents_object::read(c, ret.cast::<[u8; UAPI16_SHA256_SIZE]>(), |object| {
             let sha256 = object.contents()?.original_sha256();
             sha256.map(<[u8; Sha256::SIZE]>::from).ok_or_else(uapi16_error::absent)
         })
