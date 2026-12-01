@@ -54,17 +54,19 @@ includedir=$(pkg-config --variable=includedir uapi16 | sed 's/\\ / /g')
 # LIBUAPI16_0.1.0 for every function. A node never changes once it is
 # released, so a release that adds functions adds its node here. GNU ld
 # also lists each version node as an absolute symbol of its name, which is
-# no export. lld lists none.
+# no export. lld lists none. Both lists are sorted by their bytes, as the C
+# locale sorts. The exports are sorted again once their nodes are cut off,
+# since "@" sorts after the digits that a longer name can go on with.
 shared=$libdir/libuapi16.so.0
 [ -e "$shared" ] || fail "$shared is missing"
 declared=$(sed -n '/^static /d; s/^UAPI16_NODISCARD //; s/^[a-z][^(]*[ *]\(uapi16_[a-z0-9_]*\)(.*/\1/p' \
-	"$includedir/uapi16.h" | sort)
+	"$includedir/uapi16.h" | LC_ALL=C sort)
 exported=$(nm -D --defined-only --with-symbol-versions "$shared" |
-	sed '/ A LIBUAPI16_[0-9.]*$/d; s/^.* //' | sort)
+	sed '/ A LIBUAPI16_[0-9.]*$/d; s/^.* //' | LC_ALL=C sort)
 [ -n "$declared" ] || fail "$includedir/uapi16.h declares no functions"
 elsewhere=$(echo "$exported" | grep -v '@@LIBUAPI16_0\.1\.0$' || true)
 [ -z "$elsewhere" ] || fail "$shared does not export at LIBUAPI16_0.1.0:" $elsewhere
-[ "$(echo "$exported" | sed 's/@@.*//')" = "$declared" ] ||
+[ "$(echo "$exported" | sed 's/@@.*//' | LC_ALL=C sort)" = "$declared" ] ||
 	fail "$shared does not export what uapi16.h declares:" $exported
 echo "ok symbols ($(echo "$declared" | wc -l))"
 
