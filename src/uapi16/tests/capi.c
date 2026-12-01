@@ -403,6 +403,9 @@ static uapi16_features_t features_with(uapi16_features_t features, uapi16_featur
 /* The set `features` with the features that follow as well. */
 #define WITH(features, ...) features_with(features, FEATURES(__VA_ARGS__))
 
+/* The flags `stated_` and `set_`, as uapi16_flags_t has them. */
+#define FLAGS(stated_, set_) ((uapi16_flags_t) { .stated = (stated_), .set = (set_) })
+
 /* The set `features` without the feature `feature`. */
 static uapi16_features_t features_without(uapi16_features_t features, uapi16_feature_t feature) {
         check_eq(uapi16_features_remove(&features, feature), 0);
@@ -592,6 +595,42 @@ static int make_tree(const char *name) {
         check_eq(symlinkat("a", fd, "link"), 0);
         check_eq(mkfifoat(fd, "fifo", 0600), 0);
         return fd;
+}
+
+/* user_xattr_of() into a place each for the name, the value
+ * and its size, as most tests check them. Each can be NULL, and nothing is
+ * stored where the call fails. */
+static int user_xattr_of(const uapi16_file_object *o, size_t i, const char **ret_name, const void **ret_value,
+                         size_t *ret_size) {
+        uapi16_xattr_t xattr;
+        int r;
+
+        r = uapi16_file_object_user_xattr(o, i, &xattr);
+        if (r < 0)
+                return r;
+        if (ret_name)
+                *ret_name = xattr.name;
+        if (ret_value)
+                *ret_value = xattr.value;
+        if (ret_size)
+                *ret_size = xattr.size;
+        return r;
+}
+
+/* http_header_of() into a place each for the name and the
+ * value. Either can be NULL, and nothing is stored where the call fails. */
+static int http_header_of(const uapi16_contents_object *c, size_t i, const char **ret_name, const char **ret_value) {
+        uapi16_http_header_t header;
+        int r;
+
+        r = uapi16_contents_object_http_header(c, i, &header);
+        if (r < 0)
+                return r;
+        if (ret_name)
+                *ret_name = header.name;
+        if (ret_value)
+                *ret_value = header.value;
+        return r;
 }
 
 /* Options as uapi16_manifest_options_new() makes them. */
@@ -1329,13 +1368,13 @@ static void test_walk_xattrs(void) {
         with = next_object(reader, "with");
         check_eq(uapi16_file_object_user_xattrs(with, &count), 0);
         check_eq(count, 3);
-        check_eq(uapi16_file_object_user_xattr(with, 0, &name, &value, &size), 0);
+        check_eq(user_xattr_of(with, 0, &name, &value, &size), 0);
         check_str(name, "binary");
         check_same(value, size, binary, sizeof(binary));
-        check_eq(uapi16_file_object_user_xattr(with, 1, &name, &value, &size), 0);
+        check_eq(user_xattr_of(with, 1, &name, &value, &size), 0);
         check_str(name, "empty");
         check_eq(size, 0);
-        check_eq(uapi16_file_object_user_xattr(with, 2, &name, &value, &size), 0);
+        check_eq(user_xattr_of(with, 2, &name, &value, &size), 0);
         check_str(name, "text");
         check_same(value, size, "a value", 7);
         check(uapi16_file_object_has_stated_feature(with, UAPI16_FEATURE_USER_XATTR));
@@ -3197,7 +3236,8 @@ static void check_child(const struct forked *p) {
         uapi16_features_t features = FEATURES(UAPI16_FEATURE_MTIME);
         uint64_t number = 77, length = 77, offset = 7;
         uapi16_inode_token_t token = 77;
-        uint32_t small = 77, stated = 77, set = 77;
+        uint32_t small = 77;
+        uapi16_flags_t flags = FLAGS(77, 77);
         size_t count = 77, size = 77, begun;
         uapi16_file_object *theirs = p->hello;
         uapi16_signature *their_signature = p->signature;
@@ -3265,7 +3305,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_contents_object_set_encoding(p->contents, "\xff"), -EINVAL);
         check_eq(uapi16_contents_object_original_size(p->contents, NULL), -EINVAL);
         check_eq(uapi16_contents_object_add_http_header(p->contents, "Accept", NULL), -EINVAL);
-        check_eq(uapi16_contents_object_http_header(p->contents, 1, &name, &text), -EINVAL);
+        check_eq(http_header_of(p->contents, 1, &name, &text), -EINVAL);
         check(!no_contents && !name && !text);
         check_eq(uapi16_data_check_new(p->file, NULL), -EINVAL);
         check_misuse(uapi16_data_check_update(p->data, NULL, 1, &e), &e, EINVAL);
@@ -3409,12 +3449,12 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_set_user_xattrs(p->file), -ECHILD);
         check_eq(uapi16_file_object_add_user_xattr(p->file, "other", "v", 1), -ECHILD);
         check_eq(uapi16_file_object_user_xattrs(p->file, &count), -ECHILD);
-        check_eq(uapi16_file_object_user_xattr(p->file, 0, &name, &value, &size), -ECHILD);
+        check_eq(user_xattr_of(p->file, 0, &name, &value, &size), -ECHILD);
         check_eq(uapi16_file_object_set_read_only(p->file, UAPI16_READ_ONLY_YES), -ECHILD);
-        check_eq(uapi16_file_object_set_inode_flags(p->file, 0, 0), -ECHILD);
-        check_eq(uapi16_file_object_inode_flags(p->file, &stated, &set), -ECHILD);
-        check_eq(uapi16_file_object_set_dos_attributes(p->file, 0, 0), -ECHILD);
-        check_eq(uapi16_file_object_dos_attributes(p->file, &stated, &set), -ECHILD);
+        check_eq(uapi16_file_object_set_inode_flags(p->file, FLAGS(0, 0)), -ECHILD);
+        check_eq(uapi16_file_object_inode_flags(p->file, &flags), -ECHILD);
+        check_eq(uapi16_file_object_set_dos_attributes(p->file, FLAGS(0, 0)), -ECHILD);
+        check_eq(uapi16_file_object_dos_attributes(p->file, &flags), -ECHILD);
         check_eq(uapi16_file_object_set_target(p->file, "other", 5), -ECHILD);
         check_eq(uapi16_file_object_set_contents(p->file, NULL, 0), -ECHILD);
         check_eq(uapi16_file_object_set_fs_label(p->file, "other"), -ECHILD);
@@ -3434,7 +3474,7 @@ static void check_child(const struct forked *p) {
         check_eq(token, 77);
         check_eq(count, 77);
         check_eq(size, 77);
-        check(stated == 77 && set == 77 && !name && !value && hash.bytes[0] == 0 && read_uuid.bytes[0] == 0);
+        check(flags.stated == 77 && flags.set == 77 && !name && !value && hash.bytes[0] == 0 && read_uuid.bytes[0] == 0);
 
         /* Neither is a contents object. */
         check_misuse(uapi16_contents_object_set_file(p->contents, "other", &e), &e, ECHILD);
@@ -3458,7 +3498,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_contents_object_set_http_headers(p->contents), -ECHILD);
         check_eq(uapi16_contents_object_add_http_header(p->contents, "Accept", "*/*"), -ECHILD);
         check_eq(uapi16_contents_object_http_headers(p->contents, &count), -ECHILD);
-        check_eq(uapi16_contents_object_http_header(p->contents, 0, &name, &text), -ECHILD);
+        check_eq(http_header_of(p->contents, 0, &name, &text), -ECHILD);
         check(number == 77 && count == 77 && !name && !text && hash.bytes[0] == 0);
 
         /* One without a field fails for the process too, and not for the
@@ -3729,8 +3769,8 @@ static void test_fork(void) {
         check_eq(uapi16_file_object_set_inode_token(file, 6), 0);
         check_eq(uapi16_file_object_add_user_xattr(file, "k", "v", 1), 0);
         check_eq(uapi16_file_object_set_read_only(file, UAPI16_READ_ONLY_NO), 0);
-        check_eq(uapi16_file_object_set_inode_flags(file, NODUMP_FL, NODUMP_FL), 0);
-        check_eq(uapi16_file_object_set_dos_attributes(file, DOS_HIDDEN, 0), 0);
+        check_eq(uapi16_file_object_set_inode_flags(file, FLAGS(NODUMP_FL, NODUMP_FL)), 0);
+        check_eq(uapi16_file_object_set_dos_attributes(file, FLAGS(DOS_HIDDEN, 0)), 0);
         check_eq(uapi16_file_object_set_target(file, "target", 6), 0);
         check_eq(uapi16_file_object_set_fs_label(file, "label"), 0);
         check_eq(uapi16_file_object_set_fs_uuid(file, &uuid), 0);
@@ -5300,7 +5340,8 @@ static void *read_shared(void *argument) {
         check(r == 0 || r == PTHREAD_BARRIER_SERIAL_THREAD);
         for (int i = 0; i < ROUNDS; i++) {
                 uapi16_sha256_digest_t hash;
-                uint32_t mode = 0, stated = 0, set = 0;
+                uint32_t mode = 0;
+                uapi16_flags_t flags = FLAGS(0, 0);
                 uint64_t size = 0, record = 0;
                 size_t count = 0, value_size = 0;
                 const char *name = NULL;
@@ -5318,12 +5359,12 @@ static void *read_shared(void *argument) {
                 check_hash(&hash, SHA256_OF_HELLO);
                 check_eq(uapi16_file_object_user_xattrs(shared->file, &count), 0);
                 check_eq(count, 2);
-                check_eq(uapi16_file_object_user_xattr(shared->file, 1, &name, &value, &value_size), 0);
+                check_eq(user_xattr_of(shared->file, 1, &name, &value, &value_size), 0);
                 check_str(name, "b");
                 check_same(value, value_size, "two", 3);
-                check_eq(uapi16_file_object_inode_flags(shared->file, &stated, &set), 0);
-                check_eq(stated, NODUMP_FL);
-                check_eq(set, 0);
+                check_eq(uapi16_file_object_inode_flags(shared->file, &flags), 0);
+                check_eq(flags.stated, NODUMP_FL);
+                check_eq(flags.set, 0);
                 check_eq(uapi16_file_object_read_only(shared->file), UAPI16_READ_ONLY_NO);
                 check_eq(uapi16_file_object_data_location(shared->file), UAPI16_DATA_LOCATION_EXTERNAL);
                 check(uapi16_file_object_has_stated_feature(shared->file, UAPI16_FEATURE_USER_XATTR));
@@ -5399,7 +5440,7 @@ static void test_threads(void) {
         check_eq(uapi16_file_object_set_group_name(file, "group"), 0);
         check_eq(uapi16_file_object_add_user_xattr(file, "b", "two", 3), 0);
         check_eq(uapi16_file_object_add_user_xattr(file, "a", "one", 3), 0);
-        check_eq(uapi16_file_object_set_inode_flags(file, NODUMP_FL, 0), 0);
+        check_eq(uapi16_file_object_set_inode_flags(file, FLAGS(NODUMP_FL, 0)), 0);
         check_eq(uapi16_file_object_set_read_only(file, UAPI16_READ_ONLY_NO), 0);
         check_eq(uapi16_file_object_set_fs_label(refused, "label"), 0);
         w = open_writer(o);
@@ -5454,7 +5495,9 @@ static void test_file_objects(void) {
         uapi16_features_t features = features_none();
         uint64_t number = 77, offset = 77;
         uapi16_inode_token_t token = 77;
-        uint32_t small = 77, stated = 77, set = 77;
+        uint32_t small = 77;
+        uapi16_flags_t flags = FLAGS(77, 77);
+        uapi16_xattr_t xattr;
         size_t count = 77, size = 77;
         const void *value = NULL;
 
@@ -5690,12 +5733,12 @@ static void test_file_objects(void) {
          * is added again gets the new value. */
         check_eq(uapi16_file_object_user_xattrs(o, &count), -ENODATA);
         check_eq(count, 77);
-        check_eq(uapi16_file_object_user_xattr(o, 0, &xattr_name, &value, &size), -EINVAL);
+        check_eq(user_xattr_of(o, 0, &xattr_name, &value, &size), -EINVAL);
         check_stated(o, features);
         check_eq(uapi16_file_object_set_user_xattrs(o), 0);
         check_eq(uapi16_file_object_user_xattrs(o, &count), 0);
         check_eq(count, 0);
-        check_eq(uapi16_file_object_user_xattr(o, 0, &xattr_name, &value, &size), -EINVAL);
+        check_eq(user_xattr_of(o, 0, &xattr_name, &value, &size), -EINVAL);
         features = WITH(features, UAPI16_FEATURE_USER_XATTR);
         check_stated(o, features);
         text[0] = 'c';
@@ -5709,39 +5752,44 @@ static void test_file_objects(void) {
         bytes[0] = 'B';
         check_eq(uapi16_file_object_user_xattrs(o, &count), 0);
         check_eq(count, 4);
-        check_eq(uapi16_file_object_user_xattr(o, 0, &xattr_name, &value, &size), 0);
+        check_eq(user_xattr_of(o, 0, &xattr_name, &value, &size), 0);
         check_str(xattr_name, "a");
         check_eq(size, 0);
-        check_eq(uapi16_file_object_user_xattr(o, 1, &xattr_name, &value, &size), 0);
+        check_eq(user_xattr_of(o, 1, &xattr_name, &value, &size), 0);
         check_str(xattr_name, "b");
         check_same(value, size, "b\0c", 3);
-        check_eq(uapi16_file_object_user_xattr(o, 2, &xattr_name, &value, &size), 0);
+        check_eq(user_xattr_of(o, 2, &xattr_name, &value, &size), 0);
         check_str(xattr_name, "c");
         check_eq(size, 0);
-        check_eq(uapi16_file_object_user_xattr(o, 3, &xattr_name, &value, &size), 0);
+        check_eq(user_xattr_of(o, 3, &xattr_name, &value, &size), 0);
         check_str(xattr_name, "copied");
         check_same(value, size, "b\0c", 3);
-        /* Each of the three places can be NULL, and what was handed out
-         * stays while the object is only read. */
-        check_eq(uapi16_file_object_user_xattr(o, 1, NULL, NULL, NULL), 0);
-        check_eq(uapi16_file_object_user_xattr(o, 1, NULL, NULL, &size), 0);
-        check_eq(size, 3);
+        /* An attribute comes as a whole, and what was handed out stays
+         * while the object is only read. */
+        check_eq(uapi16_file_object_user_xattr(o, 1, &xattr), 0);
+        check_str(xattr.name, "b");
+        check_same(xattr.value, xattr.size, "b\0c", 3);
         check_str(xattr_name, "copied");
         check_same(value, 3, "b\0c", 3);
-        /* An attribute beyond the last one stores nothing. */
+        /* An attribute beyond the last one stores nothing, and it needs a
+         * place to go to. */
         xattr_name = NULL;
         value = NULL;
         size = 77;
-        check_eq(uapi16_file_object_user_xattr(o, 4, &xattr_name, &value, &size), -EINVAL);
-        check_eq(uapi16_file_object_user_xattr(o, SIZE_MAX, &xattr_name, &value, &size), -EINVAL);
+        xattr = (uapi16_xattr_t) { .name = NULL, .value = NULL, .size = 77 };
+        check_eq(user_xattr_of(o, 4, &xattr_name, &value, &size), -EINVAL);
+        check_eq(user_xattr_of(o, SIZE_MAX, &xattr_name, &value, &size), -EINVAL);
+        check_eq(uapi16_file_object_user_xattr(o, 4, &xattr), -EINVAL);
+        check_eq(uapi16_file_object_user_xattr(o, 0, NULL), -EINVAL);
         check(!xattr_name && !value && size == 77);
+        check(!xattr.name && !xattr.value && xattr.size == 77);
         check_eq(uapi16_file_object_add_user_xattr(o, NULL, "v", 1), -EINVAL);
         check_eq(uapi16_file_object_add_user_xattr(o, "d", NULL, 1), -EINVAL);
         check_eq(uapi16_file_object_add_user_xattr(NULL, "d", "v", 1), -EINVAL);
         check_eq(uapi16_file_object_set_user_xattrs(NULL), -EINVAL);
         check_eq(uapi16_file_object_user_xattrs(NULL, &count), -EINVAL);
         check_eq(uapi16_file_object_user_xattrs(o, NULL), -EINVAL);
-        check_eq(uapi16_file_object_user_xattr(NULL, 0, &xattr_name, &value, &size), -EINVAL);
+        check_eq(user_xattr_of(NULL, 0, &xattr_name, &value, &size), -EINVAL);
         check_eq(uapi16_file_object_user_xattrs(o, &count), 0);
         check_eq(count, 4);
         /* Listing them again lists none, and an attribute that is added to
@@ -5749,7 +5797,7 @@ static void test_file_objects(void) {
         check_eq(uapi16_file_object_set_user_xattrs(o), 0);
         check_eq(uapi16_file_object_user_xattrs(o, &count), 0);
         check_eq(count, 0);
-        check_eq(uapi16_file_object_user_xattr(o, 0, &xattr_name, &value, &size), -EINVAL);
+        check_eq(user_xattr_of(o, 0, &xattr_name, &value, &size), -EINVAL);
         check(!xattr_name && !value && size == 77);
         check_stated(o, features);
         check_eq(uapi16_file_object_new("other", &other, &e), 0);
@@ -5782,82 +5830,79 @@ static void test_file_objects(void) {
          * object says something about, and those of them that are set. A
          * flag that is not stated is taken away, and other bits are not
          * read. */
-        check_eq(uapi16_file_object_inode_flags(o, &stated, &set), 0);
-        check_eq(stated, 0);
-        check_eq(set, 0);
+        check_eq(uapi16_file_object_inode_flags(o, &flags), 0);
+        check_eq(flags.stated, 0);
+        check_eq(flags.set, 0);
         for (size_t i = 0; i < ELEMENTSOF(inode_flags); i++) {
                 uint32_t flag = inode_flags[i].flag;
 
-                check_eq(uapi16_file_object_set_inode_flags(o, flag | SYNC_FL, UINT32_MAX), 0);
-                check_eq(uapi16_file_object_inode_flags(o, &stated, &set), 0);
-                check_eq(stated, flag);
-                check_eq(set, flag);
+                check_eq(uapi16_file_object_set_inode_flags(o, FLAGS(flag | SYNC_FL, UINT64_MAX)), 0);
+                check_eq(uapi16_file_object_inode_flags(o, &flags), 0);
+                check_eq(flags.stated, flag);
+                check_eq(flags.set, flag);
                 check_stated(o, WITH(features, inode_flags[i].feature));
                 /* A flag that is stated and not set is a field as well. */
-                check_eq(uapi16_file_object_set_inode_flags(o, flag, 0), 0);
-                check_eq(uapi16_file_object_inode_flags(o, &stated, &set), 0);
-                check_eq(stated, flag);
-                check_eq(set, 0);
+                check_eq(uapi16_file_object_set_inode_flags(o, FLAGS(flag, 0)), 0);
+                check_eq(uapi16_file_object_inode_flags(o, &flags), 0);
+                check_eq(flags.stated, flag);
+                check_eq(flags.set, 0);
                 check_stated(o, WITH(features, inode_flags[i].feature));
         }
-        check_eq(uapi16_file_object_set_inode_flags(o, 0, UINT32_MAX), 0);
-        check_eq(uapi16_file_object_inode_flags(o, &stated, &set), 0);
-        check_eq(stated, 0);
-        check_eq(set, 0);
+        check_eq(uapi16_file_object_set_inode_flags(o, FLAGS(0, UINT64_MAX)), 0);
+        check_eq(uapi16_file_object_inode_flags(o, &flags), 0);
+        check_eq(flags.stated, 0);
+        check_eq(flags.set, 0);
         check_stated(o, features);
-        check_eq(uapi16_file_object_set_inode_flags(o, UINT32_MAX, APPEND_FL | NOCOW_FL | SYNC_FL), 0);
-        check_eq(uapi16_file_object_inode_flags(o, &stated, &set), 0);
-        check_eq(stated, INODE_FLAGS);
-        check_eq(set, APPEND_FL | NOCOW_FL);
-        /* Either place can be NULL. */
-        stated = set = 77;
-        check_eq(uapi16_file_object_inode_flags(o, &stated, NULL), 0);
-        check_eq(uapi16_file_object_inode_flags(o, NULL, &set), 0);
-        check_eq(uapi16_file_object_inode_flags(o, NULL, NULL), 0);
-        check_eq(stated, INODE_FLAGS);
-        check_eq(set, APPEND_FL | NOCOW_FL);
-        check_eq(uapi16_file_object_set_inode_flags(NULL, 0, 0), -EINVAL);
-        check_eq(uapi16_file_object_inode_flags(NULL, &stated, &set), -EINVAL);
+        check_eq(uapi16_file_object_set_inode_flags(o, FLAGS(UINT64_MAX, APPEND_FL | NOCOW_FL | SYNC_FL)), 0);
+        check_eq(uapi16_file_object_inode_flags(o, &flags), 0);
+        check_eq(flags.stated, INODE_FLAGS);
+        check_eq(flags.set, APPEND_FL | NOCOW_FL);
+        /* The flags need a place to go to, and a call that is not valid
+         * stores nothing. */
+        flags = FLAGS(77, 77);
+        check_eq(uapi16_file_object_inode_flags(o, NULL), -EINVAL);
+        check_eq(uapi16_file_object_set_inode_flags(NULL, FLAGS(0, 0)), -EINVAL);
+        check_eq(uapi16_file_object_inode_flags(NULL, &flags), -EINVAL);
+        check_eq(flags.stated, 77);
+        check_eq(flags.set, 77);
         for (size_t i = 0; i < ELEMENTSOF(inode_flags); i++)
                 features = WITH(features, inode_flags[i].feature);
         check_stated(o, features);
 
         /* The DOS attributes hidden, system and archive, with the bits of
          * a directory entry of FAT, the same way. */
-        check_eq(uapi16_file_object_dos_attributes(o, &stated, &set), 0);
-        check_eq(stated, 0);
-        check_eq(set, 0);
+        check_eq(uapi16_file_object_dos_attributes(o, &flags), 0);
+        check_eq(flags.stated, 0);
+        check_eq(flags.set, 0);
         for (size_t i = 0; i < ELEMENTSOF(dos_attributes); i++) {
                 uint32_t attribute = dos_attributes[i].flag;
 
-                check_eq(uapi16_file_object_set_dos_attributes(o, attribute | DOS_READ_ONLY, UINT32_MAX), 0);
-                check_eq(uapi16_file_object_dos_attributes(o, &stated, &set), 0);
-                check_eq(stated, attribute);
-                check_eq(set, attribute);
+                check_eq(uapi16_file_object_set_dos_attributes(o, FLAGS(attribute | DOS_READ_ONLY, UINT64_MAX)), 0);
+                check_eq(uapi16_file_object_dos_attributes(o, &flags), 0);
+                check_eq(flags.stated, attribute);
+                check_eq(flags.set, attribute);
                 check_stated(o, WITH(features, dos_attributes[i].feature));
-                check_eq(uapi16_file_object_set_dos_attributes(o, attribute, 0), 0);
-                check_eq(uapi16_file_object_dos_attributes(o, &stated, &set), 0);
-                check_eq(stated, attribute);
-                check_eq(set, 0);
+                check_eq(uapi16_file_object_set_dos_attributes(o, FLAGS(attribute, 0)), 0);
+                check_eq(uapi16_file_object_dos_attributes(o, &flags), 0);
+                check_eq(flags.stated, attribute);
+                check_eq(flags.set, 0);
                 check_stated(o, WITH(features, dos_attributes[i].feature));
         }
-        check_eq(uapi16_file_object_set_dos_attributes(o, 0, UINT32_MAX), 0);
-        check_eq(uapi16_file_object_dos_attributes(o, &stated, &set), 0);
-        check_eq(stated, 0);
-        check_eq(set, 0);
+        check_eq(uapi16_file_object_set_dos_attributes(o, FLAGS(0, UINT64_MAX)), 0);
+        check_eq(uapi16_file_object_dos_attributes(o, &flags), 0);
+        check_eq(flags.stated, 0);
+        check_eq(flags.set, 0);
         check_stated(o, features);
-        check_eq(uapi16_file_object_set_dos_attributes(o, UINT32_MAX, DOS_ARCHIVE | DOS_DIRECTORY), 0);
-        check_eq(uapi16_file_object_dos_attributes(o, &stated, &set), 0);
-        check_eq(stated, DOS_ATTRIBUTES);
-        check_eq(set, DOS_ARCHIVE);
-        stated = set = 77;
-        check_eq(uapi16_file_object_dos_attributes(o, &stated, NULL), 0);
-        check_eq(uapi16_file_object_dos_attributes(o, NULL, &set), 0);
-        check_eq(uapi16_file_object_dos_attributes(o, NULL, NULL), 0);
-        check_eq(stated, DOS_ATTRIBUTES);
-        check_eq(set, DOS_ARCHIVE);
-        check_eq(uapi16_file_object_set_dos_attributes(NULL, 0, 0), -EINVAL);
-        check_eq(uapi16_file_object_dos_attributes(NULL, &stated, &set), -EINVAL);
+        check_eq(uapi16_file_object_set_dos_attributes(o, FLAGS(UINT64_MAX, DOS_ARCHIVE | DOS_DIRECTORY)), 0);
+        check_eq(uapi16_file_object_dos_attributes(o, &flags), 0);
+        check_eq(flags.stated, DOS_ATTRIBUTES);
+        check_eq(flags.set, DOS_ARCHIVE);
+        flags = FLAGS(77, 77);
+        check_eq(uapi16_file_object_dos_attributes(o, NULL), -EINVAL);
+        check_eq(uapi16_file_object_set_dos_attributes(NULL, FLAGS(0, 0)), -EINVAL);
+        check_eq(uapi16_file_object_dos_attributes(NULL, &flags), -EINVAL);
+        check_eq(flags.stated, 77);
+        check_eq(flags.set, 77);
         /* The read-only attribute of DOS is the one field for both. */
         check_eq(uapi16_file_object_read_only(o), UAPI16_READ_ONLY_NO);
         for (size_t i = 0; i < ELEMENTSOF(dos_attributes); i++)
@@ -6077,7 +6122,8 @@ static void test_retained_features(void) {
         _cleanup_(freep) char *text = NULL;
         uapi16_sha256_digest_t hash = { .bytes = { 0 } };
         uapi16_uuid_t read_uuid = { .bytes = { 0 } };
-        uint32_t small = 77, stated = 77, set = 77;
+        uint32_t small = 77;
+        uapi16_flags_t flags = FLAGS(77, 77);
         uapi16_features_t all;
         uint64_t number = 77;
         uapi16_inode_token_t token = 77;
@@ -6097,8 +6143,8 @@ static void test_retained_features(void) {
         check_eq(uapi16_file_object_set_inode_token(o, 4), 0);
         check_eq(uapi16_file_object_add_user_xattr(o, "key", "value", 5), 0);
         check_eq(uapi16_file_object_set_read_only(o, UAPI16_READ_ONLY_NO), 0);
-        check_eq(uapi16_file_object_set_inode_flags(o, NODUMP_FL | APPEND_FL, NODUMP_FL), 0);
-        check_eq(uapi16_file_object_set_dos_attributes(o, DOS_HIDDEN | DOS_ARCHIVE, DOS_HIDDEN), 0);
+        check_eq(uapi16_file_object_set_inode_flags(o, FLAGS(NODUMP_FL | APPEND_FL, NODUMP_FL)), 0);
+        check_eq(uapi16_file_object_set_dos_attributes(o, FLAGS(DOS_HIDDEN | DOS_ARCHIVE, DOS_HIDDEN)), 0);
         check_eq(set_contents_file(o, "blobs/1", &e), 0);
         all = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID, UAPI16_FEATURE_GID,
                        UAPI16_FEATURE_USER_NAME, UAPI16_FEATURE_GROUP_NAME, UAPI16_FEATURE_MTIME,
@@ -6110,7 +6156,7 @@ static void test_retained_features(void) {
         name = uapi16_file_object_name(o);
         user = uapi16_file_object_user_name(o);
         group = uapi16_file_object_group_name(o);
-        check_eq(uapi16_file_object_user_xattr(o, 0, &xattr, &value, &size), 0);
+        check_eq(user_xattr_of(o, 0, &xattr, &value, &size), 0);
         check(name && user && group && xattr && value);
 
         /* A manifest that records four features has no room for it as it
@@ -6130,7 +6176,7 @@ static void test_retained_features(void) {
         check(uapi16_file_object_name(o) == name);
         check(uapi16_file_object_user_name(o) == user);
         check(uapi16_file_object_group_name(o) == group);
-        check_eq(uapi16_file_object_user_xattr(o, 0, &again, NULL, NULL), 0);
+        check_eq(user_xattr_of(o, 0, &again, NULL, NULL), 0);
         check(again == xattr);
         check_str(xattr, "key");
         check_eq(uapi16_file_object_uid(o, &small), 0);
@@ -6155,9 +6201,9 @@ static void test_retained_features(void) {
         check_eq(small, 0644);
         check_eq(uapi16_file_object_size(o, &number), 0);
         check_eq(number, 5);
-        check_eq(uapi16_file_object_inode_flags(o, &stated, &set), 0);
-        check_eq(stated, NODUMP_FL);
-        check_eq(set, NODUMP_FL);
+        check_eq(uapi16_file_object_inode_flags(o, &flags), 0);
+        check_eq(flags.stated, NODUMP_FL);
+        check_eq(flags.set, NODUMP_FL);
         small = 77;
         number = 77;
         check_eq(uapi16_file_object_uid(o, &small), -ENODATA);
@@ -6166,11 +6212,11 @@ static void test_retained_features(void) {
         check_eq(uapi16_file_object_sha256(o, &hash), -ENODATA);
         check_eq(uapi16_file_object_inode_token(o, &token), -ENODATA);
         check_eq(uapi16_file_object_user_xattrs(o, &count), -ENODATA);
-        check_eq(uapi16_file_object_user_xattr(o, 0, &again, NULL, NULL), -EINVAL);
+        check_eq(user_xattr_of(o, 0, &again, NULL, NULL), -EINVAL);
         check_eq(uapi16_file_object_read_only(o), UAPI16_READ_ONLY_UNSTATED);
-        check_eq(uapi16_file_object_dos_attributes(o, &stated, &set), 0);
-        check_eq(stated, 0);
-        check_eq(set, 0);
+        check_eq(uapi16_file_object_dos_attributes(o, &flags), 0);
+        check_eq(flags.stated, 0);
+        check_eq(flags.set, 0);
         check(small == 77 && number == 77 && token == 77 && count == 77 && hash.bytes[0] == 0);
         /* The string of the field that stays is where it was, and the one
          * of the field that went is none. */
@@ -6200,8 +6246,8 @@ static void test_retained_features(void) {
         check(!uapi16_file_object_user_name(o));
         check_eq(uapi16_file_object_mode(o, &small), -ENODATA);
         check_eq(uapi16_file_object_size(o, &number), -ENODATA);
-        check_eq(uapi16_file_object_inode_flags(o, &stated, &set), 0);
-        check_eq(stated, 0);
+        check_eq(uapi16_file_object_inode_flags(o, &flags), 0);
+        check_eq(flags.stated, 0);
         check(uapi16_file_object_name(o) == name);
         check_eq(uapi16_file_object_type(o), S_IFREG);
         check_eq(uapi16_file_object_data_location(o), UAPI16_DATA_LOCATION_EXTERNAL);
@@ -6313,7 +6359,8 @@ static void test_roots(void) {
         uapi16_features_t features;
         uint64_t number = 77;
         uapi16_inode_token_t token = 77;
-        uint32_t small = 77, stated = 77, set = 77;
+        uint32_t small = 77;
+        uapi16_flags_t flags = FLAGS(77, 77);
         size_t count = 77, size = 77;
         const uapi16_file_object *got;
         const char *name = NULL;
@@ -6378,13 +6425,13 @@ static void test_roots(void) {
                         check_eq(uapi16_file_object_set_minor(refused, 1), 0);
                         break;
                 case 7:
-                        check_eq(uapi16_file_object_set_dos_attributes(refused, DOS_HIDDEN, DOS_HIDDEN), 0);
+                        check_eq(uapi16_file_object_set_dos_attributes(refused, FLAGS(DOS_HIDDEN, DOS_HIDDEN)), 0);
                         break;
                 case 8:
-                        check_eq(uapi16_file_object_set_dos_attributes(refused, DOS_SYSTEM, 0), 0);
+                        check_eq(uapi16_file_object_set_dos_attributes(refused, FLAGS(DOS_SYSTEM, 0)), 0);
                         break;
                 default:
-                        check_eq(uapi16_file_object_set_dos_attributes(refused, DOS_ARCHIVE, 0), 0);
+                        check_eq(uapi16_file_object_set_dos_attributes(refused, FLAGS(DOS_ARCHIVE, 0)), 0);
                         break;
                 }
                 r = uapi16_writer_begin(o, refused_to, refused, &none, &e);
@@ -6442,7 +6489,7 @@ static void test_roots(void) {
         check_eq(uapi16_file_object_set_mtime_nsec(root, 3), 0);
         check_eq(uapi16_file_object_add_user_xattr(root, "k", "v", 1), 0);
         check_eq(uapi16_file_object_set_read_only(root, UAPI16_READ_ONLY_YES), 0);
-        check_eq(uapi16_file_object_set_inode_flags(root, NODUMP_FL | IMMUTABLE_FL, NODUMP_FL), 0);
+        check_eq(uapi16_file_object_set_inode_flags(root, FLAGS(NODUMP_FL | IMMUTABLE_FL, NODUMP_FL)), 0);
         check_eq(uapi16_file_object_set_fs_label(root, "label"), 0);
         check_eq(uapi16_file_object_set_fs_uuid(root, &uuid), 0);
         check_eq(uapi16_file_object_set_fat_serial(root, 0x1234abcd), 0);
@@ -6480,13 +6527,13 @@ static void test_roots(void) {
         check_eq(number, 3);
         check_eq(uapi16_file_object_user_xattrs(got, &count), 0);
         check_eq(count, 1);
-        check_eq(uapi16_file_object_user_xattr(got, 0, &name, &value, &size), 0);
+        check_eq(user_xattr_of(got, 0, &name, &value, &size), 0);
         check_str(name, "k");
         check_same(value, size, "v", 1);
         check_eq(uapi16_file_object_read_only(got), UAPI16_READ_ONLY_YES);
-        check_eq(uapi16_file_object_inode_flags(got, &stated, &set), 0);
-        check_eq(stated, INODE_FLAGS);
-        check_eq(set, NODUMP_FL);
+        check_eq(uapi16_file_object_inode_flags(got, &flags), 0);
+        check_eq(flags.stated, INODE_FLAGS);
+        check_eq(flags.set, NODUMP_FL);
         check_str(uapi16_file_object_fs_label(got), "label");
         check_eq(uapi16_file_object_fs_uuid(got, &read_uuid), 0);
         check_eq(memcmp(&read_uuid, &uuid, sizeof(uuid)), 0);
@@ -6503,8 +6550,8 @@ static void test_roots(void) {
         check_eq(uapi16_file_object_minor(got, &number), -ENODATA);
         check_eq(number, 77);
         check_eq(token, 77);
-        check_eq(uapi16_file_object_dos_attributes(got, &stated, &set), 0);
-        check_eq(stated, 0);
+        check_eq(uapi16_file_object_dos_attributes(got, &flags), 0);
+        check_eq(flags.stated, 0);
         check_eq(uapi16_file_object_data_location(got), UAPI16_DATA_LOCATION_NONE);
         check(!uapi16_file_object_literal(got, NULL));
         /* It belongs to the reader, and is there while the reader reads
@@ -6577,7 +6624,8 @@ static void test_root_adds(void) {
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         uapi16_sha256_digest_t hash;
         uapi16_uuid_t read_uuid;
-        uint32_t small = 77, stated = 77, set = 77;
+        uint32_t small = 77;
+        uapi16_flags_t flags = FLAGS(77, 77);
         uapi16_features_t features;
         uint64_t number = 77;
         size_t count = 77, size = 77;
@@ -6601,7 +6649,7 @@ static void test_root_adds(void) {
         check_eq(uapi16_file_object_set_mtime_nsec(root, 3), 0);
         check_eq(uapi16_file_object_add_user_xattr(root, "k", "v", 1), 0);
         check_eq(uapi16_file_object_set_read_only(root, UAPI16_READ_ONLY_YES), 0);
-        check_eq(uapi16_file_object_set_inode_flags(root, NODUMP_FL | IMMUTABLE_FL, NODUMP_FL), 0);
+        check_eq(uapi16_file_object_set_inode_flags(root, FLAGS(NODUMP_FL | IMMUTABLE_FL, NODUMP_FL)), 0);
         check_eq(uapi16_file_object_set_fs_label(root, "label"), 0);
         check_eq(uapi16_file_object_set_fs_uuid(root, &uuid), 0);
         check_eq(uapi16_file_object_set_fat_serial(root, 0x1234abcd), 0);
@@ -6641,13 +6689,13 @@ static void test_root_adds(void) {
                         check_eq(uapi16_file_object_set_minor(refused, 1), 0);
                         break;
                 case 7:
-                        check_eq(uapi16_file_object_set_dos_attributes(refused, DOS_HIDDEN, DOS_HIDDEN), 0);
+                        check_eq(uapi16_file_object_set_dos_attributes(refused, FLAGS(DOS_HIDDEN, DOS_HIDDEN)), 0);
                         break;
                 case 8:
-                        check_eq(uapi16_file_object_set_dos_attributes(refused, DOS_SYSTEM, 0), 0);
+                        check_eq(uapi16_file_object_set_dos_attributes(refused, FLAGS(DOS_SYSTEM, 0)), 0);
                         break;
                 default:
-                        check_eq(uapi16_file_object_set_dos_attributes(refused, DOS_ARCHIVE, 0), 0);
+                        check_eq(uapi16_file_object_set_dos_attributes(refused, FLAGS(DOS_ARCHIVE, 0)), 0);
                         break;
                 }
                 r = uapi16_manifest_writer_add_object(w, refused, &e);
@@ -6681,13 +6729,13 @@ static void test_root_adds(void) {
         check_eq(number, 3);
         check_eq(uapi16_file_object_user_xattrs(got, &count), 0);
         check_eq(count, 1);
-        check_eq(uapi16_file_object_user_xattr(got, 0, &name, &value, &size), 0);
+        check_eq(user_xattr_of(got, 0, &name, &value, &size), 0);
         check_str(name, "k");
         check_same(value, size, "v", 1);
         check_eq(uapi16_file_object_read_only(got), UAPI16_READ_ONLY_YES);
-        check_eq(uapi16_file_object_inode_flags(got, &stated, &set), 0);
-        check_eq(stated, INODE_FLAGS);
-        check_eq(set, NODUMP_FL);
+        check_eq(uapi16_file_object_inode_flags(got, &flags), 0);
+        check_eq(flags.stated, INODE_FLAGS);
+        check_eq(flags.set, NODUMP_FL);
         check_str(uapi16_file_object_fs_label(got), "label");
         check_eq(uapi16_file_object_fs_uuid(got, &read_uuid), 0);
         check_eq(memcmp(&read_uuid, &uuid, sizeof(uuid)), 0);
@@ -7464,7 +7512,8 @@ static void test_record_fields(void) {
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         static const char binary[] = { 0, (char) 0xfe, 'x' };
         uapi16_sha256_digest_t hash;
-        uint32_t stated = 77, set = 77, mode = 0;
+        uint32_t mode = 0;
+        uapi16_flags_t flags = FLAGS(77, 77);
         uapi16_features_t features;
         uint64_t size = 0;
         size_t count = 77, value_size = 77;
@@ -7482,8 +7531,8 @@ static void test_record_fields(void) {
         check_eq(uapi16_file_object_add_user_xattr(d, "text", "a value", 7), 0);
         check_eq(uapi16_file_object_add_user_xattr(d, "binary", binary, sizeof(binary)), 0);
         check_eq(uapi16_file_object_add_user_xattr(d, "empty", NULL, 0), 0);
-        check_eq(uapi16_file_object_set_inode_flags(d, NODUMP_FL | APPEND_FL, NODUMP_FL), 0);
-        check_eq(uapi16_file_object_set_dos_attributes(d, DOS_HIDDEN | DOS_ARCHIVE, DOS_HIDDEN), 0);
+        check_eq(uapi16_file_object_set_inode_flags(d, FLAGS(NODUMP_FL | APPEND_FL, NODUMP_FL)), 0);
+        check_eq(uapi16_file_object_set_dos_attributes(d, FLAGS(DOS_HIDDEN | DOS_ARCHIVE, DOS_HIDDEN)), 0);
 
         /* A regular file that is read-only and lists no extended
          * attributes. */
@@ -7506,30 +7555,30 @@ static void test_record_fields(void) {
         check_eq(uapi16_file_object_read_only(uapi16_reader_root(reader)), UAPI16_READ_ONLY_NO);
         check_eq(uapi16_file_object_user_xattrs(uapi16_reader_root(reader), &count), 0);
         check_eq(count, 0);
-        check_eq(uapi16_file_object_inode_flags(uapi16_reader_root(reader), &stated, &set), 0);
-        check_eq(stated, INODE_FLAGS);
-        check_eq(set, 0);
+        check_eq(uapi16_file_object_inode_flags(uapi16_reader_root(reader), &flags), 0);
+        check_eq(flags.stated, INODE_FLAGS);
+        check_eq(flags.set, 0);
         check_stated(uapi16_reader_root(reader), features_none());
 
         got = next_object(reader, "d");
         check_eq(uapi16_file_object_read_only(got), UAPI16_READ_ONLY_NO);
         check_eq(uapi16_file_object_user_xattrs(got, &count), 0);
         check_eq(count, 3);
-        check_eq(uapi16_file_object_user_xattr(got, 0, &name, &value, &value_size), 0);
+        check_eq(user_xattr_of(got, 0, &name, &value, &value_size), 0);
         check_str(name, "binary");
         check_same(value, value_size, binary, sizeof(binary));
-        check_eq(uapi16_file_object_user_xattr(got, 1, &name, &value, &value_size), 0);
+        check_eq(user_xattr_of(got, 1, &name, &value, &value_size), 0);
         check_str(name, "empty");
         check_eq(value_size, 0);
-        check_eq(uapi16_file_object_user_xattr(got, 2, &name, &value, &value_size), 0);
+        check_eq(user_xattr_of(got, 2, &name, &value, &value_size), 0);
         check_str(name, "text");
         check_same(value, value_size, "a value", 7);
-        check_eq(uapi16_file_object_inode_flags(got, &stated, &set), 0);
-        check_eq(stated, INODE_FLAGS);
-        check_eq(set, NODUMP_FL);
-        check_eq(uapi16_file_object_dos_attributes(got, &stated, &set), 0);
-        check_eq(stated, DOS_ATTRIBUTES);
-        check_eq(set, DOS_HIDDEN);
+        check_eq(uapi16_file_object_inode_flags(got, &flags), 0);
+        check_eq(flags.stated, INODE_FLAGS);
+        check_eq(flags.set, NODUMP_FL);
+        check_eq(uapi16_file_object_dos_attributes(got, &flags), 0);
+        check_eq(flags.stated, DOS_ATTRIBUTES);
+        check_eq(flags.set, DOS_HIDDEN);
         /* Of these it has the fields that its record has: the flags that
          * are set, and the extended attributes. */
         features = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_USER_XATTR,
@@ -7543,12 +7592,12 @@ static void test_record_fields(void) {
         check_eq(uapi16_file_object_read_only(got), UAPI16_READ_ONLY_YES);
         check_eq(uapi16_file_object_user_xattrs(got, &count), 0);
         check_eq(count, 0);
-        check_eq(uapi16_file_object_inode_flags(got, &stated, &set), 0);
-        check_eq(stated, INODE_FLAGS);
-        check_eq(set, 0);
-        check_eq(uapi16_file_object_dos_attributes(got, &stated, &set), 0);
-        check_eq(stated, DOS_ATTRIBUTES);
-        check_eq(set, 0);
+        check_eq(uapi16_file_object_inode_flags(got, &flags), 0);
+        check_eq(flags.stated, INODE_FLAGS);
+        check_eq(flags.set, 0);
+        check_eq(uapi16_file_object_dos_attributes(got, &flags), 0);
+        check_eq(flags.stated, DOS_ATTRIBUTES);
+        check_eq(flags.set, 0);
         check_eq(uapi16_file_object_size(got, &size), 0);
         check_eq(size, 5);
         check_eq(uapi16_file_object_sha256(got, &hash), 0);
@@ -7564,12 +7613,12 @@ static void test_record_fields(void) {
         check_eq(uapi16_file_object_read_only(got), UAPI16_READ_ONLY_NO);
         check_eq(uapi16_file_object_user_xattrs(got, &count), 0);
         check_eq(count, 0);
-        check_eq(uapi16_file_object_inode_flags(got, &stated, &set), 0);
-        check_eq(stated, INODE_FLAGS);
-        check_eq(set, 0);
-        check_eq(uapi16_file_object_dos_attributes(got, &stated, &set), 0);
-        check_eq(stated, DOS_ATTRIBUTES);
-        check_eq(set, 0);
+        check_eq(uapi16_file_object_inode_flags(got, &flags), 0);
+        check_eq(flags.stated, INODE_FLAGS);
+        check_eq(flags.set, 0);
+        check_eq(uapi16_file_object_dos_attributes(got, &flags), 0);
+        check_eq(flags.stated, DOS_ATTRIBUTES);
+        check_eq(flags.set, 0);
         check_stated(got, features_none());
         check_ends(reader);
         check(!e);
@@ -8420,11 +8469,11 @@ static void check_same_contents(const uapi16_contents_object *a, const uapi16_co
                 const char *name_a = NULL, *value_a = NULL;
                 size_t found = 0;
 
-                check_eq(uapi16_contents_object_http_header(a, i, &name_a, &value_a), 0);
+                check_eq(http_header_of(a, i, &name_a, &value_a), 0);
                 for (size_t j = 0; j < size_b; j++) {
                         const char *name_b = NULL, *value_b = NULL;
 
-                        check_eq(uapi16_contents_object_http_header(b, j, &name_b, &value_b), 0);
+                        check_eq(http_header_of(b, j, &name_b, &value_b), 0);
                         if (strcmp(name_a, name_b) == 0) {
                                 check_str(value_a, value_b);
                                 found++;
@@ -8449,7 +8498,8 @@ static void check_same_object(const uapi16_file_object *a, const uapi16_file_obj
         static const uint64_t times[] = { 0, 15, 25, UINT64_MAX };
         uapi16_sha256_digest_t hash_a = { .bytes = { 0 } }, hash_b = { .bytes = { 0 } };
         uapi16_uuid_t uuid_a = { .bytes = { 0 } }, uuid_b = { .bytes = { 0 } };
-        uint32_t small_a = 77, small_b = 77, set_a = 77, set_b = 77;
+        uint32_t small_a = 77, small_b = 77;
+        uapi16_flags_t flags_a, flags_b;
         uint64_t number_a = 77, number_b = 77;
         uapi16_inode_token_t token_a = 77, token_b = 77;
         size_t count_a = 0, count_b = 0, size_a = 77, size_b = 77;
@@ -8497,23 +8547,25 @@ static void check_same_object(const uapi16_file_object *a, const uapi16_file_obj
 
                 bytes_a = bytes_b = NULL;
                 size_a = size_b = 77;
-                r = uapi16_file_object_user_xattr(a, i, &name_a, &bytes_a, &size_a);
+                r = user_xattr_of(a, i, &name_a, &bytes_a, &size_a);
                 check_eq(r, i < count_a ? 0 : -EINVAL);
-                check_eq(uapi16_file_object_user_xattr(b, i, &name_b, &bytes_b, &size_b), r);
+                check_eq(user_xattr_of(b, i, &name_b, &bytes_b, &size_b), r);
                 check_same_text(name_a, name_b);
                 check_eq(size_a, size_b);
                 if (r == 0)
                         check_same(bytes_a, size_a, bytes_b, size_b);
         }
         check_eq(uapi16_file_object_read_only(a), uapi16_file_object_read_only(b));
-        r = uapi16_file_object_inode_flags(a, &small_a, &set_a);
-        check_eq(uapi16_file_object_inode_flags(b, &small_b, &set_b), r);
-        check_eq(small_a, small_b);
-        check_eq(set_a, set_b);
-        r = uapi16_file_object_dos_attributes(a, &small_a, &set_a);
-        check_eq(uapi16_file_object_dos_attributes(b, &small_b, &set_b), r);
-        check_eq(small_a, small_b);
-        check_eq(set_a, set_b);
+        flags_a = flags_b = FLAGS(77, 77);
+        r = uapi16_file_object_inode_flags(a, &flags_a);
+        check_eq(uapi16_file_object_inode_flags(b, &flags_b), r);
+        check_eq(flags_a.stated, flags_b.stated);
+        check_eq(flags_a.set, flags_b.set);
+        flags_a = flags_b = FLAGS(77, 77);
+        r = uapi16_file_object_dos_attributes(a, &flags_a);
+        check_eq(uapi16_file_object_dos_attributes(b, &flags_b), r);
+        check_eq(flags_a.stated, flags_b.stated);
+        check_eq(flags_a.set, flags_b.set);
         check_eq(uapi16_file_object_data_location(a), uapi16_file_object_data_location(b));
         count_a = count_b = 77;
         r = uapi16_file_object_contents(a, &count_a);
@@ -8557,7 +8609,8 @@ static void check_same_object(const uapi16_file_object *a, const uapi16_file_obj
 static void check_bare_object(const uapi16_file_object *o, const char *name) {
         uapi16_sha256_digest_t hash = { .bytes = { 0 } };
         uapi16_uuid_t uuid = { .bytes = { 0 } };
-        uint32_t small = 77, stated = 77, set = 77;
+        uint32_t small = 77;
+        uapi16_flags_t flags = FLAGS(77, 77);
         uint64_t number = 77;
         uapi16_inode_token_t token = 77;
         size_t count = 77, size = 77, contents_count = 77;
@@ -8579,15 +8632,15 @@ static void check_bare_object(const uapi16_file_object *o, const char *name) {
         check_eq(uapi16_file_object_minor(o, &number), -ENODATA);
         check_eq(uapi16_file_object_inode_token(o, &token), -ENODATA);
         check_eq(uapi16_file_object_user_xattrs(o, &count), -ENODATA);
-        check_eq(uapi16_file_object_user_xattr(o, 0, &xattr, &value, &size), -EINVAL);
+        check_eq(user_xattr_of(o, 0, &xattr, &value, &size), -EINVAL);
         check_eq(uapi16_file_object_read_only(o), UAPI16_READ_ONLY_UNSTATED);
-        check_eq(uapi16_file_object_inode_flags(o, &stated, &set), 0);
-        check_eq(stated, 0);
-        check_eq(set, 0);
-        stated = set = 77;
-        check_eq(uapi16_file_object_dos_attributes(o, &stated, &set), 0);
-        check_eq(stated, 0);
-        check_eq(set, 0);
+        check_eq(uapi16_file_object_inode_flags(o, &flags), 0);
+        check_eq(flags.stated, 0);
+        check_eq(flags.set, 0);
+        flags = FLAGS(77, 77);
+        check_eq(uapi16_file_object_dos_attributes(o, &flags), 0);
+        check_eq(flags.stated, 0);
+        check_eq(flags.set, 0);
         /* The data of a regular file that says nothing is in the file of
          * its own name, which takes no contents object. */
         check_eq(uapi16_file_object_data_location(o), UAPI16_DATA_LOCATION_EXTERNAL);
@@ -8806,7 +8859,8 @@ static void test_refilled_objects(void) {
         const uapi16_file_object *first = NULL;
         const uapi16_signature *first_signature = NULL;
         uapi16_sha256_digest_t hash;
-        uint32_t stated = 77, set = 77;
+        uapi16_flags_t flags = FLAGS(77, 77);
+        uint32_t mode = 77;
         uint64_t number = 77;
         uapi16_inode_token_t token = 77;
         size_t text_size, count = 77, size = 77;
@@ -8830,8 +8884,8 @@ static void test_refilled_objects(void) {
         check_eq(uapi16_file_object_add_user_xattr(a, "text", "a value", 7), 0);
         check_eq(uapi16_file_object_add_user_xattr(a, "binary", binary, sizeof(binary)), 0);
         check_eq(uapi16_file_object_set_read_only(a, UAPI16_READ_ONLY_YES), 0);
-        check_eq(uapi16_file_object_set_inode_flags(a, INODE_FLAGS, NODUMP_FL | IMMUTABLE_FL), 0);
-        check_eq(uapi16_file_object_set_dos_attributes(a, DOS_ATTRIBUTES, DOS_HIDDEN), 0);
+        check_eq(uapi16_file_object_set_inode_flags(a, FLAGS(INODE_FLAGS, NODUMP_FL | IMMUTABLE_FL)), 0);
+        check_eq(uapi16_file_object_set_dos_attributes(a, FLAGS(DOS_ATTRIBUTES, DOS_HIDDEN)), 0);
         check_eq(uapi16_file_object_set_target(a, "hello", 5), 0);
         check_eq(uapi16_file_object_set_type(c, S_IFCHR), 0);
         check_eq(uapi16_file_object_set_mode(c, 0600), 0);
@@ -8906,26 +8960,26 @@ static void test_refilled_objects(void) {
                  * says nothing: it is not read-only, it has no extended
                  * attributes, and none of its flags is set. */
                 check_eq(uapi16_file_object_type(kept), S_IFREG);
-                check_eq(uapi16_file_object_mode(kept, &stated), -ENODATA);
+                check_eq(uapi16_file_object_mode(kept, &mode), -ENODATA);
                 check(!uapi16_file_object_user_name(kept));
                 check(!uapi16_file_object_group_name(kept));
                 check_eq(uapi16_file_object_size(kept, &number), -ENODATA);
                 check_eq(uapi16_file_object_sha256(kept, &hash), -ENODATA);
                 check_eq(uapi16_file_object_major(kept, &number), -ENODATA);
                 check_eq(uapi16_file_object_inode_token(kept, &token), -ENODATA);
+                check_eq(mode, 77);
                 check_eq(number, 77);
                 check_eq(token, 77);
                 check_eq(uapi16_file_object_user_xattrs(kept, &count), 0);
                 check_eq(count, 0);
-                check_eq(uapi16_file_object_user_xattr(kept, 0, &name, &bytes, &size), -EINVAL);
+                check_eq(user_xattr_of(kept, 0, &name, &bytes, &size), -EINVAL);
                 check_eq(uapi16_file_object_read_only(kept), UAPI16_READ_ONLY_NO);
-                check_eq(uapi16_file_object_inode_flags(kept, &stated, &set), 0);
-                check_eq(stated, INODE_FLAGS);
-                check_eq(set, 0);
-                check_eq(uapi16_file_object_dos_attributes(kept, &stated, &set), 0);
-                check_eq(stated, DOS_ATTRIBUTES);
-                check_eq(set, 0);
-                stated = 77;
+                check_eq(uapi16_file_object_inode_flags(kept, &flags), 0);
+                check_eq(flags.stated, INODE_FLAGS);
+                check_eq(flags.set, 0);
+                check_eq(uapi16_file_object_dos_attributes(kept, &flags), 0);
+                check_eq(flags.stated, DOS_ATTRIBUTES);
+                check_eq(flags.set, 0);
                 check_eq(uapi16_file_object_data_location(kept), UAPI16_DATA_LOCATION_EXTERNAL);
                 check(!uapi16_file_object_literal(kept, &size));
                 check_eq(size, 0);
@@ -8978,8 +9032,8 @@ static void test_refilled_objects(void) {
         check_eq(uapi16_file_object_add_user_xattr(full, "text", "a value", 7), 0);
         check_eq(uapi16_file_object_add_user_xattr(full, "binary", binary, sizeof(binary)), 0);
         check_eq(uapi16_file_object_set_read_only(full, UAPI16_READ_ONLY_YES), 0);
-        check_eq(uapi16_file_object_set_inode_flags(full, INODE_FLAGS, NODUMP_FL), 0);
-        check_eq(uapi16_file_object_set_dos_attributes(full, DOS_ATTRIBUTES, DOS_HIDDEN), 0);
+        check_eq(uapi16_file_object_set_inode_flags(full, FLAGS(INODE_FLAGS, NODUMP_FL)), 0);
+        check_eq(uapi16_file_object_set_dos_attributes(full, FLAGS(DOS_ATTRIBUTES, DOS_HIDDEN)), 0);
         check_eq(uapi16_file_object_set_target(full, "target", 6), 0);
         check_eq(uapi16_file_object_set_fs_label(full, "label"), 0);
         check_eq(uapi16_file_object_set_fs_uuid(full, &uuid), 0);
@@ -8991,7 +9045,7 @@ static void test_refilled_objects(void) {
         check_eq(uapi16_file_object_user_xattrs(full, &count), 0);
         check_eq(count, 2);
         for (size_t i = 0; i < count; i++) {
-                check_eq(uapi16_file_object_user_xattr(full, i, &name, &bytes, &size), 0);
+                check_eq(user_xattr_of(full, i, &name, &bytes, &size), 0);
                 check(name && bytes && size > 0);
         }
         bytes = uapi16_file_object_literal(full, &size);
@@ -9518,6 +9572,7 @@ static void test_contents_objects(void) {
         uapi16_contents_object *list[2], *many[UAPI16_CONTENTS_MAX + 1];
         char url[] = "https://example.com/blob", header[] = "Accept";
         const char *file, *name = NULL, *value = NULL;
+        uapi16_http_header_t field;
         uint64_t number = 77;
         size_t count = 77, size = 77;
         const void *bytes;
@@ -9547,7 +9602,7 @@ static void test_contents_objects(void) {
         check_eq(number, 0);
         check_eq(uapi16_contents_object_http_headers(c, &count), 0);
         check_eq(count, 0);
-        check_eq(uapi16_contents_object_http_header(c, 0, &name, &value), -EINVAL);
+        check_eq(http_header_of(c, 0, &name, &value), -EINVAL);
         check(!name && !value);
 
         /* It needs a place to go to. */
@@ -9608,25 +9663,25 @@ static void test_contents_objects(void) {
         check_eq(number, 1);
 
         /* The header fields of the HTTP requests for the data, in the
-         * order they were added, of which the object keeps copies. Either
-         * part can be left out. */
+         * order they were added, of which the object keeps copies. */
         check_eq(uapi16_contents_object_add_http_header(c, header, "*/*"), 0);
         header[0] = 'a';
         check_eq(uapi16_contents_object_add_http_header(c, "Authorization", "Bearer x"), 0);
         check_eq(uapi16_contents_object_http_headers(c, &count), 0);
         check_eq(count, 2);
-        check_eq(uapi16_contents_object_http_header(c, 0, &name, &value), 0);
-        check_str(name, "Accept");
-        check_str(value, "*/*");
-        check_eq(uapi16_contents_object_http_header(c, 1, &name, NULL), 0);
-        check_str(name, "Authorization");
-        check_eq(uapi16_contents_object_http_header(c, 1, NULL, &value), 0);
-        check_str(value, "Bearer x");
-        check_eq(uapi16_contents_object_http_header(c, 1, NULL, NULL), 0);
-        name = value = NULL;
-        check_eq(uapi16_contents_object_http_header(c, 2, &name, &value), -EINVAL);
-        check_eq(uapi16_contents_object_http_header(c, SIZE_MAX, &name, &value), -EINVAL);
-        check(!name && !value);
+        check_eq(uapi16_contents_object_http_header(c, 0, &field), 0);
+        check_str(field.name, "Accept");
+        check_str(field.value, "*/*");
+        check_eq(uapi16_contents_object_http_header(c, 1, &field), 0);
+        check_str(field.name, "Authorization");
+        check_str(field.value, "Bearer x");
+        /* A field beyond the last one stores nothing, and it needs a place
+         * to go to. */
+        field = (uapi16_http_header_t) { .name = NULL, .value = NULL };
+        check_eq(uapi16_contents_object_http_header(c, 2, &field), -EINVAL);
+        check_eq(uapi16_contents_object_http_header(c, SIZE_MAX, &field), -EINVAL);
+        check_eq(uapi16_contents_object_http_header(c, 0, NULL), -EINVAL);
+        check(!field.name && !field.value);
 
         /* A call that is not valid changes nothing and stores nothing. A
          * string has to be UTF-8. */
@@ -9657,7 +9712,7 @@ static void test_contents_objects(void) {
         check_eq(uapi16_contents_object_offset(c, NULL), -EINVAL);
         check_eq(uapi16_contents_object_http_headers(NULL, &count), -EINVAL);
         check_eq(uapi16_contents_object_http_headers(c, NULL), -EINVAL);
-        check_eq(uapi16_contents_object_http_header(NULL, 0, &name, &value), -EINVAL);
+        check_eq(http_header_of(NULL, 0, &name, &value), -EINVAL);
         check(number == 77 && count == 77 && !name && !value);
         check(!uapi16_contents_object_file(NULL));
         check(!uapi16_contents_object_url(NULL));
@@ -9716,7 +9771,7 @@ static void test_contents_objects(void) {
         check_eq(count, 2);
         check_eq(uapi16_file_object_contents_object(read, 1, &got), 0);
         check_same_contents(at_url, got);
-        check_eq(uapi16_contents_object_http_header(got, 0, &name, NULL), 0);
+        check_eq(http_header_of(got, 0, &name, NULL), 0);
         check_str(name, "Accept");
         name = NULL;
         check_eq(uapi16_reader_next(reader, &read, &e), UAPI16_READ_END);
@@ -9779,7 +9834,7 @@ static void test_contents_objects(void) {
         count = 77;
         check_eq(uapi16_contents_object_http_headers(c, &count), 0);
         check_eq(count, 0);
-        check_eq(uapi16_contents_object_http_header(c, 0, &name, &value), -EINVAL);
+        check_eq(http_header_of(c, 0, &name, &value), -EINVAL);
         check(!name && !value);
         check_eq(uapi16_contents_object_add_http_header(c, "Accept", "*/*"), 0);
         check_eq(uapi16_contents_object_http_headers(c, &count), 0);
@@ -9846,9 +9901,9 @@ static void test_own_strings(void) {
         check_str(uapi16_file_object_fs_label(o), "label");
         check_eq(uapi16_file_object_set_user_xattrs(o), 0);
         check_eq(uapi16_file_object_add_user_xattr(o, "k", "value", 5), 0);
-        check_eq(uapi16_file_object_user_xattr(o, 0, &name, &bytes, &size), 0);
+        check_eq(user_xattr_of(o, 0, &name, &bytes, &size), 0);
         check_eq(uapi16_file_object_add_user_xattr(o, name, (const char *) bytes + 1, size - 1), 0);
-        check_eq(uapi16_file_object_user_xattr(o, 0, &name, &bytes, &size), 0);
+        check_eq(user_xattr_of(o, 0, &name, &bytes, &size), 0);
         check_str(name, "k");
         check_same(bytes, size, "alue", 4);
         check_eq(uapi16_file_object_set_target(o, "target", 6), 0);
@@ -9866,9 +9921,9 @@ static void test_own_strings(void) {
         check_eq(uapi16_contents_object_set_encoding(c, uapi16_contents_object_encoding(c)), 0);
         check_str(uapi16_contents_object_encoding(c), "gzip");
         check_eq(uapi16_contents_object_add_http_header(c, "Accept", "*/*"), 0);
-        check_eq(uapi16_contents_object_http_header(c, 0, &name, &value), 0);
+        check_eq(http_header_of(c, 0, &name, &value), 0);
         check_eq(uapi16_contents_object_add_http_header(c, name, value), 0);
-        check_eq(uapi16_contents_object_http_header(c, 1, &name, &value), 0);
+        check_eq(http_header_of(c, 1, &name, &value), 0);
         check_str(name, "Accept");
         check_str(value, "*/*");
         check_eq(uapi16_contents_object_set_literal(c, "literal", 7), 0);

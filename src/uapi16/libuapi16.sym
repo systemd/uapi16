@@ -95,13 +95,8 @@ global:
         uapi16_file_object_set_user_xattrs;
         uapi16_file_object_add_user_xattr;
         uapi16_file_object_user_xattrs;
-        uapi16_file_object_user_xattr;
         uapi16_file_object_set_read_only;
         uapi16_file_object_read_only;
-        uapi16_file_object_set_inode_flags;
-        uapi16_file_object_inode_flags;
-        uapi16_file_object_set_dos_attributes;
-        uapi16_file_object_dos_attributes;
         uapi16_file_object_set_target;
         uapi16_file_object_data_location;
         uapi16_file_object_literal;
@@ -158,6 +153,11 @@ local:
 LIBUAPI16_0.1.1 {
 global:
         uapi16_manifest_options_new;
+        uapi16_file_object_user_xattr;
+        uapi16_file_object_set_inode_flags;
+        uapi16_file_object_inode_flags;
+        uapi16_file_object_set_dos_attributes;
+        uapi16_file_object_dos_attributes;
         uapi16_file_object_set_contents;
         uapi16_file_object_contents;
         uapi16_file_object_contents_object;

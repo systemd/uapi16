@@ -985,12 +985,64 @@ typedef union {
 typedef uint64_t uapi16_inode_token_t;
 
 /**
+ * An extended attribute of the user namespace, as
+ * uapi16_file_object_user_xattr() hands it out. The name and the value
+ * belong to the file object.
+ */
+typedef struct {
+        /**
+         * The name, without "user." in front.
+         */
+        const char *name;
+        /**
+         * The value, which no NUL ends.
+         */
+        const void *value;
+        /**
+         * How many bytes the value has.
+         */
+        size_t size;
+} uapi16_xattr_t;
+
+/**
+ * Flags or attributes as bits: those that an object says something about,
+ * and those of them that are set. A bit of `set` that is not in `stated`
+ * means nothing.
+ */
+typedef struct {
+        /**
+         * The bits the object says something about.
+         */
+        uint64_t stated;
+        /**
+         * Those of them that are set.
+         */
+        uint64_t set;
+} uapi16_flags_t;
+
+/**
  * A UUID, as the fs-uuid field carries one.
  */
 typedef union {
         uint8_t bytes[UAPI16_UUID_SIZE];
         uint64_t qwords[UAPI16_UUID_QWORDS];
 } uapi16_uuid_t;
+
+/**
+ * A header field of the HTTP requests for the data at the URL of a
+ * contents object, as uapi16_contents_object_http_header() hands it out.
+ * The strings belong to the contents object.
+ */
+typedef struct {
+        /**
+         * The name of the field.
+         */
+        const char *name;
+        /**
+         * Its value.
+         */
+        const char *value;
+} uapi16_http_header_t;
 
 /**
  * A set of uapi16_directory_flag_t: their bitwise OR.
@@ -1750,19 +1802,15 @@ int uapi16_file_object_add_user_xattr(uapi16_file_object *o,
 UAPI16_NODISCARD int uapi16_file_object_user_xattrs(const uapi16_file_object *o, size_t *ret_count);
 
 /**
- * Stores the name, the value and the size of the value of the extended
- * attribute number `i`, counting from 0 in the order of the names. The name
- * comes without "user." in front, and no NUL ends the value. Each of the
- * three can be NULL. An `i` that is not below the count of
+ * Stores in `ret` the extended attribute number `i`, counting from 0 in the
+ * order of the names. An `i` that is not below the count of
  * uapi16_file_object_user_xattrs() fails with -EINVAL. The name and the
  * value belong to the object and live until it is changed or freed.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_user_xattr(const uapi16_file_object *o,
                                   size_t i,
-                                  const char **ret_name,
-                                  const void **ret_value,
-                                  size_t *ret_size);
+                                  uapi16_xattr_t *ret);
 
 /**
  * Sets whether the file is read-only: UAPI16_READ_ONLY_YES or
@@ -1781,51 +1829,46 @@ int uapi16_file_object_set_read_only(uapi16_file_object *o,
 uapi16_read_only_t uapi16_file_object_read_only(const uapi16_file_object *o);
 
 /**
- * Sets the Linux inode flags, as the bits FS_IOC_GETFLAGS gives. `stated`
- * has the flags the object says something about, and `set` those of them
- * that are set. A manifest has FS_APPEND_FL, FS_IMMUTABLE_FL, FS_NOATIME_FL,
- * FS_NOCOW_FL and FS_NODUMP_FL. Other bits are not read. A flag that is not
- * in `stated` is taken away from the object.
+ * Sets the Linux inode flags, as the bits FS_IOC_GETFLAGS gives: those in
+ * `stated` of `flags` are the flags the object says something about, and
+ * those in `set` the ones of them that are set. A manifest has
+ * FS_APPEND_FL, FS_IMMUTABLE_FL, FS_NOATIME_FL, FS_NOCOW_FL and
+ * FS_NODUMP_FL. Other bits are not read. A flag that is not in `stated` is
+ * taken away from the object.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_inode_flags(uapi16_file_object *o,
-                                       uint32_t stated,
-                                       uint32_t set);
+                                       uapi16_flags_t flags);
 
 /**
- * Stores the Linux inode flags the object says something about in
- * `ret_stated`, and those of them that are set in `ret_set`, as the bits
- * FS_IOC_GETFLAGS gives. Either can be NULL. An object that says nothing
- * about any flag stores 0 in both.
+ * Stores in `ret` the Linux inode flags the object says something about,
+ * and those of them that are set, as the bits FS_IOC_GETFLAGS gives. An
+ * object that says nothing about any flag stores 0 in both.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_inode_flags(const uapi16_file_object *o,
-                                   uint32_t *ret_stated,
-                                   uint32_t *ret_set);
+                                   uapi16_flags_t *ret);
 
 /**
  * Sets the DOS attributes hidden, system and archive, as the bits a
- * directory entry of FAT has: 0x02, 0x04 and 0x20. `stated` has the
- * attributes the object says something about, and `set` those of them that
- * are set. Other bits are not read. An attribute that is not in `stated` is
- * taken away from the object. The read-only attribute is
- * uapi16_file_object_set_read_only().
+ * directory entry of FAT has: 0x02, 0x04 and 0x20. Those in `stated` of
+ * `attributes` are the attributes the object says something about, and
+ * those in `set` the ones of them that are set. Other bits are not read.
+ * An attribute that is not in `stated` is taken away from the object. The
+ * read-only attribute is uapi16_file_object_set_read_only().
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_dos_attributes(uapi16_file_object *o,
-                                          uint32_t stated,
-                                          uint32_t set);
+                                          uapi16_flags_t attributes);
 
 /**
- * Stores the DOS attributes the object says something about in
- * `ret_stated`, and those of them that are set in `ret_set`, as the bits a
- * directory entry of FAT has. Either can be NULL. An object that says
- * nothing about any of them stores 0 in both.
+ * Stores in `ret` the DOS attributes the object says something about, and
+ * those of them that are set, as the bits a directory entry of FAT has. An
+ * object that says nothing about any of them stores 0 in both.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_dos_attributes(const uapi16_file_object *o,
-                                      uint32_t *ret_stated,
-                                      uint32_t *ret_set);
+                                      uapi16_flags_t *ret);
 
 /**
  * Sets the target of a symbolic link: the `size` bytes at `target`, which
@@ -2155,16 +2198,15 @@ int uapi16_contents_object_http_headers(const uapi16_contents_object *c,
                                         size_t *ret_count);
 
 /**
- * Stores the name and the value of header field number `i`, counting from
- * 0 in their order. Either can be NULL. An `i` that is not below the count
- * of uapi16_contents_object_http_headers() fails with -EINVAL. The strings
+ * Stores in `ret` header field number `i`, counting from 0 in their order.
+ * An `i` that is not below the count of
+ * uapi16_contents_object_http_headers() fails with -EINVAL. The strings
  * belong to the object and live until it is changed or freed.
  */
 UAPI16_NODISCARD
 int uapi16_contents_object_http_header(const uapi16_contents_object *c,
                                        size_t i,
-                                       const char **ret_name,
-                                       const char **ret_value);
+                                       uapi16_http_header_t *ret);
 
 /**
  * Makes a directory from the descriptor `dir_fd`, which may be opened with
