@@ -33,6 +33,13 @@
 //!   filled in, [`FilledIn`], can only be read. What the root file object
 //!   and a file object both have is in [`InodeAttributes`] and
 //!   [`ValidityWindow`].
+//! - [`FileObject::sources`] hands out the [`Source`]s of a file object:
+//!   the places its data can be taken from, a file next to the manifest, a
+//!   URL or the bytes the manifest carries. Each says what it knows of the
+//!   data, whether a consumer that takes what an [`Accept`] says can take
+//!   it, and the [`SourcePlan`] for that: what to read, what to check it
+//!   against, what to decode and where the data is in it. The consumer
+//!   reads, fetches, decodes and hashes itself.
 //! - [`DataProvider`] is where the data of the files comes from when a
 //!   manifest is applied. [`StreamProvider`] takes it from one stream
 //!   that carries it all. [`DirectoryProvider`] takes it from the files
@@ -159,6 +166,7 @@ mod record;
 mod scratch;
 mod sequence;
 mod sort;
+mod source;
 mod strict;
 mod sys;
 mod tree;
@@ -183,6 +191,7 @@ pub use object::{
     Validity, ValidityWindow,
 };
 pub use reader::Object;
+pub use source::{Accept, Refused, Source, SourceLocation, SourcePlan};
 pub use walk::AddFlags;
 
 /// The media type of a manifest, which its first object carries.
