@@ -1000,13 +1000,14 @@ extern "C" {
 
 /**
  * Makes options with the default features, the code point order and no
- * syncing. The default features are those of a manifest that lists none:
- * UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID, UAPI16_FEATURE_GID,
- * UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256, UAPI16_FEATURE_SYMLINK,
- * UAPI16_FEATURE_DEVICE and UAPI16_FEATURE_HARDLINK. They are freed with
+ * syncing, and stores them in `ret`. The default features are those of a
+ * manifest that lists none: UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID,
+ * UAPI16_FEATURE_GID, UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256,
+ * UAPI16_FEATURE_SYMLINK, UAPI16_FEATURE_DEVICE and
+ * UAPI16_FEATURE_HARDLINK. They are freed with
  * uapi16_manifest_options_free().
  */
-uapi16_manifest_options *uapi16_manifest_options_new(void);
+UAPI16_NODISCARD int uapi16_manifest_options_new(uapi16_manifest_options **ret);
 
 /**
  * Sets the features to record to those of the set `s`, and no others. The
@@ -2213,10 +2214,10 @@ int uapi16_data_check_finish(uapi16_data_check *c,
 uapi16_data_check *uapi16_data_check_free(uapi16_data_check *c);
 
 /**
- * Makes a computation that has taken no data yet. It is freed with
- * uapi16_sha256_free().
+ * Makes a computation that has taken no data yet, and stores it in `ret`.
+ * It is freed with uapi16_sha256_free().
  */
-uapi16_sha256 *uapi16_sha256_new(void);
+UAPI16_NODISCARD int uapi16_sha256_new(uapi16_sha256 **ret);
 
 /**
  * Takes the `size` bytes at `data` as more of the data.

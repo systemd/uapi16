@@ -53,8 +53,9 @@ int main(int argc, char *argv[]) {
         }
 
         /* A setter of options fails only for a call that is not valid. */
-        options = uapi16_manifest_options_new();
-        r = uapi16_features_default(&features);
+        r = uapi16_manifest_options_new(&options);
+        if (r >= 0)
+                r = uapi16_features_default(&features);
         if (r >= 0) {
                 uapi16_features_union(&features, &more);
                 r = uapi16_manifest_options_set_features(options, &features);

@@ -42,7 +42,9 @@ static int hash_start(int fd, uint64_t size, uapi16_sha256_digest_t *ret) {
         uint64_t at = 0;
         int r;
 
-        sha = uapi16_sha256_new();
+        r = uapi16_sha256_new(&sha);
+        if (r < 0)
+                return r;
         while (at < size) {
                 size_t want = size - at < sizeof(buffer)
                               ? (size_t) (size - at)
@@ -88,7 +90,9 @@ static int write_signed(const char *path, uapi16_error **reterr) {
                 return -errno;
 
         /* The default features record sizes and hashes. */
-        options = uapi16_manifest_options_new();
+        r = uapi16_manifest_options_new(&options);
+        if (r < 0)
+                return r;
         r = uapi16_writer_begin(options, fd, NULL, &writer, reterr);
         if (r < 0)
                 return r;

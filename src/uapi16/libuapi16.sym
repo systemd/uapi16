@@ -23,7 +23,6 @@
 
 LIBUAPI16_0.1.0 {
 global:
-        uapi16_manifest_options_new;
         uapi16_manifest_options_set_features;
         uapi16_manifest_options_set_order;
         uapi16_manifest_options_set_sync;
@@ -124,7 +123,6 @@ global:
         uapi16_data_check_update_zeros;
         uapi16_data_check_finish;
         uapi16_data_check_free;
-        uapi16_sha256_new;
         uapi16_sha256_update;
         uapi16_sha256_update_zeros;
         uapi16_sha256_finish;
@@ -159,6 +157,7 @@ local:
 
 LIBUAPI16_0.1.1 {
 global:
+        uapi16_manifest_options_new;
         uapi16_file_object_set_contents;
         uapi16_file_object_contents;
         uapi16_file_object_contents_object;
@@ -186,4 +185,5 @@ global:
         uapi16_contents_object_add_http_header;
         uapi16_contents_object_http_headers;
         uapi16_contents_object_http_header;
+        uapi16_sha256_new;
 } LIBUAPI16_0.1.0;

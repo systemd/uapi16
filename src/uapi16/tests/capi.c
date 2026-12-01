@@ -594,6 +594,24 @@ static int make_tree(const char *name) {
         return fd;
 }
 
+/* Options as uapi16_manifest_options_new() makes them. */
+static uapi16_manifest_options *make_options(void) {
+        uapi16_manifest_options *o = NULL;
+
+        check_eq(uapi16_manifest_options_new(&o), 0);
+        check(o);
+        return o;
+}
+
+/* A computation that has taken no data yet. */
+static uapi16_sha256 *make_sha256(void) {
+        uapi16_sha256 *s = NULL;
+
+        check_eq(uapi16_sha256_new(&s), 0);
+        check(s);
+        return s;
+}
+
 /* A file object for `name` that says nothing else. */
 static uapi16_file_object *make_object(const char *name) {
         uapi16_file_object *o = NULL;
@@ -721,7 +739,7 @@ static uapi16_writer *begin_records(const uapi16_manifest_options *o, int fd) {
 /* The example of the description of the API: the manifest of a directory
  * in a new file. */
 static int example(int out_dir_fd, int esp_fd, uint64_t *ret_files) {
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         int r;
@@ -745,7 +763,7 @@ static int example(int out_dir_fd, int esp_fd, uint64_t *ret_files) {
 
 static void test_example(void) {
         _cleanup_(closep) int tree = make_tree("example"), out = make_dir(tmp_fd, "example-out");
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(freep) char *created = NULL, *streamed = NULL, *again = NULL;
         size_t created_size, streamed_size, again_size;
@@ -817,7 +835,7 @@ static void test_example(void) {
 
 static void test_report(void) {
         _cleanup_(closep) int tree = make_tree("report"), fd = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL, *skipped = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *listed = NULL;
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
@@ -889,7 +907,7 @@ static void test_options(void) {
         static const uint64_t no_orders[] = { 2, 3, UINT64_C(1) << 63, UINT64_MAX };
         _cleanup_(closep) int tree = make_tree("options"), out = make_dir(tmp_fd, "options-out");
         _cleanup_(closep) int fd = scratch_file(), written = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *kept = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *records = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = make_hello("file");
@@ -982,7 +1000,9 @@ static void test_options(void) {
         reader = open_reader(written);
         check_recorded(reader, FEATURES(UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256));
 
-        /* Freeing returns NULL, and takes NULL. */
+        /* Options need a place to go to. Freeing returns NULL, and takes
+         * NULL. */
+        check_eq(uapi16_manifest_options_new(NULL), -EINVAL);
         check(!uapi16_manifest_options_free(NULL));
 }
 
@@ -993,7 +1013,7 @@ static void test_misuse(void) {
         static const int no_descriptors[] = { -1, AT_FDCWD, INT_MIN };
         _cleanup_(closep) int tree = make_tree("misuse"), out = make_dir(tmp_fd, "misuse-out");
         _cleanup_(closep) int fd = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL, *none = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = make_hello("a/file");
@@ -1108,7 +1128,7 @@ static void test_walk(void) {
                 { .tv_sec = 1234567890, .tv_nsec = 123456789 },
         };
         _cleanup_(closep) int tree = make_tree("walk"), fd = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
@@ -1279,7 +1299,7 @@ static void test_walk(void) {
 static void test_walk_xattrs(void) {
         static const char binary[] = { 'b', 0, (char) 0xff };
         _cleanup_(closep) int tree = make_dir(tmp_fd, "xattrs"), fd = scratch_file(), file = -1;
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *with = NULL, *without = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
@@ -1343,7 +1363,7 @@ static void test_error_places(void) {
         _cleanup_(closep) int fd = scratch_file(), written = scratch_file();
         _cleanup_(closep) int manifest =
                 manifest_file(ROOT FILE_OBJECT("a") SIGNATURE_OBJECT("openpgp") TRAILER);
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL, *none = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL, *no_reader = NULL;
@@ -1514,7 +1534,7 @@ static void test_names(void) {
         _cleanup_(closep) int tree = make_tree("names"), out = make_dir(tmp_fd, "names-out");
         _cleanup_(closep) int fd = scratch_file(), sub = make_dir(out, "sub");
         _cleanup_(closep) int elsewhere = make_dir(tmp_fd, "names-elsewhere"), probe = -1;
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL, *none = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *named = make_object("named");
@@ -1654,7 +1674,7 @@ static void test_names(void) {
 static void check_unwritable(int tree, const char *in, const char *raw, int error,
                              uapi16_name_problem_t problem) {
         _cleanup_(closep) int fd = scratch_file(), out = dup(tmp_fd);
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         const void *name;
@@ -1758,7 +1778,7 @@ static void grow(int signal) {
 static void test_changes(void) {
         _cleanup_(closep) int tree = make_dir(tmp_fd, "changes"), fd = scratch_file();
         _cleanup_(closep) int watch = -1;
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         struct f_owner_ex owner = { .type = F_OWNER_TID, .pid = (pid_t) syscall(SYS_gettid) };
@@ -1806,7 +1826,7 @@ static void test_errors(void) {
         _cleanup_(closep) int tree = make_tree("errors"), out = make_dir(tmp_fd, "errors-out");
         _cleanup_(closep) int file = openat(tree, "a/file", O_RDONLY | O_CLOEXEC), fd = scratch_file();
         _cleanup_(closep) int path = openat(tree, "a/file", O_PATH | O_CLOEXEC);
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL, *none = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *no_reader = NULL;
@@ -2111,7 +2131,7 @@ static int make_large(int dir_fd, const char *name) {
  */
 static void test_too_large(void) {
         _cleanup_(closep) int tree = -1, memory = -1, out = scratch_file(), written = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *records = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
@@ -2225,7 +2245,7 @@ static bool own_namespace(uid_t uid, gid_t gid) {
  */
 static int loop_in_namespace(const char *source, const char *target, uid_t uid, gid_t gid) {
         _cleanup_(closep) int tree = -1, fd = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         int r;
@@ -2310,7 +2330,7 @@ static void check_open(int fd) {
  */
 static int no_uuid_in_namespace(const char *target, uid_t uid, gid_t gid) {
         _cleanup_(closep) int tree = -1, fd = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
@@ -2368,7 +2388,7 @@ static void test_no_uuid(void) {
  * child that frees the writer leaves that name alone: the parent finishes,
  * and the file has its name. `dir` is empty before and after. */
 static void check_freed_in_a_child(int dir) {
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = make_object("file");
@@ -2412,7 +2432,7 @@ static bool wipes_on_fork(void);
 static void test_fat(void) {
         const char *fat = getenv(FAT_DIR);
         _cleanup_(closep) int tree = -1, fd = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
@@ -2462,11 +2482,9 @@ static void test_descriptors(void) {
         _cleanup_(closep) int records = openat(out, "records", O_RDWR | O_CREAT | O_CLOEXEC, 0644);
         _cleanup_(closep) int stream = openat(out, "streamed", O_RDWR | O_CREAT | O_CLOEXEC, 0644);
         _cleanup_(closep) int nothing = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *for_partitions =
-                uapi16_manifest_options_new();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *unordered =
-                uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *for_partitions = make_options();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *unordered = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *writer = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
@@ -2714,9 +2732,8 @@ static void test_no_descriptors(void) {
         _cleanup_(closep) int tree = make_tree("limit"), out = make_dir(tmp_fd, "limit-out");
         _cleanup_(closep) int fd = scratch_file(), manifest = manifest_file(ROOT FILE_OBJECT("a") TRAILER);
         _cleanup_(closep) int written = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *for_partitions =
-                uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *for_partitions = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *finished = open_writer(o);
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *none = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
@@ -2936,7 +2953,7 @@ static void unblock_signal(int signal, sigset_t *ret_old) {
 
 static void test_signals(void) {
         _cleanup_(closep) int tree = make_dir(tmp_fd, "signals"), manifest = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *source = NULL, *piped = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *copy = NULL, *broken = NULL;
@@ -2990,7 +3007,7 @@ static void test_signals(void) {
         if (pid == 0) {
                 check_eq(sigaction(SIGPIPE, &by_default, NULL), 0);
                 unblock_signal(SIGPIPE, NULL);
-                killed = uapi16_manifest_options_new();
+                killed = make_options();
                 /* The signal ends the child in the call, so nothing is made
                  * of what the call returns. */
                 (void) uapi16_manifest_generate(killed, pipe_fds[1], tree, UAPI16_ADD_NONE, &report, NULL);
@@ -3005,7 +3022,7 @@ static void test_signals(void) {
         if (pid == 0) {
                 check_eq(sigaction(SIGPIPE, &by_default, NULL), 0);
                 unblock_signal(SIGPIPE, NULL);
-                killed = uapi16_manifest_options_new();
+                killed = make_options();
                 (void) uapi16_writer_begin(killed, pipe_fds[1], NULL, &broken, NULL);
                 _exit(EXIT_SUCCESS);
         }
@@ -3163,8 +3180,7 @@ static void check_child(const struct forked *p) {
         _cleanup_(closep) int manifest =
                 manifest_file(ROOT FILE_OBJECT("mine") SIGNATURE_OBJECT("pkcs7") TRAILER);
         _cleanup_(closep) int opened = -7;
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *mine =
-                uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *mine = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *none = NULL, *writer = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *no_report = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *no_reader = NULL, *reader = NULL;
@@ -3521,7 +3537,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_data_check_update(data, "ok", 2, &e), 0);
         check_eq(uapi16_data_check_finish(data, &number, &e), 0);
         check_eq(number, 2);
-        sha = uapi16_sha256_new();
+        sha = make_sha256();
         check_eq(uapi16_sha256_update(sha, "abc", 3), 0);
         check_eq(uapi16_sha256_finish(sha, &hash), 0);
         check_hash(&hash, SHA256_OF_ABC);
@@ -3650,11 +3666,9 @@ static void test_fork(void) {
         _cleanup_(closep) int manifest = scratch_file();
         _cleanup_(closep) int with_signature =
                 manifest_file(ROOT FILE_OBJECT("a") SIGNATURE_OBJECT("openpgp") TRAILER);
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *for_partitions =
-                uapi16_manifest_options_new();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *unordered =
-                uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *for_partitions = make_options();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *unordered = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *created = NULL, *opened = NULL;
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *finished = open_writer(o);
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *none = NULL;
@@ -3669,8 +3683,8 @@ static void test_fork(void) {
         _cleanup_(uapi16_writer_freep) uapi16_writer *records = NULL, *finished_records = NULL;
         _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL, *read_signature = NULL;
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents = NULL;
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = uapi16_sha256_new();
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *finished_sha = uapi16_sha256_new();
+        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = make_sha256();
+        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *finished_sha = make_sha256();
         _cleanup_(uapi16_data_check_freep) uapi16_data_check *data = NULL, *finished_data = NULL;
         _cleanup_(uapi16_directory_freep) uapi16_directory *directory = NULL;
         _cleanup_(freep) char *expected = NULL, *made = NULL, *streamed = NULL, *child = NULL;
@@ -4002,7 +4016,7 @@ static void check_scratch_files(int fd) {
 static void test_scratch_files(void) {
         _cleanup_(closep) int out = make_dir(tmp_fd, "scratch-out");
         _cleanup_(closep) int fd = openat(out, "opened", O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *emptied = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
@@ -4158,7 +4172,7 @@ static void test_failed_walks(void) {
         _cleanup_(closep) int tree = make_dir(tmp_fd, "failed-walks");
         _cleanup_(closep) int out = make_dir(tmp_fd, "failed-walks-out");
         _cleanup_(closep) int fd = scratch_file(), dir = dup(tree), watch = -1;
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         struct f_owner_ex owner = { .type = F_OWNER_TID, .pid = (pid_t) syscall(SYS_gettid) };
         struct sigaction stop = { .sa_handler = stop_walk }, old;
         char component[COMPONENT_MAX + 1], path[64];
@@ -4249,7 +4263,7 @@ static void test_failed_walks(void) {
  */
 static void test_failed_sync(void) {
         _cleanup_(closep) int out = make_dir(tmp_fd, "sync-out"), fd = -1;
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = make_hello("file"), *got = NULL;
@@ -4287,8 +4301,7 @@ static void test_failed_sync(void) {
          * no directory to open, and succeeds where the one above failed. */
         {
                 _cleanup_(closep) int unsynced_fd = -1;
-                _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *off =
-                        uapi16_manifest_options_new();
+                _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *off = make_options();
                 _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *unsynced = NULL;
                 _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *written = NULL;
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *listed = NULL;
@@ -4443,7 +4456,7 @@ struct lineage {
  * that made, and can use what it makes itself. */
 static int grandchild(void *argument) {
         const struct lineage *lineage = argument;
-        uapi16_sha256 *own = uapi16_sha256_new();
+        uapi16_sha256 *own = make_sha256();
 
         check_eq(uapi16_sha256_update(lineage->of_parent, "x", 1), -ECHILD);
         check_eq(uapi16_sha256_update(lineage->of_child, "x", 1), -ECHILD);
@@ -4457,7 +4470,7 @@ static int grandchild(void *argument) {
 static int child_with_grandchild(void *argument) {
         struct lineage *lineage = argument;
 
-        lineage->of_child = uapi16_sha256_new();
+        lineage->of_child = make_sha256();
         check_eq(uapi16_sha256_update(lineage->of_parent, "x", 1), -ECHILD);
         check_eq(uapi16_sha256_update(lineage->of_child, "x", 1), 0);
         check_eq(in_child(grandchild, lineage), EXIT_SUCCESS);
@@ -4498,7 +4511,7 @@ static void *race_in_child(void *argument) {
 
         check(r == 0 || r == PTHREAD_BARRIER_SERIAL_THREAD);
         check_eq(uapi16_sha256_update(race->of_parent, "x", 1), -ECHILD);
-        race->made[racer->number] = uapi16_sha256_new();
+        race->made[racer->number] = make_sha256();
         check_eq(uapi16_sha256_update(race->made[racer->number], "x", 1), 0);
         return NULL;
 }
@@ -4537,7 +4550,7 @@ static int child_with_the_pid_of_its_parent(void *argument) {
 }
 
 static int first_of_a_namespace(void *argument) {
-        uapi16_sha256 *sha = uapi16_sha256_new();
+        uapi16_sha256 *sha = make_sha256();
         int code;
 
         (void) argument;
@@ -4612,7 +4625,7 @@ static void *fork_in_a_first_call(void *argument) {
                 uapi16_sha256 *own;
 
                 alarm(FIRST_CALL_SECONDS);
-                own = uapi16_sha256_new();
+                own = make_sha256();
                 check_eq(uapi16_sha256_update(own, "x", 1), 0);
                 uapi16_sha256_free(own);
                 fflush(NULL);
@@ -4637,7 +4650,7 @@ static int fork_in_the_first_call(void) {
         check_eq(sem_init(&wiped.released, 0, 0), 0);
         check_eq(pthread_create(&thread, NULL, fork_in_a_first_call, NULL), 0);
         atomic_store(&wiped.hold, true);
-        sha = uapi16_sha256_new();
+        sha = make_sha256();
         /* A first call that asked for no such page was not held, and the
          * other thread forks after it. */
         if (atomic_exchange(&wiped.hold, false))
@@ -4654,7 +4667,7 @@ static void *race_to_the_first_call(void *argument) {
         int r = pthread_barrier_wait(&race->start);
 
         check(r == 0 || r == PTHREAD_BARRIER_SERIAL_THREAD);
-        race->made[racer->number] = uapi16_sha256_new();
+        race->made[racer->number] = make_sha256();
         check_eq(uapi16_sha256_update(race->made[racer->number], "x", 1), 0);
         return NULL;
 }
@@ -4974,7 +4987,7 @@ static int linked_name(const char *path, enum linked how) {
             !refuse_call(SYS_renameat2, EINVAL) || (left && !refuse_call(SYS_unlinkat, EPERM)))
                 return skip_linked_name("no seccomp filter here");
 
-        o = uapi16_manifest_options_new();
+        o = make_options();
         file = make_hello("file");
         check_eq(uapi16_manifest_writer_create_at(o, dir, "m", &w, &e), 0);
         check_eq(uapi16_manifest_writer_add_object(w, file, &e), 0);
@@ -5014,7 +5027,7 @@ static int linked_name(const char *path, enum linked how) {
  * would. */
 static int child_without_wipe_on_fork(void *argument) {
         struct untold *untold = argument;
-        uapi16_sha256 *own = uapi16_sha256_new();
+        uapi16_sha256 *own = make_sha256();
 
         check_eq(uapi16_sha256_update(untold->sha, "x", 1), 0);
         check_eq(uapi16_sha256_update(own, "x", 1), 0);
@@ -5071,9 +5084,9 @@ static int without_wipe_on_fork(void) {
 
         /* A computation, and a writer that keeps file objects in files of
          * its own. These are the first calls of the process. */
-        untold.sha = uapi16_sha256_new();
+        untold.sha = make_sha256();
         check_eq(uapi16_sha256_update(untold.sha, "a", 1), 0);
-        o = uapi16_manifest_options_new();
+        o = make_options();
         out = memfd_create("manifest", MFD_CLOEXEC);
         check(o && out >= 0);
         unnamed_files(before);
@@ -5111,7 +5124,7 @@ static int without_wipe_on_fork(void) {
  * process it was after each of them. In a process that can't have memory
  * that is wiped in a child, nothing tells a child, and its calls go on. */
 static void test_forks(void) {
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = uapi16_sha256_new();
+        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = make_sha256();
         struct lineage lineage = { .of_parent = sha };
         uapi16_sha256_digest_t hash;
         int code;
@@ -5324,7 +5337,7 @@ static void test_threads(void) {
         void *(*const steps[])(void *) = { add_in_thread, finish_in_thread, read_in_thread, free_in_thread };
         _cleanup_(closep) int out = make_dir(tmp_fd, "threads-out"), written = scratch_file();
         _cleanup_(closep) int manifest = manifest_file(ROOT FILE_OBJECT("a") TRAILER);
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = make_hello("dir/file");
@@ -5341,7 +5354,7 @@ static void test_threads(void) {
         step.records = begin_records(o, written);
         step.reader = open_reader(manifest);
         check_eq(uapi16_signature_new("openpgp", &step.signature), 0);
-        step.sha = uapi16_sha256_new();
+        step.sha = make_sha256();
         check_eq(uapi16_data_check_new(step.file, &step.data), 0);
         check_eq(uapi16_directory_new(out, UAPI16_DIRECTORY_NONE, &step.directory, NULL), 0);
 
@@ -6046,8 +6059,7 @@ static void test_retained_features(void) {
                                               UAPI16_FEATURE_SIZE, UAPI16_FEATURE_FLAG_NO_DUMP);
         static const uapi16_uuid_t uuid = { .bytes = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 } };
         _cleanup_(closep) int written = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *options =
-                uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *options = make_options();
         _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = make_hello("file");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *link = make_object("link");
@@ -6280,7 +6292,7 @@ static void test_roots(void) {
         static const char *const only_the_root_has[] = { "fsLabel", "fsUUID", "fatSerial" };
         static const uapi16_uuid_t uuid = { .bytes = { 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 } };
         _cleanup_(closep) int written = scratch_file(), refused_to = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *listing = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL, *none = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
@@ -6540,11 +6552,9 @@ static void test_root_adds(void) {
         static const uapi16_feature_t of_the_root[] = { UAPI16_FEATURE_FS_UUID, UAPI16_FEATURE_FAT_SERIAL };
         static const uapi16_uuid_t uuid = { .bytes = { 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 } };
         _cleanup_(closep) int listed = scratch_file(), narrow_fd = scratch_file(), bare_fd = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *all =
-                uapi16_manifest_options_new();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *narrow =
-                uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *all = make_options();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *narrow = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *none = NULL;
@@ -6815,8 +6825,7 @@ static void test_root_adds(void) {
          * field. A writer of records takes it, and writes the field. */
         for (size_t i = 0; i < ELEMENTSOF(read_roots); i++) {
                 _cleanup_(closep) int from = manifest_file(read_roots[i].manifest), to = scratch_file();
-                _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *recording =
-                        uapi16_manifest_options_new();
+                _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *recording = make_options();
                 _cleanup_(uapi16_reader_freep) uapi16_reader *source = open_reader(from);
                 _cleanup_(uapi16_writer_freep) uapi16_writer *records = NULL;
                 _cleanup_(freep) char *text = NULL;
@@ -6866,7 +6875,7 @@ static void test_added_objects(void) {
                                                            UAPI16_FEATURE_GROUP_NAME);
         static const uint64_t mtime = UINT64_C(1700000000123456789);
         _cleanup_(closep) int fd = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
@@ -7127,7 +7136,7 @@ static void test_refused_objects(void) {
                                                        UAPI16_FEATURE_HARDLINK,
                                                        UAPI16_FEATURE_SYMLINK);
         _cleanup_(closep) int fd = scratch_file(), clean = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL, *never = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *kept = make_hello("kept");
@@ -7205,7 +7214,7 @@ static void test_records(void) {
         static const int no_descriptors[] = { -1, AT_FDCWD, INT_MIN };
         static const char data[] = { 's', 0, (char) 0xff, 'g' };
         _cleanup_(closep) int written = scratch_file(), listed = scratch_file(), unfinished = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL, *none = NULL;
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *listing = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
@@ -7437,7 +7446,7 @@ static void test_records(void) {
  */
 static void test_record_fields(void) {
         _cleanup_(closep) int written = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *d = make_object("d");
@@ -7569,7 +7578,7 @@ static void test_copies(void) {
                                                   UAPI16_FEATURE_USER_NAME,
                                                   UAPI16_FEATURE_GROUP_NAME);
         _cleanup_(closep) int tree = make_tree("copies"), original = scratch_file(), copy = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
@@ -7654,7 +7663,7 @@ static void test_no_order(void) {
         static const char *const ordered_names[] = { "b", "b/z" };
         _cleanup_(closep) int tree = make_tree("no-order"), out = make_dir(tmp_fd, "no-order-out");
         _cleanup_(closep) int unsorted = scratch_file(), sorted = scratch_file(), into = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *listing = NULL, *none = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
@@ -8677,7 +8686,7 @@ static void check_no_manifest(int fd) {
  * a while: with records that fit the pipe, and with one that is larger
  * than the pipe, of which a part is written. */
 static void failed_write_to_a_pipe(size_t size, int least) {
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         _cleanup_(closep) int out = -1, in = -1;
@@ -8702,7 +8711,7 @@ static void failed_write_to_a_pipe(size_t size, int least) {
  * namespace of its own it mounts a small tmpfs at `target`, and writes
  * records to a file on it until the file system is full. */
 static int failed_write_in_namespace(const char *target, uid_t uid, gid_t gid) {
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         _cleanup_(closep) int dir = -1, out = -1;
@@ -8773,7 +8782,7 @@ static void test_refilled_objects(void) {
                 manifest_file(ROOT RS "{\"name\":\"a\",\"validSinceUSec\":10,\"validUntilUSec\":20}\n"
                               RS "{\"name\":\"b\",\"validity\":\"revoked\"}\n"
                               RS "{\"name\":\"c\"}\n" TRAILER);
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reusing = NULL, *renewing = NULL, *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *a = make_hello("a");
@@ -9212,7 +9221,7 @@ static void test_error_records(void) {
                 manifest_file(ROOT FILE_OBJECT("b") FILE_OBJECT("c") FILE_OBJECT("a") TRAILER);
         _cleanup_(closep) int cut = manifest_file(ROOT FILE_OBJECT("a"));
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL, *none = NULL;
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_writer_freep) uapi16_writer *records = NULL;
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
@@ -9352,7 +9361,7 @@ static void test_error_records(void) {
 static void test_signatures(void) {
         static const char binary[] = { 0, 'k', (char) 0xff, 0 };
         _cleanup_(closep) int written = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_signature_freep) uapi16_signature *s = NULL, *none = NULL, *got = NULL;
@@ -9484,7 +9493,7 @@ static void test_signatures(void) {
 static void test_contents_objects(void) {
         static const char binary[] = { 'a', 0, 'b', (char) 0xff };
         _cleanup_(closep) int written = scratch_file(), refused = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *c = NULL, *none = NULL;
@@ -9775,10 +9784,10 @@ static void test_contents_objects(void) {
 
 /* The SHA-256 hash of data that comes in pieces. */
 static void test_sha256(void) {
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *s = uapi16_sha256_new();
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *abc = uapi16_sha256_new();
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *blocks = uapi16_sha256_new();
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *million = uapi16_sha256_new();
+        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *s = make_sha256();
+        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *abc = make_sha256();
+        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *blocks = make_sha256();
+        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *million = make_sha256();
         static const char two_blocks[] = TWO_BLOCKS;
         uapi16_sha256_digest_t hash, again;
         char thousand[1000];
@@ -9834,7 +9843,9 @@ static void test_sha256(void) {
         check_eq(uapi16_sha256_finish(NULL, &hash), -EINVAL);
         check_hash(&hash, SHA256_OF_A_MILLION_A);
 
-        /* Freeing returns NULL, and takes NULL. */
+        /* A computation needs a place to go to. Freeing returns NULL, and
+         * takes NULL. */
+        check_eq(uapi16_sha256_new(NULL), -EINVAL);
         s = uapi16_sha256_free(s);
         check(!s);
         check(!uapi16_sha256_free(NULL));
@@ -10170,8 +10181,8 @@ static void test_feature_sets(void) {
         const uint64_t mtime = UINT64_C(1) << (UAPI16_FEATURE_MTIME - 1);
         const uint64_t top = UINT64_C(1) << 63;
         _cleanup_(closep) int fd = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *other = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *other = make_options();
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = make_hello("file");
         _cleanup_(uapi16_writer_freep) uapi16_writer *records = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
@@ -10553,7 +10564,7 @@ static void test_names_and_features(void) {
         };
         static const char *const no_feature_names[] = { "", "none", "MODE", "mode ", "user_xattr", "\xff" };
         _cleanup_(closep) int written = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = uapi16_manifest_options_new();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         const char *names[ELEMENTSOF(sorted)];
@@ -10822,7 +10833,7 @@ static void test_zeros(void) {
         static const uint64_t sizes[] = { 0, 1, 2, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129,
                                           4095, 4096, 4097, HOLE, 1024 * 1024 + 3 };
         static const char zeros[4096];
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *s = NULL, *finished = uapi16_sha256_new();
+        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *s = NULL, *finished = make_sha256();
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *sparse = make_object("sparse");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *sized = make_object("sized");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *plain = make_object("plain");
@@ -10835,22 +10846,22 @@ static void test_zeros(void) {
 
         /* Known hashes of zero bytes alone: one, a block, and 1 MiB in
          * pieces of many sizes. No zero bytes are no data. */
-        s = uapi16_sha256_new();
+        s = make_sha256();
         check_eq(uapi16_sha256_update_zeros(s, 0), 0);
         check_eq(uapi16_sha256_finish(s, &hash), 0);
         check_hash(&hash, SHA256_OF_NOTHING);
         s = uapi16_sha256_free(s);
-        s = uapi16_sha256_new();
+        s = make_sha256();
         check_eq(uapi16_sha256_update_zeros(s, 1), 0);
         check_eq(uapi16_sha256_finish(s, &hash), 0);
         check_hash(&hash, SHA256_OF_A_ZERO);
         s = uapi16_sha256_free(s);
-        s = uapi16_sha256_new();
+        s = make_sha256();
         check_eq(uapi16_sha256_update_zeros(s, 64), 0);
         check_eq(uapi16_sha256_finish(s, &hash), 0);
         check_hash(&hash, SHA256_OF_A_BLOCK_OF_ZEROS);
         s = uapi16_sha256_free(s);
-        s = uapi16_sha256_new();
+        s = make_sha256();
         for (uint64_t done = 0, piece = 1; done < 1024 * 1024; done += piece, piece = piece * 3 + 1) {
                 if (piece > 1024 * 1024 - done)
                         piece = 1024 * 1024 - done;
@@ -10863,8 +10874,8 @@ static void test_zeros(void) {
         /* Zero bytes between other data, for every size: the hash is the
          * one of the same bytes through uapi16_sha256_update(). */
         for (size_t i = 0; i < ELEMENTSOF(sizes); i++) {
-                _cleanup_(uapi16_sha256_freep) uapi16_sha256 *skipped = uapi16_sha256_new();
-                _cleanup_(uapi16_sha256_freep) uapi16_sha256 *read = uapi16_sha256_new();
+                _cleanup_(uapi16_sha256_freep) uapi16_sha256 *skipped = make_sha256();
+                _cleanup_(uapi16_sha256_freep) uapi16_sha256 *read = make_sha256();
 
                 check_eq(uapi16_sha256_update(skipped, "head", 4), 0);
                 check_eq(uapi16_sha256_update_zeros(skipped, sizes[i]), 0);

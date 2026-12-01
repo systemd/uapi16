@@ -157,8 +157,9 @@ int main(int argc, char *argv[]) {
                 return 1;
         }
 
-        options = uapi16_manifest_options_new();
-        r = uapi16_manifest_options_set_features(options, &features);
+        r = uapi16_manifest_options_new(&options);
+        if (r >= 0)
+                r = uapi16_manifest_options_set_features(options, &features);
         if (r < 0) {
                 fprintf(stderr, "options: %s\n", strerror(-r));
                 return 1;

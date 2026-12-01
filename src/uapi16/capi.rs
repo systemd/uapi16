@@ -3731,14 +3731,23 @@ impl uapi16_data_check {
 }
 
 /// Makes options with the default features, the code point order and no
-/// syncing. The default features are those of a manifest that lists none:
-/// UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID, UAPI16_FEATURE_GID,
-/// UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256, UAPI16_FEATURE_SYMLINK,
-/// UAPI16_FEATURE_DEVICE and UAPI16_FEATURE_HARDLINK. They are freed with
+/// syncing, and stores them in `ret`. The default features are those of a
+/// manifest that lists none: UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID,
+/// UAPI16_FEATURE_GID, UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256,
+/// UAPI16_FEATURE_SYMLINK, UAPI16_FEATURE_DEVICE and
+/// UAPI16_FEATURE_HARDLINK. They are freed with
 /// uapi16_manifest_options_free().
 #[no_mangle]
-extern "C" fn uapi16_manifest_options_new() -> *mut uapi16_manifest_options {
-    uapi16_manifest_options::new().into_raw()
+#[must_use]
+unsafe extern "C" fn uapi16_manifest_options_new(ret: *mut *mut uapi16_manifest_options) -> c_int {
+    let made = if ret.is_null() {
+        Err(uapi16_error::misuse())
+    } else {
+        Ok(uapi16_manifest_options::new())
+    };
+    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
+    // write of a pointer.
+    unsafe { uapi16_manifest_options::returned(made, ret, ErrorPlace::NONE) }
 }
 
 /// Sets the features to record to those of the set `s`, and no others. The
@@ -6094,11 +6103,19 @@ unsafe extern "C" fn uapi16_data_check_free(c: *mut uapi16_data_check) -> *mut u
     unsafe { uapi16_data_check::free(c) }
 }
 
-/// Makes a computation that has taken no data yet. It is freed with
-/// uapi16_sha256_free().
+/// Makes a computation that has taken no data yet, and stores it in `ret`.
+/// It is freed with uapi16_sha256_free().
 #[no_mangle]
-extern "C" fn uapi16_sha256_new() -> *mut uapi16_sha256 {
-    uapi16_sha256::new().into_raw()
+#[must_use]
+unsafe extern "C" fn uapi16_sha256_new(ret: *mut *mut uapi16_sha256) -> c_int {
+    let made = if ret.is_null() {
+        Err(uapi16_error::misuse())
+    } else {
+        Ok(uapi16_sha256::new())
+    };
+    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
+    // write of a pointer.
+    unsafe { uapi16_sha256::returned(made, ret, ErrorPlace::NONE) }
 }
 
 /// Takes the `size` bytes at `data` as more of the data.
@@ -9229,7 +9246,9 @@ mod tests {
         // and not used after that. The ends of the pipe are open for as
         // long as the writer and the reader are there.
         unsafe {
-            let options = uapi16_manifest_options_new();
+            assert_eq!(uapi16_manifest_options_new(ptr::null_mut()), -libc::EINVAL);
+            let mut options: *mut uapi16_manifest_options = ptr::null_mut();
+            assert_eq!(uapi16_manifest_options_new(&mut options), 0);
             let mut features = CallerSet::of(2, &[]);
             assert_eq!(uapi16_features_default(features.as_mut_ptr()), 0);
             assert_eq!(uapi16_features_add(features.as_mut_ptr(), LABEL), 0);
@@ -9809,7 +9828,9 @@ mod tests {
             e = uapi16_error_free(e);
             assert!(uapi16_data_check_free(check).is_null() && e.is_null());
 
-            let sha256 = uapi16_sha256_new();
+            assert_eq!(uapi16_sha256_new(ptr::null_mut()), -libc::EINVAL);
+            let mut sha256: *mut uapi16_sha256 = ptr::null_mut();
+            assert_eq!(uapi16_sha256_new(&mut sha256), 0);
             assert_eq!(uapi16_sha256_update(sha256, c"hello".as_ptr().cast(), 5), 0);
             assert_eq!(uapi16_sha256_finish(sha256, ptr::null_mut()), -libc::EINVAL);
             assert_eq!(uapi16_sha256_finish(sha256, &mut read), 0);
