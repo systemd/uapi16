@@ -36,7 +36,8 @@ static void sign(const uapi16_sha256_digest_t *digest,
 }
 
 /* Hashes the first `size` bytes of the file `fd`. */
-static int hash_start(int fd, uint64_t size, uapi16_sha256_digest_t *ret) {
+static int hash_start(int fd, uint64_t size,
+                      uapi16_sha256_digest_t *ret_digest) {
         _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = NULL;
         static char buffer[1 << 16];
         uint64_t at = 0;
@@ -62,10 +63,10 @@ static int hash_start(int fd, uint64_t size, uapi16_sha256_digest_t *ret) {
                         return r;
                 at += (uint64_t) n;
         }
-        return uapi16_sha256_finish(sha, ret);
+        return uapi16_sha256_finish(sha, ret_digest);
 }
 
-static int write_signed(const char *path, uapi16_error **reterr) {
+static int write_signed(const char *path, uapi16_error **reterr_error) {
         static const uapi16_sha256_digest_t hello = { .bytes = {
                 0x2c, 0xf2, 0x4d, 0xba, 0x5f, 0xb0, 0xa3, 0x0e,
                 0x26, 0xe8, 0x3b, 0x2a, 0xc5, 0xb9, 0xe2, 0x9e,
@@ -93,17 +94,17 @@ static int write_signed(const char *path, uapi16_error **reterr) {
         r = uapi16_manifest_options_new(&options);
         if (r < 0)
                 return r;
-        r = uapi16_writer_begin(options, fd, NULL, &writer, reterr);
+        r = uapi16_writer_begin(options, fd, NULL, &writer, reterr_error);
         if (r < 0)
                 return r;
-        r = uapi16_file_object_new("hello.txt", &file, reterr);
+        r = uapi16_file_object_new("hello.txt", &file, reterr_error);
         if (r < 0)
                 return r;
         r = uapi16_file_object_set_size(file, 5);
         if (r >= 0)
                 r = uapi16_file_object_set_sha256(file, &hello);
         if (r >= 0)
-                r = uapi16_writer_file(writer, file, reterr);
+                r = uapi16_writer_file(writer, file, reterr_error);
         if (r < 0)
                 return r;
 
@@ -126,14 +127,14 @@ static int write_signed(const char *path, uapi16_error **reterr) {
                                               sizeof(signed_digest));
         /* No file object can follow a signature object. */
         if (r >= 0)
-                r = uapi16_writer_signature(writer, signature, reterr);
+                r = uapi16_writer_signature(writer, signature, reterr_error);
         /* The trailer ends the manifest. */
         if (r >= 0)
-                r = uapi16_writer_finish(writer, reterr);
+                r = uapi16_writer_finish(writer, reterr_error);
         return r;
 }
 
-static int read_signed(const char *path, uapi16_error **reterr) {
+static int read_signed(const char *path, uapi16_error **reterr_error) {
         /* The reader borrows the descriptor until it is freed. */
         _cleanup_(closep) int fd = -1;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
@@ -147,13 +148,13 @@ static int read_signed(const char *path, uapi16_error **reterr) {
         fd = open(path, O_RDONLY | O_CLOEXEC);
         if (fd < 0)
                 return -errno;
-        r = uapi16_reader_open(fd, &reader, reterr);
+        r = uapi16_reader_open(fd, &reader, reterr_error);
         if (r < 0)
                 return r;
 
         /* The file objects come first. One object serves the whole loop:
          * each call clears it and fills it again. */
-        while ((r = uapi16_reader_next(reader, &o, reterr)) ==
+        while ((r = uapi16_reader_next(reader, &o, reterr_error)) ==
                UAPI16_READ_FILE) {
                 const char *name;
 
@@ -189,7 +190,7 @@ static int read_signed(const char *path, uapi16_error **reterr) {
                 return r;
         sign(&digest, expected);
 
-        while ((r = uapi16_reader_next_signature(reader, &s, reterr)) ==
+        while ((r = uapi16_reader_next_signature(reader, &s, reterr_error)) ==
                UAPI16_READ_SIGNATURE) {
                 const char *mechanism;
                 const void *data;

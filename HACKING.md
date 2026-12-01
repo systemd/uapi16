@@ -1,0 +1,166 @@
+# Hacking on uapi16
+
+This file holds the rules the code follows, and how to check a change
+against them. The README of src/uapi16 describes the crate and the C
+library, and the top of uapi16.h what holds for every function of the C
+API.
+
+## Checking a change
+
+CI runs all of this on every pull request, and every commit passes it on
+its own:
+
+- `cargo build`, `cargo test` and `cargo clippy -- -D warnings`, each
+  with and without `--features capi`, on rustc 1.85 and on stable.
+- `cargo fmt --check`, and `cargo doc` with `RUSTDOCFLAGS=-D warnings`.
+- The same builds and tests for x86_64-unknown-linux-musl and for
+  i686-unknown-linux-gnu.
+- The tests of the C library: tests/capi.c against the shared and the
+  static library, and the programs of examples/, under ASan and UBSan.
+- The tests on FAT, of the crate and of the C library.
+- uapi16.h compiled on its own as C99 to C23 and as C++11 to C++23.
+
+The C library is tested where it is installed:
+
+    src/uapi16/build.sh
+    src/uapi16/install.sh --prefix=$PREFIX
+    src/uapi16/tests/capi.sh $PREFIX
+
+The tests on FAT run where UAPI16_TEST_FAT_DIR names a FAT file system
+with a file named file, a read-only file named read-only and a
+directory named dir. .github/workflows/ci.yml makes one.
+
+uapi16.h is what cbindgen 0.29.4 writes from capi.rs and cbindgen.toml,
+and CI checks that. Don't edit it by hand. In src/uapi16:
+
+    cbindgen --config cbindgen.toml --output uapi16.h capi.rs
+
+A change to unsafe code in capi.rs also runs its tests that hand out
+pointers under Miri:
+
+    cargo +nightly miri test -p uapi16 --features capi --lib capi::tests::own_strings
+
+The same goes for capi::tests::through_pointers and
+capi::tests::the_root_of_a_reader.
+
+## One behavior
+
+- The Rust API and the C API behave the same. A change to what a call
+  does goes into both, in the same series.
+- They differ only where the language forces it.
+
+## Calls
+
+- A call that can fail returns an int: 0, or a negative errno.
+  uapi16_reader_next() and uapi16_reader_next_signature() return what
+  they read instead.
+- What a call is given is checked first, and fails with -EINVAL, -E2BIG
+  or -EBADF. Then the process, which fails with -ECHILD. Then the state
+  of the object and its fields.
+- A call that fails changes nothing and stores nothing.
+- A call that comes again with the same arguments is idempotent.
+
+## Objects
+
+- A constructor is named `_new` and returns an int. It stores the new
+  object in its last argument where it succeeds, and writes nothing
+  there where it fails.
+- A free function takes NULL and returns NULL.
+- An object is used by one thread at a time. The library takes no locks,
+  installs no signal handlers, and runs no thread of its own once a call
+  returned.
+- In the child of a fork(), every call on an object of the parent that
+  can fail fails with -ECHILD.
+- Descriptors are borrowed. The library never closes one of the caller.
+
+## Getters and setters
+
+- A getter returns an int, and stores what it gets in its last
+  argument. A field the object doesn't have fails with -ENODATA and
+  stores nothing.
+- Strings and bytes that come out belong to the object. They live until
+  their field is set again or the object is freed.
+- Bytes come as a pointer and a size. Bytes that are there and empty are
+  a pointer that is not NULL, with the size 0.
+- Values that belong together come as one fixed struct, such as
+  uapi16_flags_t. A struct that can grow carries its size and follows
+  copy_struct_from_user() and copy_struct_to_user(), as
+  uapi16_features_t does.
+- A setter stores what it is given and checks the call alone. A writer
+  checks the whole object.
+- A setter takes its field away with NULL, or with the NONE or UNSTATED
+  value of its type.
+- Strings that go in are NUL-terminated UTF-8, read during the call. The
+  object keeps a copy, so a setter can be given a string of its own
+  object.
+
+## Types and names
+
+- Masks are 64 bits wide. So are enums, which only grow, so a switch
+  over one needs a default case.
+- A place a call stores into is named `ret_<what>`, such as `ret_size`.
+  No parameter has a single letter for a name.
+- A C function is named `uapi16_<object>_<call>` after its Rust
+  counterpart, where it has one: uapi16_file_object_name() is
+  FileObject::name().
+
+## Compatibility
+
+- Before 1.0, a release can change the Rust API and the C API, and take
+  functions away.
+- A C function that is new, or that changes how it is called, goes to
+  the node of the next release in libuapi16.sym. A program built against
+  an earlier release then fails to find it instead of calling it the
+  old way. From 1.0 on, a released node never changes.
+- uapi16.h compiles on its own, in C and in C++, with `-Wall -Wextra
+  -Werror`.
+
+## Unsafe code
+
+- The crate denies unsafe code. The exceptions are the casts in name.rs,
+  the modules ioctl and nss, and the module capi.
+- Every unsafe block has a `// SAFETY:` comment that says why it holds.
+  Every unsafe function has a `# Safety` section that says what its
+  caller promises.
+
+## Using LLMs and AI tools
+
+uapi16 follows the [policy of systemd on the use of LLMs and AI
+tooling][llm]. You may use generative AI and LLM tools ("AI") to help
+create contributions, as long as you review and edit what they produce
+so it follows the rules of this file.
+
+1. **You are the author.** You must be able to explain every part of
+   your contribution and why it was done that way, and you own the code
+   like any other code you wrote. Do not list AI tools as author or
+   co-author, or credit them in any way that suggests ownership.
+
+2. **You must understand what you contribute.** Do not submit
+   AI-generated code that you do not understand. If you cannot explain
+   the code you contributed, your contribution will not be merged and
+   any further pull requests will likely not get reviewed.
+
+3. **You must speak for yourself.** Do not let an AI agent open pull
+   requests or post for you. Write issues and review comments yourself.
+
+   You may use AI to help write commit messages, code comments, and pull
+   request descriptions, but you must review and edit the result so it
+   matches the style of existing commits and pull requests. A pull
+   request description briefly explains what the change does and why.
+   Avoid the "AI voice": unusual metaphors, filler, headings and bullet
+   lists for a simple change, file-by-file summaries that restate the
+   diff, and excessive detail about unimportant things.
+
+   The first time maintainers find that you let AI communicate for you,
+   or that you posted AI-written text without reviewing it, you get a
+   warning. The second time, you are banned from the project.
+
+4. **You are responsible for licensing.** Make sure your contribution,
+   including any AI-generated code, is compatible with the license of
+   the project, LGPL-2.1-or-later, see LICENSE.
+
+## Submitting changes
+
+See the README.
+
+[llm]: https://github.com/systemd/systemd/blob/main/docs/CONTRIBUTING.md#policy-on-the-use-of-large-language-models-llms-and-ai-tooling

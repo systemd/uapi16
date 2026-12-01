@@ -56,19 +56,20 @@ after_includes = '''
  *   negative errno. uapi16_error_errno() can't fail and returns an errno
  *   as a positive number.
  *
- * - `reterr` is NULL or points to NULL. Unless it is NULL, a call that
- *   fails stores a new error there, which the caller frees with
+ * - `reterr_error` is NULL or points to NULL. Unless it is NULL, a call
+ *   that fails stores a new error there, which the caller frees with
  *   uapi16_error_free(). A call that succeeds does not write to it. A
- *   call whose `reterr` points to anything but NULL fails with -EINVAL
- *   before it does anything, and leaves what is there as it is.
+ *   call whose `reterr_error` points to anything but NULL fails with
+ *   -EINVAL before it does anything, and leaves what is there as it is.
  *
- * - Every call that makes an object stores it in `ret` if it succeeds,
- *   and does not write to `ret` if it fails. uapi16_reader_next() and
- *   uapi16_reader_next_signature() are the one exception: `*ret` is NULL
- *   or an object of the caller, which is cleared and filled again, and
- *   which stays the caller's whatever the call returns. A caller that
- *   does not want a report passes NULL for its `ret`. Every other object
- *   needs its `ret`.
+ * - Every call that makes an object stores it in its `ret_` argument,
+ *   such as `ret_reader`, if it succeeds, and does not write to it if it
+ *   fails. uapi16_reader_next() and uapi16_reader_next_signature() are
+ *   the one exception: `*ret_object` and `*ret_signature` are NULL or an
+ *   object of the caller, which is cleared and filled again, and which
+ *   stays the caller's whatever the call returns. A caller that does not
+ *   want a report passes NULL for its `ret_report`. Every other object
+ *   needs its `ret_` argument.
  *
  * - Descriptors are borrowed. An object that keeps a descriptor borrows
  *   the caller's until its free function returns, and never closes it: a
@@ -115,12 +116,12 @@ after_includes = '''
  *
  * - A call that is not valid fails with -EINVAL: one with an object, a set
  *   or a string that is NULL, with no place for what it stores, with a
- *   `reterr` that points to anything but NULL, or with a flag or an order
- *   that is unknown. A string that is NULL is valid where a call says what
- *   NULL does: the file and the encoding of a contents object. A place
- *   that is NULL is valid for a report, which the caller does not want
- *   then, and for the size uapi16_data_check_finish() stores. If memory
- *   runs out or the library panics, the process aborts.
+ *   `reterr_error` that points to anything but NULL, or with a flag or an
+ *   order that is unknown. A string that is NULL is valid where a call
+ *   says what NULL does: the file and the encoding of a contents object. A
+ *   place that is NULL is valid for a report, which the caller does not
+ *   want then, and for the size uapi16_data_check_finish() stores. If
+ *   memory runs out or the library panics, the process aborts.
  *
  * - A call is checked in this order: what it is given first, which fails
  *   with -EINVAL, -E2BIG or -EBADF, then the process it is made in, which
@@ -195,86 +196,87 @@ trailer = '''
  * What UAPI16_FEATURES_SET() is made of.
  */
 #ifdef __cplusplus
-#  define UAPI16_FEATURES_U64_(x) static_cast<uint64_t>(x)
+#  define UAPI16_FEATURES_U64_(value) static_cast<uint64_t>(value)
 #else
-#  define UAPI16_FEATURES_U64_(x) ((uint64_t) (x))
+#  define UAPI16_FEATURES_U64_(value) ((uint64_t) (value))
 #endif
-#define UAPI16_FEATURES_BIT_(w, f) \
-        (UAPI16_FEATURES_U64_((f) != 0 && ((UAPI16_FEATURES_U64_(f) - 1) >> 6) == (w)) << ((UAPI16_FEATURES_U64_(f) - 1) & 63))
-#define UAPI16_FEATURES_OR_1(w, a) UAPI16_FEATURES_BIT_(w, a)
-#define UAPI16_FEATURES_OR_2(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_1(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_3(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_2(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_4(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_3(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_5(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_4(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_6(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_5(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_7(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_6(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_8(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_7(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_9(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_8(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_10(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_9(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_11(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_10(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_12(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_11(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_13(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_12(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_14(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_13(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_15(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_14(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_16(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_15(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_17(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_16(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_18(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_17(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_19(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_18(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_20(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_19(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_21(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_20(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_22(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_21(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_23(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_22(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_24(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_23(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_25(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_24(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_26(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_25(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_27(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_26(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_28(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_27(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_29(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_28(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_30(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_29(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_31(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_30(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_32(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_31(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_33(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_32(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_34(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_33(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_35(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_34(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_36(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_35(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_37(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_36(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_38(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_37(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_39(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_38(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_40(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_39(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_41(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_40(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_42(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_41(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_43(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_42(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_44(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_43(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_45(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_44(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_46(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_45(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_47(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_46(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_48(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_47(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_49(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_48(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_50(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_49(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_51(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_50(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_52(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_51(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_53(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_52(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_54(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_53(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_55(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_54(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_56(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_55(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_57(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_56(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_58(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_57(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_59(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_58(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_60(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_59(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_61(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_60(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_62(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_61(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_63(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_62(w, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_64(w, a, ...) UAPI16_FEATURES_BIT_(w, a) | UAPI16_FEATURES_OR_63(w, __VA_ARGS__)
-#define UAPI16_FEATURES_COUNT_N_(_1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15, _16, _17, _18, _19, _20, _21, _22, _23, _24, _25, _26, _27, _28, _29, _30, _31, _32, _33, _34, _35, _36, _37, _38, _39, _40, _41, _42, _43, _44, _45, _46, _47, _48, _49, _50, _51, _52, _53, _54, _55, _56, _57, _58, _59, _60, _61, _62, _63, _64, N, ...) N
+#define UAPI16_FEATURES_BIT_(word, feature) \
+        (UAPI16_FEATURES_U64_((feature) != 0 && ((UAPI16_FEATURES_U64_(feature) - 1) >> 6) == (word)) \
+         << ((UAPI16_FEATURES_U64_(feature) - 1) & 63))
+#define UAPI16_FEATURES_OR_1(word, feature) UAPI16_FEATURES_BIT_(word, feature)
+#define UAPI16_FEATURES_OR_2(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_1(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_3(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_2(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_4(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_3(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_5(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_4(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_6(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_5(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_7(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_6(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_8(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_7(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_9(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_8(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_10(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_9(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_11(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_10(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_12(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_11(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_13(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_12(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_14(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_13(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_15(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_14(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_16(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_15(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_17(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_16(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_18(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_17(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_19(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_18(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_20(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_19(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_21(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_20(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_22(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_21(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_23(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_22(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_24(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_23(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_25(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_24(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_26(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_25(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_27(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_26(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_28(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_27(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_29(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_28(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_30(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_29(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_31(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_30(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_32(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_31(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_33(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_32(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_34(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_33(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_35(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_34(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_36(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_35(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_37(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_36(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_38(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_37(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_39(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_38(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_40(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_39(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_41(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_40(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_42(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_41(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_43(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_42(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_44(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_43(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_45(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_44(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_46(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_45(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_47(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_46(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_48(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_47(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_49(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_48(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_50(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_49(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_51(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_50(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_52(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_51(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_53(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_52(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_54(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_53(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_55(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_54(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_56(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_55(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_57(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_56(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_58(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_57(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_59(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_58(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_60(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_59(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_61(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_60(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_62(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_61(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_63(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_62(word, __VA_ARGS__)
+#define UAPI16_FEATURES_OR_64(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_63(word, __VA_ARGS__)
+#define UAPI16_FEATURES_COUNT_N_(_1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15, _16, _17, _18, _19, _20, _21, _22, _23, _24, _25, _26, _27, _28, _29, _30, _31, _32, _33, _34, _35, _36, _37, _38, _39, _40, _41, _42, _43, _44, _45, _46, _47, _48, _49, _50, _51, _52, _53, _54, _55, _56, _57, _58, _59, _60, _61, _62, _63, _64, count, ...) count
 #define UAPI16_FEATURES_COUNT_(...) UAPI16_FEATURES_COUNT_N_(__VA_ARGS__, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
-#define UAPI16_FEATURES_CAT2_(a, b) a##b
-#define UAPI16_FEATURES_CAT_(a, b) UAPI16_FEATURES_CAT2_(a, b)
-#define UAPI16_FEATURES_OR_(w, ...) \
-        UAPI16_FEATURES_CAT_(UAPI16_FEATURES_OR_, UAPI16_FEATURES_COUNT_(__VA_ARGS__))(w, __VA_ARGS__)
+#define UAPI16_FEATURES_CAT2_(prefix, suffix) prefix##suffix
+#define UAPI16_FEATURES_CAT_(prefix, suffix) UAPI16_FEATURES_CAT2_(prefix, suffix)
+#define UAPI16_FEATURES_OR_(word, ...) \
+        UAPI16_FEATURES_CAT_(UAPI16_FEATURES_OR_, UAPI16_FEATURES_COUNT_(__VA_ARGS__))(word, __VA_ARGS__)
 
 /**
  * A set of the features given, up to 64 of them:
- * `uapi16_features_t s = UAPI16_FEATURES_SET(UAPI16_FEATURE_MTIME, UAPI16_FEATURE_SIZE);`.
+ * `uapi16_features_t features = UAPI16_FEATURES_SET(UAPI16_FEATURE_MTIME, UAPI16_FEATURE_SIZE);`.
  * UAPI16_FEATURE_NONE among them is passed over, and so is a number the set
  * has no room for.
  */
@@ -285,7 +287,7 @@ trailer = '''
         } }
 
 /**
- * A set without features: `uapi16_features_t s = UAPI16_FEATURES_EMPTY;`.
+ * A set without features: `uapi16_features_t features = UAPI16_FEATURES_EMPTY;`.
  */
 #define UAPI16_FEATURES_EMPTY { sizeof(uapi16_features_t), { 0 } }
 
@@ -293,64 +295,64 @@ trailer = '''
  * For __attribute__((cleanup(...))): each frees the object that its
  * argument points to, unless that is NULL.
  */
-static inline void uapi16_manifest_options_freep(uapi16_manifest_options **o) {
-        if (*o)
-                *o = uapi16_manifest_options_free(*o);
+static inline void uapi16_manifest_options_freep(uapi16_manifest_options **options) {
+        if (*options)
+                *options = uapi16_manifest_options_free(*options);
 }
 
-static inline void uapi16_manifest_writer_freep(uapi16_manifest_writer **w) {
-        if (*w)
-                *w = uapi16_manifest_writer_free(*w);
+static inline void uapi16_manifest_writer_freep(uapi16_manifest_writer **writer) {
+        if (*writer)
+                *writer = uapi16_manifest_writer_free(*writer);
 }
 
-static inline void uapi16_manifest_report_freep(uapi16_manifest_report **r) {
-        if (*r)
-                *r = uapi16_manifest_report_free(*r);
+static inline void uapi16_manifest_report_freep(uapi16_manifest_report **report) {
+        if (*report)
+                *report = uapi16_manifest_report_free(*report);
 }
 
-static inline void uapi16_error_freep(uapi16_error **e) {
-        if (*e)
-                *e = uapi16_error_free(*e);
+static inline void uapi16_error_freep(uapi16_error **error) {
+        if (*error)
+                *error = uapi16_error_free(*error);
 }
 
-static inline void uapi16_file_object_freep(uapi16_file_object **o) {
-        if (*o)
-                *o = uapi16_file_object_free(*o);
+static inline void uapi16_file_object_freep(uapi16_file_object **object) {
+        if (*object)
+                *object = uapi16_file_object_free(*object);
 }
 
-static inline void uapi16_contents_object_freep(uapi16_contents_object **c) {
-        if (*c)
-                *c = uapi16_contents_object_free(*c);
+static inline void uapi16_contents_object_freep(uapi16_contents_object **contents) {
+        if (*contents)
+                *contents = uapi16_contents_object_free(*contents);
 }
 
-static inline void uapi16_writer_freep(uapi16_writer **w) {
-        if (*w)
-                *w = uapi16_writer_free(*w);
+static inline void uapi16_writer_freep(uapi16_writer **writer) {
+        if (*writer)
+                *writer = uapi16_writer_free(*writer);
 }
 
-static inline void uapi16_signature_freep(uapi16_signature **s) {
-        if (*s)
-                *s = uapi16_signature_free(*s);
+static inline void uapi16_signature_freep(uapi16_signature **signature) {
+        if (*signature)
+                *signature = uapi16_signature_free(*signature);
 }
 
-static inline void uapi16_sha256_freep(uapi16_sha256 **s) {
-        if (*s)
-                *s = uapi16_sha256_free(*s);
+static inline void uapi16_sha256_freep(uapi16_sha256 **sha256) {
+        if (*sha256)
+                *sha256 = uapi16_sha256_free(*sha256);
 }
 
-static inline void uapi16_reader_freep(uapi16_reader **r) {
-        if (*r)
-                *r = uapi16_reader_free(*r);
+static inline void uapi16_reader_freep(uapi16_reader **reader) {
+        if (*reader)
+                *reader = uapi16_reader_free(*reader);
 }
 
-static inline void uapi16_directory_freep(uapi16_directory **d) {
-        if (*d)
-                *d = uapi16_directory_free(*d);
+static inline void uapi16_directory_freep(uapi16_directory **directory) {
+        if (*directory)
+                *directory = uapi16_directory_free(*directory);
 }
 
-static inline void uapi16_data_check_freep(uapi16_data_check **c) {
-        if (*c)
-                *c = uapi16_data_check_free(*c);
+static inline void uapi16_data_check_freep(uapi16_data_check **check) {
+        if (*check)
+                *check = uapi16_data_check_free(*check);
 }
 
 #endif /* UAPI16_H */'''

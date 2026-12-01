@@ -31,23 +31,23 @@
 //!   set can have, the set is valid for the read of as many bytes, and for
 //!   the write of them where the call changes or fills it. Nothing else
 //!   changes them during the call.
-//! - `ret` and every `ret_` argument are NULL, or valid for the write of
-//!   what they are for. The `ret` of the two functions that read from a
-//!   reader is valid for the read of a pointer as well, and that pointer
-//!   is NULL or an object, as above.
-//! - `reterr` is NULL, or valid for the read and the write of a pointer
-//!   that nothing else uses during the call. A caller is told that it
-//!   points to NULL then.
+//! - Every `ret_` argument is NULL, or valid for the write of what it is
+//!   for. The `ret_object` and the `ret_signature` of the two functions
+//!   that read from a reader are valid for the read of a pointer as well,
+//!   and that pointer is NULL or an object, as above.
+//! - `reterr_error` is NULL, or valid for the read and the write of a
+//!   pointer that nothing else uses during the call. A caller is told that
+//!   it points to NULL then.
 //! - A descriptor that is not negative is open and stays open during the
 //!   call. One that an object keeps stays open until the object is freed.
 //!
 //! Everything else is checked before it is used: an object, a set, a
-//! string, bytes, a list or a `ret` that is NULL, a `reterr` that points to
-//! anything but NULL, a descriptor that is negative, the size of a set, a
-//! flag, a bit or a number that nothing here knows, a name of a file object
-//! that is not UTF-8 or that is none for another reason, and a name of a
-//! new file that names none. One number is not held to what the library
-//! knows: uapi16_features_add() and uapi16_features_remove() take any
+//! string, bytes, a list or a `ret_` argument that is NULL, a `reterr_error`
+//! that points to anything but NULL, a descriptor that is negative, the size
+//! of a set, a flag, a bit or a number that nothing here knows, a name of a
+//! file object that is not UTF-8 or that is none for another reason, and a
+//! name of a new file that names none. One number is not held to what the
+//! library knows: uapi16_features_add() and uapi16_features_remove() take any
 //! number that the set of the caller has room for, and a call that takes
 //! the set checks its features. The pointers are turned into references,
 //! borrowed descriptors, strings and slices where a function begins, a
@@ -262,7 +262,7 @@ enum uapi16_error_kind_t {
     /// file object is not data the library takes. EOPNOTSUPP.
     UAPI16_ERROR_UNSUPPORTED = 8,
     /// The call is not a valid one. EINVAL for a NULL object, set or
-    /// string, no `ret` for an object other than a report, an unknown flag
+    /// string, no place for an object other than a report, an unknown flag
     /// or order and a name that is none. EBADF for a negative descriptor.
     /// ECHILD in a child of fork(). EINVAL for options with a feature of
     /// partitions, which a call that makes a manifest writer checks after
@@ -408,12 +408,12 @@ enum uapi16_read_t {
     /// on uapi16_reader_signed_sha256() has the hash of its signed part,
     /// where uapi16_reader_hash_signed_sha256() asked for it.
     UAPI16_READ_END = 0,
-    /// One file object was read, and is in `ret`.
+    /// One file object was read, and is in `ret_object`.
     UAPI16_READ_FILE = 1,
     /// The file objects have ended, and signature objects follow. From now
     /// on uapi16_reader_signed_len() has what they sign.
     UAPI16_READ_SIGNATURES = 2,
-    /// One signature object was read, and is in `ret`. Only
+    /// One signature object was read, and is in `ret_signature`. Only
     /// uapi16_reader_next_signature() returns this.
     UAPI16_READ_SIGNATURE = 3,
 }
@@ -1415,27 +1415,27 @@ impl AddFlags {
     }
 }
 
-/// Where a call stores its error, as a caller passes it in `reterr`: NULL
-/// for a caller that wants no error, or a place for one, which a caller is
-/// told to set to NULL.
+/// Where a call stores its error, as a caller passes it in `reterr_error`:
+/// NULL for a caller that wants no error, or a place for one, which a caller
+/// is told to set to NULL.
 #[derive(Debug)]
 struct ErrorPlace<'a>(Option<&'a mut *mut uapi16_error>);
 
 impl<'a> ErrorPlace<'a> {
-    /// No place: what a function has that takes no `reterr`.
+    /// No place: what a function has that takes no `reterr_error`.
     const NONE: ErrorPlace<'static> = ErrorPlace(None);
 
-    /// The place `reterr` of a caller.
+    /// The place `reterr_error` of a caller.
     ///
     /// # Safety
     ///
-    /// `reterr` is NULL, or valid for the read and the write of a pointer
-    /// for `'a`, and nothing else uses what it points to for `'a`.
-    unsafe fn new(reterr: *mut *mut uapi16_error) -> ErrorPlace<'a> {
-        // SAFETY: `reterr` is NULL or points to a pointer that can be read
-        // and written for `'a` and that nothing else uses then, as the
+    /// `reterr_error` is NULL, or valid for the read and the write of a
+    /// pointer for `'a`, and nothing else uses what it points to for `'a`.
+    unsafe fn new(reterr_error: *mut *mut uapi16_error) -> ErrorPlace<'a> {
+        // SAFETY: `reterr_error` is NULL or points to a pointer that can be
+        // read and written for `'a` and that nothing else uses then, as the
         // caller says.
-        ErrorPlace(unsafe { reterr.as_mut() })
+        ErrorPlace(unsafe { reterr_error.as_mut() })
     }
 
     /// Whether a call can store an error here: there is no place, or it
@@ -1499,85 +1499,93 @@ trait Object: Sized {
     }
 
     /// What a call returns that was to make an object of this type and
-    /// ended as `made`: 0 with the object in `ret`, or what
+    /// ended as `made`: 0 with the object in `ret_object`, or what
     /// [`ErrorPlace::returned`] returns for the error, which goes to
-    /// `reterr`. A caller that passes NULL for `ret` does not want the
-    /// object, which is dropped.
+    /// `reterr_error`. A caller that passes NULL for `ret_object` does not
+    /// want the object, which is dropped.
     ///
     /// # Safety
     ///
-    /// `ret` is NULL or valid for the write of a pointer.
-    unsafe fn returned(made: Result<Self, uapi16_error>, ret: *mut *mut Self, reterr: ErrorPlace<'_>) -> c_int {
+    /// `ret_object` is NULL or valid for the write of a pointer.
+    unsafe fn returned(
+        made: Result<Self, uapi16_error>,
+        ret_object: *mut *mut Self,
+        reterr_error: ErrorPlace<'_>,
+    ) -> c_int {
         let stored = made.map(|object| {
-            if !ret.is_null() {
-                // SAFETY: `ret` is not NULL, so it is valid for the write of
-                // a pointer, as the caller says.
-                unsafe { ret.write(object.into_raw()) };
+            if !ret_object.is_null() {
+                // SAFETY: `ret_object` is not NULL, so it is valid for the
+                // write of a pointer, as the caller says.
+                unsafe { ret_object.write(object.into_raw()) };
             }
         });
-        reterr.returned(stored)
+        reterr_error.returned(stored)
     }
 
-    /// What a setter returns that changes the object `o` points to with
+    /// What a setter returns that changes the object `object` points to with
     /// `set`: 0, or a negative errno. NULL is no object.
     ///
     /// # Safety
     ///
-    /// `o` is NULL, or an object of a caller that nothing else uses during
-    /// the call.
-    unsafe fn change(o: *mut Self, set: impl FnOnce(&mut Self) -> Result<(), uapi16_error>) -> c_int {
-        // SAFETY: `o` is NULL or an object nothing else uses now, as the
+    /// `object` is NULL, or an object of a caller that nothing else uses
+    /// during the call.
+    unsafe fn change(object: *mut Self, set: impl FnOnce(&mut Self) -> Result<(), uapi16_error>) -> c_int {
+        // SAFETY: `object` is NULL or an object nothing else uses now, as the
         // caller says.
-        let object = unsafe { o.as_mut() };
+        let object = unsafe { object.as_mut() };
         ErrorPlace::NONE.returned(object.ok_or_else(uapi16_error::misuse).and_then(set))
     }
 
-    /// What a getter returns that stores in `ret` what `get` reads of the
-    /// object `o` points to: 0, or a negative errno, for which nothing is
-    /// stored. NULL is no object, and no place to store anything.
+    /// What a getter returns that stores in `ret_value` what `get` reads of
+    /// the object `object` points to: 0, or a negative errno, for which
+    /// nothing is stored. NULL is no object, and no place to store anything.
     ///
     /// # Safety
     ///
-    /// `o` is NULL, or an object of a caller that nothing changes during
-    /// the call. `ret` is NULL, or valid for the write of a `T`.
-    unsafe fn read<T>(o: *const Self, ret: *mut T, get: impl FnOnce(&Self) -> Result<T, uapi16_error>) -> c_int {
-        // SAFETY: `o` is NULL or an object nothing changes now, as the
+    /// `object` is NULL, or an object of a caller that nothing changes during
+    /// the call. `ret_value` is NULL, or valid for the write of a `T`.
+    unsafe fn read<T>(
+        object: *const Self,
+        ret_value: *mut T,
+        get: impl FnOnce(&Self) -> Result<T, uapi16_error>,
+    ) -> c_int {
+        // SAFETY: `object` is NULL or an object nothing changes now, as the
         // caller says.
-        let object = unsafe { o.as_ref() };
-        // SAFETY: `ret` is NULL or valid for the write of a `T`, as the
+        let object = unsafe { object.as_ref() };
+        // SAFETY: `ret_value` is NULL or valid for the write of a `T`, as the
         // caller says.
-        let ret = unsafe { Place::new(ret) };
-        let got = match (object, ret.needed()) {
-            (Some(object), Ok(ret)) => get(object).map(|value| ret.store(value)),
+        let ret_value = unsafe { Place::new(ret_value) };
+        let got = match (object, ret_value.needed()) {
+            (Some(object), Ok(ret_value)) => get(object).map(|value| ret_value.store(value)),
             _ => Err(uapi16_error::misuse()),
         };
         ErrorPlace::NONE.returned(got)
     }
 
     /// What a getter of bytes returns that stores where the bytes `get`
-    /// finds in the object `o` points to are in `ret`, and how many there
-    /// are in `ret_size`. Both places are needed. NULL is no object.
+    /// finds in the object `object` points to are in `ret_bytes`, and how many
+    /// there are in `ret_size`. Both places are needed. NULL is no object.
     ///
     /// # Safety
     ///
-    /// `o` is NULL, or an object of a caller that nothing changes during
-    /// the call. `ret` is NULL, or valid for the write of a pointer, and
+    /// `object` is NULL, or an object of a caller that nothing changes during
+    /// the call. `ret_bytes` is NULL, or valid for the write of a pointer, and
     /// `ret_size` is NULL, or valid for the write of a size.
     unsafe fn read_bytes(
-        o: *const Self,
-        ret: *mut *const c_void,
+        object: *const Self,
+        ret_bytes: *mut *const c_void,
         ret_size: *mut usize,
         get: impl FnOnce(&Self) -> Result<&[u8], uapi16_error>,
     ) -> c_int {
-        // SAFETY: `o` is NULL or an object nothing changes now, as the
+        // SAFETY: `object` is NULL or an object nothing changes now, as the
         // caller says.
-        let object = unsafe { o.as_ref() };
+        let object = unsafe { object.as_ref() };
         // SAFETY: each of the two is NULL or valid for the write of what is
         // stored there, as the caller says.
-        let (ret, ret_size) = unsafe { (Place::new(ret), Place::new(ret_size)) };
-        let got = match (object, ret.needed(), ret_size.needed()) {
-            (Some(object), Ok(ret), Ok(ret_size)) => get(object).map(|bytes| {
-                ret.store(bytes.as_ptr().cast());
+        let (ret_bytes, ret_size) = unsafe { (Place::new(ret_bytes), Place::new(ret_size)) };
+        let got = match (object, ret_bytes.needed(), ret_size.needed()) {
+            (Some(object), Ok(ret_bytes), Ok(ret_size)) => get(object).map(|bytes| {
+                ret_bytes.store(bytes.as_ptr().cast());
                 ret_size.store(bytes.len());
             }),
             _ => Err(uapi16_error::misuse()),
@@ -1618,27 +1626,28 @@ trait Object: Sized {
 }
 
 /// Where a read stores the object it read, as getline() takes its buffer.
-/// What a caller passes in `ret` points to NULL, and the read makes a new
-/// object there, or to an object of the caller, which the read fills again
-/// in place of all it held. A read that has no object to store leaves both
-/// alone, so the object stays the caller's whatever the read returns.
+/// What a caller passes in its `ret_` argument points to NULL, and the read
+/// makes a new object there, or to an object of the caller, which the read
+/// fills again in place of all it held. A read that has no object to store
+/// leaves both alone, so the object stays the caller's whatever the read
+/// returns.
 #[derive(Debug)]
 struct Refill<'a, T: Object>(&'a mut *mut T);
 
 impl<'a, T: Object> Refill<'a, T> {
-    /// The place `ret` of a caller, or None where that is NULL.
+    /// The place `ret_object` of a caller, or None where that is NULL.
     ///
     /// # Safety
     ///
-    /// `ret` is NULL, or valid for the read and the write of a pointer for
-    /// `'a`. That pointer is NULL, or came from [`Object::into_raw`] and
+    /// `ret_object` is NULL, or valid for the read and the write of a pointer
+    /// for `'a`. That pointer is NULL, or came from [`Object::into_raw`] and
     /// was not freed since. Nothing else uses the pointer or the object
     /// for `'a`.
-    unsafe fn new(ret: *mut *mut T) -> Option<Refill<'a, T>> {
-        // SAFETY: `ret` is NULL or points to a pointer that can be read and
-        // written for `'a` and that nothing else uses then, as the caller
+    unsafe fn new(ret_object: *mut *mut T) -> Option<Refill<'a, T>> {
+        // SAFETY: `ret_object` is NULL or points to a pointer that can be read
+        // and written for `'a` and that nothing else uses then, as the caller
         // says.
-        unsafe { ret.as_mut() }.map(Refill)
+        unsafe { ret_object.as_mut() }.map(Refill)
     }
 
     /// The object of the caller, if it has one.
@@ -1752,22 +1761,22 @@ impl<'a> SetWords<'a> {
         Ok((size / SetWords::WORD_SIZE) as usize - 1)
     }
 
-    /// The set `s` of a caller, with the words its size says. NULL is no
-    /// set, and neither is one with a size no set has.
+    /// The set `features` of a caller, with the words its size says. NULL is
+    /// no set, and neither is one with a size no set has.
     ///
     /// # Safety
     ///
-    /// `s` is NULL, or aligned as a `u64` and valid for the read of the
-    /// size of a set. Where that is a size a set can have, `s` is valid for
-    /// the read of as many bytes. Nothing writes them for `'a` but a call
+    /// `features` is NULL, or aligned as a `u64` and valid for the read of the
+    /// size of a set. Where that is a size a set can have, `features` is valid
+    /// for the read of as many bytes. Nothing writes them for `'a` but a call
     /// that changes this very set through a [`SetWordsMut`].
-    unsafe fn new(s: *const uapi16_features_t) -> Result<SetWords<'a>, uapi16_error> {
-        if s.is_null() {
+    unsafe fn new(features: *const uapi16_features_t) -> Result<SetWords<'a>, uapi16_error> {
+        if features.is_null() {
             return Err(uapi16_error::misuse());
         }
-        let size = s.cast::<u64>();
-        // SAFETY: `s` is not NULL, so its size can be read, as the caller
-        // says.
+        let size = features.cast::<u64>();
+        // SAFETY: `features` is not NULL, so its size can be read, as the
+        // caller says.
         let count = SetWords::count_of(unsafe { size.read() })?;
         Ok(SetWords {
             // SAFETY: the size is one a set can have, so the set has words
@@ -1843,21 +1852,22 @@ struct SetWordsMut<'a> {
 }
 
 impl<'a> SetWordsMut<'a> {
-    /// The set `s` of a caller, as [`SetWords::new`] takes one.
+    /// The set `features` of a caller, as [`SetWords::new`] takes one.
     ///
     /// # Safety
     ///
-    /// What [`SetWords::new`] asks, and `s` is valid for the write of the
-    /// bytes it is valid for the read of. Nothing else reads or writes
+    /// What [`SetWords::new`] asks, and `features` is valid for the write of
+    /// the bytes it is valid for the read of. Nothing else reads or writes
     /// them for `'a` but a [`SetWords`] of this very set that this one is
     /// combined with.
-    unsafe fn new(s: *mut uapi16_features_t) -> Result<SetWordsMut<'a>, uapi16_error> {
-        // SAFETY: `s` is what SetWords::new() takes, as the caller says.
-        let words = unsafe { SetWords::new(s) }?;
+    unsafe fn new(features: *mut uapi16_features_t) -> Result<SetWordsMut<'a>, uapi16_error> {
+        // SAFETY: `features` is what SetWords::new() takes, as the caller
+        // says.
+        let words = unsafe { SetWords::new(features) }?;
         Ok(SetWordsMut {
             // SAFETY: the set has words after its size, as above. The
-            // pointer comes from `s`, which can be written through.
-            first: unsafe { s.cast::<u64>().add(1) },
+            // pointer comes from `features`, which can be written through.
+            first: unsafe { features.cast::<u64>().add(1) },
             count: words.count,
             set: PhantomData,
         })
@@ -1913,8 +1923,8 @@ impl<'a> SetWordsMut<'a> {
     }
 }
 
-/// Where a call stores a value, as a caller passes it in `ret` or in one of
-/// its `ret_` arguments: NULL, or a place for the value.
+/// Where a call stores a value, as a caller passes it in one of its `ret_`
+/// arguments: NULL, or a place for the value.
 #[derive(Debug)]
 struct Place<'a, T>(*mut T, PhantomData<&'a mut T>);
 
@@ -2303,9 +2313,9 @@ struct uapi16_manifest_report {
 
 impl Object for uapi16_manifest_report {}
 
-/// Why a call failed. A call that fails stores one where its `reterr`
-/// points to, unless `reterr` is NULL, and uapi16_error_free() frees it.
-/// `reterr` has to point to NULL: a call that finds anything else there,
+/// Why a call failed. A call that fails stores one where its `reterr_error`
+/// points to, unless `reterr_error` is NULL, and uapi16_error_free() frees it.
+/// `reterr_error` has to point to NULL: a call that finds anything else there,
 /// such as an error that was not freed, fails with -EINVAL before it does
 /// anything, and leaves what is there as it is.
 #[derive(Clone, Debug)]
@@ -2375,22 +2385,22 @@ impl uapi16_error {
         uapi16_error::new(uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, errno)
     }
 
-    /// The error of a call with an object, a string or a `ret` that is
-    /// NULL, or with a flag, a bit or a number nothing knows.
+    /// The error of a call with an object, a string or a `ret_` argument that
+    /// is NULL, or with a flag, a bit or a number nothing knows.
     fn misuse() -> uapi16_error {
         uapi16_error::refused(libc::EINVAL)
     }
 
     /// The error of a call with a set of features that is larger than a
     /// set can be, or that has features in words this library does not
-    /// have. Such a call takes no `reterr`, so only its errno gets to a
+    /// have. Such a call takes no `reterr_error`, so only its errno gets to a
     /// caller.
     fn too_large() -> uapi16_error {
         uapi16_error::refused(uapi16_error::TOO_LARGE)
     }
 
     /// The error of a getter of what its object does not have. Such a
-    /// getter takes no `reterr`, so only its errno gets to a caller.
+    /// getter takes no `reterr_error`, so only its errno gets to a caller.
     fn absent() -> uapi16_error {
         uapi16_error::refused(uapi16_error::NO_DATA)
     }
@@ -2957,14 +2967,14 @@ impl uapi16_file_object {
     }
 
     /// What uapi16_file_object_user_xattr() stores: the extended attribute
-    /// number `i`. The names are copied once for all of them, and a value is
-    /// looked up by its name, so that going through all of them does not
+    /// number `index`. The names are copied once for all of them, and a value
+    /// is looked up by its name, so that going through all of them does not
     /// look at each one for every other.
-    fn user_xattr(&self, i: usize) -> Result<uapi16_xattr_t, uapi16_error> {
+    fn user_xattr(&self, index: usize) -> Result<uapi16_xattr_t, uapi16_error> {
         let inode = self.object.inode();
         // What a call is given comes first, then the process, and the
         // names are made after both.
-        if i >= inode.user_xattrs().map_or(0, |xattrs| xattrs.len()) {
+        if index >= inode.user_xattrs().map_or(0, |xattrs| xattrs.len()) {
             return Err(uapi16_error::misuse());
         }
         self.process.check()?;
@@ -2972,7 +2982,7 @@ impl uapi16_file_object {
             Some(xattrs) => xattrs.map(|(name, _)| CString::new(name).unwrap_or_default()).collect(),
             None => Box::default(),
         };
-        let name = self.texts.xattr_names.get_or_init(listed).get(i);
+        let name = self.texts.xattr_names.get_or_init(listed).get(index);
         let name = name.ok_or_else(uapi16_error::misuse)?;
         let value = name.to_str().ok().and_then(|name| inode.user_xattr(name));
         let value = value.unwrap_or_default();
@@ -3065,10 +3075,10 @@ impl uapi16_file_object {
     }
 
     /// What uapi16_file_object_contents_object() does: a copy of contents
-    /// object number `i`.
-    fn contents_object(&self, i: usize) -> Result<uapi16_contents_object, uapi16_error> {
+    /// object number `index`.
+    fn contents_object(&self, index: usize) -> Result<uapi16_contents_object, uapi16_error> {
         // What a call is given comes first, then the process.
-        let contents = self.object.contents().get(i).ok_or_else(uapi16_error::misuse)?;
+        let contents = self.object.contents().get(index).ok_or_else(uapi16_error::misuse)?;
         self.process.check()?;
         Ok(uapi16_contents_object::of(contents.clone()))
     }
@@ -3328,11 +3338,11 @@ impl uapi16_contents_object {
     }
 
     /// What uapi16_contents_object_http_header() stores: header field number
-    /// `i`. The header fields are copied once for all of them.
-    fn http_header(&self, i: usize) -> Result<uapi16_http_header_t, uapi16_error> {
+    /// `index`. The header fields are copied once for all of them.
+    fn http_header(&self, index: usize) -> Result<uapi16_http_header_t, uapi16_error> {
         // What a call is given comes first, then the process, and the
         // strings are made after both.
-        if i >= self.contents.http_headers().len() {
+        if index >= self.contents.http_headers().len() {
             return Err(uapi16_error::misuse());
         }
         self.process.check()?;
@@ -3342,7 +3352,7 @@ impl uapi16_contents_object {
             headers.map(|(name, value)| (text(name), text(value))).collect()
         };
         let headers = self.texts.http_headers.get_or_init(listed);
-        let (name, value) = headers.get(i).ok_or_else(uapi16_error::misuse)?;
+        let (name, value) = headers.get(index).ok_or_else(uapi16_error::misuse)?;
         Ok(uapi16_http_header_t {
             name: name.as_ptr(),
             value: value.as_ptr(),
@@ -3913,40 +3923,40 @@ impl uapi16_data_check {
 }
 
 /// Makes options with the default features, the code point order and no
-/// syncing, and stores them in `ret`. The default features are those of a
-/// manifest that lists none: UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID,
+/// syncing, and stores them in `ret_options`. The default features are those
+/// of a manifest that lists none: UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID,
 /// UAPI16_FEATURE_GID, UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256,
 /// UAPI16_FEATURE_SYMLINK, UAPI16_FEATURE_DEVICE and
 /// UAPI16_FEATURE_HARDLINK. They are freed with
 /// uapi16_manifest_options_free().
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_manifest_options_new(ret: *mut *mut uapi16_manifest_options) -> c_int {
-    let made = if ret.is_null() {
+unsafe extern "C" fn uapi16_manifest_options_new(ret_options: *mut *mut uapi16_manifest_options) -> c_int {
+    let made = if ret_options.is_null() {
         Err(uapi16_error::misuse())
     } else {
         Ok(uapi16_manifest_options::new())
     };
-    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
-    // write of a pointer.
-    unsafe { uapi16_manifest_options::returned(made, ret, ErrorPlace::NONE) }
+    // SAFETY: by the rules of the caller `ret_options` is NULL or valid for
+    // the write of a pointer.
+    unsafe { uapi16_manifest_options::returned(made, ret_options, ErrorPlace::NONE) }
 }
 
-/// Sets the features to record to those of the set `s`, and no others. The
-/// features of partitions are taken here, and refused when a manifest writer
-/// is made.
+/// Sets the features to record to those of the set `features`, and no others.
+/// The features of partitions are taken here, and refused when a manifest
+/// writer is made.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_options_set_features(
-    o: *mut uapi16_manifest_options,
-    s: *const uapi16_features_t,
+    options: *mut uapi16_manifest_options,
+    features: *const uapi16_features_t,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `s` is NULL or a set that does not
-    // change during the call.
-    let features = unsafe { SetWords::new(s) }.and_then(SetWords::features);
-    // SAFETY: by the rules of the caller `o` is NULL or options that nothing
-    // else uses during the call.
-    let options = unsafe { o.as_mut() };
+    // SAFETY: by the rules of the caller `features` is NULL or a set that does
+    // not change during the call.
+    let features = unsafe { SetWords::new(features) }.and_then(SetWords::features);
+    // SAFETY: by the rules of the caller `options` is NULL or options that
+    // nothing else uses during the call.
+    let options = unsafe { options.as_mut() };
     let set = options
         .ok_or_else(uapi16_error::misuse)
         .and_then(|options| options.set_features(features?));
@@ -3958,10 +3968,13 @@ unsafe extern "C" fn uapi16_manifest_options_set_features(
 /// order, and any other number fails with -EINVAL.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_manifest_options_set_order(o: *mut uapi16_manifest_options, order: OrderNumber) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or options that nothing
-    // else uses during the call.
-    let options = unsafe { o.as_mut() };
+unsafe extern "C" fn uapi16_manifest_options_set_order(
+    options: *mut uapi16_manifest_options,
+    order: OrderNumber,
+) -> c_int {
+    // SAFETY: by the rules of the caller `options` is NULL or options that
+    // nothing else uses during the call.
+    let options = unsafe { options.as_mut() };
     let set = match options {
         Some(options) => options.set_order(order),
         None => Err(uapi16_error::misuse()),
@@ -3983,10 +3996,10 @@ unsafe extern "C" fn uapi16_manifest_options_set_order(o: *mut uapi16_manifest_o
 /// the caller syncs.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_manifest_options_set_sync(o: *mut uapi16_manifest_options, sync: bool) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or options that nothing
-    // else uses during the call.
-    let options = unsafe { o.as_mut() };
+unsafe extern "C" fn uapi16_manifest_options_set_sync(options: *mut uapi16_manifest_options, sync: bool) -> c_int {
+    // SAFETY: by the rules of the caller `options` is NULL or options that
+    // nothing else uses during the call.
+    let options = unsafe { options.as_mut() };
     let set = match options {
         Some(options) => options.set_sync(sync),
         None => Err(uapi16_error::misuse()),
@@ -3995,18 +4008,20 @@ unsafe extern "C" fn uapi16_manifest_options_set_sync(o: *mut uapi16_manifest_op
 }
 
 /// Frees options. NULL is fine. Returns NULL, so that
-/// `o = uapi16_manifest_options_free(o);` clears the pointer. A writer
-/// that was made with them does not need them any more.
+/// `options = uapi16_manifest_options_free(options);` clears the pointer. A
+/// writer that was made with them does not need them any more.
 #[no_mangle]
-unsafe extern "C" fn uapi16_manifest_options_free(o: *mut uapi16_manifest_options) -> *mut uapi16_manifest_options {
-    // SAFETY: by the rules of the caller `o` is NULL or options that were
-    // not freed, and nothing uses them after this call.
-    unsafe { uapi16_manifest_options::free(o) }
+unsafe extern "C" fn uapi16_manifest_options_free(
+    options: *mut uapi16_manifest_options,
+) -> *mut uapi16_manifest_options {
+    // SAFETY: by the rules of the caller `options` is NULL or options that
+    // were not freed, and nothing uses them after this call.
+    unsafe { uapi16_manifest_options::free(options) }
 }
 
 /// Writes the manifest of the directory `top_fd` and everything below it
 /// to a new file `name` in the directory `dir_fd`, and stores a report of
-/// what it lists in `ret`, unless that is NULL. It is
+/// what it lists in `ret_report`, unless that is NULL. It is
 /// uapi16_manifest_writer_create_at(), a walk of `top_fd` as the root, and
 /// uapi16_manifest_writer_finish() in one call. `name` is what
 /// uapi16_manifest_writer_create_at() takes, and `flags` is a set of
@@ -4045,21 +4060,21 @@ unsafe extern "C" fn uapi16_manifest_options_free(o: *mut uapi16_manifest_option
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_generate_at(
-    o: *const uapi16_manifest_options,
+    options: *const uapi16_manifest_options,
     dir_fd: c_int,
     name: *const c_char,
     top_fd: c_int,
     flags: uapi16_add_flags_t,
-    ret: *mut *mut uapi16_manifest_report,
-    reterr: *mut *mut uapi16_error,
+    ret_report: *mut *mut uapi16_manifest_report,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses during the
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses during the
     // call.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `o` is NULL or options that nothing
-    // changes during the call.
-    let options = unsafe { o.as_ref() };
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `options` is NULL or options that
+    // nothing changes during the call.
+    let options = unsafe { options.as_ref() };
     // SAFETY: by the rules of the caller `dir_fd` and `top_fd` are open
     // during the call unless they are negative.
     let (dir, top) = unsafe { (Descriptor::new(dir_fd), Descriptor::new(top_fd)) };
@@ -4067,52 +4082,52 @@ unsafe extern "C" fn uapi16_manifest_generate_at(
     // does not change during the call.
     let name = unsafe { Text::new(name) };
     let generated = match options {
-        Some(options) if reterr.is_clear() => options.generate_at(dir, name, top, flags),
+        Some(options) if reterr_error.is_clear() => options.generate_at(dir, name, top, flags),
         _ => Err(uapi16_error::misuse()),
     };
-    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
+    // SAFETY: by the rules of the caller `ret_report` is NULL or valid for the
     // write of a pointer.
-    unsafe { uapi16_manifest_report::returned(generated, ret, reterr) }
+    unsafe { uapi16_manifest_report::returned(generated, ret_report, reterr_error) }
 }
 
 /// Writes the manifest of the directory `top_fd` and everything below it
-/// to the descriptor `fd`, and stores a report of what it lists in `ret`,
-/// unless that is NULL. It is uapi16_manifest_writer_open(), a walk of
-/// `top_fd` as the root, and uapi16_manifest_writer_finish() in one call.
-/// `flags` is a set of uapi16_add_flag_t, and the walk is the one of
+/// to the descriptor `fd`, and stores a report of what it lists in
+/// `ret_report`, unless that is NULL. It is uapi16_manifest_writer_open(), a
+/// walk of `top_fd` as the root, and uapi16_manifest_writer_finish() in one
+/// call. `flags` is a set of uapi16_add_flag_t, and the walk is the one of
 /// uapi16_manifest_generate_at(). The manifest is sorted, so options whose
 /// order is UAPI16_ORDER_NONE fail with -EINVAL.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_generate(
-    o: *const uapi16_manifest_options,
+    options: *const uapi16_manifest_options,
     fd: c_int,
     top_fd: c_int,
     flags: uapi16_add_flags_t,
-    ret: *mut *mut uapi16_manifest_report,
-    reterr: *mut *mut uapi16_error,
+    ret_report: *mut *mut uapi16_manifest_report,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses during the
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses during the
     // call.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `o` is NULL or options that nothing
-    // changes during the call.
-    let options = unsafe { o.as_ref() };
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `options` is NULL or options that
+    // nothing changes during the call.
+    let options = unsafe { options.as_ref() };
     // SAFETY: by the rules of the caller `fd` and `top_fd` are open during
     // the call unless they are negative.
     let (fd, top) = unsafe { (Descriptor::new(fd), Descriptor::new(top_fd)) };
     let generated = match options {
-        Some(options) if reterr.is_clear() => options.generate(fd, top, flags),
+        Some(options) if reterr_error.is_clear() => options.generate(fd, top, flags),
         _ => Err(uapi16_error::misuse()),
     };
-    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
+    // SAFETY: by the rules of the caller `ret_report` is NULL or valid for the
     // write of a pointer.
-    unsafe { uapi16_manifest_report::returned(generated, ret, reterr) }
+    unsafe { uapi16_manifest_report::returned(generated, ret_report, reterr_error) }
 }
 
 /// Makes a writer for a new manifest file `name` in the directory
-/// `dir_fd`, and stores it in `ret`. The file appears when
+/// `dir_fd`, and stores it in `ret_writer`. The file appears when
 /// uapi16_manifest_writer_finish() gives it its name, with the whole
 /// manifest in it. Until then nothing has the name, and a writer that is
 /// freed instead leaves nothing behind. The writer sorts, so options whose
@@ -4151,19 +4166,19 @@ unsafe extern "C" fn uapi16_manifest_generate(
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_writer_create_at(
-    o: *const uapi16_manifest_options,
+    options: *const uapi16_manifest_options,
     dir_fd: c_int,
     name: *const c_char,
-    ret: *mut *mut uapi16_manifest_writer,
-    reterr: *mut *mut uapi16_error,
+    ret_writer: *mut *mut uapi16_manifest_writer,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses during the
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses during the
     // call.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `o` is NULL or options that nothing
-    // changes during the call.
-    let options = unsafe { o.as_ref() };
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `options` is NULL or options that
+    // nothing changes during the call.
+    let options = unsafe { options.as_ref() };
     // SAFETY: by the rules of the caller `dir_fd` is open during the call
     // unless it is negative.
     let dir = unsafe { Descriptor::new(dir_fd) };
@@ -4175,16 +4190,16 @@ unsafe extern "C" fn uapi16_manifest_writer_create_at(
     let made = match options {
         // SAFETY: by the rules of the caller `dir_fd` stays open until the
         // writer is freed, which is when it is dropped.
-        Some(options) if !ret.is_null() && reterr.is_clear() => unsafe { options.create_at(dir, name) },
+        Some(options) if !ret_writer.is_null() && reterr_error.is_clear() => unsafe { options.create_at(dir, name) },
         _ => Err(uapi16_error::misuse()),
     };
-    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
+    // SAFETY: by the rules of the caller `ret_writer` is NULL or valid for the
     // write of a pointer.
-    unsafe { uapi16_manifest_writer::returned(made, ret, reterr) }
+    unsafe { uapi16_manifest_writer::returned(made, ret_writer, reterr_error) }
 }
 
 /// Makes a writer for a manifest that is written to the descriptor `fd`,
-/// and stores it in `ret`. Nothing is written before
+/// and stores it in `ret_writer`. Nothing is written before
 /// uapi16_manifest_writer_finish(), and the manifest is complete once that
 /// returns 0. The writer borrows `fd` until it is freed: the caller keeps it
 /// open until then, and closes it itself. The writer sorts, so options whose
@@ -4201,18 +4216,18 @@ unsafe extern "C" fn uapi16_manifest_writer_create_at(
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_writer_open(
-    o: *const uapi16_manifest_options,
+    options: *const uapi16_manifest_options,
     fd: c_int,
-    ret: *mut *mut uapi16_manifest_writer,
-    reterr: *mut *mut uapi16_error,
+    ret_writer: *mut *mut uapi16_manifest_writer,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses during the
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses during the
     // call.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `o` is NULL or options that nothing
-    // changes during the call.
-    let options = unsafe { o.as_ref() };
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `options` is NULL or options that
+    // nothing changes during the call.
+    let options = unsafe { options.as_ref() };
     // SAFETY: by the rules of the caller `fd` is open during the call
     // unless it is negative.
     let fd = unsafe { Descriptor::new(fd) };
@@ -4221,16 +4236,16 @@ unsafe extern "C" fn uapi16_manifest_writer_open(
     let made = match options {
         // SAFETY: by the rules of the caller `fd` stays open until the
         // writer is freed, which is when it is dropped.
-        Some(options) if !ret.is_null() && reterr.is_clear() => unsafe { options.open(fd) },
+        Some(options) if !ret_writer.is_null() && reterr_error.is_clear() => unsafe { options.open(fd) },
         _ => Err(uapi16_error::misuse()),
     };
-    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
+    // SAFETY: by the rules of the caller `ret_writer` is NULL or valid for the
     // write of a pointer.
-    unsafe { uapi16_manifest_writer::returned(made, ret, reterr) }
+    unsafe { uapi16_manifest_writer::returned(made, ret_writer, reterr_error) }
 }
 
-/// Adds the file object `o`. It is checked as a writer of records checks a
-/// file object, but for where it comes, which
+/// Adds the file object `object`. It is checked as a writer of records checks
+/// a file object, but for where it comes, which
 /// uapi16_manifest_writer_finish() checks. An object that is refused is not
 /// added, and the writer is as it was. The writer keeps a copy: the caller
 /// can change the object, add it again under another name, or free it.
@@ -4251,25 +4266,25 @@ unsafe extern "C" fn uapi16_manifest_writer_open(
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_writer_add_object(
-    w: *mut uapi16_manifest_writer,
-    o: *const uapi16_file_object,
-    reterr: *mut *mut uapi16_error,
+    writer: *mut uapi16_manifest_writer,
+    object: *const uapi16_file_object,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `w` is NULL or an object that
-    // nothing else uses during the call, and `o` is NULL or an object that
-    // nothing changes during it.
-    let (writer, object) = unsafe { (w.as_mut(), o.as_ref()) };
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `writer` is NULL or an object that
+    // nothing else uses during the call, and `object` is NULL or an object
+    // that nothing changes during it.
+    let (writer, object) = unsafe { (writer.as_mut(), object.as_ref()) };
     let added = match (writer, object) {
-        (Some(writer), Some(object)) if reterr.is_clear() => writer.add_object(object),
+        (Some(writer), Some(object)) if reterr_error.is_clear() => writer.add_object(object),
         _ => Err(uapi16_error::misuse()),
     };
-    reterr.returned(added)
+    reterr_error.returned(added)
 }
 
-/// Writes the manifest, and stores a report of what it lists in `ret`,
+/// Writes the manifest, and stores a report of what it lists in `ret_report`,
 /// unless that is NULL. With uapi16_manifest_writer_create_at() the file
 /// gets its name now, unless something took the name since, which is
 /// UAPI16_ERROR_EXISTS. Where something fails once the file has its name,
@@ -4283,120 +4298,136 @@ unsafe extern "C" fn uapi16_manifest_writer_add_object(
 ///
 /// The writer is finished after this, whether it succeeded or failed. A
 /// later finish writes nothing and returns what this one returned, with a
-/// report of its own in `ret`. Every later add fails with
+/// report of its own in `ret_report`. Every later add fails with
 /// UAPI16_ERROR_ENDED, and uapi16_manifest_writer_free() frees it.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_writer_finish(
-    w: *mut uapi16_manifest_writer,
-    ret: *mut *mut uapi16_manifest_report,
-    reterr: *mut *mut uapi16_error,
+    writer: *mut uapi16_manifest_writer,
+    ret_report: *mut *mut uapi16_manifest_report,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses during the
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses during the
     // call.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `w` is NULL or a writer that
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `writer` is NULL or a writer that
     // nothing else uses during the call.
-    let writer = unsafe { w.as_mut() };
+    let writer = unsafe { writer.as_mut() };
     let finished = match writer {
-        Some(writer) if reterr.is_clear() => writer.finish(),
+        Some(writer) if reterr_error.is_clear() => writer.finish(),
         _ => Err(uapi16_error::misuse()),
     };
-    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
+    // SAFETY: by the rules of the caller `ret_report` is NULL or valid for the
     // write of a pointer.
-    unsafe { uapi16_manifest_report::returned(finished, ret, reterr) }
+    unsafe { uapi16_manifest_report::returned(finished, ret_report, reterr_error) }
 }
 
 /// Frees a writer. One that was not finished writes nothing and leaves no
 /// file behind. NULL is fine. Returns NULL. The descriptor of the caller
 /// stays open.
 #[no_mangle]
-unsafe extern "C" fn uapi16_manifest_writer_free(w: *mut uapi16_manifest_writer) -> *mut uapi16_manifest_writer {
-    // SAFETY: by the rules of the caller `w` is NULL or a writer that was
+unsafe extern "C" fn uapi16_manifest_writer_free(writer: *mut uapi16_manifest_writer) -> *mut uapi16_manifest_writer {
+    // SAFETY: by the rules of the caller `writer` is NULL or a writer that was
     // not freed, and nothing uses it after this call.
-    unsafe { uapi16_manifest_writer::free(w) }
+    unsafe { uapi16_manifest_writer::free(writer) }
 }
 
-/// Stores in `ret` how many regular files the manifest lists.
+/// Stores in `ret_files` how many regular files the manifest lists.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_manifest_report_files(r: *const uapi16_manifest_report, ret: *mut u64) -> c_int {
-    // SAFETY: by the rules of the caller `r` is NULL or a report that was
-    // not freed, and `ret` is NULL or valid for the write of what is
+unsafe extern "C" fn uapi16_manifest_report_files(report: *const uapi16_manifest_report, ret_files: *mut u64) -> c_int {
+    // SAFETY: by the rules of the caller `report` is NULL or a report that was
+    // not freed, and `ret_files` is NULL or valid for the write of what is
     // stored there.
-    unsafe { uapi16_manifest_report::read(r, ret, |r| Ok(r.report.files())) }
+    unsafe { uapi16_manifest_report::read(report, ret_files, |report| Ok(report.report.files())) }
 }
 
-/// Stores in `ret` how many directories the manifest lists, the root among
-/// them.
+/// Stores in `ret_directories` how many directories the manifest lists, the
+/// root among them.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_manifest_report_directories(r: *const uapi16_manifest_report, ret: *mut u64) -> c_int {
-    // SAFETY: by the rules of the caller `r` is NULL or a report that was
-    // not freed, and `ret` is NULL or valid for the write of what is
-    // stored there.
-    unsafe { uapi16_manifest_report::read(r, ret, |r| Ok(r.report.directories())) }
+unsafe extern "C" fn uapi16_manifest_report_directories(
+    report: *const uapi16_manifest_report,
+    ret_directories: *mut u64,
+) -> c_int {
+    // SAFETY: by the rules of the caller `report` is NULL or a report that was
+    // not freed, and `ret_directories` is NULL or valid for the write of what
+    // is stored there.
+    unsafe { uapi16_manifest_report::read(report, ret_directories, |report| Ok(report.report.directories())) }
 }
 
-/// Stores in `ret` how many other files the manifest lists: symbolic links,
-/// FIFOs, device nodes and sockets.
+/// Stores in `ret_others` how many other files the manifest lists: symbolic
+/// links, FIFOs, device nodes and sockets.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_manifest_report_others(r: *const uapi16_manifest_report, ret: *mut u64) -> c_int {
-    // SAFETY: by the rules of the caller `r` is NULL or a report that was
-    // not freed, and `ret` is NULL or valid for the write of what is
+unsafe extern "C" fn uapi16_manifest_report_others(
+    report: *const uapi16_manifest_report,
+    ret_others: *mut u64,
+) -> c_int {
+    // SAFETY: by the rules of the caller `report` is NULL or a report that was
+    // not freed, and `ret_others` is NULL or valid for the write of what is
     // stored there.
-    unsafe { uapi16_manifest_report::read(r, ret, |r| Ok(r.report.others())) }
+    unsafe { uapi16_manifest_report::read(report, ret_others, |report| Ok(report.report.others())) }
 }
 
-/// Stores in `ret` the sizes of the regular files, added up. The data of a
-/// file with more than one name counts for each.
+/// Stores in `ret_bytes` the sizes of the regular files, added up. The data of
+/// a file with more than one name counts for each.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_manifest_report_bytes(r: *const uapi16_manifest_report, ret: *mut u64) -> c_int {
-    // SAFETY: by the rules of the caller `r` is NULL or a report that was
-    // not freed, and `ret` is NULL or valid for the write of what is
+unsafe extern "C" fn uapi16_manifest_report_bytes(report: *const uapi16_manifest_report, ret_bytes: *mut u64) -> c_int {
+    // SAFETY: by the rules of the caller `report` is NULL or a report that was
+    // not freed, and `ret_bytes` is NULL or valid for the write of what is
     // stored there.
-    unsafe { uapi16_manifest_report::read(r, ret, |r| Ok(r.report.bytes())) }
+    unsafe { uapi16_manifest_report::read(report, ret_bytes, |report| Ok(report.report.bytes())) }
 }
 
-/// Stores in `ret` how many files UAPI16_ADD_GRACEFUL left out, a directory
-/// with everything below it as one.
+/// Stores in `ret_entries_omitted` how many files UAPI16_ADD_GRACEFUL left
+/// out, a directory with everything below it as one.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_manifest_report_entries_omitted(r: *const uapi16_manifest_report, ret: *mut u64) -> c_int {
-    // SAFETY: by the rules of the caller `r` is NULL or a report that was
-    // not freed, and `ret` is NULL or valid for the write of what is
-    // stored there.
-    unsafe { uapi16_manifest_report::read(r, ret, |r| Ok(r.report.entries_omitted())) }
+unsafe extern "C" fn uapi16_manifest_report_entries_omitted(
+    report: *const uapi16_manifest_report,
+    ret_entries_omitted: *mut u64,
+) -> c_int {
+    // SAFETY: by the rules of the caller `report` is NULL or a report that was
+    // not freed, and `ret_entries_omitted` is NULL or valid for the write of
+    // what is stored there.
+    unsafe {
+        uapi16_manifest_report::read(report, ret_entries_omitted, |report| {
+            Ok(report.report.entries_omitted())
+        })
+    }
 }
 
-/// Stores in `ret` how many fields were left out of the file objects: the
-/// names of owners that the user database does not have, the user and group
-/// IDs 65535 and 4294967295, modification times before 1970 or after 2554,
-/// and the UUID or the volume serial number of a file system that gives
+/// Stores in `ret_fields_omitted` how many fields were left out of the file
+/// objects: the names of owners that the user database does not have, the user
+/// and group IDs 65535 and 4294967295, modification times before 1970 or after
+/// 2554, and the UUID or the volume serial number of a file system that gives
 /// none.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_manifest_report_fields_omitted(r: *const uapi16_manifest_report, ret: *mut u64) -> c_int {
-    // SAFETY: by the rules of the caller `r` is NULL or a report that was
-    // not freed, and `ret` is NULL or valid for the write of what is
-    // stored there.
-    unsafe { uapi16_manifest_report::read(r, ret, |r| Ok(r.report.fields_omitted())) }
+unsafe extern "C" fn uapi16_manifest_report_fields_omitted(
+    report: *const uapi16_manifest_report,
+    ret_fields_omitted: *mut u64,
+) -> c_int {
+    // SAFETY: by the rules of the caller `report` is NULL or a report that was
+    // not freed, and `ret_fields_omitted` is NULL or valid for the write of
+    // what is stored there.
+    unsafe { uapi16_manifest_report::read(report, ret_fields_omitted, |report| Ok(report.report.fields_omitted())) }
 }
 
 /// Frees a report. NULL is fine. Returns NULL.
 #[no_mangle]
-unsafe extern "C" fn uapi16_manifest_report_free(r: *mut uapi16_manifest_report) -> *mut uapi16_manifest_report {
-    // SAFETY: by the rules of the caller `r` is NULL or a report that was
+unsafe extern "C" fn uapi16_manifest_report_free(report: *mut uapi16_manifest_report) -> *mut uapi16_manifest_report {
+    // SAFETY: by the rules of the caller `report` is NULL or a report that was
     // not freed, and nothing uses it after this call.
-    unsafe { uapi16_manifest_report::free(r) }
+    unsafe { uapi16_manifest_report::free(report) }
 }
 
 /// Starts to read a manifest from the descriptor `fd`, reads its root, and
-/// stores the reader in `ret`. The reader borrows `fd` until it is freed:
-/// the caller keeps it open until then, and closes it itself. On a
+/// stores the reader in `ret_reader`. The reader borrows `fd` until it is
+/// freed: the caller keeps it open until then, and closes it itself. On a
 /// descriptor that does not block, EAGAIN fails the open and loses what it
 /// read, so the descriptor has to block, or already hold the root and the
 /// start of the next record.
@@ -4404,85 +4435,95 @@ unsafe extern "C" fn uapi16_manifest_report_free(r: *mut uapi16_manifest_report)
 #[must_use]
 unsafe extern "C" fn uapi16_reader_open(
     fd: c_int,
-    ret: *mut *mut uapi16_reader,
-    reterr: *mut *mut uapi16_error,
+    ret_reader: *mut *mut uapi16_reader,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
     // SAFETY: by the rules of the caller `fd` is one of its descriptors
     // unless it is negative.
     let fd = unsafe { Descriptor::new(fd) };
-    let made = if !ret.is_null() && reterr.is_clear() {
+    let made = if !ret_reader.is_null() && reterr_error.is_clear() {
         // SAFETY: by the rules of the caller `fd` stays open until the
         // reader is freed, which is when it is dropped.
         unsafe { uapi16_reader::open(fd) }
     } else {
         Err(uapi16_error::misuse())
     };
-    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
+    // SAFETY: by the rules of the caller `ret_reader` is NULL or valid for the
     // write of a pointer.
-    unsafe { uapi16_reader::returned(made, ret, reterr) }
+    unsafe { uapi16_reader::returned(made, ret_reader, reterr_error) }
 }
 
-/// Stores the root of the manifest in `ret`: an object with the empty name.
-/// It belongs to the reader and lives until the reader is freed.
+/// Stores the root of the manifest in `ret_root`: an object with the empty
+/// name. It belongs to the reader and lives until the reader is freed.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_reader_root(r: *const uapi16_reader, ret: *mut *const uapi16_file_object) -> c_int {
-    let root = |reader: &uapi16_reader| {
-        reader.process.check()?;
-        // SAFETY: `reader` is the object at `r`, so its root is in bounds of
-        // it. The pointer comes from `r` itself and not from `reader`: the
-        // caller keeps it, and the next call that changes the reader takes
-        // the reader as a whole, which ends every pointer that came from an
-        // earlier reference to it.
-        Ok(unsafe { &raw const (*r).root })
+unsafe extern "C" fn uapi16_reader_root(
+    reader: *const uapi16_reader,
+    ret_root: *mut *const uapi16_file_object,
+) -> c_int {
+    let root = |reference: &uapi16_reader| {
+        reference.process.check()?;
+        // SAFETY: `reference` is the object at `reader`, so its root is in
+        // bounds of it. The pointer comes from `reader` itself and not from
+        // `reference`: the caller keeps it, and the next call that changes
+        // the reader takes the reader as a whole, which ends every pointer
+        // that came from an earlier reference to it.
+        Ok(unsafe { &raw const (*reader).root })
     };
-    // SAFETY: by the rules of the caller `r` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
-    unsafe { uapi16_reader::read(r, ret, root) }
+    // SAFETY: by the rules of the caller `reader` is NULL or an object that
+    // nothing changes during the call, and `ret_root` is NULL or valid for
+    // the write of what is stored there.
+    unsafe { uapi16_reader::read(reader, ret_root, root) }
 }
 
 /// Whether the manifest records the feature `feature`. A manifest that lists
 /// no features records the default features. false for a number that is no
 /// feature, and for NULL.
 #[no_mangle]
-unsafe extern "C" fn uapi16_reader_has_feature(r: *const uapi16_reader, feature: FeatureNumber) -> bool {
-    // SAFETY: by the rules of the caller `r` is NULL or an object that
+unsafe extern "C" fn uapi16_reader_has_feature(reader: *const uapi16_reader, feature: FeatureNumber) -> bool {
+    // SAFETY: by the rules of the caller `reader` is NULL or an object that
     // nothing changes during the call.
-    let reader = unsafe { r.as_ref() };
+    let reader = unsafe { reader.as_ref() };
     reader.is_some_and(|reader| reader.reader.root().recorded_features().has_number(feature))
 }
 
-/// Stores the features the manifest records in `ret`.
+/// Stores the features the manifest records in `ret_features`.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_reader_features(r: *const uapi16_reader, ret: *mut uapi16_features_t) -> c_int {
-    // SAFETY: by the rules of the caller `r` is NULL or an object that
+unsafe extern "C" fn uapi16_reader_features(
+    reader: *const uapi16_reader,
+    ret_features: *mut uapi16_features_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `reader` is NULL or an object that
     // nothing changes during the call.
-    let reader = unsafe { r.as_ref() };
-    // SAFETY: by the rules of the caller `ret` is NULL or a set that nothing
-    // else uses during the call.
-    let ret = unsafe { SetWordsMut::new(ret) };
+    let reader = unsafe { reader.as_ref() };
+    // SAFETY: by the rules of the caller `ret_features` is NULL or a set that
+    // nothing else uses during the call.
+    let ret_features = unsafe { SetWordsMut::new(ret_features) };
     let stored = reader.ok_or_else(uapi16_error::misuse).and_then(|reader| {
-        let mut ret = ret?;
-        ret.fill(reader.features()?);
+        let mut ret_features = ret_features?;
+        ret_features.fill(reader.features()?);
         Ok(())
     });
     ErrorPlace::NONE.returned(stored)
 }
 
-/// Stores the order the manifest declares in `ret`. -ENODATA where it
+/// Stores the order the manifest declares in `ret_order`. -ENODATA where it
 /// declares none.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_reader_order(r: *const uapi16_reader, ret: *mut OrderNumber) -> c_int {
-    // SAFETY: by the rules of the caller `r` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
-    unsafe { uapi16_reader::read(r, ret, |reader| reader.order().map(|order| order as OrderNumber)) }
+unsafe extern "C" fn uapi16_reader_order(reader: *const uapi16_reader, ret_order: *mut OrderNumber) -> c_int {
+    // SAFETY: by the rules of the caller `reader` is NULL or an object that
+    // nothing changes during the call, and `ret_order` is NULL or valid for
+    // the write of what is stored there.
+    unsafe {
+        uapi16_reader::read(reader, ret_order, |reader| {
+            reader.order().map(|order| order as OrderNumber)
+        })
+    }
 }
 
 /// Requires the manifest to declare the order `order`, as a caller does
@@ -4494,21 +4535,21 @@ unsafe extern "C" fn uapi16_reader_order(r: *const uapi16_reader, ret: *mut Orde
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_reader_require_order(
-    r: *const uapi16_reader,
+    reader: *const uapi16_reader,
     order: OrderNumber,
-    reterr: *mut *mut uapi16_error,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `r` is NULL or an object that
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `reader` is NULL or an object that
     // nothing changes during the call.
-    let reader = unsafe { r.as_ref() };
+    let reader = unsafe { reader.as_ref() };
     let required = match reader {
-        Some(reader) if reterr.is_clear() => reader.require_order(order),
+        Some(reader) if reterr_error.is_clear() => reader.require_order(order),
         _ => Err(uapi16_error::misuse()),
     };
-    reterr.returned(required)
+    reterr_error.returned(required)
 }
 
 /// Checks that the manifest may be used at the time `now_usec`, in
@@ -4517,114 +4558,116 @@ unsafe extern "C" fn uapi16_reader_require_order(
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_reader_check_validity(
-    r: *const uapi16_reader,
+    reader: *const uapi16_reader,
     now_usec: u64,
-    reterr: *mut *mut uapi16_error,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `r` is NULL or an object that
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `reader` is NULL or an object that
     // nothing changes during the call.
-    let reader = unsafe { r.as_ref() };
+    let reader = unsafe { reader.as_ref() };
     let checked = match reader {
-        Some(reader) if reterr.is_clear() => reader.check_validity(now_usec),
+        Some(reader) if reterr_error.is_clear() => reader.check_validity(now_usec),
         _ => Err(uapi16_error::misuse()),
     };
-    reterr.returned(checked)
+    reterr_error.returned(checked)
 }
 
 /// Reads on, and returns what it read as a uapi16_read_t, or a negative
 /// errno:
 ///
-/// - UAPI16_READ_FILE: one file object, which is in `*ret`.
+/// - UAPI16_READ_FILE: one file object, which is in `*ret_object`.
 /// - UAPI16_READ_SIGNATURES: the file objects have ended, and signature
 ///   objects follow. The next call passes over them, and checks them.
 /// - UAPI16_READ_END: the trailer was read and checked, and the manifest is
 ///   complete. Every later call returns this again.
 ///
-/// `ret` points to NULL or to a file object of the caller. Where it points
-/// to NULL, a file object that is read is stored there as a new object.
+/// `ret_object` points to NULL or to a file object of the caller. Where it
+/// points to NULL, a file object that is read is stored there as a new object.
 /// Where it points to an object, that object is cleared and filled again,
 /// and nothing of what it held before is left: the strings and bytes its
 /// getters returned before are gone with it. So one object serves a whole
 /// loop, as the buffer of getline() does. A call that reads no file object
-/// leaves `*ret` as it is. The object stays the caller's, to free with
+/// leaves `*ret_object` as it is. The object stays the caller's, to free with
 /// uapi16_file_object_free(), also after a call that failed.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_reader_next(
-    r: *mut uapi16_reader,
-    ret: *mut *mut uapi16_file_object,
-    reterr: *mut *mut uapi16_error,
+    reader: *mut uapi16_reader,
+    ret_object: *mut *mut uapi16_file_object,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `r` is NULL or an object that
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `reader` is NULL or an object that
     // nothing else uses during the call.
-    let reader = unsafe { r.as_mut() };
-    // SAFETY: by the rules of the caller `ret` is NULL or valid for the read
-    // and the write of a pointer, which is NULL or a file object that
+    let reader = unsafe { reader.as_mut() };
+    // SAFETY: by the rules of the caller `ret_object` is NULL or valid for the
+    // read and the write of a pointer, which is NULL or a file object that
     // nothing else uses during the call.
-    let kept = unsafe { Refill::new(ret) };
+    let kept = unsafe { Refill::new(ret_object) };
     let read = match (reader, kept) {
-        (Some(reader), Some(kept)) if reterr.is_clear() => reader.next(kept),
+        (Some(reader), Some(kept)) if reterr_error.is_clear() => reader.next(kept),
         _ => Err(uapi16_error::misuse()),
     };
-    reterr.read(read)
+    reterr_error.read(read)
 }
 
 /// Reads the next signature object, and returns what it read as a
 /// uapi16_read_t, or a negative errno:
 ///
-/// - UAPI16_READ_SIGNATURE: one signature object, which is in `*ret`.
+/// - UAPI16_READ_SIGNATURE: one signature object, which is in
+///   `*ret_signature`.
 /// - UAPI16_READ_END: the trailer was read and checked, and the manifest is
 ///   complete. Every later call returns this again.
 ///
 /// The signature objects come after the file objects: a call before
 /// uapi16_reader_next() returned UAPI16_READ_SIGNATURES or UAPI16_READ_END
-/// fails with -EINVAL. `ret` points to NULL or to a signature object of the
-/// caller, and is used as uapi16_reader_next() uses its `ret`. The object is
-/// freed with uapi16_signature_free().
+/// fails with -EINVAL. `ret_signature` points to NULL or to a signature object
+/// of the caller, and is used as uapi16_reader_next() uses its
+/// `ret_signature`. The object is freed with uapi16_signature_free().
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_reader_next_signature(
-    r: *mut uapi16_reader,
-    ret: *mut *mut uapi16_signature,
-    reterr: *mut *mut uapi16_error,
+    reader: *mut uapi16_reader,
+    ret_signature: *mut *mut uapi16_signature,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `r` is NULL or an object that
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `reader` is NULL or an object that
     // nothing else uses during the call.
-    let reader = unsafe { r.as_mut() };
-    // SAFETY: by the rules of the caller `ret` is NULL or valid for the read
-    // and the write of a pointer, which is NULL or a signature object that
-    // nothing else uses during the call.
-    let kept = unsafe { Refill::new(ret) };
+    let reader = unsafe { reader.as_mut() };
+    // SAFETY: by the rules of the caller `ret_signature` is NULL or valid for
+    // the read and the write of a pointer, which is NULL or a signature object
+    // that nothing else uses during the call.
+    let kept = unsafe { Refill::new(ret_signature) };
     let read = match (reader, kept) {
-        (Some(reader), Some(kept)) if reterr.is_clear() => reader.next_signature(kept),
+        (Some(reader), Some(kept)) if reterr_error.is_clear() => reader.next_signature(kept),
         _ => Err(uapi16_error::misuse()),
     };
-    reterr.read(read)
+    reterr_error.read(read)
 }
 
-/// Stores in `ret` how many bytes at the start of the manifest its signature
-/// objects sign: all that comes before the record of the first of them, up
-/// to its record separator. -ENODATA before uapi16_reader_next() returned
-/// UAPI16_READ_SIGNATURES, and so for a manifest without signature objects.
+/// Stores in `ret_signed_len` how many bytes at the start of the manifest its
+/// signature objects sign: all that comes before the record of the first of
+/// them, up to its record separator. -ENODATA before uapi16_reader_next()
+/// returned UAPI16_READ_SIGNATURES, and so for a manifest without signature
+/// objects.
 ///
 /// The library does not verify signatures. With this number and the
 /// signature objects a caller can.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_reader_signed_len(r: *const uapi16_reader, ret: *mut u64) -> c_int {
-    // SAFETY: by the rules of the caller `r` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
-    unsafe { uapi16_reader::read(r, ret, uapi16_reader::signed_len) }
+unsafe extern "C" fn uapi16_reader_signed_len(reader: *const uapi16_reader, ret_signed_len: *mut u64) -> c_int {
+    // SAFETY: by the rules of the caller `reader` is NULL or an object that
+    // nothing changes during the call, and `ret_signed_len` is NULL or valid
+    // for the write of what is stored there.
+    unsafe { uapi16_reader::read(reader, ret_signed_len, uapi16_reader::signed_len) }
 }
 
 /// Asks for the SHA-256 hash of the signed part of the manifest, which
@@ -4636,79 +4679,90 @@ unsafe extern "C" fn uapi16_reader_signed_len(r: *const uapi16_reader, ret: *mut
 /// with -EINVAL and changes nothing where it stopped.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_reader_hash_signed_sha256(r: *mut uapi16_reader) -> c_int {
-    // SAFETY: by the rules of the caller `r` is NULL or an object that
+unsafe extern "C" fn uapi16_reader_hash_signed_sha256(reader: *mut uapi16_reader) -> c_int {
+    // SAFETY: by the rules of the caller `reader` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_reader::change(r, uapi16_reader::hash_signed_sha256) }
+    unsafe { uapi16_reader::change(reader, uapi16_reader::hash_signed_sha256) }
 }
 
-/// Stores in `ret` the SHA-256 hash of the signed part of the manifest: of
-/// the bytes uapi16_reader_signed_len() counts, or in a manifest without
-/// signature objects of all that comes before the record of the trailer, up
-/// to its record separator. So the hash stays the same when the manifest is
-/// signed, or signed again, and so does a UUID or a serial number of a file
-/// system that is derived from it. -ENODATA unless
+/// Stores in `ret_signed_sha256` the SHA-256 hash of the signed part of the
+/// manifest: of the bytes uapi16_reader_signed_len() counts, or in a manifest
+/// without signature objects of all that comes before the record of the
+/// trailer, up to its record separator. So the hash stays the same when the
+/// manifest is signed, or signed again, and so does a UUID or a serial number
+/// of a file system that is derived from it. -ENODATA unless
 /// uapi16_reader_hash_signed_sha256() asked for it, and until
 /// uapi16_reader_next() or uapi16_reader_next_signature() returned
 /// UAPI16_READ_END.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_reader_signed_sha256(r: *const uapi16_reader, ret: *mut uapi16_sha256_digest_t) -> c_int {
-    // SAFETY: by the rules of the caller `r` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
-    unsafe { uapi16_reader::read(r, ret.cast::<[u8; UAPI16_SHA256_SIZE]>(), uapi16_reader::signed_sha256) }
+unsafe extern "C" fn uapi16_reader_signed_sha256(
+    reader: *const uapi16_reader,
+    ret_signed_sha256: *mut uapi16_sha256_digest_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `reader` is NULL or an object that
+    // nothing changes during the call, and `ret_signed_sha256` is NULL or
+    // valid for the write of what is stored there.
+    unsafe {
+        uapi16_reader::read(
+            reader,
+            ret_signed_sha256.cast::<[u8; UAPI16_SHA256_SIZE]>(),
+            uapi16_reader::signed_sha256,
+        )
+    }
 }
 
 /// Frees a reader, and its root with it. NULL is fine. Returns NULL. The
 /// descriptor of the caller stays open.
 #[no_mangle]
-unsafe extern "C" fn uapi16_reader_free(r: *mut uapi16_reader) -> *mut uapi16_reader {
-    // SAFETY: by the rules of the caller `r` is NULL or an object that
+unsafe extern "C" fn uapi16_reader_free(reader: *mut uapi16_reader) -> *mut uapi16_reader {
+    // SAFETY: by the rules of the caller `reader` is NULL or an object that
     // nothing uses any more.
-    unsafe { uapi16_reader::free(r) }
+    unsafe { uapi16_reader::free(reader) }
 }
 
 /// Starts a manifest on the descriptor `fd` with the root `root`, and stores
-/// the writer in `ret`. The features and the order are those of the options
-/// `o`, and options with UAPI16_ORDER_NONE make a manifest that declares no
-/// order. `root` is an object with the empty name, or NULL for a root that
-/// says nothing. The writer borrows `fd` until it is freed: the caller keeps
-/// it open until then, and closes it itself.
+/// the writer in `ret_writer`. The features and the order are those of the
+/// options `options`, and options with UAPI16_ORDER_NONE make a manifest that
+/// declares no order. `root` is an object with the empty name, or NULL for a
+/// root that says nothing. The writer borrows `fd` until it is freed: the
+/// caller keeps it open until then, and closes it itself.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_writer_begin(
-    o: *const uapi16_manifest_options,
+    options: *const uapi16_manifest_options,
     fd: c_int,
     root: *const uapi16_file_object,
-    ret: *mut *mut uapi16_writer,
-    reterr: *mut *mut uapi16_error,
+    ret_writer: *mut *mut uapi16_writer,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `o` and `root` are NULL or objects
-    // that nothing changes during the call.
-    let (options, root) = unsafe { (o.as_ref(), root.as_ref()) };
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `options` and `root` are NULL or
+    // objects that nothing changes during the call.
+    let (options, root) = unsafe { (options.as_ref(), root.as_ref()) };
     // SAFETY: by the rules of the caller `fd` is one of its descriptors
     // unless it is negative.
     let fd = unsafe { Descriptor::new(fd) };
     let made = match options {
         // SAFETY: by the rules of the caller `fd` stays open until the
         // writer is freed, which is when it is dropped.
-        Some(options) if !ret.is_null() && reterr.is_clear() => unsafe { uapi16_writer::begin(options, fd, root) },
+        Some(options) if !ret_writer.is_null() && reterr_error.is_clear() => unsafe {
+            uapi16_writer::begin(options, fd, root)
+        },
         _ => Err(uapi16_error::misuse()),
     };
-    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
+    // SAFETY: by the rules of the caller `ret_writer` is NULL or valid for the
     // write of a pointer.
-    unsafe { uapi16_writer::returned(made, ret, reterr) }
+    unsafe { uapi16_writer::returned(made, ret_writer, reterr_error) }
 }
 
-/// Writes the file object `o`. The writer checks it as a reader does: it has
-/// no field of a feature the manifest does not record, it comes right after
-/// the object of its directory, and it keeps to the order. An object that is
-/// refused is not written, and the writer goes on as if it had not been
-/// given it.
+/// Writes the file object `object`. The writer checks it as a reader does: it
+/// has no field of a feature the manifest does not record, it comes right
+/// after the object of its directory, and it keeps to the order. An object
+/// that is refused is not written, and the writer goes on as if it had not
+/// been given it.
 ///
 /// In a manifest that declares no order, the order of the names is not
 /// checked. A name that comes again right after the entries of the directory
@@ -4716,47 +4770,47 @@ unsafe extern "C" fn uapi16_writer_begin(
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_writer_file(
-    w: *mut uapi16_writer,
-    o: *const uapi16_file_object,
-    reterr: *mut *mut uapi16_error,
+    writer: *mut uapi16_writer,
+    object: *const uapi16_file_object,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `w` is NULL or an object that
-    // nothing else uses during the call, and `o` is NULL or an object that
-    // nothing changes during it.
-    let (writer, object) = unsafe { (w.as_mut(), o.as_ref()) };
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `writer` is NULL or an object that
+    // nothing else uses during the call, and `object` is NULL or an object
+    // that nothing changes during it.
+    let (writer, object) = unsafe { (writer.as_mut(), object.as_ref()) };
     let written = match (writer, object) {
-        (Some(writer), Some(object)) if reterr.is_clear() => writer.file(object),
+        (Some(writer), Some(object)) if reterr_error.is_clear() => writer.file(object),
         _ => Err(uapi16_error::misuse()),
     };
-    reterr.returned(written)
+    reterr_error.returned(written)
 }
 
-/// Writes the signature object `s`. No file object can follow it: it would
-/// be one the signature does not cover. The signature objects of a manifest
-/// sign the manifest up to the first of them, which is all that the writer
-/// wrote to its descriptor before the first call of this.
+/// Writes the signature object `signature`. No file object can follow it: it
+/// would be one the signature does not cover. The signature objects of a
+/// manifest sign the manifest up to the first of them, which is all that the
+/// writer wrote to its descriptor before the first call of this.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_writer_signature(
-    w: *mut uapi16_writer,
-    s: *const uapi16_signature,
-    reterr: *mut *mut uapi16_error,
+    writer: *mut uapi16_writer,
+    signature: *const uapi16_signature,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `w` is NULL or an object that
-    // nothing else uses during the call, and `s` is NULL or an object that
-    // nothing changes during it.
-    let (writer, signature) = unsafe { (w.as_mut(), s.as_ref()) };
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `writer` is NULL or an object that
+    // nothing else uses during the call, and `signature` is NULL or an object
+    // that nothing changes during it.
+    let (writer, signature) = unsafe { (writer.as_mut(), signature.as_ref()) };
     let written = match (writer, signature) {
-        (Some(writer), Some(signature)) if reterr.is_clear() => writer.signature(signature),
+        (Some(writer), Some(signature)) if reterr_error.is_clear() => writer.signature(signature),
         _ => Err(uapi16_error::misuse()),
     };
-    reterr.returned(written)
+    reterr_error.returned(written)
 }
 
 /// Ends the manifest with its trailer. The writer is finished after this,
@@ -4766,67 +4820,77 @@ unsafe extern "C" fn uapi16_writer_signature(
 /// write ended takes no finish either.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_writer_finish(w: *mut uapi16_writer, reterr: *mut *mut uapi16_error) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `w` is NULL or an object that
+unsafe extern "C" fn uapi16_writer_finish(writer: *mut uapi16_writer, reterr_error: *mut *mut uapi16_error) -> c_int {
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `writer` is NULL or an object that
     // nothing else uses during the call.
-    let writer = unsafe { w.as_mut() };
+    let writer = unsafe { writer.as_mut() };
     let finished = match writer {
-        Some(writer) if reterr.is_clear() => writer.finish(),
+        Some(writer) if reterr_error.is_clear() => writer.finish(),
         _ => Err(uapi16_error::misuse()),
     };
-    reterr.returned(finished)
+    reterr_error.returned(finished)
 }
 
 /// Frees a writer of records. NULL is fine. Returns NULL. The descriptor of
 /// the caller stays open.
 #[no_mangle]
-unsafe extern "C" fn uapi16_writer_free(w: *mut uapi16_writer) -> *mut uapi16_writer {
-    // SAFETY: by the rules of the caller `w` is NULL or an object that
+unsafe extern "C" fn uapi16_writer_free(writer: *mut uapi16_writer) -> *mut uapi16_writer {
+    // SAFETY: by the rules of the caller `writer` is NULL or an object that
     // nothing uses any more.
-    unsafe { uapi16_writer::free(w) }
+    unsafe { uapi16_writer::free(writer) }
 }
 
 /// Makes a signature object of the mechanism `mechanism`, without a key and
-/// without data, and stores it in `ret`. The specification has "openpgp" and
-/// "pkcs7".
+/// without data, and stores it in `ret_signature`. The specification has
+/// "openpgp" and "pkcs7".
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_signature_new(mechanism: *const c_char, ret: *mut *mut uapi16_signature) -> c_int {
+unsafe extern "C" fn uapi16_signature_new(
+    mechanism: *const c_char,
+    ret_signature: *mut *mut uapi16_signature,
+) -> c_int {
     // SAFETY: by the rules of the caller `mechanism` is NULL or a string
     // that does not change during the call.
     let mechanism = unsafe { Text::new(mechanism) };
-    let made = if ret.is_null() {
+    let made = if ret_signature.is_null() {
         Err(uapi16_error::misuse())
     } else {
         uapi16_signature::new(mechanism)
     };
-    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
-    // write of a pointer.
-    unsafe { uapi16_signature::returned(made, ret, ErrorPlace::NONE) }
+    // SAFETY: by the rules of the caller `ret_signature` is NULL or valid for
+    // the write of a pointer.
+    unsafe { uapi16_signature::returned(made, ret_signature, ErrorPlace::NONE) }
 }
 
-/// Stores how the signature was made in `ret`: its mechanism. The string
-/// belongs to the object.
+/// Stores how the signature was made in `ret_mechanism`: its mechanism. The
+/// string belongs to the object.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_signature_mechanism(s: *const uapi16_signature, ret: *mut *const c_char) -> c_int {
-    // SAFETY: by the rules of the caller `s` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
-    unsafe { uapi16_signature::read(s, ret, uapi16_signature::mechanism) }
+unsafe extern "C" fn uapi16_signature_mechanism(
+    signature: *const uapi16_signature,
+    ret_mechanism: *mut *const c_char,
+) -> c_int {
+    // SAFETY: by the rules of the caller `signature` is NULL or an object that
+    // nothing changes during the call, and `ret_mechanism` is NULL or valid
+    // for the write of what is stored there.
+    unsafe { uapi16_signature::read(signature, ret_mechanism, uapi16_signature::mechanism) }
 }
 
 /// Sets what identifies the key, such as its fingerprint: the `size` bytes
 /// at `key`. A `key` of NULL takes it away.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_signature_set_key(s: *mut uapi16_signature, key: *const c_void, size: usize) -> c_int {
-    // SAFETY: by the rules of the caller `s` is NULL or an object that
+unsafe extern "C" fn uapi16_signature_set_key(
+    signature: *mut uapi16_signature,
+    key: *const c_void,
+    size: usize,
+) -> c_int {
+    // SAFETY: by the rules of the caller `signature` is NULL or an object that
     // nothing else uses during the call.
-    let signature = unsafe { s.as_mut() };
+    let signature = unsafe { signature.as_mut() };
     // SAFETY: by the rules of the caller `key` is NULL or valid for the
     // read of `size` bytes.
     let key = unsafe { uapi16_signature::bytes(key, size) };
@@ -4837,21 +4901,21 @@ unsafe extern "C" fn uapi16_signature_set_key(s: *mut uapi16_signature, key: *co
     ErrorPlace::NONE.returned(set)
 }
 
-/// Stores what identifies the key in `ret`, and its size in `ret_size`. No
+/// Stores what identifies the key in `ret_key`, and its size in `ret_size`. No
 /// NUL ends the bytes. -ENODATA where the object has none. The bytes belong
 /// to the object.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_signature_key(
-    s: *const uapi16_signature,
-    ret: *mut *const c_void,
+    signature: *const uapi16_signature,
+    ret_key: *mut *const c_void,
     ret_size: *mut usize,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `s` is NULL or an object that
-    // nothing changes during the call, and each of `ret` and `ret_size` is
+    // SAFETY: by the rules of the caller `signature` is NULL or an object that
+    // nothing changes during the call, and each of `ret_key` and `ret_size` is
     // NULL or valid for the write of what is stored there.
     unsafe {
-        uapi16_signature::read_bytes(s, ret, ret_size, |signature| {
+        uapi16_signature::read_bytes(signature, ret_key, ret_size, |signature| {
             signature.signature()?.key().ok_or_else(uapi16_error::absent)
         })
     }
@@ -4861,10 +4925,14 @@ unsafe extern "C" fn uapi16_signature_key(
 /// away.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_signature_set_data(s: *mut uapi16_signature, data: *const c_void, size: usize) -> c_int {
-    // SAFETY: by the rules of the caller `s` is NULL or an object that
+unsafe extern "C" fn uapi16_signature_set_data(
+    signature: *mut uapi16_signature,
+    data: *const c_void,
+    size: usize,
+) -> c_int {
+    // SAFETY: by the rules of the caller `signature` is NULL or an object that
     // nothing else uses during the call.
-    let signature = unsafe { s.as_mut() };
+    let signature = unsafe { signature.as_mut() };
     // SAFETY: by the rules of the caller `data` is NULL or valid for the
     // read of `size` bytes.
     let data = unsafe { uapi16_signature::bytes(data, size) };
@@ -4875,21 +4943,21 @@ unsafe extern "C" fn uapi16_signature_set_data(s: *mut uapi16_signature, data: *
     ErrorPlace::NONE.returned(set)
 }
 
-/// Stores the signature in `ret`, and its size in `ret_size`. No NUL ends
+/// Stores the signature in `ret_data`, and its size in `ret_size`. No NUL ends
 /// the bytes. -ENODATA where the object has none. The bytes belong to the
 /// object.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_signature_data(
-    s: *const uapi16_signature,
-    ret: *mut *const c_void,
+    signature: *const uapi16_signature,
+    ret_data: *mut *const c_void,
     ret_size: *mut usize,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `s` is NULL or an object that
-    // nothing changes during the call, and each of `ret` and `ret_size` is
-    // NULL or valid for the write of what is stored there.
+    // SAFETY: by the rules of the caller `signature` is NULL or an object that
+    // nothing changes during the call, and each of `ret_data` and `ret_size`
+    // is NULL or valid for the write of what is stored there.
     unsafe {
-        uapi16_signature::read_bytes(s, ret, ret_size, |signature| {
+        uapi16_signature::read_bytes(signature, ret_data, ret_size, |signature| {
             signature.signature()?.data().ok_or_else(uapi16_error::absent)
         })
     }
@@ -4897,15 +4965,15 @@ unsafe extern "C" fn uapi16_signature_data(
 
 /// Frees a signature object. NULL is fine. Returns NULL.
 #[no_mangle]
-unsafe extern "C" fn uapi16_signature_free(s: *mut uapi16_signature) -> *mut uapi16_signature {
-    // SAFETY: by the rules of the caller `s` is NULL or an object that
+unsafe extern "C" fn uapi16_signature_free(signature: *mut uapi16_signature) -> *mut uapi16_signature {
+    // SAFETY: by the rules of the caller `signature` is NULL or an object that
     // nothing uses any more.
-    unsafe { uapi16_signature::free(s) }
+    unsafe { uapi16_signature::free(signature) }
 }
 
 /// Makes a file object for the regular file `name` that says nothing else
-/// about it, and stores it in `ret`. `name` is the path of the file below
-/// the root of the tree, as a manifest has it: components separated by
+/// about it, and stores it in `ret_object`. `name` is the path of the file
+/// below the root of the tree, as a manifest has it: components separated by
 /// single slashes, none of them empty, "." or "..". The empty string makes
 /// the root. A name that a manifest can't hold fails with
 /// UAPI16_ERROR_INVALID_ARGUMENT, and uapi16_error_name_problem() says which
@@ -4914,32 +4982,32 @@ unsafe extern "C" fn uapi16_signature_free(s: *mut uapi16_signature) -> *mut uap
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_new(
     name: *const c_char,
-    ret: *mut *mut uapi16_file_object,
-    reterr: *mut *mut uapi16_error,
+    ret_object: *mut *mut uapi16_file_object,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
-    let made = if !ret.is_null() && reterr.is_clear() {
+    let made = if !ret_object.is_null() && reterr_error.is_clear() {
         uapi16_file_object::new(name)
     } else {
         Err(uapi16_error::misuse())
     };
-    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
+    // SAFETY: by the rules of the caller `ret_object` is NULL or valid for the
     // write of a pointer.
-    unsafe { uapi16_file_object::returned(made, ret, reterr) }
+    unsafe { uapi16_file_object::returned(made, ret_object, reterr_error) }
 }
 
 /// Frees a file object. NULL is fine. Returns NULL. An object of
 /// uapi16_reader_root() belongs to its reader and is not freed with this.
 #[no_mangle]
-unsafe extern "C" fn uapi16_file_object_free(o: *mut uapi16_file_object) -> *mut uapi16_file_object {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
+unsafe extern "C" fn uapi16_file_object_free(object: *mut uapi16_file_object) -> *mut uapi16_file_object {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing uses any more.
-    unsafe { uapi16_file_object::free(o) }
+    unsafe { uapi16_file_object::free(object) }
 }
 
 /// Gives the object the name `name`, which uapi16_file_object_new() checks
@@ -4950,36 +5018,36 @@ unsafe extern "C" fn uapi16_file_object_free(o: *mut uapi16_file_object) -> *mut
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_name(
-    o: *mut uapi16_file_object,
+    object: *mut uapi16_file_object,
     name: *const c_char,
-    reterr: *mut *mut uapi16_error,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    let object = unsafe { o.as_mut() };
+    let object = unsafe { object.as_mut() };
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
     let set = match object {
-        Some(object) if reterr.is_clear() => object.set_name(name),
+        Some(object) if reterr_error.is_clear() => object.set_name(name),
         _ => Err(uapi16_error::misuse()),
     };
-    reterr.returned(set)
+    reterr_error.returned(set)
 }
 
-/// Stores the name of the file in `ret`: its path below the root. The root
-/// is the empty string. The string belongs to the object and lives until
+/// Stores the name of the file in `ret_name`: its path below the root. The
+/// root is the empty string. The string belongs to the object and lives until
 /// the name is set again or the object is freed.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_name(o: *const uapi16_file_object, ret: *mut *const c_char) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
+unsafe extern "C" fn uapi16_file_object_name(object: *const uapi16_file_object, ret_name: *mut *const c_char) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_name` is NULL or valid for the
     // write of what is stored there.
-    unsafe { uapi16_file_object::read(o, ret, uapi16_file_object::name) }
+    unsafe { uapi16_file_object::read(object, ret_name, uapi16_file_object::name) }
 }
 
 /// Sets the type of the file from an `st_mode` as stat() gives it: S_IFREG,
@@ -4991,21 +5059,21 @@ unsafe extern "C" fn uapi16_file_object_name(o: *const uapi16_file_object, ret: 
 /// type has data.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_type(o: *mut uapi16_file_object, st_mode: u32) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.set_type(st_mode)) }
+unsafe extern "C" fn uapi16_file_object_set_type(object: *mut uapi16_file_object, st_mode: u32) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_type(st_mode)) }
 }
 
-/// Stores the type of the file in `ret`, as the bits of the file type in an
-/// `st_mode`. An object that was given none is a regular file.
+/// Stores the type of the file in `ret_type`, as the bits of the file type in
+/// an `st_mode`. An object that was given none is a regular file.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_type(o: *const uapi16_file_object, ret: *mut u32) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
+unsafe extern "C" fn uapi16_file_object_type(object: *const uapi16_file_object, ret_type: *mut u32) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_type` is NULL or valid for the
     // write of what is stored there.
-    unsafe { uapi16_file_object::read(o, ret, |object| Ok(object.file()?.inode_type().st_mode())) }
+    unsafe { uapi16_file_object::read(object, ret_type, |object| Ok(object.file()?.inode_type().st_mode())) }
 }
 
 /// Sets the access mode from an `st_mode` as stat() gives it: the permission
@@ -5013,23 +5081,23 @@ unsafe extern "C" fn uapi16_file_object_type(o: *const uapi16_file_object, ret: 
 /// of the file type are not read.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_mode(o: *mut uapi16_file_object, st_mode: u32) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.set_mode(st_mode)) }
+unsafe extern "C" fn uapi16_file_object_set_mode(object: *mut uapi16_file_object, st_mode: u32) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_mode(st_mode)) }
 }
 
-/// Stores the access mode in `ret`: the permission bits with the
+/// Stores the access mode in `ret_mode`: the permission bits with the
 /// set-user-ID, the set-group-ID and the sticky bit, and no bits of a file
 /// type.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_mode(o: *const uapi16_file_object, ret: *mut u32) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid for the write of
-    // what is stored there.
+unsafe extern "C" fn uapi16_file_object_mode(object: *const uapi16_file_object, ret_mode: *mut u32) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_mode` is NULL or valid for the
+    // write of what is stored there.
     unsafe {
-        uapi16_file_object::read(o, ret, |object| {
+        uapi16_file_object::read(object, ret_mode, |object| {
             object.inode()?.mode().map(Mode::bits).ok_or_else(uapi16_error::absent)
         })
     }
@@ -5038,109 +5106,135 @@ unsafe extern "C" fn uapi16_file_object_mode(o: *const uapi16_file_object, ret: 
 /// Sets the user ID of the owner.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_uid(o: *mut uapi16_file_object, uid: u32) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.inode_mut().map(|inode| inode.set_uid(Some(uid)))) }
+unsafe extern "C" fn uapi16_file_object_set_uid(object: *mut uapi16_file_object, uid: u32) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe {
+        uapi16_file_object::change(object, |object| {
+            object.inode_mut().map(|inode| inode.set_uid(Some(uid)))
+        })
+    }
 }
 
-/// Stores the user ID of the owner in `ret`.
+/// Stores the user ID of the owner in `ret_uid`.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_uid(o: *const uapi16_file_object, ret: *mut u32) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid for the write of
-    // what is stored there.
-    unsafe { uapi16_file_object::read(o, ret, |object| object.inode()?.uid().ok_or_else(uapi16_error::absent)) }
+unsafe extern "C" fn uapi16_file_object_uid(object: *const uapi16_file_object, ret_uid: *mut u32) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_uid` is NULL or valid for the
+    // write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_uid, |object| {
+            object.inode()?.uid().ok_or_else(uapi16_error::absent)
+        })
+    }
 }
 
 /// Sets the group ID of the owner.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_gid(o: *mut uapi16_file_object, gid: u32) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.inode_mut().map(|inode| inode.set_gid(Some(gid)))) }
+unsafe extern "C" fn uapi16_file_object_set_gid(object: *mut uapi16_file_object, gid: u32) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe {
+        uapi16_file_object::change(object, |object| {
+            object.inode_mut().map(|inode| inode.set_gid(Some(gid)))
+        })
+    }
 }
 
-/// Stores the group ID of the owner in `ret`.
+/// Stores the group ID of the owner in `ret_gid`.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_gid(o: *const uapi16_file_object, ret: *mut u32) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid for the write of
-    // what is stored there.
-    unsafe { uapi16_file_object::read(o, ret, |object| object.inode()?.gid().ok_or_else(uapi16_error::absent)) }
+unsafe extern "C" fn uapi16_file_object_gid(object: *const uapi16_file_object, ret_gid: *mut u32) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_gid` is NULL or valid for the
+    // write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_gid, |object| {
+            object.inode()?.gid().ok_or_else(uapi16_error::absent)
+        })
+    }
 }
 
 /// Sets the name of the owning user.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_user_name(o: *mut uapi16_file_object, name: *const c_char) -> c_int {
+unsafe extern "C" fn uapi16_file_object_set_user_name(object: *mut uapi16_file_object, name: *const c_char) -> c_int {
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.set_user_name(name)) }
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_user_name(name)) }
 }
 
-/// Stores the name of the owning user in `ret`. The string belongs to the
-/// object.
+/// Stores the name of the owning user in `ret_user_name`. The string belongs
+/// to the object.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_user_name(o: *const uapi16_file_object, ret: *mut *const c_char) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
-    unsafe { uapi16_file_object::read(o, ret, uapi16_file_object::user_name) }
+unsafe extern "C" fn uapi16_file_object_user_name(
+    object: *const uapi16_file_object,
+    ret_user_name: *mut *const c_char,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_user_name` is NULL or valid
+    // for the write of what is stored there.
+    unsafe { uapi16_file_object::read(object, ret_user_name, uapi16_file_object::user_name) }
 }
 
 /// Sets the name of the owning group.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_group_name(o: *mut uapi16_file_object, name: *const c_char) -> c_int {
+unsafe extern "C" fn uapi16_file_object_set_group_name(object: *mut uapi16_file_object, name: *const c_char) -> c_int {
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.set_group_name(name)) }
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_group_name(name)) }
 }
 
-/// Stores the name of the owning group in `ret`. The string belongs to the
-/// object.
+/// Stores the name of the owning group in `ret_group_name`. The string belongs
+/// to the object.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_group_name(o: *const uapi16_file_object, ret: *mut *const c_char) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
-    unsafe { uapi16_file_object::read(o, ret, uapi16_file_object::group_name) }
+unsafe extern "C" fn uapi16_file_object_group_name(
+    object: *const uapi16_file_object,
+    ret_group_name: *mut *const c_char,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_group_name` is NULL or valid
+    // for the write of what is stored there.
+    unsafe { uapi16_file_object::read(object, ret_group_name, uapi16_file_object::group_name) }
 }
 
 /// Sets the modification time, in nanoseconds since 1970.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_mtime_nsec(o: *mut uapi16_file_object, nsec: u64) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
+unsafe extern "C" fn uapi16_file_object_set_mtime_nsec(object: *mut uapi16_file_object, nsec: u64) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
     unsafe {
-        uapi16_file_object::change(o, |object| {
+        uapi16_file_object::change(object, |object| {
             object.inode_mut().map(|inode| inode.set_mtime_nsec(Some(nsec)))
         })
     }
 }
 
-/// Stores the modification time in `ret`, in nanoseconds since 1970.
+/// Stores the modification time in `ret_mtime_nsec`, in nanoseconds since
+/// 1970.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_mtime_nsec(o: *const uapi16_file_object, ret: *mut u64) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid for the write of
-    // what is stored there.
+unsafe extern "C" fn uapi16_file_object_mtime_nsec(
+    object: *const uapi16_file_object,
+    ret_mtime_nsec: *mut u64,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_mtime_nsec` is NULL or valid
+    // for the write of what is stored there.
     unsafe {
-        uapi16_file_object::read(o, ret, |object| {
+        uapi16_file_object::read(object, ret_mtime_nsec, |object| {
             object.inode()?.mtime_nsec().ok_or_else(uapi16_error::absent)
         })
     }
@@ -5153,21 +5247,25 @@ unsafe extern "C" fn uapi16_file_object_mtime_nsec(o: *const uapi16_file_object,
 /// the object no longer gives it.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_size(o: *mut uapi16_file_object, size: u64) -> c_int {
+unsafe extern "C" fn uapi16_file_object_set_size(object: *mut uapi16_file_object, size: u64) -> c_int {
     let size = size_in(size);
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.file_mut().map(|file| file.set_size(size))) }
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.file_mut().map(|file| file.set_size(size))) }
 }
 
-/// Stores the size of the data in `ret`, in bytes.
+/// Stores the size of the data in `ret_size`, in bytes.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_size(o: *const uapi16_file_object, ret: *mut u64) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid for the write of
-    // what is stored there.
-    unsafe { uapi16_file_object::read(o, ret, |object| object.file()?.size().ok_or_else(uapi16_error::absent)) }
+unsafe extern "C" fn uapi16_file_object_size(object: *const uapi16_file_object, ret_size: *mut u64) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_size` is NULL or valid for the
+    // write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_size, |object| {
+            object.file()?.size().ok_or_else(uapi16_error::absent)
+        })
+    }
 }
 
 /// Sets the SHA-256 hash of the data to the one at `sha256`. A size and a
@@ -5176,34 +5274,34 @@ unsafe extern "C" fn uapi16_file_object_size(o: *const uapi16_file_object, ret: 
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_sha256(
-    o: *mut uapi16_file_object,
+    object: *mut uapi16_file_object,
     sha256: *const uapi16_sha256_digest_t,
 ) -> c_int {
     // SAFETY: by the rules of the caller `sha256` is NULL or valid for the
     // read of a hash, which is its bytes.
     let sha256 = unsafe { sha256.cast::<[u8; UAPI16_SHA256_SIZE]>().as_ref() };
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
     unsafe {
-        uapi16_file_object::change(o, |object| {
+        uapi16_file_object::change(object, |object| {
             let sha256 = Sha256::from(*sha256.ok_or_else(uapi16_error::misuse)?);
             object.file_mut().map(|file| file.set_sha256(Some(sha256)))
         })
     }
 }
 
-/// Stores the SHA-256 hash of the data in `ret`.
+/// Stores the SHA-256 hash of the data in `ret_sha256`.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_sha256(
-    o: *const uapi16_file_object,
-    ret: *mut uapi16_sha256_digest_t,
+    object: *const uapi16_file_object,
+    ret_sha256: *mut uapi16_sha256_digest_t,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid for the write of
-    // what is stored there.
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_sha256` is NULL or valid for
+    // the write of what is stored there.
     unsafe {
-        uapi16_file_object::read(o, ret.cast::<[u8; UAPI16_SHA256_SIZE]>(), |object| {
+        uapi16_file_object::read(object, ret_sha256.cast::<[u8; UAPI16_SHA256_SIZE]>(), |object| {
             object
                 .file()?
                 .sha256()
@@ -5216,39 +5314,55 @@ unsafe extern "C" fn uapi16_file_object_sha256(
 /// Sets the major number of a device node.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_major(o: *mut uapi16_file_object, major: u64) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.file_mut().map(|file| file.set_major(Some(major)))) }
+unsafe extern "C" fn uapi16_file_object_set_major(object: *mut uapi16_file_object, major: u64) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe {
+        uapi16_file_object::change(object, |object| {
+            object.file_mut().map(|file| file.set_major(Some(major)))
+        })
+    }
 }
 
-/// Stores the major number of a device node in `ret`.
+/// Stores the major number of a device node in `ret_major`.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_major(o: *const uapi16_file_object, ret: *mut u64) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid for the write of
-    // what is stored there.
-    unsafe { uapi16_file_object::read(o, ret, |object| object.file()?.major().ok_or_else(uapi16_error::absent)) }
+unsafe extern "C" fn uapi16_file_object_major(object: *const uapi16_file_object, ret_major: *mut u64) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_major` is NULL or valid for
+    // the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_major, |object| {
+            object.file()?.major().ok_or_else(uapi16_error::absent)
+        })
+    }
 }
 
 /// Sets the minor number of a device node.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_minor(o: *mut uapi16_file_object, minor: u64) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.file_mut().map(|file| file.set_minor(Some(minor)))) }
+unsafe extern "C" fn uapi16_file_object_set_minor(object: *mut uapi16_file_object, minor: u64) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe {
+        uapi16_file_object::change(object, |object| {
+            object.file_mut().map(|file| file.set_minor(Some(minor)))
+        })
+    }
 }
 
-/// Stores the minor number of a device node in `ret`.
+/// Stores the minor number of a device node in `ret_minor`.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_minor(o: *const uapi16_file_object, ret: *mut u64) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid for the write of
-    // what is stored there.
-    unsafe { uapi16_file_object::read(o, ret, |object| object.file()?.minor().ok_or_else(uapi16_error::absent)) }
+unsafe extern "C" fn uapi16_file_object_minor(object: *const uapi16_file_object, ret_minor: *mut u64) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_minor` is NULL or valid for
+    // the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_minor, |object| {
+            object.file()?.minor().ok_or_else(uapi16_error::absent)
+        })
+    }
 }
 
 /// Sets the token of the file. The objects that carry the same token are
@@ -5261,27 +5375,27 @@ unsafe extern "C" fn uapi16_file_object_minor(o: *const uapi16_file_object, ret:
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_inode_token(
-    o: *mut uapi16_file_object,
+    object: *mut uapi16_file_object,
     token: uapi16_inode_token_t,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.set_inode_token(token)) }
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_inode_token(token)) }
 }
 
-/// Stores the token of the file in `ret`. -ENODATA where the object has
-/// none: a file of no other name.
+/// Stores the token of the file in `ret_inode_token`. -ENODATA where the
+/// object has none: a file of no other name.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_inode_token(
-    o: *const uapi16_file_object,
-    ret: *mut uapi16_inode_token_t,
+    object: *const uapi16_file_object,
+    ret_inode_token: *mut uapi16_inode_token_t,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid for the write of
-    // what is stored there.
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_inode_token` is NULL or valid
+    // for the write of what is stored there.
     unsafe {
-        uapi16_file_object::read(o, ret, |object| {
+        uapi16_file_object::read(object, ret_inode_token, |object| {
             let token = object.file()?.inode_token().map(NonZeroU64::get);
             token.ok_or_else(uapi16_error::absent)
         })
@@ -5293,10 +5407,10 @@ unsafe extern "C" fn uapi16_file_object_inode_token(
 /// adds one. An object that does not list them says nothing about them.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_user_xattrs(o: *mut uapi16_file_object) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, uapi16_file_object::set_user_xattrs) }
+unsafe extern "C" fn uapi16_file_object_set_user_xattrs(object: *mut uapi16_file_object) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, uapi16_file_object::set_user_xattrs) }
 }
 
 /// Adds the extended attribute `name` of the user namespace with the `size`
@@ -5306,7 +5420,7 @@ unsafe extern "C" fn uapi16_file_object_set_user_xattrs(o: *mut uapi16_file_obje
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_add_user_xattr(
-    o: *mut uapi16_file_object,
+    object: *mut uapi16_file_object,
     name: *const c_char,
     value: *const c_void,
     size: usize,
@@ -5317,37 +5431,37 @@ unsafe extern "C" fn uapi16_file_object_add_user_xattr(
     // SAFETY: by the rules of the caller `value` is NULL or valid for the
     // read of `size` bytes, unless `size` is 0.
     let value = unsafe { Bytes::new(value, size) };
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.add_user_xattr(name, value)) }
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.add_user_xattr(name, value)) }
 }
 
 /// Stores in `ret_count` how many extended attributes of the user namespace
 /// the object lists. -ENODATA where it says nothing about them.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_user_xattrs(o: *const uapi16_file_object, ret_count: *mut usize) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret_count` is NULL or valid for the write
-    // of what is stored there.
-    unsafe { uapi16_file_object::read(o, ret_count, |object| object.user_xattrs()) }
+unsafe extern "C" fn uapi16_file_object_user_xattrs(object: *const uapi16_file_object, ret_count: *mut usize) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_count` is NULL or valid for
+    // the write of what is stored there.
+    unsafe { uapi16_file_object::read(object, ret_count, |object| object.user_xattrs()) }
 }
 
-/// Stores in `ret` the extended attribute number `i`, counting from 0 in the
-/// order of the names. An `i` that is not below the count of
+/// Stores in `ret_user_xattr` the extended attribute number `index`, counting
+/// from 0 in the order of the names. An `index` that is not below the count of
 /// uapi16_file_object_user_xattrs() fails with -EINVAL. The name and the
 /// value belong to the object and live until it is changed or freed.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_user_xattr(
-    o: *const uapi16_file_object,
-    i: usize,
-    ret: *mut uapi16_xattr_t,
+    object: *const uapi16_file_object,
+    index: usize,
+    ret_user_xattr: *mut uapi16_xattr_t,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
-    unsafe { uapi16_file_object::read(o, ret, |object| object.user_xattr(i)) }
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_user_xattr` is NULL or valid
+    // for the write of what is stored there.
+    unsafe { uapi16_file_object::read(object, ret_user_xattr, |object| object.user_xattr(index)) }
 }
 
 /// Sets whether the file is read-only: UAPI16_READ_ONLY_YES or
@@ -5356,22 +5470,29 @@ unsafe extern "C" fn uapi16_file_object_user_xattr(
 /// attribute of DOS too.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_read_only(o: *mut uapi16_file_object, read_only: ReadOnlyNumber) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.set_read_only(read_only)) }
+unsafe extern "C" fn uapi16_file_object_set_read_only(
+    object: *mut uapi16_file_object,
+    read_only: ReadOnlyNumber,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_read_only(read_only)) }
 }
 
-/// Stores in `ret` whether the file is read-only: UAPI16_READ_ONLY_NO or
-/// UAPI16_READ_ONLY_YES. -ENODATA where the object does not say.
+/// Stores in `ret_read_only` whether the file is read-only:
+/// UAPI16_READ_ONLY_NO or UAPI16_READ_ONLY_YES. -ENODATA where the object does
+/// not say.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_read_only(o: *const uapi16_file_object, ret: *mut ReadOnlyNumber) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
+unsafe extern "C" fn uapi16_file_object_read_only(
+    object: *const uapi16_file_object,
+    ret_read_only: *mut ReadOnlyNumber,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_read_only` is NULL or valid
+    // for the write of what is stored there.
     unsafe {
-        uapi16_file_object::read(o, ret, |object| {
+        uapi16_file_object::read(object, ret_read_only, |object| {
             let read_only = object.inode()?.read_only().ok_or_else(uapi16_error::absent)?;
             Ok(uapi16_read_only_t::of(Some(read_only)) as ReadOnlyNumber)
         })
@@ -5386,22 +5507,28 @@ unsafe extern "C" fn uapi16_file_object_read_only(o: *const uapi16_file_object, 
 /// taken away from the object.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_inode_flags(o: *mut uapi16_file_object, flags: uapi16_flags_t) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.set_inode_flags(flags)) }
+unsafe extern "C" fn uapi16_file_object_set_inode_flags(
+    object: *mut uapi16_file_object,
+    flags: uapi16_flags_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_inode_flags(flags)) }
 }
 
-/// Stores in `ret` the Linux inode flags the object says something about,
-/// and those of them that are set, as the bits FS_IOC_GETFLAGS gives. An
-/// object that says nothing about any flag stores 0 in both.
+/// Stores in `ret_inode_flags` the Linux inode flags the object says something
+/// about, and those of them that are set, as the bits FS_IOC_GETFLAGS gives.
+/// An object that says nothing about any flag stores 0 in both.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_inode_flags(o: *const uapi16_file_object, ret: *mut uapi16_flags_t) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
-    unsafe { uapi16_file_object::read(o, ret, uapi16_file_object::inode_flags) }
+unsafe extern "C" fn uapi16_file_object_inode_flags(
+    object: *const uapi16_file_object,
+    ret_inode_flags: *mut uapi16_flags_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_inode_flags` is NULL or valid
+    // for the write of what is stored there.
+    unsafe { uapi16_file_object::read(object, ret_inode_flags, uapi16_file_object::inode_flags) }
 }
 
 /// Sets the DOS attributes hidden, system and archive, as the bits a
@@ -5413,27 +5540,27 @@ unsafe extern "C" fn uapi16_file_object_inode_flags(o: *const uapi16_file_object
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_dos_attributes(
-    o: *mut uapi16_file_object,
+    object: *mut uapi16_file_object,
     attributes: uapi16_flags_t,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.set_dos_attributes(attributes)) }
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_dos_attributes(attributes)) }
 }
 
-/// Stores in `ret` the DOS attributes the object says something about, and
-/// those of them that are set, as the bits a directory entry of FAT has. An
-/// object that says nothing about any of them stores 0 in both.
+/// Stores in `ret_dos_attributes` the DOS attributes the object says something
+/// about, and those of them that are set, as the bits a directory entry of FAT
+/// has. An object that says nothing about any of them stores 0 in both.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_dos_attributes(
-    o: *const uapi16_file_object,
-    ret: *mut uapi16_flags_t,
+    object: *const uapi16_file_object,
+    ret_dos_attributes: *mut uapi16_flags_t,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
-    unsafe { uapi16_file_object::read(o, ret, uapi16_file_object::dos_attributes) }
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_dos_attributes` is NULL or
+    // valid for the write of what is stored there.
+    unsafe { uapi16_file_object::read(object, ret_dos_attributes, uapi16_file_object::dos_attributes) }
 }
 
 /// Sets the target of a symbolic link: the `size` bytes at `target`, which
@@ -5444,16 +5571,16 @@ unsafe extern "C" fn uapi16_file_object_dos_attributes(
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_target(
-    o: *mut uapi16_file_object,
+    object: *mut uapi16_file_object,
     target: *const c_void,
     size: usize,
 ) -> c_int {
     // SAFETY: by the rules of the caller `target` is NULL or valid for the
     // read of `size` bytes, unless `size` is 0.
     let target = unsafe { Bytes::new(target, size) };
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.set_target(target)) }
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_target(target)) }
 }
 
 /// Sets where the data of the file can be taken from: the `count` contents
@@ -5471,7 +5598,7 @@ unsafe extern "C" fn uapi16_file_object_set_target(
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_contents(
-    o: *mut uapi16_file_object,
+    object: *mut uapi16_file_object,
     contents: *const *mut uapi16_contents_object,
     count: usize,
 ) -> c_int {
@@ -5480,9 +5607,9 @@ unsafe extern "C" fn uapi16_file_object_set_contents(
     // `count` pointers that do not change during the call, and each of them
     // is NULL or an object that nothing changes during the call.
     let contents = unsafe { uapi16_contents_object::list(contents, count) };
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.set_contents(&contents?)) }
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_contents(&contents?)) }
 }
 
 /// Stores in `ret_count` how many contents objects the object has. A regular
@@ -5490,60 +5617,60 @@ unsafe extern "C" fn uapi16_file_object_set_contents(
 /// manifest.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_contents(o: *const uapi16_file_object, ret_count: *mut usize) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret_count` is NULL or valid for the write
-    // of what is stored there.
-    unsafe { uapi16_file_object::read(o, ret_count, uapi16_file_object::contents_count) }
+unsafe extern "C" fn uapi16_file_object_contents(object: *const uapi16_file_object, ret_count: *mut usize) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_count` is NULL or valid for
+    // the write of what is stored there.
+    unsafe { uapi16_file_object::read(object, ret_count, uapi16_file_object::contents_count) }
 }
 
-/// Makes a copy of contents object number `i` of `o`, counting from 0 in
-/// their order, and stores it in `ret`. A change of the copy does not
-/// change `o`. An `i` that is not below the count of
+/// Makes a copy of contents object number `index` of `object`, counting from 0
+/// in their order, and stores it in `ret_contents`. A change of the copy does
+/// not change `object`. An `index` that is not below the count of
 /// uapi16_file_object_contents() fails with -EINVAL.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_contents_object(
-    o: *const uapi16_file_object,
-    i: usize,
-    ret: *mut *mut uapi16_contents_object,
+    object: *const uapi16_file_object,
+    index: usize,
+    ret_contents: *mut *mut uapi16_contents_object,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing changes during the call.
-    let object = unsafe { o.as_ref() };
+    let object = unsafe { object.as_ref() };
     let made = match object {
-        Some(object) if !ret.is_null() => object.contents_object(i),
+        Some(object) if !ret_contents.is_null() => object.contents_object(index),
         _ => Err(uapi16_error::misuse()),
     };
-    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
-    // write of a pointer.
-    unsafe { uapi16_contents_object::returned(made, ret, ErrorPlace::NONE) }
+    // SAFETY: by the rules of the caller `ret_contents` is NULL or valid for
+    // the write of a pointer.
+    unsafe { uapi16_contents_object::returned(made, ret_contents, ErrorPlace::NONE) }
 }
 
-/// Stores in `ret` where the data of the file is: the bytes of a regular
-/// file or the target of a symbolic link. Only a contents object without an
-/// encoding and without a URL counts. Of those, the first with a literal is
-/// taken, wherever it is, and otherwise the first that names a file next to
-/// the manifest, or no place, which is the file of the object's own name. A
-/// regular file without contents objects has its data in the file of its
-/// own name. UAPI16_DATA_LOCATION_NONE for an object without data.
+/// Stores in `ret_data_location` where the data of the file is: the bytes of a
+/// regular file or the target of a symbolic link. Only a contents object
+/// without an encoding and without a URL counts. Of those, the first with a
+/// literal is taken, wherever it is, and otherwise the first that names a file
+/// next to the manifest, or no place, which is the file of the object's own
+/// name. A regular file without contents objects has its data in the file of
+/// its own name. UAPI16_DATA_LOCATION_NONE for an object without data.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_data_location(
-    o: *const uapi16_file_object,
-    ret: *mut DataLocationNumber,
+    object: *const uapi16_file_object,
+    ret_data_location: *mut DataLocationNumber,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_data_location` is NULL or
+    // valid for the write of what is stored there.
     unsafe {
-        uapi16_file_object::read(o, ret, |object| {
+        uapi16_file_object::read(object, ret_data_location, |object| {
             object.data_location().map(|location| location as DataLocationNumber)
         })
     }
 }
 
-/// Stores the data of the file in `ret` where the manifest carries it
+/// Stores the data of the file in `ret_literal` where the manifest carries it
 /// itself, such as the target of a symbolic link, and its size in
 /// `ret_size`. Where the object gives a size, the data is that many bytes.
 /// No NUL ends the bytes. -ENODATA where the data is not in the manifest.
@@ -5551,51 +5678,57 @@ unsafe extern "C" fn uapi16_file_object_data_location(
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_literal(
-    o: *const uapi16_file_object,
-    ret: *mut *const c_void,
+    object: *const uapi16_file_object,
+    ret_literal: *mut *const c_void,
     ret_size: *mut usize,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
-    // nothing changes during the call, and each of `ret` and `ret_size` is
-    // NULL or valid for the write of what is stored there.
-    unsafe { uapi16_file_object::read_bytes(o, ret, ret_size, uapi16_file_object::literal) }
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and each of `ret_literal` and
+    // `ret_size` is NULL or valid for the write of what is stored there.
+    unsafe { uapi16_file_object::read_bytes(object, ret_literal, ret_size, uapi16_file_object::literal) }
 }
 
 /// Sets the label of the file system. Only the root has one.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_fs_label(o: *mut uapi16_file_object, label: *const c_char) -> c_int {
+unsafe extern "C" fn uapi16_file_object_set_fs_label(object: *mut uapi16_file_object, label: *const c_char) -> c_int {
     // SAFETY: by the rules of the caller `label` is NULL or a string that
     // does not change during the call.
     let label = unsafe { Text::new(label) };
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.set_fs_label(label)) }
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_fs_label(label)) }
 }
 
-/// Stores the label of the file system in `ret`. The string belongs to the
-/// object.
+/// Stores the label of the file system in `ret_fs_label`. The string belongs
+/// to the object.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_fs_label(o: *const uapi16_file_object, ret: *mut *const c_char) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
-    unsafe { uapi16_file_object::read(o, ret, uapi16_file_object::fs_label) }
+unsafe extern "C" fn uapi16_file_object_fs_label(
+    object: *const uapi16_file_object,
+    ret_fs_label: *mut *const c_char,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_fs_label` is NULL or valid for
+    // the write of what is stored there.
+    unsafe { uapi16_file_object::read(object, ret_fs_label, uapi16_file_object::fs_label) }
 }
 
 /// Sets the UUID of the file system to the one at `uuid`. Only the root has
 /// one.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_fs_uuid(o: *mut uapi16_file_object, uuid: *const uapi16_uuid_t) -> c_int {
+unsafe extern "C" fn uapi16_file_object_set_fs_uuid(
+    object: *mut uapi16_file_object,
+    uuid: *const uapi16_uuid_t,
+) -> c_int {
     // SAFETY: by the rules of the caller `uuid` is NULL or valid for the
     // read of a UUID, which is its bytes.
     let uuid = unsafe { uuid.cast::<[u8; UAPI16_UUID_SIZE]>().as_ref() };
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
     unsafe {
-        uapi16_file_object::change(o, |object| {
+        uapi16_file_object::change(object, |object| {
             let uuid = Uuid::new(*uuid.ok_or_else(uapi16_error::misuse)?);
             object
                 .file_system_mut()
@@ -5604,15 +5737,18 @@ unsafe extern "C" fn uapi16_file_object_set_fs_uuid(o: *mut uapi16_file_object, 
     }
 }
 
-/// Stores the UUID of the file system in `ret`.
+/// Stores the UUID of the file system in `ret_fs_uuid`.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_fs_uuid(o: *const uapi16_file_object, ret: *mut uapi16_uuid_t) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid for the write of
-    // what is stored there.
+unsafe extern "C" fn uapi16_file_object_fs_uuid(
+    object: *const uapi16_file_object,
+    ret_fs_uuid: *mut uapi16_uuid_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_fs_uuid` is NULL or valid for
+    // the write of what is stored there.
     unsafe {
-        uapi16_file_object::read(o, ret.cast::<[u8; UAPI16_UUID_SIZE]>(), |object| {
+        uapi16_file_object::read(object, ret_fs_uuid.cast::<[u8; UAPI16_UUID_SIZE]>(), |object| {
             object
                 .file_system()?
                 .uuid()
@@ -5626,11 +5762,11 @@ unsafe extern "C" fn uapi16_file_object_fs_uuid(o: *const uapi16_file_object, re
 /// root has one.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_fat_serial(o: *mut uapi16_file_object, serial: u32) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
+unsafe extern "C" fn uapi16_file_object_set_fat_serial(object: *mut uapi16_file_object, serial: u32) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
     unsafe {
-        uapi16_file_object::change(o, |object| {
+        uapi16_file_object::change(object, |object| {
             object
                 .file_system_mut()
                 .map(|file_system| file_system.set_fat_serial(Some(FatSerial::new(serial))))
@@ -5638,15 +5774,19 @@ unsafe extern "C" fn uapi16_file_object_set_fat_serial(o: *mut uapi16_file_objec
     }
 }
 
-/// Stores the volume serial number of a FAT or exFAT file system in `ret`.
+/// Stores the volume serial number of a FAT or exFAT file system in
+/// `ret_fat_serial`.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_fat_serial(o: *const uapi16_file_object, ret: *mut u32) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // changes during the call, and `ret` is NULL or valid for the write of
-    // what is stored there.
+unsafe extern "C" fn uapi16_file_object_fat_serial(
+    object: *const uapi16_file_object,
+    ret_fat_serial: *mut u32,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_fat_serial` is NULL or valid
+    // for the write of what is stored there.
     unsafe {
-        uapi16_file_object::read(o, ret, |object| {
+        uapi16_file_object::read(object, ret_fat_serial, |object| {
             object
                 .file_system()?
                 .fat_serial()
@@ -5662,57 +5802,57 @@ unsafe extern "C" fn uapi16_file_object_fat_serial(o: *const uapi16_file_object,
 /// feature, and for NULL.
 #[no_mangle]
 unsafe extern "C" fn uapi16_file_object_has_stated_feature(
-    o: *const uapi16_file_object,
+    object: *const uapi16_file_object,
     feature: FeatureNumber,
 ) -> bool {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing changes during the call.
-    let object = unsafe { o.as_ref() };
+    let object = unsafe { object.as_ref() };
     object.is_some_and(|object| object.stated_features().has_number(feature))
 }
 
-/// Stores the features whose fields the object has in `ret`, as
-/// uapi16_file_object_has_stated_feature() counts them.
+/// Stores the features whose fields the object has in `ret_stated_features`,
+/// as uapi16_file_object_has_stated_feature() counts them.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_stated_features(
-    o: *const uapi16_file_object,
-    ret: *mut uapi16_features_t,
+    object: *const uapi16_file_object,
+    ret_stated_features: *mut uapi16_features_t,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing changes during the call.
-    let object = unsafe { o.as_ref() };
-    // SAFETY: by the rules of the caller `ret` is NULL or a set that nothing
-    // else uses during the call.
-    let ret = unsafe { SetWordsMut::new(ret) };
+    let object = unsafe { object.as_ref() };
+    // SAFETY: by the rules of the caller `ret_stated_features` is NULL or a
+    // set that nothing else uses during the call.
+    let ret_stated_features = unsafe { SetWordsMut::new(ret_stated_features) };
     let stored = object.ok_or_else(uapi16_error::misuse).and_then(|object| {
-        let mut ret = ret?;
+        let mut ret_stated_features = ret_stated_features?;
         object.process.check()?;
-        ret.fill(object.stated_features());
+        ret_stated_features.fill(object.stated_features());
         Ok(())
     });
     ErrorPlace::NONE.returned(stored)
 }
 
-/// Takes away the fields of every feature that is not in the set `s`. So a
-/// caller sets all it knows of a file and keeps what its manifest records.
-/// The name, the type and what belongs to no feature stay. The target of a
-/// symbolic link goes without UAPI16_FEATURE_SYMLINK. The contents objects
-/// of a regular file belong to no feature, and stay. An object whose data
-/// starts at an offset in a file reaches to the end of it once its size
+/// Takes away the fields of every feature that is not in the set `features`.
+/// So a caller sets all it knows of a file and keeps what its manifest
+/// records. The name, the type and what belongs to no feature stay. The target
+/// of a symbolic link goes without UAPI16_FEATURE_SYMLINK. The contents
+/// objects of a regular file belong to no feature, and stay. An object whose
+/// data starts at an offset in a file reaches to the end of it once its size
 /// goes, and a hash that stays no longer fits.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_retain_features(
-    o: *mut uapi16_file_object,
-    s: *const uapi16_features_t,
+    object: *mut uapi16_file_object,
+    features: *const uapi16_features_t,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `s` is NULL or a set that does not
-    // change during the call.
-    let features = unsafe { SetWords::new(s) }.and_then(SetWords::features);
-    // SAFETY: by the rules of the caller `o` is NULL or an object that nothing
-    // else uses during the call.
-    unsafe { uapi16_file_object::change(o, |object| object.retain_features(features?)) }
+    // SAFETY: by the rules of the caller `features` is NULL or a set that does
+    // not change during the call.
+    let features = unsafe { SetWords::new(features) }.and_then(SetWords::features);
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.retain_features(features?)) }
 }
 
 /// Checks that the object may be used at the time `now_usec`, in
@@ -5723,34 +5863,34 @@ unsafe extern "C" fn uapi16_file_object_retain_features(
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_check_validity(
-    o: *const uapi16_file_object,
+    object: *const uapi16_file_object,
     now_usec: u64,
-    reterr: *mut *mut uapi16_error,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing changes during the call.
-    let object = unsafe { o.as_ref() };
+    let object = unsafe { object.as_ref() };
     let checked = match object {
-        Some(object) if reterr.is_clear() => object.check_validity(now_usec),
+        Some(object) if reterr_error.is_clear() => object.check_validity(now_usec),
         _ => Err(uapi16_error::misuse()),
     };
-    reterr.returned(checked)
+    reterr_error.returned(checked)
 }
 
 impl uapi16_contents_object {
     /// What a setter of a size, a hash or the offset returns that stores
-    /// `set` of what it is given in the contents object `c` points to.
+    /// `set` of what it is given in the contents object `contents` points to.
     ///
     /// # Safety
     ///
     /// As for [`Object::change`].
-    unsafe fn put(c: *mut uapi16_contents_object, set: impl FnOnce(&mut ContentsObject)) -> c_int {
-        // SAFETY: `c` is NULL or an object that nothing else uses during the
-        // call, as the caller says.
-        unsafe { uapi16_contents_object::change(c, |object| object.contents_mut().map(set)) }
+    unsafe fn put(contents: *mut uapi16_contents_object, set: impl FnOnce(&mut ContentsObject)) -> c_int {
+        // SAFETY: `contents` is NULL or an object that nothing else uses
+        // during the call, as the caller says.
+        unsafe { uapi16_contents_object::change(contents, |object| object.contents_mut().map(set)) }
     }
 
     /// A hash as a setter takes it: the one at `sha256`, where NULL is
@@ -5768,27 +5908,27 @@ impl uapi16_contents_object {
 }
 
 /// Makes a contents object that names no place and says nothing else, and
-/// stores it in `ret`: the data is in the file of the file object's own name
-/// next to the manifest, from its start, as it is stored.
+/// stores it in `ret_contents`: the data is in the file of the file object's
+/// own name next to the manifest, from its start, as it is stored.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_contents_object_new(ret: *mut *mut uapi16_contents_object) -> c_int {
-    let made = if ret.is_null() {
+unsafe extern "C" fn uapi16_contents_object_new(ret_contents: *mut *mut uapi16_contents_object) -> c_int {
+    let made = if ret_contents.is_null() {
         Err(uapi16_error::misuse())
     } else {
         Ok(uapi16_contents_object::of(ContentsObject::default()))
     };
-    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
-    // write of a pointer.
-    unsafe { uapi16_contents_object::returned(made, ret, ErrorPlace::NONE) }
+    // SAFETY: by the rules of the caller `ret_contents` is NULL or valid for
+    // the write of a pointer.
+    unsafe { uapi16_contents_object::returned(made, ret_contents, ErrorPlace::NONE) }
 }
 
 /// Frees a contents object. NULL is fine. Returns NULL.
 #[no_mangle]
-unsafe extern "C" fn uapi16_contents_object_free(c: *mut uapi16_contents_object) -> *mut uapi16_contents_object {
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
+unsafe extern "C" fn uapi16_contents_object_free(contents: *mut uapi16_contents_object) -> *mut uapi16_contents_object {
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing uses any more.
-    unsafe { uapi16_contents_object::free(c) }
+    unsafe { uapi16_contents_object::free(contents) }
 }
 
 /// Says that the data is in the file `file` next to the manifest, in place
@@ -5806,59 +5946,68 @@ unsafe extern "C" fn uapi16_contents_object_free(c: *mut uapi16_contents_object)
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_set_file(
-    c: *mut uapi16_contents_object,
+    contents: *mut uapi16_contents_object,
     file: *const c_char,
-    reterr: *mut *mut uapi16_error,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
-    let object = unsafe { c.as_mut() };
+    let object = unsafe { contents.as_mut() };
     // SAFETY: by the rules of the caller `file` is NULL or a string that
     // does not change during the call.
     let file = unsafe { Text::new(file) };
     let set = match object {
-        Some(object) if reterr.is_clear() => object.set_file(file),
+        Some(object) if reterr_error.is_clear() => object.set_file(file),
         _ => Err(uapi16_error::misuse()),
     };
-    reterr.returned(set)
+    reterr_error.returned(set)
 }
 
-/// Stores the file next to the manifest that the data is in in `ret`.
+/// Stores the file next to the manifest that the data is in in `ret_file`.
 /// -ENODATA where the object names none. The string belongs to the object.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_contents_object_file(c: *const uapi16_contents_object, ret: *mut *const c_char) -> c_int {
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
+unsafe extern "C" fn uapi16_contents_object_file(
+    contents: *const uapi16_contents_object,
+    ret_file: *mut *const c_char,
+) -> c_int {
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
+    // nothing changes during the call, and `ret_file` is NULL or valid for the
     // write of what is stored there.
-    unsafe { uapi16_contents_object::read(c, ret, uapi16_contents_object::file) }
+    unsafe { uapi16_contents_object::read(contents, ret_file, uapi16_contents_object::file) }
 }
 
 /// Says that the data is at the URL `url`, in place of the place the object
 /// named. A writer takes http and https URLs.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_contents_object_set_url(c: *mut uapi16_contents_object, url: *const c_char) -> c_int {
+unsafe extern "C" fn uapi16_contents_object_set_url(
+    contents: *mut uapi16_contents_object,
+    url: *const c_char,
+) -> c_int {
     // SAFETY: by the rules of the caller `url` is NULL or a string that does
     // not change during the call.
     let url = unsafe { Text::new(url) };
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_contents_object::change(c, |object| object.set_url(url)) }
+    unsafe { uapi16_contents_object::change(contents, |object| object.set_url(url)) }
 }
 
-/// Stores the URL the data is at in `ret`. -ENODATA where the object names
+/// Stores the URL the data is at in `ret_url`. -ENODATA where the object names
 /// none. The string belongs to the object.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_contents_object_url(c: *const uapi16_contents_object, ret: *mut *const c_char) -> c_int {
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
+unsafe extern "C" fn uapi16_contents_object_url(
+    contents: *const uapi16_contents_object,
+    ret_url: *mut *const c_char,
+) -> c_int {
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
+    // nothing changes during the call, and `ret_url` is NULL or valid for the
     // write of what is stored there.
-    unsafe { uapi16_contents_object::read(c, ret, uapi16_contents_object::url) }
+    unsafe { uapi16_contents_object::read(contents, ret_url, uapi16_contents_object::url) }
 }
 
 /// Says that the data is the `size` bytes at `data`, which the manifest
@@ -5867,32 +6016,32 @@ unsafe extern "C" fn uapi16_contents_object_url(c: *const uapi16_contents_object
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_set_literal(
-    c: *mut uapi16_contents_object,
+    contents: *mut uapi16_contents_object,
     data: *const c_void,
     size: usize,
 ) -> c_int {
     // SAFETY: by the rules of the caller `data` is NULL or valid for the read
     // of `size` bytes, unless `size` is 0.
     let data = unsafe { Bytes::new(data, size) };
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_contents_object::change(c, |object| object.set_literal(data)) }
+    unsafe { uapi16_contents_object::change(contents, |object| object.set_literal(data)) }
 }
 
-/// Stores the data that the manifest carries itself in `ret`, and its size
-/// in `ret_size`. No NUL ends the bytes. -ENODATA where the object names no
-/// literal. The bytes belong to the object.
+/// Stores the data that the manifest carries itself in `ret_literal`, and its
+/// size in `ret_size`. No NUL ends the bytes. -ENODATA where the object names
+/// no literal. The bytes belong to the object.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_literal(
-    c: *const uapi16_contents_object,
-    ret: *mut *const c_void,
+    contents: *const uapi16_contents_object,
+    ret_literal: *mut *const c_void,
     ret_size: *mut usize,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
-    // nothing changes during the call, and each of `ret` and `ret_size` is
-    // NULL or valid for the write of what is stored there.
-    unsafe { uapi16_contents_object::read_bytes(c, ret, ret_size, uapi16_contents_object::literal) }
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
+    // nothing changes during the call, and each of `ret_literal` and
+    // `ret_size` is NULL or valid for the write of what is stored there.
+    unsafe { uapi16_contents_object::read_bytes(contents, ret_literal, ret_size, uapi16_contents_object::literal) }
 }
 
 /// Sets the encoding the data is stored in, an HTTP content coding such as
@@ -5902,51 +6051,58 @@ unsafe extern "C" fn uapi16_contents_object_literal(
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_set_encoding(
-    c: *mut uapi16_contents_object,
+    contents: *mut uapi16_contents_object,
     encoding: *const c_char,
 ) -> c_int {
     // SAFETY: by the rules of the caller `encoding` is NULL or a string that
     // does not change during the call.
     let encoding = unsafe { Text::new(encoding) };
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_contents_object::change(c, |object| object.set_encoding(encoding)) }
+    unsafe { uapi16_contents_object::change(contents, |object| object.set_encoding(encoding)) }
 }
 
-/// Stores the encoding the data is stored in in `ret`. -ENODATA where it is
-/// stored as it is. The string belongs to the object.
+/// Stores the encoding the data is stored in in `ret_encoding`. -ENODATA where
+/// it is stored as it is. The string belongs to the object.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_encoding(
-    c: *const uapi16_contents_object,
-    ret: *mut *const c_char,
+    contents: *const uapi16_contents_object,
+    ret_encoding: *mut *const c_char,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
-    unsafe { uapi16_contents_object::read(c, ret, uapi16_contents_object::encoding) }
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
+    // nothing changes during the call, and `ret_encoding` is NULL or valid for
+    // the write of what is stored there.
+    unsafe { uapi16_contents_object::read(contents, ret_encoding, uapi16_contents_object::encoding) }
 }
 
 /// Sets the size of the data as it is stored, in bytes. UAPI16_SIZE_NONE
 /// takes it away.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_contents_object_set_encoded_size(c: *mut uapi16_contents_object, size: u64) -> c_int {
+unsafe extern "C" fn uapi16_contents_object_set_encoded_size(
+    contents: *mut uapi16_contents_object,
+    size: u64,
+) -> c_int {
     let size = size_in(size);
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_contents_object::put(c, |contents| contents.set_encoded_size(size)) }
+    unsafe { uapi16_contents_object::put(contents, |contents| contents.set_encoded_size(size)) }
 }
 
-/// Stores the size of the data as it is stored in `ret`, in bytes.
+/// Stores the size of the data as it is stored in `ret_encoded_size`, in
+/// bytes.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_contents_object_encoded_size(c: *const uapi16_contents_object, ret: *mut u64) -> c_int {
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
+unsafe extern "C" fn uapi16_contents_object_encoded_size(
+    contents: *const uapi16_contents_object,
+    ret_encoded_size: *mut u64,
+) -> c_int {
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
+    // nothing changes during the call, and `ret_encoded_size` is NULL or valid
+    // for the write of what is stored there.
     unsafe {
-        uapi16_contents_object::read(c, ret, |object| {
+        uapi16_contents_object::read(contents, ret_encoded_size, |object| {
             object.contents()?.encoded_size().ok_or_else(uapi16_error::absent)
         })
     }
@@ -5957,32 +6113,37 @@ unsafe extern "C" fn uapi16_contents_object_encoded_size(c: *const uapi16_conten
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_set_encoded_sha256(
-    c: *mut uapi16_contents_object,
+    contents: *mut uapi16_contents_object,
     sha256: *const uapi16_sha256_digest_t,
 ) -> c_int {
     // SAFETY: by the rules of the caller `sha256` is NULL or valid for the
     // read of a hash.
     let sha256 = unsafe { uapi16_contents_object::sha256_in(sha256) };
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_contents_object::put(c, |contents| contents.set_encoded_sha256(sha256)) }
+    unsafe { uapi16_contents_object::put(contents, |contents| contents.set_encoded_sha256(sha256)) }
 }
 
-/// Stores the SHA-256 hash of the data as it is stored in `ret`.
+/// Stores the SHA-256 hash of the data as it is stored in
+/// `ret_encoded_sha256`.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_encoded_sha256(
-    c: *const uapi16_contents_object,
-    ret: *mut uapi16_sha256_digest_t,
+    contents: *const uapi16_contents_object,
+    ret_encoded_sha256: *mut uapi16_sha256_digest_t,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
+    // nothing changes during the call, and `ret_encoded_sha256` is NULL or
+    // valid for the write of what is stored there.
     unsafe {
-        uapi16_contents_object::read(c, ret.cast::<[u8; UAPI16_SHA256_SIZE]>(), |object| {
-            let sha256 = object.contents()?.encoded_sha256();
-            sha256.map(<[u8; Sha256::SIZE]>::from).ok_or_else(uapi16_error::absent)
-        })
+        uapi16_contents_object::read(
+            contents,
+            ret_encoded_sha256.cast::<[u8; UAPI16_SHA256_SIZE]>(),
+            |object| {
+                let sha256 = object.contents()?.encoded_sha256();
+                sha256.map(<[u8; Sha256::SIZE]>::from).ok_or_else(uapi16_error::absent)
+            },
+        )
     }
 }
 
@@ -5990,22 +6151,29 @@ unsafe extern "C" fn uapi16_contents_object_encoded_sha256(
 /// object can be a part of it. UAPI16_SIZE_NONE takes it away.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_contents_object_set_original_size(c: *mut uapi16_contents_object, size: u64) -> c_int {
+unsafe extern "C" fn uapi16_contents_object_set_original_size(
+    contents: *mut uapi16_contents_object,
+    size: u64,
+) -> c_int {
     let size = size_in(size);
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_contents_object::put(c, |contents| contents.set_original_size(size)) }
+    unsafe { uapi16_contents_object::put(contents, |contents| contents.set_original_size(size)) }
 }
 
-/// Stores the size of all of the decoded data in `ret`, in bytes.
+/// Stores the size of all of the decoded data in `ret_original_size`, in
+/// bytes.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_contents_object_original_size(c: *const uapi16_contents_object, ret: *mut u64) -> c_int {
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
+unsafe extern "C" fn uapi16_contents_object_original_size(
+    contents: *const uapi16_contents_object,
+    ret_original_size: *mut u64,
+) -> c_int {
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
+    // nothing changes during the call, and `ret_original_size` is NULL or
+    // valid for the write of what is stored there.
     unsafe {
-        uapi16_contents_object::read(c, ret, |object| {
+        uapi16_contents_object::read(contents, ret_original_size, |object| {
             object.contents()?.original_size().ok_or_else(uapi16_error::absent)
         })
     }
@@ -6016,32 +6184,37 @@ unsafe extern "C" fn uapi16_contents_object_original_size(c: *const uapi16_conte
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_set_original_sha256(
-    c: *mut uapi16_contents_object,
+    contents: *mut uapi16_contents_object,
     sha256: *const uapi16_sha256_digest_t,
 ) -> c_int {
     // SAFETY: by the rules of the caller `sha256` is NULL or valid for the
     // read of a hash.
     let sha256 = unsafe { uapi16_contents_object::sha256_in(sha256) };
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_contents_object::put(c, |contents| contents.set_original_sha256(sha256)) }
+    unsafe { uapi16_contents_object::put(contents, |contents| contents.set_original_sha256(sha256)) }
 }
 
-/// Stores the SHA-256 hash of all of the decoded data in `ret`.
+/// Stores the SHA-256 hash of all of the decoded data in
+/// `ret_original_sha256`.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_original_sha256(
-    c: *const uapi16_contents_object,
-    ret: *mut uapi16_sha256_digest_t,
+    contents: *const uapi16_contents_object,
+    ret_original_sha256: *mut uapi16_sha256_digest_t,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
+    // nothing changes during the call, and `ret_original_sha256` is NULL or
+    // valid for the write of what is stored there.
     unsafe {
-        uapi16_contents_object::read(c, ret.cast::<[u8; UAPI16_SHA256_SIZE]>(), |object| {
-            let sha256 = object.contents()?.original_sha256();
-            sha256.map(<[u8; Sha256::SIZE]>::from).ok_or_else(uapi16_error::absent)
-        })
+        uapi16_contents_object::read(
+            contents,
+            ret_original_sha256.cast::<[u8; UAPI16_SHA256_SIZE]>(),
+            |object| {
+                let sha256 = object.contents()?.original_sha256();
+                sha256.map(<[u8; Sha256::SIZE]>::from).ok_or_else(uapi16_error::absent)
+            },
+        )
     }
 }
 
@@ -6050,21 +6223,24 @@ unsafe extern "C" fn uapi16_contents_object_original_sha256(
 /// offset.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_contents_object_set_offset(c: *mut uapi16_contents_object, offset: u64) -> c_int {
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
+unsafe extern "C" fn uapi16_contents_object_set_offset(contents: *mut uapi16_contents_object, offset: u64) -> c_int {
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_contents_object::put(c, |contents| contents.set_offset(offset)) }
+    unsafe { uapi16_contents_object::put(contents, |contents| contents.set_offset(offset)) }
 }
 
 /// Stores where the data of the file object starts in the decoded data in
-/// `ret`.
+/// `ret_offset`.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_contents_object_offset(c: *const uapi16_contents_object, ret: *mut u64) -> c_int {
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
-    unsafe { uapi16_contents_object::read(c, ret, |object| Ok(object.contents()?.offset())) }
+unsafe extern "C" fn uapi16_contents_object_offset(
+    contents: *const uapi16_contents_object,
+    ret_offset: *mut u64,
+) -> c_int {
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
+    // nothing changes during the call, and `ret_offset` is NULL or valid for
+    // the write of what is stored there.
+    unsafe { uapi16_contents_object::read(contents, ret_offset, |object| Ok(object.contents()?.offset())) }
 }
 
 /// Takes the header fields of the HTTP requests for the data away: the
@@ -6072,10 +6248,10 @@ unsafe extern "C" fn uapi16_contents_object_offset(c: *const uapi16_contents_obj
 /// one.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_contents_object_set_http_headers(c: *mut uapi16_contents_object) -> c_int {
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
+unsafe extern "C" fn uapi16_contents_object_set_http_headers(contents: *mut uapi16_contents_object) -> c_int {
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_contents_object::change(c, uapi16_contents_object::set_http_headers) }
+    unsafe { uapi16_contents_object::change(contents, uapi16_contents_object::set_http_headers) }
 }
 
 /// Adds the header field `name` with the value `value` to the HTTP requests
@@ -6087,16 +6263,16 @@ unsafe extern "C" fn uapi16_contents_object_set_http_headers(c: *mut uapi16_cont
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_add_http_header(
-    c: *mut uapi16_contents_object,
+    contents: *mut uapi16_contents_object,
     name: *const c_char,
     value: *const c_char,
 ) -> c_int {
     // SAFETY: by the rules of the caller `name` and `value` are NULL or
     // strings that do not change during the call.
     let (name, value) = unsafe { (Text::new(name), Text::new(value)) };
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_contents_object::change(c, |object| object.add_http_header(name, value)) }
+    unsafe { uapi16_contents_object::change(contents, |object| object.add_http_header(name, value)) }
 }
 
 /// Stores in `ret_count` how many header fields the object has for the HTTP
@@ -6104,34 +6280,34 @@ unsafe extern "C" fn uapi16_contents_object_add_http_header(
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_http_headers(
-    c: *const uapi16_contents_object,
+    contents: *const uapi16_contents_object,
     ret_count: *mut usize,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing changes during the call, and `ret_count` is NULL or valid for
     // the write of what is stored there.
-    unsafe { uapi16_contents_object::read(c, ret_count, uapi16_contents_object::http_headers) }
+    unsafe { uapi16_contents_object::read(contents, ret_count, uapi16_contents_object::http_headers) }
 }
 
-/// Stores in `ret` header field number `i`, counting from 0 in their order.
-/// An `i` that is not below the count of
+/// Stores in `ret_http_header` header field number `index`, counting from 0 in
+/// their order. An `index` that is not below the count of
 /// uapi16_contents_object_http_headers() fails with -EINVAL. The strings
 /// belong to the object and live until it is changed or freed.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_http_header(
-    c: *const uapi16_contents_object,
-    i: usize,
-    ret: *mut uapi16_http_header_t,
+    contents: *const uapi16_contents_object,
+    index: usize,
+    ret_http_header: *mut uapi16_http_header_t,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
-    // nothing changes during the call, and `ret` is NULL or valid for the
-    // write of what is stored there.
-    unsafe { uapi16_contents_object::read(c, ret, |object| object.http_header(i)) }
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
+    // nothing changes during the call, and `ret_http_header` is NULL or valid
+    // for the write of what is stored there.
+    unsafe { uapi16_contents_object::read(contents, ret_http_header, |object| object.http_header(index)) }
 }
 
 /// Makes a directory from the descriptor `dir_fd`, which may be opened with
-/// O_PATH, and stores it in `ret`. `flags` is a set of
+/// O_PATH, and stores it in `ret_directory`. `flags` is a set of
 /// uapi16_directory_flag_t. The directory borrows `dir_fd` until it is
 /// freed: the caller keeps it open until then, and closes it itself.
 #[no_mangle]
@@ -6139,28 +6315,28 @@ unsafe extern "C" fn uapi16_contents_object_http_header(
 unsafe extern "C" fn uapi16_directory_new(
     dir_fd: c_int,
     flags: uapi16_directory_flags_t,
-    ret: *mut *mut uapi16_directory,
-    reterr: *mut *mut uapi16_error,
+    ret_directory: *mut *mut uapi16_directory,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
     // SAFETY: by the rules of the caller `dir_fd` is one of its descriptors
     // unless it is negative.
     let dir = unsafe { Descriptor::new(dir_fd) };
-    let made = if !ret.is_null() && reterr.is_clear() {
+    let made = if !ret_directory.is_null() && reterr_error.is_clear() {
         // SAFETY: by the rules of the caller `dir_fd` stays open until the
         // directory is freed, which is when it is dropped.
         unsafe { uapi16_directory::new(dir, flags) }
     } else {
         Err(uapi16_error::misuse())
     };
-    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
-    // write of a pointer.
-    unsafe { uapi16_directory::returned(made, ret, reterr) }
+    // SAFETY: by the rules of the caller `ret_directory` is NULL or valid for
+    // the write of a pointer.
+    unsafe { uapi16_directory::returned(made, ret_directory, reterr_error) }
 }
 
-/// Opens the file the data of `o` is in, for reading, and stores a new
+/// Opens the file the data of `object` is in, for reading, and stores a new
 /// descriptor in `ret_fd`, which the caller closes. The descriptor is open
 /// for reading, and blocks as a regular file does. Where the data starts in
 /// the file is stored in `ret_offset`. Both `ret_fd` and `ret_offset` are
@@ -6183,25 +6359,25 @@ unsafe extern "C" fn uapi16_directory_new(
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_directory_open_data(
-    d: *const uapi16_directory,
-    o: *const uapi16_file_object,
+    directory: *const uapi16_directory,
+    object: *const uapi16_file_object,
     ret_fd: *mut c_int,
     ret_offset: *mut u64,
-    reterr: *mut *mut uapi16_error,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `d` and `o` are NULL or objects
-    // that nothing changes during the call.
-    let (directory, object) = unsafe { (d.as_ref(), o.as_ref()) };
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `directory` and `object` are NULL or
+    // objects that nothing changes during the call.
+    let (directory, object) = unsafe { (directory.as_ref(), object.as_ref()) };
     // SAFETY: by the rules of the caller `ret_fd` and `ret_offset` are NULL
     // or valid for the write of a number.
     let (ret_fd, ret_offset) = unsafe { (Place::new(ret_fd), Place::new(ret_offset)) };
     // A descriptor that nobody takes would stay open, and data read from
     // the wrong place is other data, so both places are needed.
     let opened = match (directory, object, ret_fd.needed(), ret_offset.needed()) {
-        (Some(directory), Some(object), Ok(ret_fd), Ok(ret_offset)) if reterr.is_clear() => {
+        (Some(directory), Some(object), Ok(ret_fd), Ok(ret_offset)) if reterr_error.is_clear() => {
             directory.open_data(object).map(|(file, offset)| {
                 // The descriptor is the caller's from here on.
                 ret_fd.store(file.into_raw_fd());
@@ -6210,35 +6386,38 @@ unsafe extern "C" fn uapi16_directory_open_data(
         }
         _ => Err(uapi16_error::misuse()),
     };
-    reterr.returned(opened)
+    reterr_error.returned(opened)
 }
 
 /// Frees a directory. NULL is fine. Returns NULL. The descriptor of the
 /// caller stays open, and so do those that uapi16_directory_open_data()
 /// stored.
 #[no_mangle]
-unsafe extern "C" fn uapi16_directory_free(d: *mut uapi16_directory) -> *mut uapi16_directory {
-    // SAFETY: by the rules of the caller `d` is NULL or an object that
+unsafe extern "C" fn uapi16_directory_free(directory: *mut uapi16_directory) -> *mut uapi16_directory {
+    // SAFETY: by the rules of the caller `directory` is NULL or an object that
     // nothing uses any more.
-    unsafe { uapi16_directory::free(d) }
+    unsafe { uapi16_directory::free(directory) }
 }
 
-/// Makes a check of the data of `o`, of which nothing has passed yet, and
-/// stores it in `ret`. The check keeps what it needs of the object, which
-/// can be changed or freed after the call.
+/// Makes a check of the data of `object`, of which nothing has passed yet, and
+/// stores it in `ret_check`. The check keeps what it needs of the object,
+/// which can be changed or freed after the call.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_data_check_new(o: *const uapi16_file_object, ret: *mut *mut uapi16_data_check) -> c_int {
-    // SAFETY: by the rules of the caller `o` is NULL or an object that
+unsafe extern "C" fn uapi16_data_check_new(
+    object: *const uapi16_file_object,
+    ret_check: *mut *mut uapi16_data_check,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing changes during the call.
-    let object = unsafe { o.as_ref() };
+    let object = unsafe { object.as_ref() };
     let made = match object {
-        Some(object) if !ret.is_null() => uapi16_data_check::new(object),
+        Some(object) if !ret_check.is_null() => uapi16_data_check::new(object),
         _ => Err(uapi16_error::misuse()),
     };
-    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
+    // SAFETY: by the rules of the caller `ret_check` is NULL or valid for the
     // write of a pointer.
-    unsafe { uapi16_data_check::returned(made, ret, ErrorPlace::NONE) }
+    unsafe { uapi16_data_check::returned(made, ret_check, ErrorPlace::NONE) }
 }
 
 /// Takes the `size` bytes at `data` as the next bytes of the data. Fails
@@ -6247,25 +6426,25 @@ unsafe extern "C" fn uapi16_data_check_new(o: *const uapi16_file_object, ret: *m
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_data_check_update(
-    c: *mut uapi16_data_check,
+    check: *mut uapi16_data_check,
     data: *const c_void,
     size: usize,
-    reterr: *mut *mut uapi16_error,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `check` is NULL or an object that
     // nothing else uses during the call.
-    let check = unsafe { c.as_mut() };
+    let check = unsafe { check.as_mut() };
     // SAFETY: by the rules of the caller `data` is NULL or valid for the
     // read of `size` bytes, unless `size` is 0.
     let data = unsafe { Bytes::new(data, size) };
     let updated = match check {
-        Some(check) if reterr.is_clear() => check.update(data),
+        Some(check) if reterr_error.is_clear() => check.update(data),
         _ => Err(uapi16_error::misuse()),
     };
-    reterr.returned(updated)
+    reterr_error.returned(updated)
 }
 
 /// Takes `size` zero bytes as the next bytes of the data, such as a hole of
@@ -6274,21 +6453,21 @@ unsafe extern "C" fn uapi16_data_check_update(
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_data_check_update_zeros(
-    c: *mut uapi16_data_check,
+    check: *mut uapi16_data_check,
     size: u64,
-    reterr: *mut *mut uapi16_error,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `check` is NULL or an object that
     // nothing else uses during the call.
-    let check = unsafe { c.as_mut() };
+    let check = unsafe { check.as_mut() };
     let updated = match check {
-        Some(check) if reterr.is_clear() => check.update_zeros(size),
+        Some(check) if reterr_error.is_clear() => check.update_zeros(size),
         _ => Err(uapi16_error::misuse()),
     };
-    reterr.returned(updated)
+    reterr_error.returned(updated)
 }
 
 /// Checks the data that passed against the size and the hash the object
@@ -6300,56 +6479,56 @@ unsafe extern "C" fn uapi16_data_check_update_zeros(
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_data_check_finish(
-    c: *mut uapi16_data_check,
+    check: *mut uapi16_data_check,
     ret_size: *mut u64,
-    reterr: *mut *mut uapi16_error,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `reterr` is NULL or valid for the
-    // read and the write of a pointer that nothing else uses now.
-    let reterr = unsafe { ErrorPlace::new(reterr) };
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `check` is NULL or an object that
     // nothing else uses during the call.
-    let check = unsafe { c.as_mut() };
+    let check = unsafe { check.as_mut() };
     // SAFETY: by the rules of the caller `ret_size` is NULL or valid for
     // the write of a size.
     let ret_size = unsafe { Place::new(ret_size) };
     let finished = match check {
-        Some(check) if reterr.is_clear() => check.finish().map(|size| ret_size.store(size)),
+        Some(check) if reterr_error.is_clear() => check.finish().map(|size| ret_size.store(size)),
         _ => Err(uapi16_error::misuse()),
     };
-    reterr.returned(finished)
+    reterr_error.returned(finished)
 }
 
 /// Frees a check. NULL is fine. Returns NULL.
 #[no_mangle]
-unsafe extern "C" fn uapi16_data_check_free(c: *mut uapi16_data_check) -> *mut uapi16_data_check {
-    // SAFETY: by the rules of the caller `c` is NULL or an object that
+unsafe extern "C" fn uapi16_data_check_free(check: *mut uapi16_data_check) -> *mut uapi16_data_check {
+    // SAFETY: by the rules of the caller `check` is NULL or an object that
     // nothing uses any more.
-    unsafe { uapi16_data_check::free(c) }
+    unsafe { uapi16_data_check::free(check) }
 }
 
-/// Makes a computation that has taken no data yet, and stores it in `ret`.
-/// It is freed with uapi16_sha256_free().
+/// Makes a computation that has taken no data yet, and stores it in
+/// `ret_sha256`. It is freed with uapi16_sha256_free().
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_sha256_new(ret: *mut *mut uapi16_sha256) -> c_int {
-    let made = if ret.is_null() {
+unsafe extern "C" fn uapi16_sha256_new(ret_sha256: *mut *mut uapi16_sha256) -> c_int {
+    let made = if ret_sha256.is_null() {
         Err(uapi16_error::misuse())
     } else {
         Ok(uapi16_sha256::new())
     };
-    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
+    // SAFETY: by the rules of the caller `ret_sha256` is NULL or valid for the
     // write of a pointer.
-    unsafe { uapi16_sha256::returned(made, ret, ErrorPlace::NONE) }
+    unsafe { uapi16_sha256::returned(made, ret_sha256, ErrorPlace::NONE) }
 }
 
 /// Takes the `size` bytes at `data` as more of the data.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_sha256_update(s: *mut uapi16_sha256, data: *const c_void, size: usize) -> c_int {
-    // SAFETY: by the rules of the caller `s` is NULL or an object that
+unsafe extern "C" fn uapi16_sha256_update(sha256: *mut uapi16_sha256, data: *const c_void, size: usize) -> c_int {
+    // SAFETY: by the rules of the caller `sha256` is NULL or an object that
     // nothing else uses during the call.
-    let sha256 = unsafe { s.as_mut() };
+    let sha256 = unsafe { sha256.as_mut() };
     // SAFETY: by the rules of the caller `data` is NULL or valid for the
     // read of `size` bytes, unless `size` is 0.
     let data = unsafe { Bytes::new(data, size) };
@@ -6363,30 +6542,33 @@ unsafe extern "C" fn uapi16_sha256_update(s: *mut uapi16_sha256, data: *const c_
 /// file that the caller did not read.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_sha256_update_zeros(s: *mut uapi16_sha256, size: u64) -> c_int {
-    // SAFETY: by the rules of the caller `s` is NULL or an object that
+unsafe extern "C" fn uapi16_sha256_update_zeros(sha256: *mut uapi16_sha256, size: u64) -> c_int {
+    // SAFETY: by the rules of the caller `sha256` is NULL or an object that
     // nothing else uses during the call.
-    let sha256 = unsafe { s.as_mut() };
+    let sha256 = unsafe { sha256.as_mut() };
     let updated = sha256
         .ok_or_else(uapi16_error::misuse)
         .and_then(|sha256| sha256.update_zeros(size));
     ErrorPlace::NONE.returned(updated)
 }
 
-/// Ends the computation and stores the hash of all the data in `ret`. A
+/// Ends the computation and stores the hash of all the data in `ret_digest`. A
 /// later finish stores the same hash, and a later update fails with
 /// -ESTALE.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_sha256_finish(s: *mut uapi16_sha256, ret: *mut uapi16_sha256_digest_t) -> c_int {
-    // SAFETY: by the rules of the caller `s` is NULL or an object that
+unsafe extern "C" fn uapi16_sha256_finish(
+    sha256: *mut uapi16_sha256,
+    ret_digest: *mut uapi16_sha256_digest_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `sha256` is NULL or an object that
     // nothing else uses during the call.
-    let sha256 = unsafe { s.as_mut() };
-    // SAFETY: by the rules of the caller `ret` is NULL or valid for the
+    let sha256 = unsafe { sha256.as_mut() };
+    // SAFETY: by the rules of the caller `ret_digest` is NULL or valid for the
     // write of a hash, which is its bytes.
-    let ret = unsafe { Place::new(ret.cast::<[u8; UAPI16_SHA256_SIZE]>()) };
-    let finished = match (sha256, ret.needed()) {
-        (Some(sha256), Ok(ret)) => sha256.finish().map(|hash| ret.store(hash)),
+    let ret_digest = unsafe { Place::new(ret_digest.cast::<[u8; UAPI16_SHA256_SIZE]>()) };
+    let finished = match (sha256, ret_digest.needed()) {
+        (Some(sha256), Ok(ret_digest)) => sha256.finish().map(|hash| ret_digest.store(hash)),
         _ => Err(uapi16_error::misuse()),
     };
     ErrorPlace::NONE.returned(finished)
@@ -6394,116 +6576,120 @@ unsafe extern "C" fn uapi16_sha256_finish(s: *mut uapi16_sha256, ret: *mut uapi1
 
 /// Frees a computation. NULL is fine. Returns NULL.
 #[no_mangle]
-unsafe extern "C" fn uapi16_sha256_free(s: *mut uapi16_sha256) -> *mut uapi16_sha256 {
-    // SAFETY: by the rules of the caller `s` is NULL or an object that
+unsafe extern "C" fn uapi16_sha256_free(sha256: *mut uapi16_sha256) -> *mut uapi16_sha256 {
+    // SAFETY: by the rules of the caller `sha256` is NULL or an object that
     // nothing uses any more.
-    unsafe { uapi16_sha256::free(s) }
+    unsafe { uapi16_sha256::free(sha256) }
 }
 
 /// Compares two names the way a manifest in code point order lists its file
 /// objects: component by component, each by its bytes, so that the name of
 /// a directory comes right before the names below it. Returns one of
-/// uapi16_name_order_t as an int: UAPI16_NAME_BEFORE where `a` comes before
-/// `b`, UAPI16_NAME_SAME where they are the same, and UAPI16_NAME_AFTER
-/// where `a` comes after `b`. A comparison function of qsort() returns that
-/// as it is. This is not the order of strcmp(): "a/x" comes before "a-b".
+/// uapi16_name_order_t as an int: UAPI16_NAME_BEFORE where `name` comes before
+/// `other`, UAPI16_NAME_SAME where they are the same, and UAPI16_NAME_AFTER
+/// where `name` comes after `other`. A comparison function of qsort() returns
+/// that as it is. This is not the order of strcmp(): "a/x" comes before "a-b".
 /// NULL is the empty name, which comes first. Strings that are not UTF-8 are
 /// no names, and they compare after the replacement.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_name_compare(a: *const c_char, b: *const c_char) -> c_int {
-    // SAFETY: by the rules of the caller `a` and `b` are NULL or strings
-    // that do not change during the call.
-    let (a, b) = unsafe { (Text::new(a), Text::new(b)) };
+unsafe extern "C" fn uapi16_name_compare(name: *const c_char, other: *const c_char) -> c_int {
+    // SAFETY: by the rules of the caller `name` and `other` are NULL or
+    // strings that do not change during the call.
+    let (name, other) = unsafe { (Text::new(name), Text::new(other)) };
     // A string that is not UTF-8 is no name. Its bytes that are none are
     // taken as the replacement character, so that every two strings have an
     // order.
-    let (a, b) = (a.lossy(), b.lossy());
+    let (name, other) = (name.lossy(), other.lossy());
     // The three numbers of uapi16_name_order_t are small.
-    uapi16_name_order_t::of(NamePair::new(&a, &b).ordering()) as c_int
+    uapi16_name_order_t::of(NamePair::new(&name, &other).ordering()) as c_int
 }
 
-/// Adds the feature `feature` to the set `s`.
+/// Adds the feature `feature` to the set `features`.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_features_add(s: *mut uapi16_features_t, feature: FeatureNumber) -> c_int {
-    // SAFETY: by the rules of the caller `s` is NULL or a set that nothing
-    // else uses during the call.
-    let set = unsafe { SetWordsMut::new(s) };
+unsafe extern "C" fn uapi16_features_add(features: *mut uapi16_features_t, feature: FeatureNumber) -> c_int {
+    // SAFETY: by the rules of the caller `features` is NULL or a set that
+    // nothing else uses during the call.
+    let set = unsafe { SetWordsMut::new(features) };
     ErrorPlace::NONE.returned(set.and_then(|mut set| set.change(feature, true)))
 }
 
-/// Takes the feature `feature` out of the set `s`.
+/// Takes the feature `feature` out of the set `features`.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_features_remove(s: *mut uapi16_features_t, feature: FeatureNumber) -> c_int {
-    // SAFETY: by the rules of the caller `s` is NULL or a set that nothing
-    // else uses during the call.
-    let set = unsafe { SetWordsMut::new(s) };
+unsafe extern "C" fn uapi16_features_remove(features: *mut uapi16_features_t, feature: FeatureNumber) -> c_int {
+    // SAFETY: by the rules of the caller `features` is NULL or a set that
+    // nothing else uses during the call.
+    let set = unsafe { SetWordsMut::new(features) };
     ErrorPlace::NONE.returned(set.and_then(|mut set| set.change(feature, false)))
 }
 
-/// Whether the feature `feature` is in the set `s`. false for NULL.
+/// Whether the feature `feature` is in the set `features`. false for NULL.
 #[no_mangle]
-unsafe extern "C" fn uapi16_features_has(s: *const uapi16_features_t, feature: FeatureNumber) -> bool {
-    // SAFETY: by the rules of the caller `s` is NULL or a set that does not
-    // change during the call.
-    let set = unsafe { SetWords::new(s) };
+unsafe extern "C" fn uapi16_features_has(features: *const uapi16_features_t, feature: FeatureNumber) -> bool {
+    // SAFETY: by the rules of the caller `features` is NULL or a set that does
+    // not change during the call.
+    let set = unsafe { SetWords::new(features) };
     set.is_ok_and(|set| set.has(feature))
 }
 
-/// The lowest feature of the set `s` above `after`. UAPI16_FEATURE_NONE as
-/// `after` gives the first one, and UAPI16_FEATURE_NONE comes back after the
-/// last one, and for NULL.
+/// The lowest feature of the set `features` above `after`. UAPI16_FEATURE_NONE
+/// as `after` gives the first one, and UAPI16_FEATURE_NONE comes back after
+/// the last one, and for NULL.
 #[no_mangle]
-unsafe extern "C" fn uapi16_features_next(s: *const uapi16_features_t, after: FeatureNumber) -> FeatureNumber {
-    // SAFETY: by the rules of the caller `s` is NULL or a set that does not
-    // change during the call.
-    let set = unsafe { SetWords::new(s) };
+unsafe extern "C" fn uapi16_features_next(features: *const uapi16_features_t, after: FeatureNumber) -> FeatureNumber {
+    // SAFETY: by the rules of the caller `features` is NULL or a set that does
+    // not change during the call.
+    let set = unsafe { SetWords::new(features) };
     set.map_or(uapi16_feature_t::UAPI16_FEATURE_NONE as FeatureNumber, |set| {
         set.next(after)
     })
 }
 
-/// Adds the features of the set `other` to the set `s`.
+/// Adds the features of the set `other` to the set `features`.
 #[no_mangle]
-unsafe extern "C" fn uapi16_features_union(s: *mut uapi16_features_t, other: *const uapi16_features_t) {
+unsafe extern "C" fn uapi16_features_union(features: *mut uapi16_features_t, other: *const uapi16_features_t) {
     // SAFETY: by the rules of the caller each of the two is NULL or a set,
-    // `s` is one that nothing else uses during the call and `other` does not
-    // change during it but through `s`, which it can be.
-    let (set, other) = unsafe { (SetWordsMut::new(s), SetWords::new(other)) };
+    // `features` is one that nothing else uses during the call and `other`
+    // does not change during it but through `features`, which it can be.
+    let (set, other) = unsafe { (SetWordsMut::new(features), SetWords::new(other)) };
     if let (Ok(mut set), Ok(other)) = (set, other) {
         set.combine(other, |own, theirs| own | theirs);
     }
 }
 
-/// Keeps the features of the set `s` that the set `other` has as well.
+/// Keeps the features of the set `features` that the set `other` has as well.
 #[no_mangle]
-unsafe extern "C" fn uapi16_features_intersect(s: *mut uapi16_features_t, other: *const uapi16_features_t) {
+unsafe extern "C" fn uapi16_features_intersect(features: *mut uapi16_features_t, other: *const uapi16_features_t) {
     // SAFETY: as in uapi16_features_union().
-    let (set, other) = unsafe { (SetWordsMut::new(s), SetWords::new(other)) };
+    let (set, other) = unsafe { (SetWordsMut::new(features), SetWords::new(other)) };
     if let (Ok(mut set), Ok(other)) = (set, other) {
         set.combine(other, |own, theirs| own & theirs);
     }
 }
 
-/// Takes the features of the set `other` out of the set `s`.
+/// Takes the features of the set `other` out of the set `features`.
 #[no_mangle]
-unsafe extern "C" fn uapi16_features_subtract(s: *mut uapi16_features_t, other: *const uapi16_features_t) {
+unsafe extern "C" fn uapi16_features_subtract(features: *mut uapi16_features_t, other: *const uapi16_features_t) {
     // SAFETY: as in uapi16_features_union().
-    let (set, other) = unsafe { (SetWordsMut::new(s), SetWords::new(other)) };
+    let (set, other) = unsafe { (SetWordsMut::new(features), SetWords::new(other)) };
     if let (Ok(mut set), Ok(other)) = (set, other) {
         set.combine(other, |own, theirs| own & !theirs);
     }
 }
 
-/// Whether the sets `a` and `b` have the same features. false for NULL.
+/// Whether the sets `features` and `other` have the same features. false for
+/// NULL.
 #[no_mangle]
-unsafe extern "C" fn uapi16_features_equal(a: *const uapi16_features_t, b: *const uapi16_features_t) -> bool {
+unsafe extern "C" fn uapi16_features_equal(
+    features: *const uapi16_features_t,
+    other: *const uapi16_features_t,
+) -> bool {
     // SAFETY: by the rules of the caller each of the two is NULL or a set
     // that does not change during the call.
-    let (a, b) = unsafe { (SetWords::new(a), SetWords::new(b)) };
-    matches!((a, b), (Ok(a), Ok(b)) if a.equals(b))
+    let (features, other) = unsafe { (SetWords::new(features), SetWords::new(other)) };
+    matches!((features, other), (Ok(features), Ok(other)) if features.equals(other))
 }
 
 /// The name the specification has for the feature `feature`, such as
@@ -6527,45 +6713,45 @@ unsafe extern "C" fn uapi16_feature_from_name(name: *const c_char) -> FeatureNum
     feature.unwrap_or(uapi16_feature_t::UAPI16_FEATURE_NONE) as FeatureNumber
 }
 
-/// Stores the default features in `ret`: those of a manifest that lists
-/// none, and those of new options.
+/// Stores the default features in `ret_features`: those of a manifest that
+/// lists none, and those of new options.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_features_default(ret: *mut uapi16_features_t) -> c_int {
-    // SAFETY: by the rules of the caller `ret` is NULL or a set that nothing
-    // else uses during the call.
-    let ret = unsafe { SetWordsMut::new(ret) };
-    ErrorPlace::NONE.returned(ret.map(|mut ret| ret.fill(Features::DEFAULT)))
+unsafe extern "C" fn uapi16_features_default(ret_features: *mut uapi16_features_t) -> c_int {
+    // SAFETY: by the rules of the caller `ret_features` is NULL or a set that
+    // nothing else uses during the call.
+    let ret_features = unsafe { SetWordsMut::new(ret_features) };
+    ErrorPlace::NONE.returned(ret_features.map(|mut ret_features| ret_features.fill(Features::DEFAULT)))
 }
 
-/// Stores every feature this library has in `ret`.
+/// Stores every feature this library has in `ret_features`.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_features_known(ret: *mut uapi16_features_t) -> c_int {
-    // SAFETY: by the rules of the caller `ret` is NULL or a set that nothing
-    // else uses during the call.
-    let ret = unsafe { SetWordsMut::new(ret) };
-    ErrorPlace::NONE.returned(ret.map(|mut ret| ret.fill(Features::ALL)))
+unsafe extern "C" fn uapi16_features_known(ret_features: *mut uapi16_features_t) -> c_int {
+    // SAFETY: by the rules of the caller `ret_features` is NULL or a set that
+    // nothing else uses during the call.
+    let ret_features = unsafe { SetWordsMut::new(ret_features) };
+    ErrorPlace::NONE.returned(ret_features.map(|mut ret_features| ret_features.fill(Features::ALL)))
 }
 
 /// What kind of error this is. 0 for NULL.
 #[no_mangle]
-unsafe extern "C" fn uapi16_error_kind(e: *const uapi16_error) -> ErrorKindNumber {
-    // SAFETY: by the rules of the caller `e` is NULL or an error that was
+unsafe extern "C" fn uapi16_error_kind(error: *const uapi16_error) -> ErrorKindNumber {
+    // SAFETY: by the rules of the caller `error` is NULL or an error that was
     // not freed.
-    let error = unsafe { e.as_ref() };
-    error.map_or(0, |e| e.kind as u64)
+    let error = unsafe { error.as_ref() };
+    error.map_or(0, |error| error.kind as u64)
 }
 
 /// The errno of the error, a positive number as errno has it. The call
 /// that failed returned it negated. 0 for NULL.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_error_errno(e: *const uapi16_error) -> c_int {
-    // SAFETY: by the rules of the caller `e` is NULL or an error that was
+unsafe extern "C" fn uapi16_error_errno(error: *const uapi16_error) -> c_int {
+    // SAFETY: by the rules of the caller `error` is NULL or an error that was
     // not freed.
-    let error = unsafe { e.as_ref() };
-    error.map_or(0, |e| e.errno)
+    let error = unsafe { error.as_ref() };
+    error.map_or(0, |error| error.errno)
 }
 
 /// The name of the file the error is about, as the manifest has it, or
@@ -6573,11 +6759,11 @@ unsafe extern "C" fn uapi16_error_errno(e: *const uapi16_error) -> c_int {
 /// string. For a name a manifest can't hold, it is the name of the
 /// directory the file is in. The string belongs to the error.
 #[no_mangle]
-unsafe extern "C" fn uapi16_error_path(e: *const uapi16_error) -> *const c_char {
-    // SAFETY: by the rules of the caller `e` is NULL or an error that was
+unsafe extern "C" fn uapi16_error_path(error: *const uapi16_error) -> *const c_char {
+    // SAFETY: by the rules of the caller `error` is NULL or an error that was
     // not freed.
-    let error = unsafe { e.as_ref() };
-    let path = error.and_then(|e| e.path.as_deref());
+    let error = unsafe { error.as_ref() };
+    let path = error.and_then(|error| error.path.as_deref());
     path.map_or(ptr::null(), CStr::as_ptr)
 }
 
@@ -6585,11 +6771,11 @@ unsafe extern "C" fn uapi16_error_path(e: *const uapi16_error) -> *const c_char 
 /// the file of uapi16_error_path() was compared with. NULL for any other
 /// error. The string belongs to the error.
 #[no_mangle]
-unsafe extern "C" fn uapi16_error_hardlink_path(e: *const uapi16_error) -> *const c_char {
-    // SAFETY: by the rules of the caller `e` is NULL or an error that was
+unsafe extern "C" fn uapi16_error_hardlink_path(error: *const uapi16_error) -> *const c_char {
+    // SAFETY: by the rules of the caller `error` is NULL or an error that was
     // not freed.
-    let error = unsafe { e.as_ref() };
-    let path = error.and_then(|e| e.hardlink_path.as_deref());
+    let error = unsafe { error.as_ref() };
+    let path = error.and_then(|error| error.hardlink_path.as_deref());
     path.map_or(ptr::null(), CStr::as_ptr)
 }
 
@@ -6597,11 +6783,11 @@ unsafe extern "C" fn uapi16_error_hardlink_path(e: *const uapi16_error) -> *cons
 /// that can't be read, and for a feature of partitions that feature.
 /// UAPI16_FEATURE_NONE if the error is about no feature.
 #[no_mangle]
-unsafe extern "C" fn uapi16_error_feature(e: *const uapi16_error) -> FeatureNumber {
-    // SAFETY: by the rules of the caller `e` is NULL or an error that was
+unsafe extern "C" fn uapi16_error_feature(error: *const uapi16_error) -> FeatureNumber {
+    // SAFETY: by the rules of the caller `error` is NULL or an error that was
     // not freed.
-    let error = unsafe { e.as_ref() };
-    let feature = error.and_then(|e| e.feature);
+    let error = unsafe { error.as_ref() };
+    let feature = error.and_then(|error| error.feature);
     feature.unwrap_or(uapi16_feature_t::UAPI16_FEATURE_NONE) as FeatureNumber
 }
 
@@ -6611,11 +6797,11 @@ unsafe extern "C" fn uapi16_error_feature(e: *const uapi16_error) -> FeatureNumb
 /// For any other error this returns NULL and stores 0. The bytes belong to
 /// the error.
 #[no_mangle]
-unsafe extern "C" fn uapi16_error_raw_name(e: *const uapi16_error, ret_size: *mut usize) -> *const c_void {
-    // SAFETY: by the rules of the caller `e` is NULL or an error that was
+unsafe extern "C" fn uapi16_error_raw_name(error: *const uapi16_error, ret_size: *mut usize) -> *const c_void {
+    // SAFETY: by the rules of the caller `error` is NULL or an error that was
     // not freed.
-    let error = unsafe { e.as_ref() };
-    let name = error.and_then(|e| e.raw_name.as_deref());
+    let error = unsafe { error.as_ref() };
+    let name = error.and_then(|error| error.raw_name.as_deref());
     if !ret_size.is_null() {
         // SAFETY: `ret_size` is not NULL, so it is valid for the write of a
         // size by the rules of the caller.
@@ -6628,11 +6814,11 @@ unsafe extern "C" fn uapi16_error_raw_name(e: *const uapi16_error, ret_size: *mu
 /// the name of uapi16_error_raw_name(), and for a name passed to a file
 /// object that is no name, that one. 0 for any other error.
 #[no_mangle]
-unsafe extern "C" fn uapi16_error_name_problem(e: *const uapi16_error) -> NameProblemNumber {
-    // SAFETY: by the rules of the caller `e` is NULL or an error that was
+unsafe extern "C" fn uapi16_error_name_problem(error: *const uapi16_error) -> NameProblemNumber {
+    // SAFETY: by the rules of the caller `error` is NULL or an error that was
     // not freed.
-    let error = unsafe { e.as_ref() };
-    let problem = error.and_then(|e| e.name_problem);
+    let error = unsafe { error.as_ref() };
+    let problem = error.and_then(|error| error.name_problem);
     problem.map_or(0, |problem| problem as u64)
 }
 
@@ -6640,26 +6826,26 @@ unsafe extern "C" fn uapi16_error_name_problem(e: *const uapi16_error) -> NamePr
 /// "mode" or "inodeToken". NULL if the error is about no field. The string
 /// is a constant of the library.
 #[no_mangle]
-unsafe extern "C" fn uapi16_error_field(e: *const uapi16_error) -> *const c_char {
-    // SAFETY: by the rules of the caller `e` is NULL or an error that was
+unsafe extern "C" fn uapi16_error_field(error: *const uapi16_error) -> *const c_char {
+    // SAFETY: by the rules of the caller `error` is NULL or an error that was
     // not freed.
-    let error = unsafe { e.as_ref() };
-    let field = error.and_then(|e| e.field).and_then(Field::c_name);
+    let error = unsafe { error.as_ref() };
+    let field = error.and_then(|error| error.field).and_then(Field::c_name);
     field.map_or(ptr::null(), CStr::as_ptr)
 }
 
-/// Stores in `ret` the number of the record the error is about, counting
-/// from 0, which is the record of the root. For a reader that is the record
-/// that failed, and for a writer of records the number the record it refused
-/// would have had. -ENODATA if the error is about no record, as no error of
-/// a manifest writer is.
+/// Stores in `ret_record` the number of the record the error is about,
+/// counting from 0, which is the record of the root. For a reader that is the
+/// record that failed, and for a writer of records the number the record it
+/// refused would have had. -ENODATA if the error is about no record, as no
+/// error of a manifest writer is.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_error_record(e: *const uapi16_error, ret: *mut u64) -> c_int {
-    // SAFETY: by the rules of the caller `e` is NULL or an error that was
-    // not freed, which nothing changes, and `ret` is NULL or valid for the
-    // write of what is stored there.
-    unsafe { uapi16_error::read(e, ret, |error| error.record.ok_or_else(uapi16_error::absent)) }
+unsafe extern "C" fn uapi16_error_record(error: *const uapi16_error, ret_record: *mut u64) -> c_int {
+    // SAFETY: by the rules of the caller `error` is NULL or an error that was
+    // not freed, which nothing changes, and `ret_record` is NULL or valid for
+    // the write of what is stored there.
+    unsafe { uapi16_error::read(error, ret_record, |error| error.record.ok_or_else(uapi16_error::absent)) }
 }
 
 /// For UAPI16_ERROR_MANIFEST and UAPI16_ERROR_TOO_LARGE, the rule of the
@@ -6676,20 +6862,20 @@ unsafe extern "C" fn uapi16_error_record(e: *const uapi16_error, ret: *mut u64) 
 /// "fieldNotPermitted", "contradiction", "contents", "signature" and
 /// "extendedAttributes".
 #[no_mangle]
-unsafe extern "C" fn uapi16_error_problem(e: *const uapi16_error) -> *const c_char {
-    // SAFETY: by the rules of the caller `e` is NULL or an error that was
+unsafe extern "C" fn uapi16_error_problem(error: *const uapi16_error) -> *const c_char {
+    // SAFETY: by the rules of the caller `error` is NULL or an error that was
     // not freed.
-    let error = unsafe { e.as_ref() };
-    let problem = error.and_then(|e| e.problem).and_then(Problem::c_name);
+    let error = unsafe { error.as_ref() };
+    let problem = error.and_then(|error| error.problem).and_then(Problem::c_name);
     problem.map_or(ptr::null(), CStr::as_ptr)
 }
 
 /// Frees an error. NULL is fine. Returns NULL.
 #[no_mangle]
-unsafe extern "C" fn uapi16_error_free(e: *mut uapi16_error) -> *mut uapi16_error {
-    // SAFETY: by the rules of the caller `e` is NULL or an error that was
+unsafe extern "C" fn uapi16_error_free(error: *mut uapi16_error) -> *mut uapi16_error {
+    // SAFETY: by the rules of the caller `error` is NULL or an error that was
     // not freed, and nothing uses it after this call.
-    unsafe { uapi16_error::free(e) }
+    unsafe { uapi16_error::free(error) }
 }
 
 #[cfg(test)]
