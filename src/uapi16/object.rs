@@ -1321,11 +1321,11 @@ impl ContentsObject {
             .collect();
     }
 
-    /// Sets the header field `name` of `httpHeaders` to `value`: in place
-    /// of the field of that name, whatever its case, or after those it has.
-    /// The C API adds them one at a time.
-    #[cfg(feature = "capi")]
-    pub(crate) fn insert_http_header(&mut self, name: String, value: String) {
+    /// Adds the header field `name` with the value `value` to
+    /// `httpHeaders`, after those it has, or gives the field of that name,
+    /// whatever its case, the name `name` and the value `value` where the
+    /// object has it already. The value it had is overwritten with zeroes.
+    pub fn add_http_header(&mut self, name: String, value: String) {
         let value = WipedString::from(value);
         let mut fields = self.http_headers.iter_mut();
         match fields.find(|(had, _)| had.eq_ignore_ascii_case(&name)) {
@@ -4114,6 +4114,20 @@ mod tests {
         contents.set_http_headers(vec![("X-B".into(), "2".into()), ("X-A".into(), "1".into())]);
         let headers: Vec<(&str, &str)> = contents.http_headers().collect();
         assert_eq!(headers, [("X-B", "2"), ("X-A", "1")]);
+        // A field is added after those there are, or takes the place of
+        // the one of its name, whatever its case, as it does in C. Adding
+        // it again changes nothing.
+        for _ in 0..2 {
+            contents.add_http_header("X-C".into(), "3".into());
+            contents.add_http_header("x-b".into(), "4".into());
+            let headers: Vec<(&str, &str)> = contents.http_headers().collect();
+            assert_eq!(headers, [("x-b", "4"), ("X-A", "1"), ("X-C", "3")]);
+        }
+        contents.set_http_headers(Vec::new());
+        assert_eq!(contents.http_headers().len(), 0);
+        contents.add_http_header("X-A".into(), String::new());
+        let headers: Vec<(&str, &str)> = contents.http_headers().collect();
+        assert_eq!(headers, [("X-A", "")]);
     }
 
     /// The fields of a partition change in place, and come out whole.

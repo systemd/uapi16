@@ -190,9 +190,11 @@ mod tests {
     }
 
     /// The copies a contents object keeps of the values of its header
-    /// fields are overwritten when it lets them go: when its fields are
-    /// set again, and when it is dropped. What the test frees itself it
-    /// sees, so it would see an unwiped copy.
+    /// fields are overwritten when it lets them go: when a field of the
+    /// same name takes the place of one, when its fields are set again, and
+    /// when it is dropped. A field that is added takes its value as it is,
+    /// and leaves no copy behind. What the test frees itself it sees, so it
+    /// would see an unwiped copy.
     #[cfg(not(miri))]
     #[test]
     fn contents_objects_wipe_their_values() {
@@ -202,6 +204,14 @@ mod tests {
         let own = value();
         assert_eq!(watched::freed_with(SECRET, || drop(own)), (1, 1));
         let mut contents = ContentsObject::new(ContentsSource::Url("https://example.com/x".into()));
+        let added = value();
+        let (_, marked) = watched::freed_with(SECRET, || contents.add_http_header("Authorization".into(), added));
+        assert_eq!(marked, 0);
+        let replaced = || contents.add_http_header("authorization".into(), "Bearer x".into());
+        let (freed, marked) = watched::freed_with(SECRET, replaced);
+        assert!(freed > 0 && marked == 0);
+        let headers: Vec<(&str, &str)> = contents.http_headers().collect();
+        assert_eq!(headers, [("authorization", "Bearer x")]);
         contents.set_http_headers(vec![("Authorization".into(), value())]);
         let (freed, marked) = watched::freed_with(SECRET, || contents.set_http_headers(Vec::new()));
         assert!(freed > 0 && marked == 0);

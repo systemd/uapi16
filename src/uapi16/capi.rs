@@ -3340,7 +3340,7 @@ impl uapi16_contents_object {
         let name = uapi16_file_object::text(name)?;
         let value = value.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
         let contents = self.contents_mut()?;
-        contents.insert_http_header(name, value.to_owned());
+        contents.add_http_header(name, value.to_owned());
         self.texts.http_headers.reset();
         Ok(())
     }
