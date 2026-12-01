@@ -3267,7 +3267,7 @@ impl uapi16_contents_object {
     /// What uapi16_contents_object_add_http_header() does.
     fn add_http_header(&mut self, name: Text<'_>, value: Text<'_>) -> Result<(), uapi16_error> {
         let (name, value) = (uapi16_file_object::text(name)?, uapi16_file_object::text(value)?);
-        self.contents_mut()?.push_http_header(name, value);
+        self.contents_mut()?.insert_http_header(name, value);
         self.texts.http_headers.reset();
         Ok(())
     }
@@ -6020,10 +6020,11 @@ unsafe extern "C" fn uapi16_contents_object_set_http_headers(c: *mut uapi16_cont
 }
 
 /// Adds the header field `name` with the value `value` to the HTTP requests
-/// for the data at the URL. A writer takes header fields only with a URL,
-/// with names that HTTP allows, values without a line break, and no name
-/// twice, whatever its case. It writes them in the order of their names, so
-/// a reader hands them out in that order.
+/// for the data at the URL, or gives the field of that name, whatever its
+/// case, the name `name` and the value `value` where the object has it
+/// already. A writer takes header fields only with a URL, with names that
+/// HTTP allows and values without a line break. It writes them in the order
+/// of their names, so a reader hands them out in that order.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_add_http_header(
@@ -10376,7 +10377,8 @@ mod tests {
             );
             assert_eq!(uapi16_contents_object_http_header(c, 0, &mut header), 0);
             assert_eq!(uapi16_contents_object_add_http_header(c, header.name, header.value), 0);
-            assert_eq!(uapi16_contents_object_http_header(c, 1, &mut header), 0);
+            assert_eq!(uapi16_contents_object_http_header(c, 1, &mut header), -libc::EINVAL);
+            assert_eq!(uapi16_contents_object_http_header(c, 0, &mut header), 0);
             assert_eq!(
                 (CStr::from_ptr(header.name), CStr::from_ptr(header.value)),
                 (c"Accept", c"*/*")

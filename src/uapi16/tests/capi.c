@@ -9804,6 +9804,21 @@ static void test_contents_objects(void) {
         check_eq(uapi16_contents_object_http_header(c, SIZE_MAX, &field), -EINVAL);
         check_eq(uapi16_contents_object_http_header(c, 0, NULL), -EINVAL);
         check(!field.name && !field.value);
+        /* A field of a name the object has, in any case, takes the place of
+         * the one it has, so adding one again changes nothing. */
+        for (int i = 0; i < 2; i++) {
+                check_eq(uapi16_contents_object_add_http_header(c, "accept", "text/plain"), 0);
+                check_eq(uapi16_contents_object_http_headers(c, &count), 0);
+                check_eq(count, 2);
+                check_eq(uapi16_contents_object_http_header(c, 0, &field), 0);
+                check_str(field.name, "accept");
+                check_str(field.value, "text/plain");
+                check_eq(uapi16_contents_object_http_header(c, 1, &field), 0);
+                check_str(field.name, "Authorization");
+        }
+        check_eq(uapi16_contents_object_add_http_header(c, "Accept", "*/*"), 0);
+        check_eq(uapi16_contents_object_http_headers(c, &count), 0);
+        check_eq(count, 2);
 
         /* A call that is not valid changes nothing and stores nothing. A
          * string has to be UTF-8. */
@@ -10052,7 +10067,8 @@ static void test_own_strings(void) {
         check_eq(uapi16_contents_object_add_http_header(c, "Accept", "*/*"), 0);
         check_eq(http_header_of(c, 0, &name, &value), 0);
         check_eq(uapi16_contents_object_add_http_header(c, name, value), 0);
-        check_eq(http_header_of(c, 1, &name, &value), 0);
+        check_eq(http_header_of(c, 1, &name, &value), -EINVAL);
+        check_eq(http_header_of(c, 0, &name, &value), 0);
         check_str(name, "Accept");
         check_str(value, "*/*");
         check_eq(uapi16_contents_object_set_literal(c, "literal", 7), 0);

@@ -1304,11 +1304,16 @@ impl ContentsObject {
         self.http_headers = headers;
     }
 
-    /// Adds a header field to `httpHeaders`, after those it has. The C API
-    /// adds them one at a time.
+    /// Sets the header field `name` of `httpHeaders` to `value`: in place
+    /// of the field of that name, whatever its case, or after those it has.
+    /// The C API adds them one at a time.
     #[cfg(feature = "capi")]
-    pub(crate) fn push_http_header(&mut self, name: String, value: String) {
-        self.http_headers.push((name, value));
+    pub(crate) fn insert_http_header(&mut self, name: String, value: String) {
+        let mut fields = self.http_headers.iter_mut();
+        match fields.find(|(had, _)| had.eq_ignore_ascii_case(&name)) {
+            Some(field) => *field = (name, value),
+            None => self.http_headers.push((name, value)),
+        }
     }
 
     /// `encoding`: the HTTP content coding the data is stored in, in

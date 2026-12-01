@@ -138,6 +138,9 @@
  * - A getter of a field that an object does not have fails with -ENODATA
  *   and stores nothing.
  *
+ * - A setter that is called again with the same arguments changes nothing
+ *   more, and returns what it returned before.
+ *
  * - A file object that no thread changes can be read from any thread, and
  *   several threads can open files from one uapi16_directory at the same
  *   time.
@@ -2206,10 +2209,11 @@ UAPI16_NODISCARD int uapi16_contents_object_set_http_headers(uapi16_contents_obj
 
 /**
  * Adds the header field `name` with the value `value` to the HTTP requests
- * for the data at the URL. A writer takes header fields only with a URL,
- * with names that HTTP allows, values without a line break, and no name
- * twice, whatever its case. It writes them in the order of their names, so
- * a reader hands them out in that order.
+ * for the data at the URL, or gives the field of that name, whatever its
+ * case, the name `name` and the value `value` where the object has it
+ * already. A writer takes header fields only with a URL, with names that
+ * HTTP allows and values without a line break. It writes them in the order
+ * of their names, so a reader hands them out in that order.
  */
 UAPI16_NODISCARD
 int uapi16_contents_object_add_http_header(uapi16_contents_object *c,

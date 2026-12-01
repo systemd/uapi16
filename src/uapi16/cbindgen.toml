@@ -167,6 +167,9 @@ after_includes = '''
  * - A getter of a field that an object does not have fails with -ENODATA
  *   and stores nothing.
  *
+ * - A setter that is called again with the same arguments changes nothing
+ *   more, and returns what it returned before.
+ *
  * - A file object that no thread changes can be read from any thread, and
  *   several threads can open files from one uapi16_directory at the same
  *   time.
