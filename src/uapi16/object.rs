@@ -2109,6 +2109,16 @@ impl FileObject {
         self.fill_in_from_contents();
     }
 
+    /// Adds the contents object `contents` after those the object has, and
+    /// fills in what follows from them as [`FileObject::set_contents`]
+    /// does.
+    pub fn add_contents(&mut self, contents: ContentsObject) {
+        self.drop_filled_in();
+        self.contents.push(contents);
+        self.state_target();
+        self.fill_in_from_contents();
+    }
+
     /// Sets `contents` as they are: nothing is filled in from them, and
     /// what a reader filled in stays. A reader does so with the contents
     /// objects of a record, which it checks and fills in with the rest of

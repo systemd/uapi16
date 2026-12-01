@@ -170,7 +170,7 @@
 
 /**
  * The most contents objects a writer takes for a file object, see
- * uapi16_file_object_set_contents().
+ * uapi16_file_object_add_contents().
  */
 #define UAPI16_CONTENTS_MAX 256
 
@@ -859,8 +859,8 @@ typedef struct uapi16_error uapi16_error;
  * and extended attributes there are none of, where the features of the
  * manifest say so. A writer leaves these out again.
  *
- * The object keeps a copy of every string, of all bytes and of every
- * contents object it is given.
+ * The object keeps a copy of every string and of all bytes it is given,
+ * and takes the contents objects it is given.
  */
 typedef struct uapi16_file_object uapi16_file_object;
 
@@ -1963,23 +1963,29 @@ int uapi16_file_object_set_target(uapi16_file_object *object,
                                   size_t size);
 
 /**
- * Sets where the data of the file can be taken from: the `count` contents
- * objects at `contents`, in their order, in place of those the object had.
- * A consumer takes the data from one it can use, and
- * uapi16_file_object_data_location() says which one this library takes.
- * The call does not change them, and the object keeps a copy of each, so
- * they can be changed or freed after it. A `count` of 0 takes them all
- * away, and `contents` is not read then. A writer takes
- * UAPI16_CONTENTS_MAX of them at most.
- * Without contents objects, the data of a regular file is in the file of
- * its own name next to the manifest. What follows from them is filled in
- * as a reader fills it in, such as the size of the data where a contents
- * object gives the size of all of it.
+ * Takes all the contents objects of `object` away, as
+ * uapi16_contents_object_set_http_headers() takes all header fields away.
+ * A regular file then has its data in the file of its own name next to
+ * the manifest again, as the specification implies. What a reader filled
+ * in from them goes with them. uapi16_file_object_add_contents() adds
+ * contents objects, one at a time.
+ */
+UAPI16_NODISCARD int uapi16_file_object_set_contents(uapi16_file_object *object);
+
+/**
+ * Adds the contents object `*contents` after the contents objects of
+ * `object`, as one more place the data of the file can be taken from, and
+ * takes it: the file object frees it, and `*contents` is NULL after the
+ * call, as the add_contents() of the Rust API moves what it is given.
+ * Where the call fails, nothing changes, and the caller keeps the contents
+ * object. What follows from the contents objects is filled in as a reader
+ * fills it in, such as the size of the data where a contents object gives
+ * the size of all of it. A writer takes UAPI16_CONTENTS_MAX of them at
+ * most.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_set_contents(uapi16_file_object *object,
-                                    uapi16_contents_object *const *contents,
-                                    size_t count);
+int uapi16_file_object_add_contents(uapi16_file_object *object,
+                                    uapi16_contents_object **contents);
 
 /**
  * Stores in `ret_count` how many contents objects the object has. A regular

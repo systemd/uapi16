@@ -3059,6 +3059,60 @@ mod tests {
         }
     }
 
+    /// add_contents() adds one contents object at a time, after those the
+    /// object has, and the object is then what set_contents() makes of all
+    /// of them: what is filled in, the marks of it and the features the
+    /// object states, also where the contents objects contradict each
+    /// other, and for a symbolic link.
+    #[test]
+    fn add_contents_fills_in_what_set_contents_does() {
+        let hello: Option<Sha256> = HELLO.parse().ok();
+        let world: Option<Sha256> = WORLD.parse().ok();
+        let literal = || ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()));
+        let file = || ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
+        let whole = || ContentsObject {
+            original_size: Some(5),
+            original_sha256: hello,
+            ..file()
+        };
+        let lists = [
+            vec![literal()],
+            vec![whole(), literal()],
+            vec![
+                whole(),
+                ContentsObject {
+                    original_sha256: world,
+                    ..literal()
+                },
+            ],
+            vec![
+                ContentsObject {
+                    offset: 2,
+                    original_size: Some(7),
+                    ..file()
+                },
+                literal(),
+                whole(),
+            ],
+        ];
+        for inode_type in [InodeType::Regular, InodeType::Symlink] {
+            for contents in &lists {
+                let mut set = FileObject::new(NameBuf::new("x").unwrap());
+                set.set_inode_type(inode_type);
+                set.set_size(Some(5));
+                set.set_contents(contents.clone());
+                let mut added = FileObject::new(NameBuf::new("x").unwrap());
+                added.set_inode_type(inode_type);
+                added.set_size(Some(5));
+                for one in contents {
+                    added.add_contents(one.clone());
+                }
+                assert_eq!(added, set, "{:?}", contents);
+                assert_eq!(added.stated_features(), set.stated_features(), "{:?}", contents);
+            }
+        }
+    }
+
     /// set_contents() fills in what a reader fills in for the same record,
     /// marks and all. Where a contents object has fields that contradict
     /// each other or a value a reader refuses, a reader refuses the record,

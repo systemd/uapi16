@@ -22,10 +22,10 @@
 //! - Bytes are a pointer and a size. Unless the size is 0, the pointer is
 //!   NULL or valid for the read of that many bytes, which do not change
 //!   during the call.
-//! - A list of objects is a pointer and a count. Unless the count is 0,
-//!   the pointer is NULL or aligned and valid for the read of that many
-//!   pointers, which do not change during the call. Each of them is an
-//!   object, as above.
+//! - An object that a caller hands over, the `contents` of
+//!   uapi16_file_object_add_contents(), is NULL, or valid for the read and
+//!   the write of a pointer, and that pointer is NULL or an object, as
+//!   above. The caller uses the object no more once a call took it.
 //! - A set of features is NULL, or aligned as a uint64_t and valid for the
 //!   read of its size, which is its first 8 bytes. Where that is a size a
 //!   set can have, the set is valid for the read of as many bytes, and for
@@ -42,24 +42,24 @@
 //!   call. One that an object keeps stays open until the object is freed.
 //!
 //! Everything else is checked before it is used: an object, a set, a
-//! string, bytes, a list or a `ret_` argument that is NULL, a `reterr_error`
-//! that points to anything but NULL, a descriptor that is negative, the size
-//! of a set, a flag, a bit or a number that nothing here knows, a name of a
-//! file object that is not UTF-8 or that is none for another reason, and a
-//! name of a new file that names none. One number is not held to what the
-//! library knows: uapi16_features_add() and uapi16_features_remove() take any
-//! number that the set of the caller has room for, and a call that takes
-//! the set checks its features. The pointers are turned into references,
-//! borrowed descriptors, strings and slices where a function begins, a
-//! string and bytes where a call reads them, in [`Descriptor`], [`Text`],
-//! [`Bytes`], [`Place`], [`Refill`], [`ErrorPlace`] and [`Object`], and
-//! everything after that is safe code. The exceptions are [`Lent`], which
-//! holds a descriptor that a caller lends to an object, [`SetWords`] and
-//! [`SetWordsMut`], which read and write a set of features of a caller word
-//! by word, since it can be shorter or longer than the library's, and two
-//! types that have nothing of a caller: [`ForkCheck`], which maps the page
-//! that tells a child of a fork(), and [`OnceBox`], which keeps what is
-//! made once.
+//! string, bytes, an object handed over or a `ret_` argument that is NULL,
+//! a `reterr_error` that points to anything but NULL, a descriptor that is
+//! negative, the size of a set, a flag, a bit or a number that nothing here
+//! knows, a name of a file object that is not UTF-8 or that is none for
+//! another reason, and a name of a new file that names none. One number is
+//! not held to what the library knows: uapi16_features_add() and
+//! uapi16_features_remove() take any number that the set of the caller has
+//! room for, and a call that takes the set checks its features. The
+//! pointers are turned into references, borrowed descriptors, strings and
+//! slices where a function begins, a string and bytes where a call reads
+//! them, in [`Descriptor`], [`Text`], [`Bytes`], [`Place`], [`Refill`],
+//! [`Handover`], [`ErrorPlace`] and [`Object`], and everything after that
+//! is safe code. The exceptions are [`Lent`], which holds a descriptor that
+//! a caller lends to an object, [`SetWords`] and [`SetWordsMut`], which
+//! read and write a set of features of a caller word by word, since it can
+//! be shorter or longer than the library's, and two types that have nothing
+//! of a caller: [`ForkCheck`], which maps the page that tells a child of a
+//! fork(), and [`OnceBox`], which keeps what is made once.
 //!
 //! A panic does not unwind into C: a function with the C ABI aborts the
 //! process instead. So does an allocation that fails.
@@ -444,7 +444,7 @@ fn size_in(size: u64) -> Option<u64> {
 }
 
 /// The most contents objects a writer takes for a file object, see
-/// uapi16_file_object_set_contents().
+/// uapi16_file_object_add_contents().
 // It is for C, and Rust has MAX_CONTENTS, which the assertion below holds it
 // to. rustc 1.85 doesn't count that as a use.
 #[allow(unreachable_pub, dead_code)]
@@ -1598,37 +1598,6 @@ trait Object: Sized {
         };
         ErrorPlace::NONE.returned(got)
     }
-
-    /// The `count` objects at `list` of a caller, in their order. Where
-    /// `count` is 0 there are none, and `list` is not looked at. NULL is no
-    /// list, as is a count of pointers that nothing in memory has, and NULL
-    /// in a list is no object.
-    ///
-    /// # Safety
-    ///
-    /// Unless `count` is 0 or more pointers than isize::MAX bytes hold,
-    /// `list` is NULL or aligned and valid for the read of `count` pointers,
-    /// which do not change during the call. Each of them is NULL or an
-    /// object that nothing changes for `'a`.
-    unsafe fn list<'a>(list: *const *mut Self, count: usize) -> Result<Vec<&'a Self>, uapi16_error> {
-        if count == 0 {
-            return Ok(Vec::new());
-        }
-        if list.is_null() || count > isize::MAX as usize / size_of::<*mut Self>() {
-            return Err(uapi16_error::misuse());
-        }
-        // SAFETY: `count` is not 0, its pointers are no more bytes than
-        // isize::MAX, and `list` is not NULL, so it is aligned and valid for
-        // the read of `count` pointers that do not change during the call,
-        // as the caller says.
-        let pointers = unsafe { slice::from_raw_parts(list, count) };
-        let objects = pointers.iter().map(|&object| {
-            // SAFETY: each pointer is NULL or an object that nothing changes
-            // for `'a`, as the caller says.
-            unsafe { object.as_ref() }.ok_or_else(uapi16_error::misuse)
-        });
-        objects.collect()
-    }
 }
 
 /// Where a read stores the object it read, as getline() takes its buffer.
@@ -1672,6 +1641,48 @@ impl<'a, T: Object> Refill<'a, T> {
             Some(kept) => *kept = object,
             None => *self.0 = object.into_raw(),
         }
+    }
+}
+
+/// Where a caller holds an object that it hands over to a call, as
+/// uapi16_file_object_add_contents() takes a contents object. A call that
+/// takes the object sets the place to NULL. One that fails leaves both
+/// alone, so the object stays the caller's.
+#[derive(Debug)]
+struct Handover<'a, T: Object>(&'a mut *mut T);
+
+impl<'a, T: Object> Handover<'a, T> {
+    /// The place `place` of a caller, or None where that is NULL.
+    ///
+    /// # Safety
+    ///
+    /// `place` is NULL, or valid for the read and the write of a pointer
+    /// for `'a`. That pointer is NULL, or came from [`Object::into_raw`] and
+    /// was not freed since. Nothing else uses the pointer or the object for
+    /// `'a`, and the caller uses neither once a call took the object.
+    unsafe fn new(place: *mut *mut T) -> Option<Handover<'a, T>> {
+        // SAFETY: `place` is NULL or points to a pointer that can be read
+        // and written for `'a` and that nothing else uses then, as the
+        // caller says.
+        unsafe { place.as_mut() }.map(Handover)
+    }
+
+    /// The object, if the caller has one there.
+    fn object(&self) -> Option<&T> {
+        // SAFETY: the pointer is NULL or an object that was not freed and
+        // that nothing else uses for `'a`, as whoever made this said.
+        unsafe { (*self.0).as_ref() }
+    }
+
+    /// Takes the object, and sets the place of the caller to NULL. None
+    /// where the place holds none, which stays as it is then.
+    fn take(self) -> Option<T> {
+        let object = NonNull::new(*self.0)?;
+        *self.0 = ptr::null_mut();
+        // SAFETY: the pointer is not NULL, so it came from Box::into_raw()
+        // and was not freed, and nothing else uses it, as whoever made this
+        // said. The caller has it no longer: its place holds NULL now.
+        Some(*unsafe { Box::from_raw(object.as_ptr()) })
     }
 }
 
@@ -2616,8 +2627,8 @@ impl Texts {
 /// and extended attributes there are none of, where the features of the
 /// manifest say so. A writer leaves these out again.
 ///
-/// The object keeps a copy of every string, of all bytes and of every
-/// contents object it is given.
+/// The object keeps a copy of every string and of all bytes it is given,
+/// and takes the contents objects it is given.
 #[derive(Debug)]
 struct uapi16_file_object {
     /// What the object says of the file. The root is here as well, under
@@ -3064,14 +3075,24 @@ impl uapi16_file_object {
         Ok(())
     }
 
-    /// What uapi16_file_object_set_contents() does: copies of the contents
-    /// objects `contents`, in their order. What a call is given is checked
-    /// first, then the process of the object and those of the contents
-    /// objects.
-    fn set_contents(&mut self, contents: &[&uapi16_contents_object]) -> Result<(), uapi16_error> {
+    /// What uapi16_file_object_set_contents() does: takes the contents
+    /// objects away.
+    fn set_contents(&mut self) -> Result<(), uapi16_error> {
+        self.file_mut()?.set_contents(Vec::new());
+        Ok(())
+    }
+
+    /// What uapi16_file_object_add_contents() does: the contents object the
+    /// caller hands over goes after those the object has. What a call is
+    /// given is checked first, then the process of the object and that of
+    /// the contents object, and the contents object is taken only then.
+    fn add_contents(&mut self, contents: Handover<'_, uapi16_contents_object>) -> Result<(), uapi16_error> {
+        let given = contents.object().ok_or_else(uapi16_error::misuse)?;
         self.process.check()?;
-        let contents = contents.iter().map(|object| object.contents().cloned());
-        self.object.set_contents(contents.collect::<Result<_, _>>()?);
+        given.process.check()?;
+        let taken = contents.take().ok_or_else(uapi16_error::misuse)?;
+        let uapi16_contents_object { contents, .. } = taken;
+        self.object.add_contents(contents);
         Ok(())
     }
 
@@ -5598,33 +5619,47 @@ unsafe extern "C" fn uapi16_file_object_set_target(
     unsafe { uapi16_file_object::change(object, |object| object.set_target(target)) }
 }
 
-/// Sets where the data of the file can be taken from: the `count` contents
-/// objects at `contents`, in their order, in place of those the object had.
-/// A consumer takes the data from one it can use, and
-/// uapi16_file_object_data_location() says which one this library takes.
-/// The call does not change them, and the object keeps a copy of each, so
-/// they can be changed or freed after it. A `count` of 0 takes them all
-/// away, and `contents` is not read then. A writer takes
-/// UAPI16_CONTENTS_MAX of them at most.
-/// Without contents objects, the data of a regular file is in the file of
-/// its own name next to the manifest. What follows from them is filled in
-/// as a reader fills it in, such as the size of the data where a contents
-/// object gives the size of all of it.
+/// Takes all the contents objects of `object` away, as
+/// uapi16_contents_object_set_http_headers() takes all header fields away.
+/// A regular file then has its data in the file of its own name next to
+/// the manifest again, as the specification implies. What a reader filled
+/// in from them goes with them. uapi16_file_object_add_contents() adds
+/// contents objects, one at a time.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_contents(
-    object: *mut uapi16_file_object,
-    contents: *const *mut uapi16_contents_object,
-    count: usize,
-) -> c_int {
-    // SAFETY: by the rules of the caller `contents` is a list of objects:
-    // unless `count` is 0, it is NULL or aligned and valid for the read of
-    // `count` pointers that do not change during the call, and each of them
-    // is NULL or an object that nothing changes during the call.
-    let contents = unsafe { uapi16_contents_object::list(contents, count) };
+unsafe extern "C" fn uapi16_file_object_set_contents(object: *mut uapi16_file_object) -> c_int {
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.set_contents(&contents?)) }
+    unsafe { uapi16_file_object::change(object, uapi16_file_object::set_contents) }
+}
+
+/// Adds the contents object `*contents` after the contents objects of
+/// `object`, as one more place the data of the file can be taken from, and
+/// takes it: the file object frees it, and `*contents` is NULL after the
+/// call, as the add_contents() of the Rust API moves what it is given.
+/// Where the call fails, nothing changes, and the caller keeps the contents
+/// object. What follows from the contents objects is filled in as a reader
+/// fills it in, such as the size of the data where a contents object gives
+/// the size of all of it. A writer takes UAPI16_CONTENTS_MAX of them at
+/// most.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_add_contents(
+    object: *mut uapi16_file_object,
+    contents: *mut *mut uapi16_contents_object,
+) -> c_int {
+    // SAFETY: by the rules of the caller `contents` is NULL, or valid for
+    // the read and the write of a pointer, which is NULL or an object that
+    // nothing else uses during the call, and that the caller uses no more
+    // once the call took it.
+    let contents = unsafe { Handover::new(contents) };
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe {
+        uapi16_file_object::change(object, |object| {
+            object.add_contents(contents.ok_or_else(uapi16_error::misuse)?)
+        })
+    }
 }
 
 /// Stores in `ret_count` how many contents objects the object has. A regular
@@ -7105,6 +7140,28 @@ mod tests {
         contents
     }
 
+    /// Hands `contents` over to `o`, as a caller in C does with
+    /// uapi16_file_object_add_contents(). Where the call fails, it gives
+    /// the contents object back with the error.
+    fn hand_over(
+        o: &mut uapi16_file_object,
+        contents: uapi16_contents_object,
+    ) -> Result<(), Box<(uapi16_error, uapi16_contents_object)>> {
+        let mut held = contents.into_raw();
+        // SAFETY: `held` is a local that holds an object nothing else has,
+        // and it is not used after the call took the object.
+        let handed = unsafe { Handover::new(&mut held) }.unwrap();
+        match o.add_contents(handed) {
+            Ok(()) => {
+                assert!(held.is_null());
+                Ok(())
+            }
+            // SAFETY: a call that fails leaves the object where it was,
+            // so `held` still holds it, and nothing else has it.
+            Err(e) => Err(Box::new((e, *unsafe { Box::from_raw(held) }))),
+        }
+    }
+
     /// The numbers of the enums, which never change: C callers are built
     /// with them.
     #[test]
@@ -8188,9 +8245,9 @@ mod tests {
         assert_eq!(o.dos_attributes().unwrap(), flags(0x02 | 0x20, 0x20));
 
         // Where the data is. A regular file without contents objects has
-        // it in the file of its own name. The object keeps copies of the
-        // contents objects it is given, in their order, and hands out
-        // copies of them.
+        // it in the file of its own name. The object takes the contents
+        // objects it is given, in their order, and hands out copies of
+        // them.
         assert_eq!(
             o.data_location().unwrap(),
             uapi16_data_location_t::UAPI16_DATA_LOCATION_EXTERNAL
@@ -8200,8 +8257,8 @@ mod tests {
         assert_eq!(o.contents_object(0).unwrap_err().errno, libc::EINVAL);
         let mut part = in_file(c"blobs/1");
         part.contents_mut().unwrap().set_offset(2);
-        o.set_contents(&[&part, &in_file(c"blobs/2")]).unwrap();
-        part.set_file(text(c"blobs/3")).unwrap();
+        hand_over(&mut o, part).unwrap();
+        hand_over(&mut o, in_file(c"blobs/2")).unwrap();
         assert_eq!(
             o.data_location().unwrap(),
             uapi16_data_location_t::UAPI16_DATA_LOCATION_EXTERNAL
@@ -8228,7 +8285,7 @@ mod tests {
         // changed while this reads it.
         assert_eq!(unsafe { CStr::from_ptr(copy.url().unwrap()) }, c"https://example.com/1");
         assert_eq!(named(&o, 0), (c"blobs/1".to_owned(), 2));
-        o.set_contents(&[]).unwrap();
+        o.set_contents().unwrap();
         assert_eq!(o.contents_count().unwrap(), 0);
         let empty = copy.set_file(text(c"")).unwrap_err();
         assert_eq!(
@@ -8586,7 +8643,7 @@ mod tests {
         o.set_user_xattrs().unwrap();
         o.add_user_xattr(text(c"key"), bytes(b"value")).unwrap();
         o.set_inode_token(4).unwrap();
-        o.set_contents(&[&in_file(c"blobs/1")]).unwrap();
+        hand_over(&mut o, in_file(c"blobs/1")).unwrap();
         let (name, user, group) = (o.name().unwrap(), o.user_name().unwrap(), o.group_name().unwrap());
         assert_eq!(o.user_xattr(0).map(|xattr| xattr.name.is_null()).ok(), Some(false));
         let all = o.stated_features();
@@ -8761,7 +8818,7 @@ mod tests {
         );
         // The file the object refers to.
         let mut blob = object(c"elsewhere");
-        blob.set_contents(&[&in_file(c"blobs/1")]).unwrap();
+        hand_over(&mut blob, in_file(c"blobs/1")).unwrap();
         assert_eq!(read(directory.open_data(&blob).unwrap()), (b"0123456789".to_vec(), 0));
         // A manifest can say how long that file is. A file of another size,
         // shorter or longer, is not the one it means.
@@ -8958,13 +9015,21 @@ mod tests {
         child(file.set_name(text(c"b")).unwrap_err());
         child(file.user_xattrs().unwrap_err());
         child(file.contents_count().unwrap_err());
-        child(file.set_contents(&[]).unwrap_err());
+        child(file.set_contents().unwrap_err());
         child(file.check_validity(0).unwrap_err());
         // A file object of this process takes no contents object of
-        // another one, and a contents object of another one changes and
-        // says nothing. One that is not given what it takes fails for that
-        // first.
-        child(object(c"b").set_contents(&[&in_file(c"c"), &contents]).unwrap_err());
+        // another one, and one of another process takes none of this one.
+        // Each gives back what it was handed. A contents object of another
+        // process changes and says nothing. One that is not given what it
+        // takes fails for that first.
+        let (e, contents) = *hand_over(&mut object(c"b"), contents).unwrap_err();
+        child(e);
+        child(hand_over(&mut file, in_file(c"c")).unwrap_err().0);
+        let mut no_contents: *mut uapi16_contents_object = ptr::null_mut();
+        // SAFETY: `no_contents` is a local that holds NULL.
+        let handed = unsafe { Handover::new(&mut no_contents) }.unwrap();
+        assert_eq!(file.add_contents(handed).unwrap_err().errno, libc::EINVAL);
+        let mut contents = contents;
         child(contents.set_file(text(c"d")).unwrap_err());
         child(contents.set_url(text(c"https://example.com/")).unwrap_err());
         child(contents.set_literal(bytes(b"x")).unwrap_err());
@@ -9379,7 +9444,7 @@ mod tests {
             .unwrap();
         full.set_inode_flags(flags(0x20 | 0x10, 0x20)).unwrap();
         full.set_dos_attributes(flags(0x02 | 0x20, 0x20)).unwrap();
-        full.set_contents(&[&in_file(c"blobs/1")]).unwrap();
+        hand_over(&mut full, in_file(c"blobs/1")).unwrap();
         let mut options = uapi16_manifest_options::new();
         options.set_features(full.stated_features()).unwrap();
         let manifest = tempfile(&out);
@@ -10527,6 +10592,46 @@ mod tests {
             assert_eq!(CStr::from_ptr(uapi16_feature_name(user_xattr)), c"user-xattr");
             assert!(uapi16_feature_name(0).is_null());
             assert!(uapi16_feature_name(no_feature).is_null());
+        }
+    }
+
+    /// A contents object that a caller hands over, as C hands it over: the
+    /// file object takes it and leaves NULL in its place, where the call
+    /// succeeds, and leaves both alone where it fails. Miri finds an object
+    /// that is freed twice or never.
+    #[test]
+    fn handed_over() {
+        // SAFETY: the pointers are locals, the strings are literals, and
+        // every object is used as the functions say: made once, freed once
+        // by whoever has it then, and not used after that.
+        unsafe {
+            let mut o: *mut uapi16_file_object = ptr::null_mut();
+            let mut c: *mut uapi16_contents_object = ptr::null_mut();
+            assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut o, ptr::null_mut()), 0);
+            assert_eq!(uapi16_contents_object_new(&mut c), 0);
+            assert_eq!(uapi16_contents_object_set_literal(c, c"hi".as_ptr().cast(), 2), 0);
+            // A call that is not valid takes nothing.
+            assert_eq!(uapi16_file_object_add_contents(ptr::null_mut(), &mut c), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_add_contents(o, ptr::null_mut()), -libc::EINVAL);
+            let mut none: *mut uapi16_contents_object = ptr::null_mut();
+            assert_eq!(uapi16_file_object_add_contents(o, &mut none), -libc::EINVAL);
+            assert!(!c.is_null());
+            assert_eq!(got_bytes(uapi16_contents_object_literal, c), Ok(b"hi".to_vec()));
+            // One that is takes it.
+            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert!(c.is_null());
+            assert_eq!(got(uapi16_file_object_contents, o), Ok(1));
+            assert_eq!(uapi16_file_object_contents_object(o, 0, &mut c), 0);
+            assert_eq!(got_bytes(uapi16_contents_object_literal, c), Ok(b"hi".to_vec()));
+            // The copy goes as well, and so do all of them.
+            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(got(uapi16_file_object_contents, o), Ok(2));
+            assert_eq!(uapi16_file_object_set_contents(o), 0);
+            assert_eq!(got(uapi16_file_object_contents, o), Ok(0));
+            assert_eq!(uapi16_file_object_set_contents(ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_contents_object_new(&mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert!(uapi16_file_object_free(o).is_null());
         }
     }
 

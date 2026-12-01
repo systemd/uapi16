@@ -40,9 +40,9 @@ pointers under Miri:
 
     cargo +nightly miri test -p uapi16 --features capi --lib capi::tests::own_strings
 
-The same goes for capi::tests::through_pointers and
-capi::tests::the_root_of_a_reader. A change to wipe.rs runs its tests,
-wipe::tests, under Miri too.
+The same goes for capi::tests::through_pointers,
+capi::tests::the_root_of_a_reader and capi::tests::handed_over. A change
+to wipe.rs runs its tests, wipe::tests, under Miri too.
 
 ## One behavior
 
@@ -59,7 +59,15 @@ wipe::tests, under Miri too.
   or -EBADF. Then the process, which fails with -ECHILD. Then the state
   of the object and its fields.
 - A call that fails changes nothing and stores nothing.
-- A call that comes again with the same arguments is idempotent.
+- A call that comes again with the same arguments is idempotent, but for
+  one that takes an object over. uapi16_file_object_add_contents()
+  leaves NULL where the contents object was, so a second call with the
+  same place fails with -EINVAL and adds nothing.
+  FileObject::add_contents() can come again only with a clone, which it
+  adds. The other add calls replace what has the same name, and stay
+  idempotent: uapi16_contents_object_add_http_header(),
+  uapi16_file_object_add_user_xattr(), uapi16_features_add() and
+  uapi16_manifest_writer_add_object().
 
 ## Objects
 
