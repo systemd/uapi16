@@ -129,6 +129,15 @@
 #define SYNC_FL UINT32_C(0x00000008)
 #define INODE_FLAGS (APPEND_FL | IMMUTABLE_FL | NOATIME_FL | NOCOW_FL | NODUMP_FL)
 
+/* FS_IOC_GETFSUUID of <linux/fs.h>, since Linux 6.9, with the struct
+ * fsuuid2 it fills: the size of what the file system identifies itself
+ * with, and as many bytes of it. */
+struct fs_uuid {
+        uint8_t len;
+        uint8_t uuid[16];
+};
+#define GET_FS_UUID _IOR(0x15, 0, struct fs_uuid)
+
 /* The DOS attributes a manifest has a field for, with the bits a directory
  * entry of FAT has for them: hidden, system and archive. Read-only and
  * directory are two it has no such field for. */
@@ -1030,10 +1039,12 @@ static void test_report(void) {
         check_eq(fields_omitted_of(report), 0);
 
         /* What is left out is counted: a name with a control character, and
-         * a modification time before 1970. */
+         * a modification time before 1970. The volume serial number of a
+         * file system that has none, which only FAT and exFAT have, is
+         * not. */
         make_file(tree, "\001control", "");
         check_eq(utimensat(tree, "a/file", times, 0), 0);
-        check_eq(set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_MTIME)), 0);
+        check_eq(set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_MTIME, UAPI16_FEATURE_FAT_SERIAL)), 0);
         empty(fd);
         check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_GRACEFUL, &skipped, &e), 0);
         check_eq(files_of(skipped), 3);
@@ -2107,6 +2118,15 @@ static void test_changes(void) {
         check(!e);
 }
 
+/* Whether the kernel tells what the file system of the directory `dir`
+ * identifies itself with: not before Linux 6.9, and not for btrfs, which
+ * keeps its UUID to itself. */
+static bool tells_fs_uuid(int dir) {
+        struct fs_uuid told = {};
+
+        return ioctl(dir, GET_FS_UUID, &told) == 0;
+}
+
 static void test_errors(void) {
         _cleanup_(closep) int tree = make_tree("errors"), out = make_dir(tmp_fd, "errors-out");
         _cleanup_(closep) int file = openat(tree, "a/file", O_RDONLY | O_CLOEXEC), fd = scratch_file();
@@ -2298,7 +2318,8 @@ static void test_errors(void) {
          * such features: a file system need not have them. A manifest that
          * records them is written of a tree whose file system has none. Its
          * root says nothing of what is not there, and the report counts
-         * each as a field that was left out. No file system has both. */
+         * nothing as left out but a UUID the kernel doesn't tell. No file
+         * system has both. */
         r = set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FS_UUID, UAPI16_FEATURE_FAT_SERIAL));
         check_eq(r, 0);
         check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
@@ -2316,8 +2337,10 @@ static void test_errors(void) {
                 check(no_uuid == 0 || no_uuid == -ENODATA);
                 check(no_serial == 0 || no_serial == -ENODATA);
                 check(no_uuid == -ENODATA || no_serial == -ENODATA);
-                check_eq(fields_omitted_of(report),
-                         (uint64_t) (no_uuid == -ENODATA) + (uint64_t) (no_serial == -ENODATA));
+                /* What the file system does not have is not there, and
+                 * leaves nothing out. A UUID the kernel doesn't tell is left
+                 * out: one of btrfs, or any before Linux 6.9. */
+                check_eq(fields_omitted_of(report), tells_fs_uuid(tree) ? 0 : 1);
         }
         report = uapi16_manifest_report_free(report);
         empty(fd);
@@ -2630,7 +2653,7 @@ static int no_uuid_in_namespace(const char *target, uid_t uid, gid_t gid) {
         check_eq(set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FS_UUID)), 0);
         check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
         check_eq(files_of(report), 1);
-        check_eq(fields_omitted_of(report), 1);
+        check_eq(fields_omitted_of(report), 0);
         reader = open_reader(fd);
         check_recorded(reader, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FS_UUID));
         check_eq(uapi16_file_object_fs_uuid(root_of(reader), &uuid), -ENODATA);
@@ -2639,7 +2662,7 @@ static int no_uuid_in_namespace(const char *target, uid_t uid, gid_t gid) {
 
 /* A manifest that records the UUID of the file system is written of a tree
  * on a file system that has none. Its root says nothing of it, and the
- * report counts it as a field that was left out. */
+ * report counts no field that was left out. */
 static void test_no_uuid(void) {
         _cleanup_(closep) int target = make_dir(tmp_fd, "no-uuid");
         char path[PATH_MAX];
@@ -2712,8 +2735,8 @@ static void check_freed_in_a_child(int dir) {
 static bool wipes_on_fork(void);
 
 /* A tree on FAT, which has a volume serial number and no UUID: a manifest
- * that records both has the serial, and the report counts the UUID as a
- * field that was left out. */
+ * that records both has the serial, and the report counts the UUID it does
+ * not have as no field that was left out. */
 static void test_fat(void) {
         const char *fat = getenv(FAT_DIR);
         _cleanup_(closep) int tree = -1, fd = scratch_file();
@@ -2737,7 +2760,7 @@ static void test_fat(void) {
         check(tree >= 0);
         check_eq(set_features(o, features), 0);
         check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
-        check_eq(fields_omitted_of(report), 1);
+        check_eq(fields_omitted_of(report), 0);
         reader = open_reader(fd);
         check_recorded(reader, features);
         root = root_of(reader);
@@ -5247,6 +5270,98 @@ static bool refuse_call(long nr, int error) {
         check_eq(syscall(nr, -1, NULL, -1, NULL, 0), -1);
         check_eq(errno, error);
         return true;
+}
+
+/* Keeps this process from the system call `nr` where the low 32 bits of its
+ * argument `argument`, counted from 0, are `value`, with a seccomp filter
+ * that fails such a call with `error`. Returns false where the process
+ * can't have a filter. */
+static bool refuse_value(long nr, size_t argument, uint32_t value, int error) {
+        /* Where the low half of that argument of a system call is. */
+        const size_t low = offsetof(struct seccomp_data, args) + argument * sizeof(uint64_t) +
+                           (BYTE_ORDER == BIG_ENDIAN ? sizeof(uint32_t) : 0);
+        struct sock_filter filter[] = {
+                BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+                BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t) nr, 0, 3),
+                BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (uint32_t) low),
+                BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, value, 0, 1),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (uint32_t) error),
+                BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        };
+
+        return filter_calls(filter, ELEMENTSOF(filter));
+}
+
+/*
+ * What a child of test_unreadable_uuid() does, which returns what it exits
+ * with: FS_IOC_GETFSUUID fails with ENOTTY for it, as on Linux before 6.9 and
+ * for btrfs. It writes a manifest of `tree` that records the UUID and the
+ * volume serial number of the file system, and checks that `left_out` were
+ * left out.
+ */
+static int unreadable_uuid(int tree, uint64_t left_out) {
+        _cleanup_(closep) int fd = scratch_file();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        uapi16_uuid_t uuid;
+
+        if (!refuse_value(SYS_ioctl, 1, (uint32_t) GET_FS_UUID, ENOTTY))
+                return EXIT_SKIPPED;
+        check(!tells_fs_uuid(tree));
+        check_eq(set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FS_UUID, UAPI16_FEATURE_FAT_SERIAL)), 0);
+        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
+        check_eq(fields_omitted_of(report), left_out);
+        reader = open_reader(fd);
+        check_eq(uapi16_file_object_fs_uuid(root_of(reader), &uuid), -ENODATA);
+        return EXIT_SUCCESS;
+}
+
+/* Runs unreadable_uuid() for `tree` and `left_out` in a child, and returns
+ * false where the child can't have a seccomp filter. */
+static bool check_unreadable_uuid(int tree, uint64_t left_out) {
+        int status;
+        pid_t pid;
+
+        fflush(NULL);
+        pid = fork();
+        check(pid >= 0);
+        if (pid == 0) {
+                int code = unreadable_uuid(tree, left_out);
+
+                fflush(NULL);
+                _exit(code);
+        }
+        check_eq(waitpid(pid, &status, 0), pid);
+        check(WIFEXITED(status));
+        if (WEXITSTATUS(status) == EXIT_SKIPPED)
+                return false;
+        check_eq(WEXITSTATUS(status), EXIT_SUCCESS);
+        return true;
+}
+
+/* A manifest that records the UUID of the file system is written of a tree
+ * on a file system whose UUID the kernel doesn't tell, as before Linux 6.9.
+ * The report counts it as a field that was left out. FAT has none, whatever
+ * the kernel tells, and leaves nothing out, with its volume serial number
+ * read. */
+static void test_unreadable_uuid(void) {
+        _cleanup_(closep) int tree = make_dir(tmp_fd, "unreadable-uuid"), fat_tree = -1;
+        const char *fat = getenv(FAT_DIR);
+
+        make_file(tree, "file", "hello");
+        if (!check_unreadable_uuid(tree, 1)) {
+                fprintf(stderr, "skipping an unreadable UUID: no seccomp filter here\n");
+                return;
+        }
+        if (!fat) {
+                fprintf(stderr, "skipping an unreadable UUID on FAT: %s names no directory\n", FAT_DIR);
+                return;
+        }
+        fat_tree = open(fat, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        check(fat_tree >= 0);
+        check(check_unreadable_uuid(fat_tree, 0));
 }
 
 /*
@@ -13413,6 +13528,7 @@ int main(int argc, char *argv[]) {
                 { "too large", test_too_large },
                 { "loop", test_loop },
                 { "no uuid", test_no_uuid },
+                { "unreadable uuid", test_unreadable_uuid },
                 { "fat", test_fat },
                 { "descriptors", test_descriptors },
                 { "no descriptors", test_no_descriptors },

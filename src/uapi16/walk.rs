@@ -217,8 +217,10 @@ pub(crate) struct Omitted {
     /// the user database does not have, the user and group IDs 65535 and
     /// 4294967295, which the specification does not permit, and
     /// modification times `mTimeNSec` cannot express, before 1970 or after
-    /// 2554. And of the root of a walk the UUID and the volume serial
-    /// number of its file system, where that has none.
+    /// 2554. And of the root of a walk, the UUID and the volume serial
+    /// number of its file system where it has one that the kernel doesn't
+    /// tell, and both where the root is an automount point, which is not
+    /// opened. What a file system does not have is none of them.
     pub(crate) fields: u64,
 }
 

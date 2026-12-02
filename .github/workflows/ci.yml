@@ -2,10 +2,11 @@
 #
 # The build and the tests with the oldest and the newest rustc on x86_64,
 # the same with musl, the build and the tests on i686, the tests on FAT,
-# the lints for twelve targets, the formatting, the documentation with the
-# man page of fsmanifest, the completions of fsmanifest in their shells,
-# the C library with its header and its tests, the packages cargo publish
-# uploads, the dependency check and the sign-offs.
+# btrfs, ext4 and exFAT, the lints for twelve targets, the formatting, the
+# documentation with the man page of fsmanifest, the completions of
+# fsmanifest in their shells, the C library with its header and its tests,
+# the packages cargo publish uploads, the dependency check and the
+# sign-offs.
 #
 # The tests and the lints run without and with the feature capi, the C
 # API.
@@ -233,7 +234,7 @@ jobs:
         run: cargo test --locked --target "$TARGET" --features capi
 
   fat:
-    name: Tests on FAT
+    name: Tests on FAT, btrfs, ext4 and exFAT
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -244,7 +245,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends dosfstools
+          sudo apt-get install -y -q --no-install-recommends dosfstools btrfs-progs exfatprogs
 
       - name: Install rustc
         run: |
@@ -285,6 +286,34 @@ jobs:
         # names they lose right away, and the manifest gets its name with
         # RENAME_NOREPLACE.
         run: TMPDIR=$UAPI16_TEST_FAT_DIR/tmp cargo test --locked --lib -- --exact manifest::tests::on_fat
+
+      - name: Make a btrfs, an ext4 and an exFAT file system
+        # Each one the user can walk: a btrfs and an ext4 the user owns, the
+        # latter without lost+found, and an exFAT mounted for the user.
+        run: |
+          for fs in btrfs ext4 exfat; do
+            truncate -s 1G "$RUNNER_TEMP/$fs.img"
+            mkdir "$RUNNER_TEMP/$fs"
+          done
+          /usr/sbin/mkfs.btrfs -q "$RUNNER_TEMP/btrfs.img"
+          /usr/sbin/mkfs.ext4 -q "$RUNNER_TEMP/ext4.img"
+          /usr/sbin/mkfs.exfat "$RUNNER_TEMP/exfat.img"
+          for fs in btrfs ext4; do
+            sudo mount -o loop "$RUNNER_TEMP/$fs.img" "$RUNNER_TEMP/$fs"
+            sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/$fs"
+          done
+          sudo rmdir "$RUNNER_TEMP/ext4/lost+found"
+          sudo mount -o "loop,uid=$(id -u),gid=$(id -g)" "$RUNNER_TEMP/exfat.img" "$RUNNER_TEMP/exfat"
+          {
+            echo "UAPI16_TEST_BTRFS_DIR=$RUNNER_TEMP/btrfs"
+            echo "UAPI16_TEST_EXT4_DIR=$RUNNER_TEMP/ext4"
+            echo "UAPI16_TEST_EXFAT_DIR=$RUNNER_TEMP/exfat"
+          } >> "$GITHUB_ENV"
+
+      - name: Test what btrfs, ext4 and exFAT identify themselves with
+        # btrfs doesn't tell its UUID, and exFAT has a volume serial
+        # number that nothing reads: each is left out and counted.
+        run: cargo test --locked --lib -- --exact manifest::tests::identities_of_file_systems
 
   clippy:
     name: clippy (rustc ${{ matrix.rust }})
@@ -622,6 +651,7 @@ jobs:
             -e '^skipping a new file' \
             -e '^skipping a fork that nothing tells' \
             -e '^skipping forks:' \
+            -e '^skipping an unreadable UUID' \
             "$out"; then
             echo "::error::a part of the tests under a seccomp filter did not run"
             exit 1

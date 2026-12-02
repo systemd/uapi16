@@ -74,11 +74,14 @@ use crate::{Features, FileObject, FileSystemIdentity, InodeAttributes, Order};
 /// modification time before 1970 or after 2554, which `mTimeNSec` can't
 /// express. The names of owners are those of the host.
 /// [`Features::FS_UUID`] and [`Features::FAT_SERIAL`] are read from the
-/// root. A root whose file system has no UUID is written without one, and
-/// so is one whose volume serial number can't be read, which only FAT
-/// gives. Before Linux 6.9 no UUID can be read. Each is counted in
-/// [`ManifestReport::fields_omitted`] as well. A manifest without a root
-/// has neither. The features of partitions, such as
+/// root. A root whose file system has no UUID is written without one, as
+/// FAT and exFAT have none, and so is one whose file system has no volume
+/// serial number, which only FAT and exFAT have. That leaves nothing out.
+/// A UUID or a volume serial number the file system has and the kernel
+/// doesn't tell is left out as well, and counted in
+/// [`ManifestReport::fields_omitted`]: the UUID of btrfs, any UUID before
+/// Linux 6.9, and the volume serial number of exFAT. A manifest without a
+/// root has neither. The features of partitions, such as
 /// [`Features::GPT_LABEL`], don't apply to a tree of files:
 /// [`ManifestOptions::create_at`], [`ManifestOptions::open`] and the
 /// generate functions fail with [`TreeProblem::FeatureNotForTrees`] for
@@ -681,11 +684,13 @@ impl ManifestReport {
         self.entries_omitted
     }
 
-    /// How many fields were left out of the file objects: the names of
+    /// How many fields were left out of the file objects, which have a
+    /// value that can't be read or that a manifest can't hold: the names of
     /// owners that the user database does not have, the user and group IDs
     /// 65535 and 4294967295, modification times before 1970 or after 2554,
-    /// and the UUID or the volume serial number of a file system that gives
-    /// none.
+    /// and a UUID or a volume serial number of a file system that the
+    /// kernel doesn't tell, see [`ManifestOptions`]. One that the file
+    /// system doesn't have is not counted.
     pub fn fields_omitted(&self) -> u64 {
         self.fields_omitted
     }
@@ -694,7 +699,7 @@ impl ManifestReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sys::FsUuid;
+    use crate::sys::{FsKind, FsUuid};
     use crate::testing::{self, read_whole, OpenFile, TempDir};
     use crate::tree::{Entry, InodeId, Status};
     use crate::RootObject;
@@ -1285,7 +1290,9 @@ mod tests {
     }
 
     /// The report counts every name of a file, the root among the
-    /// directories, and what was left out.
+    /// directories, and what was left out. The volume serial number of a
+    /// file system that has none, which only FAT and exFAT have, is no
+    /// field that was left out.
     #[test]
     fn reports() {
         let tree = tree("manifest-report");
@@ -1299,7 +1306,7 @@ mod tests {
             .set_modified(old)
             .unwrap();
         let mut options = ManifestOptions::new();
-        options.features(Features::DEFAULT | Features::MTIME);
+        options.features(Features::DEFAULT | Features::MTIME | Features::FAT_SERIAL);
         let graceful = AddFlags::GRACEFUL;
         let (_, report) = options.generate(Vec::new(), open_path(dir), graceful).unwrap();
         assert_eq!(
@@ -1883,8 +1890,8 @@ mod tests {
         assert_eq!(root_of(&writer.finish().unwrap().0).file_system(), &with_uuid);
         // The walk of a tree records what its file system has of the two,
         // and fails for neither: a file system with a UUID is no FAT, and
-        // FAT has none. It counts each one that it leaves out, and none
-        // that the manifest does not record.
+        // FAT has none. The one the file system does not have is not there,
+        // and leaves nothing out. One the kernel doesn't tell is left out.
         let tree = tree("manifest-identity");
         let walk = |recorded| {
             let mut options = ManifestOptions::new();
@@ -1897,13 +1904,83 @@ mod tests {
         let (root, omitted) = walk(features);
         assert_eq!((root.features(), root.file_system().label()), (Some(features), None));
         let (uuid, serial) = (root.file_system().uuid(), root.file_system().fat_serial());
-        let (no_uuid, no_serial) = (u64::from(uuid.is_none()), u64::from(serial.is_none()));
-        assert_eq!(omitted, no_uuid + no_serial);
+        assert!(uuid.is_none() || serial.is_none());
+        let asked = Entry::of(open_path(&tree.0).as_fd()).unwrap().reopen(None).unwrap();
+        let unread = asked.fs_kind().unwrap().can_have_uuid() && asked.fs_uuid().unwrap().is_none();
+        assert_eq!(omitted, u64::from(unread));
         let (root, omitted) = walk(Features::DEFAULT | Features::FS_UUID);
-        assert_eq!((root.file_system().uuid(), omitted), (uuid, no_uuid));
+        assert_eq!((root.file_system().uuid(), omitted), (uuid, u64::from(unread)));
         let (root, omitted) = walk(Features::DEFAULT | Features::FAT_SERIAL);
-        assert_eq!((root.file_system().fat_serial(), omitted), (serial, no_serial));
+        assert_eq!((root.file_system().fat_serial(), omitted), (serial, 0));
         assert_eq!(walk(Features::DEFAULT).1, 0);
+    }
+
+    /// The variables that name the root directory of a btrfs, an ext4 and
+    /// an exFAT file system for [`identities_of_file_systems`], each with
+    /// the type statfs(2) gives for it, and its kind. Making one takes
+    /// privileges, so the test skips those that are not set.
+    const FILE_SYSTEM_DIRS: [(&str, u32, FsKind); 3] = [
+        ("UAPI16_TEST_BTRFS_DIR", 0x9123_683e, FsKind::Other),
+        ("UAPI16_TEST_EXT4_DIR", 0xef53, FsKind::Other),
+        ("UAPI16_TEST_EXFAT_DIR", 0x2011_bab0, FsKind::ExFat),
+    ];
+
+    /// btrfs has a UUID that the kernel doesn't tell, and exFAT a volume
+    /// serial number that nothing reads: the walk of a tree on one leaves
+    /// it out, and counts it. ext4 tells its UUID since Linux 6.9. Neither
+    /// has a volume serial number, and exFAT has no UUID, which leaves
+    /// nothing out.
+    #[test]
+    fn identities_of_file_systems() {
+        for (variable, magic, kind) in FILE_SYSTEM_DIRS {
+            let Some(dir) = std::env::var_os(variable) else {
+                eprintln!("skipping: {} names no directory", variable);
+                continue;
+            };
+            let tree = Path::new(&dir);
+            let file_system = rustix::fs::statfs(tree).unwrap();
+            assert_eq!(crate::sys::fs_magic(file_system.f_type), magic, "{}", variable);
+            let asked = Entry::of(open_path(tree).as_fd()).unwrap().reopen(None).unwrap();
+            assert_eq!(asked.fs_kind().unwrap(), kind, "{}", variable);
+            // What the kernel tells: nothing of btrfs and exFAT, and the
+            // UUID of ext4 since Linux 6.9.
+            let told = asked.fs_uuid().unwrap();
+            let uuid = match told {
+                Some(FsUuid::Uuid(uuid)) if kind.can_have_uuid() => Some(uuid),
+                _ => None,
+            };
+            let serial = if kind == FsKind::ExFat {
+                asked.fat_serial().unwrap()
+            } else {
+                None
+            };
+            let left_out = u64::from(kind.can_have_uuid() && told.is_none())
+                + u64::from(kind == FsKind::ExFat && serial.is_none());
+            let mut options = ManifestOptions::new();
+            options.features(Features::DEFAULT | Features::FS_UUID | Features::FAT_SERIAL);
+            let (out, report) = options.generate(Vec::new(), open_path(tree), AddFlags::NONE).unwrap();
+            let root: RootObject = read_whole(&out).unwrap().root;
+            assert_eq!(
+                (
+                    root.file_system().uuid(),
+                    root.file_system().fat_serial(),
+                    report.fields_omitted()
+                ),
+                (uuid, serial, left_out),
+                "{}",
+                variable
+            );
+            // Of the volume serial number alone nothing is left out but on
+            // exFAT.
+            options.features(Features::DEFAULT | Features::FAT_SERIAL);
+            let (_, report) = options.generate(Vec::new(), open_path(tree), AddFlags::NONE).unwrap();
+            assert_eq!(
+                report.fields_omitted(),
+                u64::from(kind == FsKind::ExFat && serial.is_none()),
+                "{}",
+                variable
+            );
+        }
     }
 
     /// The variable that tells the test binary, run again inside the
@@ -1912,11 +1989,13 @@ mod tests {
     const RAMFS_DIR: &str = "UAPI16_TEST_MANIFEST_RAMFS_DIR";
 
     /// The walk of a tree whose file system has neither a UUID nor a volume
-    /// serial number leaves out both, and the report counts each of them.
-    /// A ramfs is such a file system. Mounting one takes a user and a
-    /// mount namespace, which unshare(1) makes, and the test binary runs
-    /// this test again inside them. It is skipped where the kernel gives a
-    /// ramfs a UUID, which the mount is asked for first.
+    /// serial number writes neither, and the report counts neither as left
+    /// out. A ramfs is such a file system. It does not answer
+    /// FS_IOC_GETFSUUID, as one with a UUID that it doesn't tell doesn't
+    /// either, and statfs(2) tells the two apart. Mounting one takes a user
+    /// and a mount namespace, which unshare(1) makes, and the test binary
+    /// runs this test again inside them. It is skipped where the kernel
+    /// gives a ramfs a UUID, which the mount is asked for first.
     #[test]
     fn trees_without_a_uuid_or_a_serial() {
         if let Some(dir) = std::env::var_os(RAMFS_DIR) {
@@ -1928,11 +2007,11 @@ mod tests {
                 return;
             }
             fs::write(tree.join("file"), b"hello").unwrap();
-            for (features, left_out) in [
-                (Features::FS_UUID, 1),
-                (Features::FAT_SERIAL, 1),
-                (Features::FS_UUID | Features::FAT_SERIAL, 2),
-                (Features::NONE, 0),
+            for features in [
+                Features::FS_UUID,
+                Features::FAT_SERIAL,
+                Features::FS_UUID | Features::FAT_SERIAL,
+                Features::NONE,
             ] {
                 let mut options = ManifestOptions::new();
                 options.features(features);
@@ -1940,7 +2019,7 @@ mod tests {
                 let root: RootObject = read_whole(&out).unwrap().root;
                 assert_eq!(
                     (root.file_system(), report.fields_omitted(), report.files()),
-                    (&FileSystemIdentity::default(), left_out, 1),
+                    (&FileSystemIdentity::default(), 0, 1),
                     "{:?}",
                     features
                 );
@@ -2106,10 +2185,10 @@ mod tests {
         assert_eq!(names_in(&fat), ["m", "tree"]);
         let scratch = std::env::temp_dir();
         assert!(names_in(&scratch).iter().all(|name| !name.starts_with(".uapi16-")));
-        for (features, left_out) in [
-            (Features::FS_UUID, 1),
-            (Features::FS_UUID | Features::FAT_SERIAL, 1),
-            (Features::FAT_SERIAL, 0),
+        for features in [
+            Features::FS_UUID,
+            Features::FS_UUID | Features::FAT_SERIAL,
+            Features::FAT_SERIAL,
         ] {
             let mut options = ManifestOptions::new();
             options.features(Features::DEFAULT | features);
@@ -2122,7 +2201,7 @@ mod tests {
                     identity.fat_serial().is_some(),
                     report.fields_omitted()
                 ),
-                (None, features.contains(Features::FAT_SERIAL), left_out),
+                (None, features.contains(Features::FAT_SERIAL), 0),
                 "{:?}",
                 features
             );

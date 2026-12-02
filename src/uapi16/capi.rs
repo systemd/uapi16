@@ -182,10 +182,13 @@ enum uapi16_feature_t {
     ///
     /// UAPI16_FEATURE_FS_UUID and UAPI16_FEATURE_FAT_SERIAL are read from the
     /// root. A root whose file system has no UUID is written without one,
-    /// and so is one whose volume serial number can't be read, which only
-    /// FAT gives. Before Linux 6.9 no UUID can be read. Each is counted in
-    /// uapi16_manifest_report_fields_omitted() as well. A manifest without a
-    /// root has neither.
+    /// as FAT and exFAT have none, and so is one whose file system has no
+    /// volume serial number, which only FAT and exFAT have. That leaves
+    /// nothing out. A UUID or a volume serial number the file system has
+    /// and the kernel doesn't tell is left out as well, and counted in
+    /// uapi16_manifest_report_fields_omitted(): the UUID of btrfs, any UUID
+    /// before Linux 6.9, and the volume serial number of exFAT. A manifest
+    /// without a root has neither.
     UAPI16_FEATURE_FS_UUID = 22,
     /// The label of the file system of the root.
     UAPI16_FEATURE_FS_LABEL = 23,
@@ -5423,10 +5426,12 @@ unsafe extern "C" fn uapi16_manifest_report_entries_omitted(
 }
 
 /// Stores in `ret_fields_omitted` how many fields were left out of the file
-/// objects: the names of owners that the user database does not have, the user
-/// and group IDs 65535 and 4294967295, modification times before 1970 or after
-/// 2554, and the UUID or the volume serial number of a file system that gives
-/// none.
+/// objects, which have a value that can't be read or that a manifest can't
+/// hold: the names of owners that the user database does not have, the user
+/// and group IDs 65535 and 4294967295, modification times before 1970 or
+/// after 2554, and a UUID or a volume serial number of a file system that
+/// the kernel doesn't tell, see UAPI16_FEATURE_FS_UUID. One that the file
+/// system doesn't have is not counted.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_report_fields_omitted(
