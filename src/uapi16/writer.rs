@@ -11,7 +11,7 @@ use std::num::NonZeroU64;
 use serde_core::ser::{Serialize, SerializeMap, Serializer};
 
 use crate::base64::Base64;
-use crate::decode::{Subject, ROOT_RECORD};
+use crate::decode::{Subject, Vacant, ROOT_RECORD};
 use crate::error::{Error, Field, Problem};
 use crate::hex::Hex;
 use crate::object::{
@@ -154,7 +154,7 @@ impl Encoder {
                 _ => Ok(()),
             })
             .and_then(|()| file.check(subject))
-            .and_then(|()| self.sequence_check.check_fields(file, subject))
+            .and_then(|()| self.sequence_check.check_fields(file, Vacant::NONE, subject))
             .and_then(|()| self.sequence_check.admit(file, record_number));
         if let Err(e) = encoded {
             self.clear_record();
@@ -455,7 +455,7 @@ impl FileObject {
         Encoder::put_together(&mut Vec::new(), self)
             .and_then(|()| self.check_strings(subject))
             .and_then(|()| self.check(subject))
-            .and_then(|()| SequenceCheck::new(features, Some(order)).check_fields(self, subject))
+            .and_then(|()| SequenceCheck::new(features, Some(order)).check_fields(self, Vacant::NONE, subject))
             .map_err(|e| match self.name().is_root() {
                 true => e,
                 false => e.named(self.name().as_str()),
@@ -525,7 +525,7 @@ impl FileObject {
         if self.name().is_root() {
             return Err(Error::no_name(subject));
         }
-        self.check_permitted_fields(subject)?;
+        self.check_permitted_fields(Vacant::NONE, subject)?;
         // The contents objects were checked above. This is for what
         // follows from them.
         self.check_consistency(subject, contents_data.iter().copied())?;

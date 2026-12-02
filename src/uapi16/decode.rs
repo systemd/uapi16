@@ -50,8 +50,9 @@ const LINE_BREAKS: [char; 2] = ['\r', '\n'];
 
 /// What a record holds.
 pub(crate) enum DecodedObject {
-    /// A file object, or what is wrong with it.
-    File(Result<Box<FileObject>, Error>),
+    /// A file object with the fields its record states that it holds as
+    /// none, see [`Vacant`], or what is wrong with it.
+    File(Result<(Box<FileObject>, Vacant), Error>),
     /// A signature object.
     Signature(SignatureObject),
     /// The trailer object.
@@ -296,6 +297,42 @@ struct Draft {
     /// The first field the record has that only the root file object may
     /// have.
     root_only: Option<Field>,
+    /// The fields the record states that the object holds as none.
+    vacant: Vacant,
+}
+
+/// The fields a record states with a value that a [`FileObject`] holds as
+/// none: `inodeToken` 0, which says that a file has one name, and
+/// `contents` that are an empty array. Only a field that is null is not
+/// there, as the specification has it, so these are held to the rules of
+/// their fields all the same: the objects that may have them, and the
+/// feature they belong to. A regular file cannot have contents without an
+/// entry: missing ones imply a file of its name, and these imply none. A
+/// directory can, where they say what missing ones do. A writer writes
+/// neither, and the objects it is given have none.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Vacant {
+    inode_token: bool,
+    contents: bool,
+}
+
+impl Vacant {
+    /// No such field, as of an object that no record holds.
+    pub(crate) const NONE: Vacant = Vacant {
+        inode_token: false,
+        contents: false,
+    };
+
+    /// Whether the record states `field`, one that belongs to a feature on
+    /// an object of the type `inode_type`. Contents belong to one on a
+    /// symbolic link only.
+    pub(crate) fn has_feature_field(self, field: Field, inode_type: InodeType) -> bool {
+        match field {
+            Field::InodeToken => self.inode_token,
+            Field::Contents => self.contents && inode_type == InodeType::Symlink,
+            _ => false,
+        }
+    }
 }
 
 impl Draft {
@@ -311,6 +348,7 @@ impl Draft {
             order: None,
             features: None,
             root_only: None,
+            vacant: Vacant::NONE,
         }
     }
 
@@ -331,14 +369,18 @@ impl Draft {
     /// The first field the draft has that only the file objects after the
     /// root file object have: the contents, the size and the hash of a
     /// file, its inode token and device numbers, the fields of a partition
-    /// and the DOS attributes.
+    /// and the DOS attributes. Contents without a contents object and the
+    /// token 0 count too.
     fn file_only_field(&self) -> Option<Field> {
         let object = &*self.object;
         [
             (Field::Size, object.size().is_some()),
             (Field::Sha256, object.sha256().is_some()),
-            (Field::Contents, !object.contents().is_empty()),
-            (Field::InodeToken, object.inode_token().is_some()),
+            (Field::Contents, !object.contents().is_empty() || self.vacant.contents),
+            (
+                Field::InodeToken,
+                object.inode_token().is_some() || self.vacant.inode_token,
+            ),
             (Field::Major, object.major().is_some()),
             (Field::Minor, object.minor().is_some()),
         ]
@@ -398,13 +440,26 @@ impl Draft {
         object.set_name(name);
         object.put_inode_type(self.inode_type.unwrap_or(InodeType::Regular));
         let subject = Subject::new(object, record_number);
-        object.check_permitted_fields(subject)?;
+        object.check_permitted_fields(self.vacant, subject)?;
         if let Some(field) = self.root_only {
             return Err(Error::manifest(
                 Problem::FieldNotPermitted,
                 format!("{}: '{}' is only permitted on the root file object", subject, field),
             )
             .at(field));
+        }
+        // Missing contents imply a file of the name of a regular file, as
+        // the specification has it, and contents without an entry imply
+        // none, so nothing would say where its data is.
+        if self.vacant.contents && object.inode_type() == InodeType::Regular {
+            return Err(Error::manifest(
+                Problem::InvalidContents,
+                format!(
+                    "{}: 'contents' of a regular file has no entries, and implies no file",
+                    subject
+                ),
+            )
+            .at(Field::Contents));
         }
         // The contents objects were checked when they were read, and hold
         // what follows from their fields.
@@ -424,8 +479,9 @@ impl FileObject {
     /// symbolic link or a directory, device numbers on anything but a
     /// device, an access mode on a symbolic link, an inode token on a
     /// directory, the fields of a partition on anything but a regular file,
-    /// and flags on anything but a regular file or a directory.
-    pub(crate) fn check_permitted_fields(&self, subject: Subject<'_>) -> Result<(), Error> {
+    /// and flags on anything but a regular file or a directory. The fields
+    /// `vacant` that the record of the object states count as well.
+    pub(crate) fn check_permitted_fields(&self, vacant: Vacant, subject: Subject<'_>) -> Result<(), Error> {
         let inode_type = self.inode_type();
         let not_permitted = |message: String| Error::manifest(Problem::FieldNotPermitted, message);
         if self.size().is_some() && !inode_type.has_data() {
@@ -443,13 +499,13 @@ impl FileObject {
         if self.inode().mode().is_some() && inode_type == InodeType::Symlink {
             return Err(not_permitted(format!("{}: 'mode' is not permitted on a symlink", subject)).at(Field::Mode));
         }
-        if self.inode_token().is_some() && inode_type == InodeType::Directory {
+        if (self.inode_token().is_some() || vacant.inode_token) && inode_type == InodeType::Directory {
             return Err(
                 not_permitted(format!("{}: 'inodeToken' is not permitted on a directory", subject))
                     .at(Field::InodeToken),
             );
         }
-        if (!self.contents().is_empty() || self.sha256().is_some()) && !inode_type.has_data() {
+        if (!self.contents().is_empty() || vacant.contents || self.sha256().is_some()) && !inode_type.has_data() {
             return Err(not_permitted(format!(
                 "{}: 'contents' and 'sha256' are not permitted on a {}",
                 subject, inode_type
@@ -856,11 +912,7 @@ impl ContentsObject {
     /// file object the contents object belongs to.
     pub(crate) fn check_consistency(&self, subject: Subject<'_>) -> Result<ContentsData, Error> {
         if !self.http_headers.is_empty() && self.url().is_none() {
-            return Err(Error::manifest(
-                Problem::InvalidContents,
-                format!("{}: 'httpHeaders' is only permitted with 'url'", subject),
-            )
-            .at(Field::HttpHeaders));
+            return Err(ContentsObject::headers_without_url(subject));
         }
         let mut data = self.data();
         // A literal is as large as the data as it is stored, and without
@@ -941,6 +993,16 @@ impl ContentsObject {
             }
         }
         Ok(data)
+    }
+
+    /// What is wrong with `httpHeaders` on a contents object without
+    /// `url`, which belongs to the file object `subject` names.
+    fn headers_without_url(subject: Subject<'_>) -> Error {
+        Error::manifest(
+            Problem::InvalidContents,
+            format!("{}: 'httpHeaders' is only permitted with 'url'", subject),
+        )
+        .at(Field::HttpHeaders)
     }
 
     /// What the contents object says of its data, as its fields hold it.
@@ -1155,14 +1217,15 @@ impl Candidate {
         Ok(root)
     }
 
-    /// The file object the record holds, or what is wrong with it.
-    fn into_file_object(mut self) -> Result<Box<FileObject>, Error> {
+    /// The file object the record holds with the fields the record states
+    /// that it holds as none, or what is wrong with it.
+    fn into_file_object(mut self) -> Result<(Box<FileObject>, Vacant), Error> {
         let finished = match self.first_error.take() {
             Some(e) => Err(e),
             None => self.draft.finish(self.record_number),
         };
         finished.map_err(|e| self.annotate(e))?;
-        Ok(self.draft.object)
+        Ok((self.draft.object, self.draft.vacant))
     }
 
     /// Annotates `e` as an error about the record: with its number, and
@@ -1615,8 +1678,13 @@ impl<'a> RecordDecoder<'a> {
             Field::Major => object.set_major(self.number(field, value)),
             Field::Minor => object.set_minor(self.number(field, value)),
             Field::MTimeNSec => object.inode_mut().set_mtime_nsec(self.number(field, value)),
-            // The token 0 is that of a file with one name.
-            Field::InodeToken => object.set_inode_token(self.unsigned(field, value).and_then(NonZeroU64::new)),
+            // The token 0 is that of a file with one name, which the object
+            // holds as no token. The field is there all the same.
+            Field::InodeToken => {
+                let token = self.unsigned(field, value);
+                draft.vacant.inode_token = token == Some(0);
+                object.set_inode_token(token.and_then(NonZeroU64::new));
+            }
             Field::GptLabel => draft.gpt().label = self.gpt_label(field, value),
             Field::GptUuid => draft.gpt().uuid = self.uuid(field, value),
             Field::GptTypeUuid => draft.gpt().type_uuid = self.uuid(field, value),
@@ -1716,6 +1784,9 @@ impl<'a> Part<'a> for FileObjectRecord {
                     let contents = decoder.part(value, Problem::WrongFieldType, field, || {
                         format!("manifest field '{}' is not an array", field)
                     });
+                    // An empty array holds no contents object, and the field
+                    // is there all the same.
+                    draft.vacant.contents = contents.as_ref().is_some_and(Vec::is_empty);
                     draft.object.put_contents(contents.unwrap_or_default());
                 }
                 Field::Features => {
@@ -1945,6 +2016,8 @@ impl<'a> Part<'a> for ContentsElement {
         let mut contents = ContentsObject::default();
         // How many of file, url and literal the object has.
         let mut places = 0;
+        // Whether it has httpHeaders, which may hold no header field.
+        let mut headers = false;
         let mut members = Members::new(map, &Field::CONTENTS, &mut decoder.json);
         while let Some(key) = members.next_key(&mut decoder.json)? {
             let Key::Field(field) = key else {
@@ -1954,10 +2027,11 @@ impl<'a> Part<'a> for ContentsElement {
             // A field that is null is a field that is not there.
             if field == Field::HttpHeaders {
                 let value = members.value(decoder.seed(HeaderFields))?;
-                let headers = decoder.part(value, Problem::InvalidContents, field, || {
+                let fields = decoder.part(value, Problem::InvalidContents, field, || {
                     format!("{}: '{}' is not an object", subject, field)
                 });
-                contents.http_headers = headers.unwrap_or_default();
+                headers = fields.is_some();
+                contents.http_headers = fields.unwrap_or_default();
                 continue;
             }
             let value = members.value(decoder.seed(Scalar))?;
@@ -2023,6 +2097,9 @@ impl<'a> Part<'a> for ContentsElement {
                     Problem::InvalidContents,
                     format!("{}: only one of file, url and literal may be set", subject),
                 ))
+            } else if headers && contents.url().is_none() {
+                // Without a header field they are there all the same.
+                Err(ContentsObject::headers_without_url(subject))
             } else {
                 contents.check_consistency(subject)
             };
@@ -2179,7 +2256,7 @@ mod tests {
     /// The file object of `record`, the record after the root file object.
     fn object(record: &str) -> FileObject {
         match RecordDecoder::record(record, ROOT_RECORD + 1) {
-            Ok(DecodedObject::File(Ok(object))) => *object,
+            Ok(DecodedObject::File(Ok((object, _)))) => *object,
             Ok(DecodedObject::File(Err(e))) | Err(e) => panic!("{}: {}", record, e),
             Ok(_) => panic!("{}: not a file object", record),
         }
@@ -2289,16 +2366,16 @@ mod tests {
         assert_eq!(root.inode.read_only(), Some(false));
         assert_eq!(root.gpt_disk_uuid, Some(uuid));
         assert_eq!(root.validity.until_usec, Some(20));
-        // Saying that it has no name, that it is a directory or that it is
-        // no hard link says nothing.
-        let root = r#"{"mediaType":"application/vnd.uapi.16.manifest","type":"dir","name":null,"inodeToken":0}"#;
+        // Saying that it has no name or that it is a directory says
+        // nothing.
+        let root = r#"{"mediaType":"application/vnd.uapi.16.manifest","type":"dir","name":null}"#;
         assert_eq!(RecordDecoder::root(root).unwrap(), RootObject::default());
     }
 
     /// The root file object has none of the fields only the other file
-    /// objects have. Those of a sub-manifest in its directory, size,
-    /// contents and hash, are the fields of the object of that directory
-    /// in the manifest above.
+    /// objects have, whatever they hold. Those of a sub-manifest in its
+    /// directory, size, contents and hash, are the fields of the object of
+    /// that directory in the manifest above.
     #[test]
     fn what_the_root_cannot_have() {
         let root = |field: &str| format!(r#"{{"mediaType":"application/vnd.uapi.16.manifest",{}}}"#, field);
@@ -2308,7 +2385,9 @@ mod tests {
             (r#""size":0"#, Field::Size),
             (sha256.as_str(), Field::Sha256),
             (r#""contents":[{"file":"sub"}]"#, Field::Contents),
+            (r#""contents":[]"#, Field::Contents),
             (r#""inodeToken":3"#, Field::InodeToken),
+            (r#""inodeToken":0"#, Field::InodeToken),
             (r#""major":1"#, Field::Major),
             (r#""minor":1"#, Field::Minor),
             (r#""gptLabel":"l""#, Field::GptLabel),
@@ -2346,15 +2425,9 @@ mod tests {
                 )
             );
         }
-        // An empty list of contents objects is none, and null is no value.
-        for member in [r#""contents":[]"#, r#""size":null,"flagHidden":null,"gptLabel":null"#] {
-            assert_eq!(
-                RecordDecoder::root(&root(member)).unwrap(),
-                RootObject::default(),
-                "{}",
-                member
-            );
-        }
+        // Null is no value.
+        let nulls = root(r#""contents":null,"size":null,"inodeToken":null,"flagHidden":null,"gptLabel":null"#);
+        assert_eq!(RecordDecoder::root(&nulls).unwrap(), RootObject::default());
         // A name and a type that is not a directory have errors of their
         // own, and readOnly has to agree with mode on the root too.
         for (member, problem) in [
@@ -2461,8 +2534,8 @@ mod tests {
                 text
             );
         }
-        // The largest ID, and the token of a file with one name. An ID is
-        // any below (uid_t) -1 but the one that is -1 in 16 bits.
+        // The largest ID. An ID is any below (uid_t) -1 but the one that is
+        // -1 in 16 bits.
         assert_eq!(
             object(r#"{"name":"x","uid":4294967294,"gid":65534}"#).inode().uid(),
             Some(u32::MAX - 1)
@@ -2525,10 +2598,46 @@ mod tests {
             );
             object(&record.replace("18446744073709551615", "18446744073709551614"));
         }
+        // The token 0 says that a file has one name, and the object holds
+        // it as no token. It is a field all the same, which a directory
+        // does not take, and a FIFO takes no contents without a contents
+        // object either.
         assert_eq!(object(r#"{"name":"x","inodeToken":0}"#).inode_token(), None);
+        for (record, field) in [
+            (r#"{"name":"x","type":"dir","inodeToken":0}"#, Field::InodeToken),
+            (r#"{"name":"x","type":"fifo","contents":[]}"#, Field::Contents),
+        ] {
+            let e = refused(record);
+            assert_eq!(
+                (e.kind(), e.field()),
+                (ErrorKind::Manifest(Problem::FieldNotPermitted), Some(field)),
+                "{}",
+                record
+            );
+        }
+        // Contents without an entry imply no file, so a regular file cannot
+        // have them, whatever its size. Those of a directory say what
+        // missing ones do.
+        for record in [
+            r#"{"name":"x","contents":[]}"#,
+            r#"{"name":"x","size":0,"contents":[]}"#,
+        ] {
+            let e = refused(record);
+            assert_eq!(
+                (e.kind(), e.field(), e.to_string()),
+                (
+                    ErrorKind::Manifest(Problem::InvalidContents),
+                    Some(Field::Contents),
+                    "manifest object 1 (x): 'contents' of a regular file has no entries, and implies no file"
+                        .to_string()
+                ),
+                "{}",
+                record
+            );
+        }
         assert_eq!(
-            object(r#"{"name":"x","type":"dir","inodeToken":0}"#).inode_token(),
-            None
+            object(r#"{"name":"d","type":"dir","contents":[]}"#),
+            object(r#"{"name":"d","type":"dir"}"#)
         );
         // Any validity but revoked is good.
         for (text, validity) in [
@@ -3491,8 +3600,16 @@ mod tests {
         let headers = contents(r#"{"url":"https://example.com/x","httpHeaders":{"A":null,"B":"c","b":null}}"#);
         let listed: Vec<(&str, &str)> = headers.http_headers().collect();
         assert_eq!(listed, [("B", "c")]);
+        // Without a header field they are there all the same, and need a
+        // URL as well.
+        for empty in [r#"{}"#, r#"{"A":null}"#] {
+            let text = format!(r#"{{"url":"https://example.com/x","httpHeaders":{}}}"#, empty);
+            assert_eq!(contents(&text).http_headers().count(), 0, "{}", text);
+        }
         for refused_headers in [
             r#"{"file":"y","httpHeaders":{"A":"b"}}"#,
+            r#"{"file":"y","httpHeaders":{}}"#,
+            r#"{"httpHeaders":{"A":null}}"#,
             r#"{"url":"https://example.com/x","httpHeaders":{"A b":"c"}}"#,
             r#"{"url":"https://example.com/x","httpHeaders":{"":"c"}}"#,
             r#"{"url":"https://example.com/x","httpHeaders":{"A":"b\nc"}}"#,

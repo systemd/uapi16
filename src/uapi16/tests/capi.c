@@ -9495,6 +9495,13 @@ static void test_manifests(void) {
                                  "\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
                               RS "{\"mTimeNSec\":7,\"name\":\"a\",\"size\":3}\n"
                               RS "{\"mode\":420,\"name\":\"b\"}\n" TRAILER);
+        _cleanup_(closep) int empty_contents =
+                manifest_file(ROOT RS "{\"contents\":[],\"name\":\"d\",\"type\":\"dir\"}\n"
+                              RS "{\"contents\":[],\"name\":\"e\"}\n" TRAILER);
+        _cleanup_(closep) int token_zero =
+                manifest_file(RS "{\"features\":[\"sha256\"],"
+                                 "\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
+                              RS "{\"inodeToken\":0,\"name\":\"a\"}\n" TRAILER);
         _cleanup_(closep) int empty_file = scratch_file();
         _cleanup_(closep) int no_separator =
                 manifest_file("{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n" TRAILER);
@@ -9619,6 +9626,27 @@ static void test_manifests(void) {
         again = uapi16_error_free(again);
         check_str(field, "mode");
         check_str(problem, "unlistedFeature");
+        reader = uapi16_reader_free(reader);
+
+        /* A field of a feature the manifest does not record is refused
+         * whatever it holds: the token 0 says that a file has one name, and
+         * is a field all the same. */
+        reader = open_reader(token_zero);
+        r = uapi16_reader_next(reader, &file, &e);
+        check_record(e, 1);
+        check_refused(r, &e, "unlistedFeature", "a", "inodeToken");
+        reader = uapi16_reader_free(reader);
+
+        /* Contents without an entry say what missing ones do of a
+         * directory. A regular file with them is refused: they imply no
+         * file, and nothing would say where its data is. */
+        reader = open_reader(empty_contents);
+        file = next_object(reader, "d");
+        check_eq(source_kind_of(file), NO_SOURCE);
+        file = uapi16_file_object_free(file);
+        r = uapi16_reader_next(reader, &file, &e);
+        check_record(e, 2);
+        check_refused(r, &e, "contents", "e", "contents");
         reader = uapi16_reader_free(reader);
 
         /* What is no manifest makes no reader: a file that holds nothing,

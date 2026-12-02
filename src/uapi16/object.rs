@@ -10,7 +10,7 @@ use std::os::unix::fs::FileTypeExt;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::decode::{SizeAndHash, ROOT_RECORD};
+use crate::decode::{SizeAndHash, Vacant, ROOT_RECORD};
 use crate::error::{Error, ErrorKind, Field, Problem, ValidityProblem};
 use crate::hex::Hex;
 use crate::wipe::WipedString;
@@ -2765,11 +2765,13 @@ impl FileObject {
     /// The fields the object has that belong to a feature, each with its
     /// feature: the fields a manifest that does not record the feature
     /// cannot have. Its own come first, then those of its inode
-    /// attributes.
-    pub(crate) fn feature_fields(&self) -> impl Iterator<Item = (Field, Features)> + '_ {
+    /// attributes. Its own include the fields `vacant` that its record
+    /// states and that it does not keep.
+    pub(crate) fn feature_fields(&self, vacant: Vacant) -> impl Iterator<Item = (Field, Features)> + '_ {
+        let inode_type = self.inode_type;
         FileObject::FEATURE_FIELDS
             .into_iter()
-            .filter(|(field, _)| self.has_feature_field(*field))
+            .filter(move |(field, _)| self.has_feature_field(*field) || vacant.has_feature_field(*field, inode_type))
             .chain(self.dos_flags.feature_fields())
             .chain(self.inode.feature_fields())
     }
@@ -3218,7 +3220,7 @@ mod tests {
     /// tables. What the object keeps is held against them.
     fn stated_by_the_fields(object: &FileObject) -> Features {
         object
-            .feature_fields()
+            .feature_fields(Vacant::NONE)
             .fold(Features::NONE, |features, (_, feature)| features | feature)
     }
 

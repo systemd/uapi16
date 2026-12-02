@@ -570,12 +570,12 @@ impl Decoder {
                     let Stage::Files(sequence_check) = &mut self.stage else {
                         return Err(Error::file_after_signature(number));
                     };
-                    let mut object = object?;
+                    let (mut object, vacant) = object?;
                     // The window is taken before the object is the last
                     // one, against the name of the one before it.
                     let inherited = self.validity.admit(sequence_check.last(), &object);
                     let checked = sequence_check
-                        .check_fields(&object, Subject::new(&object, number))
+                        .check_fields(&object, vacant, Subject::new(&object, number))
                         .and_then(|()| sequence_check.admit(&object, number));
                     checked.map_err(|e| e.in_record(number).named(object.name().as_str()))?;
                     object.fill_in(sequence_check.features());
