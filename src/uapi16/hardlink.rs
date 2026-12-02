@@ -1727,7 +1727,7 @@ mod tests {
                 o.set_marks(marks);
             }),
             ("contents", |o| o.put_contents(vec![crate::ContentsObject::default()])),
-            ("gptLabel", |o| o.set_gpt(Some(Default::default()))),
+            ("gptLabel", |o| o.gpt_or_default().label = Some("esp".into())),
         ];
         for (what, change) in ignored {
             let mut changed = base.clone();

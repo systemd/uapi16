@@ -151,7 +151,11 @@
  *   library share an ABI, and it has no bools: a flag is a bit.
  *
  * - A getter of a field that an object does not have fails with -ENODATA
- *   and stores nothing.
+ *   and stores nothing. A few store the value of an object without the
+ *   field instead: uapi16_file_object_inode_flags(),
+ *   uapi16_file_object_dos_attributes() and
+ *   uapi16_file_object_gpt_named_flags() store 0 in both `stated` and
+ *   `set`.
  *
  * - A setter that is called again with the same arguments changes nothing
  *   more, and returns what it returned before.
@@ -225,6 +229,11 @@
  * The largest size of a uapi16_features_t in bytes.
  */
 #define UAPI16_FEATURES_SIZE_MAX 4096
+
+/**
+ * The longest label of a partition, in UTF-16 units.
+ */
+#define UAPI16_GPT_LABEL_MAX 36
 
 /**
  * A feature of a manifest: what its file objects record. The features
@@ -1003,6 +1012,37 @@ typedef uint64_t uapi16_accept_flag_t;
 #endif // __cplusplus
 
 /**
+ * A flag of uapi16_gpt_flags_t that a field of a file object stands for,
+ * as the Discoverable Partitions Specification defines it for its
+ * partition types.
+ */
+enum uapi16_gpt_flag_t
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint64_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+        /**
+         * gptFlagGrowFileSystem.
+         */
+        UAPI16_GPT_FLAG_GROW_FILE_SYSTEM = (1ull << 59),
+        /**
+         * readOnly, see uapi16_file_object_set_read_only().
+         */
+        UAPI16_GPT_FLAG_READ_ONLY = (1ull << 60),
+        /**
+         * gptFlagNoAuto.
+         */
+        UAPI16_GPT_FLAG_NO_AUTO = (1ull << 63),
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum uapi16_gpt_flag_t uapi16_gpt_flag_t;
+#else
+typedef uint64_t uapi16_gpt_flag_t;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * A contents object: one place the data of a file object can be taken
  * from, and how the data is stored there. Made by
  * uapi16_contents_object_new() and by uapi16_file_object_contents_object(),
@@ -1046,8 +1086,9 @@ typedef struct uapi16_error uapi16_error;
  *
  * The root is the object with the empty name. It is a directory. Besides
  * its attributes it has the label, the UUID and the FAT serial number of
- * the file system. It has no size, no hash, no target, no device numbers,
- * no token and no DOS attributes.
+ * the file system, and the UUID of the disk of a GPT partition table. It
+ * has no size, no hash, no target, no device numbers, no token, no DOS
+ * attributes and no `gpt` fields of a partition.
  *
  * A setter stores what it is given and checks the call alone. A writer
  * checks the object when it gets it. A getter of a field that the object
@@ -1460,12 +1501,21 @@ typedef struct {
 } uapi16_http_header_t;
 
 /**
- * A UUID, as the fs-uuid field carries one.
+ * A UUID, as the fields fsUUID, gptUuid, gptTypeUuid and gptDiskUuid carry
+ * one.
  */
 typedef union {
         uint8_t bytes[UAPI16_UUID_SIZE];
         uint64_t qwords[UAPI16_UUID_QWORDS];
 } uapi16_uuid_t;
+
+/**
+ * gptFlags: the attribute field of a GPT partition entry, all 64 bits of
+ * it. Bits 0 to 2 are defined by UEFI, bits 3 to 47 are reserved, and bits
+ * 48 to 63 are defined by the partition type. uapi16_gpt_flag_t names the
+ * three of the latter that a field of a file object stands for.
+ */
+typedef uint64_t uapi16_gpt_flags_t;
 
 /**
  * The number that is no token, see uapi16_file_object_set_inode_token().
@@ -1680,9 +1730,10 @@ int uapi16_manifest_writer_open(const uapi16_manifest_options *options,
  *
  * The objects can come in any order. The object with the empty name is the
  * root, and says what the root directory and its file system are like. A
- * root with a validity, a validity window or a GPT disk UUID, which only a
- * root that a reader read can have, is refused, since this writer writes
- * none of them. uapi16_writer_begin() writes them. The first object of a
+ * root with a validity, a validity window or a GPT disk UUID is refused:
+ * this writer writes the root of a tree, of which it takes the inode
+ * attributes and the identity of the file system, as its Rust counterpart
+ * does. uapi16_writer_begin() writes them. The first object of a
  * directory says what the directory is like. Two equal objects of one name
  * are listed once, and two that differ and are not both directories are
  * UAPI16_ERROR_DUPLICATE, from uapi16_manifest_writer_finish().
@@ -2540,6 +2591,114 @@ UAPI16_NODISCARD int uapi16_file_object_set_fat_serial(uapi16_file_object *objec
 UAPI16_NODISCARD
 int uapi16_file_object_fat_serial(const uapi16_file_object *object,
                                   uint32_t *ret_fat_serial);
+
+/**
+ * Sets gptLabel, the label of the partition, to `label`. NULL takes it
+ * away. The empty string is a label, which a writer writes as
+ * "gptLabel":"", and not the same as none: a consumer that writes a
+ * partition without a label should label it with the name of the file
+ * object, as the specification says. Only a regular file has one. A label
+ * that is not UTF-8 fails with -EINVAL. A writer refuses a label of more
+ * than UAPI16_GPT_LABEL_MAX UTF-16 units or with a control character.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_set_gpt_label(uapi16_file_object *object,
+                                     const char *label);
+
+/**
+ * Stores gptLabel in `ret_gpt_label`. The string belongs to the object.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_gpt_label(const uapi16_file_object *object,
+                                 const char **ret_gpt_label);
+
+/**
+ * Sets gptUuid, the UUID of the partition, to the one at `uuid`. NULL
+ * takes it away. Only a regular file has one.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_set_gpt_uuid(uapi16_file_object *object,
+                                    const uapi16_uuid_t *uuid);
+
+/**
+ * Stores gptUuid in `ret_gpt_uuid`.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_gpt_uuid(const uapi16_file_object *object,
+                                uapi16_uuid_t *ret_gpt_uuid);
+
+/**
+ * Sets gptTypeUuid, the UUID of the type of the partition, to the one at
+ * `type_uuid`. NULL takes it away. Only a regular file has one.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_set_gpt_type_uuid(uapi16_file_object *object,
+                                         const uapi16_uuid_t *type_uuid);
+
+/**
+ * Stores gptTypeUuid in `ret_gpt_type_uuid`.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_gpt_type_uuid(const uapi16_file_object *object,
+                                     uapi16_uuid_t *ret_gpt_type_uuid);
+
+/**
+ * Sets gptFlags to the ones at `flags`: the whole attribute field, every
+ * bit as it is. NULL takes them away. Only a regular file has them. A
+ * writer checks that they agree with gptFlagNoAuto, gptFlagGrowFileSystem
+ * and readOnly. Each of those counts as cleared where it is missing and
+ * the manifest lists its feature.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_set_gpt_flags(uapi16_file_object *object,
+                                     const uapi16_gpt_flags_t *flags);
+
+/**
+ * Stores gptFlags in `ret_gpt_flags`.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_gpt_flags(const uapi16_file_object *object,
+                                 uapi16_gpt_flags_t *ret_gpt_flags);
+
+/**
+ * Sets gptFlagNoAuto and gptFlagGrowFileSystem, as their bits
+ * UAPI16_GPT_FLAG_NO_AUTO and UAPI16_GPT_FLAG_GROW_FILE_SYSTEM: those in
+ * `stated` of `flags` are the fields the object has, and those in `set`
+ * the ones that are true. A flag that is not in `stated` is taken away.
+ * Any other bit of `stated` fails with -EINVAL, UAPI16_GPT_FLAG_READ_ONLY
+ * as well: readOnly is uapi16_file_object_set_read_only(). The bits of
+ * `set` that are not in `stated` are not read, so `set` can be the whole
+ * attribute field, as gptFlags has it. Only a regular file has them.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_set_gpt_named_flags(uapi16_file_object *object,
+                                           uapi16_flags_t flags);
+
+/**
+ * Stores in `ret_gpt_named_flags` which of gptFlagNoAuto and
+ * gptFlagGrowFileSystem the object has, and those of them that are true,
+ * as their bits. An object that has neither stores 0 in both.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_gpt_named_flags(const uapi16_file_object *object,
+                                       uapi16_flags_t *ret_gpt_named_flags);
+
+/**
+ * Sets the UUID of the disk of the GPT partition table that the file
+ * objects are partitions of to the one at `uuid`. NULL takes it away. Only
+ * the root has one.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_set_gpt_disk_uuid(uapi16_file_object *object,
+                                         const uapi16_uuid_t *uuid);
+
+/**
+ * Stores the UUID of the disk of the GPT partition table in
+ * `ret_gpt_disk_uuid`.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_gpt_disk_uuid(const uapi16_file_object *object,
+                                     uapi16_uuid_t *ret_gpt_disk_uuid);
 
 /**
  * Whether the object has the fields of the feature `feature`. A manifest

@@ -180,7 +180,11 @@ after_includes = '''
  *   library share an ABI, and it has no bools: a flag is a bit.
  *
  * - A getter of a field that an object does not have fails with -ENODATA
- *   and stores nothing.
+ *   and stores nothing. A few store the value of an object without the
+ *   field instead: uapi16_file_object_inode_flags(),
+ *   uapi16_file_object_dos_attributes() and
+ *   uapi16_file_object_gpt_named_flags() store 0 in both `stated` and
+ *   `set`.
  *
  * - A setter that is called again with the same arguments changes nothing
  *   more, and returns what it returned before.
@@ -376,6 +380,7 @@ include = [
     "uapi16_source_has_t",
     "uapi16_refused_t",
     "uapi16_accept_flag_t",
+    "uapi16_gpt_flag_t",
 ]
 
 # In Rust, a function of the C API takes and returns the number of an enum

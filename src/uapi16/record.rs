@@ -691,7 +691,7 @@ mod tests {
             |o| o.set_inode_token(Some(NonZeroU64::MAX)),
             |o| o.set_major(Some(0)),
             |o| o.set_minor(Some(0)),
-            |o| o.set_gpt(Some(GptPartition::default())),
+            |o| o.gpt_or_default().uuid = Some(Uuid::new([0; Uuid::SIZE])),
             |o| o.gpt_or_default().no_auto = Some(false),
             |o| o.gpt_or_default().grow_file_system = Some(true),
             |o| o.gpt_or_default().label = Some(String::new()),

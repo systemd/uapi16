@@ -3584,6 +3584,21 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_fs_uuid(p->file, &read_uuid), -ECHILD);
         check_eq(uapi16_file_object_set_fat_serial(p->file, 9), -ECHILD);
         check_eq(uapi16_file_object_fat_serial(p->file, &small), -ECHILD);
+        check_eq(uapi16_file_object_set_gpt_label(p->file, "other"), -ECHILD);
+        check_eq(uapi16_file_object_set_gpt_label(p->file, NULL), -ECHILD);
+        check_eq(uapi16_file_object_set_gpt_label(p->file, "\xff"), -EINVAL);
+        check_eq(uapi16_file_object_gpt_label(p->file, &name), -ECHILD);
+        check_eq(uapi16_file_object_set_gpt_uuid(p->file, &uuid), -ECHILD);
+        check_eq(uapi16_file_object_gpt_uuid(p->file, &read_uuid), -ECHILD);
+        check_eq(uapi16_file_object_set_gpt_type_uuid(p->file, NULL), -ECHILD);
+        check_eq(uapi16_file_object_gpt_type_uuid(p->file, &read_uuid), -ECHILD);
+        check_eq(uapi16_file_object_set_gpt_flags(p->file, &number), -ECHILD);
+        check_eq(uapi16_file_object_gpt_flags(p->file, &number), -ECHILD);
+        check_eq(uapi16_file_object_set_gpt_named_flags(p->file, FLAGS(UAPI16_GPT_FLAG_NO_AUTO, 0)), -ECHILD);
+        check_eq(uapi16_file_object_set_gpt_named_flags(p->file, FLAGS(UAPI16_GPT_FLAG_READ_ONLY, 0)), -EINVAL);
+        check_eq(uapi16_file_object_gpt_named_flags(p->file, &flags), -ECHILD);
+        check_eq(uapi16_file_object_set_gpt_disk_uuid(p->file, &uuid), -ECHILD);
+        check_eq(uapi16_file_object_gpt_disk_uuid(p->file, &read_uuid), -ECHILD);
         check_eq(uapi16_file_object_stated_features(p->file, &features), -ECHILD);
         check_eq(uapi16_file_object_retain_features(p->file, &features), -ECHILD);
         check_eq(uapi16_reader_features(p->reader, &features), -ECHILD);
@@ -6550,9 +6565,12 @@ static void test_roots(void) {
         static const uint32_t no_root_types[] = { S_IFREG, S_IFLNK, S_IFIFO, S_IFCHR, S_IFBLK, S_IFSOCK };
         static const char *const only_files_have[] = {
                 "size", "sha256", "contents", "contents", "inodeToken", "major", "minor",
-                "flagHidden", "flagSystem", "flagArchive",
+                "flagHidden", "flagSystem", "flagArchive", "gptLabel", "gptUuid", "gptTypeUuid", "gptFlags",
+                "gptFlagNoAuto", "gptFlagGrowFileSystem",
         };
-        static const char *const only_the_root_has[] = { "fsLabel", "fsUUID", "fatSerial" };
+        static const char *const only_the_root_has[] = { "fsLabel", "fsUUID", "fatSerial", "gptDiskUuid" };
+        static const uapi16_gpt_flags_t gpt_flags = 1;
+        static const uapi16_flags_t grow = { .stated = UAPI16_GPT_FLAG_GROW_FILE_SYSTEM };
         static const uapi16_uuid_t uuid = { .bytes = { 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 } };
         _cleanup_(closep) int written = scratch_file(), refused_to = scratch_file();
         _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
@@ -6643,8 +6661,26 @@ static void test_roots(void) {
                 case 8:
                         check_eq(uapi16_file_object_set_dos_attributes(refused, FLAGS(DOS_SYSTEM, 0)), 0);
                         break;
-                default:
+                case 9:
                         check_eq(uapi16_file_object_set_dos_attributes(refused, FLAGS(DOS_ARCHIVE, 0)), 0);
+                        break;
+                case 10:
+                        check_eq(uapi16_file_object_set_gpt_label(refused, "label"), 0);
+                        break;
+                case 11:
+                        check_eq(uapi16_file_object_set_gpt_uuid(refused, &uuid), 0);
+                        break;
+                case 12:
+                        check_eq(uapi16_file_object_set_gpt_type_uuid(refused, &uuid), 0);
+                        break;
+                case 13:
+                        check_eq(uapi16_file_object_set_gpt_flags(refused, &gpt_flags), 0);
+                        break;
+                case 14:
+                        check_eq(uapi16_file_object_set_gpt_named_flags(refused, FLAGS(UAPI16_GPT_FLAG_NO_AUTO, 0)), 0);
+                        break;
+                default:
+                        check_eq(uapi16_file_object_set_gpt_named_flags(refused, grow), 0);
                         break;
                 }
                 r = uapi16_writer_begin(o, refused_to, refused, &none, &e);
@@ -6660,8 +6696,8 @@ static void test_roots(void) {
         check_eq(size_of(refused_to), 0);
 
         /* The other way round: a writer of records and a writer refuse any
-         * other file object with a part of the identity of a file system,
-         * for the field, and go on. */
+         * other file object with a part of the identity of a file system or
+         * the UUID of a disk, for the field, and go on. */
         w = begin_records(o, refused_to);
         listing = open_writer(o);
         for (size_t i = 0; i < ELEMENTSOF(only_the_root_has); i++) {
@@ -6675,8 +6711,11 @@ static void test_roots(void) {
                 case 1:
                         check_eq(uapi16_file_object_set_fs_uuid(refused, &uuid), 0);
                         break;
-                default:
+                case 2:
                         check_eq(uapi16_file_object_set_fat_serial(refused, 1), 0);
+                        break;
+                default:
+                        check_eq(uapi16_file_object_set_gpt_disk_uuid(refused, &uuid), 0);
                         break;
                 }
                 r = uapi16_writer_file(w, refused, &e);
@@ -7121,6 +7160,356 @@ static void test_root_adds(void) {
                 check_manifest(text, text_size);
                 check(strstr(text, read_roots[i].written));
         }
+        check(!e);
+}
+
+/* The `gpt` fields check_gpt() checks a file object for, and set_gpt()
+ * gives it. A label, a UUID or gptFlags that is NULL is one the object does
+ * not have. */
+struct gpt {
+        const char *label;
+        const uapi16_uuid_t *uuid, *type_uuid;
+        const uapi16_gpt_flags_t *flags;
+        uapi16_flags_t named;
+};
+
+/* Gives `o` the `gpt` fields of `gpt`, and takes the others away. */
+static void set_gpt(uapi16_file_object *o, const struct gpt *gpt) {
+        check_eq(uapi16_file_object_set_gpt_label(o, gpt->label), 0);
+        check_eq(uapi16_file_object_set_gpt_uuid(o, gpt->uuid), 0);
+        check_eq(uapi16_file_object_set_gpt_type_uuid(o, gpt->type_uuid), 0);
+        check_eq(uapi16_file_object_set_gpt_flags(o, gpt->flags), 0);
+        check_eq(uapi16_file_object_set_gpt_named_flags(o, gpt->named), 0);
+}
+
+/* Checks that the `gpt` fields of `o` are those of `want`, and that a getter
+ * of a field the object does not have stores nothing. A label is a copy of
+ * the object. */
+static void check_gpt(const uapi16_file_object *o, const struct gpt *want) {
+        static const uapi16_uuid_t untouched = {
+                .qwords = { UINT64_C(0x5a5a5a5a5a5a5a5a), UINT64_C(0x5a5a5a5a5a5a5a5a) },
+        };
+        uapi16_uuid_t uuid = untouched, type_uuid = untouched;
+        uapi16_gpt_flags_t flags = 77;
+        uapi16_flags_t named = FLAGS(77, 77);
+        const char *label = NULL;
+
+        check_eq(uapi16_file_object_gpt_label(o, &label), want->label ? 0 : -ENODATA);
+        if (want->label) {
+                check_str(label, want->label);
+                check(label != want->label);
+        } else
+                check(!label);
+        check_eq(uapi16_file_object_gpt_uuid(o, &uuid), want->uuid ? 0 : -ENODATA);
+        check_eq(memcmp(&uuid, want->uuid ? want->uuid : &untouched, sizeof(uuid)), 0);
+        check_eq(uapi16_file_object_gpt_type_uuid(o, &type_uuid), want->type_uuid ? 0 : -ENODATA);
+        check_eq(memcmp(&type_uuid, want->type_uuid ? want->type_uuid : &untouched, sizeof(type_uuid)), 0);
+        check_eq(uapi16_file_object_gpt_flags(o, &flags), want->flags ? 0 : -ENODATA);
+        check(flags == (want->flags ? *want->flags : 77));
+        check_eq(uapi16_file_object_gpt_named_flags(o, &named), 0);
+        check(named.stated == want->named.stated && named.set == want->named.set);
+}
+
+/*
+ * The `gpt` fields of a partition go in and out one by one, and NULL takes
+ * each away. A getter of a field that is not there fails with -ENODATA and
+ * stores nothing, but for the flags with a field of their own, which come
+ * as bits. A setter changes its own fields and no others. A writer of
+ * records writes the fields and the UUID of the disk of the root, and a
+ * reader reads them back as the manifest has them, the empty label as
+ * well. The writer leaves out flags that are cleared, which a manifest that
+ * lists their features has cleared where they are not there, and refuses
+ * the fields on a file that is no regular file.
+ */
+static void test_partitions(void) {
+        static const uapi16_uuid_t uuid = { .bytes = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 } };
+        static const uapi16_uuid_t type_uuid = { .bytes = { 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2 } };
+        static const uapi16_uuid_t disk_uuid = { .bytes = { 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9 } };
+        static const uapi16_gpt_flags_t esp_flags = UAPI16_GPT_FLAG_NO_AUTO | UAPI16_GPT_FLAG_GROW_FILE_SYSTEM | 1;
+        static const uapi16_gpt_flags_t all_flags = UINT64_MAX;
+        static const char *const fields[] = {
+                "gptLabel", "gptUuid", "gptTypeUuid", "gptFlags", "gptFlagNoAuto", "gptFlagGrowFileSystem",
+        };
+        static const char false_flags[] =
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\","
+                "\"features\":[\"gpt-flag-no-auto\",\"gpt-flag-grow-file-system\"]}\n"
+                "\x1e{\"name\":\"a\",\"gptFlagNoAuto\":false,\"gptFlagGrowFileSystem\":false}\n"
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
+        const uint64_t named = UAPI16_GPT_FLAG_NO_AUTO | UAPI16_GPT_FLAG_GROW_FILE_SYSTEM;
+        const struct gpt esp = {
+                .label = "esp",
+                .uuid = &uuid,
+                .type_uuid = &type_uuid,
+                .flags = &esp_flags,
+                .named = FLAGS(named, named),
+        };
+        const struct gpt none = { .named = FLAGS(0, 0) };
+        const uapi16_features_t partitions = FEATURES(
+                UAPI16_FEATURE_GPT_LABEL, UAPI16_FEATURE_GPT_UUID, UAPI16_FEATURE_GPT_TYPE_UUID,
+                UAPI16_FEATURE_GPT_DISK_UUID, UAPI16_FEATURE_GPT_FLAGS, UAPI16_FEATURE_GPT_FLAG_NO_AUTO,
+                UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM, UAPI16_FEATURE_READ_ONLY);
+        _cleanup_(closep) int written = scratch_file(), stated = manifest_file(false_flags);
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = make_object(""), *a = make_object("a"),
+                *b = make_object("b"), *c = make_object("c"), *d = make_object("d"), *dir = make_object("e"),
+                *read = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        uapi16_flags_t named_flags;
+        uapi16_gpt_flags_t flags;
+        uapi16_uuid_t read_uuid;
+        const char *label;
+        struct gpt gpt;
+        int r;
+
+        /* A new object has none of the fields, and nothing is stored, but
+         * for the flags with a field of their own, of which it has none. */
+        check_gpt(a, &none);
+        check_stated(a, features_none());
+
+        /* It takes every field, and hands each out as it is, with the
+         * features of all of them. */
+        set_gpt(a, &esp);
+        check_gpt(a, &esp);
+        check_stated(a, FEATURES(UAPI16_FEATURE_GPT_LABEL, UAPI16_FEATURE_GPT_UUID, UAPI16_FEATURE_GPT_TYPE_UUID,
+                                 UAPI16_FEATURE_GPT_FLAGS, UAPI16_FEATURE_GPT_FLAG_NO_AUTO,
+                                 UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM));
+        /* The label stays where it is until it is set again, and the setter
+         * takes the label of its own object. The empty string is a label. */
+        label = GOT(const char *, uapi16_file_object_gpt_label, a, NULL);
+        check_eq(uapi16_file_object_set_gpt_uuid(a, &uuid), 0);
+        check(GOT(const char *, uapi16_file_object_gpt_label, a, NULL) == label);
+        check_eq(uapi16_file_object_set_gpt_label(a, label), 0);
+        check_gpt(a, &esp);
+        check_eq(uapi16_file_object_set_gpt_label(a, ""), 0);
+        check_str(GOT(const char *, uapi16_file_object_gpt_label, a, NULL), "");
+        check(uapi16_file_object_has_stated_feature(a, UAPI16_FEATURE_GPT_LABEL));
+        check_eq(uapi16_file_object_set_gpt_label(a, "esp"), 0);
+
+        /* A setter changes its own fields and no others: gptFlags and the
+         * flags with a field of their own are fields of their own. */
+        check_eq(uapi16_file_object_set_gpt_flags(a, &all_flags), 0);
+        check_eq(uapi16_file_object_set_gpt_named_flags(a, FLAGS(named, 0)), 0);
+        gpt = esp;
+        gpt.flags = &all_flags;
+        gpt.named = FLAGS(named, 0);
+        check_gpt(a, &gpt);
+        set_gpt(a, &esp);
+
+        /* A flag that is not in `stated` is taken away, and the bits of `set`
+         * that are not are not read, so `set` can be all of gptFlags. Any
+         * other bit of `stated` fails, that of readOnly as well, and changes
+         * nothing. */
+        check_eq(uapi16_file_object_set_gpt_named_flags(b, FLAGS(UAPI16_GPT_FLAG_NO_AUTO, UINT64_MAX)), 0);
+        gpt = none;
+        gpt.named = FLAGS(UAPI16_GPT_FLAG_NO_AUTO, UAPI16_GPT_FLAG_NO_AUTO);
+        check_gpt(b, &gpt);
+        check_stated(b, FEATURES(UAPI16_FEATURE_GPT_FLAG_NO_AUTO));
+        check_eq(uapi16_file_object_set_gpt_named_flags(b, FLAGS(named, UAPI16_GPT_FLAG_READ_ONLY)), 0);
+        gpt.named = FLAGS(named, 0);
+        check_gpt(b, &gpt);
+        check_stated(b, FEATURES(UAPI16_FEATURE_GPT_FLAG_NO_AUTO, UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM));
+        check_eq(uapi16_file_object_set_gpt_named_flags(b, FLAGS(named | UAPI16_GPT_FLAG_READ_ONLY, named)), -EINVAL);
+        check_eq(uapi16_file_object_set_gpt_named_flags(b, FLAGS(UAPI16_GPT_FLAG_NO_AUTO | 1, 0)), -EINVAL);
+        check_eq(uapi16_file_object_set_gpt_named_flags(b, FLAGS(UINT64_C(1) << 48, 0)), -EINVAL);
+        check_gpt(b, &gpt);
+
+        /* NULL takes each field away, and so does a flag that is not in
+         * `stated`. Without any field the object has no partition. */
+        set_gpt(c, &esp);
+        set_gpt(c, &none);
+        check_gpt(c, &none);
+        check_stated(c, features_none());
+
+        /* What a call can't take fails, and changes nothing. */
+        set_gpt(c, &esp);
+        check_eq(uapi16_file_object_set_gpt_label(c, "\xff"), -EINVAL);
+        check_eq(uapi16_file_object_set_gpt_label(NULL, "esp"), -EINVAL);
+        check_eq(uapi16_file_object_set_gpt_uuid(NULL, &uuid), -EINVAL);
+        check_eq(uapi16_file_object_set_gpt_type_uuid(NULL, &type_uuid), -EINVAL);
+        check_eq(uapi16_file_object_set_gpt_flags(NULL, &esp_flags), -EINVAL);
+        check_eq(uapi16_file_object_set_gpt_named_flags(NULL, FLAGS(0, 0)), -EINVAL);
+        check_eq(uapi16_file_object_gpt_label(NULL, &label), -EINVAL);
+        check_eq(uapi16_file_object_gpt_label(c, NULL), -EINVAL);
+        check_eq(uapi16_file_object_gpt_uuid(NULL, &read_uuid), -EINVAL);
+        check_eq(uapi16_file_object_gpt_uuid(c, NULL), -EINVAL);
+        check_eq(uapi16_file_object_gpt_type_uuid(NULL, &read_uuid), -EINVAL);
+        check_eq(uapi16_file_object_gpt_type_uuid(c, NULL), -EINVAL);
+        check_eq(uapi16_file_object_gpt_flags(NULL, &flags), -EINVAL);
+        check_eq(uapi16_file_object_gpt_flags(c, NULL), -EINVAL);
+        check_eq(uapi16_file_object_gpt_named_flags(NULL, &named_flags), -EINVAL);
+        check_eq(uapi16_file_object_gpt_named_flags(c, NULL), -EINVAL);
+        check_gpt(c, &esp);
+        set_gpt(c, &none);
+
+        /* The fields go with their features, and with none of them the
+         * partition goes. */
+        check_eq(retain_features(a, FEATURES(UAPI16_FEATURE_GPT_UUID, UAPI16_FEATURE_GPT_TYPE_UUID,
+                                             UAPI16_FEATURE_GPT_FLAGS, UAPI16_FEATURE_GPT_FLAG_NO_AUTO,
+                                             UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM)),
+                 0);
+        gpt = esp;
+        gpt.label = NULL;
+        check_gpt(a, &gpt);
+        check_eq(retain_features(a, features_none()), 0);
+        check_gpt(a, &none);
+        set_gpt(a, &esp);
+
+        /* The UUID of the disk, which the root has. */
+        check_eq(uapi16_file_object_gpt_disk_uuid(root, &read_uuid), -ENODATA);
+        check_eq(uapi16_file_object_set_gpt_disk_uuid(root, &disk_uuid), 0);
+        check_eq(uapi16_file_object_gpt_disk_uuid(root, &read_uuid), 0);
+        check_eq(memcmp(&read_uuid, &disk_uuid, sizeof(read_uuid)), 0);
+        check_stated(root, FEATURES(UAPI16_FEATURE_GPT_DISK_UUID));
+        check_eq(uapi16_file_object_set_gpt_disk_uuid(NULL, &disk_uuid), -EINVAL);
+        check_eq(uapi16_file_object_gpt_disk_uuid(NULL, &read_uuid), -EINVAL);
+        check_eq(uapi16_file_object_gpt_disk_uuid(root, NULL), -EINVAL);
+        check_eq(uapi16_file_object_set_gpt_disk_uuid(root, NULL), 0);
+        check_eq(uapi16_file_object_gpt_disk_uuid(root, &read_uuid), -ENODATA);
+        check_eq(uapi16_file_object_set_gpt_disk_uuid(root, &disk_uuid), 0);
+
+        /* What a writer of records writes, a reader reads back. The flags of
+         * "b" are cleared, which the writer leaves out, and which the
+         * features of the manifest say. "c" has no partition, and "d" the
+         * empty label. */
+        check_eq(uapi16_file_object_set_gpt_label(d, ""), 0);
+        check_eq(set_features(o, partitions), 0);
+        check_eq(uapi16_writer_begin(o, written, root, &w, &e), 0);
+        check_eq(uapi16_writer_file(w, a, &e), 0);
+        check_eq(uapi16_writer_file(w, b, &e), 0);
+        check_eq(uapi16_writer_file(w, c, &e), 0);
+        /* gptFlags and readOnly that contradict each other are refused, and
+         * the writer goes on. */
+        set_gpt(c, &esp);
+        check_eq(uapi16_file_object_set_read_only(c, UAPI16_READ_ONLY_YES), 0);
+        r = uapi16_writer_file(w, c, &e);
+        check_refused(r, &e, "contradiction", "c", "gptFlags");
+        check_eq(uapi16_file_object_set_read_only(c, UAPI16_READ_ONLY_UNSTATED), 0);
+        set_gpt(c, &none);
+        check_eq(uapi16_writer_file(w, d, &e), 0);
+        /* A setter stores each field on a file that is no regular file, and
+         * a writer refuses it, and goes on. */
+        check_eq(uapi16_file_object_set_type(dir, S_IFDIR), 0);
+        for (size_t i = 0; i < ELEMENTSOF(fields); i++) {
+                switch (i) {
+                case 0:
+                        check_eq(uapi16_file_object_set_gpt_label(dir, "esp"), 0);
+                        break;
+                case 1:
+                        check_eq(uapi16_file_object_set_gpt_uuid(dir, &uuid), 0);
+                        break;
+                case 2:
+                        check_eq(uapi16_file_object_set_gpt_type_uuid(dir, &type_uuid), 0);
+                        break;
+                case 3:
+                        check_eq(uapi16_file_object_set_gpt_flags(dir, &esp_flags), 0);
+                        break;
+                case 4:
+                        check_eq(uapi16_file_object_set_gpt_named_flags(dir, FLAGS(UAPI16_GPT_FLAG_NO_AUTO, 0)), 0);
+                        break;
+                default:
+                        r = uapi16_file_object_set_gpt_named_flags(dir, FLAGS(UAPI16_GPT_FLAG_GROW_FILE_SYSTEM, 0));
+                        check_eq(r, 0);
+                        break;
+                }
+                r = uapi16_writer_file(w, dir, &e);
+                check_refused(r, &e, "fieldNotPermitted", "e", fields[i]);
+                set_gpt(dir, &none);
+        }
+        check_eq(uapi16_writer_finish(w, &e), 0);
+        w = uapi16_writer_free(w);
+        reader = open_reader(written);
+        check_eq(uapi16_file_object_gpt_disk_uuid(root_of(reader), &read_uuid), 0);
+        check_eq(memcmp(&read_uuid, &disk_uuid, sizeof(read_uuid)), 0);
+        read = next_object(reader, "a");
+        check_gpt(read, &esp);
+        read = uapi16_file_object_free(read);
+        read = next_object(reader, "b");
+        check_gpt(read, &none);
+        read = uapi16_file_object_free(read);
+        read = next_object(reader, "c");
+        check_gpt(read, &none);
+        read = uapi16_file_object_free(read);
+        read = next_object(reader, "d");
+        gpt = none;
+        gpt.label = "";
+        check_gpt(read, &gpt);
+        read = uapi16_file_object_free(read);
+        check_ends(reader);
+        reader = uapi16_reader_free(reader);
+
+        /* A manifest that has the flags as false has them. */
+        reader = open_reader(stated);
+        read = next_object(reader, "a");
+        gpt = none;
+        gpt.named = FLAGS(named, 0);
+        check_gpt(read, &gpt);
+        check_ends(reader);
+        check(!e);
+}
+
+/*
+ * What systemd-repart gives a writer of records for a partition: gptFlags,
+ * and the two flags with a field of their own as the bits of all of them.
+ * A manifest that lists the features of the three has them cleared where
+ * they are not there, so the writer leaves out gptFlags that are 0 and a
+ * flag that is cleared.
+ */
+static void test_repart_partitions(void) {
+        static const uapi16_uuid_t type_uuid = { .bytes = { 0x4f, 0x68, 0xbc, 0xe3, 0xe8, 0xcd, 0x4d, 0xb1,
+                                                            0x96, 0xe7, 0xfb, 0xca, 0xf9, 0x84, 0xb7, 0x09 } };
+        static const uapi16_uuid_t uuid = { .bytes = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 } };
+        static const struct {
+                const char *name, *label;
+                uapi16_gpt_flags_t flags;
+        } partitions[] = {
+                { "esp", "esp", 0 },
+                { "root", "root-x86-64", UAPI16_GPT_FLAG_NO_AUTO | UAPI16_GPT_FLAG_GROW_FILE_SYSTEM | 1 },
+                { "usr", "usr-x86-64", UAPI16_GPT_FLAG_GROW_FILE_SYSTEM | UAPI16_GPT_FLAG_READ_ONLY },
+        };
+        static const char text[] =
+                "\x1e{\"features\":[\"gpt-flag-grow-file-system\",\"gpt-flag-no-auto\",\"gpt-flags\","
+                "\"gpt-label\",\"gpt-type-uuid\",\"gpt-uuid\"],\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
+                "\x1e{\"gptLabel\":\"esp\",\"gptTypeUuid\":\"4f68bce3-e8cd-4db1-96e7-fbcaf984b709\","
+                "\"gptUuid\":\"01010101-0101-0101-0101-010101010101\",\"name\":\"esp\"}\n"
+                "\x1e{\"gptFlagGrowFileSystem\":true,\"gptFlagNoAuto\":true,\"gptFlags\":9799832789158199297,"
+                "\"gptLabel\":\"root-x86-64\",\"gptTypeUuid\":\"4f68bce3-e8cd-4db1-96e7-fbcaf984b709\","
+                "\"gptUuid\":\"01010101-0101-0101-0101-010101010101\",\"name\":\"root\"}\n"
+                "\x1e{\"gptFlagGrowFileSystem\":true,\"gptFlags\":1729382256910270464,"
+                "\"gptLabel\":\"usr-x86-64\",\"gptTypeUuid\":\"4f68bce3-e8cd-4db1-96e7-fbcaf984b709\","
+                "\"gptUuid\":\"01010101-0101-0101-0101-010101010101\",\"name\":\"usr\"}\n"
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
+        _cleanup_(closep) int written = scratch_file();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        _cleanup_(freep) char *got = NULL;
+        size_t size;
+
+        check_eq(set_features(o, FEATURES(UAPI16_FEATURE_GPT_LABEL, UAPI16_FEATURE_GPT_UUID,
+                                          UAPI16_FEATURE_GPT_TYPE_UUID, UAPI16_FEATURE_GPT_FLAGS,
+                                          UAPI16_FEATURE_GPT_FLAG_NO_AUTO,
+                                          UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM)),
+                 0);
+        check_eq(uapi16_manifest_options_set_order(o, UAPI16_ORDER_NONE), 0);
+        check_eq(uapi16_writer_begin(o, written, NULL, &w, &e), 0);
+        for (size_t i = 0; i < ELEMENTSOF(partitions); i++) {
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *p = make_object(partitions[i].name);
+
+                check_eq(uapi16_file_object_set_gpt_type_uuid(p, &type_uuid), 0);
+                check_eq(uapi16_file_object_set_gpt_uuid(p, &uuid), 0);
+                check_eq(uapi16_file_object_set_gpt_label(p, partitions[i].label), 0);
+                check_eq(uapi16_file_object_set_gpt_flags(p, &partitions[i].flags), 0);
+                check_eq(uapi16_file_object_set_gpt_named_flags(
+                                 p, FLAGS(UAPI16_GPT_FLAG_NO_AUTO | UAPI16_GPT_FLAG_GROW_FILE_SYSTEM,
+                                          partitions[i].flags)),
+                         0);
+                check_eq(uapi16_writer_file(w, p, &e), 0);
+        }
+        check_eq(uapi16_writer_finish(w, &e), 0);
+        got = read_all(written, &size);
+        check_same(got, size, text, strlen(text));
         check(!e);
 }
 
@@ -11990,6 +12379,13 @@ static void test_numbers(void) {
         check_eq(UAPI16_ACCEPT_DCB, 1 << 21);
         check_eq(UAPI16_ACCEPT_DCZ, 1 << 22);
 
+        /* The flags of a partition that fields of a file object stand for,
+         * as the Discoverable Partitions Specification has them. */
+        check(UAPI16_GPT_FLAG_NO_AUTO == UINT64_C(1) << 63);
+        check(UAPI16_GPT_FLAG_READ_ONLY == UINT64_C(1) << 60);
+        check(UAPI16_GPT_FLAG_GROW_FILE_SYSTEM == UINT64_C(1) << 59);
+        check_eq(UAPI16_GPT_LABEL_MAX, 36);
+
         /* uapi16_feature_t is a plain enum, and the other enums are 64 bits
          * wide. */
         check_eq(sizeof(uapi16_feature_t), sizeof(int));
@@ -12005,6 +12401,7 @@ static void test_numbers(void) {
         check_eq(sizeof(uapi16_source_has_t), 8);
         check_eq(sizeof(uapi16_refused_t), 8);
         check_eq(sizeof(uapi16_accept_flag_t), 8);
+        check_eq(sizeof(uapi16_gpt_flag_t), 8);
 
         /* One of them is signed, and the others are not. */
         check((uapi16_name_order_t) -1 < 0);
@@ -12013,12 +12410,14 @@ static void test_numbers(void) {
         check((uapi16_read_only_t) -1 > 0 && (uapi16_read_t) -1 > 0);
         check((uapi16_source_kind_t) -1 > 0 && (uapi16_source_flag_t) -1 > 0);
         check((uapi16_source_has_t) -1 > 0 && (uapi16_refused_t) -1 > 0);
-        check((uapi16_accept_flag_t) -1 > 0);
+        check((uapi16_accept_flag_t) -1 > 0 && (uapi16_gpt_flag_t) -1 > 0);
 
         /* A set of flags is as wide as a flag, and has no sign. */
         check_eq(sizeof(uapi16_add_flags_t), sizeof(uapi16_add_flag_t));
         check_eq(sizeof(uapi16_accept_flags_t), sizeof(uapi16_accept_flag_t));
+        check_eq(sizeof(uapi16_gpt_flags_t), sizeof(uapi16_gpt_flag_t));
         check((uapi16_add_flags_t) -1 > 0 && (uapi16_accept_flags_t) -1 > 0);
+        check((uapi16_gpt_flags_t) -1 > 0);
 
         /* The token of a file is as wide and has no sign, and 0 is none. */
         check_eq(sizeof(uapi16_inode_token_t), 8);
@@ -12150,6 +12549,8 @@ int main(int argc, char *argv[]) {
                 { "feature sets", test_feature_sets },
                 { "roots", test_roots },
                 { "root adds", test_root_adds },
+                { "partitions", test_partitions },
+                { "repart partitions", test_repart_partitions },
                 { "added objects", test_added_objects },
                 { "refused objects", test_refused_objects },
                 { "records", test_records },

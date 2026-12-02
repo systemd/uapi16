@@ -430,7 +430,9 @@ impl FromStr for Uuid {
 /// feature of one of these fields, a regular file without the field has the
 /// flags it gives cleared. A reader checks the fields against each other
 /// that way and leaves them as the manifest has them: a regular file
-/// without any `gpt` field has no `GptPartition`.
+/// without any `gpt` field has no `GptPartition`. A writer checks them the
+/// same way, and leaves out flags that are 0 and a flag that is false,
+/// which mean the same there.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GptPartition {
@@ -1926,7 +1928,7 @@ impl InodeAttributes {
 /// `==` compares which values a reader filled in as well, see
 /// [`FilledIn`]. [`FileObject::eq_ignore_filled_in`] compares the values
 /// alone.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct FileObject {
     name: NameBuf,
@@ -1953,6 +1955,46 @@ pub struct FileObject {
     /// keeps its feature in step.
     stated: StatedFeatures,
 }
+
+impl PartialEq for FileObject {
+    fn eq(&self, other: &FileObject) -> bool {
+        // Every field is named, so that a new field breaks the build here
+        // until it is compared. A partition without fields is none, as
+        // FileObject::gpt() has it.
+        let FileObject {
+            name,
+            inode_type,
+            size,
+            sha256,
+            contents,
+            inode_token,
+            major,
+            minor,
+            gpt: _,
+            dos_flags,
+            inode,
+            validity,
+            filled_in,
+            stated,
+        } = self;
+        *name == other.name
+            && *inode_type == other.inode_type
+            && *size == other.size
+            && *sha256 == other.sha256
+            && *contents == other.contents
+            && *inode_token == other.inode_token
+            && *major == other.major
+            && *minor == other.minor
+            && self.gpt() == other.gpt()
+            && *dos_flags == other.dos_flags
+            && *inode == other.inode
+            && *validity == other.validity
+            && *filled_in == other.filled_in
+            && *stated == other.stated
+    }
+}
+
+impl Eq for FileObject {}
 
 impl FileObject {
     /// The fields of a file object that belong to a feature, each with its
@@ -2251,14 +2293,19 @@ impl FileObject {
             .put(Features::DEVICE, self.major.is_some() || self.minor.is_some());
     }
 
-    /// The `gpt` fields, if the object describes a partition.
+    /// The `gpt` fields, if the object describes a partition. A partition
+    /// without any of them is none, also one whose fields were taken away
+    /// in place, see [`FileObject::gpt_mut`].
     pub fn gpt(&self) -> Option<&GptPartition> {
-        self.gpt.as_deref()
+        self.gpt.as_deref().filter(|gpt| gpt.describes_partition())
     }
 
-    /// The `gpt` fields to change in place. Nothing follows from them.
+    /// The `gpt` fields to change in place, if the object describes a
+    /// partition. Nothing follows from them. Once all of them are taken
+    /// away, the object describes no partition, as with
+    /// [`FileObject::set_gpt`].
     pub fn gpt_mut(&mut self) -> Option<&mut GptPartition> {
-        self.gpt.as_deref_mut()
+        self.gpt.as_deref_mut().filter(|gpt| gpt.describes_partition())
     }
 
     /// The `gpt` fields to change in place, made first where the object
@@ -2267,14 +2314,18 @@ impl FileObject {
         self.gpt.get_or_insert_with(Box::default)
     }
 
-    /// Sets the `gpt` fields.
+    /// Sets the `gpt` fields. A partition without any of them is none, as
+    /// None is: the object describes no partition then.
     pub fn set_gpt(&mut self, gpt: Option<GptPartition>) {
-        self.gpt = gpt.map(Box::new);
+        self.gpt = gpt.filter(GptPartition::describes_partition).map(Box::new);
     }
 
     /// Takes the `gpt` fields out of the object.
     pub fn take_gpt(&mut self) -> Option<GptPartition> {
-        self.gpt.take().map(|gpt| *gpt)
+        self.gpt
+            .take()
+            .map(|gpt| *gpt)
+            .filter(GptPartition::describes_partition)
     }
 
     /// The inode attributes of the file.
@@ -2365,7 +2416,7 @@ impl FileObject {
             inode_token,
             major,
             minor,
-            gpt,
+            gpt: _,
             dos_flags,
             inode,
             validity,
@@ -2384,7 +2435,7 @@ impl FileObject {
             && *inode_token == other.inode_token
             && *major == other.major
             && *minor == other.minor
-            && *gpt == other.gpt
+            && self.gpt() == other.gpt()
             && dos_flags.eq_ignore_filled_in(&other.dos_flags)
             && inode.eq_ignore_filled_in(&other.inode)
             && *validity == other.validity
@@ -3945,11 +3996,14 @@ mod tests {
             other.retain_features(Features::NONE);
             assert_eq!(other, before, "{}", inode_type);
         }
-        // A partition that was given no field has none to take away.
+        // A partition that was given no field is none, and so is one that
+        // the crate made without a field, which has none to take away.
         let mut object = FileObject::new(NameBuf::new("f").unwrap());
         object.set_gpt(Some(GptPartition::default()));
+        assert_eq!(object.gpt(), None);
+        object.gpt_or_default();
         object.retain_features(Features::NONE);
-        assert_eq!(object.gpt(), Some(&GptPartition::default()));
+        assert_eq!(object.gpt(), None);
     }
 
     /// What a reader filled in goes with the feature of its field, as its
@@ -4238,16 +4292,47 @@ mod tests {
         assert_eq!(link.symlink_target(), Some(&b"to"[..]));
     }
 
-    /// The fields of a partition change in place, and come out whole.
+    /// The fields of a partition change in place, and come out whole. A
+    /// partition without any of them is none.
     #[test]
     fn gpt_in_place() {
         let mut object = FileObject::new(NameBuf::new("a").unwrap());
         assert!(object.gpt_mut().is_none());
         object.set_gpt(Some(GptPartition::default()));
+        assert!(object.gpt_mut().is_none());
+        let mut partition = GptPartition::default();
+        partition.set_uuid(Some(Uuid::new([1; Uuid::SIZE])));
+        object.set_gpt(Some(partition));
         object.gpt_mut().unwrap().set_label(Some("esp".to_string()));
         assert_eq!(object.gpt().and_then(GptPartition::label), Some("esp"));
         let gpt = object.take_gpt().unwrap();
         assert_eq!((gpt.label(), object.gpt()), (Some("esp"), None));
+    }
+
+    /// A partition whose fields are taken away in place is none, as one
+    /// that is set without any is: the object equals one without a
+    /// partition, and a writer takes both as the same object.
+    #[test]
+    fn emptied_partitions_are_none() {
+        let plain = FileObject::new(NameBuf::new("a").unwrap());
+        let mut emptied = plain.clone();
+        let mut partition = GptPartition::default();
+        partition.set_label(Some("x".to_string()));
+        emptied.set_gpt(Some(partition));
+        assert_ne!(emptied, plain);
+        emptied.gpt_mut().unwrap().set_label(None);
+        assert!(emptied.gpt_mut().is_none());
+        assert_eq!(emptied.gpt(), None);
+        assert_eq!(emptied, plain);
+        assert!(emptied.eq_ignore_filled_in(&plain));
+        let mut writer = crate::ManifestOptions::new().open(Vec::new()).unwrap();
+        writer.add_object(&plain).unwrap();
+        writer.add_object(&emptied).unwrap();
+        let (out, report) = writer.finish().unwrap();
+        assert_eq!(report.files(), 1);
+        let objects = crate::testing::read_whole(&out).unwrap().objects;
+        assert_eq!((objects.len(), &objects[0]), (1, &plain));
+        assert_eq!(emptied.take_gpt(), None);
     }
 
     /// A value that is set drops the sizes and hashes a reader filled in on
@@ -4497,7 +4582,7 @@ mod tests {
                 |o| o.set_inode_token(None),
                 |o| o.set_major(Some(1)),
                 |o| o.set_minor(Some(1)),
-                |o| o.set_gpt(Some(GptPartition::default())),
+                |o| o.gpt_or_default().label = Some(String::new()),
                 |o| o.set_flag_hidden(None),
                 |o| o.set_flag_hidden(Some(true)),
                 |o| o.inode.set_uid(None),

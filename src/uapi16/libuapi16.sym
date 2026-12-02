@@ -184,4 +184,16 @@ global:
         uapi16_sha256_new;
         uapi16_reader_hash_signed_sha256;
         uapi16_reader_signed_sha256;
+        uapi16_file_object_set_gpt_label;
+        uapi16_file_object_gpt_label;
+        uapi16_file_object_set_gpt_uuid;
+        uapi16_file_object_gpt_uuid;
+        uapi16_file_object_set_gpt_type_uuid;
+        uapi16_file_object_gpt_type_uuid;
+        uapi16_file_object_set_gpt_flags;
+        uapi16_file_object_gpt_flags;
+        uapi16_file_object_set_gpt_named_flags;
+        uapi16_file_object_gpt_named_flags;
+        uapi16_file_object_set_gpt_disk_uuid;
+        uapi16_file_object_gpt_disk_uuid;
 } LIBUAPI16_0.1.0;

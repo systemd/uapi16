@@ -103,9 +103,9 @@ use crate::sys::NewFile;
 use crate::wipe::WipedCString;
 use crate::{
     Accept, AddFlags, ContentsObject, ContentsSource, FatSerial, Features, FileObject, FilePath, FileSystemIdentity,
-    InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter, Mode, Name, NameProblem, Order,
-    Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject, Source, SourceLocation, Uuid, ValidityWindow,
-    Writer,
+    GptPartition, InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter, Mode, Name, NameProblem,
+    Order, Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject, Source, SourceLocation, Uuid,
+    ValidityWindow, Writer,
 };
 
 /// A feature of a manifest: what its file objects record. The features
@@ -527,11 +527,40 @@ enum uapi16_accept_flag_t {
     UAPI16_ACCEPT_DCZ = 1 << 22,
 }
 
+/// A flag of uapi16_gpt_flags_t that a field of a file object stands for,
+/// as the Discoverable Partitions Specification defines it for its
+/// partition types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+enum uapi16_gpt_flag_t {
+    /// gptFlagGrowFileSystem.
+    UAPI16_GPT_FLAG_GROW_FILE_SYSTEM = 1u64 << 59,
+    /// readOnly, see uapi16_file_object_set_read_only().
+    // C has it for readOnly, and Rust in GptPartition, which the assertion
+    // below holds it to. rustc 1.85 doesn't count that as a use.
+    #[allow(dead_code)]
+    UAPI16_GPT_FLAG_READ_ONLY = 1u64 << 60,
+    /// gptFlagNoAuto.
+    UAPI16_GPT_FLAG_NO_AUTO = 1u64 << 63,
+}
+
+const _: () = {
+    assert!(uapi16_gpt_flag_t::UAPI16_GPT_FLAG_GROW_FILE_SYSTEM as u64 == GptPartition::FLAG_GROW_FILE_SYSTEM);
+    assert!(uapi16_gpt_flag_t::UAPI16_GPT_FLAG_READ_ONLY as u64 == GptPartition::FLAG_READ_ONLY);
+    assert!(uapi16_gpt_flag_t::UAPI16_GPT_FLAG_NO_AUTO as u64 == GptPartition::FLAG_NO_AUTO);
+};
+
 /// A set of uapi16_add_flag_t: their bitwise OR.
 type uapi16_add_flags_t = u64;
 
 /// A set of uapi16_accept_flag_t: their bitwise OR.
 type uapi16_accept_flags_t = u64;
+
+/// gptFlags: the attribute field of a GPT partition entry, all 64 bits of
+/// it. Bits 0 to 2 are defined by UEFI, bits 3 to 47 are reserved, and bits
+/// 48 to 63 are defined by the partition type. uapi16_gpt_flag_t names the
+/// three of the latter that a field of a file object stands for.
+type uapi16_gpt_flags_t = u64;
 
 /// The token of a file, see uapi16_file_object_set_inode_token().
 type uapi16_inode_token_t = u64;
@@ -573,7 +602,8 @@ pub const UAPI16_UUID_QWORDS: usize = 2;
 
 const _: () = assert!(UAPI16_UUID_QWORDS * size_of::<u64>() == UAPI16_UUID_SIZE);
 
-/// A UUID, as the fs-uuid field carries one.
+/// A UUID, as the fields fsUUID, gptUuid, gptTypeUuid and gptDiskUuid carry
+/// one.
 #[repr(C)]
 union uapi16_uuid_t {
     bytes: [u8; UAPI16_UUID_SIZE],
@@ -833,6 +863,14 @@ const _: () = {
     assert!(UAPI16_FEATURES_SIZE_MAX >= UAPI16_FEATURES_SIZE_VER0);
     assert!(UAPI16_FEATURES_SIZE_MAX % size_of::<u64>() == 0);
 };
+
+// This is for C, and Rust has it in GptPartition, which the assertion
+// below holds it to. rustc 1.85 doesn't count that as a use.
+/// The longest label of a partition, in UTF-16 units.
+#[allow(unreachable_pub, dead_code)]
+pub const UAPI16_GPT_LABEL_MAX: usize = 36;
+
+const _: () = assert!(UAPI16_GPT_LABEL_MAX == GptPartition::LABEL_MAX);
 
 /// A number of uapi16_order_t as a caller passes it: any number, since
 /// nothing holds C to those of the enum. uapi16.h has it as
@@ -3066,6 +3104,7 @@ struct Texts {
     user_name: OnceBox<Option<CString>>,
     group_name: OnceBox<Option<CString>>,
     fs_label: OnceBox<Option<CString>>,
+    gpt_label: OnceBox<Option<CString>>,
     /// The names of the extended attributes, in their order.
     xattr_names: OnceBox<Box<[CString]>>,
     /// The strings of the sources, each at its number, made for all of
@@ -3109,8 +3148,9 @@ impl Texts {
 ///
 /// The root is the object with the empty name. It is a directory. Besides
 /// its attributes it has the label, the UUID and the FAT serial number of
-/// the file system. It has no size, no hash, no target, no device numbers,
-/// no token and no DOS attributes.
+/// the file system, and the UUID of the disk of a GPT partition table. It
+/// has no size, no hash, no target, no device numbers, no token, no DOS
+/// attributes and no `gpt` fields of a partition.
 ///
 /// A setter stores what it is given and checks the call alone. A writer
 /// checks the object when it gets it. A getter of a field that the object
@@ -3132,8 +3172,8 @@ struct uapi16_file_object {
     /// What only the root says: the identity of its file system. A writer
     /// refuses any other object that has one.
     file_system: FileSystemIdentity,
-    /// `gptDiskUuid` of a root that a reader handed out, which no setter
-    /// sets. A writer of records writes it back.
+    /// `gptDiskUuid`, which only the root says. A writer refuses any other
+    /// object that has it, and a manifest writer the root as well.
     gpt_disk_uuid: Option<Uuid>,
     texts: Texts,
     process: Process,
@@ -3188,6 +3228,20 @@ impl uapi16_file_object {
             DosAttributes::ARCHIVE,
             FileObject::flag_archive,
             FileObject::set_flag_archive,
+        ),
+    ];
+    /// The flags of a partition that have a field of their own: the bit
+    /// gptFlags has for each, how it is read and how it is set.
+    const GPT_FLAGS: [(uapi16_gpt_flag_t, FlagGetter<GptPartition>, FlagSetter<GptPartition>); 2] = [
+        (
+            uapi16_gpt_flag_t::UAPI16_GPT_FLAG_NO_AUTO,
+            GptPartition::no_auto,
+            GptPartition::set_no_auto,
+        ),
+        (
+            uapi16_gpt_flag_t::UAPI16_GPT_FLAG_GROW_FILE_SYSTEM,
+            GptPartition::grow_file_system,
+            GptPartition::set_grow_file_system,
         ),
     ];
 
@@ -3248,9 +3302,9 @@ impl uapi16_file_object {
     /// The root as a manifest writer lists it: the inode attributes of the
     /// root directory and the identity of its file system, which is all
     /// the manifest of a tree says of its root. A root that says more is
-    /// refused, as an object with a field it can't have. Only a root that
-    /// a reader read can: the UUID of a disk, and when the manifest may be
-    /// used.
+    /// refused, as an object with a field it can't have: the UUID of a
+    /// disk, and when the manifest may be used, which only a reader fills
+    /// in.
     fn as_tree_root(&self) -> Result<RootObject, uapi16_error> {
         let root = self.as_root()?;
         let validity = root.validity();
@@ -3280,10 +3334,10 @@ impl uapi16_file_object {
     }
 
     /// The object as the root file object a writer takes. The root has no
-    /// size, no hash, no contents, no token, no device numbers and no DOS
-    /// attributes, so an object that states one of them is refused, as a
-    /// reader refuses a root with such a field. An object with another name
-    /// is no root.
+    /// size, no hash, no contents, no token, no device numbers, no DOS
+    /// attributes and no fields of a partition, so an object that states
+    /// one of them is refused, as a reader refuses a root with such a
+    /// field. An object with another name is no root.
     fn as_root(&self) -> Result<RootObject, uapi16_error> {
         if !self.is_root() {
             return Err(uapi16_error::misuse());
@@ -3301,8 +3355,10 @@ impl uapi16_file_object {
             (Field::FlagHidden, object.flag_hidden().is_some()),
             (Field::FlagSystem, object.flag_system().is_some()),
         ];
-        match only_files_have.into_iter().find(|(_, has)| *has) {
-            Some((field, _)) => Err(self.not_permitted(field)),
+        let mut fields = only_files_have.into_iter();
+        let field = fields.find_map(|(field, has)| has.then_some(field));
+        match field.or_else(|| object.gpt().and_then(GptPartition::first_field)) {
+            Some(field) => Err(self.not_permitted(field)),
             None => Ok(self.root()),
         }
     }
@@ -3782,6 +3838,92 @@ impl uapi16_file_object {
         Texts::stored(&self.texts.fs_label, self.file_system()?.label())
     }
 
+    /// Changes the `gpt` fields of the object with `change`, in the process
+    /// that made it. An object that describes no partition gets one with
+    /// none of them first, which is no partition either, see
+    /// FileObject::gpt().
+    fn change_gpt(&mut self, change: impl FnOnce(&mut GptPartition)) -> Result<(), uapi16_error> {
+        change(self.file_mut()?.gpt_or_default());
+        Ok(())
+    }
+
+    /// The `gpt` fields of the object, in the process that made it: None
+    /// where it describes no partition.
+    fn gpt(&self) -> Result<Option<&GptPartition>, uapi16_error> {
+        Ok(self.file()?.gpt())
+    }
+
+    /// What `field` reads of the `gpt` fields of the object, in the process
+    /// that made it: -ENODATA where the object does not have that field.
+    fn gpt_field<T>(&self, field: impl FnOnce(&GptPartition) -> Option<T>) -> Result<T, uapi16_error> {
+        self.gpt()?.and_then(field).ok_or_else(uapi16_error::absent)
+    }
+
+    /// What uapi16_file_object_set_gpt_label() does: NULL takes the label
+    /// away.
+    fn set_gpt_label(&mut self, label: Text<'_>) -> Result<(), uapi16_error> {
+        let label = label.optional().map(uapi16_file_object::text).transpose()?;
+        self.change_gpt(|gpt| gpt.set_label(label))?;
+        self.texts.gpt_label.reset();
+        Ok(())
+    }
+
+    /// What uapi16_file_object_gpt_label() stores. A label with a NUL,
+    /// which C can't take, is none.
+    fn gpt_label(&self) -> Result<*const c_char, uapi16_error> {
+        let label = self.gpt()?.and_then(GptPartition::label);
+        Texts::stored(&self.texts.gpt_label, label)
+    }
+
+    /// What uapi16_file_object_set_gpt_named_flags() does. A bit of
+    /// `stated` that is no flag with a field of its own fails, so a flag
+    /// that is not one of them is never dropped without a word.
+    fn set_gpt_named_flags(&mut self, flags: uapi16_flags_t) -> Result<(), uapi16_error> {
+        let named = uapi16_file_object::GPT_FLAGS
+            .into_iter()
+            .fold(0, |named, (flag, _, _)| named | flag as u64);
+        if flags.stated & !named != 0 {
+            return Err(uapi16_error::misuse());
+        }
+        self.change_gpt(|gpt| {
+            for (flag, _, put) in uapi16_file_object::GPT_FLAGS {
+                let flag = flag as u64;
+                put(gpt, (flags.stated & flag != 0).then_some(flags.set & flag != 0));
+            }
+        })
+    }
+
+    /// What uapi16_file_object_gpt_named_flags() stores: the flags with a
+    /// field of their own that the object has, and those of them that are
+    /// set.
+    fn gpt_named_flags(&self) -> Result<uapi16_flags_t, uapi16_error> {
+        let gpt = self.gpt()?;
+        let mut flags = uapi16_flags_t::default();
+        for (flag, get, _) in uapi16_file_object::GPT_FLAGS {
+            if let Some(set) = gpt.and_then(get) {
+                let flag = flag as u64;
+                flags.stated |= flag;
+                flags.set |= if set { flag } else { 0 };
+            }
+        }
+        Ok(flags)
+    }
+
+    /// What uapi16_file_object_set_gpt_disk_uuid() does with the UUID it
+    /// was given, or with None for NULL.
+    fn set_gpt_disk_uuid(&mut self, uuid: Option<Uuid>) -> Result<(), uapi16_error> {
+        self.process.check()?;
+        self.gpt_disk_uuid = uuid;
+        Ok(())
+    }
+
+    /// What uapi16_file_object_gpt_disk_uuid() stores.
+    fn gpt_disk_uuid(&self) -> Result<[u8; UAPI16_UUID_SIZE], uapi16_error> {
+        self.process.check()?;
+        let uuid = self.gpt_disk_uuid.ok_or_else(uapi16_error::absent)?;
+        Ok(*uuid.as_bytes())
+    }
+
     /// What uapi16_file_object_has_stated_feature() says and
     /// uapi16_file_object_stated_features() stores: the features of the
     /// fields of a file object, which it keeps as a set, and of those only
@@ -3833,6 +3975,9 @@ impl uapi16_file_object {
         }
         if self.file_system.label().is_none() {
             self.texts.fs_label.reset();
+        }
+        if self.object.gpt().and_then(GptPartition::label).is_none() {
+            self.texts.gpt_label.reset();
         }
         // The target of a symbolic link goes without its feature, and the
         // strings of its source with it.
@@ -4827,9 +4972,10 @@ unsafe extern "C" fn uapi16_manifest_writer_open(
 ///
 /// The objects can come in any order. The object with the empty name is the
 /// root, and says what the root directory and its file system are like. A
-/// root with a validity, a validity window or a GPT disk UUID, which only a
-/// root that a reader read can have, is refused, since this writer writes
-/// none of them. uapi16_writer_begin() writes them. The first object of a
+/// root with a validity, a validity window or a GPT disk UUID is refused:
+/// this writer writes the root of a tree, of which it takes the inode
+/// attributes and the identity of the file system, as its Rust counterpart
+/// does. uapi16_writer_begin() writes them. The first object of a
 /// directory says what the directory is like. Two equal objects of one name
 /// are listed once, and two that differ and are not both directories are
 /// UAPI16_ERROR_DUPLICATE, from uapi16_manifest_writer_finish().
@@ -6481,6 +6627,209 @@ unsafe extern "C" fn uapi16_file_object_fat_serial(
     }
 }
 
+/// Sets gptLabel, the label of the partition, to `label`. NULL takes it
+/// away. The empty string is a label, which a writer writes as
+/// "gptLabel":"", and not the same as none: a consumer that writes a
+/// partition without a label should label it with the name of the file
+/// object, as the specification says. Only a regular file has one. A label
+/// that is not UTF-8 fails with -EINVAL. A writer refuses a label of more
+/// than UAPI16_GPT_LABEL_MAX UTF-16 units or with a control character.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_gpt_label(object: *mut uapi16_file_object, label: *const c_char) -> c_int {
+    // SAFETY: by the rules of the caller `label` is NULL or a string that
+    // does not change during the call.
+    let label = unsafe { Text::new(label) };
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_gpt_label(label)) }
+}
+
+/// Stores gptLabel in `ret_gpt_label`. The string belongs to the object.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_gpt_label(
+    object: *const uapi16_file_object,
+    ret_gpt_label: *mut *const c_char,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_gpt_label` is NULL or valid
+    // for the write of what is stored there.
+    unsafe { uapi16_file_object::read(object, ret_gpt_label, uapi16_file_object::gpt_label) }
+}
+
+/// Sets gptUuid, the UUID of the partition, to the one at `uuid`. NULL
+/// takes it away. Only a regular file has one.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_gpt_uuid(
+    object: *mut uapi16_file_object,
+    uuid: *const uapi16_uuid_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `uuid` is NULL or valid for the
+    // read of a UUID, which is its bytes.
+    let uuid = unsafe { uuid.cast::<[u8; UAPI16_UUID_SIZE]>().as_ref() };
+    let uuid = uuid.map(|uuid| Uuid::new(*uuid));
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.change_gpt(|gpt| gpt.set_uuid(uuid))) }
+}
+
+/// Stores gptUuid in `ret_gpt_uuid`.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_gpt_uuid(
+    object: *const uapi16_file_object,
+    ret_gpt_uuid: *mut uapi16_uuid_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_gpt_uuid` is NULL or valid
+    // for the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_gpt_uuid.cast::<[u8; UAPI16_UUID_SIZE]>(), |object| {
+            object.gpt_field(GptPartition::uuid).map(|uuid| *uuid.as_bytes())
+        })
+    }
+}
+
+/// Sets gptTypeUuid, the UUID of the type of the partition, to the one at
+/// `type_uuid`. NULL takes it away. Only a regular file has one.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_gpt_type_uuid(
+    object: *mut uapi16_file_object,
+    type_uuid: *const uapi16_uuid_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `type_uuid` is NULL or valid for
+    // the read of a UUID, which is its bytes.
+    let type_uuid = unsafe { type_uuid.cast::<[u8; UAPI16_UUID_SIZE]>().as_ref() };
+    let type_uuid = type_uuid.map(|uuid| Uuid::new(*uuid));
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.change_gpt(|gpt| gpt.set_type_uuid(type_uuid))) }
+}
+
+/// Stores gptTypeUuid in `ret_gpt_type_uuid`.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_gpt_type_uuid(
+    object: *const uapi16_file_object,
+    ret_gpt_type_uuid: *mut uapi16_uuid_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_gpt_type_uuid` is NULL or
+    // valid for the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_gpt_type_uuid.cast::<[u8; UAPI16_UUID_SIZE]>(), |object| {
+            object.gpt_field(GptPartition::type_uuid).map(|uuid| *uuid.as_bytes())
+        })
+    }
+}
+
+/// Sets gptFlags to the ones at `flags`: the whole attribute field, every
+/// bit as it is. NULL takes them away. Only a regular file has them. A
+/// writer checks that they agree with gptFlagNoAuto, gptFlagGrowFileSystem
+/// and readOnly. Each of those counts as cleared where it is missing and
+/// the manifest lists its feature.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_gpt_flags(
+    object: *mut uapi16_file_object,
+    flags: *const uapi16_gpt_flags_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `flags` is NULL or valid for the
+    // read of the flags.
+    let flags = unsafe { flags.as_ref() }.copied();
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.change_gpt(|gpt| gpt.set_flags(flags))) }
+}
+
+/// Stores gptFlags in `ret_gpt_flags`.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_gpt_flags(
+    object: *const uapi16_file_object,
+    ret_gpt_flags: *mut uapi16_gpt_flags_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_gpt_flags` is NULL or valid
+    // for the write of what is stored there.
+    unsafe { uapi16_file_object::read(object, ret_gpt_flags, |object| object.gpt_field(GptPartition::flags)) }
+}
+
+/// Sets gptFlagNoAuto and gptFlagGrowFileSystem, as their bits
+/// UAPI16_GPT_FLAG_NO_AUTO and UAPI16_GPT_FLAG_GROW_FILE_SYSTEM: those in
+/// `stated` of `flags` are the fields the object has, and those in `set`
+/// the ones that are true. A flag that is not in `stated` is taken away.
+/// Any other bit of `stated` fails with -EINVAL, UAPI16_GPT_FLAG_READ_ONLY
+/// as well: readOnly is uapi16_file_object_set_read_only(). The bits of
+/// `set` that are not in `stated` are not read, so `set` can be the whole
+/// attribute field, as gptFlags has it. Only a regular file has them.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_gpt_named_flags(
+    object: *mut uapi16_file_object,
+    flags: uapi16_flags_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_gpt_named_flags(flags)) }
+}
+
+/// Stores in `ret_gpt_named_flags` which of gptFlagNoAuto and
+/// gptFlagGrowFileSystem the object has, and those of them that are true,
+/// as their bits. An object that has neither stores 0 in both.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_gpt_named_flags(
+    object: *const uapi16_file_object,
+    ret_gpt_named_flags: *mut uapi16_flags_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_gpt_named_flags` is NULL or
+    // valid for the write of what is stored there.
+    unsafe { uapi16_file_object::read(object, ret_gpt_named_flags, uapi16_file_object::gpt_named_flags) }
+}
+
+/// Sets the UUID of the disk of the GPT partition table that the file
+/// objects are partitions of to the one at `uuid`. NULL takes it away. Only
+/// the root has one.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_gpt_disk_uuid(
+    object: *mut uapi16_file_object,
+    uuid: *const uapi16_uuid_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `uuid` is NULL or valid for the
+    // read of a UUID, which is its bytes.
+    let uuid = unsafe { uuid.cast::<[u8; UAPI16_UUID_SIZE]>().as_ref() };
+    let uuid = uuid.map(|uuid| Uuid::new(*uuid));
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_gpt_disk_uuid(uuid)) }
+}
+
+/// Stores the UUID of the disk of the GPT partition table in
+/// `ret_gpt_disk_uuid`.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_gpt_disk_uuid(
+    object: *const uapi16_file_object,
+    ret_gpt_disk_uuid: *mut uapi16_uuid_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_gpt_disk_uuid` is NULL or
+    // valid for the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(
+            object,
+            ret_gpt_disk_uuid.cast::<[u8; UAPI16_UUID_SIZE]>(),
+            uapi16_file_object::gpt_disk_uuid,
+        )
+    }
+}
+
 /// Whether the object has the fields of the feature `feature`. A manifest
 /// records every such feature, or the object is not one of its file objects.
 /// What a reader filled in does not count. false for a number that is no
@@ -7713,6 +8062,15 @@ mod tests {
         ];
         for (bit, number) in accepted {
             assert_eq!(bit as u64, 1 << number, "{:?}", bit);
+        }
+        // The flags of a partition, at the bits the Discoverable Partitions
+        // Specification has for them.
+        for (flag, bit) in [
+            (uapi16_gpt_flag_t::UAPI16_GPT_FLAG_GROW_FILE_SYSTEM, 59),
+            (uapi16_gpt_flag_t::UAPI16_GPT_FLAG_READ_ONLY, 60),
+            (uapi16_gpt_flag_t::UAPI16_GPT_FLAG_NO_AUTO, 63),
+        ] {
+            assert_eq!(flag as u64, 1 << bit, "{:?}", flag);
         }
         assert_eq!(uapi16_read_t::UAPI16_READ_END as u64, 0);
         assert_eq!(uapi16_read_t::UAPI16_READ_FILE as u64, 1);
@@ -11246,6 +11604,425 @@ mod tests {
         send::<uapi16_writer>();
         send::<uapi16_signature>();
         send::<uapi16_sha256>();
+    }
+
+    /// The `gpt` fields of a file object go in and out one by one, each
+    /// through a pointer of its own, and NULL takes each away. A getter of a
+    /// field that is not there fails with -ENODATA and stores nothing, but
+    /// for the flags with a field of their own, which come as bits. A setter
+    /// changes its own fields and no others. This test needs no file system,
+    /// so it runs under Miri as well.
+    #[test]
+    fn partitions_through_pointers() {
+        use uapi16_feature_t::*;
+        use uapi16_gpt_flag_t as Flag;
+        let uuid = |byte| uapi16_uuid_t {
+            bytes: [byte; UAPI16_UUID_SIZE],
+        };
+        let flags = |stated, set| uapi16_flags_t { stated, set };
+        let (no_auto, grow) = (
+            Flag::UAPI16_GPT_FLAG_NO_AUTO as u64,
+            Flag::UAPI16_GPT_FLAG_GROW_FILE_SYSTEM as u64,
+        );
+        let read_only = Flag::UAPI16_GPT_FLAG_READ_ONLY as u64;
+        let partitions = [
+            UAPI16_FEATURE_GPT_LABEL,
+            UAPI16_FEATURE_GPT_UUID,
+            UAPI16_FEATURE_GPT_TYPE_UUID,
+            UAPI16_FEATURE_GPT_FLAGS,
+            UAPI16_FEATURE_GPT_FLAG_NO_AUTO,
+            UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM,
+        ]
+        .map(|feature| feature as FeatureNumber);
+        // SAFETY: the pointers are locals, the strings are literals, and the
+        // object is used as the functions say: made once, freed once, and
+        // not used after that. A label that a getter handed out is read while
+        // the object keeps it.
+        unsafe {
+            let mut o: *mut uapi16_file_object = ptr::null_mut();
+            assert_eq!(uapi16_file_object_new(c"esp".as_ptr(), &mut o, ptr::null_mut()), 0);
+            let stated = |o| partitions.map(|feature| uapi16_file_object_has_stated_feature(o, feature));
+            let label = |o| got(uapi16_file_object_gpt_label, o).map(|label| CStr::from_ptr(label));
+            let uuid_of = |get, o| got(get, o).map(|uuid: uapi16_uuid_t| uuid.bytes);
+            let gpt_uuid = |o| uuid_of(uapi16_file_object_gpt_uuid, o);
+            let gpt_type_uuid = |o| uuid_of(uapi16_file_object_gpt_type_uuid, o);
+            let gpt_flags = |o| got(uapi16_file_object_gpt_flags, o);
+            let named = |o| got(uapi16_file_object_gpt_named_flags, o);
+
+            // A new object has none of the fields, and nothing is stored but
+            // for the flags with a field of their own, of which it has none.
+            let mut text = c"untouched".as_ptr();
+            assert_eq!(uapi16_file_object_gpt_label(o, &mut text), -libc::ENODATA);
+            assert_eq!(CStr::from_ptr(text), c"untouched");
+            let mut untouched = uuid(0xff);
+            assert_eq!(uapi16_file_object_gpt_uuid(o, &mut untouched), -libc::ENODATA);
+            assert_eq!(uapi16_file_object_gpt_type_uuid(o, &mut untouched), -libc::ENODATA);
+            assert_eq!(untouched.bytes, [0xff; UAPI16_UUID_SIZE]);
+            let mut number = 77;
+            assert_eq!(uapi16_file_object_gpt_flags(o, &mut number), -libc::ENODATA);
+            assert_eq!(number, 77);
+            assert_eq!(named(o), Ok(flags(0, 0)));
+            assert_eq!(stated(o), [false; 6]);
+
+            // It takes every field, and hands each out as it is, with its
+            // feature. gptFlags are all 64 bits, and the flags with a field
+            // of their own are fields of their own.
+            assert_eq!(uapi16_file_object_set_gpt_label(o, c"esp".as_ptr()), 0);
+            assert_eq!(uapi16_file_object_set_gpt_uuid(o, &uuid(1)), 0);
+            assert_eq!(uapi16_file_object_set_gpt_type_uuid(o, &uuid(2)), 0);
+            assert_eq!(uapi16_file_object_set_gpt_flags(o, &u64::MAX), 0);
+            assert_eq!(
+                uapi16_file_object_set_gpt_named_flags(o, flags(no_auto | grow, no_auto)),
+                0
+            );
+            assert_eq!(label(o), Ok(c"esp"));
+            assert_eq!(gpt_uuid(o), Ok([1; UAPI16_UUID_SIZE]));
+            assert_eq!(gpt_type_uuid(o), Ok([2; UAPI16_UUID_SIZE]));
+            assert_eq!(gpt_flags(o), Ok(u64::MAX));
+            assert_eq!(named(o), Ok(flags(no_auto | grow, no_auto)));
+            assert_eq!(stated(o), [true; 6]);
+            let disk_uuid = UAPI16_FEATURE_GPT_DISK_UUID as FeatureNumber;
+            assert!(!uapi16_file_object_has_stated_feature(o, disk_uuid));
+
+            // The label stays where it is until it is set again, and the
+            // setter takes the label of its own object.
+            let kept = got(uapi16_file_object_gpt_label, o).unwrap();
+            assert_eq!(uapi16_file_object_set_gpt_uuid(o, &uuid(3)), 0);
+            assert_eq!(got(uapi16_file_object_gpt_label, o), Ok(kept));
+            assert_eq!(uapi16_file_object_set_gpt_label(o, kept), 0);
+            assert_eq!(label(o), Ok(c"esp"));
+            // The empty string is a label.
+            assert_eq!(uapi16_file_object_set_gpt_label(o, c"".as_ptr()), 0);
+            assert_eq!(label(o), Ok(c""));
+            assert!(stated(o)[0]);
+
+            // A setter changes its own fields and no others.
+            assert_eq!(uapi16_file_object_set_gpt_flags(o, &0), 0);
+            assert_eq!(gpt_flags(o), Ok(0));
+            assert_eq!(named(o), Ok(flags(no_auto | grow, no_auto)));
+            assert_eq!(
+                uapi16_file_object_set_gpt_named_flags(o, flags(no_auto | grow, grow)),
+                0
+            );
+            assert_eq!(gpt_flags(o), Ok(0));
+            assert_eq!(gpt_uuid(o), Ok([3; UAPI16_UUID_SIZE]));
+            assert_eq!(gpt_type_uuid(o), Ok([2; UAPI16_UUID_SIZE]));
+            assert_eq!(label(o), Ok(c""));
+
+            // A flag that is not in `stated` is taken away, and the bits of
+            // `set` that are not are not read: `set` can be all of gptFlags.
+            let all = u64::MAX;
+            assert_eq!(uapi16_file_object_set_gpt_named_flags(o, flags(no_auto, all)), 0);
+            assert_eq!(named(o), Ok(flags(no_auto, no_auto)));
+            assert_eq!(stated(o)[4..], [true, false]);
+            assert_eq!(
+                uapi16_file_object_set_gpt_named_flags(o, flags(grow, no_auto | read_only)),
+                0
+            );
+            assert_eq!(named(o), Ok(flags(grow, 0)));
+            assert_eq!(stated(o)[4..], [false, true]);
+            // Any other bit of `stated` fails, that of readOnly as well, and
+            // changes nothing.
+            for other in [read_only, 1, 1 << 48] {
+                let set = uapi16_file_object_set_gpt_named_flags(o, flags(no_auto | other, all));
+                assert_eq!(set, -libc::EINVAL, "{:#x}", other);
+            }
+            assert_eq!(named(o), Ok(flags(grow, 0)));
+
+            // A label that is not UTF-8 fails, and changes nothing.
+            assert_eq!(uapi16_file_object_set_gpt_label(o, c"\xff".as_ptr()), -libc::EINVAL);
+            assert_eq!(label(o), Ok(c""));
+
+            // NULL takes each away, and the flags with a field of their own
+            // go without their bits in `stated`. An object without any of the
+            // fields describes no partition.
+            assert_eq!(uapi16_file_object_set_gpt_label(o, ptr::null()), 0);
+            assert_eq!(label(o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_gpt_uuid(o, ptr::null()), 0);
+            assert_eq!(gpt_uuid(o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_gpt_type_uuid(o, ptr::null()), 0);
+            assert_eq!(gpt_type_uuid(o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_gpt_flags(o, ptr::null()), 0);
+            assert_eq!(gpt_flags(o), Err(libc::ENODATA));
+            assert!((*o).object.gpt().is_some());
+            assert_eq!(uapi16_file_object_set_gpt_named_flags(o, flags(0, all)), 0);
+            assert_eq!(named(o), Ok(flags(0, 0)));
+            assert!((*o).object.gpt().is_none());
+            assert_eq!(stated(o), [false; 6]);
+
+            // A call that is not valid fails, and stores nothing.
+            assert_eq!(
+                uapi16_file_object_set_gpt_label(ptr::null_mut(), c"esp".as_ptr()),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_set_gpt_uuid(ptr::null_mut(), &uuid(1)),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_set_gpt_type_uuid(ptr::null_mut(), &uuid(2)),
+                -libc::EINVAL
+            );
+            assert_eq!(uapi16_file_object_set_gpt_flags(ptr::null_mut(), &0), -libc::EINVAL);
+            let none = flags(0, 0);
+            assert_eq!(
+                uapi16_file_object_set_gpt_named_flags(ptr::null_mut(), none),
+                -libc::EINVAL
+            );
+            assert_eq!(label(ptr::null()), Err(libc::EINVAL));
+            assert_eq!(gpt_uuid(ptr::null()), Err(libc::EINVAL));
+            assert_eq!(gpt_type_uuid(ptr::null()), Err(libc::EINVAL));
+            assert_eq!(gpt_flags(ptr::null()), Err(libc::EINVAL));
+            assert_eq!(named(ptr::null()), Err(libc::EINVAL));
+            assert_eq!(uapi16_file_object_gpt_label(o, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_gpt_uuid(o, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_gpt_type_uuid(o, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_gpt_flags(o, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_gpt_named_flags(o, ptr::null_mut()), -libc::EINVAL);
+
+            // The fields go with their features, and the label with its
+            // string, and with none of them the partition goes.
+            assert_eq!(uapi16_file_object_set_gpt_label(o, c"esp".as_ptr()), 0);
+            assert_eq!(uapi16_file_object_set_gpt_uuid(o, &uuid(1)), 0);
+            assert_eq!(uapi16_file_object_set_gpt_flags(o, &1), 0);
+            assert_eq!(uapi16_file_object_set_gpt_named_flags(o, flags(no_auto, 0)), 0);
+            let kept = CallerSet::of(2, &partitions[1..]);
+            assert_eq!(uapi16_file_object_retain_features(o, kept.as_ptr()), 0);
+            assert_eq!(label(o), Err(libc::ENODATA));
+            assert_eq!(gpt_uuid(o), Ok([1; UAPI16_UUID_SIZE]));
+            assert_eq!(gpt_flags(o), Ok(1));
+            assert_eq!(named(o), Ok(flags(no_auto, 0)));
+            assert_eq!(uapi16_file_object_retain_features(o, CallerSet::of(2, &[]).as_ptr()), 0);
+            assert!((*o).object.gpt().is_none());
+            assert_eq!(named(o), Ok(flags(0, 0)));
+
+            // The UUID of the disk.
+            let mut disk = uuid(0xff);
+            assert_eq!(uapi16_file_object_gpt_disk_uuid(o, &mut disk), -libc::ENODATA);
+            assert_eq!(uapi16_file_object_set_gpt_disk_uuid(o, &uuid(9)), 0);
+            assert_eq!(uapi16_file_object_gpt_disk_uuid(o, &mut disk), 0);
+            assert_eq!(disk.bytes, [9; UAPI16_UUID_SIZE]);
+            assert!(uapi16_file_object_has_stated_feature(o, disk_uuid));
+            assert_eq!(
+                uapi16_file_object_set_gpt_disk_uuid(ptr::null_mut(), &uuid(9)),
+                -libc::EINVAL
+            );
+            assert_eq!(uapi16_file_object_gpt_disk_uuid(ptr::null(), &mut disk), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_gpt_disk_uuid(o, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_set_gpt_disk_uuid(o, ptr::null()), 0);
+            assert_eq!(uapi16_file_object_gpt_disk_uuid(o, &mut disk), -libc::ENODATA);
+
+            // An object of another process takes nothing, and has nothing to
+            // give, but a call that is not valid fails for that first.
+            if let Some(elsewhere) = Process::elsewhere() {
+                let made_here = mem::replace(&mut (*o).process, elsewhere);
+                let other = flags(read_only, 0);
+                assert_eq!(uapi16_file_object_set_gpt_named_flags(o, other), -libc::EINVAL);
+                assert_eq!(uapi16_file_object_set_gpt_label(o, c"\xff".as_ptr()), -libc::EINVAL);
+                assert_eq!(uapi16_file_object_gpt_flags(o, ptr::null_mut()), -libc::EINVAL);
+                assert_eq!(uapi16_file_object_set_gpt_label(o, c"esp".as_ptr()), -libc::ECHILD);
+                assert_eq!(uapi16_file_object_set_gpt_label(o, ptr::null()), -libc::ECHILD);
+                assert_eq!(uapi16_file_object_set_gpt_uuid(o, &uuid(1)), -libc::ECHILD);
+                assert_eq!(uapi16_file_object_set_gpt_type_uuid(o, ptr::null()), -libc::ECHILD);
+                assert_eq!(uapi16_file_object_set_gpt_flags(o, &0), -libc::ECHILD);
+                assert_eq!(uapi16_file_object_set_gpt_named_flags(o, none), -libc::ECHILD);
+                assert_eq!(label(o), Err(libc::ECHILD));
+                assert_eq!(gpt_uuid(o), Err(libc::ECHILD));
+                assert_eq!(gpt_type_uuid(o), Err(libc::ECHILD));
+                assert_eq!(gpt_flags(o), Err(libc::ECHILD));
+                assert_eq!(named(o), Err(libc::ECHILD));
+                assert_eq!(uapi16_file_object_set_gpt_disk_uuid(o, &uuid(9)), -libc::ECHILD);
+                assert_eq!(uapi16_file_object_gpt_disk_uuid(o, &mut disk), -libc::ECHILD);
+                (*o).process = made_here;
+            }
+            assert!(uapi16_file_object_free(o).is_null());
+        }
+    }
+
+    /// A writer of records writes the `gpt` fields that C sets, the empty
+    /// label as well, and a reader reads them back as the manifest has them.
+    /// The writer leaves out flags that are cleared, which a manifest that
+    /// lists their features has cleared where they are not there, and a
+    /// reader reads back that they are not there. One that is there and
+    /// cleared is read as such. The root keeps the UUID of its disk. A setter
+    /// stores the fields on any object, but a writer refuses a root and a
+    /// file that is no regular file with any of them, and any other object
+    /// than the root with the UUID of a disk.
+    #[test]
+    fn partitions_written_and_read() {
+        use uapi16_feature_t::*;
+        use uapi16_gpt_flag_t as Flag;
+        let uuid = |byte| uapi16_uuid_t {
+            bytes: [byte; UAPI16_UUID_SIZE],
+        };
+        let flags = |stated, set| uapi16_flags_t { stated, set };
+        let (no_auto, grow) = (
+            Flag::UAPI16_GPT_FLAG_NO_AUTO as u64,
+            Flag::UAPI16_GPT_FLAG_GROW_FILE_SYSTEM as u64,
+        );
+        let both = no_auto | grow;
+        let partitions = [
+            UAPI16_FEATURE_GPT_LABEL,
+            UAPI16_FEATURE_GPT_UUID,
+            UAPI16_FEATURE_GPT_TYPE_UUID,
+            UAPI16_FEATURE_GPT_DISK_UUID,
+            UAPI16_FEATURE_GPT_FLAGS,
+            UAPI16_FEATURE_GPT_FLAG_NO_AUTO,
+            UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM,
+        ];
+        let fields = [
+            c"gptLabel",
+            c"gptUuid",
+            c"gptTypeUuid",
+            c"gptFlags",
+            c"gptFlagNoAuto",
+            c"gptFlagGrowFileSystem",
+        ];
+        let mut ends = [0; 2];
+        // SAFETY: pipe2() stores two descriptors in the array.
+        assert_eq!(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+        // SAFETY: the two are new descriptors, which nothing else has.
+        let (from, into) = unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) };
+        // SAFETY: the pointers are locals, the strings are literals, and
+        // every object is used as the functions say: made once, freed once,
+        // and not used after that. The ends of the pipe are open for as long
+        // as the writer and the reader are there.
+        unsafe {
+            // Gives `o` the field `field` of a partition, and no other.
+            let set = |o: *mut uapi16_file_object, field: &CStr| match field.to_bytes() {
+                b"gptLabel" => uapi16_file_object_set_gpt_label(o, c"esp".as_ptr()),
+                b"gptUuid" => uapi16_file_object_set_gpt_uuid(o, &uuid(1)),
+                b"gptTypeUuid" => uapi16_file_object_set_gpt_type_uuid(o, &uuid(2)),
+                b"gptFlags" => uapi16_file_object_set_gpt_flags(o, &(both | 1)),
+                b"gptFlagNoAuto" => uapi16_file_object_set_gpt_named_flags(o, flags(no_auto, no_auto)),
+                _ => uapi16_file_object_set_gpt_named_flags(o, flags(grow, grow)),
+            };
+            let mut options: *mut uapi16_manifest_options = ptr::null_mut();
+            assert_eq!(uapi16_manifest_options_new(&mut options), 0);
+            let mut features = CallerSet::of(2, &[]);
+            assert_eq!(uapi16_features_default(features.as_mut_ptr()), 0);
+            for feature in partitions {
+                assert_eq!(uapi16_features_add(features.as_mut_ptr(), feature as FeatureNumber), 0);
+            }
+            assert_eq!(uapi16_manifest_options_set_features(options, features.as_ptr()), 0);
+            let mut writer: *mut uapi16_writer = ptr::null_mut();
+            let mut e: *mut uapi16_error = ptr::null_mut();
+            // The root takes each field, and is no partition.
+            for field in fields {
+                let mut root: *mut uapi16_file_object = ptr::null_mut();
+                assert_eq!(uapi16_file_object_new(c"".as_ptr(), &mut root, ptr::null_mut()), 0);
+                assert_eq!(set(root, field), 0);
+                let begun = uapi16_writer_begin(options, into.as_raw_fd(), root, &mut writer, &mut e);
+                assert_eq!(begun, -libc::EBADMSG);
+                assert_eq!(CStr::from_ptr(uapi16_error_field(e)), field);
+                e = uapi16_error_free(e);
+                uapi16_file_object_free(root);
+            }
+            let mut root: *mut uapi16_file_object = ptr::null_mut();
+            assert_eq!(uapi16_file_object_new(c"".as_ptr(), &mut root, ptr::null_mut()), 0);
+            assert_eq!(uapi16_file_object_set_gpt_disk_uuid(root, &uuid(9)), 0);
+            let begun = uapi16_writer_begin(options, into.as_raw_fd(), root, &mut writer, ptr::null_mut());
+            assert_eq!(begun, 0);
+            // Neither is a file that is no regular file.
+            for field in fields {
+                let mut directory: *mut uapi16_file_object = ptr::null_mut();
+                assert_eq!(
+                    uapi16_file_object_new(c"d".as_ptr(), &mut directory, ptr::null_mut()),
+                    0
+                );
+                assert_eq!(uapi16_file_object_set_type(directory, libc::S_IFDIR), 0);
+                assert_eq!(set(directory, field), 0);
+                assert_eq!(uapi16_writer_file(writer, directory, &mut e), -libc::EBADMSG);
+                assert_eq!(CStr::from_ptr(uapi16_error_field(e)), field);
+                e = uapi16_error_free(e);
+                uapi16_file_object_free(directory);
+            }
+            // Only the root has the UUID of a disk.
+            let mut other: *mut uapi16_file_object = ptr::null_mut();
+            assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut other, ptr::null_mut()), 0);
+            assert_eq!(uapi16_file_object_set_gpt_disk_uuid(other, &uuid(9)), 0);
+            assert_eq!(uapi16_writer_file(writer, other, &mut e), -libc::EBADMSG);
+            assert_eq!(CStr::from_ptr(uapi16_error_field(e)), c"gptDiskUuid");
+            uapi16_error_free(e);
+            uapi16_file_object_free(other);
+            // A file with every field, one whose flags are cleared, one
+            // without any, and one with the empty label.
+            let mut files = [c"a", c"b", c"c", c"d"].map(|name| {
+                let mut file: *mut uapi16_file_object = ptr::null_mut();
+                assert_eq!(uapi16_file_object_new(name.as_ptr(), &mut file, ptr::null_mut()), 0);
+                file
+            });
+            for &field in &fields[..4] {
+                assert_eq!(set(files[0], field), 0);
+            }
+            assert_eq!(uapi16_file_object_set_gpt_named_flags(files[0], flags(both, both)), 0);
+            assert_eq!(uapi16_file_object_set_gpt_named_flags(files[1], flags(both, 0)), 0);
+            assert_eq!(uapi16_file_object_set_gpt_label(files[3], c"".as_ptr()), 0);
+            for file in &mut files {
+                assert_eq!(uapi16_writer_file(writer, *file, ptr::null_mut()), 0);
+                *file = uapi16_file_object_free(*file);
+            }
+            assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
+            uapi16_writer_free(writer);
+            uapi16_file_object_free(root);
+            uapi16_manifest_options_free(options);
+            drop(into);
+
+            let mut reader: *mut uapi16_reader = ptr::null_mut();
+            assert_eq!(uapi16_reader_open(from.as_raw_fd(), &mut reader, ptr::null_mut()), 0);
+            let root = got(uapi16_reader_root, reader).unwrap();
+            assert_eq!(
+                got(uapi16_file_object_gpt_disk_uuid, root).map(|uuid| uuid.bytes),
+                Ok([9; UAPI16_UUID_SIZE])
+            );
+            let mut file: *mut uapi16_file_object = ptr::null_mut();
+            let label = |o| got(uapi16_file_object_gpt_label, o).map(|label| CStr::from_ptr(label));
+            let named = |o| got(uapi16_file_object_gpt_named_flags, o);
+            assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 1);
+            assert_eq!(label(file), Ok(c"esp"));
+            assert_eq!(
+                got(uapi16_file_object_gpt_uuid, file).map(|uuid| uuid.bytes),
+                Ok([1; UAPI16_UUID_SIZE])
+            );
+            assert_eq!(
+                got(uapi16_file_object_gpt_type_uuid, file).map(|uuid| uuid.bytes),
+                Ok([2; UAPI16_UUID_SIZE])
+            );
+            assert_eq!(got(uapi16_file_object_gpt_flags, file), Ok(both | 1));
+            assert_eq!(named(file), Ok(flags(both, both)));
+            for name in [c"b", c"c"] {
+                assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 1);
+                assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, file).unwrap()), name);
+                assert_eq!(got(uapi16_file_object_gpt_flags, file), Err(libc::ENODATA));
+                assert_eq!(named(file), Ok(flags(0, 0)));
+                assert!((*file).object.gpt().is_none());
+            }
+            assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 1);
+            assert_eq!(label(file), Ok(c""));
+            assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 0);
+            uapi16_reader_free(reader);
+            drop(from);
+
+            // A manifest that has the flags as false.
+            let text = concat!(
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\",",
+                "\"features\":[\"gpt-flag-no-auto\",\"gpt-flag-grow-file-system\"]}\n",
+                "\x1e{\"name\":\"a\",\"gptFlagNoAuto\":false,\"gptFlagGrowFileSystem\":false}\n",
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
+            );
+            assert_eq!(libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC), 0);
+            let (from, mut into) = (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1]));
+            into.write_all(text.as_bytes()).unwrap();
+            drop(into);
+            let mut reader: *mut uapi16_reader = ptr::null_mut();
+            assert_eq!(uapi16_reader_open(from.as_raw_fd(), &mut reader, ptr::null_mut()), 0);
+            assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 1);
+            assert_eq!(named(file), Ok(flags(both, 0)));
+            assert_eq!(got(uapi16_file_object_gpt_flags, file), Err(libc::ENODATA));
+            assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 0);
+            uapi16_file_object_free(file);
+            uapi16_reader_free(reader);
+        }
     }
 
     /// The first source of the file object `o`, of any kind.
