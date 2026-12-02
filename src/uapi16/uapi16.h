@@ -892,6 +892,14 @@ enum uapi16_refused_t
          * UAPI16_ACCEPT_CUT. A literal never needs UAPI16_ACCEPT_RANGE.
          */
         UAPI16_REFUSED_PART = 7,
+        /**
+         * The source is a literal that is too short for the plan:
+         * [stored_offset, stored_offset + stored_size) does not lie inside
+         * it. Nothing waives it. A reader refuses a manifest with such a
+         * literal, so only an object a caller changed has one, such as one
+         * given a size larger than its literal.
+         */
+        UAPI16_REFUSED_SHORT_LITERAL = 8,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -1282,8 +1290,9 @@ typedef uint64_t uapi16_accept_flags_t;
  * - Only a source with an encoding has decoded_size and decoded_sha256.
  * - A literal without an encoding has stored_size and data_size, and
  *   cut_offset 0: its data is [stored_offset, stored_offset + stored_size)
- *   of the literal. A reader refuses a manifest in which that is not
- *   inside the literal.
+ *   of the literal. An encoded one has stored_offset 0 and stored_size.
+ *   The bytes to read lie inside the literal, or the source is refused
+ *   with UAPI16_REFUSED_SHORT_LITERAL, whatever the caller takes.
  *
  * The caller opens a file source below the directory of the manifest
  * itself, and nowhere else: with openat2() and RESOLVE_BENEATH,

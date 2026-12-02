@@ -10875,6 +10875,17 @@ static void test_sources(void) {
                 check_eq(s.stored_offset, 2);
                 check_eq(s.stored_size, 2);
                 check_same(s.literal, s.literal_size, "hello", 5);
+                /* A size that reaches past the end of the literal makes it
+                 * too short for the plan, which nothing waives. A reader
+                 * refuses such a literal. */
+                check_eq(uapi16_file_object_set_size(carried, 4), 0);
+                only_source(carried, SOURCE_KINDS | UAPI16_ACCEPT_RANGE | UAPI16_ACCEPT_CUT, &s);
+                check_eq(s.refused, UAPI16_REFUSED_SHORT_LITERAL);
+                check_eq(s.stored_offset, 2);
+                check_eq(s.stored_size, 4);
+                check_eq(uapi16_file_object_set_size(carried, 3), 0);
+                only_source(carried, SOURCE_KINDS, &s);
+                check_eq(s.refused, UAPI16_REFUSED_NONE);
         }
         /* A scheme is http or https in any case. */
         {
@@ -10962,7 +10973,8 @@ static void test_sources(void) {
         check_str(uapi16_refused_name(UAPI16_REFUSED_CLIENT_HEADER_FIELD), "clientHeaderField");
         check_str(uapi16_refused_name(UAPI16_REFUSED_UNVERIFIABLE), "unverifiable");
         check_str(uapi16_refused_name(UAPI16_REFUSED_PART), "part");
-        check_str(uapi16_refused_name((uapi16_refused_t) 8), "unknown");
+        check_str(uapi16_refused_name(UAPI16_REFUSED_SHORT_LITERAL), "shortLiteral");
+        check_str(uapi16_refused_name((uapi16_refused_t) 9), "unknown");
         check_str(uapi16_refused_name((uapi16_refused_t) UINT64_MAX), "unknown");
 }
 
@@ -11956,6 +11968,7 @@ static void test_numbers(void) {
         check_eq(UAPI16_REFUSED_CLIENT_HEADER_FIELD, 5);
         check_eq(UAPI16_REFUSED_UNVERIFIABLE, 6);
         check_eq(UAPI16_REFUSED_PART, 7);
+        check_eq(UAPI16_REFUSED_SHORT_LITERAL, 8);
 
         /* uapi16_accept_flag_t: the kinds of sources and what they waive
          * from bit 0, the content codings from bit 16. */

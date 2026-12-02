@@ -470,6 +470,12 @@ enum uapi16_refused_t {
     /// UAPI16_ACCEPT_RANGE, or it has UAPI16_SOURCE_CUT and `accept` lacks
     /// UAPI16_ACCEPT_CUT. A literal never needs UAPI16_ACCEPT_RANGE.
     UAPI16_REFUSED_PART = 7,
+    /// The source is a literal that is too short for the plan:
+    /// [stored_offset, stored_offset + stored_size) does not lie inside
+    /// it. Nothing waives it. A reader refuses a manifest with such a
+    /// literal, so only an object a caller changed has one, such as one
+    /// given a size larger than its literal.
+    UAPI16_REFUSED_SHORT_LITERAL = 8,
 }
 
 /// What a caller can take of the sources of a file object. The bits of the
@@ -696,8 +702,9 @@ struct uapi16_http_header_t {
 /// - Only a source with an encoding has decoded_size and decoded_sha256.
 /// - A literal without an encoding has stored_size and data_size, and
 ///   cut_offset 0: its data is [stored_offset, stored_offset + stored_size)
-///   of the literal. A reader refuses a manifest in which that is not
-///   inside the literal.
+///   of the literal. An encoded one has stored_offset 0 and stored_size.
+///   The bytes to read lie inside the literal, or the source is refused
+///   with UAPI16_REFUSED_SHORT_LITERAL, whatever the caller takes.
 ///
 /// The caller opens a file source below the directory of the manifest
 /// itself, and nowhere else: with openat2() and RESOLVE_BENEATH,
@@ -886,7 +893,7 @@ impl uapi16_read_only_t {
 impl uapi16_refused_t {
     /// Every refusal, as C has it, with its name, which is the one Rust
     /// has for it, and "none" for no refusal.
-    const ALL: [(uapi16_refused_t, &'static CStr); 8] = [
+    const ALL: [(uapi16_refused_t, &'static CStr); 9] = [
         (uapi16_refused_t::UAPI16_REFUSED_NONE, c"none"),
         (uapi16_refused_t::UAPI16_REFUSED_URL_SCHEME, c"urlScheme"),
         (uapi16_refused_t::UAPI16_REFUSED_IDENTITY_ENCODING, c"identityEncoding"),
@@ -898,6 +905,7 @@ impl uapi16_refused_t {
         ),
         (uapi16_refused_t::UAPI16_REFUSED_UNVERIFIABLE, c"unverifiable"),
         (uapi16_refused_t::UAPI16_REFUSED_PART, c"part"),
+        (uapi16_refused_t::UAPI16_REFUSED_SHORT_LITERAL, c"shortLiteral"),
     ];
 
     /// What C has for the refusal `refused`, or for none. The match has
@@ -913,6 +921,7 @@ impl uapi16_refused_t {
             Some(Refused::ClientHeaderField) => uapi16_refused_t::UAPI16_REFUSED_CLIENT_HEADER_FIELD,
             Some(Refused::Unverifiable) => uapi16_refused_t::UAPI16_REFUSED_UNVERIFIABLE,
             Some(Refused::Part) => uapi16_refused_t::UAPI16_REFUSED_PART,
+            Some(Refused::ShortLiteral) => uapi16_refused_t::UAPI16_REFUSED_SHORT_LITERAL,
         }
     }
 
@@ -11122,7 +11131,8 @@ mod tests {
             assert_eq!(bit, 77);
             assert_eq!(CStr::from_ptr(uapi16_refused_name(0)), c"none");
             assert_eq!(CStr::from_ptr(uapi16_refused_name(6)), c"unverifiable");
-            assert_eq!(CStr::from_ptr(uapi16_refused_name(8)), c"unknown");
+            assert_eq!(CStr::from_ptr(uapi16_refused_name(8)), c"shortLiteral");
+            assert_eq!(CStr::from_ptr(uapi16_refused_name(9)), c"unknown");
         }
     }
 
@@ -11139,6 +11149,7 @@ mod tests {
             Some(Refused::ClientHeaderField),
             Some(Refused::Unverifiable),
             Some(Refused::Part),
+            Some(Refused::ShortLiteral),
         ];
         for (number, ((c, name), refused)) in uapi16_refused_t::ALL.into_iter().zip(rust).enumerate() {
             assert_eq!(c as u64, number as u64);
