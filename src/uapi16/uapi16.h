@@ -46,8 +46,8 @@
  *
  * - Descriptors are borrowed. An object that keeps a descriptor borrows
  *   the caller's until its free function returns, and never closes it: a
- *   reader, a writer, a writer of records and a directory. The caller
- *   keeps the descriptor open until then. A function that makes no object
+ *   reader, a writer and a writer of records. The caller keeps the
+ *   descriptor open until then. A function that makes no object
  *   borrows a descriptor for the call. A call that fails to make its
  *   object leaves the descriptor with the caller. Where the name of
  *   uapi16_manifest_writer_create_at() has several components, the
@@ -69,8 +69,7 @@
  *
  * - The numbers of an enum never change and new ones are only added, so a
  *   switch over one needs a default case. A set of flags has a type of its
- *   own: uapi16_add_flags_t, uapi16_directory_flags_t and
- *   uapi16_accept_flags_t.
+ *   own: uapi16_add_flags_t and uapi16_accept_flags_t.
  *   uapi16_name_order_t is the one signed enum: it is 64 bits wide like
  *   the others, and its numbers are -1, 0 and 1.
  *
@@ -95,8 +94,8 @@
  *   first version. A string that is NULL is valid where a call
  *   says what NULL does: the file and the encoding of a contents object. A
  *   place that is NULL is valid for a report, which the caller does not
- *   want then, and for the size uapi16_data_check_finish() stores. If
- *   memory runs out or the library panics, the process aborts.
+ *   want then. If memory runs out or the library panics, the process
+ *   aborts.
  *
  * - A call is checked in this order: what it is given first, which fails
  *   with -EINVAL, -E2BIG or -EBADF, then the process it is made in, which
@@ -151,15 +150,13 @@
  * - A setter that is called again with the same arguments changes nothing
  *   more, and returns what it returned before.
  *
- * - A file object that no thread changes can be read from any thread, and
- *   several threads can open files from one uapi16_directory at the same
- *   time.
+ * - A file object that no thread changes can be read from any thread.
  *
  * - A reader that failed to read an object or a writer that failed to
- *   write a record, and a writer, a computation and a check that are
- *   finished, take nothing more: a later call that gives them more fails
- *   with -ESTALE. A finish that comes again returns what the first one
- *   returned, and writes nothing.
+ *   write a record, and a writer and a computation that are finished, take
+ *   nothing more: a later call that gives them more fails with -ESTALE. A
+ *   finish that comes again returns what the first one returned, and
+ *   writes nothing.
  */
 
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || \
@@ -489,8 +486,7 @@ enum uapi16_error_kind_t
          */
         UAPI16_ERROR_NOT_DIRECTORY = 7,
         /**
-         * A feature that was asked for can't be read here, or the data of a
-         * file object is not data the library takes. EOPNOTSUPP.
+         * A feature that was asked for can't be read here. EOPNOTSUPP.
          */
         UAPI16_ERROR_UNSUPPORTED = 8,
         /**
@@ -519,13 +515,12 @@ enum uapi16_error_kind_t
          */
         UAPI16_ERROR_TOO_LARGE = 12,
         /**
-         * The object takes nothing more: a writer, a computation or a check
-         * that is finished, a writer that failed to write a record, or a
-         * reader that failed to read an object. ESTALE. A finish that comes
-         * again is no such call: it returns what the first one returned. A
-         * call is checked for what it is given first and for its process
-         * next, so one that is UAPI16_ERROR_INVALID_ARGUMENT is that on such
-         * an object as well.
+         * The object takes nothing more: a writer or a computation that is
+         * finished, a writer that failed to write a record, or a reader that
+         * failed to read an object. ESTALE. A finish that comes again is no
+         * such call: it returns what the first one returned. A call is checked
+         * for what it is given first and for its process next, so one that is
+         * UAPI16_ERROR_INVALID_ARGUMENT is that on such an object as well.
          */
         UAPI16_ERROR_ENDED = 13,
         /**
@@ -535,25 +530,6 @@ enum uapi16_error_kind_t
          * EBADMSG.
          */
         UAPI16_ERROR_MANIFEST = 14,
-        /**
-         * The file a manifest has the data of a file object in is not there.
-         * ENOENT.
-         */
-        UAPI16_ERROR_SOURCE_MISSING = 15,
-        /**
-         * The file a manifest has the data of a file object in is not a regular
-         * file. EINVAL.
-         */
-        UAPI16_ERROR_SOURCE_NOT_REGULAR = 16,
-        /**
-         * The data of a file is not as many bytes as the manifest says, or its
-         * file is too short for it. EBADMSG.
-         */
-        UAPI16_ERROR_SIZE_MISMATCH = 17,
-        /**
-         * The data of a file does not have the hash the manifest says. EBADMSG.
-         */
-        UAPI16_ERROR_HASH_MISMATCH = 18,
         /**
          * A file object or a manifest is revoked. EKEYREVOKED.
          */
@@ -727,71 +703,6 @@ enum uapi16_read_t
 typedef enum uapi16_read_t uapi16_read_t;
 #else
 typedef uint64_t uapi16_read_t;
-#endif // __STDC_VERSION__ >= 202311L
-#endif // __cplusplus
-
-/**
- * Where the data of a file object is, as uapi16_file_object_data_location()
- * finds it.
- */
-enum uapi16_data_location_t
-#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
-  : uint64_t
-#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
- {
-        /**
-         * Nowhere: the object has no data.
-         */
-        UAPI16_DATA_LOCATION_NONE = 0,
-        /**
-         * In the manifest itself. uapi16_file_object_literal() gives it.
-         */
-        UAPI16_DATA_LOCATION_LITERAL = 1,
-        /**
-         * In a file next to the manifest. uapi16_directory_open_data() opens
-         * it.
-         */
-        UAPI16_DATA_LOCATION_EXTERNAL = 2,
-        /**
-         * At a URL or in an encoding. The library neither fetches nor decodes
-         * data.
-         */
-        UAPI16_DATA_LOCATION_UNSUPPORTED = 3,
-};
-#ifndef __cplusplus
-#if __STDC_VERSION__ >= 202311L
-typedef enum uapi16_data_location_t uapi16_data_location_t;
-#else
-typedef uint64_t uapi16_data_location_t;
-#endif // __STDC_VERSION__ >= 202311L
-#endif // __cplusplus
-
-/**
- * A flag of uapi16_directory_new(). A set of them is a
- * uapi16_directory_flags_t.
- */
-enum uapi16_directory_flag_t
-#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
-  : uint64_t
-#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
- {
-        /**
-         * No flag.
-         */
-        UAPI16_DIRECTORY_NONE = 0,
-        /**
-         * Follow symbolic links below the directory, resolved as if the
-         * directory were the root: a link that points out of the directory
-         * leads to what has that path inside it instead. Without this flag a
-         * name that leads through a symbolic link fails with ELOOP.
-         */
-        UAPI16_DIRECTORY_FOLLOW_SYMLINKS = (1 << 0),
-};
-#ifndef __cplusplus
-#if __STDC_VERSION__ >= 202311L
-typedef enum uapi16_directory_flag_t uapi16_directory_flag_t;
-#else
-typedef uint64_t uapi16_directory_flag_t;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -1103,24 +1014,6 @@ typedef uint64_t uapi16_accept_flag_t;
  * The object keeps a copy of every string and of all bytes it is given.
  */
 typedef struct uapi16_contents_object uapi16_contents_object;
-
-/**
- * Holds the data of a file object against the size and the hash the
- * object gives, as the data passes. Made by uapi16_data_check_new(), and
- * freed by uapi16_data_check_free().
- */
-typedef struct uapi16_data_check uapi16_data_check;
-
-/**
- * The directory the files of a manifest are taken from: the one the
- * manifest is in, or one the caller chose instead. Made by
- * uapi16_directory_new(), and freed by uapi16_directory_free().
- *
- * The directory is never looked up again, and nothing resolves to
- * anything outside it. Several threads can open files from one directory
- * at the same time.
- */
-typedef struct uapi16_directory uapi16_directory;
 
 /**
  * Why a call failed. A call that fails stores one where its `reterr_error`
@@ -1542,11 +1435,6 @@ typedef union {
         uint8_t bytes[UAPI16_UUID_SIZE];
         uint64_t qwords[UAPI16_UUID_QWORDS];
 } uapi16_uuid_t;
-
-/**
- * A set of uapi16_directory_flag_t: their bitwise OR.
- */
-typedef uint64_t uapi16_directory_flags_t;
 
 /**
  * The number that is no token, see uapi16_file_object_set_inode_token().
@@ -2564,31 +2452,6 @@ int uapi16_file_object_contents_object(const uapi16_file_object *object,
                                        uapi16_contents_object **ret_contents);
 
 /**
- * Stores in `ret_data_location` where the data of the file is: the bytes of a
- * regular file or the target of a symbolic link. Only a contents object
- * without an encoding and without a URL counts. Of those, the first with a
- * literal is taken, wherever it is, and otherwise the first that names a file
- * next to the manifest, or no place, which is the file of the object's own
- * name. A regular file without contents objects has its data in the file of
- * its own name. UAPI16_DATA_LOCATION_NONE for an object without data.
- */
-UAPI16_NODISCARD
-int uapi16_file_object_data_location(const uapi16_file_object *object,
-                                     uapi16_data_location_t *ret_data_location);
-
-/**
- * Stores the data of the file in `ret_literal` where the manifest carries it
- * itself, such as the target of a symbolic link, and its size in
- * `ret_size`. Where the object gives a size, the data is that many bytes.
- * No NUL ends the bytes. -ENODATA where the data is not in the manifest.
- * The bytes belong to the object.
- */
-UAPI16_NODISCARD
-int uapi16_file_object_literal(const uapi16_file_object *object,
-                               const void **ret_literal,
-                               size_t *ret_size);
-
-/**
  * Sets the label of the file system. Only the root has one.
  */
 UAPI16_NODISCARD int uapi16_file_object_set_fs_label(uapi16_file_object *object, const char *label);
@@ -2891,102 +2754,6 @@ UAPI16_NODISCARD
 int uapi16_contents_object_http_header(const uapi16_contents_object *contents,
                                        size_t index,
                                        uapi16_http_header_t *ret_http_header);
-
-/**
- * Makes a directory from the descriptor `dir_fd`, which may be opened with
- * O_PATH, and stores it in `ret_directory`. `flags` is a set of
- * uapi16_directory_flag_t. The directory borrows `dir_fd` until it is
- * freed: the caller keeps it open until then, and closes it itself.
- */
-UAPI16_NODISCARD
-int uapi16_directory_new(int dir_fd,
-                         uapi16_directory_flags_t flags,
-                         uapi16_directory **ret_directory,
-                         uapi16_error **reterr_error);
-
-/**
- * Opens the file the data of `object` is in, for reading, and stores a new
- * descriptor in `ret_fd`, which the caller closes. The descriptor is open
- * for reading, and blocks as a regular file does. Where the data starts in
- * the file is stored in `ret_offset`. Both `ret_fd` and `ret_offset` are
- * needed: a NULL one fails with -EINVAL. The data is as long as the object
- * says, or reaches to the end of the file where the object gives no size.
- *
- * The file is a regular file. One that is not there fails with
- * UAPI16_ERROR_SOURCE_MISSING, one that is no regular file with
- * UAPI16_ERROR_SOURCE_NOT_REGULAR, one that can't be opened with
- * UAPI16_ERROR_IO and the errno of the system call, such as ELOOP for a
- * symbolic link on the way, and one that is too short for the data, or of
- * another size than the manifest gives for the file, with
- * UAPI16_ERROR_SIZE_MISMATCH. An object whose data is not in a file, see
- * uapi16_file_object_data_location(), fails with UAPI16_ERROR_UNSUPPORTED.
- *
- * The caller checks what it reads with a uapi16_data_check. A file can hold
- * the data of several file objects. Where the manifest gives a hash for
- * the whole file and none for the object, the data of the object is not
- * checked against it.
- */
-UAPI16_NODISCARD
-int uapi16_directory_open_data(const uapi16_directory *directory,
-                               const uapi16_file_object *object,
-                               int *ret_fd,
-                               uint64_t *ret_offset,
-                               uapi16_error **reterr_error);
-
-/**
- * Frees a directory. NULL is fine. Returns NULL. The descriptor of the
- * caller stays open, and so do those that uapi16_directory_open_data()
- * stored.
- */
-uapi16_directory *uapi16_directory_free(uapi16_directory *directory);
-
-/**
- * Makes a check of the data of `object`, of which nothing has passed yet, and
- * stores it in `ret_check`. The check keeps what it needs of the object,
- * which can be changed or freed after the call.
- */
-UAPI16_NODISCARD
-int uapi16_data_check_new(const uapi16_file_object *object,
-                          uapi16_data_check **ret_check);
-
-/**
- * Takes the `size` bytes at `data` as the next bytes of the data. Fails
- * with UAPI16_ERROR_SIZE_MISMATCH, and takes none of them, where they
- * would make the data larger than the size the object gives.
- */
-UAPI16_NODISCARD
-int uapi16_data_check_update(uapi16_data_check *check,
-                             const void *data,
-                             size_t size,
-                             uapi16_error **reterr_error);
-
-/**
- * Takes `size` zero bytes as the next bytes of the data, such as a hole of
- * a sparse file that the caller did not read. Fails as
- * uapi16_data_check_update() does.
- */
-UAPI16_NODISCARD
-int uapi16_data_check_update_zeros(uapi16_data_check *check,
-                                   uint64_t size,
-                                   uapi16_error **reterr_error);
-
-/**
- * Checks the data that passed against the size and the hash the object
- * gives, and stores how many bytes it is in `ret_size`, unless that is
- * NULL. Data of another size fails with UAPI16_ERROR_SIZE_MISMATCH, and
- * data with another hash with UAPI16_ERROR_HASH_MISMATCH. The check is
- * finished then, whether it succeeded or failed: a later finish returns
- * what this one returned, and a later update fails with -ESTALE.
- */
-UAPI16_NODISCARD
-int uapi16_data_check_finish(uapi16_data_check *check,
-                             uint64_t *ret_size,
-                             uapi16_error **reterr_error);
-
-/**
- * Frees a check. NULL is fine. Returns NULL.
- */
-uapi16_data_check *uapi16_data_check_free(uapi16_data_check *check);
 
 /**
  * Makes a computation that has taken no data yet, and stores it in
@@ -3341,16 +3108,6 @@ static inline void uapi16_sha256_freep(uapi16_sha256 **sha256) {
 static inline void uapi16_reader_freep(uapi16_reader **reader) {
         if (*reader)
                 *reader = uapi16_reader_free(*reader);
-}
-
-static inline void uapi16_directory_freep(uapi16_directory **directory) {
-        if (*directory)
-                *directory = uapi16_directory_free(*directory);
-}
-
-static inline void uapi16_data_check_freep(uapi16_data_check **check) {
-        if (*check)
-                *check = uapi16_data_check_free(*check);
 }
 
 #endif /* UAPI16_H */

@@ -620,11 +620,23 @@ impl FileObject {
         Ok(data)
     }
 
+    /// The data of the file in the literal `literal`: from `offset` on, as
+    /// many bytes as the object says it has. An offset or a size beyond the
+    /// literal takes all there is, which the size of the object then finds.
+    fn data_in_literal<'a>(&self, literal: &'a [u8], offset: u64) -> &'a [u8] {
+        let offset = usize::try_from(offset).unwrap_or(usize::MAX);
+        let data = literal.get(offset..).unwrap_or(&[]);
+        match self.size().map(usize::try_from) {
+            Some(Ok(size)) => data.get(..size).unwrap_or(data),
+            _ => data,
+        }
+    }
+
     /// Checks that the data of the object in each of its literals without an
     /// encoding has the hash `sha256`, the one
     /// [`FileObject::check_consistency`] found for the object. The data is
-    /// the part of the literal that [`FileObject::data_location`] takes:
-    /// from the offset on, as long as the object is. `contents_data` gives
+    /// the part of the literal from the offset on, as long as the object
+    /// is, see [`FileObject::data_in_literal`]. `contents_data` gives
     /// what each contents object says of its data. A literal that is all of
     /// the data and has a hash of its own was held against that hash, which
     /// the hash of the object agrees with, and is not hashed again.

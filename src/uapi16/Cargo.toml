@@ -48,11 +48,11 @@ sha2.workspace = true
 # uapi16 supports Linux only. A build for another system fails with the
 # error of lib.rs, and builds neither of the two for it.
 [target.'cfg(target_os = "linux")'.dependencies]
-# PinnedDirectory.
+# The reopen of a file of a tree where the kernel has no O_EMPTYPATH.
 pathrs.workspace = true
-# PinnedDirectory, and the device numbers of FileObject::from_metadata().
-# open_tree(), which takes the handle of a file of a tree, is in the mount
-# module.
+# The manifest builder, and the device numbers of
+# FileObject::from_metadata(). open_tree(), which takes the handle of a
+# file of a tree, is in the mount module.
 rustix = { workspace = true, features = ["fs", "mount"] }
 
 [dev-dependencies]

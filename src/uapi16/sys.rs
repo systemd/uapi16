@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! The system calls that read the files of the host, for the manifest
-//! builder and for PinnedDirectory. Each takes the descriptors and the
-//! buffers it works on and returns what it found. None keeps any state of
-//! its own, but for what the process found out about O_EMPTYPATH and about
-//! open_tree().
+//! builder. Each takes the descriptors and the buffers it works on and
+//! returns what it found. None keeps any state of its own, but for what the
+//! process found out about O_EMPTYPATH and about open_tree().
 //!
 //! A system call that fails with EINTR is made again, which a FUSE server
 //! can answer any of them with. close() never is: Linux closes the
@@ -238,7 +237,7 @@ impl<'fd> FdLink<'fd> {
 
 /// The error `error` of pathrs as an I/O error: that of the system call
 /// that failed, or the error of pathrs itself where none did.
-pub(crate) fn pathrs_io_error(error: PathrsError) -> io::Error {
+fn pathrs_io_error(error: PathrsError) -> io::Error {
     match error.kind() {
         PathrsErrorKind::OsError(Some(errno)) => io::Error::from_raw_os_error(errno),
         _ => io::Error::other(error),

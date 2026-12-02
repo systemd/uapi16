@@ -171,60 +171,6 @@ impl Problem {
     }
 }
 
-/// How the data of a file object cannot be had from where it is: a file
-/// the manifest refers to that is not there as the manifest describes it,
-/// or a file or a stream that cannot be read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum SourceProblem {
-    /// The file is not there.
-    Missing,
-    /// It is not a regular file.
-    NotRegular,
-    /// The file could not be opened, or it or the stream could not be
-    /// read, for the reason [`Error::io_error`] gives.
-    Unreadable,
-}
-
-/// How the data of a file fails to be what the manifest describes, found
-/// while it is copied.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum DataProblem {
-    /// It is not as many bytes as the manifest says, its file is too short
-    /// for it, or its file is not as long as the `originalSize` the
-    /// manifest gives, shorter or longer.
-    SizeMismatch,
-    /// It does not have the hash the manifest says, or its file does not
-    /// have the hash the manifest gives for it.
-    HashMismatch,
-    /// The stream it comes from ended before it was complete.
-    StreamEnded,
-    /// The file it is in changed while it was read: it is not as long as
-    /// it was when it was opened, or longer.
-    SourceChanged,
-}
-
-/// Data that a manifest gives in a way this crate cannot take.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum UnsupportedData {
-    /// It starts at an offset in its file, and the provider is a
-    /// [`StreamProvider`](crate::StreamProvider), which has it and nothing
-    /// else of the file.
-    OffsetInStream,
-    /// The object gives no size, and the provider is a
-    /// [`StreamProvider`](crate::StreamProvider), which needs it to know
-    /// where the data ends.
-    NoSize,
-    /// Every contents object of the file has it at a URL or in an
-    /// encoding, and it would have to be fetched or decoded.
-    UrlOrEncoding,
-    /// There is none. The object has no contents objects, and only a
-    /// regular file has its data in the file of its own name without one.
-    Absent,
-}
-
 /// Why a file object must not be used now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -308,13 +254,6 @@ impl TreeProblem {
 pub enum ErrorKind {
     /// The manifest is malformed.
     Manifest(Problem),
-    /// The data of a file object cannot be had from where it is.
-    Source(SourceProblem),
-    /// The data of a file is not what the manifest describes.
-    Data(DataProblem),
-    /// The manifest gives the data of a file in a way this crate cannot
-    /// take.
-    Unsupported(UnsupportedData),
     /// A file object is revoked or outside its validity window.
     NotValid(ValidityProblem),
     /// The files being added to a manifest cannot be described as asked.
@@ -542,9 +481,6 @@ struct Inner {
     name_problem: Option<NameProblem>,
     field: Option<Field>,
     feature: Option<Features>,
-    found_size: Option<u64>,
-    expected_size: Option<u64>,
-    value: Option<String>,
     cause: Option<Cause>,
 }
 
@@ -560,9 +496,6 @@ impl Error {
             name_problem: None,
             field: None,
             feature: None,
-            found_size: None,
-            expected_size: None,
-            value: None,
             cause: None,
         }))
     }
@@ -619,21 +552,6 @@ impl Error {
     #[must_use]
     pub(crate) fn at(mut self, field: Field) -> Error {
         self.0.field = Some(field);
-        self
-    }
-
-    /// Notes the size that was found and the one that was expected.
-    #[must_use]
-    pub(crate) fn sizes(mut self, found: Option<u64>, expected: Option<u64>) -> Error {
-        self.0.found_size = found;
-        self.0.expected_size = expected;
-        self
-    }
-
-    /// Notes what is not supported: the ways the data is available in.
-    #[must_use]
-    pub(crate) fn valued(mut self, value: impl Into<String>) -> Error {
-        self.0.value = Some(value.into());
         self
     }
 
@@ -835,26 +753,6 @@ impl Error {
         self.0.feature
     }
 
-    /// The size that was found, when the error is about a size and it is
-    /// known: for a [`DataProblem::SizeMismatch`] and a
-    /// [`DataProblem::StreamEnded`].
-    pub fn found_size(&self) -> Option<u64> {
-        self.0.found_size
-    }
-
-    /// The size that was expected, when the error is about a size: the one
-    /// the manifest says, or the size a file needs at least to hold the
-    /// data the manifest says it holds.
-    pub fn expected_size(&self) -> Option<u64> {
-        self.0.expected_size
-    }
-
-    /// What is not supported, for [`UnsupportedData::UrlOrEncoding`]: the
-    /// ways the data is available in, such as `'gzip' encoding or a URL`.
-    pub fn value(&self) -> Option<&str> {
-        self.0.value.as_deref()
-    }
-
     /// The I/O error behind this one, if there is one.
     pub fn io_error(&self) -> Option<&io::Error> {
         match &self.0.cause {
@@ -995,7 +893,6 @@ mod tests {
         );
         assert_eq!(e.field().unwrap().to_string(), "mTimeNSec");
         assert_eq!(e.to_string(), "message");
-        assert_eq!((e.found_size(), e.expected_size(), e.value()), (None, None, None));
         assert!(e.io_error().is_none() && std::error::Error::source(&e).is_none());
         // What only some errors are about.
         assert_eq!(
@@ -1004,13 +901,6 @@ mod tests {
         );
         let e = Error::manifest(Problem::InvalidName, String::new()).because(NameProblem::TooLong);
         assert_eq!(e.name_problem(), Some(NameProblem::TooLong));
-        let e = Error::new(ErrorKind::Data(DataProblem::SizeMismatch), String::new())
-            .sizes(Some(1), Some(2))
-            .valued("gzip");
-        assert_eq!(
-            (e.found_size(), e.expected_size(), e.value()),
-            (Some(1), Some(2), Some("gzip"))
-        );
         let text = "{";
         let json = serde_json::from_str::<serde_json::Value>(text).unwrap_err();
         let e = Error::not_json(7, Strict::default().error(text, &json));

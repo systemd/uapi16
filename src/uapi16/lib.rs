@@ -38,19 +38,14 @@
 //!   URL or the bytes the manifest carries. Each says what it knows of the
 //!   data, whether a consumer that takes what an [`Accept`] says can take
 //!   it, and the [`SourcePlan`] for that: what to read, what to check it
-//!   against, what to decode and where the data is in it. The consumer
-//!   reads, fetches, decodes and hashes itself.
-//! - [`DataProvider`] is where the data of the files comes from when a
-//!   manifest is applied. [`StreamProvider`] takes it from one stream
-//!   that carries it all. [`DirectoryProvider`] takes it from the files
-//!   next to the manifest, in a [`PinnedDirectory`].
-//!   [`FileObject::copy_data`] copies the data of a file and checks it
-//!   against the manifest with a [`DataCheck`].
+//!   against, what to decode and where the data is in it.
 //!
-//! Data that does not go through a [`Write`] is checked with a
-//! [`DataCheck`]: [`DataCheck::update`] takes it as it comes, and
-//! [`DataCheck::finish`] says whether it has the size and the hash the
-//! manifest gives.
+//! A consumer that takes the data of a file reads it itself: it opens a
+//! file next to the manifest, fetches a URL, decodes what is encoded and
+//! hashes what it reads with a [`Sha256Context`], as the plan of its source
+//! says. The crate opens no file of a source, and checks no data but what
+//! the manifest carries itself: a [`Reader`] checks a literal as far as
+//! that takes no decoding, see [`SourcePlan`].
 //!
 //! The manifest of a tree of files on the host is written by a
 //! [`ManifestWriter`]. [`ManifestOptions`] says what it records and makes
@@ -102,8 +97,7 @@
 //!
 //! Signature objects are read and not verified: that takes an OpenPGP or
 //! an X.509 implementation. [`Reader::signed_len`] says how much of the
-//! manifest they sign. Data that is stored in an encoding or that has to
-//! be fetched from a URL is not taken.
+//! manifest they sign.
 //!
 //! The reader takes every field the specification has. A field it does
 //! not know is passed over, as the specification asks, unless it holds a
@@ -138,10 +132,8 @@ mod blocking;
 #[cfg(feature = "capi")]
 #[allow(unsafe_code)]
 mod capi;
-mod content;
 mod decode;
 mod digest;
-mod directory;
 mod error;
 mod features;
 mod hardlink;
@@ -176,12 +168,8 @@ mod wipe;
 mod writer;
 
 pub use blocking::{Reader, Writer};
-pub use content::{DataCheck, DataLocation, DataProvider, DirectoryProvider, ExternalFile, StreamProvider};
 pub use digest::{InvalidDigest, Sha256, Sha256Context};
-pub use directory::PinnedDirectory;
-pub use error::{
-    DataProblem, Error, ErrorKind, Field, Problem, SourceProblem, TreeProblem, UnsupportedData, ValidityProblem,
-};
+pub use error::{Error, ErrorKind, Field, Problem, TreeProblem, ValidityProblem};
 pub use features::{Features, Order, UnknownFeature};
 pub use manifest::{ManifestOptions, ManifestReport, ManifestWriter};
 pub use name::{FilePath, FilePathBuf, Name, NameBuf, NameError, NameProblem};

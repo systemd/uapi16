@@ -18,12 +18,13 @@ lexopt = "0.3.2"
 # Stay on 0.2 like pathrs, errno, getrandom and sha2's cpufeatures, so
 # that no build has two versions of libc.
 libc = "0.2.191"
-# Resolves the names of the files next to a manifest below their
-# directory, for PinnedDirectory. It builds on Linux only.
+# Reopens a file of a tree that the manifest builder pinned by a handle,
+# through a procfs of its own, where the kernel has no O_EMPTYPATH. It
+# builds on Linux only.
 pathrs = "0.2.6"
-# Tells what pathrs resolved apart before it is opened, and reopens it
-# through O_EMPTYPATH. Splits the device number of a file into its major
-# and minor numbers, for FileObject::from_metadata().
+# Makes the system calls of the manifest builder, and reopens a file of a
+# tree through O_EMPTYPATH. Splits the device number of a file into its
+# major and minor numbers, for FileObject::from_metadata().
 rustix = "1.1.6"
 # Reads and writes JSON. What a manifest asks for beyond JSON is checked
 # by src/uapi16/strict.rs. Never turn on arbitrary_precision: serde_json

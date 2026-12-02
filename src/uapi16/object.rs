@@ -2086,7 +2086,7 @@ impl FileObject {
 
     /// `contents`: where the data can be taken from. A regular file without
     /// contents objects has its data in the file of its own name next to
-    /// the manifest, see [`FileObject::data_location`].
+    /// the manifest, see [`FileObject::sources`].
     pub fn contents(&self) -> &[ContentsObject] {
         &self.contents
     }

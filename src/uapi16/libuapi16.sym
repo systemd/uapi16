@@ -90,14 +90,6 @@ global:
         uapi16_file_object_stated_features;
         uapi16_file_object_retain_features;
         uapi16_file_object_check_validity;
-        uapi16_directory_new;
-        uapi16_directory_open_data;
-        uapi16_directory_free;
-        uapi16_data_check_new;
-        uapi16_data_check_update;
-        uapi16_data_check_update_zeros;
-        uapi16_data_check_finish;
-        uapi16_data_check_free;
         uapi16_sha256_update;
         uapi16_sha256_update_zeros;
         uapi16_sha256_finish;
@@ -158,8 +150,6 @@ global:
         uapi16_file_object_add_contents;
         uapi16_file_object_contents;
         uapi16_file_object_contents_object;
-        uapi16_file_object_data_location;
-        uapi16_file_object_literal;
         uapi16_file_object_set_symlink_target;
         uapi16_file_object_symlink_target;
         uapi16_file_object_next_source;
