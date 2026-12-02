@@ -1094,9 +1094,13 @@ typedef struct uapi16_error uapi16_error;
  * checks the object when it gets it. A getter of a field that the object
  * does not have fails with -ENODATA and stores nothing. What a reader
  * filled in reads like any other value: a size and a hash that follow from
- * other fields, and a flag that is cleared, a file that is not read-only
- * and extended attributes there are none of, where the features of the
- * manifest say so. A writer leaves these out again.
+ * other fields, and a flag that is cleared, a file that is not read-only,
+ * extended attributes there are none of, the flags of the partition of a
+ * regular file, which are 0 and false, and the empty label of a file
+ * system that has none, where the features of the manifest say so. A
+ * writer leaves these out again. A value that a reader filled in and that
+ * a caller hands back to a setter counts as stated from then on, as any
+ * value a caller sets.
  *
  * The object keeps a copy of every string and of all bytes it is given,
  * and takes the contents objects it is given.
@@ -2668,7 +2672,10 @@ int uapi16_file_object_gpt_flags(const uapi16_file_object *object,
  * Any other bit of `stated` fails with -EINVAL, UAPI16_GPT_FLAG_READ_ONLY
  * as well: readOnly is uapi16_file_object_set_read_only(). The bits of
  * `set` that are not in `stated` are not read, so `set` can be the whole
- * attribute field, as gptFlags has it. Only a regular file has them.
+ * attribute field, as gptFlags has it. A flag in `stated` counts as
+ * stated, also one that a reader filled in and that the caller hands back
+ * as it got it, so `stated` holds only the flags the caller means to
+ * state. Only a regular file has them.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_gpt_named_flags(uapi16_file_object *object,

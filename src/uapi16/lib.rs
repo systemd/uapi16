@@ -598,6 +598,7 @@ pub(crate) mod testing {
             ),
             no_auto: Some(true),
             grow_file_system: Some(true),
+            ..GptPartition::default()
         }));
         object.inode_mut().set_read_only(Some(true));
         object.put_contents(vec![

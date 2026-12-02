@@ -675,10 +675,12 @@ impl FileObject {
     /// and `readOnly`. Where `features`, which the manifest records, has
     /// the feature of one of these fields, an object without the field
     /// counts as having it cleared, and `gptFlags` as 0. Only a regular
-    /// file has `gptFlags`.
+    /// file has `gptFlags`. What a reader filled in is not in the record of
+    /// the object, and counts as not there, so `features` say what it
+    /// stands for, as they do for `readOnly`.
     pub(crate) fn check_partition_flags(&self, features: Features, subject: Subject<'_>) -> Result<(), Error> {
         let gpt = self.gpt();
-        let given = gpt.and_then(|gpt| gpt.flags);
+        let given = gpt.and_then(GptPartition::stated_flags);
         let implied = (self.inode_type() == InodeType::Regular && features.contains(Features::GPT_FLAGS)).then_some(0);
         let Some(flags) = given.or(implied) else {
             return Ok(());
@@ -686,13 +688,13 @@ impl FileObject {
         let one_each = [
             (
                 Field::GptFlagNoAuto,
-                gpt.and_then(|gpt| gpt.no_auto),
+                gpt.and_then(GptPartition::stated_no_auto),
                 Features::GPT_FLAG_NO_AUTO,
                 GptPartition::FLAG_NO_AUTO,
             ),
             (
                 Field::GptFlagGrowFileSystem,
-                gpt.and_then(|gpt| gpt.grow_file_system),
+                gpt.and_then(GptPartition::stated_grow_file_system),
                 Features::GPT_FLAG_GROW_FILE_SYSTEM,
                 GptPartition::FLAG_GROW_FILE_SYSTEM,
             ),
@@ -1045,18 +1047,20 @@ impl ContentsObject {
 impl GptPartition {
     /// The first field of the partition that is set, of `gptLabel`,
     /// `gptUuid`, `gptTypeUuid`, `gptFlags`, `gptFlagNoAuto` and
-    /// `gptFlagGrowFileSystem`.
+    /// `gptFlagGrowFileSystem`. One a reader filled in is not in the record
+    /// of the object, and does not count, as the flags of an inode do not
+    /// that a reader filled in.
     pub(crate) fn first_field(&self) -> Option<Field> {
         [
-            (Field::GptLabel, self.label.is_some()),
-            (Field::GptUuid, self.uuid.is_some()),
-            (Field::GptTypeUuid, self.type_uuid.is_some()),
-            (Field::GptFlags, self.flags.is_some()),
-            (Field::GptFlagNoAuto, self.no_auto.is_some()),
-            (Field::GptFlagGrowFileSystem, self.grow_file_system.is_some()),
+            Field::GptLabel,
+            Field::GptUuid,
+            Field::GptTypeUuid,
+            Field::GptFlags,
+            Field::GptFlagNoAuto,
+            Field::GptFlagGrowFileSystem,
         ]
         .into_iter()
-        .find_map(|(field, set)| set.then_some(field))
+        .find(|&field| self.has_feature_field(field))
     }
 
     /// Checks `label` as a partition label: it has no control characters

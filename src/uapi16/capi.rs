@@ -3156,9 +3156,13 @@ impl Texts {
 /// checks the object when it gets it. A getter of a field that the object
 /// does not have fails with -ENODATA and stores nothing. What a reader
 /// filled in reads like any other value: a size and a hash that follow from
-/// other fields, and a flag that is cleared, a file that is not read-only
-/// and extended attributes there are none of, where the features of the
-/// manifest say so. A writer leaves these out again.
+/// other fields, and a flag that is cleared, a file that is not read-only,
+/// extended attributes there are none of, the flags of the partition of a
+/// regular file, which are 0 and false, and the empty label of a file
+/// system that has none, where the features of the manifest say so. A
+/// writer leaves these out again. A value that a reader filled in and that
+/// a caller hands back to a setter counts as stated from then on, as any
+/// value a caller sets.
 ///
 /// The object keeps a copy of every string and of all bytes it is given,
 /// and takes the contents objects it is given.
@@ -3942,7 +3946,9 @@ impl uapi16_file_object {
         let mut root = RootObject::default();
         let identity = root.file_system_mut();
         identity.set_uuid(self.file_system.uuid());
-        identity.set_label(self.file_system.label().map(|_| String::new()));
+        let label = self.file_system.label();
+        let stated_label = label.filter(|_| !self.file_system.filled_in.contains(Field::FsLabel));
+        identity.set_label(stated_label.map(|_| String::new()));
         identity.set_fat_serial(self.file_system.fat_serial());
         root.set_gpt_disk_uuid(self.gpt_disk_uuid);
         self.object.stated_features() | root.stated_features()
@@ -6765,7 +6771,10 @@ unsafe extern "C" fn uapi16_file_object_gpt_flags(
 /// Any other bit of `stated` fails with -EINVAL, UAPI16_GPT_FLAG_READ_ONLY
 /// as well: readOnly is uapi16_file_object_set_read_only(). The bits of
 /// `set` that are not in `stated` are not read, so `set` can be the whole
-/// attribute field, as gptFlags has it. Only a regular file has them.
+/// attribute field, as gptFlags has it. A flag in `stated` counts as
+/// stated, also one that a reader filled in and that the caller hands back
+/// as it got it, so `stated` holds only the flags the caller means to
+/// state. Only a regular file has them.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_gpt_named_flags(
@@ -11840,14 +11849,14 @@ mod tests {
     }
 
     /// A writer of records writes the `gpt` fields that C sets, the empty
-    /// label as well, and a reader reads them back as the manifest has them.
-    /// The writer leaves out flags that are cleared, which a manifest that
-    /// lists their features has cleared where they are not there, and a
-    /// reader reads back that they are not there. One that is there and
-    /// cleared is read as such. The root keeps the UUID of its disk. A setter
-    /// stores the fields on any object, but a writer refuses a root and a
-    /// file that is no regular file with any of them, and any other object
-    /// than the root with the UUID of a disk.
+    /// label as well, and a reader reads them back. The writer leaves out
+    /// flags that are cleared, which a manifest that lists their features
+    /// has cleared where they are not there, and a reader fills them in as
+    /// cleared. One that is there and cleared is read as such. The root
+    /// keeps the UUID of its disk. A setter stores the fields on any
+    /// object, but a writer refuses a root and a file that is no regular
+    /// file with any of them, and any other object than the root with the
+    /// UUID of a disk.
     #[test]
     fn partitions_written_and_read() {
         use uapi16_feature_t::*;
@@ -11993,9 +12002,8 @@ mod tests {
             for name in [c"b", c"c"] {
                 assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 1);
                 assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, file).unwrap()), name);
-                assert_eq!(got(uapi16_file_object_gpt_flags, file), Err(libc::ENODATA));
-                assert_eq!(named(file), Ok(flags(0, 0)));
-                assert!((*file).object.gpt().is_none());
+                assert_eq!(got(uapi16_file_object_gpt_flags, file), Ok(0));
+                assert_eq!(named(file), Ok(flags(both, 0)));
             }
             assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 1);
             assert_eq!(label(file), Ok(c""));

@@ -832,11 +832,11 @@ mod tests {
         assert_eq!(a.inode().read_only(), Some(false));
         assert_eq!(a.inode().user_xattr_map().map(BTreeMap::len), Some(0));
         assert_eq!(m.objects[1].inode().read_only(), Some(true));
-        // The gpt fields are as the records have them: a missing gptFlags
-        // is 0, but nothing fills it in, and a regular file without any
-        // gpt field has no GptPartition.
-        assert_eq!(a.gpt().map(|gpt| gpt.flags), Some(None));
-        assert_eq!(m.objects[2].gpt(), None);
+        // A missing gptFlags is 0 where the manifest records it, which a
+        // reader fills in, for a regular file without any gpt field as well.
+        assert_eq!(a.gpt().map(|gpt| gpt.flags), Some(Some(0)));
+        assert!(a.filled_in().contains(Field::GptFlags));
+        assert_eq!(m.objects[2].gpt().map(|gpt| gpt.flags), Some(Some(0)));
         // A symbolic link has no flags.
         let link = &m.objects[3];
         assert_eq!(

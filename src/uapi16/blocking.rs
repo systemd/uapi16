@@ -33,10 +33,11 @@ pub(crate) const READ_SIZE: usize = 64 * 1024;
 /// the trailer, and nothing behind it. A file object has no field of a
 /// feature the manifest does not record, and the reader fills in what the
 /// features say about the fields it does not have, see
-/// [`Features`](crate::Features): a
-/// flag the manifest records is cleared, a file is not read-only and has
-/// no extended attributes. It leaves the `gpt` fields as they are, see
-/// [`GptPartition`](crate::GptPartition).
+/// [`Features`](crate::Features) and [`FilledIn`](crate::FilledIn): a flag
+/// the manifest records is cleared, a file is not read-only and has no
+/// extended attributes, a regular file has the flags of its partition
+/// cleared, see [`GptPartition`](crate::GptPartition), and the file system
+/// of the root has the empty label.
 ///
 /// A name that comes again right after the entries of the directory it
 /// names is an error, a name that comes again later only if the manifest

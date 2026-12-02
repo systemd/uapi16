@@ -428,11 +428,17 @@ impl FromStr for Uuid {
 /// `gptFlagGrowFileSystem` and `readOnly` give one of them each, and where
 /// a flag is given both ways the two agree. Where the manifest lists the
 /// feature of one of these fields, a regular file without the field has the
-/// flags it gives cleared. A reader checks the fields against each other
-/// that way and leaves them as the manifest has them: a regular file
-/// without any `gpt` field has no `GptPartition`. A writer checks them the
-/// same way, and leaves out flags that are 0 and a flag that is false,
-/// which mean the same there.
+/// flags it gives cleared. A reader fills them in so: `gptFlags` as 0 and
+/// the two flags as false, noted as filled in, see [`FilledIn`]. So in a
+/// manifest that lists one of the three features every regular file has a
+/// `GptPartition`. A reader checks the fields against each other, and a
+/// writer checks them the same way, and leaves out what a reader filled
+/// in, flags that are 0 and a flag that is false, which mean the same
+/// there. What a reader filled in counts as not there in both checks.
+///
+/// `==` compares which values a reader filled in as well, as it does for a
+/// [`FileObject`]. [`GptPartition::eq_ignore_filled_in`] compares the
+/// values alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GptPartition {
@@ -442,6 +448,8 @@ pub struct GptPartition {
     pub(crate) flags: Option<u64>,
     pub(crate) no_auto: Option<bool>,
     pub(crate) grow_file_system: Option<bool>,
+    /// Which flags a reader filled in.
+    pub(crate) filled_in: FilledIn,
 }
 
 impl GptPartition {
@@ -498,6 +506,7 @@ impl GptPartition {
     /// Sets `gptFlags`.
     pub fn set_flags(&mut self, flags: Option<u64>) {
         self.flags = flags;
+        self.filled_in.remove(Field::GptFlags);
     }
 
     /// `gptFlagNoAuto`: the flag of that name in the Discoverable
@@ -509,6 +518,7 @@ impl GptPartition {
     /// Sets `gptFlagNoAuto`.
     pub fn set_no_auto(&mut self, no_auto: Option<bool>) {
         self.no_auto = no_auto;
+        self.filled_in.remove(Field::GptFlagNoAuto);
     }
 
     /// `gptFlagGrowFileSystem`: the flag of that name in the Discoverable
@@ -520,6 +530,52 @@ impl GptPartition {
     /// Sets `gptFlagGrowFileSystem`.
     pub fn set_grow_file_system(&mut self, grow_file_system: Option<bool>) {
         self.grow_file_system = grow_file_system;
+        self.filled_in.remove(Field::GptFlagGrowFileSystem);
+    }
+
+    /// Fills in what `features`, which the manifest records, say about the
+    /// flags a regular file does not have: `gptFlags` is 0, and
+    /// `gptFlagNoAuto` and `gptFlagGrowFileSystem` are false. Each is noted
+    /// as filled in.
+    pub(crate) fn fill_in(&mut self, features: Features) {
+        if features.contains(Features::GPT_FLAGS) && self.flags.is_none() {
+            self.flags = Some(0);
+            self.filled_in.insert(Field::GptFlags);
+        }
+        if features.contains(Features::GPT_FLAG_NO_AUTO) && self.no_auto.is_none() {
+            self.no_auto = Some(false);
+            self.filled_in.insert(Field::GptFlagNoAuto);
+        }
+        if features.contains(Features::GPT_FLAG_GROW_FILE_SYSTEM) && self.grow_file_system.is_none() {
+            self.grow_file_system = Some(false);
+            self.filled_in.insert(Field::GptFlagGrowFileSystem);
+        }
+    }
+
+    /// `gptFlags`, as the record of the object has it: None where a reader
+    /// filled it in.
+    pub(crate) fn stated_flags(&self) -> Option<u64> {
+        self.flags.filter(|_| !self.filled_in.contains(Field::GptFlags))
+    }
+
+    /// `gptFlagNoAuto`, as the record of the object has it.
+    pub(crate) fn stated_no_auto(&self) -> Option<bool> {
+        self.no_auto.filter(|_| !self.filled_in.contains(Field::GptFlagNoAuto))
+    }
+
+    /// `gptFlagGrowFileSystem`, as the record of the object has it.
+    pub(crate) fn stated_grow_file_system(&self) -> Option<bool> {
+        self.grow_file_system
+            .filter(|_| !self.filled_in.contains(Field::GptFlagGrowFileSystem))
+    }
+
+    /// Whether `other` has the same values, whichever a reader filled in.
+    /// `==` compares which values a reader filled in as well.
+    pub fn eq_ignore_filled_in(&self, other: &GptPartition) -> bool {
+        GptPartition {
+            filled_in: other.filled_in,
+            ..self.clone()
+        } == *other
     }
 
     /// Whether any of the fields is set. Only a regular file describes a
@@ -534,8 +590,12 @@ impl GptPartition {
     }
 
     /// Whether the partition has `field`, one of the fields of a partition
-    /// among [`FileObject::FEATURE_FIELDS`].
-    fn has_feature_field(&self, field: Field) -> bool {
+    /// among [`FileObject::FEATURE_FIELDS`], other than one a reader
+    /// filled in.
+    pub(crate) fn has_feature_field(&self, field: Field) -> bool {
+        if self.filled_in.contains(field) {
+            return false;
+        }
         match field {
             Field::GptFlagGrowFileSystem => self.grow_file_system.is_some(),
             Field::GptFlagNoAuto => self.no_auto.is_some(),
@@ -909,16 +969,20 @@ impl StatedFeatures {
 /// The fields of an object of a manifest that a reader filled in, which
 /// the record of the object does not have: the sizes and hashes that
 /// follow from other fields, `readOnly` and the flags, which are false
-/// where the manifest records their features, and `extendedAttributes`,
-/// which lists none where the manifest records `user-xattr`. A writer
-/// leaves them out, and the checks of an object take a filled-in
+/// where the manifest records their features, `extendedAttributes`, which
+/// lists none where the manifest records `user-xattr`, the flags of a
+/// partition, which are 0 and false, and `fsLabel`, which is empty. A
+/// writer leaves them out, and the checks of an object take a filled-in
 /// `readOnly`, flag or `extendedAttributes` for one that is not there.
 ///
 /// The `size`, the `sha256` and the DOS attributes of a [`FileObject`],
-/// the sizes and hashes of a [`ContentsObject`] and the `readOnly`, the
-/// inode flags and the `extendedAttributes` of [`InodeAttributes`] can be
-/// filled in. [`FileObject::filled_in()`], [`ContentsObject::filled_in()`]
-/// and [`InodeAttributes::filled_in()`] say which were.
+/// the sizes and hashes of a [`ContentsObject`], the `readOnly`, the inode
+/// flags and the `extendedAttributes` of [`InodeAttributes`], `gptFlags`,
+/// `gptFlagNoAuto` and `gptFlagGrowFileSystem` of a [`GptPartition`] and
+/// `fsLabel` of a [`FileSystemIdentity`] can be filled in.
+/// [`FileObject::filled_in()`], [`RootObject::filled_in()`],
+/// [`ContentsObject::filled_in()`] and [`InodeAttributes::filled_in()`]
+/// say which were.
 ///
 /// A value that is set is not one a reader filled in. A value that the
 /// sizes and hashes of the same object follow from also drops those that
@@ -936,14 +1000,16 @@ impl StatedFeatures {
 /// same record, and a writer writes or refuses them alike. An object with a
 /// value a reader filled in is not equal to one with the same value set.
 /// [`FileObject::eq_ignore_filled_in`], [`RootObject::eq_ignore_filled_in`],
-/// [`InodeAttributes::eq_ignore_filled_in`] and
-/// [`ContentsObject::eq_ignore_filled_in`] compare the values alone.
+/// [`InodeAttributes::eq_ignore_filled_in`],
+/// [`ContentsObject::eq_ignore_filled_in`],
+/// [`GptPartition::eq_ignore_filled_in`] and
+/// [`FileSystemIdentity::eq_ignore_filled_in`] compare the values alone.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct FilledIn(u16);
+pub struct FilledIn(u32);
 
 impl FilledIn {
     /// The fields that can be filled in, in the order of their bits.
-    const FIELDS: [Field; 16] = [
+    const FIELDS: [Field; 20] = [
         Field::Size,
         Field::Sha256,
         Field::EncodedSize,
@@ -960,10 +1026,14 @@ impl FilledIn {
         Field::FlagNoCow,
         Field::FlagNoDump,
         Field::FlagSystem,
+        Field::GptFlags,
+        Field::GptFlagNoAuto,
+        Field::GptFlagGrowFileSystem,
+        Field::FsLabel,
     ];
 
     /// The bit of `field`, none for one that cannot be filled in.
-    fn bit(field: Field) -> u16 {
+    fn bit(field: Field) -> u32 {
         FilledIn::FIELDS
             .iter()
             .position(|&fillable| fillable == field)
@@ -1004,12 +1074,12 @@ impl FilledIn {
 
     /// The marks as bits, one for each field that can be filled in, as the
     /// manifest builder keeps them while it sorts.
-    pub(crate) const fn bits(self) -> u16 {
+    pub(crate) const fn bits(self) -> u32 {
         self.0
     }
 
     /// The marks the bits `bits` are.
-    pub(crate) const fn from_bits(bits: u16) -> FilledIn {
+    pub(crate) const fn from_bits(bits: u32) -> FilledIn {
         FilledIn(bits)
     }
 }
@@ -1119,13 +1189,21 @@ impl FromStr for FatSerial {
 
 /// The identity of the file system the file objects of a manifest are
 /// placed in: the fields `fsUUID`, `fsLabel` and `fatSerial`, which only
-/// the root file object has.
+/// the root file object has. Where the manifest records `fs-label` and the
+/// root has no `fsLabel`, a reader fills in the empty label, which says the
+/// file system has none, see [`FilledIn`].
+///
+/// `==` compares whether a reader filled in the label as well, as it does
+/// for a [`FileObject`]. [`FileSystemIdentity::eq_ignore_filled_in`]
+/// compares the values alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FileSystemIdentity {
     pub(crate) uuid: Option<Uuid>,
     pub(crate) label: Option<String>,
     pub(crate) fat_serial: Option<FatSerial>,
+    /// Whether a reader filled in the label.
+    pub(crate) filled_in: FilledIn,
 }
 
 impl FileSystemIdentity {
@@ -1148,6 +1226,21 @@ impl FileSystemIdentity {
     /// Sets `fsLabel`.
     pub fn set_label(&mut self, label: Option<String>) {
         self.label = label;
+        self.filled_in.remove(Field::FsLabel);
+    }
+
+    /// Whether `other` has the same values, whichever a reader filled in.
+    /// `==` compares whether a reader filled in the label as well.
+    pub fn eq_ignore_filled_in(&self, other: &FileSystemIdentity) -> bool {
+        // Every field is named, so that a new field breaks the build here
+        // until it is compared.
+        let FileSystemIdentity {
+            uuid,
+            label,
+            fat_serial,
+            filled_in: _,
+        } = self;
+        *uuid == other.uuid && *label == other.label && *fat_serial == other.fat_serial
     }
 
     /// `fatSerial`: the volume serial number of a FAT or exFAT file system.
@@ -2370,12 +2463,15 @@ impl FileObject {
         self.stated.put(Features::SHA256, self.has_feature_field(Field::Sha256));
     }
 
-    /// What a reader filled in of the object: its size, its hash and its
-    /// DOS attributes, and what [`InodeAttributes::filled_in()`] says of its
-    /// inode attributes, see [`FilledIn`]. A writer leaves these out.
+    /// What a reader filled in of the object: its size, its hash, its DOS
+    /// attributes and the flags of its partition, and what
+    /// [`InodeAttributes::filled_in()`] says of its inode attributes, see
+    /// [`FilledIn`]. A writer leaves these out.
     pub fn filled_in(&self) -> FilledIn {
+        let gpt = self.gpt.as_deref().map(|gpt| gpt.filled_in);
         self.filled_in
             .union(self.dos_flags.filled_in())
+            .union(gpt.unwrap_or_default())
             .union(self.inode.filled_in())
     }
 
@@ -2435,7 +2531,10 @@ impl FileObject {
             && *inode_token == other.inode_token
             && *major == other.major
             && *minor == other.minor
-            && self.gpt() == other.gpt()
+            && match (self.gpt(), other.gpt()) {
+                (Some(gpt), Some(other)) => gpt.eq_ignore_filled_in(other),
+                (gpt, other) => gpt.is_none() && other.is_none(),
+            }
             && dos_flags.eq_ignore_filled_in(&other.dos_flags)
             && inode.eq_ignore_filled_in(&other.inode)
             && *validity == other.validity
@@ -2557,12 +2656,17 @@ impl FileObject {
     /// Fills in what `features`, which its manifest records, say about the
     /// fields the object does not have: a flag the manifest records is
     /// cleared, the file is not read-only if the manifest records
-    /// `readOnly`, and it has no extended attributes if the manifest
-    /// records them. The `gpt` fields are not filled in, see
-    /// [`GptPartition`]. What is filled in states no feature.
+    /// `readOnly`, it has no extended attributes if the manifest records
+    /// them, and a regular file has the flags of its partition cleared
+    /// where the manifest records them, see [`GptPartition`]. What is
+    /// filled in states no feature.
     pub(crate) fn fill_in(&mut self, features: Features) {
         self.dos_flags.fill_in(features, self.inode_type);
         self.inode.fill_in(features, self.inode_type);
+        let flags = Features::GPT_FLAGS | Features::GPT_FLAG_NO_AUTO | Features::GPT_FLAG_GROW_FILE_SYSTEM;
+        if self.inode_type == InodeType::Regular && features & flags != Features::NONE {
+            self.gpt_or_default().fill_in(features);
+        }
     }
 
     /// What the object says about the DOS attributes: which of them it
@@ -2765,19 +2869,27 @@ impl RootObject {
             validity,
         } = self;
         inode.eq_ignore_filled_in(&other.inode)
-            && *file_system == other.file_system
+            && file_system.eq_ignore_filled_in(&other.file_system)
             && *gpt_disk_uuid == other.gpt_disk_uuid
             && *order == other.order
             && *features == other.features
             && *validity == other.validity
     }
 
+    /// What a reader filled in of the root: the label of its file system,
+    /// and what [`InodeAttributes::filled_in()`] says of the inode
+    /// attributes of the root directory, see [`FilledIn`]. A writer leaves
+    /// these out.
+    pub fn filled_in(&self) -> FilledIn {
+        self.inode.filled_in().union(self.file_system.filled_in)
+    }
+
     /// Whether the object has `field`, one of
-    /// [`RootObject::FEATURE_FIELDS`].
+    /// [`RootObject::FEATURE_FIELDS`], other than one a reader filled in.
     fn has_feature_field(&self, field: Field) -> bool {
         match field {
             Field::FatSerial => self.file_system.fat_serial.is_some(),
-            Field::FsLabel => self.file_system.label.is_some(),
+            Field::FsLabel => self.file_system.label.is_some() && !self.file_system.filled_in.contains(field),
             Field::FsUuid => self.file_system.uuid.is_some(),
             Field::GptDiskUuid => self.gpt_disk_uuid.is_some(),
             _ => false,
@@ -2861,9 +2973,15 @@ impl RootObject {
 
     /// Fills in what `features`, which the manifest records, say about the
     /// fields of the root directory the object does not have, as
-    /// [`FileObject::fill_in`] does for a file object.
+    /// [`FileObject::fill_in`] does for a file object, and the empty label
+    /// of a file system that has none where the manifest records
+    /// `fs-label`.
     pub(crate) fn fill_in(&mut self, features: Features) {
         self.inode.fill_in(features, InodeType::Directory);
+        if features.contains(Features::FS_LABEL) && self.file_system.label.is_none() {
+            self.file_system.label = Some(String::new());
+            self.file_system.filled_in.insert(Field::FsLabel);
+        }
     }
 
     /// Checks that the manifest may be used at the time `now_usec`, in
