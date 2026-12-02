@@ -46,9 +46,6 @@ use std::str;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
-use pathrs::error::{Error as PathrsError, ErrorKind as PathrsErrorKind};
-use pathrs::flags::OpenFlags;
-use pathrs::HandleRef;
 use rustix::fs::{
     AtFlags, FallocateFlags, FileType, FsWord, IFlags, OFlags, RawDir, RenameFlags, Statx, StatxAttributes, StatxFlags,
     StatxTimestamp, CWD,
@@ -113,7 +110,10 @@ static OPEN_TREE: AtomicU8 = AtomicU8::new(OpenTree::CALLED);
 /// with O_PATH, through which it is opened for reading: without its name,
 /// so that no other file can take its place.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct PinnedFile<'fd>(BorrowedFd<'fd>);
+pub(crate) struct PinnedFile<'fd> {
+    handle: BorrowedFd<'fd>,
+    directory: bool,
+}
 
 impl<'fd> PinnedFile<'fd> {
     /// How the file is opened: for reading, without waiting for anything,
@@ -123,21 +123,24 @@ impl<'fd> PinnedFile<'fd> {
         .union(OFlags::NONBLOCK)
         .union(OFlags::NOCTTY)
         .union(OFlags::CLOEXEC);
-    /// The same for the checked reopen of pathrs, which adds O_CLOEXEC on
-    /// its own.
-    const PATHRS_READ_FLAGS: OpenFlags = OpenFlags::O_RDONLY
-        .union(OpenFlags::O_NONBLOCK)
-        .union(OpenFlags::O_NOCTTY);
-    /// The regular file or the directory `handle` refers to. It has to be
-    /// one of the two: the file is opened whatever it is, a device node
-    /// with what its driver does on open.
-    pub(crate) fn new(handle: BorrowedFd<'fd>) -> PinnedFile<'fd> {
-        PinnedFile(handle)
+
+    /// The regular file or the directory `handle` refers to, of the type
+    /// `file_type`. It has to be one of the two: a regular file is opened
+    /// whatever it is, a device node with what its driver does on open.
+    pub(crate) fn new(handle: BorrowedFd<'fd>, file_type: FileType) -> PinnedFile<'fd> {
+        PinnedFile {
+            handle,
+            directory: file_type == FileType::Directory,
+        }
     }
 
-    /// Opens the file for reading: through O_EMPTYPATH where the kernel
-    /// has it, probed the way systemd's fd_reopen() does, and through
-    /// procfs where it does not, with the checked reopen of pathrs.
+    /// Opens the file for reading, as systemd's fd_reopen() does: through
+    /// O_EMPTYPATH where the kernel has it, which is probed. Where it does
+    /// not, a directory is opened as `.` in itself, which takes the
+    /// permission to search it, and a regular file through the link procfs
+    /// has for its handle, see [`PinnedFile::reopen_procfs`]. Where /proc
+    /// is no procfs, such as where it is not mounted, a regular file can't
+    /// be opened that way and fails with ENOSYS, as fd_reopen() does.
     pub(crate) fn reopen(self) -> io::Result<File> {
         let state = EMPTYPATH.load(Ordering::Relaxed);
         if state != EmptyPath::MISSING {
@@ -154,27 +157,49 @@ impl<'fd> PinnedFile<'fd> {
                 Err(e) => return Err(e.into()),
             }
         }
+        if self.directory {
+            return Ok(self.reopen_dot()?);
+        }
         self.reopen_procfs()
     }
 
     /// The reopen through O_EMPTYPATH.
     fn reopen_empty_path(self) -> rustix::io::Result<File> {
         let flags = PinnedFile::READ_FLAGS | OFlags::from_bits_retain(EmptyPath::FLAG);
-        let fd = retry_on_intr(|| rustix::fs::openat(self.0, "", flags, rustix::fs::Mode::empty()))?;
+        let fd = retry_on_intr(|| rustix::fs::openat(self.handle, "", flags, rustix::fs::Mode::empty()))?;
         Ok(File::from(fd))
     }
 
-    /// The checked reopen of pathrs, through a procfs of its own.
+    /// The reopen of a directory as `.` in itself, which takes no procfs.
+    fn reopen_dot(self) -> rustix::io::Result<File> {
+        let flags = PinnedFile::READ_FLAGS | OFlags::DIRECTORY;
+        let fd = retry_on_intr(|| rustix::fs::openat(self.handle, ".", flags, rustix::fs::Mode::empty()))?;
+        Ok(File::from(fd))
+    }
+
+    /// The reopen of a regular file through the link procfs has for its
+    /// handle, see [`FdLink`]. What is opened has to be the inode of the
+    /// handle, or the reopen fails as a link that leads to another file:
+    /// a /proc that is not what it should be could lead elsewhere, and the
+    /// file is open by the time that shows. A file that is opened through
+    /// such a link is never read before that check.
     fn reopen_procfs(self) -> io::Result<File> {
-        loop {
-            let reopened = HandleRef::from_fd(self.0)
-                .reopen(PinnedFile::PATHRS_READ_FLAGS)
-                .map_err(pathrs_io_error);
-            match reopened {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                reopened => return reopened,
-            }
+        let link = FdLink::new(self.handle);
+        let opened = retry_on_intr(|| rustix::fs::open(link.path(), PinnedFile::READ_FLAGS, rustix::fs::Mode::empty()));
+        let file = match opened {
+            Ok(fd) => File::from(fd),
+            Err(Errno::NOENT) if !PinnedFile::has_procfs() => return Err(Errno::NOSYS.into()),
+            Err(e) => return Err(e.into()),
+        };
+        if InodeId::of(file.as_fd())? != InodeId::of(self.handle)? {
+            return Err(FdLink::elsewhere());
         }
+        Ok(file)
+    }
+
+    /// Whether /proc is a procfs, which has a link for every descriptor.
+    fn has_procfs() -> bool {
+        rustix::fs::statfs("/proc").is_ok_and(|proc| proc.f_type == rustix::fs::PROC_SUPER_MAGIC)
     }
 }
 
@@ -232,15 +257,6 @@ impl<'fd> FdLink<'fd> {
             return Err(FdLink::elsewhere());
         }
         Ok(())
-    }
-}
-
-/// The error `error` of pathrs as an I/O error: that of the system call
-/// that failed, or the error of pathrs itself where none did.
-fn pathrs_io_error(error: PathrsError) -> io::Error {
-    match error.kind() {
-        PathrsErrorKind::OsError(Some(errno)) => io::Error::from_raw_os_error(errno),
-        _ => io::Error::other(error),
     }
 }
 
@@ -460,7 +476,9 @@ impl<'fd> Entry<'fd> {
     /// the directory, which its listing takes anyway. A directory without a
     /// place, that of a descriptor a caller gave, such as the top directory
     /// of a walk, has no name to be opened by, and is opened through its
-    /// handle as a regular file is. Anything else fails with EINVAL and is
+    /// handle, see [`PinnedFile::reopen`]: without O_EMPTYPATH as `.` in
+    /// itself, which takes the permission to search it, as the walk of it
+    /// does anyway. Anything else fails with EINVAL and is
     /// not opened: a FIFO or a device node would do what its driver does on
     /// open, and an automount point opened by its name would have a file
     /// system mounted on it, see [`Entry::is_automount`].
@@ -476,7 +494,9 @@ impl<'fd> Entry<'fd> {
         match (self.status().file_type, place) {
             (FileType::Directory, _) if self.is_automount() => Err(Errno::INVAL.into()),
             (FileType::Directory, Some(place)) => self.reopen_directory(place),
-            (FileType::RegularFile | FileType::Directory, _) => Ok(Readable(PinnedFile::new(self.handle()).reopen()?)),
+            (file_type @ (FileType::RegularFile | FileType::Directory), _) => {
+                Ok(Readable(PinnedFile::new(self.handle(), file_type).reopen()?))
+            }
             _ => Err(Errno::INVAL.into()),
         }
     }
@@ -1924,8 +1944,13 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::sync::{Mutex, PoisonError};
     use std::thread;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    /// Taken by a test while it sets [`EMPTYPATH`], so that one test sets
+    /// it at a time: what a reopen in such a test does depends on it.
+    static SETTING_EMPTYPATH: Mutex<()> = Mutex::new(());
 
     /// Opens the directory `path` as a handle, the way an entry is opened.
     fn open_dir(path: &Path) -> OwnedFd {
@@ -2584,6 +2609,7 @@ mod tests {
         let path = dir.join("file");
         let tree = open_dir(dir);
         let mut buffer = vec![0; DATA_BUFFER_SIZE];
+        let _setting = SETTING_EMPTYPATH.lock().unwrap_or_else(PoisonError::into_inner);
         for state in [EmptyPath::UNKNOWN, EmptyPath::MISSING] {
             EMPTYPATH.store(state, Ordering::Relaxed);
             fs::write(&path, b"hello").unwrap();
@@ -2620,28 +2646,46 @@ mod tests {
     }
 
     /// A pinned file is opened again every way there is: through
-    /// O_EMPTYPATH where the kernel has it, and through the procfs of
-    /// pathrs. Each gives the pinned file, after another file took its name
-    /// and after it lost its last name.
+    /// O_EMPTYPATH where the kernel has it, a regular file through the link
+    /// procfs has for its handle, and a directory as `.` in itself. Each
+    /// gives the pinned file, after another file took its name and after it
+    /// lost its last name.
     #[test]
     fn reopens_the_pinned_file() {
         let tmp = TempDir::new("sys-reopen");
         let dir = &tmp.0;
         fs::write(dir.join("file"), b"pinned").unwrap();
+        fs::create_dir(dir.join("dir")).unwrap();
+        fs::write(dir.join("dir/pinned"), b"").unwrap();
         let tree = open_dir(dir);
         let entry = Entry::open_at(tree.as_fd(), c"file").unwrap();
-        let pinned = PinnedFile::new(entry.handle());
+        let pinned = PinnedFile::new(entry.handle(), FileType::RegularFile);
+        let directory = Entry::open_at(tree.as_fd(), c"dir").unwrap();
+        let pinned_dir = PinnedFile::new(directory.handle(), FileType::Directory);
         let read = |mut file: File| {
             let mut text = String::new();
             file.read_to_string(&mut text).unwrap();
             text
         };
+        let listed = |file: File| {
+            rustix::fs::Dir::read_from(&file)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_owned())
+                .filter(|name| !matches!(name.to_bytes(), b"." | b".."))
+                .collect::<Vec<_>>()
+        };
         fs::rename(dir.join("file"), dir.join("moved")).unwrap();
         fs::write(dir.join("file"), b"impostor").unwrap();
+        fs::rename(dir.join("dir"), dir.join("moved-dir")).unwrap();
+        fs::create_dir(dir.join("dir")).unwrap();
+        fs::write(dir.join("dir/impostor"), b"").unwrap();
         for unlinked in [false, true] {
             if unlinked {
                 fs::remove_file(dir.join("moved")).unwrap();
+                fs::remove_file(dir.join("moved-dir/pinned")).unwrap();
+                fs::write(dir.join("moved-dir/still"), b"").unwrap();
             }
+            let inside = if unlinked { c"still" } else { c"pinned" };
             match pinned.reopen_empty_path() {
                 Ok(file) => assert_eq!(read(file), "pinned"),
                 Err(Errno::NOENT) => eprintln!("skipping O_EMPTYPATH, which the kernel does not have"),
@@ -2649,7 +2693,74 @@ mod tests {
             }
             assert_eq!(read(pinned.reopen_procfs().unwrap()), "pinned");
             assert_eq!(read(pinned.reopen().unwrap()), "pinned");
+            assert_eq!(listed(pinned_dir.reopen_dot().unwrap()), [inside.to_owned()]);
+            assert_eq!(listed(pinned_dir.reopen().unwrap()), [inside.to_owned()]);
         }
+    }
+
+    /// The variable that tells the test binary, run again by
+    /// [`reopens_only_the_pinned_file`] with an empty tmpfs over /proc,
+    /// where its files are.
+    const ELSEWHERE_DIR: &str = "UAPI16_TEST_REOPEN_ELSEWHERE_DIR";
+
+    /// A regular file that is opened again through procfs has to be the
+    /// file of its handle: a /proc that is no procfs can have the link of a
+    /// descriptor lead to another file, and the reopen refuses that. Where
+    /// /proc has no link at all, the reopen fails with ENOSYS. The test
+    /// binary runs this test again with an empty tmpfs over /proc, in a
+    /// user and a mount namespace from unshare(1), where it makes links of
+    /// its own, and it is skipped where unshare can't make them.
+    #[test]
+    fn reopens_only_the_pinned_file() {
+        if let Some(dir) = std::env::var_os(ELSEWHERE_DIR) {
+            return check_elsewhere(Path::new(&dir));
+        }
+        let tmp = TempDir::new("sys-reopen-elsewhere");
+        let dir = &tmp.0;
+        fs::write(dir.join("pinned"), b"pinned").unwrap();
+        fs::write(dir.join("impostor"), b"impostor").unwrap();
+        let works = Command::new("unshare").args(["-Urm", "true"]).output();
+        if !works.is_ok_and(|output| output.status.success()) {
+            eprintln!("skipping: unshare -Urm does not work here");
+            return;
+        }
+        let script = concat!(
+            r#"mount -t tmpfs tmpfs /proc && "#,
+            r#"exec "$1" --exact sys::tests::reopens_only_the_pinned_file --nocapture"#
+        );
+        let output = Command::new("unshare")
+            .args(["-Urm", "sh", "-c", script, "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .env(ELSEWHERE_DIR, dir)
+            .output()
+            .unwrap();
+        // A test binary that runs no test succeeds as well.
+        let ran = String::from_utf8_lossy(&output.stdout).contains("1 passed");
+        assert!(output.status.success() && ran, "{:?}", output);
+    }
+
+    /// The checks of [`reopens_only_the_pinned_file`] in `dir`, with an
+    /// empty tmpfs over /proc.
+    fn check_elsewhere(dir: &Path) {
+        assert!(fs::read_dir("/proc").unwrap().next().is_none());
+        let tree = open_dir(dir);
+        let entry = Entry::open_at(tree.as_fd(), c"pinned").unwrap();
+        let pinned = PinnedFile::new(entry.handle(), FileType::RegularFile);
+        let e = pinned.reopen_procfs().unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::ENOSYS), "{}", e);
+        // A link of the tmpfs that leads to another file, and one that
+        // leads to the file.
+        let link = FdLink::new(entry.handle());
+        let path = Path::new(link.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        symlink(dir.join("impostor"), path).unwrap();
+        let e = pinned.reopen_procfs().unwrap_err();
+        assert_eq!(e.to_string(), "the link of /proc/thread-self/fd leads to another file");
+        fs::remove_file(path).unwrap();
+        symlink(dir.join("pinned"), path).unwrap();
+        let mut text = String::new();
+        pinned.reopen_procfs().unwrap().read_to_string(&mut text).unwrap();
+        assert_eq!(text, "pinned");
     }
 
     /// The link of a descriptor in procfs leads to its file, also after the
@@ -2681,7 +2792,8 @@ mod tests {
     /// change once the name leads to another file or to none. A directory
     /// that may be read but not searched is opened by its name as well, and
     /// one without a name, of a descriptor a caller gave, through its
-    /// handle. What is opened is not a handle, and it is not inherited
+    /// handle, which takes the permission to search it without
+    /// O_EMPTYPATH. What is opened is not a handle, and it is not inherited
     /// across exec. Nothing else is opened: a symbolic link, a FIFO, a
     /// socket and a device node fail with EINVAL, and nobody opened the
     /// FIFO.
@@ -2725,6 +2837,7 @@ mod tests {
                 .filter(|name| !matches!(name.to_bytes(), b"." | b".."))
                 .collect::<Vec<_>>()
         };
+        let _setting = SETTING_EMPTYPATH.lock().unwrap_or_else(PoisonError::into_inner);
         for state in [EmptyPath::UNKNOWN, EmptyPath::MISSING] {
             EMPTYPATH.store(state, Ordering::Relaxed);
             for place in [None, at(c"file")] {
@@ -2737,7 +2850,16 @@ mod tests {
             let opened = directory.reopen(None).unwrap();
             check_flags(&opened);
             assert_eq!(listed(&opened), [c"inside".to_owned()]);
-            check_flags(&unsearchable.reopen(None).unwrap());
+            // Without O_EMPTYPATH it is opened as "." in itself, which
+            // takes the permission to search it, unless the test may do
+            // anything.
+            match unsearchable.reopen(None) {
+                Ok(opened) => check_flags(&opened),
+                Err(e) if state == EmptyPath::MISSING || !crate::testing::has_empty_path() => {
+                    assert_eq!(errno(Err::<(), _>(e)), libc::EACCES);
+                }
+                Err(e) => panic!("{:?}", e),
+            }
         }
         EMPTYPATH.store(EmptyPath::UNKNOWN, Ordering::Relaxed);
         let opened = directory.reopen(at(c"moved-dir")).unwrap();

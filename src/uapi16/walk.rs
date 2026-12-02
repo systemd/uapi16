@@ -19,8 +19,8 @@
 //! none. An add borrows the descriptor it was given for as long as it is
 //! being done, and does not duplicate it.
 //!
-//! The walk is by descriptor throughout, the way pathrs and cap-std walk.
-//! Every entry is opened as a handle in the directory it is in, see
+//! The walk is by descriptor throughout, the way cap-std walks. Every
+//! entry is opened as a handle in the directory it is in, see
 //! [`Entry::open_at`], and everything else is read through that handle. A
 //! directory the walk goes into is opened by its name for its listing, and
 //! has to be the file of its handle, see [`Entry::reopen`], and its entries
@@ -2062,6 +2062,10 @@ mod tests {
     /// [`walks_without_procfs`] with nothing in /proc, where the tree is.
     const NO_PROCFS_DIR: &str = "UAPI16_TEST_WALK_NO_PROCFS_DIR";
 
+    /// The variable that tells it to take the kernel to have no
+    /// O_EMPTYPATH, as an older kernel does not.
+    const NO_EMPTY_PATH: &str = "UAPI16_TEST_WALK_NO_EMPTY_PATH";
+
     /// A walk takes no procfs where everything it reads extended attributes
     /// of is open for reading anyway: the directories it lists, and the
     /// regular files whose data it hashes, which are opened before their
@@ -2071,9 +2075,12 @@ mod tests {
     /// mount namespace from unshare(1), and it is skipped where unshare
     /// can't make them.
     ///
-    /// Without O_EMPTYPATH a regular file and the directory of a caller are
-    /// opened through procfs, by pathrs, which panics where there is none.
-    /// So the test is skipped where the kernel does not have it.
+    /// A regular file is opened through its handle, with O_EMPTYPATH where
+    /// the kernel has it, and through procfs where it does not. So without
+    /// O_EMPTYPATH, which the test binary takes the kernel to have none of
+    /// once more, a walk that hashes the data of a regular file fails at it
+    /// with ENOSYS. The directory of a caller is opened as `.` in itself
+    /// then, which takes no procfs.
     #[test]
     fn walks_without_procfs() {
         if let Some(dir) = std::env::var_os(NO_PROCFS_DIR) {
@@ -2095,40 +2102,61 @@ mod tests {
             eprintln!("skipping: unshare -Urm does not work here");
             return;
         }
-        if !testing::has_empty_path() {
-            eprintln!("skipping: the kernel has no O_EMPTYPATH");
-            return;
-        }
         let script = concat!(
             r#"mount -t tmpfs tmpfs /proc && "#,
             r#"exec "$1" --exact walk::tests::walks_without_procfs --nocapture"#
         );
-        let output = Command::new("unshare")
-            .args(["-Urm", "sh", "-c", script, "sh"])
-            .arg(std::env::current_exe().unwrap())
-            .env(NO_PROCFS_DIR, dir)
-            .output()
-            .unwrap();
-        // A test binary that runs no test succeeds as well.
-        let ran = String::from_utf8_lossy(&output.stdout).contains("1 passed");
-        assert!(output.status.success() && ran, "{:?}", output);
+        for reopens in [testing::has_empty_path(), false] {
+            let mut command = Command::new("unshare");
+            command
+                .args(["-Urm", "sh", "-c", script, "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .env(NO_PROCFS_DIR, dir);
+            if !reopens {
+                command.env(NO_EMPTY_PATH, "1");
+            }
+            let output = command.output().unwrap();
+            // A test binary that runs no test succeeds as well.
+            let ran = String::from_utf8_lossy(&output.stdout).contains("1 passed");
+            assert!(output.status.success() && ran, "{:?}", output);
+        }
     }
 
     /// The checks of [`walks_without_procfs`] below `dir`, with nothing in
     /// /proc.
     fn check_without_procfs(dir: &Path) {
         assert!(fs::read_dir("/proc").unwrap().next().is_none());
+        let reopens = std::env::var_os(NO_EMPTY_PATH).is_none();
+        if !reopens {
+            crate::sys::EMPTYPATH.store(crate::sys::EmptyPath::MISSING, Ordering::Relaxed);
+        }
         let tree = dir.join("tree");
         let features = Features::DEFAULT | Features::USER_XATTR;
-        let (whole, _, _) = walked(&tree, features, AddFlags::NONE).unwrap();
-        assert_eq!(names(&whole), ["dir", "dir/file"]);
-        assert_eq!(object(&whole, "dir").inode().user_xattr("of it"), Some(&b"2"[..]));
-        assert_eq!(object(&whole, "dir/file").inode().user_xattr("of it"), Some(&b"1"[..]));
+        if reopens {
+            let (whole, _, _) = walked(&tree, features, AddFlags::NONE).unwrap();
+            assert_eq!(names(&whole), ["dir", "dir/file"]);
+            assert_eq!(object(&whole, "dir").inode().user_xattr("of it"), Some(&b"2"[..]));
+            assert_eq!(object(&whole, "dir/file").inode().user_xattr("of it"), Some(&b"1"[..]));
+        } else {
+            let e = walked(&tree, features, AddFlags::NONE).unwrap_err();
+            let errno = e.io_error().and_then(io::Error::raw_os_error);
+            assert_eq!(
+                (e.kind(), e.name(), errno),
+                (ErrorKind::Io, Some("dir/file"), Some(libc::ENOSYS)),
+                "{}",
+                e
+            );
+            let (whole, _, _) = walked(&tree, Features::MODE, AddFlags::NONE).unwrap();
+            assert_eq!(names(&whole), ["dir", "dir/file"]);
+        }
         // A file whose data is not hashed is not opened, and neither is a
         // FIFO.
-        let unhashed = walked(&tree, Features::MODE | Features::USER_XATTR, AddFlags::NONE);
+        let mut failed = vec![walked(&tree, Features::MODE | Features::USER_XATTR, AddFlags::NONE)];
         make_fifo(&tree.join("fifo"));
-        for failed in [unhashed, walked(&tree, features, AddFlags::NONE)] {
+        if reopens {
+            failed.push(walked(&tree, features, AddFlags::NONE));
+        }
+        for failed in failed {
             let e = failed.unwrap_err();
             assert_eq!(
                 (e.kind(), e.feature()),
@@ -2140,6 +2168,8 @@ mod tests {
                 e
             );
         }
+        // The next run starts with the tree as it was.
+        fs::remove_file(tree.join("fifo")).unwrap();
     }
 
     /// The variable that names an automount point for

@@ -689,21 +689,19 @@ jobs:
       - name: Check the crates the workspace depends on
         # Cargo.lock lists every dependency, for all targets and features,
         # the build and test dependencies included. uapi16 has libc,
-        # pathrs, rustix, serde_core, serde_json and sha2 with the crates
-        # they need, those for other operating systems among them, and
+        # rustix, serde_core, serde_json and sha2 with the crates they
+        # need, those for other operating systems among them, and
         # fsmanifest adds lexopt, which needs none. The tests turn on
         # preserve_order of serde_json, which adds foldhash and indexmap
         # with the crates it needs. serde_json and serde_core name serde
         # and serde_derive for cfg(any()), which no target has, so that
         # all three keep one version. So these two are in Cargo.lock, and
-        # nothing builds them.
+        # nothing builds them. The list is what cargo metadata gives.
         env:
           EXPECTED: >-
-            bitflags block-buffer cfg-if cpufeatures crypto-common digest either equivalent errno fastrand
-            foldhash getrandom hashbrown hybrid-array indexmap itertools itoa lexopt libc linux-raw-sys memchr
-            once_cell pathrs proc-macro2 quote r-efi rustix rustversion serde serde_core serde_derive
-            serde_json sha2 static_assertions syn tempfile thiserror thiserror-impl typenum unicode-ident
-            windows-link windows-sys zmij
+            bitflags block-buffer cfg-if cpufeatures crypto-common digest equivalent errno foldhash hashbrown
+            hybrid-array indexmap itoa lexopt libc linux-raw-sys memchr proc-macro2 quote rustix serde
+            serde_core serde_derive serde_json sha2 syn typenum unicode-ident windows-link windows-sys zmij
         run: |
           deps=$(cargo metadata --locked --format-version 1 |
             jq -r '.workspace_members as $m | .packages[] | select(.id as $i | $m | index($i) | not) | .name' |

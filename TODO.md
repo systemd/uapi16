@@ -127,27 +127,6 @@ yet.
   validates a manifest by itself: its form, the order it declares and
   whether it may be used now.
 
-## pathrs
-
-- Dropping pathrs remains an option. The builder uses it for one thing:
-  it reopens a file of a tree through a procfs of its own on a kernel
-  without `O_EMPTYPATH`. When a call of pathrs fails, pathrs looks up
-  the path of the descriptor of the call in /proc for its error, and it
-  panics where it can't: where /proc is missing or is not a procfs, and
-  on a real procfs where no descriptor is left to open /proc with. Both
-  panics are in pathrs 0.2.6, the latest release, and gone from the
-  main branch of libpathrs (8e60d5f "procfs: drop panic in
-  ProcfsBase::into_path", 0ce0614 "*: get rid of silly panics"). Until a
-  release has that, the builder panics in both cases when it reopens a
-  file on a kernel without `O_EMPTYPATH`. A release of pathrs that
-  returns an error there instead of panicking takes care of this.
-
-- Without pathrs, the builder reopens a file through
-  /proc/thread-self/fd where the kernel has no `O_EMPTYPATH`, and checks
-  that it is the inode of its descriptor once it is open. That fails
-  where /proc is not usable instead of panicking, but unlike pathrs it
-  opens what the link leads to before it checks it.
-
 ## Maybe
 
 - Accepting `AT_FDCWD` as the directory descriptor of `create_at()` and

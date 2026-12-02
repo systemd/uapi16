@@ -52,6 +52,14 @@ use crate::{Features, FileObject, FileSystemIdentity, InodeAttributes, Order};
 /// the kernel: whoever can mount something else there can have such a file
 /// recorded with the attributes of another one.
 ///
+/// A regular file whose data is hashed, or that is opened for its inode
+/// flags or its DOS attributes, is opened again through its handle: with
+/// O_EMPTYPATH where the kernel has it, and through the link /proc has for
+/// the handle where it does not, which has to lead to the file. Without
+/// either, the walk fails at the file with an [`ErrorKind::Io`] error of
+/// ENOSYS. A directory is opened by its name, and the one of a descriptor
+/// of the caller as `.` in itself, which takes no /proc.
+///
 /// The data of a regular file of more than 1 TiB is not hashed. Where the
 /// manifest records hashes, or hard links and the file has more than one
 /// name, the walk fails at such a file with an [`ErrorKind::Io`] error of

@@ -4534,6 +4534,14 @@ unsafe extern "C" fn uapi16_manifest_options_free(
 /// UAPI16_FEATURE_FLAG_SYSTEM or UAPI16_FEATURE_FLAG_ARCHIVE, a tree on a
 /// file system without DOS attributes fails before anything is read.
 ///
+/// A regular file whose data is hashed, or that is opened for its inode
+/// flags or its DOS attributes, is opened again through its handle: with
+/// O_EMPTYPATH where the kernel has it, and through the link /proc has for
+/// the handle where it does not, which has to lead to the file. Without
+/// either, the walk fails at the file with UAPI16_ERROR_IO and ENOSYS. A
+/// directory is opened by its name, and `top_fd` as "." in itself, which
+/// takes no /proc.
+///
 /// The data of a regular file of more than 1 TiB is not hashed. Where the
 /// manifest records hashes, or hard links and the file has more than one
 /// name, the walk fails at such a file with UAPI16_ERROR_IO and EFBIG,
