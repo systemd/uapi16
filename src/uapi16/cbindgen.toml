@@ -194,7 +194,8 @@ after_includes = '''
  *   field instead: uapi16_file_object_inode_flags(),
  *   uapi16_file_object_dos_attributes() and
  *   uapi16_file_object_gpt_named_flags() store 0 in both `stated` and
- *   `set`.
+ *   `set`, uapi16_file_object_valid_since_usec() stores 0 and
+ *   uapi16_file_object_validity() UAPI16_VALIDITY_GOOD.
  *
  * - Every setter takes its field away, with NULL or with the NONE or
  *   UNSTATED value of its type, such as UAPI16_SIZE_NONE, or, where the
@@ -414,6 +415,7 @@ include = [
     "uapi16_refused_t",
     "uapi16_accept_flag_t",
     "uapi16_gpt_flag_t",
+    "uapi16_validity_t",
 ]
 
 # In Rust, a function of the C API takes and returns the number of an enum
@@ -429,6 +431,7 @@ include = [
 "ReadOnlyNumber" = "uapi16_read_only_t"
 "SourceKindNumber" = "uapi16_source_kind_t"
 "RefusedNumber" = "uapi16_refused_t"
+"ValidityNumber" = "uapi16_validity_t"
 
 [fn]
 args = "auto"

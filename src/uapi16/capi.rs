@@ -104,7 +104,7 @@ use crate::wipe::WipedCString;
 use crate::{
     Accept, AddFlags, ContentsObject, ContentsSource, FatSerial, Features, FileObject, FilePath, FileSystemIdentity,
     GptPartition, InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter, Mode, Name, NameProblem,
-    Order, Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject, Source, SourceLocation, Uuid,
+    Order, Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject, Source, SourceLocation, Uuid, Validity,
     ValidityWindow, Writer,
 };
 
@@ -592,8 +592,9 @@ pub const UAPI16_ID_NONE: u32 = u32::MAX;
 #[allow(unreachable_pub)]
 pub const UAPI16_MODE_NONE: u32 = u32::MAX;
 
-/// The number that is no time, see uapi16_file_object_set_mtime_nsec(). A
-/// reader and a writer refuse it as a time.
+/// The number that is no time, see uapi16_file_object_set_mtime_nsec() and
+/// uapi16_file_object_set_valid_until_usec(). A reader and a writer refuse
+/// it as a time.
 #[allow(unreachable_pub)]
 pub const UAPI16_TIME_NONE: u64 = u64::MAX;
 
@@ -896,6 +897,41 @@ pub const UAPI16_GPT_LABEL_MAX: usize = 36;
 
 const _: () = assert!(UAPI16_GPT_LABEL_MAX == GptPartition::LABEL_MAX);
 
+/// Whether a file may be used: the field validity of a file object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+enum uapi16_validity_t {
+    /// good, and any value the specification adds later.
+    UAPI16_VALIDITY_GOOD = 0,
+    /// revoked: the file is not to be used anymore.
+    UAPI16_VALIDITY_REVOKED = 1,
+}
+
+impl uapi16_validity_t {
+    /// Every state, as C has it and as Rust has it.
+    const ALL: [(uapi16_validity_t, Validity); 2] = [
+        (uapi16_validity_t::UAPI16_VALIDITY_GOOD, Validity::Good),
+        (uapi16_validity_t::UAPI16_VALIDITY_REVOKED, Validity::Revoked),
+    ];
+
+    /// What C has for the state `validity`. The match has every state, so
+    /// one that is added does not build until it is here.
+    fn of(validity: Validity) -> uapi16_validity_t {
+        match validity {
+            Validity::Good => uapi16_validity_t::UAPI16_VALIDITY_GOOD,
+            Validity::Revoked => uapi16_validity_t::UAPI16_VALIDITY_REVOKED,
+        }
+    }
+
+    /// The state a caller in C passes as `validity`, a number of
+    /// uapi16_validity_t. One that is none is no valid argument.
+    fn rust_of(validity: ValidityNumber) -> Result<Validity, uapi16_error> {
+        let mut all = uapi16_validity_t::ALL.into_iter();
+        let found = all.find(|(c, _)| *c as ValidityNumber == validity);
+        found.map(|(_, rust)| rust).ok_or_else(uapi16_error::misuse)
+    }
+}
+
 /// A number of uapi16_order_t as a caller passes it: any number, since
 /// nothing holds C to those of the enum. uapi16.h has it as
 /// uapi16_order_t, see cbindgen.toml.
@@ -927,6 +963,10 @@ type SourceKindNumber = u64;
 /// uapi16.h has it as uapi16_refused_t.
 /// cbindgen:no-export
 type RefusedNumber = u64;
+/// A number of uapi16_validity_t as a caller passes it and gets it.
+/// uapi16.h has it as uapi16_validity_t.
+/// cbindgen:no-export
+type ValidityNumber = u64;
 
 impl uapi16_read_only_t {
     /// Every answer, as C has it and as Rust has it.
@@ -3425,9 +3465,9 @@ impl uapi16_file_object {
     /// root directory and the identity of its file system, which is all
     /// the manifest of a tree says of its root. A root that says more is
     /// refused, as an object with a field it can't have: the UUID of a
-    /// disk, and when the manifest may be used, which only a reader fills
-    /// in. The error is about no record, as one of the manifest writer of
-    /// Rust.
+    /// disk, and when the manifest may be used. ManifestWriter::add_root()
+    /// takes neither in Rust. The error is about no record, as one of the
+    /// manifest writer of Rust.
     fn as_tree_root(&self) -> Result<RootObject, uapi16_error> {
         let root = self.as_root()?;
         let validity = root.validity();
@@ -4077,6 +4117,26 @@ impl uapi16_file_object {
         self.process.check()?;
         let uuid = self.gpt_disk_uuid.ok_or_else(uapi16_error::absent)?;
         Ok(*uuid.as_bytes())
+    }
+
+    /// Changes when the object may be used with `change`, in the process
+    /// that made it. The root keeps its window where any other object
+    /// does.
+    fn change_validity(&mut self, change: impl FnOnce(&mut ValidityWindow)) -> Result<(), uapi16_error> {
+        change(self.file_mut()?.validity_mut());
+        Ok(())
+    }
+
+    /// When the object may be used, as its own fields say, in the process
+    /// that made it. What it inherits is not in them.
+    fn validity(&self) -> Result<ValidityWindow, uapi16_error> {
+        Ok(self.file()?.validity())
+    }
+
+    /// What uapi16_file_object_set_validity() does.
+    fn set_validity(&mut self, validity: ValidityNumber) -> Result<(), uapi16_error> {
+        let state = uapi16_validity_t::rust_of(validity)?;
+        self.change_validity(|window| window.set_state(state))
     }
 
     /// What uapi16_file_object_has_stated_feature() says and
@@ -7183,6 +7243,115 @@ unsafe extern "C" fn uapi16_file_object_retain_features(
     unsafe { uapi16_file_object::change(object, |object| object.retain_features(features?)) }
 }
 
+/// Sets validSinceUSec, the time from which the file may be used, in
+/// microseconds since 1970. 0 takes it away: no start. Any object can have
+/// these fields, the root as well, whose window is that of the whole
+/// manifest. What an object inherits from the directories it is in and
+/// from the root counts only in uapi16_file_object_check_validity().
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_valid_since_usec(object: *mut uapi16_file_object, usec: u64) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe {
+        uapi16_file_object::change(object, |object| {
+            object.change_validity(|window| window.set_since_usec(usec))
+        })
+    }
+}
+
+/// Stores validSinceUSec in `ret_valid_since_usec`, the object's own. An
+/// object without one stores 0, no start. Whether the object may be used
+/// is what uapi16_file_object_check_validity() says: the windows of the
+/// directories it is in and of the root, and whether one of them is
+/// revoked, are in none of its own fields.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_valid_since_usec(
+    object: *const uapi16_file_object,
+    ret_valid_since_usec: *mut u64,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_valid_since_usec` is NULL or
+    // valid for the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_valid_since_usec, |object| {
+            Ok(object.validity()?.since_usec())
+        })
+    }
+}
+
+/// Sets validUntilUSec, the time from which on the file is not to be used,
+/// in microseconds since 1970. UAPI16_TIME_NONE, a time no manifest has,
+/// takes it away: no end. 0 is an end like any other.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_valid_until_usec(object: *mut uapi16_file_object, usec: u64) -> c_int {
+    let usec = (usec != UAPI16_TIME_NONE).then_some(usec);
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe {
+        uapi16_file_object::change(object, |object| {
+            object.change_validity(|window| window.set_until_usec(usec))
+        })
+    }
+}
+
+/// Stores validUntilUSec in `ret_valid_until_usec`, the object's own.
+/// Whether the object may be used is what
+/// uapi16_file_object_check_validity() says: the windows of the directories
+/// it is in and of the root, and whether one of them is revoked, are in
+/// none of its own fields.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_valid_until_usec(
+    object: *const uapi16_file_object,
+    ret_valid_until_usec: *mut u64,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_valid_until_usec` is NULL or
+    // valid for the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_valid_until_usec, |object| {
+            object.validity()?.until_usec().ok_or_else(uapi16_error::absent)
+        })
+    }
+}
+
+/// Sets validity: UAPI16_VALIDITY_REVOKED, or UAPI16_VALIDITY_GOOD, which
+/// takes it away. Any other number fails with -EINVAL.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_validity(
+    object: *mut uapi16_file_object,
+    validity: ValidityNumber,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_validity(validity)) }
+}
+
+/// Stores validity in `ret_validity`, the object's own. An object without
+/// it stores UAPI16_VALIDITY_GOOD. Whether the object may be used is what
+/// uapi16_file_object_check_validity() says: the windows of the directories
+/// it is in and of the root, and whether one of them is revoked, are in
+/// none of its own fields.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_validity(
+    object: *const uapi16_file_object,
+    ret_validity: *mut ValidityNumber,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_validity` is NULL or valid
+    // for the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_validity, |object| {
+            Ok(uapi16_validity_t::of(object.validity()?.state()) as ValidityNumber)
+        })
+    }
+}
+
 /// Checks that the object may be used at the time `now_usec`, in
 /// microseconds since 1970: that it is not revoked, that the time is inside
 /// its validity window, and that it is inside the windows of the
@@ -8044,7 +8213,6 @@ mod tests {
     use super::*;
     use crate::testing::TempDir;
     use crate::NameBuf;
-    use crate::Validity;
     use std::fs;
     use std::io::Seek;
     use std::mem::MaybeUninit;
@@ -8403,6 +8571,14 @@ mod tests {
         for (bit, number) in accepted {
             assert_eq!(bit as u64, 1 << number, "{:?}", bit);
         }
+        // The states of validity.
+        let states = uapi16_validity_t::ALL.map(|(c, _)| c as u64);
+        assert_eq!(states, [0, 1]);
+        for (c, rust) in uapi16_validity_t::ALL {
+            assert_eq!(uapi16_validity_t::of(rust), c);
+            assert_eq!(uapi16_validity_t::rust_of(c as u64).ok(), Some(rust));
+        }
+        assert_eq!(uapi16_validity_t::rust_of(2).unwrap_err().errno, libc::EINVAL);
         // The flags of a partition, at the bits the Discoverable Partitions
         // Specification has for them.
         for (flag, bit) in [
@@ -12456,6 +12632,157 @@ mod tests {
                 (*o).process = made_here;
             }
             assert!(uapi16_file_object_free(o).is_null());
+        }
+    }
+
+    /// When a file object may be used goes in and out one field at a time,
+    /// for the root as for any other object, and the value of no limit
+    /// takes each away. The getters of validSinceUSec and validity store 0
+    /// and UAPI16_VALIDITY_GOOD for an object without them, and never fail
+    /// with -ENODATA. validUntilUSec is there where it was set, and 0 is an
+    /// end like any other. The getters hand out the object's own fields and
+    /// nothing it inherits, which only uapi16_file_object_check_validity()
+    /// holds it to. This test needs no file system, so it runs under Miri
+    /// as well.
+    #[test]
+    fn validity_through_pointers() {
+        let good = uapi16_validity_t::UAPI16_VALIDITY_GOOD as ValidityNumber;
+        let revoked = uapi16_validity_t::UAPI16_VALIDITY_REVOKED as ValidityNumber;
+        let mut window = ValidityWindow::default();
+        window.set_since_usec(10);
+        window.set_until_usec(Some(20));
+        window.set_state(Validity::Revoked);
+        let bytes = crate::testing::sequence(&[
+            r#"{"mediaType":"application/vnd.uapi.16.manifest","validity":"revoked"}"#,
+            r#"{"name":"d","type":"dir","validUntilUSec":100}"#,
+            r#"{"name":"d/f","size":0}"#,
+            crate::testing::TRAILER,
+        ]);
+        // SAFETY: the pointers are locals, the strings are literals, each
+        // object is used as the functions say: made once, freed once, and
+        // not used after that, and the bytes are there and as they are until
+        // the reader that borrows them is freed.
+        unsafe {
+            let since = |o: *const uapi16_file_object| got(uapi16_file_object_valid_since_usec, o);
+            let until = |o: *const uapi16_file_object| got(uapi16_file_object_valid_until_usec, o);
+            let state = |o: *const uapi16_file_object| got(uapi16_file_object_validity, o);
+            for name in [c"a", c""] {
+                let mut o: *mut uapi16_file_object = ptr::null_mut();
+                assert_eq!(uapi16_file_object_new(name.as_ptr(), &mut o, ptr::null_mut()), 0);
+                // A new object says nothing and inherits nothing: it may be
+                // used at any time. A getter of a field that is not there
+                // stores nothing.
+                assert_eq!((since(o), state(o)), (Ok(0), Ok(good)));
+                let mut usec = 77;
+                assert_eq!(uapi16_file_object_valid_until_usec(o, &mut usec), -libc::ENODATA);
+                assert_eq!(usec, 77);
+                assert_eq!(uapi16_file_object_check_validity(o, 0, ptr::null_mut()), 0);
+
+                // It takes every field, and hands each out as it is.
+                assert_eq!(uapi16_file_object_set_valid_since_usec(o, 10), 0);
+                assert_eq!(uapi16_file_object_set_valid_until_usec(o, 20), 0);
+                assert_eq!(uapi16_file_object_set_validity(o, revoked), 0);
+                assert_eq!((*o).object.validity(), window);
+                assert_eq!((since(o), until(o), state(o)), (Ok(10), Ok(20), Ok(revoked)));
+                assert_eq!(
+                    uapi16_file_object_check_validity(o, 15, ptr::null_mut()),
+                    -libc::EKEYREVOKED
+                );
+                // A setter changes its own field and no other.
+                assert_eq!(uapi16_file_object_set_validity(o, good), 0);
+                assert_eq!((since(o), until(o), state(o)), (Ok(10), Ok(20), Ok(good)));
+                assert_eq!(uapi16_file_object_check_validity(o, 15, ptr::null_mut()), 0);
+                assert_eq!(
+                    uapi16_file_object_check_validity(o, 9, ptr::null_mut()),
+                    -libc::EKEYEXPIRED
+                );
+                // 0 is an end like any other, and so is the last time before
+                // UAPI16_TIME_NONE, which takes the end away.
+                assert_eq!(uapi16_file_object_set_valid_until_usec(o, 0), 0);
+                assert_eq!(until(o), Ok(0));
+                assert_eq!(
+                    uapi16_file_object_check_validity(o, 15, ptr::null_mut()),
+                    -libc::EKEYEXPIRED
+                );
+                assert_eq!(uapi16_file_object_set_valid_until_usec(o, UAPI16_TIME_NONE - 1), 0);
+                assert_eq!(until(o), Ok(UAPI16_TIME_NONE - 1));
+                assert_eq!(uapi16_file_object_set_valid_until_usec(o, UAPI16_TIME_NONE), 0);
+                assert_eq!(until(o), Err(libc::ENODATA));
+                assert_eq!(uapi16_file_object_check_validity(o, u64::MAX, ptr::null_mut()), 0);
+                // 0 takes the start away, and the object says nothing again.
+                assert_eq!(uapi16_file_object_set_valid_since_usec(o, 0), 0);
+                assert_eq!(since(o), Ok(0));
+                assert_eq!((*o).object.validity(), ValidityWindow::default());
+
+                // A state that is none fails, and changes nothing. So does a
+                // call that is not valid, which stores nothing.
+                assert_eq!(uapi16_file_object_set_validity(o, revoked), 0);
+                assert_eq!(uapi16_file_object_set_validity(o, 2), -libc::EINVAL);
+                assert_eq!(state(o), Ok(revoked));
+                assert_eq!(
+                    uapi16_file_object_set_valid_since_usec(ptr::null_mut(), 1),
+                    -libc::EINVAL
+                );
+                assert_eq!(
+                    uapi16_file_object_set_valid_until_usec(ptr::null_mut(), 1),
+                    -libc::EINVAL
+                );
+                assert_eq!(uapi16_file_object_set_validity(ptr::null_mut(), good), -libc::EINVAL);
+                assert_eq!(since(ptr::null()), Err(libc::EINVAL));
+                assert_eq!(until(ptr::null()), Err(libc::EINVAL));
+                assert_eq!(state(ptr::null()), Err(libc::EINVAL));
+                assert_eq!(uapi16_file_object_valid_since_usec(o, ptr::null_mut()), -libc::EINVAL);
+                assert_eq!(uapi16_file_object_valid_until_usec(o, ptr::null_mut()), -libc::EINVAL);
+                assert_eq!(uapi16_file_object_validity(o, ptr::null_mut()), -libc::EINVAL);
+
+                // An object of another process takes nothing, and has
+                // nothing to give, but a call that is not valid fails for
+                // that first.
+                if let Some(elsewhere) = Process::elsewhere() {
+                    let made_here = mem::replace(&mut (*o).process, elsewhere);
+                    assert_eq!(uapi16_file_object_set_validity(o, 2), -libc::EINVAL);
+                    assert_eq!(uapi16_file_object_validity(o, ptr::null_mut()), -libc::EINVAL);
+                    assert_eq!(uapi16_file_object_set_valid_since_usec(o, 1), -libc::ECHILD);
+                    assert_eq!(uapi16_file_object_set_valid_until_usec(o, 1), -libc::ECHILD);
+                    assert_eq!(
+                        uapi16_file_object_set_valid_until_usec(o, UAPI16_TIME_NONE),
+                        -libc::ECHILD
+                    );
+                    assert_eq!(uapi16_file_object_set_validity(o, good), -libc::ECHILD);
+                    assert_eq!(since(o), Err(libc::ECHILD));
+                    assert_eq!(until(o), Err(libc::ECHILD));
+                    assert_eq!(state(o), Err(libc::ECHILD));
+                    (*o).process = made_here;
+                }
+                assert!(uapi16_file_object_free(o).is_null());
+            }
+
+            // What an object inherits from the directories it is in and from
+            // the root is in none of its own fields. A revoked root revokes
+            // it all the same.
+            let mut reader = ptr::null_mut();
+            assert_eq!(
+                uapi16_reader_open_memory(bytes.as_ptr().cast(), bytes.len(), &mut reader, ptr::null_mut()),
+                0
+            );
+            let root = got(uapi16_reader_root, reader).unwrap();
+            assert_eq!(
+                (since(root), until(root), state(root)),
+                (Ok(0), Err(libc::ENODATA), Ok(revoked))
+            );
+            let mut o: *mut uapi16_file_object = ptr::null_mut();
+            let read = uapi16_reader_next(reader, &mut o, ptr::null_mut());
+            assert_eq!(read, uapi16_read_t::UAPI16_READ_FILE as c_int);
+            assert_eq!((since(o), until(o), state(o)), (Ok(0), Ok(100), Ok(good)));
+            let read = uapi16_reader_next(reader, &mut o, ptr::null_mut());
+            assert_eq!(read, uapi16_read_t::UAPI16_READ_FILE as c_int);
+            assert_eq!((since(o), until(o), state(o)), (Ok(0), Err(libc::ENODATA), Ok(good)));
+            assert_eq!(
+                uapi16_file_object_check_validity(o, 0, ptr::null_mut()),
+                -libc::EKEYREVOKED
+            );
+            assert!(uapi16_file_object_free(o).is_null());
+            assert!(uapi16_reader_free(reader).is_null());
         }
     }
 

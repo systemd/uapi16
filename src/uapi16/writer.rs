@@ -396,6 +396,7 @@ impl RootObject {
         if let Some(name) = inode.user_name() {
             FileObject::check_owner_name(Field::UserName, name, subject)?;
         }
+        self.validity.check_values(subject)?;
         self.check_consistency()
     }
 }
@@ -520,6 +521,7 @@ impl FileObject {
         if let Some(name) = inode.user_name() {
             FileObject::check_owner_name(Field::UserName, name, subject)?;
         }
+        self.validity().check_values(subject)?;
         if self.name().is_root() {
             return Err(Error::no_name(subject));
         }
@@ -701,6 +703,16 @@ impl<F: FlagSet> FlagStates<F> {
 }
 
 impl ValidityWindow {
+    /// Checks the values of the window, of the object `subject` names, as a
+    /// reader does: `validUntilUSec` is any time but the largest, see
+    /// [`FileObject::check_number`].
+    fn check_values(&self, subject: Subject<'_>) -> Result<(), Error> {
+        match self.until_usec {
+            Some(usec) => FileObject::check_number(Field::ValidUntilUSec, usec, subject).map(drop),
+            None => Ok(()),
+        }
+    }
+
     /// Writes the fields of the window in the order of their names, which
     /// are the last ones of the root file object and of a file object. A
     /// `validSinceUSec` of 0 and a `validity` of good are what the
@@ -1330,6 +1342,17 @@ mod tests {
                 "manifest object 0 (root): mTimeNSec 18446744073709551615 is out of range".to_string()
             )
         );
+        let mut root = RootObject::default();
+        root.validity.set_until_usec(Some(u64::MAX));
+        assert_eq!(
+            refused(&root),
+            (
+                Problem::FieldOutOfRange,
+                Some(0),
+                Some(Field::ValidUntilUSec),
+                "manifest object 0 (root): validUntilUSec 18446744073709551615 is out of range".to_string()
+            )
+        );
         // The fields of the features the specification has had the
         // longest and of those it has had the shortest.
         let mut root = RootObject::default();
@@ -1426,6 +1449,7 @@ mod tests {
                 )
                 .to_string(),
             ),
+            ("", r#"{"name":"x","validUntilUSec":18446744073709551614}"#.to_string()),
         ] {
             let root = format!(
                 r#"{{"features":[{}],"mediaType":"application/vnd.uapi.16.manifest"}}"#,
@@ -1450,10 +1474,13 @@ mod tests {
         let m = read_whole(&bytes).unwrap();
         assert_eq!(m.root.inode.read_only(), Some(false));
         assert_eq!(write_whole(&m).unwrap(), bytes);
-        let root =
-            r#"{"features":["mtime"],"mTimeNSec":18446744073709551614,"mediaType":"application/vnd.uapi.16.manifest"}"#;
-        let bytes = sequence(&[root, TRAILER]);
-        assert_eq!(write_whole(&read_whole(&bytes).unwrap()).unwrap(), bytes);
+        for root in [
+            r#"{"features":["mtime"],"mTimeNSec":18446744073709551614,"mediaType":"application/vnd.uapi.16.manifest"}"#,
+            r#"{"mediaType":"application/vnd.uapi.16.manifest","validUntilUSec":18446744073709551614}"#,
+        ] {
+            let bytes = sequence(&[root, TRAILER]);
+            assert_eq!(write_whole(&read_whole(&bytes).unwrap()).unwrap(), bytes);
+        }
     }
 
     /// A readOnly a reader filled in is left out like every field a reader
@@ -1974,7 +2001,7 @@ mod tests {
                 ..GptPartition::default()
             })
         }
-        let cases: [(Give, Problem, Field); 27] = [
+        let cases: [(Give, Problem, Field); 28] = [
             // The largest integer, which C takes for none of a size, a time
             // or a device number. Without an encoding the encoded size does
             // not go out next to the original one, so a reader finds the
@@ -2017,6 +2044,11 @@ mod tests {
                 },
                 Problem::FieldOutOfRange,
                 Field::OriginalSize,
+            ),
+            (
+                |o| o.validity_mut().set_until_usec(Some(u64::MAX)),
+                Problem::FieldOutOfRange,
+                Field::ValidUntilUSec,
             ),
             (
                 |o| o.inode_mut().set_uid(Some(u32::MAX)),

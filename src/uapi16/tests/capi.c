@@ -3472,6 +3472,7 @@ static void check_child(const struct forked *p) {
         const uapi16_file_object *root = NULL;
         uapi16_read_only_t read_only = 77;
         uapi16_order_t order = 77;
+        uapi16_validity_t validity = 77;
         const void *value = NULL;
         uapi16_source_t source;
         uapi16_http_header_t field;
@@ -3726,6 +3727,13 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_gpt_named_flags(p->file, &flags), -ECHILD);
         check_eq(uapi16_file_object_set_gpt_disk_uuid(p->file, &uuid), -ECHILD);
         check_eq(uapi16_file_object_gpt_disk_uuid(p->file, &read_uuid), -ECHILD);
+        check_eq(uapi16_file_object_set_valid_since_usec(p->file, 1), -ECHILD);
+        check_eq(uapi16_file_object_valid_since_usec(p->file, &number), -ECHILD);
+        check_eq(uapi16_file_object_set_valid_until_usec(p->file, UAPI16_TIME_NONE), -ECHILD);
+        check_eq(uapi16_file_object_valid_until_usec(p->file, &number), -ECHILD);
+        check_eq(uapi16_file_object_set_validity(p->file, UAPI16_VALIDITY_GOOD), -ECHILD);
+        check_eq(uapi16_file_object_set_validity(p->file, 2), -EINVAL);
+        check_eq(uapi16_file_object_validity(p->file, &validity), -ECHILD);
         check_eq(uapi16_file_object_stated_features(p->file, &features), -ECHILD);
         check_eq(uapi16_file_object_retain_features(p->file, &features), -ECHILD);
         check_eq(uapi16_reader_features(p->reader, &features), -ECHILD);
@@ -3738,6 +3746,7 @@ static void check_child(const struct forked *p) {
         check_eq(token, 77);
         check_eq(count, 77);
         check_eq(size, 77);
+        check_eq(validity, 77);
         check(flags.stated == 77 && flags.set == 77 && !name && !value && hash.bytes[0] == 0 && read_uuid.bytes[0] == 0);
 
         /* Neither is a contents object. */
@@ -6649,15 +6658,20 @@ static void test_largest_numbers(void) {
                 { MANIFEST_OF("") RS "{\"contents\":[{\"file\":\"a\",\"originalSize\":18446744073709551615}],"
                                      "\"name\":\"x\"}\n" TRAILER,
                   "originalSize" },
+                { MANIFEST_OF("") RS "{\"name\":\"x\",\"validUntilUSec\":18446744073709551615}\n" TRAILER,
+                  "validUntilUSec" },
         };
         static const struct {
                 const char *text, *field;
         } refused_roots[] = {
                 { MANIFEST_OF("\"mTimeNSec\":18446744073709551615,") TRAILER, "mTimeNSec" },
+                { MANIFEST_OF("\"validUntilUSec\":18446744073709551615,") TRAILER, "validUntilUSec" },
         };
         static const char text[] =
-                MANIFEST_OF("\"mTimeNSec\":18446744073709551614,")
-                RS "{\"mTimeNSec\":18446744073709551614,\"name\":\"a\",\"size\":18446744073709551614}\n"
+                RS "{\"features\":[\"device\",\"mtime\",\"size\"],\"mTimeNSec\":18446744073709551614,"
+                "\"mediaType\":\"application/vnd.uapi.16.manifest\",\"validUntilUSec\":18446744073709551614}\n"
+                RS "{\"mTimeNSec\":18446744073709551614,\"name\":\"a\",\"size\":18446744073709551614,"
+                "\"validUntilUSec\":18446744073709551614}\n"
                 RS "{\"major\":18446744073709551614,\"minor\":18446744073709551614,\"name\":\"b\",\"type\":\"blk\"}\n"
                 RS "{\"contents\":[{\"encodedSize\":18446744073709551614,\"encoding\":\"gzip\",\"file\":\"blob\","
                 "\"originalSize\":18446744073709551614}],\"name\":\"c\",\"size\":18446744073709551614}\n" TRAILER;
@@ -6707,6 +6721,9 @@ static void test_largest_numbers(void) {
         check_eq(uapi16_file_object_mtime_nsec(root_of(reader), &number), 0);
         check_eq(number, UINT64_MAX - 1);
         check_eq(uapi16_file_object_set_mtime_nsec(root, number), 0);
+        check_eq(uapi16_file_object_valid_until_usec(root_of(reader), &number), 0);
+        check_eq(number, UINT64_MAX - 1);
+        check_eq(uapi16_file_object_set_valid_until_usec(root, number), 0);
         check_eq(uapi16_writer_begin(o, out, root, &w, &e), 0);
         a = next_object(reader, "a");
         check_eq(uapi16_file_object_mtime_nsec(a, &number), 0);
@@ -6715,6 +6732,9 @@ static void test_largest_numbers(void) {
         check_eq(uapi16_file_object_size(a, &number), 0);
         check_eq(number, UINT64_MAX - 1);
         check_eq(uapi16_file_object_set_size(a, number), 0);
+        check_eq(uapi16_file_object_valid_until_usec(a, &number), 0);
+        check_eq(number, UINT64_MAX - 1);
+        check_eq(uapi16_file_object_set_valid_until_usec(a, number), 0);
         check_eq(uapi16_writer_file(w, a, &e), 0);
         b = next_object(reader, "b");
         check_eq(uapi16_file_object_major(b, &number), 0);
@@ -6746,10 +6766,12 @@ static void test_largest_numbers(void) {
         /* C can't give a writer the largest: it takes each field away. */
         check_eq(uapi16_file_object_set_size(a, UAPI16_SIZE_NONE), 0);
         check_eq(uapi16_file_object_set_mtime_nsec(a, UAPI16_TIME_NONE), 0);
+        check_eq(uapi16_file_object_set_valid_until_usec(a, UAPI16_TIME_NONE), 0);
         check_eq(uapi16_file_object_set_major(b, UAPI16_DEVICE_NONE), 0);
         check_eq(uapi16_file_object_set_minor(b, UAPI16_DEVICE_NONE), 0);
         check_eq(uapi16_file_object_size(a, &number), -ENODATA);
         check_eq(uapi16_file_object_mtime_nsec(a, &number), -ENODATA);
+        check_eq(uapi16_file_object_valid_until_usec(a, &number), -ENODATA);
         check_eq(uapi16_file_object_major(b, &number), -ENODATA);
         check_eq(uapi16_file_object_minor(b, &number), -ENODATA);
         check_eq(uapi16_writer_begin(o, other, root, &w, &e), 0);
@@ -9746,6 +9768,101 @@ static void test_validity(void) {
         check_eq(uapi16_file_object_check_validity(file, 2500, NULL), 0);
         file = uapi16_file_object_free(file);
         reader = uapi16_reader_free(reader);
+
+        /* When an object may be used goes in and out one field at a time,
+         * for the root as for any other object, and a writer of records
+         * writes it. An object without validSinceUSec or validity reads 0
+         * and UAPI16_VALIDITY_GOOD, and validUntilUSec is there where it was
+         * set, 0 as well. A getter hands out the object's own field: the
+         * window of the root that an object is in is in none of them. A
+         * manifest writer lists the root of a tree, which says none of it,
+         * as it does in Rust. */
+        {
+                _cleanup_(closep) int written = scratch_file(), listed = scratch_file();
+                _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options(),
+                                                                                 *sorted = make_options();
+                _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+                _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *listing = NULL;
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = make_object(""), *a = make_object("a");
+                uapi16_validity_t state = 77;
+                uint64_t usec = 77;
+
+                /* An object made by hand says nothing and inherits
+                 * nothing: it may be used at any time. A getter of a field
+                 * that is not there stores nothing. */
+                check_eq(uapi16_file_object_valid_since_usec(a, &usec), 0);
+                check_eq(usec, 0);
+                usec = 77;
+                check_eq(uapi16_file_object_valid_until_usec(a, &usec), -ENODATA);
+                check_eq(usec, 77);
+                check_eq(uapi16_file_object_validity(a, &state), 0);
+                check_eq(state, UAPI16_VALIDITY_GOOD);
+                check_eq(uapi16_file_object_set_valid_since_usec(root, 1000), 0);
+                check_eq(uapi16_file_object_set_valid_until_usec(root, 2000), 0);
+                check_eq(uapi16_file_object_valid_since_usec(root, &usec), 0);
+                check_eq(usec, 1000);
+                check_eq(uapi16_file_object_valid_until_usec(root, &usec), 0);
+                check_eq(usec, 2000);
+                check_eq(uapi16_file_object_check_validity(root, 999, NULL), -EKEYEXPIRED);
+                check_eq(uapi16_file_object_check_validity(root, 1000, NULL), 0);
+                check_eq(uapi16_file_object_set_validity(a, UAPI16_VALIDITY_REVOKED), 0);
+                check_eq(uapi16_file_object_validity(a, &state), 0);
+                check_eq(state, UAPI16_VALIDITY_REVOKED);
+                check_eq(uapi16_file_object_check_validity(a, 1500, NULL), -EKEYREVOKED);
+                /* A state that is none is refused, and changes nothing. */
+                check_eq(uapi16_file_object_set_validity(a, 2), -EINVAL);
+                check_eq(uapi16_file_object_check_validity(a, 1500, NULL), -EKEYREVOKED);
+                /* An end of 0 is an end, and UAPI16_TIME_NONE takes the end
+                 * away. */
+                check_eq(uapi16_file_object_set_valid_until_usec(a, 0), 0);
+                check_eq(uapi16_file_object_valid_until_usec(a, &usec), 0);
+                check_eq(usec, 0);
+                check_eq(uapi16_file_object_set_valid_until_usec(a, UAPI16_TIME_NONE), 0);
+                check_eq(uapi16_file_object_valid_until_usec(a, &usec), -ENODATA);
+
+                /* What a writer of records writes, a reader reads back. */
+                check_eq(uapi16_manifest_options_set_order(o, UAPI16_ORDER_NONE), 0);
+                check_eq(uapi16_writer_begin(o, written, root, &w, &e), 0);
+                check_eq(uapi16_writer_file(w, a, &e), 0);
+                check_eq(uapi16_writer_finish(w, &e), 0);
+                w = uapi16_writer_free(w);
+                reader = open_reader(written);
+                check_eq(uapi16_reader_check_validity(reader, 999, NULL), -EKEYEXPIRED);
+                check_eq(uapi16_file_object_valid_since_usec(root_of(reader), &usec), 0);
+                check_eq(usec, 1000);
+                check_eq(uapi16_file_object_valid_until_usec(root_of(reader), &usec), 0);
+                check_eq(usec, 2000);
+                file = next_object(reader, "a");
+                check_eq(uapi16_file_object_valid_since_usec(file, &usec), 0);
+                check_eq(usec, 0);
+                check_eq(uapi16_file_object_valid_until_usec(file, &usec), -ENODATA);
+                check_eq(uapi16_file_object_validity(file, &state), 0);
+                check_eq(state, UAPI16_VALIDITY_REVOKED);
+                file = uapi16_file_object_free(file);
+                check_ends(reader);
+                reader = uapi16_reader_free(reader);
+
+                /* The root of a tree says none of it. A start of 0,
+                 * UAPI16_TIME_NONE and UAPI16_VALIDITY_GOOD take each away. */
+                check_eq(uapi16_manifest_writer_open(sorted, listed, &listing, &e), 0);
+                check_eq(uapi16_manifest_writer_add_object(listing, root, &e), -EBADMSG);
+                check_str(uapi16_error_message(e), "manifest object 0 (root): 'validSinceUSec' is not permitted on the "
+                                                   "root file object of a manifest writer");
+                e = uapi16_error_free(e);
+                check_eq(uapi16_file_object_set_valid_since_usec(root, 0), 0);
+                check_eq(uapi16_manifest_writer_add_object(listing, root, &e), -EBADMSG);
+                check_str(uapi16_error_message(e), "manifest object 0 (root): 'validUntilUSec' is not permitted on the "
+                                                   "root file object of a manifest writer");
+                e = uapi16_error_free(e);
+                check_eq(uapi16_file_object_set_valid_until_usec(root, UAPI16_TIME_NONE), 0);
+                check_eq(uapi16_file_object_set_validity(root, UAPI16_VALIDITY_REVOKED), 0);
+                check_eq(uapi16_manifest_writer_add_object(listing, root, &e), -EBADMSG);
+                check_str(uapi16_error_message(e), "manifest object 0 (root): 'validity' is not permitted on the "
+                                                   "root file object of a manifest writer");
+                e = uapi16_error_free(e);
+                check_eq(uapi16_file_object_set_validity(root, UAPI16_VALIDITY_GOOD), 0);
+                check_eq(uapi16_manifest_writer_add_object(listing, root, &e), 0);
+        }
 
         /* A manifest that is revoked with everything in it, and one that
          * says nothing. */
@@ -13117,6 +13234,10 @@ static void test_numbers(void) {
         check_eq(UAPI16_REFUSED_PART, 7);
         check_eq(UAPI16_REFUSED_SHORT_LITERAL, 8);
 
+        /* uapi16_validity_t. */
+        check_eq(UAPI16_VALIDITY_GOOD, 0);
+        check_eq(UAPI16_VALIDITY_REVOKED, 1);
+
         /* uapi16_accept_flag_t: the kinds of sources and what they waive
          * from bit 0, the content codings from bit 16. */
         check_eq(UAPI16_ACCEPT_FILE, 1 << 0);
@@ -13158,6 +13279,7 @@ static void test_numbers(void) {
         check_eq(sizeof(uapi16_refused_t), 8);
         check_eq(sizeof(uapi16_accept_flag_t), 8);
         check_eq(sizeof(uapi16_gpt_flag_t), 8);
+        check_eq(sizeof(uapi16_validity_t), 8);
 
         /* One of them is signed, and the others are not. */
         check((uapi16_name_order_t) -1 < 0);
@@ -13167,6 +13289,7 @@ static void test_numbers(void) {
         check((uapi16_source_kind_t) -1 > 0 && (uapi16_source_flag_t) -1 > 0);
         check((uapi16_source_has_t) -1 > 0 && (uapi16_refused_t) -1 > 0);
         check((uapi16_accept_flag_t) -1 > 0 && (uapi16_gpt_flag_t) -1 > 0);
+        check((uapi16_validity_t) -1 > 0);
 
         /* A set of flags is as wide as a flag, and has no sign. */
         check_eq(sizeof(uapi16_add_flags_t), sizeof(uapi16_add_flag_t));

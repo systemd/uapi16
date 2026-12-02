@@ -164,7 +164,8 @@
  *   field instead: uapi16_file_object_inode_flags(),
  *   uapi16_file_object_dos_attributes() and
  *   uapi16_file_object_gpt_named_flags() store 0 in both `stated` and
- *   `set`.
+ *   `set`, uapi16_file_object_valid_since_usec() stores 0 and
+ *   uapi16_file_object_validity() UAPI16_VALIDITY_GOOD.
  *
  * - Every setter takes its field away, with NULL or with the NONE or
  *   UNSTATED value of its type, such as UAPI16_SIZE_NONE, or, where the
@@ -226,8 +227,9 @@
 #define UAPI16_MODE_NONE UINT32_MAX
 
 /**
- * The number that is no time, see uapi16_file_object_set_mtime_nsec(). A
- * reader and a writer refuse it as a time.
+ * The number that is no time, see uapi16_file_object_set_mtime_nsec() and
+ * uapi16_file_object_set_valid_until_usec(). A reader and a writer refuse
+ * it as a time.
  */
 #define UAPI16_TIME_NONE UINT64_MAX
 
@@ -1093,6 +1095,31 @@ enum uapi16_gpt_flag_t
 typedef enum uapi16_gpt_flag_t uapi16_gpt_flag_t;
 #else
 typedef uint64_t uapi16_gpt_flag_t;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Whether a file may be used: the field validity of a file object.
+ */
+enum uapi16_validity_t
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint64_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+        /**
+         * good, and any value the specification adds later.
+         */
+        UAPI16_VALIDITY_GOOD = 0,
+        /**
+         * revoked: the file is not to be used anymore.
+         */
+        UAPI16_VALIDITY_REVOKED = 1,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum uapi16_validity_t uapi16_validity_t;
+#else
+typedef uint64_t uapi16_validity_t;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -2836,6 +2863,67 @@ int uapi16_file_object_stated_features(const uapi16_file_object *object,
 UAPI16_NODISCARD
 int uapi16_file_object_retain_features(uapi16_file_object *object,
                                        const uapi16_features_t *features);
+
+/**
+ * Sets validSinceUSec, the time from which the file may be used, in
+ * microseconds since 1970. 0 takes it away: no start. Any object can have
+ * these fields, the root as well, whose window is that of the whole
+ * manifest. What an object inherits from the directories it is in and
+ * from the root counts only in uapi16_file_object_check_validity().
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_set_valid_since_usec(uapi16_file_object *object,
+                                            uint64_t usec);
+
+/**
+ * Stores validSinceUSec in `ret_valid_since_usec`, the object's own. An
+ * object without one stores 0, no start. Whether the object may be used
+ * is what uapi16_file_object_check_validity() says: the windows of the
+ * directories it is in and of the root, and whether one of them is
+ * revoked, are in none of its own fields.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_valid_since_usec(const uapi16_file_object *object,
+                                        uint64_t *ret_valid_since_usec);
+
+/**
+ * Sets validUntilUSec, the time from which on the file is not to be used,
+ * in microseconds since 1970. UAPI16_TIME_NONE, a time no manifest has,
+ * takes it away: no end. 0 is an end like any other.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_set_valid_until_usec(uapi16_file_object *object,
+                                            uint64_t usec);
+
+/**
+ * Stores validUntilUSec in `ret_valid_until_usec`, the object's own.
+ * Whether the object may be used is what
+ * uapi16_file_object_check_validity() says: the windows of the directories
+ * it is in and of the root, and whether one of them is revoked, are in
+ * none of its own fields.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_valid_until_usec(const uapi16_file_object *object,
+                                        uint64_t *ret_valid_until_usec);
+
+/**
+ * Sets validity: UAPI16_VALIDITY_REVOKED, or UAPI16_VALIDITY_GOOD, which
+ * takes it away. Any other number fails with -EINVAL.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_set_validity(uapi16_file_object *object,
+                                    uapi16_validity_t validity);
+
+/**
+ * Stores validity in `ret_validity`, the object's own. An object without
+ * it stores UAPI16_VALIDITY_GOOD. Whether the object may be used is what
+ * uapi16_file_object_check_validity() says: the windows of the directories
+ * it is in and of the root, and whether one of them is revoked, are in
+ * none of its own fields.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_validity(const uapi16_file_object *object,
+                                uapi16_validity_t *ret_validity);
 
 /**
  * Checks that the object may be used at the time `now_usec`, in

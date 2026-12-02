@@ -1662,7 +1662,7 @@ impl<'a> RecordDecoder<'a> {
             Field::ValidSinceUSec => {
                 object.validity_mut().since_usec = self.unsigned(field, value).unwrap_or_default();
             }
-            Field::ValidUntilUSec => object.validity_mut().until_usec = self.unsigned(field, value),
+            Field::ValidUntilUSec => object.validity_mut().until_usec = self.number(field, value),
             // A value the specification does not have yet is good.
             Field::Validity => {
                 let validity = self.string(field, value);
@@ -2505,6 +2505,10 @@ mod tests {
             (
                 r#"{"contents":[{"file":"a","originalSize":18446744073709551615}],"name":"x"}"#,
                 Field::OriginalSize,
+            ),
+            (
+                r#"{"name":"x","validUntilUSec":18446744073709551615}"#,
+                Field::ValidUntilUSec,
             ),
         ];
         for (record, field) in largest {

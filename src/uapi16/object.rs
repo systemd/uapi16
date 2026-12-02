@@ -269,7 +269,7 @@ impl ValidityWindow {
     }
 
     /// `validUntilUSec`: the file is not to be used from this time on, in
-    /// microseconds since the epoch.
+    /// microseconds since the epoch. A manifest has any but `u64::MAX`.
     pub fn until_usec(&self) -> Option<u64> {
         self.until_usec
     }
