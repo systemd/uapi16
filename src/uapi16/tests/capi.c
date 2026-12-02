@@ -9549,21 +9549,42 @@ static void test_manifests(void) {
         check(!e);
 }
 
+/* The objects of a manifest in a directory with a window of its own, in one
+ * that is revoked, and next to them, below a root with a window. */
+#define NESTED_WINDOWS                                                                             \
+        RS "{\"name\":\"d\",\"type\":\"dir\",\"validSinceUSec\":1100,\"validUntilUSec\":1900}\n"        \
+        RS "{\"name\":\"d/e\",\"type\":\"dir\",\"validSinceUSec\":1200}\n"                         \
+        RS "{\"name\":\"d/e/f\"}\n"                                                               \
+        RS "{\"name\":\"d/g\"}\n"                                                                 \
+        RS "{\"name\":\"r\",\"type\":\"dir\",\"validity\":\"revoked\"}\n"                          \
+        RS "{\"name\":\"r/f\"}\n"                                                                 \
+        RS "{\"name\":\"x\"}\n" TRAILER
+
 /*
  * When a manifest and a file object may be used: not once they are
  * revoked, not before the time they are valid from, and not from the time
- * on that they are valid until.
+ * on that they are valid until. A file object is in the window of the
+ * directories it is in and of the root as well, with a declared order and
+ * without, and a copy of the manifest writes none of that.
  */
 static void test_validity(void) {
+        static const char *const before_g[] = { "d", "d/e", "d/e/f" };
         _cleanup_(closep) int windows =
                 manifest_file(RS "{\"mediaType\":\"application/vnd.uapi.16.manifest\","
                                  "\"validSinceUSec\":1000,\"validUntilUSec\":2000}\n"
                               RS "{\"name\":\"a\",\"validity\":\"revoked\"}\n"
-                              RS "{\"name\":\"b\",\"validSinceUSec\":10,\"validUntilUSec\":20}\n"
+                              RS "{\"name\":\"b\",\"validSinceUSec\":1500,\"validUntilUSec\":1800}\n"
                               RS "{\"name\":\"c\"}\n" TRAILER);
+        _cleanup_(closep) int nested =
+                manifest_file(RS "{\"mediaType\":\"application/vnd.uapi.16.manifest\","
+                                 "\"validSinceUSec\":1000,\"validUntilUSec\":2000}\n" NESTED_WINDOWS);
+        _cleanup_(closep) int ordered =
+                manifest_file(RS "{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"order\":\"codepoint\","
+                                 "\"validSinceUSec\":1000,\"validUntilUSec\":2000}\n" NESTED_WINDOWS);
         _cleanup_(closep) int revoked =
                 manifest_file(RS "{\"mediaType\":\"application/vnd.uapi.16.manifest\","
-                                 "\"validity\":\"revoked\"}\n" TRAILER);
+                                 "\"validity\":\"revoked\"}\n"
+                              RS "{\"name\":\"f\"}\n" TRAILER);
         _cleanup_(closep) int always = manifest_file(ROOT TRAILER);
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
@@ -9610,32 +9631,136 @@ static void test_validity(void) {
         /* One with a window of its own: the time it is valid from is in
          * it, and the time it is valid until is not. */
         file = next_object(reader, "b");
-        r = uapi16_file_object_check_validity(file, 9, &e);
+        r = uapi16_file_object_check_validity(file, 1499, &e);
         check_error(r, e, UAPI16_ERROR_NOT_YET_VALID, EKEYEXPIRED, "b", 0);
         e = uapi16_error_free(e);
-        check_eq(uapi16_file_object_check_validity(file, 10, &e), 0);
-        check_eq(uapi16_file_object_check_validity(file, 19, &e), 0);
-        r = uapi16_file_object_check_validity(file, 20, &e);
+        check_eq(uapi16_file_object_check_validity(file, 1500, &e), 0);
+        check_eq(uapi16_file_object_check_validity(file, 1799, &e), 0);
+        r = uapi16_file_object_check_validity(file, 1800, &e);
         check_error(r, e, UAPI16_ERROR_EXPIRED, EKEYEXPIRED, "b", 0);
         e = uapi16_error_free(e);
         file = uapi16_file_object_free(file);
 
-        /* One that says nothing may be used at any time: the check looks
-         * at the object alone, and not at the manifest it is in. */
+        /* One that says nothing is in the window of the manifest. */
         file = next_object(reader, "c");
-        check_eq(uapi16_file_object_check_validity(file, 0, &e), 0);
-        check_eq(uapi16_file_object_check_validity(file, UINT64_MAX, &e), 0);
+        r = uapi16_file_object_check_validity(file, 999, &e);
+        check_error(r, e, UAPI16_ERROR_NOT_YET_VALID, EKEYEXPIRED, "c", 0);
+        e = uapi16_error_free(e);
+        check_eq(uapi16_file_object_check_validity(file, 1000, &e), 0);
+        r = uapi16_file_object_check_validity(file, 2000, &e);
+        check_error(r, e, UAPI16_ERROR_EXPIRED, EKEYEXPIRED, "c", 0);
+        e = uapi16_error_free(e);
         file = uapi16_file_object_free(file);
         check_ends(reader);
         reader = uapi16_reader_free(reader);
 
-        /* A manifest that is revoked, and one that says nothing. */
+        /* The windows of the directories an object is in and of the root,
+         * and whether they are revoked. An object made by hand is in none
+         * of them. */
+        for (size_t i = 0; i < 2; i++) {
+                _cleanup_(closep) int copy = scratch_file();
+                _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+                _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+                _cleanup_(freep) char *original = NULL, *copied = NULL;
+                int fd = i == 0 ? nested : ordered;
+                size_t original_size, copied_size;
+                uapi16_features_t features;
+                static const struct {
+                        const char *name;
+                        uint64_t before, from, until;
+                        const char *not_yet, *expired;
+                } inside[] = {
+                        /* The window of d. */
+                        { "d", 1099, 1100, 1900, "'d' is not valid yet", "'d' has expired" },
+                        /* d/e starts later and ends with d. */
+                        { "d/e", 1199, 1200, 1900, "'d/e' is not valid yet", "'d/e' is in 'd', which has expired" },
+                        { "d/e/f", 1199, 1200, 1900, "'d/e/f' is in 'd/e', which is not valid yet",
+                          "'d/e/f' is in 'd', which has expired" },
+                        { "d/g", 1099, 1100, 1900, "'d/g' is in 'd', which is not valid yet",
+                          "'d/g' is in 'd', which has expired" },
+                        { "x", 999, 1000, 2000, "'x' is in the manifest, which is not valid yet",
+                          "'x' is in the manifest, which has expired" },
+                };
+
+                reader = open_reader(fd);
+                features = (uapi16_features_t) UAPI16_FEATURES_EMPTY;
+                check_eq(uapi16_reader_features(reader, &features), 0);
+                check_eq(set_features(o, features), 0);
+                check_eq(uapi16_manifest_options_set_order(o, i == 0 ? UAPI16_ORDER_NONE : UAPI16_ORDER_CODEPOINT),
+                         0);
+                check_eq(uapi16_writer_begin(o, copy, root_of(reader), &w, &e), 0);
+                for (size_t j = 0; j < ELEMENTSOF(inside); j++) {
+                        file = next_object(reader, inside[j].name);
+                        r = uapi16_file_object_check_validity(file, inside[j].before, &e);
+                        check_error(r, e, UAPI16_ERROR_NOT_YET_VALID, EKEYEXPIRED, inside[j].name, 0);
+                        check_str(uapi16_error_message(e), inside[j].not_yet);
+                        e = uapi16_error_free(e);
+                        check_eq(uapi16_file_object_check_validity(file, inside[j].from, &e), 0);
+                        check_eq(uapi16_file_object_check_validity(file, inside[j].until - 1, &e), 0);
+                        r = uapi16_file_object_check_validity(file, inside[j].until, &e);
+                        check_error(r, e, UAPI16_ERROR_EXPIRED, EKEYEXPIRED, inside[j].name, 0);
+                        check_str(uapi16_error_message(e), inside[j].expired);
+                        e = uapi16_error_free(e);
+                        check_eq(uapi16_writer_file(w, file, &e), 0);
+                        file = uapi16_file_object_free(file);
+                        if (strcmp(inside[j].name, "d/g") == 0) {
+                                file = next_object(reader, "r");
+                                check_eq(uapi16_file_object_check_validity(file, 1500, NULL), -EKEYREVOKED);
+                                check_eq(uapi16_writer_file(w, file, &e), 0);
+                                file = uapi16_file_object_free(file);
+                                /* What is in r is revoked with it, at any
+                                 * time. */
+                                file = next_object(reader, "r/f");
+                                r = uapi16_file_object_check_validity(file, 1500, &e);
+                                check_error(r, e, UAPI16_ERROR_REVOKED, EKEYREVOKED, "r/f", 0);
+                                check_str(uapi16_error_message(e), "'r/f' is in 'r', which is revoked");
+                                e = uapi16_error_free(e);
+                                check_eq(uapi16_file_object_check_validity(file, 999, NULL), -EKEYREVOKED);
+                                check_eq(uapi16_writer_file(w, file, &e), 0);
+                                file = uapi16_file_object_free(file);
+                        }
+                }
+                check_ends(reader);
+                reader = uapi16_reader_free(reader);
+                check_eq(uapi16_writer_finish(w, &e), 0);
+                original = read_all(fd, &original_size);
+                copied = read_all(copy, &copied_size);
+                check_same(copied, copied_size, original, original_size);
+        }
+        file = make_object("d/e/f");
+        check_eq(uapi16_file_object_check_validity(file, 0, &e), 0);
+        check_eq(uapi16_file_object_check_validity(file, UINT64_MAX, &e), 0);
+        file = uapi16_file_object_free(file);
+        /* An object keeps the windows while it stays in its directory, and
+         * leaves them behind when it moves to another one. */
+        reader = open_reader(nested);
+        for (size_t i = 0; i < ELEMENTSOF(before_g); i++) {
+                file = next_object(reader, before_g[i]);
+                file = uapi16_file_object_free(file);
+        }
+        file = next_object(reader, "d/g");
+        check_eq(uapi16_file_object_set_name(file, "d/h", NULL), 0);
+        check_eq(uapi16_file_object_check_validity(file, 1950, NULL), -EKEYEXPIRED);
+        check_eq(uapi16_file_object_set_name(file, "h", NULL), 0);
+        check_eq(uapi16_file_object_check_validity(file, 1950, NULL), 0);
+        check_eq(uapi16_file_object_check_validity(file, 2500, NULL), 0);
+        file = uapi16_file_object_free(file);
+        reader = uapi16_reader_free(reader);
+
+        /* A manifest that is revoked with everything in it, and one that
+         * says nothing. */
         reader = open_reader(revoked);
         r = uapi16_reader_check_validity(reader, 0, &e);
         check_error(r, e, UAPI16_ERROR_REVOKED, EKEYREVOKED, "", 0);
         e = uapi16_error_free(e);
         check_eq(uapi16_reader_check_validity(reader, UINT64_MAX, NULL), -EKEYREVOKED);
         check_eq(uapi16_file_object_check_validity(root_of(reader), 1500, NULL), -EKEYREVOKED);
+        file = next_object(reader, "f");
+        r = uapi16_file_object_check_validity(file, 1500, &e);
+        check_error(r, e, UAPI16_ERROR_REVOKED, EKEYREVOKED, "f", 0);
+        check_str(uapi16_error_message(e), "'f' is in the manifest, which is revoked");
+        e = uapi16_error_free(e);
+        file = uapi16_file_object_free(file);
         reader = uapi16_reader_free(reader);
         reader = open_reader(always);
         check_eq(uapi16_reader_check_validity(reader, 0, &e), 0);

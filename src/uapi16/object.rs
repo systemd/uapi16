@@ -239,9 +239,15 @@ impl fmt::Display for Validity {
 /// When a file may be used: from `validSinceUSec` on and before
 /// `validUntilUSec`, unless `validity` says it is revoked.
 ///
-/// A file object and the root file object both have these fields. What is
-/// true of a directory is true of everything in it, so the window of the
-/// root file object is that of the whole manifest.
+/// A file object and the root file object both have these fields. The
+/// window of a directory is that of everything in it, as the specification
+/// has it: "If a directory file object is invalidated via these two
+/// settings, then all file objects within it are invalidated implicitly
+/// too." The same goes for `validity`: "If a directory file object is
+/// revoked, then all file objects within it are revoked implicitly too.
+/// This specifically means that a revoked root directory object revokes
+/// the whole manifest file." So the window of the root file object is
+/// that of the whole manifest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ValidityWindow {
@@ -283,23 +289,138 @@ impl ValidityWindow {
         self.state = state;
     }
 
+    /// What keeps what the window is of from being used at the time
+    /// `now_usec`, in microseconds since the epoch, with what a message
+    /// says of it: that it is revoked, or that the time is outside the
+    /// window. None where nothing does.
+    fn problem(&self, now_usec: u64) -> Option<(ValidityProblem, &'static str)> {
+        if self.state == Validity::Revoked {
+            Some((ValidityProblem::Revoked, "is revoked"))
+        } else if now_usec < self.since_usec {
+            Some((ValidityProblem::NotYetValid, "is not valid yet"))
+        } else if self.until_usec.is_some_and(|until| now_usec >= until) {
+            Some((ValidityProblem::Expired, "has expired"))
+        } else {
+            None
+        }
+    }
+
     /// Checks that what the window is of, which a message calls `subject`,
     /// may be used at the time `now_usec`, in microseconds since the epoch:
     /// that it is not revoked and that the time is inside the window.
     fn check(&self, now_usec: u64, subject: impl fmt::Display) -> Result<(), Error> {
-        let (reason, state) = if self.state == Validity::Revoked {
-            (ValidityProblem::Revoked, "is revoked")
-        } else if now_usec < self.since_usec {
-            (ValidityProblem::NotYetValid, "is not valid yet")
-        } else if self.until_usec.is_some_and(|until| now_usec >= until) {
-            (ValidityProblem::Expired, "has expired")
-        } else {
+        match self.problem(now_usec) {
+            Some((reason, state)) => Err(Error::new(
+                ErrorKind::NotValid(reason),
+                format!("{} {}", subject, state),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the window lets what it is of be used at any time: it has
+    /// no start and no end, and it is not revoked.
+    pub(crate) fn is_open(&self) -> bool {
+        self.since_usec == 0 && self.until_usec.is_none() && self.state != Validity::Revoked
+    }
+}
+
+/// The window a file object inherits from the directories it is in and
+/// from the root file object, see [`ValidityWindow`]: the part of their
+/// windows that all of them share, whether one of them is revoked, and
+/// which of them its start, its end and the revocation are of. A reader
+/// notes it in each file object it hands out, and
+/// [`FileObject::check_validity`] holds the object against it. It is none
+/// of the fields of the object: a writer writes nothing of it, `==` leaves
+/// it out, and the setters of the object leave it alone, but for
+/// [`FileObject::set_name`] where the object leaves its directory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct InheritedWindow {
+    since_usec: u64,
+    until_usec: Option<u64>,
+    /// Which window the start is of: that of the directory whose name is
+    /// as many bytes of the name of the object long, or of the root for 0.
+    since_of: u16,
+    /// The same for the end.
+    until_of: u16,
+    /// The same for the revocation, where one of the windows is revoked.
+    revoked_by: Option<u16>,
+}
+
+// A name is no longer than the lengths of InheritedWindow can count.
+const _: () = assert!(Name::MAX_LEN <= u16::MAX as usize);
+
+impl InheritedWindow {
+    /// The window of the root file object, whose window is `validity`.
+    pub(crate) fn of_root(validity: ValidityWindow) -> InheritedWindow {
+        InheritedWindow {
+            since_usec: validity.since_usec,
+            until_usec: validity.until_usec,
+            since_of: 0,
+            until_of: 0,
+            revoked_by: (validity.state == Validity::Revoked).then_some(0),
+        }
+    }
+
+    /// The part of the window that the window `validity` of the directory
+    /// whose name is `len` bytes long shares: the later start and the
+    /// earlier end, each with the window it is of, and a revocation of
+    /// either. Where the two are the same, or both are revoked, the one of
+    /// this window is kept, which is that of a directory further up or of
+    /// the root.
+    pub(crate) fn within(self, len: u16, validity: ValidityWindow) -> InheritedWindow {
+        let mut window = self;
+        if validity.since_usec > self.since_usec {
+            (window.since_usec, window.since_of) = (validity.since_usec, len);
+        }
+        if let Some(until) = validity
+            .until_usec
+            .filter(|&until| self.until_usec.is_none_or(|end| until < end))
+        {
+            (window.until_usec, window.until_of) = (Some(until), len);
+        }
+        if validity.state == Validity::Revoked && self.revoked_by.is_none() {
+            window.revoked_by = Some(len);
+        }
+        window
+    }
+
+    /// Whether a directory the object is in, or the root, is revoked.
+    fn is_revoked(self) -> bool {
+        self.revoked_by.is_some()
+    }
+
+    /// Checks that nothing the file object with the name `name` is in is
+    /// revoked, and that the time `now_usec` is inside the window it
+    /// inherited. The error names the directory that is revoked or whose
+    /// window the time is not in, or says the manifest for the root.
+    fn check(self, now_usec: u64, name: &str) -> Result<(), Error> {
+        let window = ValidityWindow {
+            since_usec: self.since_usec,
+            until_usec: self.until_usec,
+            state: match self.revoked_by {
+                Some(_) => Validity::Revoked,
+                None => Validity::Good,
+            },
+        };
+        let Some((reason, state)) = window.problem(now_usec) else {
             return Ok(());
         };
-        Err(Error::new(
-            ErrorKind::NotValid(reason),
-            format!("{} {}", subject, state),
-        ))
+        let of = match reason {
+            ValidityProblem::Revoked => self.revoked_by.unwrap_or(0),
+            ValidityProblem::NotYetValid => self.since_of,
+            _ => self.until_of,
+        };
+        let message = match name.get(..usize::from(of)).filter(|_| of > 0) {
+            Some(directory) => format!(
+                "'{}' is in '{}', which {}",
+                name.escape_debug(),
+                directory.escape_debug(),
+                state
+            ),
+            None => format!("'{}' is in the manifest, which {}", name.escape_debug(), state),
+        };
+        Err(Error::new(ErrorKind::NotValid(reason), message))
     }
 }
 
@@ -2025,7 +2146,9 @@ impl InodeAttributes {
 ///
 /// `==` compares which values a reader filled in as well, see
 /// [`FilledIn`]. [`FileObject::eq_ignore_filled_in`] compares the values
-/// alone.
+/// alone. Neither compares the windows of the directories the object is in,
+/// which a reader notes, see [`FileObject::check_validity`]: they are what
+/// the manifest says of other objects.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct FileObject {
@@ -2043,6 +2166,9 @@ pub struct FileObject {
     dos_flags: FlagStates<DosFlags>,
     inode: InodeAttributes,
     validity: ValidityWindow,
+    /// The window the object inherits from the directories it is in and
+    /// from the root, which a reader notes.
+    inherited_validity: InheritedWindow,
     /// The size and the hash, where a reader filled them in. `dos_flags`
     /// notes the DOS attributes a reader filled in.
     filled_in: FilledIn,
@@ -2072,6 +2198,7 @@ impl PartialEq for FileObject {
             dos_flags,
             inode,
             validity,
+            inherited_validity: _,
             filled_in,
             stated,
         } = self;
@@ -2130,6 +2257,7 @@ impl FileObject {
             dos_flags: FlagStates::default(),
             inode: InodeAttributes::default(),
             validity: ValidityWindow::default(),
+            inherited_validity: InheritedWindow::default(),
             filled_in: FilledIn::default(),
             stated: StatedFeatures::default(),
         }
@@ -2140,8 +2268,13 @@ impl FileObject {
         &self.name
     }
 
-    /// Sets `name`.
+    /// Sets `name`. An object that leaves the directory it is in for
+    /// another one leaves what it inherited from the directories it was in
+    /// behind, which a reader noted, see [`FileObject::check_validity`].
     pub fn set_name(&mut self, name: NameBuf) {
+        if name.parent() != self.name.parent() {
+            self.inherited_validity = InheritedWindow::default();
+        }
         self.name = name;
     }
 
@@ -2457,6 +2590,12 @@ impl FileObject {
         &mut self.validity
     }
 
+    /// Notes the window the object inherits from the directories it is in
+    /// and from the root, as a reader does.
+    pub(crate) fn set_inherited_validity(&mut self, window: InheritedWindow) {
+        self.inherited_validity = window;
+    }
+
     /// The size and the hash, where a reader filled them in: the marks the
     /// object keeps itself, without those of its DOS attributes, which
     /// [`FileObject::dos_flags`] has, and of its inode attributes.
@@ -2525,6 +2664,7 @@ impl FileObject {
             dos_flags,
             inode,
             validity,
+            inherited_validity: _,
             filled_in: _,
             stated: _,
         } = self;
@@ -2706,15 +2846,25 @@ impl FileObject {
     }
 
     /// Checks that the object may be used at the time `now_usec`, in
-    /// microseconds since the epoch: that it is not revoked and that the
-    /// time is inside its validity window. What is true of a directory is
-    /// true of everything in it, but the check looks at the object alone. A
-    /// caller that uses an entry checks the objects of the directories it
-    /// is in as well, which come before it in the manifest.
+    /// microseconds since the epoch: that it is not revoked, that the time
+    /// is inside its validity window, and that it is inside the windows of
+    /// the directories it is in and of the root, none of which is revoked,
+    /// which it inherits, see [`ValidityWindow`]. A revocation counts before
+    /// any window. The error names the directory that is revoked or whose
+    /// window the time is not in, or says the manifest for the root. A
+    /// reader notes those windows in each object it hands out, and a copy
+    /// keeps them. An object made by hand inherits nothing, and neither does
+    /// one that [`FileObject::set_name`] moves to another directory.
     pub fn check_validity(&self, now_usec: u64) -> Result<(), Error> {
-        self.validity
-            .check(now_usec, self.name.as_str().escape_debug())
-            .map_err(|e| e.named(self.name.as_str()))
+        let name = self.name.as_str();
+        let (own, inherited) = (&self.validity, self.inherited_validity);
+        let checked = if own.state != Validity::Revoked && inherited.is_revoked() {
+            inherited.check(now_usec, name)
+        } else {
+            own.check(now_usec, format_args!("'{}'", name.escape_debug()))
+                .and_then(|()| inherited.check(now_usec, name))
+        };
+        checked.map_err(|e| e.named(name))
     }
 
     /// `flagArchive`: whether the DOS attribute `ATTR_ARCHIVE` is set. None
@@ -3264,17 +3414,17 @@ mod tests {
         assert_eq!(kind(&object, 19), Ok(()));
         assert_eq!(kind(&object, 20), Err(ErrorKind::NotValid(ValidityProblem::Expired)));
         let e = object.check_validity(20).unwrap_err();
-        assert_eq!((e.name(), e.to_string().as_str()), (Some("d/x"), "d/x has expired"));
+        assert_eq!((e.name(), e.to_string().as_str()), (Some("d/x"), "'d/x' has expired"));
         assert_eq!(
             object.check_validity(9).unwrap_err().to_string(),
-            "d/x is not valid yet"
+            "'d/x' is not valid yet"
         );
         // Revoked whatever the time is.
         object.validity.state = Validity::Revoked;
         for now in [9, 15, 20] {
             assert_eq!(kind(&object, now), Err(ErrorKind::NotValid(ValidityProblem::Revoked)));
         }
-        assert_eq!(object.check_validity(15).unwrap_err().to_string(), "d/x is revoked");
+        assert_eq!(object.check_validity(15).unwrap_err().to_string(), "'d/x' is revoked");
         // The root file object speaks for the manifest, which has no name.
         let mut root = RootObject::default();
         assert_eq!(root.check_validity(u64::MAX).map_err(|e| e.kind()), Ok(()));
@@ -4663,6 +4813,7 @@ mod tests {
             },
             inode: inode.clone(),
             validity: ValidityWindow::default(),
+            inherited_validity: InheritedWindow::default(),
             filled_in: FilledIn::default(),
             stated: StatedFeatures(Features::SIZE | Features::SHA256 | Features::HARDLINK | Features::FLAG_HIDDEN),
         };

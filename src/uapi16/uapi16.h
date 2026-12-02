@@ -1203,10 +1203,14 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  * The reader checks every object against the rules of the specification,
  * and where it comes: right after the object of its directory, and in the
  * order the manifest declares. It keeps one record and a buffer of 64 KiB
- * in memory, whatever the size of the manifest, and reads its descriptor
- * once, so a manifest can come through a pipe. A reader of memory reads
- * the bytes it borrows the same way, into that buffer a piece at a time,
- * and never keeps a copy of all of them.
+ * in memory, whatever the size of the manifest, with the name of the last
+ * file object and the windows of validity of the directories that object
+ * is in: of each one with a window of its own or that is revoked, the
+ * window and the length of its name, see
+ * uapi16_file_object_check_validity(). It reads its descriptor once, so a
+ * manifest can come through a pipe. A reader of memory reads the bytes it
+ * borrows the same way, into that buffer a piece at a time, and never
+ * keeps a copy of all of them.
  *
  * uapi16_reader_next() reads the file objects, and says what it read with
  * a uapi16_read_t. It returns UAPI16_READ_END once it has read and checked
@@ -2002,7 +2006,9 @@ int uapi16_reader_check_validity(const uapi16_reader *reader,
  * name that comes again later, and hands it out once more. The
  * specification says a consumer should refuse a name that comes twice: a
  * caller that builds a tree from the file objects finds such a name
- * itself, or requires an order with uapi16_reader_require_order().
+ * itself, or requires an order with uapi16_reader_require_order(). Where a
+ * directory comes again so, its later record gives the window of validity
+ * that the entries that follow it inherit.
  */
 UAPI16_NODISCARD
 int uapi16_reader_next(uapi16_reader *reader,
@@ -2833,10 +2839,18 @@ int uapi16_file_object_retain_features(uapi16_file_object *object,
 
 /**
  * Checks that the object may be used at the time `now_usec`, in
- * microseconds since 1970: that it is not revoked and that the time is
- * inside its validity window. The check looks at the object alone. A caller
- * that uses a file checks the objects of the directories it is in as well,
- * which come before it in the manifest.
+ * microseconds since 1970: that it is not revoked, that the time is inside
+ * its validity window, and that it is inside the windows of the
+ * directories it is in and of the root, none of which is revoked, as the
+ * specification has it: "If a directory file object is invalidated via
+ * these two settings, then all file objects within it are invalidated
+ * implicitly too." and "If a directory file object is revoked, then all
+ * file objects within it are revoked implicitly too." A revocation counts
+ * before any window. The error names the directory that is revoked or
+ * whose window the time is not in, or says the manifest for the root. A
+ * reader notes those windows in each object it hands out. An object made
+ * with uapi16_file_object_new() inherits none, and neither does one that
+ * uapi16_file_object_set_name() moves to another directory.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_check_validity(const uapi16_file_object *object,

@@ -49,6 +49,12 @@ impl SequenceCheck {
         self.features
     }
 
+    /// The name of the last file object, the empty one of the root before
+    /// the first.
+    pub(crate) fn last(&self) -> &str {
+        &self.last
+    }
+
     /// Checks the fields of the root file object `root`: they have to be of
     /// features the manifest records. The error names the first field of a
     /// feature the manifest does not record.

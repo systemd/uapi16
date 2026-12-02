@@ -80,20 +80,26 @@
 //! A manifest is input from outside and can be very large. Reading one
 //! takes time in proportion to its size, and keeps one record without its
 //! separator and the name of the file object before it in memory: less
-//! than [`MAX_RECORD_SIZE`] and at most [`Name::MAX_LEN`] bytes. Nothing
-//! grows with the manifest. Writing one keeps the record it puts together,
-//! its separator included, and the name of the file object before it.
-//! Building a large manifest takes room on disk instead of memory, see
-//! [`ManifestOptions::create_at`] and [`ManifestOptions::open`].
+//! than [`MAX_RECORD_SIZE`] and at most [`Name::MAX_LEN`] bytes. Besides
+//! those it keeps the window of validity of each directory that object is
+//! in and that has one of its own or is revoked, with the length of its
+//! name: a few dozen bytes for each component of the name, and a buffer of
+//! 64 KiB that it reads its input through. Nothing grows with the manifest.
+//! A manifest in memory, a slice of its bytes, is read through that buffer
+//! as well, and the reader never keeps all of it. Writing one keeps the
+//! record it puts together, its separator included, and the name of the
+//! file object before it. Building a large manifest takes room on disk
+//! instead of memory, see [`ManifestOptions::create_at`] and
+//! [`ManifestOptions::open`].
 //!
 //! Two checks are up to the caller: whether a manifest declares the order
 //! of its file objects, [`RootObject::require_order`], and whether an
 //! object may be used at a given time, [`RootObject::check_validity`] and
-//! [`FileObject::check_validity`]. What is true of a directory is true of
-//! everything in it, but the validity of a directory does not carry over
-//! to its entries: [`FileObject::check_validity`] looks at the object
-//! alone. A caller that uses an entry checks the objects of the
-//! directories it is in as well, which come before it in the manifest.
+//! [`FileObject::check_validity`]. The window of a directory carries over
+//! to everything in it, as the specification has it, and so does a
+//! revocation. Those of the root carry over to the whole manifest. A
+//! reader notes in each object it hands out what the object inherits, and
+//! [`FileObject::check_validity`] holds the object against it.
 //!
 //! Signature objects are read and not verified: that takes an OpenPGP or
 //! an X.509 implementation. [`Reader::signed_len`] says how much of the
