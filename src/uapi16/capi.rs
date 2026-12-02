@@ -4307,13 +4307,16 @@ impl uapi16_signature {
 }
 
 /// Reads a manifest record by record, and checks it. Made by
-/// uapi16_reader_open(), and freed by uapi16_reader_free().
+/// uapi16_reader_open() and uapi16_reader_open_memory(), and freed by
+/// uapi16_reader_free().
 ///
 /// The reader checks every object against the rules of the specification,
 /// and where it comes: right after the object of its directory, and in the
-/// order the manifest declares. It keeps one record in memory, whatever the
-/// size of the manifest, and reads its descriptor once, so a manifest can
-/// come through a pipe.
+/// order the manifest declares. It keeps one record and a buffer of 64 KiB
+/// in memory, whatever the size of the manifest, and reads its descriptor
+/// once, so a manifest can come through a pipe. A reader of memory reads
+/// the bytes it borrows the same way, into that buffer a piece at a time,
+/// and never keeps a copy of all of them.
 ///
 /// uapi16_reader_next() reads the file objects, and says what it read with
 /// a uapi16_read_t. It returns UAPI16_READ_END once it has read and checked
@@ -4335,14 +4338,77 @@ impl uapi16_signature {
 /// next call.
 #[derive(Debug)]
 struct uapi16_reader {
-    /// The reader, of the descriptor the caller lent to
-    /// uapi16_reader_open().
-    reader: Reader<Lent<File>>,
+    /// The reader, of what the reader was opened on.
+    reader: Reader<Input>,
     /// The root of the manifest as the file object that
     /// uapi16_reader_root() hands out.
     root: uapi16_file_object,
     stage: Stage,
     process: Process,
+}
+
+/// What a reader of the C API reads its manifest from.
+#[derive(Debug)]
+enum Input {
+    /// The descriptor that the caller lent to uapi16_reader_open().
+    Lent(Lent<File>),
+    /// The bytes that the caller lent to uapi16_reader_open_memory().
+    Memory(LentBytes),
+}
+
+impl Read for Input {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Input::Lent(file) => file.read(buf),
+            Input::Memory(bytes) => bytes.read(buf),
+        }
+    }
+}
+
+/// The bytes that a caller lent to uapi16_reader_open_memory(): where they
+/// are, how many there are, and how many of them were read. They stay
+/// where they are and as they are until the reader is freed, which drops
+/// this. No reference to them is kept but for each read.
+#[derive(Debug)]
+struct LentBytes {
+    at: *const u8,
+    size: usize,
+    read: usize,
+}
+
+// SAFETY: the bytes stay as they are while this has them, as whoever made
+// it said, so any thread can read them. A reader, which has this, is used
+// by one thread at a time.
+unsafe impl Send for LentBytes {}
+
+impl LentBytes {
+    /// The bytes `bytes` of a caller, to read until this is dropped.
+    ///
+    /// # Safety
+    ///
+    /// The bytes stay where they are and as they are until this is
+    /// dropped, not only for the lifetime of `bytes`.
+    unsafe fn new(bytes: &[u8]) -> LentBytes {
+        LentBytes {
+            at: bytes.as_ptr(),
+            size: bytes.len(),
+            read: 0,
+        }
+    }
+}
+
+impl Read for LentBytes {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // SAFETY: the pointer and the size are those of a slice, whose
+        // bytes stay where they are and as they are until this is dropped,
+        // as whoever made this said.
+        let bytes = unsafe { slice::from_raw_parts(self.at, self.size) };
+        let rest = bytes.get(self.read..).unwrap_or_default();
+        let count = rest.len().min(buf.len());
+        buf[..count].copy_from_slice(&rest[..count]);
+        self.read += count;
+        Ok(count)
+    }
 }
 
 /// How far a reader of the C API has got in its manifest.
@@ -4373,7 +4439,27 @@ impl uapi16_reader {
         // SAFETY: the reader keeps the file until it is dropped, and the
         // descriptor stays open for that long, as the caller says.
         let file = unsafe { fd.lend(File::from) }?;
-        let reader = Reader::open(file).map_err(|e| uapi16_error::from(e).of_root_record())?;
+        uapi16_reader::of(Input::Lent(file))
+    }
+
+    /// What uapi16_reader_open_memory() does. The reader reads `bytes` as
+    /// it reads a file, through its buffer a piece at a time, and never
+    /// keeps a copy of all of them.
+    ///
+    /// # Safety
+    ///
+    /// The bytes stay where they are and as they are until the reader this
+    /// returns is dropped.
+    unsafe fn open_memory(bytes: &[u8]) -> Result<uapi16_reader, uapi16_error> {
+        // SAFETY: the reader keeps them until it is dropped, and they stay
+        // where they are and as they are for that long, as the caller says.
+        uapi16_reader::of(Input::Memory(unsafe { LentBytes::new(bytes) }))
+    }
+
+    /// The reader of the manifest that `input` has, which has read its
+    /// root.
+    fn of(input: Input) -> Result<uapi16_reader, uapi16_error> {
+        let reader = Reader::open(input).map_err(|e| uapi16_error::from(e).of_root_record())?;
         Ok(uapi16_reader {
             root: uapi16_file_object::of_root(reader.root()),
             reader,
@@ -5223,6 +5309,45 @@ unsafe extern "C" fn uapi16_reader_open(
         // SAFETY: by the rules of the caller `fd` stays open until the
         // reader is freed, which is when it is dropped.
         unsafe { uapi16_reader::open(fd) }
+    } else {
+        Err(uapi16_error::misuse())
+    };
+    // SAFETY: by the rules of the caller `ret_reader` is NULL or valid for the
+    // write of a pointer.
+    unsafe { uapi16_reader::returned(made, ret_reader, reterr_error) }
+}
+
+/// Starts to read the manifest of the `size` bytes at `data`, reads its
+/// root, and stores the reader in `ret_reader`. The reader borrows the
+/// bytes and reads them a piece at a time, as it reads a descriptor, and
+/// never copies all of them: the caller keeps them alive and
+/// unchanged until uapi16_reader_free() returns, and it is the caller's
+/// bug to free them or change them earlier. Nothing the reader hands out
+/// points into them, so the file objects it read and the errors stay once
+/// the bytes are gone. The reader is a reader as any other, and never
+/// waits for more. A call that fails leaves the bytes with the caller.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_reader_open_memory(
+    data: *const c_void,
+    size: usize,
+    ret_reader: *mut *mut uapi16_reader,
+    reterr_error: *mut *mut uapi16_error,
+) -> c_int {
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `data` is NULL or valid for the read
+    // of `size` bytes, which do not change until the reader that the call
+    // makes is freed, or until the call returns where it makes none.
+    let bytes = unsafe { Bytes::new(data, size) };
+    let made = if !ret_reader.is_null() && reterr_error.is_clear() {
+        bytes.get().and_then(|bytes| {
+            // SAFETY: the bytes stay where they are and as they are until
+            // the reader is freed, which is when it is dropped, as the
+            // caller says.
+            unsafe { uapi16_reader::open_memory(bytes) }
+        })
     } else {
         Err(uapi16_error::misuse())
     };
@@ -9987,6 +10112,82 @@ mod tests {
         unsafe { uapi16_reader::open(descriptor(file)) }.unwrap()
     }
 
+    /// The descriptor that the reader `reader` reads from, which its
+    /// caller lent it.
+    fn lent_fd(reader: &uapi16_reader) -> c_int {
+        match reader.reader.get_ref() {
+            Input::Lent(file) => file.as_raw_fd(),
+            Input::Memory(_) => panic!("the reader reads from memory"),
+        }
+    }
+
+    /// A reader of memory borrows the bytes, which stay until it is freed,
+    /// and reads the manifest as a reader of a descriptor does. What it
+    /// hands out owns what it has, and stays once the reader and the bytes
+    /// are gone. No bytes are no manifest. This test needs no file system,
+    /// so it runs under Miri as well, which finds a read of the bytes after
+    /// they are gone.
+    #[test]
+    fn readers_of_memory() {
+        use uapi16_read_t::*;
+        let manifest = crate::testing::manifest(&[r#"{"name":"a","type":"dir"}"#, r#"{"name":"a/b","size":0}"#]);
+        // SAFETY: the places are locals, each object is made once, freed
+        // once, and not used after that, and the bytes are there and as
+        // they are until the reader that borrows them is freed.
+        unsafe {
+            let mut reader = ptr::null_mut();
+            let lent = manifest.clone();
+            assert_eq!(
+                uapi16_reader_open_memory(lent.as_ptr().cast(), lent.len(), &mut reader, ptr::null_mut()),
+                0
+            );
+            match (*reader).reader.get_ref() {
+                Input::Memory(bytes) => assert_eq!((bytes.at, bytes.size), (lent.as_ptr(), lent.len())),
+                Input::Lent(_) => panic!("the reader reads from a descriptor"),
+            }
+            let root = got(uapi16_reader_root, reader).unwrap();
+            assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, root).unwrap()), c"");
+            let mut object = ptr::null_mut();
+            let mut first: *mut uapi16_file_object = ptr::null_mut();
+            for name in [c"a", c"a/b"] {
+                let read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
+                assert_eq!(read, UAPI16_READ_FILE as c_int);
+                assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, object).unwrap()), name);
+                if first.is_null() {
+                    first = mem::replace(&mut object, ptr::null_mut());
+                }
+            }
+            let read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
+            assert_eq!(read, UAPI16_READ_END as c_int);
+            assert!(uapi16_file_object_free(object).is_null());
+            reader = uapi16_reader_free(reader);
+            drop(lent);
+            assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, first).unwrap()), c"a");
+            assert!(uapi16_file_object_free(first).is_null());
+            // No bytes are no manifest, and NULL with a size is no bytes.
+            let mut error = ptr::null_mut();
+            assert_eq!(
+                uapi16_reader_open_memory(ptr::null(), 0, &mut reader, &mut error),
+                -libc::EBADMSG
+            );
+            assert_eq!(
+                uapi16_error_kind(error),
+                uapi16_error_kind_t::UAPI16_ERROR_MANIFEST as u64
+            );
+            assert!(uapi16_error_free(error).is_null());
+            assert_eq!(
+                uapi16_reader_open_memory(ptr::null(), 1, &mut reader, ptr::null_mut()),
+                -libc::EINVAL
+            );
+            let (data, size) = (manifest.as_ptr().cast(), manifest.len());
+            assert_eq!(
+                uapi16_reader_open_memory(data, size, ptr::null_mut(), ptr::null_mut()),
+                -libc::EINVAL
+            );
+            assert!(reader.is_null());
+        }
+    }
+
     /// A reader hands out the file objects, says when signature objects
     /// follow, and reads those for a caller that asks for them, or passes
     /// over them. The manifest is complete once it said so. A read fills
@@ -10338,7 +10539,7 @@ mod tests {
         // which is open until the test ends.
         unsafe {
             let reader = uapi16_reader::open(descriptor(&manifest)).unwrap();
-            assert_eq!(reader.reader.get_ref().as_raw_fd(), manifest.as_raw_fd());
+            assert_eq!(lent_fd(&reader), manifest.as_raw_fd());
             drop(reader);
             assert!(open(&manifest));
             // A file that is no manifest makes no reader, and stays open.
@@ -10458,7 +10659,7 @@ mod tests {
 
         // SAFETY: the reader is dropped before `from`.
         let mut reader = unsafe { reader_of(&from) };
-        assert_eq!(reader.reader.get_ref().as_raw_fd(), from.as_raw_fd());
+        assert_eq!(lent_fd(&reader), from.as_raw_fd());
         let mut kept = Kept::new();
         let mut names = Vec::new();
         let mut places = Vec::new();

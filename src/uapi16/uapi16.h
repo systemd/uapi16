@@ -44,12 +44,16 @@
  *   want a report passes NULL for its `ret_report`. Every other object
  *   needs its `ret_` argument.
  *
- * - Descriptors are borrowed. An object that keeps a descriptor borrows
- *   the caller's until its free function returns, and never closes it: a
- *   reader, a writer and a writer of records. The caller keeps the
- *   descriptor open until then. A function that makes no object
- *   borrows a descriptor for the call. A call that fails to make its
- *   object leaves the descriptor with the caller. Where the name of
+ * - Descriptors, and the bytes of a reader of memory, are borrowed. An
+ *   object that keeps a descriptor borrows the caller's until its free
+ *   function returns, and never closes it: a reader of a descriptor, a
+ *   writer and a writer of records. The caller keeps the descriptor open
+ *   until then. A reader of memory borrows the bytes of the caller the
+ *   same way, and the caller keeps them alive and unchanged until then.
+ *   What a reader hands out owns what it has, and is no part of the
+ *   borrow. A function that makes no object borrows a descriptor for the
+ *   call. A call that fails to make its object leaves the descriptor or
+ *   the bytes with the caller. Where the name of
  *   uapi16_manifest_writer_create_at() has several components, the
  *   library opens the directory of the file itself. A negative number is
  *   no descriptor, AT_FDCWD included, and fails with -EBADF.
@@ -112,8 +116,9 @@
  *   uapi16_manifest_writer_open(), uapi16_manifest_generate_at() and
  *   uapi16_manifest_generate().
  *
- * - Bytes go in as a pointer and a size, and are copied during the call.
- *   The pointer is not read where the size is 0. Bytes that are there and
+ * - Bytes go in as a pointer and a size, and are copied during the call,
+ *   but for those uapi16_reader_open_memory() borrows, see above. The
+ *   pointer is not read where the size is 0. Bytes that are there and
  *   empty come out as a pointer that is not NULL, with the size 0.
  *
  * - A set's size is what the program's header says. UAPI16_FEATURES_EMPTY
@@ -1143,13 +1148,16 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
 
 /**
  * Reads a manifest record by record, and checks it. Made by
- * uapi16_reader_open(), and freed by uapi16_reader_free().
+ * uapi16_reader_open() and uapi16_reader_open_memory(), and freed by
+ * uapi16_reader_free().
  *
  * The reader checks every object against the rules of the specification,
  * and where it comes: right after the object of its directory, and in the
- * order the manifest declares. It keeps one record in memory, whatever the
- * size of the manifest, and reads its descriptor once, so a manifest can
- * come through a pipe.
+ * order the manifest declares. It keeps one record and a buffer of 64 KiB
+ * in memory, whatever the size of the manifest, and reads its descriptor
+ * once, so a manifest can come through a pipe. A reader of memory reads
+ * the bytes it borrows the same way, into that buffer a piece at a time,
+ * and never keeps a copy of all of them.
  *
  * uapi16_reader_next() reads the file objects, and says what it read with
  * a uapi16_read_t. It returns UAPI16_READ_END once it has read and checked
@@ -1849,6 +1857,23 @@ UAPI16_NODISCARD
 int uapi16_reader_open(int fd,
                        uapi16_reader **ret_reader,
                        uapi16_error **reterr_error);
+
+/**
+ * Starts to read the manifest of the `size` bytes at `data`, reads its
+ * root, and stores the reader in `ret_reader`. The reader borrows the
+ * bytes and reads them a piece at a time, as it reads a descriptor, and
+ * never copies all of them: the caller keeps them alive and
+ * unchanged until uapi16_reader_free() returns, and it is the caller's
+ * bug to free them or change them earlier. Nothing the reader hands out
+ * points into them, so the file objects it read and the errors stay once
+ * the bytes are gone. The reader is a reader as any other, and never
+ * waits for more. A call that fails leaves the bytes with the caller.
+ */
+UAPI16_NODISCARD
+int uapi16_reader_open_memory(const void *data,
+                              size_t size,
+                              uapi16_reader **ret_reader,
+                              uapi16_error **reterr_error);
 
 /**
  * Stores the root of the manifest in `ret_root`: an object with the empty

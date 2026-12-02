@@ -1657,6 +1657,45 @@ static void test_error_places(void) {
 }
 
 /*
+ * A reader of memory borrows the bytes, which the caller keeps until it
+ * freed the reader, and reads the manifest as a reader of a descriptor
+ * does. What the reader hands out owns what it has, and stays once the
+ * reader and the bytes are gone, which ASan would find otherwise. No bytes
+ * are no manifest.
+ */
+static void test_memory(void) {
+        static const char text[] =
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
+                "\x1e{\"name\":\"a\",\"type\":\"dir\"}\n"
+                "\x1e{\"name\":\"a/b\",\"size\":0}\n"
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL, *a = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        char *lent = strdup(text);
+
+        check(lent);
+        check_eq(uapi16_reader_open_memory(lent, strlen(lent), &reader, &e), 0);
+        check_str(name_of(root_of(reader)), "");
+        a = next_object(reader, "a");
+        o = next_object(reader, "a/b");
+        check_ends(reader);
+        reader = uapi16_reader_free(reader);
+        memset(lent, 0, strlen(text));
+        free(lent);
+        check_str(name_of(a), "a");
+        check_str(name_of(o), "a/b");
+
+        /* No bytes are no manifest, and NULL with a size is no bytes. */
+        check_eq(uapi16_reader_open_memory(NULL, 0, &reader, &e), -EBADMSG);
+        check_eq(uapi16_error_kind(e), UAPI16_ERROR_MANIFEST);
+        e = uapi16_error_free(e);
+        check_misuse(uapi16_reader_open_memory(NULL, 1, &reader, &e), &e, EINVAL);
+        check_misuse(uapi16_reader_open_memory(text, strlen(text), NULL, &e), &e, EINVAL);
+        check(!reader);
+}
+
+/*
  * An error says what the error of Rust says, and one that only the C API
  * makes says what is wrong with the call. A field the C API refuses on an
  * object is refused as a reader refuses it, and named as a writer names
@@ -12822,6 +12861,7 @@ int main(int argc, char *argv[]) {
                 { "no order", test_no_order },
                 { "copies", test_copies },
                 { "reading", test_reading },
+                { "memory", test_memory },
                 { "no blocking", test_no_blocking },
                 { "failed writes", test_failed_writes },
                 { "refilled objects", test_refilled_objects },

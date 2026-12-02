@@ -197,4 +197,5 @@ global:
         uapi16_file_object_set_gpt_disk_uuid;
         uapi16_file_object_gpt_disk_uuid;
         uapi16_error_message;
+        uapi16_reader_open_memory;
 } LIBUAPI16_0.1.0;

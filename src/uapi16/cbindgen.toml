@@ -74,12 +74,16 @@ after_includes = '''
  *   want a report passes NULL for its `ret_report`. Every other object
  *   needs its `ret_` argument.
  *
- * - Descriptors are borrowed. An object that keeps a descriptor borrows
- *   the caller's until its free function returns, and never closes it: a
- *   reader, a writer and a writer of records. The caller keeps the
- *   descriptor open until then. A function that makes no object
- *   borrows a descriptor for the call. A call that fails to make its
- *   object leaves the descriptor with the caller. Where the name of
+ * - Descriptors, and the bytes of a reader of memory, are borrowed. An
+ *   object that keeps a descriptor borrows the caller's until its free
+ *   function returns, and never closes it: a reader of a descriptor, a
+ *   writer and a writer of records. The caller keeps the descriptor open
+ *   until then. A reader of memory borrows the bytes of the caller the
+ *   same way, and the caller keeps them alive and unchanged until then.
+ *   What a reader hands out owns what it has, and is no part of the
+ *   borrow. A function that makes no object borrows a descriptor for the
+ *   call. A call that fails to make its object leaves the descriptor or
+ *   the bytes with the caller. Where the name of
  *   uapi16_manifest_writer_create_at() has several components, the
  *   library opens the directory of the file itself. A negative number is
  *   no descriptor, AT_FDCWD included, and fails with -EBADF.
@@ -142,8 +146,9 @@ after_includes = '''
  *   uapi16_manifest_writer_open(), uapi16_manifest_generate_at() and
  *   uapi16_manifest_generate().
  *
- * - Bytes go in as a pointer and a size, and are copied during the call.
- *   The pointer is not read where the size is 0. Bytes that are there and
+ * - Bytes go in as a pointer and a size, and are copied during the call,
+ *   but for those uapi16_reader_open_memory() borrows, see above. The
+ *   pointer is not read where the size is 0. Bytes that are there and
  *   empty come out as a pointer that is not NULL, with the size 0.
  *
  * - A set's size is what the program's header says. UAPI16_FEATURES_EMPTY

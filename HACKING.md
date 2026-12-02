@@ -44,8 +44,9 @@ pointers under Miri:
 The same goes for capi::tests::through_pointers,
 capi::tests::the_root_of_a_reader, capi::tests::handed_over,
 capi::tests::sources_through_pointers,
-capi::tests::partitions_through_pointers and capi::tests::error_messages.
-A change to wipe.rs runs its tests, wipe::tests, under Miri too.
+capi::tests::partitions_through_pointers, capi::tests::error_messages and
+capi::tests::readers_of_memory. A change to wipe.rs runs its tests,
+wipe::tests, under Miri too.
 
 ## One behavior
 
@@ -84,7 +85,10 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   returned.
 - In the child of a fork(), every call on an object of the parent that
   can fail fails with -ECHILD.
-- Descriptors are borrowed. The library never closes one of the caller.
+- Descriptors, and the bytes of a reader of memory, are borrowed: the
+  caller keeps them open, or alive and unchanged, until the object that
+  borrows them is freed. The library never closes a descriptor of the
+  caller.
 
 ## Getters and setters
 
