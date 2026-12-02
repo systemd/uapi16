@@ -89,8 +89,8 @@ static int add(uapi16_manifest_writer *writer, const struct record *record,
         if (r >= 0 && !S_ISDIR(record->type))
                 r = uapi16_file_object_set_size(o, record->size);
         if (r >= 0 && record->target)
-                r = uapi16_file_object_set_target(o, record->target,
-                                                  strlen(record->target));
+                r = uapi16_file_object_set_symlink_target(
+                                o, record->target, strlen(record->target));
         if (r >= 0 && record->inode)
                 /* Any number will do: the manifest gets its own. */
                 r = uapi16_file_object_set_inode_token(o, record->inode);
@@ -109,8 +109,8 @@ static int add(uapi16_manifest_writer *writer, const struct record *record,
                 if (r < 0)
                         return r;
                 /* The store has the data under the name of its hash, next to
-                 * the manifest. The object keeps a copy of the contents
-                 * object. */
+                 * the manifest. The object takes the contents object, and
+                 * leaves NULL in its place. */
                 snprintf(blob, sizeof(blob), "blobs/%s", record->sha256);
                 r = uapi16_contents_object_new(&contents);
                 if (r < 0)
@@ -119,7 +119,7 @@ static int add(uapi16_manifest_writer *writer, const struct record *record,
                                                     reterr_error);
                 if (r < 0)
                         return r;
-                r = uapi16_file_object_set_contents(o, &contents, 1);
+                r = uapi16_file_object_add_contents(o, &contents);
                 if (r < 0)
                         return r;
         }

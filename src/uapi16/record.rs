@@ -20,6 +20,7 @@ use crate::object::{
     ContentsObject, ContentsSource, DosFlags, FatSerial, FileObject, FileSystemIdentity, FilledIn, FlagStates,
     GptPartition, InodeAttributes, InodeFlags, InodeType, Mode, Uuid, Validity, ValidityWindow,
 };
+use crate::wipe::WipedString;
 use crate::{FilePathBuf, NameBuf, Sha256, MAX_CONTENTS};
 
 /// An error for bytes that are not what was written.
@@ -358,7 +359,7 @@ impl ContentsObject {
         let headers = record.u32()?;
         let mut http_headers = Vec::new();
         for _ in 0..headers {
-            http_headers.push((record.string()?, record.string()?));
+            http_headers.push((record.string()?, WipedString::from(record.string()?)));
         }
         let mask = record.mask(ContentsObject::KNOWN)?;
         let sha256 = |record: &mut RecordReader<'_>| record.array().map(Sha256::from);

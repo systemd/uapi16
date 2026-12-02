@@ -6,20 +6,23 @@
  * the manifest on standard input.
  *
  * The image is a new directory here. It stands in for the file system a
- * tool makes. The tool reads the data itself, through a descriptor of the
- * library, and has the library check what it read.
+ * tool makes. The library says where the data of a file can be taken from
+ * and how to check it, and the tool opens, reads and hashes it itself.
  */
 #define _GNU_SOURCE
 /* Inode numbers and sizes of 64 bits, also where long has 32. */
 #define _FILE_OFFSET_BITS 64
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/openat2.h>
 #include <search.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -27,10 +30,37 @@
 
 #define _cleanup_(f) __attribute__((cleanup(f)))
 
+/* What the tool takes: files below SOURCE-DIR, a part of one or all of it,
+ * and data that the manifest carries. It fetches nothing and decodes
+ * nothing, and it takes no data that no hash covers. */
+#define ACCEPT (UAPI16_ACCEPT_FILE | UAPI16_ACCEPT_LITERAL | UAPI16_ACCEPT_RANGE | UAPI16_ACCEPT_CUT)
+
 /* The first name of a file with several, by its token in the manifest. */
 struct link {
         uapi16_inode_token_t token;
         char *name;
+};
+
+/* A file below SOURCE-DIR that holds the data of several files, a pack,
+ * which the tool checked as a whole: the inode, its size and its hash. */
+struct pack {
+        dev_t dev;
+        ino_t ino;
+        uint64_t size;
+        uapi16_sha256_digest_t sha256;
+};
+
+/* What the tool keeps while it reads the manifest. */
+struct assembly {
+        int source_fd;
+        int image_fd;
+        /* The first names of files with several, as struct link. */
+        void *links;
+        /* The packs that were checked, as struct pack. */
+        void *packs;
+        /* Why the last source of a file that the tool takes was refused,
+         * where the file has no source it can take. */
+        uapi16_refused_t refused;
 };
 
 static void closep(int *fd) {
@@ -51,6 +81,18 @@ static void free_link(void *node) {
         free(link);
 }
 
+static int compare_packs(const void *pack, const void *other) {
+        const struct pack *x = pack, *y = other;
+
+        if (x->dev != y->dev)
+                return x->dev < y->dev ? -1 : 1;
+        if (x->ino != y->ino)
+                return x->ino < y->ino ? -1 : 1;
+        if (x->size != y->size)
+                return x->size < y->size ? -1 : 1;
+        return memcmp(&x->sha256, &y->sha256, sizeof(x->sha256));
+}
+
 static int write_all(int fd, const void *data, size_t size) {
         const char *p = data;
 
@@ -67,98 +109,211 @@ static int write_all(int fd, const void *data, size_t size) {
         return 0;
 }
 
-/* Copies the data of `object` from `in`, where it starts at `offset`, to `out`.
- * The check sees every byte before it is written on. */
-static int copy_checked(int in, uint64_t offset, int out,
-                        const uapi16_file_object *object,
-                        uapi16_error **reterr_error) {
-        _cleanup_(uapi16_data_check_freep) uapi16_data_check *check = NULL;
-        static char buffer[1 << 16];
-        uint64_t left = UINT64_MAX;
+/* Fails with -EBADMSG unless the computation `sha256` comes to `expected`. */
+static int check_hash(uapi16_sha256 *sha256, const uapi16_sha256_digest_t *expected) {
+        uapi16_sha256_digest_t digest;
         int r;
 
-        /* Without a size the data reaches to the end of its file. */
-        (void) uapi16_file_object_size(object, &left);
-        r = uapi16_data_check_new(object, &check);
+        r = uapi16_sha256_finish(sha256, &digest);
         if (r < 0)
                 return r;
+        return memcmp(&digest, expected, sizeof(digest)) == 0 ? 0 : -EBADMSG;
+}
 
-        while (left > 0) {
-                size_t want = left < sizeof(buffer)
-                              ? (size_t) left
-                              : sizeof(buffer);
-                ssize_t n = pread(in, buffer, want, (off_t) offset);
+/* Reads the file source `s` from `in` as its plan says, and writes the data
+ * to `out`: the stored bytes from stored_offset on, stored_size of them,
+ * all of which have the hash stored_sha256, and in them the data from
+ * cut_offset on, data_size bytes with the hash data_sha256. A size the
+ * mask does not have reaches to the end of the file. Where the stored
+ * bytes were checked before, `checked`, only the data is read. If this
+ * fails, what `out` got is not the data of the file. */
+static int copy_planned(int in, const uapi16_source_t *s, bool checked, int out) {
+        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *stored = NULL;
+        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *data = NULL;
+        static char buffer[1 << 16];
+        uint64_t at = checked ? s->cut_offset : 0, end = UINT64_MAX, data_end = UINT64_MAX;
+        int r;
+
+        if (s->mask & UAPI16_SOURCE_HAS_STORED_SIZE)
+                end = s->stored_size;
+        if (s->mask & UAPI16_SOURCE_HAS_DATA_SIZE) {
+                if (s->data_size > UINT64_MAX - s->cut_offset)
+                        return -EBADMSG;
+                data_end = s->cut_offset + s->data_size;
+        }
+        if (!checked && (s->mask & UAPI16_SOURCE_HAS_STORED_SHA256)) {
+                r = uapi16_sha256_new(&stored);
+                if (r < 0)
+                        return r;
+        }
+        if (s->mask & UAPI16_SOURCE_HAS_DATA_SHA256) {
+                r = uapi16_sha256_new(&data);
+                if (r < 0)
+                        return r;
+        }
+        /* Past the data, only the hash of the stored bytes needs them. */
+        if (!stored && data_end < end)
+                end = data_end;
+
+        while (at < end) {
+                size_t want = end - at < sizeof(buffer) ? (size_t) (end - at) : sizeof(buffer);
+                ssize_t n = pread(in, buffer, want, (off_t) (s->stored_offset + at));
+                uint64_t from, to;
 
                 if (n < 0 && errno == EINTR)
                         continue;
                 if (n < 0)
                         return -errno;
                 if (n == 0)
-                        break; /* the end of the file: the finish says if
-                                * that is too early */
-                r = uapi16_data_check_update(check, buffer, (size_t) n,
-                                             reterr_error);
-                if (r < 0)
-                        return r;
-                r = write_all(out, buffer, (size_t) n);
-                if (r < 0)
-                        return r;
-                offset += (uint64_t) n;
-                left -= (uint64_t) n;
+                        break;
+                if (stored) {
+                        r = uapi16_sha256_update(stored, buffer, (size_t) n);
+                        if (r < 0)
+                                return r;
+                }
+                /* The part of the data in what was read. */
+                from = s->cut_offset > at ? s->cut_offset : at;
+                to = at + (uint64_t) n;
+                if (to > data_end)
+                        to = data_end;
+                if (from < to) {
+                        if (data) {
+                                r = uapi16_sha256_update(data, buffer + (from - at), (size_t) (to - from));
+                                if (r < 0)
+                                        return r;
+                        }
+                        r = write_all(out, buffer + (from - at), (size_t) (to - from));
+                        if (r < 0)
+                                return r;
+                }
+                at += (uint64_t) n;
         }
 
-        /* The size and the hash the manifest gives for the file. If this
-         * fails, what `out` got is not the data of the file. */
-        return uapi16_data_check_finish(check, NULL, reterr_error);
+        /* A file that ended too early, or that has another hash. */
+        if ((end != UINT64_MAX && at < end) || (data_end != UINT64_MAX && at < data_end))
+                return -EBADMSG;
+        if (stored) {
+                r = check_hash(stored, &s->stored_sha256);
+                if (r < 0)
+                        return r;
+        }
+        return data ? check_hash(data, &s->data_sha256) : 0;
 }
 
-/* Makes the regular file `object` in the image. */
-static int place_file(int image_fd, const uapi16_directory *source,
-                      const uapi16_file_object *object,
-                      uapi16_error **reterr_error) {
+/* Copies the data of the file source `s` to `out`. */
+static int copy_file(struct assembly *a, const uapi16_source_t *s, int out) {
         _cleanup_(closep) int in = -1;
-        _cleanup_(closep) int out = -1;
-        uapi16_data_location_t location;
-        uint64_t offset, mtime;
-        const void *literal;
-        const char *name;
-        uint32_t mode;
-        size_t size;
+        struct open_how how = {
+                .flags = O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC,
+                .resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS,
+        };
+        struct pack key, *pack;
+        struct stat st;
+        uint64_t size;
         int r;
 
-        r = uapi16_file_object_name(object, &name);
-        if (r >= 0)
-                r = uapi16_file_object_data_location(object, &location);
+        /* Below SOURCE-DIR and nowhere else, whatever the name is, and
+         * through no symbolic link: one that someone planted there could
+         * have the tool read what they can't. A FIFO there can't block the
+         * open. */
+        do
+                in = (int) syscall(SYS_openat2, a->source_fd, s->file, &how, sizeof(how));
+        while (in < 0 && (errno == EINTR || errno == EAGAIN));
+        if (in < 0)
+                return -errno;
+
+        /* A regular file that is long enough for the data, and as long as
+         * the manifest says where it says that. */
+        if (fstat(in, &st) < 0)
+                return -errno;
+        if (!S_ISREG(st.st_mode))
+                return -EINVAL;
+        size = (uint64_t) st.st_size;
+        if (s->offset > size)
+                return -EBADMSG;
+        if ((s->mask & UAPI16_SOURCE_HAS_DATA_SIZE) && s->data_size > size - s->offset)
+                return -EBADMSG;
+        if ((s->mask & UAPI16_SOURCE_HAS_ORIGINAL_SIZE) && s->original_size != size)
+                return -EBADMSG;
+
+        /* A source that is cut out of all of a file that only has a hash as
+         * a whole is a part of a pack. The tool checks a pack once, and then
+         * reads only the parts, as it trusts SOURCE-DIR not to change while
+         * it runs. A tool that can't trust that hashes the pack every time,
+         * or copies it first. */
+        if (!(s->flags & UAPI16_SOURCE_CUT) || !(s->mask & UAPI16_SOURCE_HAS_STORED_SHA256))
+                return copy_planned(in, s, false, out);
+        key = (struct pack) {
+                .dev = st.st_dev,
+                .ino = st.st_ino,
+                .size = size,
+                .sha256 = s->stored_sha256,
+        };
+        if (tfind(&key, &a->packs, compare_packs))
+                return copy_planned(in, s, true, out);
+        r = copy_planned(in, s, false, out);
         if (r < 0)
                 return r;
+        pack = malloc(sizeof(*pack));
+        if (!pack)
+                return -ENOMEM;
+        *pack = key;
+        if (!tsearch(pack, &a->packs, compare_packs)) {
+                free(pack);
+                return -ENOMEM;
+        }
+        return 0;
+}
 
-        out = openat(image_fd, name,
+/* Makes the regular file `object` in the image, from the first of its
+ * sources that the tool can take. */
+static int place_file(struct assembly *a, const uapi16_file_object *object, const char *name) {
+        _cleanup_(closep) int out = -1;
+        uapi16_source_t s;
+        uint64_t mtime, start;
+        size_t cursor = 0, length;
+        uint32_t mode;
+        int r;
+
+        /* Sources of kinds the tool doesn't take are passed over. One of a
+         * kind it takes says why the tool can't take it, if it can't, such
+         * as an encoding it doesn't decode. */
+        a->refused = UAPI16_REFUSED_NONE;
+        for (;;) {
+                r = uapi16_file_object_next_source(object, ACCEPT, &cursor, &s, sizeof(s));
+                if (r < 0)
+                        return r;
+                if (r == 0)
+                        return -EOPNOTSUPP;
+                if (s.refused == UAPI16_REFUSED_NONE)
+                        break;
+                a->refused = s.refused;
+        }
+        a->refused = UAPI16_REFUSED_NONE;
+
+        out = openat(a->image_fd, name,
                      O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
                      0600);
         if (out < 0)
                 return -errno;
 
-        switch (location) {
-        case UAPI16_DATA_LOCATION_LITERAL:
-                /* The manifest carries the data, and the reader has checked
-                 * it against the hash. */
-                r = uapi16_file_object_literal(object, &literal, &size);
-                if (r >= 0)
-                        r = write_all(out, literal, size);
-                break;
-        case UAPI16_DATA_LOCATION_EXTERNAL:
-                /* The file is opened below the directory and nowhere else,
-                 * whatever its name is. */
-                r = uapi16_directory_open_data(source, object, &in, &offset,
-                                               reterr_error);
-                if (r >= 0)
-                        r = copy_checked(in, offset, out, object, reterr_error);
-                break;
-        default:
-                /* Data at a URL or in an encoding. */
-                r = -EOPNOTSUPP;
-                break;
-        }
+        if (s.kind == UAPI16_SOURCE_LITERAL) {
+                /* The manifest carries the data, which is in no encoding
+                 * here, and the reader has checked it against the hash of
+                 * the object. Without a size it reaches to the end of the
+                 * literal. */
+                start = s.stored_offset + s.cut_offset;
+                if (start > s.literal_size)
+                        return -EBADMSG;
+                length = s.literal_size - (size_t) start;
+                if (s.mask & UAPI16_SOURCE_HAS_DATA_SIZE) {
+                        if (s.data_size > length)
+                                return -EBADMSG;
+                        length = (size_t) s.data_size;
+                }
+                r = write_all(out, (const char *) s.literal + start, length);
+        } else
+                r = copy_file(a, &s, out);
         if (r < 0)
                 return r;
 
@@ -180,9 +335,7 @@ static int place_file(int image_fd, const uapi16_directory *source,
 }
 
 /* Makes the file `object` in the image. */
-static int place(int image_fd, const uapi16_directory *source, void **links,
-                 const uapi16_file_object *object,
-                 uapi16_error **reterr_error) {
+static int place(struct assembly *a, const uapi16_file_object *object) {
         const void *target;
         char buffer[4096];
         uapi16_inode_token_t token;
@@ -200,20 +353,20 @@ static int place(int image_fd, const uapi16_directory *source, void **links,
         /* -ENODATA says that the file has no other name. */
         if (uapi16_file_object_inode_token(object, &token) >= 0) {
                 struct link key = { .token = token }, *link;
-                void *found = tfind(&key, links, compare_links);
+                void *found = tfind(&key, &a->links, compare_links);
 
                 if (found) {
                         /* A later name of a file that is there already. */
                         link = *(struct link **) found;
-                        return linkat(image_fd, link->name,
-                                      image_fd, name, 0) < 0 ? -errno : 0;
+                        return linkat(a->image_fd, link->name,
+                                      a->image_fd, name, 0) < 0 ? -errno : 0;
                 }
                 link = malloc(sizeof(*link));
                 if (!link)
                         return -ENOMEM;
                 link->token = token;
                 link->name = strdup(name);
-                if (!link->name || !tsearch(link, links, compare_links)) {
+                if (!link->name || !tsearch(link, &a->links, compare_links)) {
                         free_link(link);
                         return -ENOMEM;
                 }
@@ -221,20 +374,20 @@ static int place(int image_fd, const uapi16_directory *source, void **links,
 
         switch (type) {
         case S_IFDIR:
-                return mkdirat(image_fd, name, 0700) < 0 ? -errno : 0;
+                return mkdirat(a->image_fd, name, 0700) < 0 ? -errno : 0;
         case S_IFREG:
-                return place_file(image_fd, source, object, reterr_error);
+                return place_file(a, object, name);
         case S_IFLNK:
-                /* The target is the data of a symbolic link. No NUL ends it.
-                 * -ENODATA says that the manifest does not carry it. */
-                r = uapi16_file_object_literal(object, &target, &size);
+                /* No NUL ends the target. -ENODATA says that the manifest
+                 * does not carry it. */
+                r = uapi16_file_object_symlink_target(object, &target, &size);
                 if (r < 0)
                         return r == -ENODATA ? -EOPNOTSUPP : r;
                 if (size >= sizeof(buffer))
                         return -EOPNOTSUPP;
                 memcpy(buffer, target, size);
                 buffer[size] = 0;
-                return symlinkat(buffer, image_fd, name) < 0 ? -errno : 0;
+                return symlinkat(buffer, a->image_fd, name) < 0 ? -errno : 0;
         default:
                 /* This image holds no device nodes, FIFOs or sockets. */
                 return -EOPNOTSUPP;
@@ -242,15 +395,12 @@ static int place(int image_fd, const uapi16_directory *source, void **links,
 }
 
 int main(int argc, char *argv[]) {
-        /* The directory borrows its descriptor until it is freed. So the
-         * descriptor is declared first, and is closed last. */
         _cleanup_(closep) int source_fd = -1;
         _cleanup_(closep) int image_fd = -1;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
-        _cleanup_(uapi16_directory_freep) uapi16_directory *source = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *error = NULL;
-        void *links = NULL;
+        struct assembly a = { .refused = UAPI16_REFUSED_NONE };
         struct timespec ts;
         uint64_t now;
         int r;
@@ -269,6 +419,8 @@ int main(int argc, char *argv[]) {
                 perror(argv[2]);
                 return 1;
         }
+        a.source_fd = source_fd;
+        a.image_fd = image_fd;
         clock_gettime(CLOCK_REALTIME, &ts);
         now = (uint64_t) ts.tv_sec * 1000000 + (uint64_t) ts.tv_nsec / 1000;
 
@@ -284,11 +436,6 @@ int main(int argc, char *argv[]) {
                                 reader, UAPI16_ORDER_CODEPOINT, &error);
         if (r >= 0)
                 r = uapi16_reader_check_validity(reader, now, &error);
-        /* The files next to the manifest. Without a flag, a name that leads
-         * through a symbolic link fails. */
-        if (r >= 0)
-                r = uapi16_directory_new(source_fd, UAPI16_DIRECTORY_NONE,
-                                         &source, &error);
 
         /* One file object serves the whole loop, as the buffer of getline()
          * does: the first call makes it, and every later call clears it and
@@ -304,7 +451,7 @@ int main(int argc, char *argv[]) {
                  * it, so its directory is there when a file comes. */
                 r = uapi16_file_object_check_validity(o, now, &error);
                 if (r >= 0)
-                        r = place(image_fd, source, &links, o, &error);
+                        r = place(&a, o);
                 if (r < 0 && !error) {
                         const char *name;
 
@@ -312,7 +459,8 @@ int main(int argc, char *argv[]) {
                                 fprintf(stderr, "'%s': ", name);
                 }
         }
-        tdestroy(links, free_link);
+        tdestroy(a.links, free_link);
+        tdestroy(a.packs, free);
 
         /* Signature objects follow the file objects. This tool has no use
          * for them: the next call passes over them, and checks them. */
@@ -321,6 +469,10 @@ int main(int argc, char *argv[]) {
 
         if (r < 0) {
                 fprintf(stderr, "%s", strerror(-r));
+                /* The file has no source the tool can take. */
+                if (a.refused != UAPI16_REFUSED_NONE)
+                        fprintf(stderr, ", the last source it takes is refused: %s",
+                                uapi16_refused_name(a.refused));
                 if (error) {
                         const char *path = uapi16_error_path(error);
                         const char *problem = uapi16_error_problem(error);

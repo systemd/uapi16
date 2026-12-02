@@ -86,11 +86,12 @@ rm "$work/linked" "$work/linked-too"
 # written for a shell to read, with a backslash before a space in a path,
 # so the shell reads it once more here.
 #
-# The test holds a call of the library in its malloc(), see capi.c. With
-# --wrap=malloc the linker gives everything it links into the program the
-# malloc() of the test: the test itself and the static library. The shared
-# library keeps the one of the C library.
-wrap="-Wl,--wrap=malloc"
+# The test holds a call of the library in its malloc(), and looks at what
+# the library frees in its free(), see capi.c. With --wrap=malloc and
+# --wrap=free the linker gives everything it links into the program the
+# malloc() and the free() of the test: the test itself and the static
+# library. The shared library keeps those of the C library.
+wrap="-Wl,--wrap=malloc -Wl,--wrap=free"
 eval "\$cc \$cflags \$warnings -pthread $includes -o \"\$work/capi-shared\" \"\$here/capi.c\" \
 	\$wrap $shared_libs -Xlinker -rpath -Xlinker \"\$libdir\""
 eval "\$cc \$cflags \$warnings -pthread $includes -o \"\$work/capi-static\" \"\$here/capi.c\" \
@@ -129,6 +130,20 @@ lists() {
 	shift
 	names=$(sed -n 's/^.*"name":"\([^"]*\)".*$/\1/p' "$manifest")
 	[ "$names" = "$(printf '%s\n' "$@")" ] || fail "$manifest lists:" $names
+}
+
+# Writes the manifest $1, which declares the code point order, with the
+# records of the file objects $2, $3 and so on.
+manifest() {
+	out=$1
+	shift
+	{
+		printf '\036%s\n' '{"mediaType":"application/vnd.uapi.16.manifest","order":"codepoint"}'
+		for record in "$@"; do
+			printf '\036%s\n' "$record"
+		done
+		printf '\036%s\n' '{"mediaType":"application/vnd.uapi.16.trailer"}'
+	} > "$out"
 }
 
 # A line for every file below the directory $1, in the order of their
@@ -237,12 +252,54 @@ check_build() {
 # assemble makes the tree again from the manifest of build and the files
 # build copied: the data, the names and the links of its files, and the
 # access modes and the modification times of its regular files.
+#
+# It takes the data of a file from a part of another file as well, from a
+# pack that has a hash only as a whole, and from the manifest itself, and
+# passes over the sources it can't take. It refuses a file without a
+# source it can take, a pack with another hash, and a file it would reach
+# through a symbolic link.
 check_assemble() {
 	"$@" "$work/assemble" "$work/build-image" "$work/assemble-image" < "$work/build.manifest" ||
 		fail "assemble exited with $?"
 	[ "$(files "$work/assemble-image")" = "$(files "$work/tree")" ] || fail "assemble-image is not tree"
 	[ "$(attributes "$work/assemble-image")" = "$(attributes "$work/tree")" ] ||
 		fail "the regular files of assemble-image do not have the modes and the times of tree"
+
+	mkdir "$work/packed"
+	printf helloworld > "$work/packed/pack"
+	ln -s pack "$work/packed/link"
+	pack=$(printf helloworld | sha256sum | cut -d ' ' -f 1)
+	llo=$(printf llo | sha256sum | cut -d ' ' -f 1)
+	literal=$(printf literal | sha256sum | cut -d ' ' -f 1)
+	whole="\"file\":\"pack\",\"originalSize\":10,\"originalSha256\":\"$pack\""
+	manifest "$work/packed.manifest" \
+		"{\"name\":\"a\",\"size\":5,\"contents\":[{$whole}]}" \
+		"{\"name\":\"b\",\"size\":5,\"contents\":[{$whole,\"offset\":5}]}" \
+		"{\"name\":\"c\",\"size\":3,\"sha256\":\"$llo\",\"contents\":[{\"file\":\"pack\",\"offset\":2}]}" \
+		"{\"name\":\"d\",\"size\":7,\"sha256\":\"$literal\",\"contents\":[{\"literal\":\"bGl0ZXJhbA==\"}]}" \
+		"{\"name\":\"e\",\"size\":10,\"sha256\":\"$pack\",\"contents\":[{\"url\":\"https://example.com/e\"},{\"file\":\"pack.gz\",\"encoding\":\"gzip\"},{\"file\":\"pack\"}]}" \
+		"{\"name\":\"f\",\"type\":\"lnk\",\"contents\":[{\"literal\":\"YQ==\"}]}"
+	"$@" "$work/assemble" "$work/packed" "$work/packed-image" < "$work/packed.manifest" ||
+		fail "assemble exited with $? for packed.manifest"
+	for file in a:hello b:world c:llo d:literal e:helloworld; do
+		[ "$(cat "$work/packed-image/${file%%:*}")" = "${file#*:}" ] ||
+			fail "packed-image/${file%%:*} does not have the data ${file#*:}"
+	done
+	[ "$(readlink "$work/packed-image/f")" = a ] || fail "packed-image/f does not link to a"
+
+	# Each is a contents object and what assemble says of it.
+	for refused in \
+		"{\"file\":\"pack.gz\",\"encoding\":\"gzip\"}|Operation not supported, the last source it takes is refused: encoding" \
+		"{\"file\":\"pack\",\"originalSize\":10,\"originalSha256\":\"$llo\"}|Bad message" \
+		"{\"file\":\"link\",\"originalSize\":10,\"originalSha256\":\"$pack\"}|Too many levels of symbolic links"; do
+		manifest "$work/refused.manifest" "{\"name\":\"a\",\"size\":5,\"contents\":[${refused%%|*}]}"
+		rm -rf "$work/refused-image"
+		rc=0
+		"$@" "$work/assemble" "$work/packed" "$work/refused-image" < "$work/refused.manifest" \
+			2> "$work/assemble.err" || rc=$?
+		[ "$rc" = 1 ] || fail "assemble exited with $rc for ${refused%%|*}"
+		has_lines "$work/assemble.err" "'a': ${refused#*|}"
+	done
 }
 
 # sorted writes the records of the directories and the regular files of a

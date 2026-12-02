@@ -107,13 +107,6 @@ yet.
   comes from the writer, so that it hashes only what the manifest
   records.
 
-## Data
-
-- Download the data of a file over http and https. Today
-  `FileObject::data_location()` takes no data that has to be fetched
-  from a URL, and an object whose every contents object gives its data
-  that way fails with `UnsupportedData::UrlOrEncoding`.
-
 ## Signatures
 
 - Verify the signatures of a manifest. Today the library reads the
@@ -133,34 +126,6 @@ yet.
   and the data next to it, which its contents objects point at. Today it
   validates a manifest by itself: its form, the order it declares and
   whether it may be used now.
-
-## pathrs
-
-- Dropping pathrs remains an option. When a call of pathrs fails, pathrs
-  looks up the path of the descriptor of the call in /proc for its
-  error, and it panics where it can't: where /proc is missing or is not
-  a procfs, and on a real procfs where no descriptor is left to open
-  /proc with. Both panics are in pathrs 0.2.6, the latest release, and
-  gone from the main branch of libpathrs (8e60d5f "procfs: drop panic in
-  ProcfsBase::into_path", 0ce0614 "*: get rid of silly panics"). Until a
-  release has that, in both cases `PinnedDirectory` panics for a name it
-  can't resolve, and it and the builder panic when they reopen a file on
-  a kernel without `O_EMPTYPATH`. A release of pathrs that returns an
-  error there instead of panicking takes care of this.
-
-- Without pathrs, `PinnedDirectory` resolves a name with `openat2()`,
-  `RESOLVE_IN_ROOT` and `RESOLVE_NO_MAGICLINKS`, plus
-  `RESOLVE_NO_SYMLINKS` unless it follows symbolic links, and tries
-  again on `EAGAIN`. Where the kernel has no `O_EMPTYPATH`, a file is
-  reopened through /proc/thread-self/fd and checked to be the inode of
-  its descriptor once it is open. That fails where /proc is not usable
-  instead of panicking, but unlike pathrs it opens what the link leads
-  to before it checks it. The builder's reopen, its only use of pathrs,
-  changes the same way.
-
-- Still open: where seccomp refuses `openat2()`, a walk of one
-  component at a time with `O_NOFOLLOW` still works, but
-  `follow_symlinks(true)` needs a resolver of our own, or fails there.
 
 ## Maybe
 

@@ -22,10 +22,12 @@
  * What holds for every function:
  *
  * - A function that can fail returns 0, or a negative errno if it fails.
- *   uapi16_reader_next() and uapi16_reader_next_signature() are the one
- *   exception: each returns a uapi16_read_t that says what it read, or a
- *   negative errno. uapi16_error_errno() can't fail and returns an errno
- *   as a positive number.
+ *   The calls that return what they read are the exception:
+ *   uapi16_reader_next() and uapi16_reader_next_signature() return a
+ *   uapi16_read_t, and uapi16_file_object_next_source() returns 1 for a
+ *   source and 0 when there are no more, or each a negative errno.
+ *   uapi16_error_errno() can't fail and returns an errno as a positive
+ *   number.
  *
  * - `reterr_error` is NULL or points to NULL. Unless it is NULL, a call
  *   that fails stores a new error there, which the caller frees with
@@ -44,8 +46,8 @@
  *
  * - Descriptors are borrowed. An object that keeps a descriptor borrows
  *   the caller's until its free function returns, and never closes it: a
- *   reader, a writer, a writer of records and a directory. The caller
- *   keeps the descriptor open until then. A function that makes no object
+ *   reader, a writer and a writer of records. The caller keeps the
+ *   descriptor open until then. A function that makes no object
  *   borrows a descriptor for the call. A call that fails to make its
  *   object leaves the descriptor with the caller. Where the name of
  *   uapi16_manifest_writer_create_at() has several components, the
@@ -67,7 +69,7 @@
  *
  * - The numbers of an enum never change and new ones are only added, so a
  *   switch over one needs a default case. A set of flags has a type of its
- *   own: uapi16_add_flags_t and uapi16_directory_flags_t.
+ *   own: uapi16_add_flags_t and uapi16_accept_flags_t.
  *   uapi16_name_order_t is the one signed enum: it is 64 bits wide like
  *   the others, and its numbers are -1, 0 and 1.
  *
@@ -87,12 +89,13 @@
  *
  * - A call that is not valid fails with -EINVAL: one with an object, a set
  *   or a string that is NULL, with no place for what it stores, with a
- *   `reterr_error` that points to anything but NULL, or with a flag or an
- *   order that is unknown. A string that is NULL is valid where a call
+ *   `reterr_error` that points to anything but NULL, with a flag or an
+ *   order that is unknown, or with the size of a struct below that of its
+ *   first version. A string that is NULL is valid where a call
  *   says what NULL does: the file and the encoding of a contents object. A
  *   place that is NULL is valid for a report, which the caller does not
- *   want then, and for the size uapi16_data_check_finish() stores. If
- *   memory runs out or the library panics, the process aborts.
+ *   want then. If memory runs out or the library panics, the process
+ *   aborts.
  *
  * - A call is checked in this order: what it is given first, which fails
  *   with -EINVAL, -E2BIG or -EBADF, then the process it is made in, which
@@ -136,21 +139,24 @@
  *   copy_struct_to_user() with the set's own size. They copy what fits,
  *   clear the rest of the set, drop what doesn't fit, and return 0.
  *
+ * - A struct that only the library fills, uapi16_source_t, carries no size.
+ *   The caller passes sizeof() of it to the call, as clone3() and openat2()
+ *   take theirs, and the call fills it as copy_struct_to_user() does: what
+ *   fits, with the bit of each field it filled in, and the rest cleared.
+ *
  * - A getter of a field that an object does not have fails with -ENODATA
  *   and stores nothing.
  *
  * - A setter that is called again with the same arguments changes nothing
  *   more, and returns what it returned before.
  *
- * - A file object that no thread changes can be read from any thread, and
- *   several threads can open files from one uapi16_directory at the same
- *   time.
+ * - A file object that no thread changes can be read from any thread.
  *
  * - A reader that failed to read an object or a writer that failed to
- *   write a record, and a writer, a computation and a check that are
- *   finished, take nothing more: a later call that gives them more fails
- *   with -ESTALE. A finish that comes again returns what the first one
- *   returned, and writes nothing.
+ *   write a record, and a writer and a computation that are finished, take
+ *   nothing more: a later call that gives them more fails with -ESTALE. A
+ *   finish that comes again returns what the first one returned, and
+ *   writes nothing.
  */
 
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || \
@@ -170,7 +176,7 @@
 
 /**
  * The most contents objects a writer takes for a file object, see
- * uapi16_file_object_set_contents().
+ * uapi16_file_object_add_contents().
  */
 #define UAPI16_CONTENTS_MAX 256
 
@@ -480,8 +486,7 @@ enum uapi16_error_kind_t
          */
         UAPI16_ERROR_NOT_DIRECTORY = 7,
         /**
-         * A feature that was asked for can't be read here, or the data of a
-         * file object is not data the library takes. EOPNOTSUPP.
+         * A feature that was asked for can't be read here. EOPNOTSUPP.
          */
         UAPI16_ERROR_UNSUPPORTED = 8,
         /**
@@ -510,13 +515,12 @@ enum uapi16_error_kind_t
          */
         UAPI16_ERROR_TOO_LARGE = 12,
         /**
-         * The object takes nothing more: a writer, a computation or a check
-         * that is finished, a writer that failed to write a record, or a
-         * reader that failed to read an object. ESTALE. A finish that comes
-         * again is no such call: it returns what the first one returned. A
-         * call is checked for what it is given first and for its process
-         * next, so one that is UAPI16_ERROR_INVALID_ARGUMENT is that on such
-         * an object as well.
+         * The object takes nothing more: a writer or a computation that is
+         * finished, a writer that failed to write a record, or a reader that
+         * failed to read an object. ESTALE. A finish that comes again is no
+         * such call: it returns what the first one returned. A call is checked
+         * for what it is given first and for its process next, so one that is
+         * UAPI16_ERROR_INVALID_ARGUMENT is that on such an object as well.
          */
         UAPI16_ERROR_ENDED = 13,
         /**
@@ -526,25 +530,6 @@ enum uapi16_error_kind_t
          * EBADMSG.
          */
         UAPI16_ERROR_MANIFEST = 14,
-        /**
-         * The file a manifest has the data of a file object in is not there.
-         * ENOENT.
-         */
-        UAPI16_ERROR_SOURCE_MISSING = 15,
-        /**
-         * The file a manifest has the data of a file object in is not a regular
-         * file. EINVAL.
-         */
-        UAPI16_ERROR_SOURCE_NOT_REGULAR = 16,
-        /**
-         * The data of a file is not as many bytes as the manifest says, or its
-         * file is too short for it. EBADMSG.
-         */
-        UAPI16_ERROR_SIZE_MISMATCH = 17,
-        /**
-         * The data of a file does not have the hash the manifest says. EBADMSG.
-         */
-        UAPI16_ERROR_HASH_MISMATCH = 18,
         /**
          * A file object or a manifest is revoked. EKEYREVOKED.
          */
@@ -722,67 +707,284 @@ typedef uint64_t uapi16_read_t;
 #endif // __cplusplus
 
 /**
- * Where the data of a file object is, as uapi16_file_object_data_location()
- * finds it.
+ * Where a source has its data, see uapi16_source_t. Enums only grow, so
+ * a switch over one needs a default case.
  */
-enum uapi16_data_location_t
+enum uapi16_source_kind_t
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
   : uint64_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
         /**
-         * Nowhere: the object has no data.
+         * A file below the directory of the manifest.
          */
-        UAPI16_DATA_LOCATION_NONE = 0,
+        UAPI16_SOURCE_FILE = 0,
         /**
-         * In the manifest itself. uapi16_file_object_literal() gives it.
+         * A URL, an absolute URI, which the caller fetches.
          */
-        UAPI16_DATA_LOCATION_LITERAL = 1,
+        UAPI16_SOURCE_URL = 1,
         /**
-         * In a file next to the manifest. uapi16_directory_open_data() opens
-         * it.
+         * Bytes that the manifest carries.
          */
-        UAPI16_DATA_LOCATION_EXTERNAL = 2,
-        /**
-         * At a URL or in an encoding. The library neither fetches nor decodes
-         * data.
-         */
-        UAPI16_DATA_LOCATION_UNSUPPORTED = 3,
+        UAPI16_SOURCE_LITERAL = 2,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
-typedef enum uapi16_data_location_t uapi16_data_location_t;
+typedef enum uapi16_source_kind_t uapi16_source_kind_t;
 #else
-typedef uint64_t uapi16_data_location_t;
+typedef uint64_t uapi16_source_kind_t;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
 /**
- * A flag of uapi16_directory_new(). A set of them is a
- * uapi16_directory_flags_t.
+ * A flag of uapi16_source_t.flags.
  */
-enum uapi16_directory_flag_t
+enum uapi16_source_flag_t
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
   : uint64_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
         /**
-         * No flag.
+         * No contents object: the source a regular file without any has, the
+         * file of the object's own name.
          */
-        UAPI16_DIRECTORY_NONE = 0,
+        UAPI16_SOURCE_IMPLIED = (1 << 0),
         /**
-         * Follow symbolic links below the directory, resolved as if the
-         * directory were the root: a link that points out of the directory
-         * leads to what has that path inside it instead. Without this flag a
-         * name that leads through a symbolic link fails with ELOOP.
+         * The data is known to be a part of the stored bytes: read just
+         * [stored_offset, stored_offset + stored_size).
          */
-        UAPI16_DIRECTORY_FOLLOW_SYMLINKS = (1 << 0),
+        UAPI16_SOURCE_RANGE = (1 << 1),
+        /**
+         * The data is known to be a part of the source: read all of it, check
+         * it, decode it if it is encoded, and cut out
+         * [cut_offset, cut_offset + data_size).
+         */
+        UAPI16_SOURCE_CUT = (1 << 2),
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
-typedef enum uapi16_directory_flag_t uapi16_directory_flag_t;
+typedef enum uapi16_source_flag_t uapi16_source_flag_t;
 #else
-typedef uint64_t uapi16_directory_flag_t;
+typedef uint64_t uapi16_source_flag_t;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * A bit of uapi16_source_t.mask: a field the library filled in. A field
+ * without a bit is always filled in.
+ */
+enum uapi16_source_has_t
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint64_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+        /**
+         * `file`.
+         */
+        UAPI16_SOURCE_HAS_FILE = (1 << 0),
+        /**
+         * `url` and `http_headers`.
+         */
+        UAPI16_SOURCE_HAS_URL = (1 << 1),
+        /**
+         * `literal` and `literal_size`.
+         */
+        UAPI16_SOURCE_HAS_LITERAL = (1 << 2),
+        /**
+         * `encoding`.
+         */
+        UAPI16_SOURCE_HAS_ENCODING = (1 << 3),
+        /**
+         * `encoded_size`.
+         */
+        UAPI16_SOURCE_HAS_ENCODED_SIZE = (1 << 4),
+        /**
+         * `encoded_sha256`.
+         */
+        UAPI16_SOURCE_HAS_ENCODED_SHA256 = (1 << 5),
+        /**
+         * `original_size`.
+         */
+        UAPI16_SOURCE_HAS_ORIGINAL_SIZE = (1 << 6),
+        /**
+         * `original_sha256`.
+         */
+        UAPI16_SOURCE_HAS_ORIGINAL_SHA256 = (1 << 7),
+        /**
+         * `stored_size`. Without it the stored range reaches to the end.
+         */
+        UAPI16_SOURCE_HAS_STORED_SIZE = (1 << 8),
+        /**
+         * `stored_sha256`.
+         */
+        UAPI16_SOURCE_HAS_STORED_SHA256 = (1 << 9),
+        /**
+         * `decoded_size`.
+         */
+        UAPI16_SOURCE_HAS_DECODED_SIZE = (1 << 10),
+        /**
+         * `decoded_sha256`.
+         */
+        UAPI16_SOURCE_HAS_DECODED_SHA256 = (1 << 11),
+        /**
+         * `data_size`. Without it the data reaches to the end.
+         */
+        UAPI16_SOURCE_HAS_DATA_SIZE = (1 << 12),
+        /**
+         * `data_sha256`.
+         */
+        UAPI16_SOURCE_HAS_DATA_SHA256 = (1 << 13),
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum uapi16_source_has_t uapi16_source_has_t;
+#else
+typedef uint64_t uapi16_source_has_t;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Why the caller can't take a source, as uapi16_source_t.refused has it:
+ * the first of these that applies. uapi16_refused_name() names each.
+ */
+enum uapi16_refused_t
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint64_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+        /**
+         * The caller can take it.
+         */
+        UAPI16_REFUSED_NONE = 0,
+        /**
+         * `url` is neither an http nor an https URL, and UAPI16_ACCEPT_URL_OTHER
+         * is not in `accept`.
+         */
+        UAPI16_REFUSED_URL_SCHEME = 1,
+        /**
+         * `encoding` is identity, which stands for none. The specification
+         * has consumers refuse it.
+         */
+        UAPI16_REFUSED_IDENTITY_ENCODING = 2,
+        /**
+         * A contents object that names no place on the root: the object's own
+         * name is that of the directory of the manifest, which is no file.
+         */
+        UAPI16_REFUSED_NO_FILE = 3,
+        /**
+         * The bit of the content coding is not in `accept`, or it has none and
+         * UAPI16_ACCEPT_ENCODING_OTHER is not.
+         */
+        UAPI16_REFUSED_ENCODING = 4,
+        /**
+         * The HTTP header fields have one that the HTTP client sets itself,
+         * such as Host or Range, whatever its case.
+         */
+        UAPI16_REFUSED_CLIENT_HEADER_FIELD = 5,
+        /**
+         * No hash covers the data, and UAPI16_ACCEPT_UNVERIFIED is not in
+         * `accept`. The manifest covers a literal.
+         */
+        UAPI16_REFUSED_UNVERIFIABLE = 6,
+        /**
+         * The plan has UAPI16_SOURCE_RANGE and `accept` lacks
+         * UAPI16_ACCEPT_RANGE, or it has UAPI16_SOURCE_CUT and `accept` lacks
+         * UAPI16_ACCEPT_CUT. A literal never needs UAPI16_ACCEPT_RANGE.
+         */
+        UAPI16_REFUSED_PART = 7,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum uapi16_refused_t uapi16_refused_t;
+#else
+typedef uint64_t uapi16_refused_t;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * What a caller can take of the sources of a file object. The bits of the
+ * kinds select the sources uapi16_file_object_next_source() hands out, and
+ * the rest judge them. A caller can refuse more on its own, but it waives
+ * a refusal of the library only with a bit here: UAPI16_ACCEPT_URL_OTHER,
+ * UAPI16_ACCEPT_ENCODING_OTHER, UAPI16_ACCEPT_UNVERIFIED,
+ * UAPI16_ACCEPT_RANGE or UAPI16_ACCEPT_CUT. A set of them is a
+ * uapi16_accept_flags_t.
+ */
+enum uapi16_accept_flag_t
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint64_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+        /**
+         * Sources that are files below the directory of the manifest.
+         */
+        UAPI16_ACCEPT_FILE = (1 << 0),
+        /**
+         * Sources at a URL, which the caller fetches.
+         */
+        UAPI16_ACCEPT_URL = (1 << 1),
+        /**
+         * Sources that the manifest carries.
+         */
+        UAPI16_ACCEPT_LITERAL = (1 << 2),
+        /**
+         * Sources that no hash covers.
+         */
+        UAPI16_ACCEPT_UNVERIFIED = (1 << 3),
+        /**
+         * The caller can read a range of the stored bytes: pread(), an HTTP
+         * range request. Literals never need it.
+         */
+        UAPI16_ACCEPT_RANGE = (1 << 4),
+        /**
+         * The caller can read all of a source, check it, decode it, and cut
+         * the data out.
+         */
+        UAPI16_ACCEPT_CUT = (1 << 5),
+        /**
+         * URLs of other schemes than http and https. The caller vets them.
+         */
+        UAPI16_ACCEPT_URL_OTHER = (1 << 6),
+        /**
+         * Content codings that have no bit here. The caller vets their names.
+         */
+        UAPI16_ACCEPT_ENCODING_OTHER = (1 << 7),
+        /**
+         * The content coding gzip, which the caller decodes. Bit 16 and up are
+         * content codings by their names in the IANA registry, which
+         * uapi16_accept_encoding() gives.
+         */
+        UAPI16_ACCEPT_GZIP = (1 << 16),
+        /**
+         * The content coding deflate.
+         */
+        UAPI16_ACCEPT_DEFLATE = (1 << 17),
+        /**
+         * The content coding br.
+         */
+        UAPI16_ACCEPT_BR = (1 << 18),
+        /**
+         * The content coding zstd.
+         */
+        UAPI16_ACCEPT_ZSTD = (1 << 19),
+        /**
+         * The content coding compress.
+         */
+        UAPI16_ACCEPT_COMPRESS = (1 << 20),
+        /**
+         * The content coding dcb.
+         */
+        UAPI16_ACCEPT_DCB = (1 << 21),
+        /**
+         * The content coding dcz.
+         */
+        UAPI16_ACCEPT_DCZ = (1 << 22),
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum uapi16_accept_flag_t uapi16_accept_flag_t;
+#else
+typedef uint64_t uapi16_accept_flag_t;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -814,24 +1016,6 @@ typedef uint64_t uapi16_directory_flag_t;
 typedef struct uapi16_contents_object uapi16_contents_object;
 
 /**
- * Holds the data of a file object against the size and the hash the
- * object gives, as the data passes. Made by uapi16_data_check_new(), and
- * freed by uapi16_data_check_free().
- */
-typedef struct uapi16_data_check uapi16_data_check;
-
-/**
- * The directory the files of a manifest are taken from: the one the
- * manifest is in, or one the caller chose instead. Made by
- * uapi16_directory_new(), and freed by uapi16_directory_free().
- *
- * The directory is never looked up again, and nothing resolves to
- * anything outside it. Several threads can open files from one directory
- * at the same time.
- */
-typedef struct uapi16_directory uapi16_directory;
-
-/**
  * Why a call failed. A call that fails stores one where its `reterr_error`
  * points to, unless `reterr_error` is NULL, and uapi16_error_free() frees it.
  * `reterr_error` has to point to NULL: a call that finds anything else there,
@@ -859,8 +1043,8 @@ typedef struct uapi16_error uapi16_error;
  * and extended attributes there are none of, where the features of the
  * manifest say so. A writer leaves these out again.
  *
- * The object keeps a copy of every string, of all bytes and of every
- * contents object it is given.
+ * The object keeps a copy of every string and of all bytes it is given,
+ * and takes the contents objects it is given.
  */
 typedef struct uapi16_file_object uapi16_file_object;
 
@@ -1034,17 +1218,204 @@ typedef struct {
 } uapi16_flags_t;
 
 /**
- * A UUID, as the fs-uuid field carries one.
+ * A set of uapi16_accept_flag_t: their bitwise OR.
  */
-typedef union {
-        uint8_t bytes[UAPI16_UUID_SIZE];
-        uint64_t qwords[UAPI16_UUID_QWORDS];
-} uapi16_uuid_t;
+typedef uint64_t uapi16_accept_flags_t;
+
+/**
+ * One place the data of a file object can be taken from, as
+ * uapi16_file_object_next_source() hands it out: a contents object, or
+ * for a regular file without any, the file of its own name, which the
+ * specification implies. It says where the data is, how it is stored, and
+ * the plan to take it: read [stored_offset, stored_offset + stored_size)
+ * and check it against stored_sha256, decode it where the source has an
+ * encoding and check all of that against decoded_size and decoded_sha256,
+ * take [cut_offset, cut_offset + data_size) of it and check that against
+ * data_sha256. A size the mask doesn't have reaches to the end, and a hash
+ * it doesn't have checks nothing. Each hash is in the plan once, so a
+ * caller that checks each one it has checks nothing twice.
+ *
+ * | Source | Read | stored_sha256 | Decode | Cut | data_sha256 | Flag |
+ * |---|---|---|---|---|---|---|
+ * | encoded | all of it | encodedSha256 | yes | the data | the object's | CUT |
+ * | unencoded, with a hash of the object, or a literal | the data | the hash of all of it where the data is all of it, else the object's | no | none | the object's, unless stored_sha256 is it | RANGE |
+ * | unencoded, without, with a hash of all of it | all of it | originalSha256 | no | the data | none | CUT |
+ * | unencoded, without any hash | the data | none | no | none | none | RANGE |
+ *
+ * decoded_size and decoded_sha256 are originalSize and originalSha256 of
+ * an encoded source, the hash where it is not that of the data, and none
+ * for any other one. The data starts at `offset` in the decoded source,
+ * which is stored_offset + cut_offset, and is data_size long. A
+ * consumer that hands the work to systemd-pull passes those as
+ * --source-offset and --source-size.
+ *
+ * UAPI16_SOURCE_RANGE is set where the data is known to be a part of the
+ * stored bytes: it starts past 0, or the size of all of them is known and
+ * larger. A plan without it reads the stored bytes from their start, as
+ * many as stored_size says, and stored_sha256 finds more where the mask
+ * has it. UAPI16_SOURCE_CUT is set where the plan reads all of the source
+ * and the data is not known to be all of what that gives: it starts past
+ * 0, or it has a size and all of it has none or another one. Where
+ * data_sha256 checks the data, UAPI16_SOURCE_CUT is set only where the
+ * data is known to be a part, as UAPI16_SOURCE_RANGE is: a caller that
+ * does not cut keeps all of what it read and decoded, and data_sha256
+ * finds more. Without it, a caller that does not cut would keep more than
+ * the data and nothing would find it, so the source is refused to it with
+ * UAPI16_REFUSED_PART.
+ *
+ * The reader checks a literal as far as it can without decoding it: the
+ * stored bytes against encodedSize and encodedSha256, and those of one
+ * without an encoding against originalSize and originalSha256 as well,
+ * and against the hash of the object the data in it, from the offset on,
+ * as long as the object is. So a caller does not hash a literal without an
+ * encoding again. One that decodes a literal checks what that gives
+ * against decoded_size, decoded_sha256 and data_sha256 itself, as it does
+ * for every source with an encoding.
+ *
+ * The caller opens a file source below the directory of the manifest
+ * itself, and nowhere else: with openat2() and RESOLVE_BENEATH,
+ * RESOLVE_NO_SYMLINKS and RESOLVE_NO_MAGICLINKS, and with O_RDONLY,
+ * O_NONBLOCK, O_NOCTTY and O_CLOEXEC, so that a FIFO there can't block the
+ * open. A symbolic link planted in the directory could otherwise make a
+ * privileged copy read what the planter can't. Then fstat() says whether
+ * it is a regular file of a size that fits: for an unencoded source at
+ * least offset + data_size long, and original_size long where the mask
+ * has that, and for an encoded one encoded_size long where the mask has
+ * that.
+ *
+ * The strings, the literal and the header fields belong to the object.
+ * They live until its contents objects or its name are set again, a
+ * reader fills it again, or it is freed. The hashes are values. The copy
+ * of the value of a header field that the object keeps is overwritten
+ * with zeroes when it goes, as it can carry a credential, see
+ * uapi16_http_header_t.
+ *
+ * New fields go at the end, each with a new UAPI16_SOURCE_HAS_* bit. The
+ * caller passes the size of its struct to the call that fills it, and
+ * tests the bit of a field, never its value.
+ */
+typedef struct {
+        /**
+         * UAPI16_SOURCE_HAS_* of the fields the library filled in.
+         */
+        uint64_t mask;
+        /**
+         * Always: the number of its contents object, counting from 0, and 0
+         * for the implied source.
+         */
+        size_t index;
+        /**
+         * Always: a uapi16_source_kind_t.
+         */
+        uapi16_source_kind_t kind;
+        /**
+         * Always: UAPI16_SOURCE_IMPLIED, UAPI16_SOURCE_RANGE and
+         * UAPI16_SOURCE_CUT.
+         */
+        uint64_t flags;
+        /**
+         * Always: why the caller can't take it, or UAPI16_REFUSED_NONE.
+         */
+        uapi16_refused_t refused;
+        /**
+         * UAPI16_SOURCE_HAS_FILE: the path of the file of a source of
+         * UAPI16_SOURCE_FILE, relative to the directory of the manifest. It
+         * is UTF-8 without a NUL or another control character, at most 4095
+         * bytes long, and none of its components is "", "." or "..".
+         */
+        const char *file;
+        /**
+         * UAPI16_SOURCE_HAS_URL: the URL of a source of UAPI16_SOURCE_URL, an
+         * absolute URI of any scheme.
+         */
+        const char *url;
+        /**
+         * UAPI16_SOURCE_HAS_URL: how many header fields the HTTP requests for
+         * the data have, see uapi16_file_object_source_http_header().
+         */
+        size_t http_headers;
+        /**
+         * UAPI16_SOURCE_HAS_LITERAL: the bytes of a source of
+         * UAPI16_SOURCE_LITERAL, as they are stored.
+         */
+        const void *literal;
+        /**
+         * UAPI16_SOURCE_HAS_LITERAL: how many there are.
+         */
+        size_t literal_size;
+        /**
+         * UAPI16_SOURCE_HAS_ENCODING: the HTTP content coding the data is
+         * stored in.
+         */
+        const char *encoding;
+        /**
+         * UAPI16_SOURCE_HAS_ENCODED_SIZE: the size of all of it as it is
+         * stored.
+         */
+        uint64_t encoded_size;
+        /**
+         * UAPI16_SOURCE_HAS_ENCODED_SHA256: the hash of that.
+         */
+        uapi16_sha256_digest_t encoded_sha256;
+        /**
+         * UAPI16_SOURCE_HAS_ORIGINAL_SIZE: the size of all of the decoded
+         * data, of which the data of the file object can be a part.
+         */
+        uint64_t original_size;
+        /**
+         * UAPI16_SOURCE_HAS_ORIGINAL_SHA256: the hash of that.
+         */
+        uapi16_sha256_digest_t original_sha256;
+        /**
+         * Always: where the data starts in the decoded source, and so in the
+         * file of an unencoded one.
+         */
+        uint64_t offset;
+        /**
+         * Always: where the bytes to read start in the stored bytes.
+         */
+        uint64_t stored_offset;
+        /**
+         * UAPI16_SOURCE_HAS_STORED_SIZE: how many there are.
+         */
+        uint64_t stored_size;
+        /**
+         * UAPI16_SOURCE_HAS_STORED_SHA256: the hash of exactly those bytes.
+         */
+        uapi16_sha256_digest_t stored_sha256;
+        /**
+         * UAPI16_SOURCE_HAS_DECODED_SIZE: the size of all of the decoded
+         * bytes, of an encoded source only.
+         */
+        uint64_t decoded_size;
+        /**
+         * UAPI16_SOURCE_HAS_DECODED_SHA256: their hash, of an encoded source
+         * only.
+         */
+        uapi16_sha256_digest_t decoded_sha256;
+        /**
+         * Always: where the data starts in what was read and decoded.
+         */
+        uint64_t cut_offset;
+        /**
+         * UAPI16_SOURCE_HAS_DATA_SIZE: how long the data is.
+         */
+        uint64_t data_size;
+        /**
+         * UAPI16_SOURCE_HAS_DATA_SHA256: the hash of the data.
+         */
+        uapi16_sha256_digest_t data_sha256;
+} uapi16_source_t;
 
 /**
  * A header field of the HTTP requests for the data at the URL of a
  * contents object, as uapi16_contents_object_http_header() hands it out.
- * The strings belong to the contents object.
+ * The strings belong to the contents object. A value can carry a
+ * credential, so the library overwrites the copies an object keeps with
+ * zeroes before it frees them. Copies elsewhere are not overwritten:
+ * those of the caller, those in the buffers a reader reads a manifest
+ * into and in those of its JSON parser, what a writer writes, and the
+ * records a manifest writer sorts.
  */
 typedef struct {
         /**
@@ -1058,9 +1429,12 @@ typedef struct {
 } uapi16_http_header_t;
 
 /**
- * A set of uapi16_directory_flag_t: their bitwise OR.
+ * A UUID, as the fs-uuid field carries one.
  */
-typedef uint64_t uapi16_directory_flags_t;
+typedef union {
+        uint8_t bytes[UAPI16_UUID_SIZE];
+        uint64_t qwords[UAPI16_UUID_QWORDS];
+} uapi16_uuid_t;
 
 /**
  * The number that is no token, see uapi16_file_object_set_inode_token().
@@ -1150,6 +1524,14 @@ uapi16_manifest_options *uapi16_manifest_options_free(uapi16_manifest_options *o
  * Where the features record UAPI16_FEATURE_FLAG_HIDDEN,
  * UAPI16_FEATURE_FLAG_SYSTEM or UAPI16_FEATURE_FLAG_ARCHIVE, a tree on a
  * file system without DOS attributes fails before anything is read.
+ *
+ * A regular file whose data is hashed, or that is opened for its inode
+ * flags or its DOS attributes, is opened again through its handle: with
+ * O_EMPTYPATH where the kernel has it, and through the link /proc has for
+ * the handle where it does not, which has to lead to the file. Without
+ * either, the walk fails at the file with UAPI16_ERROR_IO and ENOSYS. A
+ * directory is opened by its name, and `top_fd` as "." in itself, which
+ * takes no /proc.
  *
  * The data of a regular file of more than 1 TiB is not hashed. Where the
  * manifest records hashes, or hard links and the file has more than one
@@ -1948,33 +2330,114 @@ int uapi16_file_object_dos_attributes(const uapi16_file_object *object,
 /**
  * Sets the target of a symbolic link: the `size` bytes at `target`, which
  * need not be UTF-8 and which no NUL ends. The manifest carries the target
- * itself. On a regular file they are the data of the file, which the
- * manifest carries the same way. The object has one contents object then,
- * with the bytes as its literal, in place of those it had.
+ * itself. The object gets one contents object with the bytes as its
+ * literal, in place of those it had, and what follows from it is filled
+ * in, such as the size. An object that is no symbolic link fails with
+ * -EINVAL: the data that a manifest carries for a regular file is a
+ * contents object like any other, see uapi16_contents_object_set_literal()
+ * and uapi16_file_object_add_contents().
  */
 UAPI16_NODISCARD
-int uapi16_file_object_set_target(uapi16_file_object *object,
-                                  const void *target,
-                                  size_t size);
+int uapi16_file_object_set_symlink_target(uapi16_file_object *object,
+                                          const void *target,
+                                          size_t size);
 
 /**
- * Sets where the data of the file can be taken from: the `count` contents
- * objects at `contents`, in their order, in place of those the object had.
- * A consumer takes the data from one it can use, and
- * uapi16_file_object_data_location() says which one this library takes.
- * The call does not change them, and the object keeps a copy of each, so
- * they can be changed or freed after it. A `count` of 0 takes them all
- * away, and `contents` is not read then. A writer takes
- * UAPI16_CONTENTS_MAX of them at most.
- * Without contents objects, the data of a regular file is in the file of
- * its own name next to the manifest. What follows from them is filled in
- * as a reader fills it in, such as the size of the data where a contents
- * object gives the size of all of it.
+ * Stores the target of a symbolic link in `ret_target`, and its size in
+ * `ret_size`: the literal the manifest carries for it, whole and as it is
+ * stored, the first there is. No NUL ends the bytes. -ENODATA for an
+ * object that is no symbolic link, and for one whose target the manifest
+ * doesn't carry that way: in an encoding, as a part of a literal, or in a
+ * file, or a literal of another size than the object gives. The bytes
+ * belong to the object.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_set_contents(uapi16_file_object *object,
-                                    uapi16_contents_object *const *contents,
-                                    size_t count);
+int uapi16_file_object_symlink_target(const uapi16_file_object *object,
+                                      const void **ret_target,
+                                      size_t *ret_size);
+
+/**
+ * Hands out the sources of `object` in the order of the manifest: stores
+ * in `ret_source` the first source at `*cursor` or after it whose kind is
+ * in `accept`, with `refused` judged by the rest of `accept`, and moves
+ * `*cursor` past it. Returns 1 where it stored one, and 0 where there are
+ * no more, as uapi16_reader_next() returns what it read. It stores nothing
+ * then. A caller starts with a cursor of 0. The cursor is no number of a
+ * source: uapi16_source_t.index has that. Sources of other kinds are
+ * passed over without a word, and a bit of `accept` that is no
+ * uapi16_accept_flag_t fails with -EINVAL.
+ *
+ * `size` is sizeof(*ret_source) as the caller has it, as clone3() and
+ * openat2() take the size of their struct, so the struct needs no
+ * initializer. The library writes what fits and never more, clears the
+ * rest, and sets the bits of `mask` only of the fields that fit, as
+ * copy_struct_to_user() does. A size below that of the first
+ * uapi16_source_t fails with -EINVAL. The cursor is none of the `size`
+ * bytes of `*ret_source`.
+ *
+ * Whether the object may be used now is not judged here: a caller checks
+ * it with uapi16_file_object_check_validity().
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_next_source(const uapi16_file_object *object,
+                                   uapi16_accept_flags_t accept,
+                                   size_t *cursor,
+                                   uapi16_source_t *ret_source,
+                                   size_t size);
+
+/**
+ * Stores in `ret_http_header` header field number `header`, counting from
+ * 0 in their order, of the URL of source number `index` of `object`, which
+ * is uapi16_source_t.index. An `index` that is no source and a `header`
+ * that is not below uapi16_source_t.http_headers fail with -EINVAL. The
+ * strings belong to the object, as those of a uapi16_source_t do, and the
+ * value is overwritten with zeroes when it goes.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_source_http_header(const uapi16_file_object *object,
+                                          size_t index,
+                                          size_t header,
+                                          uapi16_http_header_t *ret_http_header);
+
+/**
+ * Stores in `ret_accept` the bit of the content coding `name`, whatever
+ * the case of the name, as HTTP has it. -ENODATA for a name without a
+ * bit, which only UAPI16_ACCEPT_ENCODING_OTHER takes.
+ */
+UAPI16_NODISCARD int uapi16_accept_encoding(const char *name, uapi16_accept_flags_t *ret_accept);
+
+/**
+ * The name of the refusal `refused`, such as "unverifiable", which never
+ * changes: "none" for UAPI16_REFUSED_NONE, and "unknown" for a number that
+ * is no uapi16_refused_t of this library. Never NULL. The string is a
+ * constant.
+ */
+const char *uapi16_refused_name(uapi16_refused_t refused);
+
+/**
+ * Takes all the contents objects of `object` away, as
+ * uapi16_contents_object_set_http_headers() takes all header fields away.
+ * A regular file then has its data in the file of its own name next to
+ * the manifest again, as the specification implies. What a reader filled
+ * in from them goes with them. uapi16_file_object_add_contents() adds
+ * contents objects, one at a time.
+ */
+UAPI16_NODISCARD int uapi16_file_object_set_contents(uapi16_file_object *object);
+
+/**
+ * Adds the contents object `*contents` after the contents objects of
+ * `object`, as one more place the data of the file can be taken from, and
+ * takes it: the file object frees it, and `*contents` is NULL after the
+ * call, as the add_contents() of the Rust API moves what it is given.
+ * Where the call fails, nothing changes, and the caller keeps the contents
+ * object. What follows from the contents objects is filled in as a reader
+ * fills it in, such as the size of the data where a contents object gives
+ * the size of all of it. A writer takes UAPI16_CONTENTS_MAX of them at
+ * most.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_add_contents(uapi16_file_object *object,
+                                    uapi16_contents_object **contents);
 
 /**
  * Stores in `ret_count` how many contents objects the object has. A regular
@@ -1995,31 +2458,6 @@ UAPI16_NODISCARD
 int uapi16_file_object_contents_object(const uapi16_file_object *object,
                                        size_t index,
                                        uapi16_contents_object **ret_contents);
-
-/**
- * Stores in `ret_data_location` where the data of the file is: the bytes of a
- * regular file or the target of a symbolic link. Only a contents object
- * without an encoding and without a URL counts. Of those, the first with a
- * literal is taken, wherever it is, and otherwise the first that names a file
- * next to the manifest, or no place, which is the file of the object's own
- * name. A regular file without contents objects has its data in the file of
- * its own name. UAPI16_DATA_LOCATION_NONE for an object without data.
- */
-UAPI16_NODISCARD
-int uapi16_file_object_data_location(const uapi16_file_object *object,
-                                     uapi16_data_location_t *ret_data_location);
-
-/**
- * Stores the data of the file in `ret_literal` where the manifest carries it
- * itself, such as the target of a symbolic link, and its size in
- * `ret_size`. Where the object gives a size, the data is that many bytes.
- * No NUL ends the bytes. -ENODATA where the data is not in the manifest.
- * The bytes belong to the object.
- */
-UAPI16_NODISCARD
-int uapi16_file_object_literal(const uapi16_file_object *object,
-                               const void **ret_literal,
-                               size_t *ret_size);
 
 /**
  * Sets the label of the file system. Only the root has one.
@@ -2146,7 +2584,10 @@ int uapi16_contents_object_file(const uapi16_contents_object *contents,
 
 /**
  * Says that the data is at the URL `url`, in place of the place the object
- * named. A writer takes http and https URLs.
+ * named. The specification has http and https URLs alone, but a writer
+ * takes a URL of any scheme, as a reader does: an absolute URI, a scheme
+ * and a colon in front of what else it has. A consumer refuses what it
+ * can't fetch.
  */
 UAPI16_NODISCARD
 int uapi16_contents_object_set_url(uapi16_contents_object *contents,
@@ -2182,9 +2623,10 @@ int uapi16_contents_object_literal(const uapi16_contents_object *contents,
 
 /**
  * Sets the encoding the data is stored in, an HTTP content coding such as
- * "gzip". A writer takes a name in lower case, but not an empty one or
- * "identity". An `encoding` of NULL takes it away: the data is stored as
- * it is then.
+ * "gzip". A writer takes a name in lower case, but not an empty one. It
+ * takes "identity", which stands for no encoding, as a reader does, and a
+ * consumer refuses it. An `encoding` of NULL takes it away: the data is
+ * stored as it is then.
  */
 UAPI16_NODISCARD
 int uapi16_contents_object_set_encoding(uapi16_contents_object *contents,
@@ -2292,7 +2734,9 @@ UAPI16_NODISCARD int uapi16_contents_object_set_http_headers(uapi16_contents_obj
  * case, the name `name` and the value `value` where the object has it
  * already. A writer takes header fields only with a URL, with names that
  * HTTP allows and values without a line break. It writes them in the order
- * of their names, so a reader hands them out in that order.
+ * of their names, so a reader hands them out in that order. A value can
+ * carry a credential, so the object overwrites the one it replaces with
+ * zeroes, and so it does with every value it frees.
  */
 UAPI16_NODISCARD
 int uapi16_contents_object_add_http_header(uapi16_contents_object *contents,
@@ -2311,108 +2755,13 @@ int uapi16_contents_object_http_headers(const uapi16_contents_object *contents,
  * Stores in `ret_http_header` header field number `index`, counting from 0 in
  * their order. An `index` that is not below the count of
  * uapi16_contents_object_http_headers() fails with -EINVAL. The strings
- * belong to the object and live until it is changed or freed.
+ * belong to the object and live until it is changed or freed. The value
+ * is overwritten with zeroes then, as the one the object keeps is.
  */
 UAPI16_NODISCARD
 int uapi16_contents_object_http_header(const uapi16_contents_object *contents,
                                        size_t index,
                                        uapi16_http_header_t *ret_http_header);
-
-/**
- * Makes a directory from the descriptor `dir_fd`, which may be opened with
- * O_PATH, and stores it in `ret_directory`. `flags` is a set of
- * uapi16_directory_flag_t. The directory borrows `dir_fd` until it is
- * freed: the caller keeps it open until then, and closes it itself.
- */
-UAPI16_NODISCARD
-int uapi16_directory_new(int dir_fd,
-                         uapi16_directory_flags_t flags,
-                         uapi16_directory **ret_directory,
-                         uapi16_error **reterr_error);
-
-/**
- * Opens the file the data of `object` is in, for reading, and stores a new
- * descriptor in `ret_fd`, which the caller closes. The descriptor is open
- * for reading, and blocks as a regular file does. Where the data starts in
- * the file is stored in `ret_offset`. Both `ret_fd` and `ret_offset` are
- * needed: a NULL one fails with -EINVAL. The data is as long as the object
- * says, or reaches to the end of the file where the object gives no size.
- *
- * The file is a regular file. One that is not there fails with
- * UAPI16_ERROR_SOURCE_MISSING, one that is no regular file with
- * UAPI16_ERROR_SOURCE_NOT_REGULAR, one that can't be opened with
- * UAPI16_ERROR_IO and the errno of the system call, such as ELOOP for a
- * symbolic link on the way, and one that is too short for the data, or of
- * another size than the manifest gives for the file, with
- * UAPI16_ERROR_SIZE_MISMATCH. An object whose data is not in a file, see
- * uapi16_file_object_data_location(), fails with UAPI16_ERROR_UNSUPPORTED.
- *
- * The caller checks what it reads with a uapi16_data_check. A file can hold
- * the data of several file objects. Where the manifest gives a hash for
- * the whole file and none for the object, the data of the object is not
- * checked against it.
- */
-UAPI16_NODISCARD
-int uapi16_directory_open_data(const uapi16_directory *directory,
-                               const uapi16_file_object *object,
-                               int *ret_fd,
-                               uint64_t *ret_offset,
-                               uapi16_error **reterr_error);
-
-/**
- * Frees a directory. NULL is fine. Returns NULL. The descriptor of the
- * caller stays open, and so do those that uapi16_directory_open_data()
- * stored.
- */
-uapi16_directory *uapi16_directory_free(uapi16_directory *directory);
-
-/**
- * Makes a check of the data of `object`, of which nothing has passed yet, and
- * stores it in `ret_check`. The check keeps what it needs of the object,
- * which can be changed or freed after the call.
- */
-UAPI16_NODISCARD
-int uapi16_data_check_new(const uapi16_file_object *object,
-                          uapi16_data_check **ret_check);
-
-/**
- * Takes the `size` bytes at `data` as the next bytes of the data. Fails
- * with UAPI16_ERROR_SIZE_MISMATCH, and takes none of them, where they
- * would make the data larger than the size the object gives.
- */
-UAPI16_NODISCARD
-int uapi16_data_check_update(uapi16_data_check *check,
-                             const void *data,
-                             size_t size,
-                             uapi16_error **reterr_error);
-
-/**
- * Takes `size` zero bytes as the next bytes of the data, such as a hole of
- * a sparse file that the caller did not read. Fails as
- * uapi16_data_check_update() does.
- */
-UAPI16_NODISCARD
-int uapi16_data_check_update_zeros(uapi16_data_check *check,
-                                   uint64_t size,
-                                   uapi16_error **reterr_error);
-
-/**
- * Checks the data that passed against the size and the hash the object
- * gives, and stores how many bytes it is in `ret_size`, unless that is
- * NULL. Data of another size fails with UAPI16_ERROR_SIZE_MISMATCH, and
- * data with another hash with UAPI16_ERROR_HASH_MISMATCH. The check is
- * finished then, whether it succeeded or failed: a later finish returns
- * what this one returned, and a later update fails with -ESTALE.
- */
-UAPI16_NODISCARD
-int uapi16_data_check_finish(uapi16_data_check *check,
-                             uint64_t *ret_size,
-                             uapi16_error **reterr_error);
-
-/**
- * Frees a check. NULL is fine. Returns NULL.
- */
-uapi16_data_check *uapi16_data_check_free(uapi16_data_check *check);
 
 /**
  * Makes a computation that has taken no data yet, and stores it in
@@ -2767,16 +3116,6 @@ static inline void uapi16_sha256_freep(uapi16_sha256 **sha256) {
 static inline void uapi16_reader_freep(uapi16_reader **reader) {
         if (*reader)
                 *reader = uapi16_reader_free(*reader);
-}
-
-static inline void uapi16_directory_freep(uapi16_directory **directory) {
-        if (*directory)
-                *directory = uapi16_directory_free(*directory);
-}
-
-static inline void uapi16_data_check_freep(uapi16_data_check **check) {
-        if (*check)
-                *check = uapi16_data_check_free(*check);
 }
 
 #endif /* UAPI16_H */

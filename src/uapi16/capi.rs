@@ -7,25 +7,24 @@
 //! cbindgen.toml has.
 //!
 //! With the feature, this module has unsafe code as well, next to the
-//! modules ioctl and nss and the one cast of the module name. A caller in C
-//! hands over pointers and numbers, and nothing can check what a pointer
-//! leads to. So every function takes this on trust, which the SAFETY
-//! comments call the rules of the caller:
+//! modules ioctl, nss and wipe and the one cast of the module name. A
+//! caller in C hands over pointers and numbers, and nothing can check what
+//! a pointer leads to. So every function takes this on trust, which the
+//! SAFETY comments call the rules of the caller:
 //!
 //! - An object is NULL, or a pointer that a function of this module
 //!   returned and that was not freed since. No two calls use an object at
 //!   the same time, except for calls that only read it: those of reports
-//!   and errors, of a file object that nothing changes, and the opens of a
-//!   directory.
+//!   and errors, and of a file object that nothing changes.
 //! - A string is NULL, or points to bytes that end in a NUL and that do
 //!   not change during the call.
 //! - Bytes are a pointer and a size. Unless the size is 0, the pointer is
 //!   NULL or valid for the read of that many bytes, which do not change
 //!   during the call.
-//! - A list of objects is a pointer and a count. Unless the count is 0,
-//!   the pointer is NULL or aligned and valid for the read of that many
-//!   pointers, which do not change during the call. Each of them is an
-//!   object, as above.
+//! - An object that a caller hands over, the `contents` of
+//!   uapi16_file_object_add_contents(), is NULL, or valid for the read and
+//!   the write of a pointer, and that pointer is NULL or an object, as
+//!   above. The caller uses the object no more once a call took it.
 //! - A set of features is NULL, or aligned as a uint64_t and valid for the
 //!   read of its size, which is its first 8 bytes. Where that is a size a
 //!   set can have, the set is valid for the read of as many bytes, and for
@@ -34,7 +33,11 @@
 //! - Every `ret_` argument is NULL, or valid for the write of what it is
 //!   for. The `ret_object` and the `ret_signature` of the two functions
 //!   that read from a reader are valid for the read of a pointer as well,
-//!   and that pointer is NULL or an object, as above.
+//!   and that pointer is NULL or an object, as above. The `ret_source` of
+//!   uapi16_file_object_next_source() is valid for the write of the
+//!   `size` bytes the call is given, and its `cursor` is NULL or valid for
+//!   the read and the write of a size, which is none of those bytes.
+//!   Nothing else reads or writes either during the call.
 //! - `reterr_error` is NULL, or valid for the read and the write of a
 //!   pointer that nothing else uses during the call. A caller is told that
 //!   it points to NULL then.
@@ -42,24 +45,25 @@
 //!   call. One that an object keeps stays open until the object is freed.
 //!
 //! Everything else is checked before it is used: an object, a set, a
-//! string, bytes, a list or a `ret_` argument that is NULL, a `reterr_error`
-//! that points to anything but NULL, a descriptor that is negative, the size
-//! of a set, a flag, a bit or a number that nothing here knows, a name of a
-//! file object that is not UTF-8 or that is none for another reason, and a
-//! name of a new file that names none. One number is not held to what the
-//! library knows: uapi16_features_add() and uapi16_features_remove() take any
-//! number that the set of the caller has room for, and a call that takes
-//! the set checks its features. The pointers are turned into references,
-//! borrowed descriptors, strings and slices where a function begins, a
-//! string and bytes where a call reads them, in [`Descriptor`], [`Text`],
-//! [`Bytes`], [`Place`], [`Refill`], [`ErrorPlace`] and [`Object`], and
+//! string, bytes, an object handed over or a `ret_` argument that is NULL,
+//! a `reterr_error` that points to anything but NULL, a descriptor that is
+//! negative, the size of a set or of a source, a flag, a bit or a number
+//! that nothing here knows, a name of a file object that is not UTF-8 or
+//! that is none for another reason, and a name of a new file that names
+//! none. One number is not held to what the library knows:
+//! uapi16_features_add() and uapi16_features_remove() take any number that
+//! the set of the caller has room for, and a call that takes the set checks
+//! its features. The pointers are turned into references, borrowed
+//! descriptors, strings and slices where a function begins, a string and
+//! bytes where a call reads them, in [`Descriptor`], [`Text`], [`Bytes`],
+//! [`Place`], [`Refill`], [`Handover`], [`ErrorPlace`] and [`Object`], and
 //! everything after that is safe code. The exceptions are [`Lent`], which
-//! holds a descriptor that a caller lends to an object, [`SetWords`] and
-//! [`SetWordsMut`], which read and write a set of features of a caller word
-//! by word, since it can be shorter or longer than the library's, and two
-//! types that have nothing of a caller: [`ForkCheck`], which maps the page
-//! that tells a child of a fork(), and [`OnceBox`], which keeps what is
-//! made once.
+//! holds a descriptor that a caller lends to an object, [`SetWords`],
+//! [`SetWordsMut`] and [`SourcePlace`], which read and write a set of
+//! features and a source of a caller a part at a time, since either can be
+//! shorter or longer than the library's, and two types that have nothing
+//! of a caller: [`ForkCheck`], which maps the page that tells a child of a
+//! fork(), and [`OnceBox`], which keeps what is made once.
 //!
 //! A panic does not unwind into C: a function with the C ABI aborts the
 //! process instead. So does an allocation that fails.
@@ -91,18 +95,17 @@ use std::sync::Arc;
 use rustix::fs::IFlags;
 
 use crate::decode::ROOT_RECORD;
-use crate::error::{
-    DataProblem, Error, ErrorKind, Field, Problem, SourceProblem, TreeProblem, UnsupportedData, ValidityProblem,
-};
+use crate::error::{Error, ErrorKind, Field, Problem, TreeProblem, ValidityProblem};
 use crate::ioctl::DosAttributes;
 use crate::name::NamePair;
 use crate::reader::Object as Record;
 use crate::sys::NewFile;
+use crate::wipe::WipedCString;
 use crate::{
-    AddFlags, ContentsObject, ContentsSource, DataCheck, DataLocation, FatSerial, Features, FileObject, FilePath,
-    FileSystemIdentity, InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter, Mode, Name,
-    NameProblem, Order, PinnedDirectory, Reader, RootObject, Sha256, Sha256Context, SignatureObject, Uuid,
-    ValidityWindow, Writer,
+    Accept, AddFlags, ContentsObject, ContentsSource, FatSerial, Features, FileObject, FilePath, FileSystemIdentity,
+    InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter, Mode, Name, NameProblem, Order,
+    Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject, Source, SourceLocation, Uuid, ValidityWindow,
+    Writer,
 };
 
 /// A feature of a manifest: what its file objects record. The features
@@ -258,8 +261,7 @@ enum uapi16_error_kind_t {
     /// A file that is not a directory is where a directory is needed.
     /// ENOTDIR.
     UAPI16_ERROR_NOT_DIRECTORY = 7,
-    /// A feature that was asked for can't be read here, or the data of a
-    /// file object is not data the library takes. EOPNOTSUPP.
+    /// A feature that was asked for can't be read here. EOPNOTSUPP.
     UAPI16_ERROR_UNSUPPORTED = 8,
     /// The call is not a valid one. EINVAL for a NULL object, set or
     /// string, no place for an object other than a report, an unknown flag
@@ -278,30 +280,20 @@ enum uapi16_error_kind_t {
     /// What a manifest records of a file is more than one of its records
     /// has room for, such as more than 4 MiB of extended attributes. E2BIG.
     UAPI16_ERROR_TOO_LARGE = 12,
-    /// The object takes nothing more: a writer, a computation or a check
-    /// that is finished, a writer that failed to write a record, or a
-    /// reader that failed to read an object. ESTALE. A finish that comes
-    /// again is no such call: it returns what the first one returned. A
-    /// call is checked for what it is given first and for its process
-    /// next, so one that is UAPI16_ERROR_INVALID_ARGUMENT is that on such
-    /// an object as well.
+    /// The object takes nothing more: a writer or a computation that is
+    /// finished, a writer that failed to write a record, or a reader that
+    /// failed to read an object. ESTALE. A finish that comes again is no
+    /// such call: it returns what the first one returned. A call is checked
+    /// for what it is given first and for its process next, so one that is
+    /// UAPI16_ERROR_INVALID_ARGUMENT is that on such an object as well.
     UAPI16_ERROR_ENDED = 13,
     /// A manifest is malformed, or a file object is not one a manifest can
     /// hold. uapi16_error_problem() names the rule that is broken,
     /// uapi16_error_field() the field and uapi16_error_record() the record.
     /// EBADMSG.
     UAPI16_ERROR_MANIFEST = 14,
-    /// The file a manifest has the data of a file object in is not there.
-    /// ENOENT.
-    UAPI16_ERROR_SOURCE_MISSING = 15,
-    /// The file a manifest has the data of a file object in is not a regular
-    /// file. EINVAL.
-    UAPI16_ERROR_SOURCE_NOT_REGULAR = 16,
-    /// The data of a file is not as many bytes as the manifest says, or its
-    /// file is too short for it. EBADMSG.
-    UAPI16_ERROR_SIZE_MISMATCH = 17,
-    /// The data of a file does not have the hash the manifest says. EBADMSG.
-    UAPI16_ERROR_HASH_MISMATCH = 18,
+    // 15 to 18 were kinds of errors of the data of files, which the library
+    // reads no more. A later kind takes none of their numbers.
     /// A file object or a manifest is revoked. EKEYREVOKED.
     UAPI16_ERROR_REVOKED = 19,
     /// The time is before the one a file object or a manifest may be used
@@ -336,39 +328,6 @@ enum uapi16_name_problem_t {
     UAPI16_NAME_PROBLEM_EMPTY_COMPONENT = 7,
     /// One of its components is "." or "..".
     UAPI16_NAME_PROBLEM_DOT_COMPONENT = 8,
-}
-
-/// Where the data of a file object is, as uapi16_file_object_data_location()
-/// finds it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u64)]
-enum uapi16_data_location_t {
-    /// Nowhere: the object has no data.
-    UAPI16_DATA_LOCATION_NONE = 0,
-    /// In the manifest itself. uapi16_file_object_literal() gives it.
-    UAPI16_DATA_LOCATION_LITERAL = 1,
-    /// In a file next to the manifest. uapi16_directory_open_data() opens
-    /// it.
-    UAPI16_DATA_LOCATION_EXTERNAL = 2,
-    /// At a URL or in an encoding. The library neither fetches nor decodes
-    /// data.
-    UAPI16_DATA_LOCATION_UNSUPPORTED = 3,
-}
-
-/// A flag of uapi16_directory_new(). A set of them is a
-/// uapi16_directory_flags_t.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u64)]
-enum uapi16_directory_flag_t {
-    /// No flag.
-    // Only C names it: a set without a flag is 0 here.
-    #[allow(dead_code)]
-    UAPI16_DIRECTORY_NONE = 0,
-    /// Follow symbolic links below the directory, resolved as if the
-    /// directory were the root: a link that points out of the directory
-    /// leads to what has that path inside it instead. Without this flag a
-    /// name that leads through a symbolic link fails with ELOOP.
-    UAPI16_DIRECTORY_FOLLOW_SYMLINKS = 1 << 0,
 }
 
 /// Whether a file object says that its file is read-only.
@@ -418,11 +377,155 @@ enum uapi16_read_t {
     UAPI16_READ_SIGNATURE = 3,
 }
 
+/// Where a source has its data, see uapi16_source_t. Enums only grow, so
+/// a switch over one needs a default case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+enum uapi16_source_kind_t {
+    /// A file below the directory of the manifest.
+    UAPI16_SOURCE_FILE = 0,
+    /// A URL, an absolute URI, which the caller fetches.
+    UAPI16_SOURCE_URL = 1,
+    /// Bytes that the manifest carries.
+    UAPI16_SOURCE_LITERAL = 2,
+}
+
+/// A flag of uapi16_source_t.flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+enum uapi16_source_flag_t {
+    /// No contents object: the source a regular file without any has, the
+    /// file of the object's own name.
+    UAPI16_SOURCE_IMPLIED = 1 << 0,
+    /// The data is known to be a part of the stored bytes: read just
+    /// [stored_offset, stored_offset + stored_size).
+    UAPI16_SOURCE_RANGE = 1 << 1,
+    /// The data is known to be a part of the source: read all of it, check
+    /// it, decode it if it is encoded, and cut out
+    /// [cut_offset, cut_offset + data_size).
+    UAPI16_SOURCE_CUT = 1 << 2,
+}
+
+/// A bit of uapi16_source_t.mask: a field the library filled in. A field
+/// without a bit is always filled in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+enum uapi16_source_has_t {
+    /// `file`.
+    UAPI16_SOURCE_HAS_FILE = 1 << 0,
+    /// `url` and `http_headers`.
+    UAPI16_SOURCE_HAS_URL = 1 << 1,
+    /// `literal` and `literal_size`.
+    UAPI16_SOURCE_HAS_LITERAL = 1 << 2,
+    /// `encoding`.
+    UAPI16_SOURCE_HAS_ENCODING = 1 << 3,
+    /// `encoded_size`.
+    UAPI16_SOURCE_HAS_ENCODED_SIZE = 1 << 4,
+    /// `encoded_sha256`.
+    UAPI16_SOURCE_HAS_ENCODED_SHA256 = 1 << 5,
+    /// `original_size`.
+    UAPI16_SOURCE_HAS_ORIGINAL_SIZE = 1 << 6,
+    /// `original_sha256`.
+    UAPI16_SOURCE_HAS_ORIGINAL_SHA256 = 1 << 7,
+    /// `stored_size`. Without it the stored range reaches to the end.
+    UAPI16_SOURCE_HAS_STORED_SIZE = 1 << 8,
+    /// `stored_sha256`.
+    UAPI16_SOURCE_HAS_STORED_SHA256 = 1 << 9,
+    /// `decoded_size`.
+    UAPI16_SOURCE_HAS_DECODED_SIZE = 1 << 10,
+    /// `decoded_sha256`.
+    UAPI16_SOURCE_HAS_DECODED_SHA256 = 1 << 11,
+    /// `data_size`. Without it the data reaches to the end.
+    UAPI16_SOURCE_HAS_DATA_SIZE = 1 << 12,
+    /// `data_sha256`.
+    UAPI16_SOURCE_HAS_DATA_SHA256 = 1 << 13,
+}
+
+/// Why the caller can't take a source, as uapi16_source_t.refused has it:
+/// the first of these that applies. uapi16_refused_name() names each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+enum uapi16_refused_t {
+    /// The caller can take it.
+    UAPI16_REFUSED_NONE = 0,
+    /// `url` is neither an http nor an https URL, and UAPI16_ACCEPT_URL_OTHER
+    /// is not in `accept`.
+    UAPI16_REFUSED_URL_SCHEME = 1,
+    /// `encoding` is identity, which stands for none. The specification
+    /// has consumers refuse it.
+    UAPI16_REFUSED_IDENTITY_ENCODING = 2,
+    /// A contents object that names no place on the root: the object's own
+    /// name is that of the directory of the manifest, which is no file.
+    UAPI16_REFUSED_NO_FILE = 3,
+    /// The bit of the content coding is not in `accept`, or it has none and
+    /// UAPI16_ACCEPT_ENCODING_OTHER is not.
+    UAPI16_REFUSED_ENCODING = 4,
+    /// The HTTP header fields have one that the HTTP client sets itself,
+    /// such as Host or Range, whatever its case.
+    UAPI16_REFUSED_CLIENT_HEADER_FIELD = 5,
+    /// No hash covers the data, and UAPI16_ACCEPT_UNVERIFIED is not in
+    /// `accept`. The manifest covers a literal.
+    UAPI16_REFUSED_UNVERIFIABLE = 6,
+    /// The plan has UAPI16_SOURCE_RANGE and `accept` lacks
+    /// UAPI16_ACCEPT_RANGE, or it has UAPI16_SOURCE_CUT and `accept` lacks
+    /// UAPI16_ACCEPT_CUT. A literal never needs UAPI16_ACCEPT_RANGE.
+    UAPI16_REFUSED_PART = 7,
+}
+
+/// What a caller can take of the sources of a file object. The bits of the
+/// kinds select the sources uapi16_file_object_next_source() hands out, and
+/// the rest judge them. A caller can refuse more on its own, but it waives
+/// a refusal of the library only with a bit here: UAPI16_ACCEPT_URL_OTHER,
+/// UAPI16_ACCEPT_ENCODING_OTHER, UAPI16_ACCEPT_UNVERIFIED,
+/// UAPI16_ACCEPT_RANGE or UAPI16_ACCEPT_CUT. A set of them is a
+/// uapi16_accept_flags_t.
+// Only C names them: the library passes a set on as Accept, see the
+// assertion below, which rustc 1.85 does not count as a use.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+enum uapi16_accept_flag_t {
+    /// Sources that are files below the directory of the manifest.
+    UAPI16_ACCEPT_FILE = 1 << 0,
+    /// Sources at a URL, which the caller fetches.
+    UAPI16_ACCEPT_URL = 1 << 1,
+    /// Sources that the manifest carries.
+    UAPI16_ACCEPT_LITERAL = 1 << 2,
+    /// Sources that no hash covers.
+    UAPI16_ACCEPT_UNVERIFIED = 1 << 3,
+    /// The caller can read a range of the stored bytes: pread(), an HTTP
+    /// range request. Literals never need it.
+    UAPI16_ACCEPT_RANGE = 1 << 4,
+    /// The caller can read all of a source, check it, decode it, and cut
+    /// the data out.
+    UAPI16_ACCEPT_CUT = 1 << 5,
+    /// URLs of other schemes than http and https. The caller vets them.
+    UAPI16_ACCEPT_URL_OTHER = 1 << 6,
+    /// Content codings that have no bit here. The caller vets their names.
+    UAPI16_ACCEPT_ENCODING_OTHER = 1 << 7,
+    /// The content coding gzip, which the caller decodes. Bit 16 and up are
+    /// content codings by their names in the IANA registry, which
+    /// uapi16_accept_encoding() gives.
+    UAPI16_ACCEPT_GZIP = 1 << 16,
+    /// The content coding deflate.
+    UAPI16_ACCEPT_DEFLATE = 1 << 17,
+    /// The content coding br.
+    UAPI16_ACCEPT_BR = 1 << 18,
+    /// The content coding zstd.
+    UAPI16_ACCEPT_ZSTD = 1 << 19,
+    /// The content coding compress.
+    UAPI16_ACCEPT_COMPRESS = 1 << 20,
+    /// The content coding dcb.
+    UAPI16_ACCEPT_DCB = 1 << 21,
+    /// The content coding dcz.
+    UAPI16_ACCEPT_DCZ = 1 << 22,
+}
+
 /// A set of uapi16_add_flag_t: their bitwise OR.
 type uapi16_add_flags_t = u64;
 
-/// A set of uapi16_directory_flag_t: their bitwise OR.
-type uapi16_directory_flags_t = u64;
+/// A set of uapi16_accept_flag_t: their bitwise OR.
+type uapi16_accept_flags_t = u64;
 
 /// The token of a file, see uapi16_file_object_set_inode_token().
 type uapi16_inode_token_t = u64;
@@ -443,7 +546,7 @@ fn size_in(size: u64) -> Option<u64> {
 }
 
 /// The most contents objects a writer takes for a file object, see
-/// uapi16_file_object_set_contents().
+/// uapi16_file_object_add_contents().
 // It is for C, and Rust has MAX_CONTENTS, which the assertion below holds it
 // to. rustc 1.85 doesn't count that as a use.
 #[allow(unreachable_pub, dead_code)]
@@ -485,6 +588,7 @@ const _: () = assert!(UAPI16_SHA256_QWORDS * size_of::<u64>() == UAPI16_SHA256_S
 
 /// A SHA-256 hash.
 #[repr(C)]
+#[derive(Clone, Copy)]
 union uapi16_sha256_digest_t {
     bytes: [u8; UAPI16_SHA256_SIZE],
     qwords: [u64; UAPI16_SHA256_QWORDS],
@@ -518,7 +622,12 @@ struct uapi16_xattr_t {
 
 /// A header field of the HTTP requests for the data at the URL of a
 /// contents object, as uapi16_contents_object_http_header() hands it out.
-/// The strings belong to the contents object.
+/// The strings belong to the contents object. A value can carry a
+/// credential, so the library overwrites the copies an object keeps with
+/// zeroes before it frees them. Copies elsewhere are not overwritten:
+/// those of the caller, those in the buffers a reader reads a manifest
+/// into and in those of its JSON parser, what a writer writes, and the
+/// records a manifest writer sorts.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 struct uapi16_http_header_t {
@@ -526,6 +635,142 @@ struct uapi16_http_header_t {
     name: *const c_char,
     /// Its value.
     value: *const c_char,
+}
+
+/// One place the data of a file object can be taken from, as
+/// uapi16_file_object_next_source() hands it out: a contents object, or
+/// for a regular file without any, the file of its own name, which the
+/// specification implies. It says where the data is, how it is stored, and
+/// the plan to take it: read [stored_offset, stored_offset + stored_size)
+/// and check it against stored_sha256, decode it where the source has an
+/// encoding and check all of that against decoded_size and decoded_sha256,
+/// take [cut_offset, cut_offset + data_size) of it and check that against
+/// data_sha256. A size the mask doesn't have reaches to the end, and a hash
+/// it doesn't have checks nothing. Each hash is in the plan once, so a
+/// caller that checks each one it has checks nothing twice.
+///
+/// | Source | Read | stored_sha256 | Decode | Cut | data_sha256 | Flag |
+/// |---|---|---|---|---|---|---|
+/// | encoded | all of it | encodedSha256 | yes | the data | the object's | CUT |
+/// | unencoded, with a hash of the object, or a literal | the data | the hash of all of it where the data is all of it, else the object's | no | none | the object's, unless stored_sha256 is it | RANGE |
+/// | unencoded, without, with a hash of all of it | all of it | originalSha256 | no | the data | none | CUT |
+/// | unencoded, without any hash | the data | none | no | none | none | RANGE |
+///
+/// decoded_size and decoded_sha256 are originalSize and originalSha256 of
+/// an encoded source, the hash where it is not that of the data, and none
+/// for any other one. The data starts at `offset` in the decoded source,
+/// which is stored_offset + cut_offset, and is data_size long. A
+/// consumer that hands the work to systemd-pull passes those as
+/// --source-offset and --source-size.
+///
+/// UAPI16_SOURCE_RANGE is set where the data is known to be a part of the
+/// stored bytes: it starts past 0, or the size of all of them is known and
+/// larger. A plan without it reads the stored bytes from their start, as
+/// many as stored_size says, and stored_sha256 finds more where the mask
+/// has it. UAPI16_SOURCE_CUT is set where the plan reads all of the source
+/// and the data is not known to be all of what that gives: it starts past
+/// 0, or it has a size and all of it has none or another one. Where
+/// data_sha256 checks the data, UAPI16_SOURCE_CUT is set only where the
+/// data is known to be a part, as UAPI16_SOURCE_RANGE is: a caller that
+/// does not cut keeps all of what it read and decoded, and data_sha256
+/// finds more. Without it, a caller that does not cut would keep more than
+/// the data and nothing would find it, so the source is refused to it with
+/// UAPI16_REFUSED_PART.
+///
+/// The reader checks a literal as far as it can without decoding it: the
+/// stored bytes against encodedSize and encodedSha256, and those of one
+/// without an encoding against originalSize and originalSha256 as well,
+/// and against the hash of the object the data in it, from the offset on,
+/// as long as the object is. So a caller does not hash a literal without an
+/// encoding again. One that decodes a literal checks what that gives
+/// against decoded_size, decoded_sha256 and data_sha256 itself, as it does
+/// for every source with an encoding.
+///
+/// The caller opens a file source below the directory of the manifest
+/// itself, and nowhere else: with openat2() and RESOLVE_BENEATH,
+/// RESOLVE_NO_SYMLINKS and RESOLVE_NO_MAGICLINKS, and with O_RDONLY,
+/// O_NONBLOCK, O_NOCTTY and O_CLOEXEC, so that a FIFO there can't block the
+/// open. A symbolic link planted in the directory could otherwise make a
+/// privileged copy read what the planter can't. Then fstat() says whether
+/// it is a regular file of a size that fits: for an unencoded source at
+/// least offset + data_size long, and original_size long where the mask
+/// has that, and for an encoded one encoded_size long where the mask has
+/// that.
+///
+/// The strings, the literal and the header fields belong to the object.
+/// They live until its contents objects or its name are set again, a
+/// reader fills it again, or it is freed. The hashes are values. The copy
+/// of the value of a header field that the object keeps is overwritten
+/// with zeroes when it goes, as it can carry a credential, see
+/// uapi16_http_header_t.
+///
+/// New fields go at the end, each with a new UAPI16_SOURCE_HAS_* bit. The
+/// caller passes the size of its struct to the call that fills it, and
+/// tests the bit of a field, never its value.
+#[repr(C)]
+struct uapi16_source_t {
+    /// UAPI16_SOURCE_HAS_* of the fields the library filled in.
+    mask: u64,
+    /// Always: the number of its contents object, counting from 0, and 0
+    /// for the implied source.
+    index: usize,
+    /// Always: a uapi16_source_kind_t.
+    kind: SourceKindNumber,
+    /// Always: UAPI16_SOURCE_IMPLIED, UAPI16_SOURCE_RANGE and
+    /// UAPI16_SOURCE_CUT.
+    flags: u64,
+    /// Always: why the caller can't take it, or UAPI16_REFUSED_NONE.
+    refused: RefusedNumber,
+    /// UAPI16_SOURCE_HAS_FILE: the path of the file of a source of
+    /// UAPI16_SOURCE_FILE, relative to the directory of the manifest. It
+    /// is UTF-8 without a NUL or another control character, at most 4095
+    /// bytes long, and none of its components is "", "." or "..".
+    file: *const c_char,
+    /// UAPI16_SOURCE_HAS_URL: the URL of a source of UAPI16_SOURCE_URL, an
+    /// absolute URI of any scheme.
+    url: *const c_char,
+    /// UAPI16_SOURCE_HAS_URL: how many header fields the HTTP requests for
+    /// the data have, see uapi16_file_object_source_http_header().
+    http_headers: usize,
+    /// UAPI16_SOURCE_HAS_LITERAL: the bytes of a source of
+    /// UAPI16_SOURCE_LITERAL, as they are stored.
+    literal: *const c_void,
+    /// UAPI16_SOURCE_HAS_LITERAL: how many there are.
+    literal_size: usize,
+    /// UAPI16_SOURCE_HAS_ENCODING: the HTTP content coding the data is
+    /// stored in.
+    encoding: *const c_char,
+    /// UAPI16_SOURCE_HAS_ENCODED_SIZE: the size of all of it as it is
+    /// stored.
+    encoded_size: u64,
+    /// UAPI16_SOURCE_HAS_ENCODED_SHA256: the hash of that.
+    encoded_sha256: uapi16_sha256_digest_t,
+    /// UAPI16_SOURCE_HAS_ORIGINAL_SIZE: the size of all of the decoded
+    /// data, of which the data of the file object can be a part.
+    original_size: u64,
+    /// UAPI16_SOURCE_HAS_ORIGINAL_SHA256: the hash of that.
+    original_sha256: uapi16_sha256_digest_t,
+    /// Always: where the data starts in the decoded source, and so in the
+    /// file of an unencoded one.
+    offset: u64,
+    /// Always: where the bytes to read start in the stored bytes.
+    stored_offset: u64,
+    /// UAPI16_SOURCE_HAS_STORED_SIZE: how many there are.
+    stored_size: u64,
+    /// UAPI16_SOURCE_HAS_STORED_SHA256: the hash of exactly those bytes.
+    stored_sha256: uapi16_sha256_digest_t,
+    /// UAPI16_SOURCE_HAS_DECODED_SIZE: the size of all of the decoded
+    /// bytes, of an encoded source only.
+    decoded_size: u64,
+    /// UAPI16_SOURCE_HAS_DECODED_SHA256: their hash, of an encoded source
+    /// only.
+    decoded_sha256: uapi16_sha256_digest_t,
+    /// Always: where the data starts in what was read and decoded.
+    cut_offset: u64,
+    /// UAPI16_SOURCE_HAS_DATA_SIZE: how long the data is.
+    data_size: u64,
+    /// UAPI16_SOURCE_HAS_DATA_SHA256: the hash of the data.
+    data_sha256: uapi16_sha256_digest_t,
 }
 
 // A word more is a line more in UAPI16_FEATURES_SET(), which is written by
@@ -585,14 +830,18 @@ type FeatureNumber = u32;
 /// uapi16.h has it as uapi16_name_problem_t.
 /// cbindgen:no-export
 type NameProblemNumber = u64;
-/// A number of uapi16_data_location_t as a caller gets it, or 0 for none.
-/// uapi16.h has it as uapi16_data_location_t.
-/// cbindgen:no-export
-type DataLocationNumber = u64;
 /// A number of uapi16_read_only_t as a caller passes it and gets it.
 /// uapi16.h has it as uapi16_read_only_t.
 /// cbindgen:no-export
 type ReadOnlyNumber = u64;
+/// A number of uapi16_source_kind_t as the library stores it. uapi16.h has
+/// it as uapi16_source_kind_t.
+/// cbindgen:no-export
+type SourceKindNumber = u64;
+/// A number of uapi16_refused_t as a caller gets it and passes it.
+/// uapi16.h has it as uapi16_refused_t.
+/// cbindgen:no-export
+type RefusedNumber = u64;
 
 impl uapi16_read_only_t {
     /// Every answer, as C has it and as Rust has it.
@@ -617,6 +866,88 @@ impl uapi16_read_only_t {
         found.map(|(_, rust)| rust).ok_or_else(uapi16_error::misuse)
     }
 }
+
+impl uapi16_refused_t {
+    /// Every refusal, as C has it, with its name, which is the one Rust
+    /// has for it, and "none" for no refusal.
+    const ALL: [(uapi16_refused_t, &'static CStr); 8] = [
+        (uapi16_refused_t::UAPI16_REFUSED_NONE, c"none"),
+        (uapi16_refused_t::UAPI16_REFUSED_URL_SCHEME, c"urlScheme"),
+        (uapi16_refused_t::UAPI16_REFUSED_IDENTITY_ENCODING, c"identityEncoding"),
+        (uapi16_refused_t::UAPI16_REFUSED_NO_FILE, c"noFile"),
+        (uapi16_refused_t::UAPI16_REFUSED_ENCODING, c"encoding"),
+        (
+            uapi16_refused_t::UAPI16_REFUSED_CLIENT_HEADER_FIELD,
+            c"clientHeaderField",
+        ),
+        (uapi16_refused_t::UAPI16_REFUSED_UNVERIFIABLE, c"unverifiable"),
+        (uapi16_refused_t::UAPI16_REFUSED_PART, c"part"),
+    ];
+
+    /// What C has for the refusal `refused`, or for none. The match has
+    /// every refusal, so one that is added does not build until it is
+    /// here.
+    fn of(refused: Option<Refused>) -> uapi16_refused_t {
+        match refused {
+            None => uapi16_refused_t::UAPI16_REFUSED_NONE,
+            Some(Refused::UrlScheme) => uapi16_refused_t::UAPI16_REFUSED_URL_SCHEME,
+            Some(Refused::IdentityEncoding) => uapi16_refused_t::UAPI16_REFUSED_IDENTITY_ENCODING,
+            Some(Refused::NoFile) => uapi16_refused_t::UAPI16_REFUSED_NO_FILE,
+            Some(Refused::Encoding) => uapi16_refused_t::UAPI16_REFUSED_ENCODING,
+            Some(Refused::ClientHeaderField) => uapi16_refused_t::UAPI16_REFUSED_CLIENT_HEADER_FIELD,
+            Some(Refused::Unverifiable) => uapi16_refused_t::UAPI16_REFUSED_UNVERIFIABLE,
+            Some(Refused::Part) => uapi16_refused_t::UAPI16_REFUSED_PART,
+        }
+    }
+
+    /// The name of the refusal with the number `refused`, and "unknown"
+    /// for a number that is none.
+    fn name_of(refused: RefusedNumber) -> &'static CStr {
+        let mut all = uapi16_refused_t::ALL.into_iter();
+        let found = all.find(|(c, _)| *c as RefusedNumber == refused);
+        found.map_or(c"unknown", |(_, name)| name)
+    }
+}
+
+// The bits C has for what a caller can take are those Rust has, which the
+// C API passes on as they are. Every bit of C is one Rust knows, and the
+// other way around.
+const _: () = {
+    let all = [
+        (uapi16_accept_flag_t::UAPI16_ACCEPT_FILE, Accept::FILE),
+        (uapi16_accept_flag_t::UAPI16_ACCEPT_URL, Accept::URL),
+        (uapi16_accept_flag_t::UAPI16_ACCEPT_LITERAL, Accept::LITERAL),
+        (uapi16_accept_flag_t::UAPI16_ACCEPT_UNVERIFIED, Accept::UNVERIFIED),
+        (uapi16_accept_flag_t::UAPI16_ACCEPT_RANGE, Accept::RANGE),
+        (uapi16_accept_flag_t::UAPI16_ACCEPT_CUT, Accept::CUT),
+        (uapi16_accept_flag_t::UAPI16_ACCEPT_URL_OTHER, Accept::URL_OTHER),
+        (
+            uapi16_accept_flag_t::UAPI16_ACCEPT_ENCODING_OTHER,
+            Accept::ENCODING_OTHER,
+        ),
+        (uapi16_accept_flag_t::UAPI16_ACCEPT_GZIP, Accept::GZIP),
+        (uapi16_accept_flag_t::UAPI16_ACCEPT_DEFLATE, Accept::DEFLATE),
+        (uapi16_accept_flag_t::UAPI16_ACCEPT_BR, Accept::BR),
+        (uapi16_accept_flag_t::UAPI16_ACCEPT_ZSTD, Accept::ZSTD),
+        (uapi16_accept_flag_t::UAPI16_ACCEPT_COMPRESS, Accept::COMPRESS),
+        (uapi16_accept_flag_t::UAPI16_ACCEPT_DCB, Accept::DCB),
+        (uapi16_accept_flag_t::UAPI16_ACCEPT_DCZ, Accept::DCZ),
+    ];
+    let mut every = 0;
+    let mut next = 0;
+    while next < all.len() {
+        let (c, rust) = all[next];
+        assert!(c as u64 == rust.bits());
+        every |= c as u64;
+        next += 1;
+    }
+    assert!(Accept::from_bits(every).is_some());
+    let mut bit = 0;
+    while bit < u64::BITS {
+        assert!(Accept::from_bits(1 << bit).is_some() == (every & (1 << bit) != 0));
+        bit += 1;
+    }
+};
 
 impl uapi16_name_order_t {
     /// What C has for the ordering `ordering` of two names.
@@ -1222,13 +1553,6 @@ impl Borrower for File {
     }
 }
 
-/// The directory the files of a manifest are taken from.
-impl Borrower for PinnedDirectory {
-    fn into_descriptor(self) -> Option<OwnedFd> {
-        Some(self.into_fd())
-    }
-}
-
 /// The directory of a new manifest file, which the file shares with what
 /// else the writer keeps there while the manifest is built.
 impl Borrower for Arc<OwnedFd> {
@@ -1592,37 +1916,6 @@ trait Object: Sized {
         };
         ErrorPlace::NONE.returned(got)
     }
-
-    /// The `count` objects at `list` of a caller, in their order. Where
-    /// `count` is 0 there are none, and `list` is not looked at. NULL is no
-    /// list, as is a count of pointers that nothing in memory has, and NULL
-    /// in a list is no object.
-    ///
-    /// # Safety
-    ///
-    /// Unless `count` is 0 or more pointers than isize::MAX bytes hold,
-    /// `list` is NULL or aligned and valid for the read of `count` pointers,
-    /// which do not change during the call. Each of them is NULL or an
-    /// object that nothing changes for `'a`.
-    unsafe fn list<'a>(list: *const *mut Self, count: usize) -> Result<Vec<&'a Self>, uapi16_error> {
-        if count == 0 {
-            return Ok(Vec::new());
-        }
-        if list.is_null() || count > isize::MAX as usize / size_of::<*mut Self>() {
-            return Err(uapi16_error::misuse());
-        }
-        // SAFETY: `count` is not 0, its pointers are no more bytes than
-        // isize::MAX, and `list` is not NULL, so it is aligned and valid for
-        // the read of `count` pointers that do not change during the call,
-        // as the caller says.
-        let pointers = unsafe { slice::from_raw_parts(list, count) };
-        let objects = pointers.iter().map(|&object| {
-            // SAFETY: each pointer is NULL or an object that nothing changes
-            // for `'a`, as the caller says.
-            unsafe { object.as_ref() }.ok_or_else(uapi16_error::misuse)
-        });
-        objects.collect()
-    }
 }
 
 /// Where a read stores the object it read, as getline() takes its buffer.
@@ -1666,6 +1959,48 @@ impl<'a, T: Object> Refill<'a, T> {
             Some(kept) => *kept = object,
             None => *self.0 = object.into_raw(),
         }
+    }
+}
+
+/// Where a caller holds an object that it hands over to a call, as
+/// uapi16_file_object_add_contents() takes a contents object. A call that
+/// takes the object sets the place to NULL. One that fails leaves both
+/// alone, so the object stays the caller's.
+#[derive(Debug)]
+struct Handover<'a, T: Object>(&'a mut *mut T);
+
+impl<'a, T: Object> Handover<'a, T> {
+    /// The place `place` of a caller, or None where that is NULL.
+    ///
+    /// # Safety
+    ///
+    /// `place` is NULL, or valid for the read and the write of a pointer
+    /// for `'a`. That pointer is NULL, or came from [`Object::into_raw`] and
+    /// was not freed since. Nothing else uses the pointer or the object for
+    /// `'a`, and the caller uses neither once a call took the object.
+    unsafe fn new(place: *mut *mut T) -> Option<Handover<'a, T>> {
+        // SAFETY: `place` is NULL or points to a pointer that can be read
+        // and written for `'a` and that nothing else uses then, as the
+        // caller says.
+        unsafe { place.as_mut() }.map(Handover)
+    }
+
+    /// The object, if the caller has one there.
+    fn object(&self) -> Option<&T> {
+        // SAFETY: the pointer is NULL or an object that was not freed and
+        // that nothing else uses for `'a`, as whoever made this said.
+        unsafe { (*self.0).as_ref() }
+    }
+
+    /// Takes the object, and sets the place of the caller to NULL. None
+    /// where the place holds none, which stays as it is then.
+    fn take(self) -> Option<T> {
+        let object = NonNull::new(*self.0)?;
+        *self.0 = ptr::null_mut();
+        // SAFETY: the pointer is not NULL, so it came from Box::into_raw()
+        // and was not freed, and nothing else uses it, as whoever made this
+        // said. The caller has it no longer: its place holds NULL now.
+        Some(*unsafe { Box::from_raw(object.as_ptr()) })
     }
 }
 
@@ -1956,6 +2291,99 @@ impl<'a, T> Place<'a, T> {
     }
 }
 
+/// Where uapi16_file_object_next_source() stores a source: the
+/// uapi16_source_t of a caller, of the size the caller says it has, which
+/// can be smaller or larger than that of the library. So no reference to
+/// one is ever made: each field is written through the pointer of the
+/// caller where it fits, as copy_struct_to_user() fills a struct.
+#[derive(Debug)]
+struct SourcePlace<'a> {
+    to: *mut u8,
+    size: usize,
+    place: PhantomData<&'a mut [u8]>,
+}
+
+impl<'a> SourcePlace<'a> {
+    /// The size of the first uapi16_source_t, which every library takes:
+    /// up to the end of its last field. A field that is added later goes
+    /// after that one, and this stays what it is.
+    const SIZE_VER0: usize = mem::offset_of!(uapi16_source_t, data_sha256) + size_of::<uapi16_sha256_digest_t>();
+
+    /// The place `to` of a caller, which is `size` bytes long. NULL is no
+    /// place, and neither is a size below [`SourcePlace::SIZE_VER0`] nor
+    /// one above isize::MAX, which nothing in memory has.
+    ///
+    /// # Safety
+    ///
+    /// Unless the size is no size of a place, `to` is NULL or valid for the
+    /// write of `size` bytes for `'a`, which nothing else reads or writes
+    /// then.
+    unsafe fn new(to: *mut uapi16_source_t, size: usize) -> Result<SourcePlace<'a>, uapi16_error> {
+        if to.is_null() || size < SourcePlace::SIZE_VER0 || isize::try_from(size).is_err() {
+            return Err(uapi16_error::misuse());
+        }
+        Ok(SourcePlace {
+            to: to.cast(),
+            size,
+            place: PhantomData,
+        })
+    }
+
+    /// Writes `value` at `offset`, if it fits, and says whether it did.
+    fn put<T: Copy>(&mut self, offset: usize, value: T) -> bool {
+        if offset.checked_add(size_of::<T>()).is_none_or(|end| end > self.size) {
+            return false;
+        }
+        // SAFETY: the bytes from `offset` up to the end of the value are
+        // inside the place, which is valid for their write, as whoever made
+        // it said. An unaligned write needs no alignment.
+        unsafe { self.to.add(offset).cast::<T>().write_unaligned(value) };
+        true
+    }
+
+    /// Stores `source` as copy_struct_to_user() fills a struct of its
+    /// caller: each field that fits into the place is written, and its bit
+    /// of the mask is set where `source` has it set. Everything else in
+    /// the place is cleared: what lies between the fields, the fields that
+    /// don't fit, and the bytes after the last one.
+    fn store(mut self, source: uapi16_source_t) {
+        use uapi16_source_has_t as Has;
+        // SAFETY: the place is valid for the write of its size, as whoever
+        // made it said.
+        unsafe { ptr::write_bytes(self.to, 0, self.size) };
+        // Writes the fields of `source` that fit, and says whether all of
+        // them did.
+        macro_rules! put {
+            ($($field:ident),+) => {
+                [$(self.put(mem::offset_of!(uapi16_source_t, $field), source.$field)),+]
+                    .into_iter()
+                    .all(|fits| fits)
+            };
+        }
+        put!(index, kind, flags, refused, offset, stored_offset, cut_offset);
+        // The fields of each bit of the mask, which it gets where they fit.
+        let fits = [
+            (put!(file), Has::UAPI16_SOURCE_HAS_FILE),
+            (put!(url, http_headers), Has::UAPI16_SOURCE_HAS_URL),
+            (put!(literal, literal_size), Has::UAPI16_SOURCE_HAS_LITERAL),
+            (put!(encoding), Has::UAPI16_SOURCE_HAS_ENCODING),
+            (put!(encoded_size), Has::UAPI16_SOURCE_HAS_ENCODED_SIZE),
+            (put!(encoded_sha256), Has::UAPI16_SOURCE_HAS_ENCODED_SHA256),
+            (put!(original_size), Has::UAPI16_SOURCE_HAS_ORIGINAL_SIZE),
+            (put!(original_sha256), Has::UAPI16_SOURCE_HAS_ORIGINAL_SHA256),
+            (put!(stored_size), Has::UAPI16_SOURCE_HAS_STORED_SIZE),
+            (put!(stored_sha256), Has::UAPI16_SOURCE_HAS_STORED_SHA256),
+            (put!(decoded_size), Has::UAPI16_SOURCE_HAS_DECODED_SIZE),
+            (put!(decoded_sha256), Has::UAPI16_SOURCE_HAS_DECODED_SHA256),
+            (put!(data_size), Has::UAPI16_SOURCE_HAS_DATA_SIZE),
+            (put!(data_sha256), Has::UAPI16_SOURCE_HAS_DATA_SHA256),
+        ];
+        let fitting = fits.into_iter().filter(|&(fit, _)| fit);
+        let mask = fitting.fold(0, |mask, (_, bit)| mask | (source.mask & bit as u64));
+        self.put(mem::offset_of!(uapi16_source_t, mask), mask);
+    }
+}
+
 impl InodeType {
     /// Every type, with the bits `st_mode` has for it.
     const ST_MODES: [(InodeType, u32); 7] = [
@@ -2137,8 +2565,8 @@ impl uapi16_manifest_options {
     }
 }
 
-/// What a writer, a computation or a check works with until a finish takes
-/// it, and what that finish came to after that.
+/// What a writer or a computation works with until a finish takes it, and
+/// what that finish came to after that.
 #[derive(Debug)]
 enum Finishing<W, T> {
     /// What it works with, while it is not finished.
@@ -2358,8 +2786,8 @@ impl uapi16_error {
 
 impl uapi16_error {
     /// The kind and the errno of a call on an object that takes nothing
-    /// more: a writer, a computation or a check that is finished, and a
-    /// reader that failed.
+    /// more: a writer or a computation that is finished, and a reader that
+    /// failed.
     const ENDED: (uapi16_error_kind_t, c_int) = (uapi16_error_kind_t::UAPI16_ERROR_ENDED, libc::ESTALE);
 
     /// An error of the kind `kind` with the errno `errno`, about nothing in
@@ -2405,8 +2833,8 @@ impl uapi16_error {
         uapi16_error::refused(uapi16_error::NO_DATA)
     }
 
-    /// The error of a call on an object that takes nothing more: a writer,
-    /// a computation or a check that is finished, and a reader that failed.
+    /// The error of a call on an object that takes nothing more: a writer
+    /// or a computation that is finished, and a reader that failed.
     fn ended() -> uapi16_error {
         let (kind, errno) = uapi16_error::ENDED;
         uapi16_error::new(kind, errno)
@@ -2475,6 +2903,7 @@ impl uapi16_error {
     fn kind_of(error: &Error) -> (uapi16_error_kind_t, c_int) {
         match error.kind() {
             ErrorKind::Io => uapi16_error::io_kind_of(error),
+            ErrorKind::InvalidArgument => (uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, libc::EINVAL),
             ErrorKind::Tree(problem) => match problem {
                 TreeProblem::Duplicate => (uapi16_error_kind_t::UAPI16_ERROR_DUPLICATE, libc::EEXIST),
                 TreeProblem::Changed => (uapi16_error_kind_t::UAPI16_ERROR_CHANGED, libc::ESTALE),
@@ -2495,26 +2924,6 @@ impl uapi16_error {
             },
             ErrorKind::Manifest(Problem::RecordTooLarge) => (uapi16_error_kind_t::UAPI16_ERROR_TOO_LARGE, libc::E2BIG),
             ErrorKind::Manifest(_) => (uapi16_error_kind_t::UAPI16_ERROR_MANIFEST, libc::EBADMSG),
-            ErrorKind::Source(problem) => match problem {
-                SourceProblem::Missing => (uapi16_error_kind_t::UAPI16_ERROR_SOURCE_MISSING, libc::ENOENT),
-                SourceProblem::NotRegular => (uapi16_error_kind_t::UAPI16_ERROR_SOURCE_NOT_REGULAR, libc::EINVAL),
-                SourceProblem::Unreadable => uapi16_error::io_kind_of(error),
-            },
-            ErrorKind::Data(problem) => match problem {
-                DataProblem::SizeMismatch => (uapi16_error_kind_t::UAPI16_ERROR_SIZE_MISMATCH, libc::EBADMSG),
-                DataProblem::HashMismatch => (uapi16_error_kind_t::UAPI16_ERROR_HASH_MISMATCH, libc::EBADMSG),
-                // Only a provider that copies data finds these two, and no
-                // call of the C API copies data.
-                DataProblem::StreamEnded | DataProblem::SourceChanged => {
-                    (uapi16_error_kind_t::UAPI16_ERROR_IO, uapi16_error::WITHOUT_ERRNO)
-                }
-            },
-            ErrorKind::Unsupported(data) => match data {
-                UnsupportedData::OffsetInStream
-                | UnsupportedData::NoSize
-                | UnsupportedData::UrlOrEncoding
-                | UnsupportedData::Absent => (uapi16_error_kind_t::UAPI16_ERROR_UNSUPPORTED, libc::EOPNOTSUPP),
-            },
             ErrorKind::NotValid(problem) => match problem {
                 ValidityProblem::Revoked => (uapi16_error_kind_t::UAPI16_ERROR_REVOKED, libc::EKEYREVOKED),
                 ValidityProblem::NotYetValid => (uapi16_error_kind_t::UAPI16_ERROR_NOT_YET_VALID, libc::EKEYEXPIRED),
@@ -2580,6 +2989,28 @@ struct Texts {
     fs_label: OnceBox<Option<CString>>,
     /// The names of the extended attributes, in their order.
     xattr_names: OnceBox<Box<[CString]>>,
+    /// The strings of the sources, each at its number, made for all of
+    /// them when a caller first asks for one. They go when the contents
+    /// objects or the name of the object change. A change of the type
+    /// changes none of them, see [`uapi16_file_object::source_texts`].
+    sources: OnceBox<Box<[SourceTexts]>>,
+}
+
+/// The strings of a source as C takes them, see [`Texts`].
+#[derive(Debug, Default)]
+struct SourceTexts {
+    /// The path of its file, of a source of a file. A contents object that
+    /// names no place, and the source that a regular file without any has,
+    /// have the object's own name, but for the root, whose name is no file.
+    file: Option<CString>,
+    /// Its URL, of a source at one.
+    url: Option<CString>,
+    /// The encoding the data is stored in.
+    encoding: Option<CString>,
+    /// The names and the values of the header fields of a URL, in their
+    /// order. A value is overwritten with zeroes when it goes, as the one
+    /// of the contents object is.
+    http_headers: Box<[(CString, WipedCString)]>,
 }
 
 impl Texts {
@@ -2610,8 +3041,8 @@ impl Texts {
 /// and extended attributes there are none of, where the features of the
 /// manifest say so. A writer leaves these out again.
 ///
-/// The object keeps a copy of every string, of all bytes and of every
-/// contents object it is given.
+/// The object keeps a copy of every string and of all bytes it is given,
+/// and takes the contents objects it is given.
 #[derive(Debug)]
 struct uapi16_file_object {
     /// What the object says of the file. The root is here as well, under
@@ -2830,6 +3261,7 @@ impl uapi16_file_object {
         self.process.check()?;
         self.object.set_name(name.to_owned());
         self.texts.name.reset();
+        self.texts.sources.reset();
         Ok(())
     }
 
@@ -3051,22 +3483,197 @@ impl uapi16_file_object {
         Ok(attributes)
     }
 
-    /// What uapi16_file_object_set_target() does.
-    fn set_target(&mut self, target: Bytes<'_>) -> Result<(), uapi16_error> {
-        let target = ContentsSource::Literal(target.get()?.to_vec());
-        self.file_mut()?.set_contents(vec![ContentsObject::new(target)]);
+    /// What uapi16_file_object_set_symlink_target() does. What the call is
+    /// given is checked first, then the process, and only then the type of
+    /// the object, which a call that sets the type changes: an object that
+    /// is no symbolic link is no valid one for the call.
+    fn set_symlink_target(&mut self, target: Bytes<'_>) -> Result<(), uapi16_error> {
+        let target = target.get()?.to_vec();
+        self.file_mut()?.set_symlink_target(target)?;
+        self.texts.sources.reset();
         Ok(())
     }
 
-    /// What uapi16_file_object_set_contents() does: copies of the contents
-    /// objects `contents`, in their order. What a call is given is checked
-    /// first, then the process of the object and those of the contents
-    /// objects.
-    fn set_contents(&mut self, contents: &[&uapi16_contents_object]) -> Result<(), uapi16_error> {
-        self.process.check()?;
-        let contents = contents.iter().map(|object| object.contents().cloned());
-        self.object.set_contents(contents.collect::<Result<_, _>>()?);
+    /// What uapi16_file_object_symlink_target() stores.
+    fn symlink_target(&self) -> Result<&[u8], uapi16_error> {
+        self.file()?.symlink_target().ok_or_else(uapi16_error::absent)
+    }
+
+    /// What uapi16_file_object_set_contents() does: takes the contents
+    /// objects away.
+    fn set_contents(&mut self) -> Result<(), uapi16_error> {
+        self.file_mut()?.set_contents(Vec::new());
+        self.texts.sources.reset();
         Ok(())
+    }
+
+    /// What uapi16_file_object_add_contents() does: the contents object the
+    /// caller hands over goes after those the object has. What a call is
+    /// given is checked first, then the process of the object and that of
+    /// the contents object, and the contents object is taken only then.
+    fn add_contents(&mut self, contents: Handover<'_, uapi16_contents_object>) -> Result<(), uapi16_error> {
+        let given = contents.object().ok_or_else(uapi16_error::misuse)?;
+        self.process.check()?;
+        given.process.check()?;
+        let taken = contents.take().ok_or_else(uapi16_error::misuse)?;
+        let uapi16_contents_object { contents, .. } = taken;
+        self.object.add_contents(contents);
+        self.texts.sources.reset();
+        Ok(())
+    }
+
+    /// The strings of the sources, see [`Texts`], made for all of them
+    /// when a caller first asks for one. An object without contents
+    /// objects has those of the source of a regular file, whatever its
+    /// type: the file of its own name. So a change of the type changes
+    /// none of them.
+    fn source_texts(&self) -> &[SourceTexts] {
+        let made = || {
+            let object = &self.object;
+            let text = |text: &str| CString::new(text).unwrap_or_default();
+            if object.contents().is_empty() {
+                // The root's own name is the directory of the manifest,
+                // which is no file.
+                let name = object.name();
+                let own = SourceTexts {
+                    file: (!name.is_root()).then(|| text(name.as_str())),
+                    ..SourceTexts::default()
+                };
+                return Box::from([own]);
+            }
+            let texts = (0..object.contents().len()).filter_map(|index| object.source(index, Accept::NONE));
+            texts
+                .map(|source| {
+                    let (file, url) = match source.location() {
+                        SourceLocation::File(path) => (Some(text(path.as_str())), None),
+                        SourceLocation::Url(url) => (None, Some(text(url))),
+                        SourceLocation::NoFile | SourceLocation::Literal(_) => (None, None),
+                    };
+                    SourceTexts {
+                        file,
+                        url,
+                        encoding: source.encoding().map(text),
+                        http_headers: source
+                            .http_headers()
+                            .map(|(name, value)| (text(name), WipedCString::new(value)))
+                            .collect(),
+                    }
+                })
+                .collect()
+        };
+        self.texts.sources.get_or_init(made)
+    }
+
+    /// The source `source` of the object as C has it, with the strings of
+    /// `texts`, those of all the sources.
+    fn c_source(source: &Source<'_>, texts: &[SourceTexts]) -> uapi16_source_t {
+        use uapi16_source_has_t as Has;
+        use uapi16_source_kind_t as Kind;
+        let none = || uapi16_sha256_digest_t {
+            bytes: [0; UAPI16_SHA256_SIZE],
+        };
+        let hash = |sha256: Option<Sha256>| sha256.map(|sha256| uapi16_sha256_digest_t { bytes: sha256.into() });
+        let size = |size: Option<u64>| size.unwrap_or_default();
+        let texts = texts.get(source.index());
+        let c_str = |text: Option<&CString>| text.map_or(ptr::null(), |text| text.as_ptr());
+        let plan = source.plan();
+        let location = source.location();
+        let (kind, literal, literal_size): (Kind, *const c_void, usize) = match location {
+            SourceLocation::File(_) | SourceLocation::NoFile => (Kind::UAPI16_SOURCE_FILE, ptr::null(), 0),
+            SourceLocation::Url(_) => (Kind::UAPI16_SOURCE_URL, ptr::null(), 0),
+            SourceLocation::Literal(bytes) => (Kind::UAPI16_SOURCE_LITERAL, bytes.as_ptr().cast(), bytes.len()),
+        };
+        // The root's own name is the directory of the manifest, which is no
+        // file, so the source has none.
+        let has = [
+            (matches!(location, SourceLocation::File(_)), Has::UAPI16_SOURCE_HAS_FILE),
+            (matches!(location, SourceLocation::Url(_)), Has::UAPI16_SOURCE_HAS_URL),
+            (
+                matches!(location, SourceLocation::Literal(_)),
+                Has::UAPI16_SOURCE_HAS_LITERAL,
+            ),
+            (source.encoding().is_some(), Has::UAPI16_SOURCE_HAS_ENCODING),
+            (source.encoded_size().is_some(), Has::UAPI16_SOURCE_HAS_ENCODED_SIZE),
+            (source.encoded_sha256().is_some(), Has::UAPI16_SOURCE_HAS_ENCODED_SHA256),
+            (source.original_size().is_some(), Has::UAPI16_SOURCE_HAS_ORIGINAL_SIZE),
+            (
+                source.original_sha256().is_some(),
+                Has::UAPI16_SOURCE_HAS_ORIGINAL_SHA256,
+            ),
+            (plan.stored_size.is_some(), Has::UAPI16_SOURCE_HAS_STORED_SIZE),
+            (plan.stored_sha256.is_some(), Has::UAPI16_SOURCE_HAS_STORED_SHA256),
+            (plan.decoded_size.is_some(), Has::UAPI16_SOURCE_HAS_DECODED_SIZE),
+            (plan.decoded_sha256.is_some(), Has::UAPI16_SOURCE_HAS_DECODED_SHA256),
+            (plan.data_size.is_some(), Has::UAPI16_SOURCE_HAS_DATA_SIZE),
+            (plan.data_sha256.is_some(), Has::UAPI16_SOURCE_HAS_DATA_SHA256),
+        ];
+        let flags = [
+            (source.is_implied(), uapi16_source_flag_t::UAPI16_SOURCE_IMPLIED),
+            (plan.range, uapi16_source_flag_t::UAPI16_SOURCE_RANGE),
+            (plan.cut, uapi16_source_flag_t::UAPI16_SOURCE_CUT),
+        ];
+        let has = has.into_iter().filter(|&(there, _)| there);
+        let flags = flags.into_iter().filter(|&(set, _)| set);
+        uapi16_source_t {
+            mask: has.fold(0, |mask, (_, bit)| mask | bit as u64),
+            index: source.index(),
+            kind: kind as SourceKindNumber,
+            flags: flags.fold(0, |flags, (_, flag)| flags | flag as u64),
+            refused: uapi16_refused_t::of(source.refused_by(&plan)) as RefusedNumber,
+            file: c_str(texts.and_then(|texts| texts.file.as_ref())),
+            url: c_str(texts.and_then(|texts| texts.url.as_ref())),
+            http_headers: source.http_headers().len(),
+            literal,
+            literal_size,
+            encoding: c_str(texts.and_then(|texts| texts.encoding.as_ref())),
+            encoded_size: size(source.encoded_size()),
+            encoded_sha256: hash(source.encoded_sha256()).unwrap_or_else(none),
+            original_size: size(source.original_size()),
+            original_sha256: hash(source.original_sha256()).unwrap_or_else(none),
+            offset: source.offset(),
+            stored_offset: plan.stored_offset,
+            stored_size: size(plan.stored_size),
+            stored_sha256: hash(plan.stored_sha256).unwrap_or_else(none),
+            decoded_size: size(plan.decoded_size),
+            decoded_sha256: hash(plan.decoded_sha256).unwrap_or_else(none),
+            cut_offset: plan.cut_offset,
+            data_size: size(plan.data_size),
+            data_sha256: hash(plan.data_sha256).unwrap_or_else(none),
+        }
+    }
+
+    /// What uapi16_file_object_next_source() does: stores the first source
+    /// at `*cursor` or after it whose kind is in `accept`, judged by the
+    /// rest of `accept`, and moves the cursor past it. Whether there was
+    /// one. The cursor is the number of the source to look at next.
+    fn next_source(&self, accept: Accept, cursor: &mut usize, place: SourcePlace<'_>) -> Result<bool, uapi16_error> {
+        let object = self.file()?;
+        let mut next = (*cursor..object.source_count()).filter_map(|index| object.source(index, accept));
+        let Some(source) = next.find(|source| accept.contains(source.kind())) else {
+            return Ok(false);
+        };
+        place.store(uapi16_file_object::c_source(&source, self.source_texts()));
+        *cursor = source.index() + 1;
+        Ok(true)
+    }
+
+    /// What uapi16_file_object_source_http_header() stores: header field
+    /// number `header` of the URL of source number `index`.
+    fn source_http_header(&self, index: usize, header: usize) -> Result<uapi16_http_header_t, uapi16_error> {
+        // What a call is given comes first, then the process, and the
+        // strings are made after both.
+        let source = self.object.source(index, Accept::NONE);
+        if source.is_none_or(|source| header >= source.http_headers().len()) {
+            return Err(uapi16_error::misuse());
+        }
+        self.process.check()?;
+        let texts = self.source_texts().get(index);
+        let field = texts.and_then(|texts| texts.http_headers.get(header));
+        let (name, value) = field.ok_or_else(uapi16_error::misuse)?;
+        Ok(uapi16_http_header_t {
+            name: name.as_ptr(),
+            value: value.as_ptr(),
+        })
     }
 
     /// What uapi16_file_object_contents() does.
@@ -3081,28 +3688,6 @@ impl uapi16_file_object {
         let contents = self.object.contents().get(index).ok_or_else(uapi16_error::misuse)?;
         self.process.check()?;
         Ok(uapi16_contents_object::of(contents.clone()))
-    }
-
-    /// What uapi16_file_object_data_location() stores: where the data is.
-    fn data_location(&self) -> Result<uapi16_data_location_t, uapi16_error> {
-        let location = match self.file()?.data_location() {
-            Ok(DataLocation::Literal(_)) => uapi16_data_location_t::UAPI16_DATA_LOCATION_LITERAL,
-            Ok(DataLocation::External(_)) => uapi16_data_location_t::UAPI16_DATA_LOCATION_EXTERNAL,
-            Err(e) if e.kind() == ErrorKind::Unsupported(UnsupportedData::UrlOrEncoding) => {
-                uapi16_data_location_t::UAPI16_DATA_LOCATION_UNSUPPORTED
-            }
-            Err(_) => uapi16_data_location_t::UAPI16_DATA_LOCATION_NONE,
-        };
-        Ok(location)
-    }
-
-    /// What uapi16_file_object_literal() stores: the data, where the
-    /// manifest carries it.
-    fn literal(&self) -> Result<&[u8], uapi16_error> {
-        match self.file()?.data_location() {
-            Ok(DataLocation::Literal(data)) => Ok(data),
-            _ => Err(uapi16_error::absent()),
-        }
     }
 
     /// What uapi16_file_object_set_fs_label() does.
@@ -3148,6 +3733,7 @@ impl uapi16_file_object {
     /// the object handed out stays where it is as long as its field does.
     fn retain_features(&mut self, features: Features) -> Result<(), uapi16_error> {
         self.process.check()?;
+        let had_contents = self.object.contents().len();
         self.object.retain_features(features);
         let mut root = RootObject::default();
         *root.file_system_mut() = mem::take(&mut self.file_system);
@@ -3168,6 +3754,11 @@ impl uapi16_file_object {
         }
         if self.file_system.label().is_none() {
             self.texts.fs_label.reset();
+        }
+        // The target of a symbolic link goes without its feature, and the
+        // strings of its source with it.
+        if self.object.contents().len() != had_contents {
+            self.texts.sources.reset();
         }
         Ok(())
     }
@@ -3197,8 +3788,10 @@ struct ContentsTexts {
     file: OnceBox<Option<CString>>,
     url: OnceBox<Option<CString>>,
     encoding: OnceBox<Option<CString>>,
-    /// The names and the values of the header fields, in their order.
-    http_headers: OnceBox<Box<[(CString, CString)]>>,
+    /// The names and the values of the header fields, in their order. A
+    /// value is overwritten with zeroes when it goes, as the one of the
+    /// contents object is.
+    http_headers: OnceBox<Box<[(CString, WipedCString)]>>,
 }
 
 /// A contents object: one place the data of a file object can be taken
@@ -3324,10 +3917,15 @@ impl uapi16_contents_object {
         Ok(())
     }
 
-    /// What uapi16_contents_object_add_http_header() does.
+    /// What uapi16_contents_object_add_http_header() does. What the call is
+    /// given is checked first, then the process, and the value is copied
+    /// only after both, into the copy the object keeps: a call that fails
+    /// leaves no copy of it behind.
     fn add_http_header(&mut self, name: Text<'_>, value: Text<'_>) -> Result<(), uapi16_error> {
-        let (name, value) = (uapi16_file_object::text(name)?, uapi16_file_object::text(value)?);
-        self.contents_mut()?.insert_http_header(name, value);
+        let name = uapi16_file_object::text(name)?;
+        let value = value.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
+        let contents = self.contents_mut()?;
+        contents.add_http_header(name, value.to_owned());
         self.texts.http_headers.reset();
         Ok(())
     }
@@ -3349,7 +3947,9 @@ impl uapi16_contents_object {
         let listed = || {
             let text = |text: &str| CString::new(text).unwrap_or_default();
             let headers = self.contents.http_headers();
-            headers.map(|(name, value)| (text(name), text(value))).collect()
+            headers
+                .map(|(name, value)| (text(name), WipedCString::new(value)))
+                .collect()
         };
         let headers = self.texts.http_headers.get_or_init(listed);
         let (name, value) = headers.get(index).ok_or_else(uapi16_error::misuse)?;
@@ -3810,118 +4410,6 @@ impl uapi16_sha256 {
     }
 }
 
-/// The directory the files of a manifest are taken from: the one the
-/// manifest is in, or one the caller chose instead. Made by
-/// uapi16_directory_new(), and freed by uapi16_directory_free().
-///
-/// The directory is never looked up again, and nothing resolves to
-/// anything outside it. Several threads can open files from one directory
-/// at the same time.
-#[derive(Debug)]
-struct uapi16_directory {
-    /// The directory, of the descriptor the caller lent to
-    /// uapi16_directory_new().
-    directory: Lent<PinnedDirectory>,
-    process: Process,
-}
-
-impl Object for uapi16_directory {}
-
-impl uapi16_directory {
-    /// What uapi16_directory_new() does. A bit of `flags` that is no flag
-    /// fails. The directory has `dir` on loan.
-    ///
-    /// # Safety
-    ///
-    /// `dir` stays open until the directory this returns is dropped.
-    unsafe fn new(dir: Descriptor<'_>, flags: uapi16_directory_flags_t) -> Result<uapi16_directory, uapi16_error> {
-        let follow = uapi16_directory_flag_t::UAPI16_DIRECTORY_FOLLOW_SYMLINKS as u64;
-        if flags & !follow != 0 {
-            return Err(uapi16_error::misuse());
-        }
-        let pin = |dir| PinnedDirectory::new(dir).follow_symlinks(flags & follow != 0);
-        // SAFETY: the directory is kept until this is dropped, and the
-        // descriptor stays open for that long, as the caller says.
-        let directory = unsafe { dir.lend(pin) }?;
-        Ok(uapi16_directory {
-            directory,
-            process: Process::current(),
-        })
-    }
-
-    /// What uapi16_directory_open_data() does: the file the data of
-    /// `object` is in, open for reading, and where the data starts in it.
-    /// Data that is not in a file is none this opens.
-    fn open_data(&self, object: &uapi16_file_object) -> Result<(OwnedFd, u64), uapi16_error> {
-        self.process.check()?;
-        let object = object.file()?;
-        match object.data_location()? {
-            DataLocation::External(file) => {
-                let opened = self.directory.open_data(object, &file)?;
-                Ok((opened.into(), file.offset()))
-            }
-            DataLocation::Literal(_) => {
-                let in_no_file = uapi16_error::new(uapi16_error_kind_t::UAPI16_ERROR_UNSUPPORTED, libc::EOPNOTSUPP);
-                Err(in_no_file.about(object.name()))
-            }
-        }
-    }
-}
-
-/// Holds the data of a file object against the size and the hash the
-/// object gives, as the data passes. Made by uapi16_data_check_new(), and
-/// freed by uapi16_data_check_free().
-#[derive(Debug)]
-struct uapi16_data_check {
-    /// The check, until uapi16_data_check_finish() takes it, and what that
-    /// came to after that. It has the name of the file object of the
-    /// caller as its own, and what else it needs of the object, so the
-    /// caller can change or free the object.
-    check: Finishing<DataCheck<'static>, u64>,
-    process: Process,
-}
-
-impl Object for uapi16_data_check {}
-
-impl uapi16_data_check {
-    /// What uapi16_data_check_new() does.
-    fn new(object: &uapi16_file_object) -> Result<uapi16_data_check, uapi16_error> {
-        object.process.check()?;
-        Ok(uapi16_data_check {
-            check: Finishing::Open(DataCheck::new(&object.object).into_owned()),
-            process: Process::current(),
-        })
-    }
-
-    /// The check in the process that made it, unless it is finished: one
-    /// that is takes nothing more.
-    fn check(&mut self) -> Result<&mut DataCheck<'static>, uapi16_error> {
-        self.process.check()?;
-        self.check.open()
-    }
-
-    /// What uapi16_data_check_update() does.
-    fn update(&mut self, data: Bytes<'_>) -> Result<(), uapi16_error> {
-        let data = data.get()?;
-        self.check()?.update(data)?;
-        Ok(())
-    }
-
-    /// What uapi16_data_check_update_zeros() does.
-    fn update_zeros(&mut self, size: u64) -> Result<(), uapi16_error> {
-        self.check()?.update_zeros(size)?;
-        Ok(())
-    }
-
-    /// What uapi16_data_check_finish() does: how many bytes the data is.
-    /// The check is finished after that, also where it failed, and a
-    /// finish that comes again returns what the first one came to.
-    fn finish(&mut self) -> Result<u64, uapi16_error> {
-        self.process.check()?;
-        self.check.finish(|check| Ok(check.finish()?))
-    }
-}
-
 /// Makes options with the default features, the code point order and no
 /// syncing, and stores them in `ret_options`. The default features are those
 /// of a manifest that lists none: UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID,
@@ -4045,6 +4533,14 @@ unsafe extern "C" fn uapi16_manifest_options_free(
 /// Where the features record UAPI16_FEATURE_FLAG_HIDDEN,
 /// UAPI16_FEATURE_FLAG_SYSTEM or UAPI16_FEATURE_FLAG_ARCHIVE, a tree on a
 /// file system without DOS attributes fails before anything is read.
+///
+/// A regular file whose data is hashed, or that is opened for its inode
+/// flags or its DOS attributes, is opened again through its handle: with
+/// O_EMPTYPATH where the kernel has it, and through the link /proc has for
+/// the handle where it does not, which has to lead to the file. Without
+/// either, the walk fails at the file with UAPI16_ERROR_IO and ENOSYS. A
+/// directory is opened by its name, and `top_fd` as "." in itself, which
+/// takes no /proc.
 ///
 /// The data of a regular file of more than 1 TiB is not hashed. Where the
 /// manifest records hashes, or hard links and the file has more than one
@@ -5565,12 +6061,15 @@ unsafe extern "C" fn uapi16_file_object_dos_attributes(
 
 /// Sets the target of a symbolic link: the `size` bytes at `target`, which
 /// need not be UTF-8 and which no NUL ends. The manifest carries the target
-/// itself. On a regular file they are the data of the file, which the
-/// manifest carries the same way. The object has one contents object then,
-/// with the bytes as its literal, in place of those it had.
+/// itself. The object gets one contents object with the bytes as its
+/// literal, in place of those it had, and what follows from it is filled
+/// in, such as the size. An object that is no symbolic link fails with
+/// -EINVAL: the data that a manifest carries for a regular file is a
+/// contents object like any other, see uapi16_contents_object_set_literal()
+/// and uapi16_file_object_add_contents().
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_target(
+unsafe extern "C" fn uapi16_file_object_set_symlink_target(
     object: *mut uapi16_file_object,
     target: *const c_void,
     size: usize,
@@ -5580,36 +6079,175 @@ unsafe extern "C" fn uapi16_file_object_set_target(
     let target = unsafe { Bytes::new(target, size) };
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.set_target(target)) }
+    unsafe { uapi16_file_object::change(object, |object| object.set_symlink_target(target)) }
 }
 
-/// Sets where the data of the file can be taken from: the `count` contents
-/// objects at `contents`, in their order, in place of those the object had.
-/// A consumer takes the data from one it can use, and
-/// uapi16_file_object_data_location() says which one this library takes.
-/// The call does not change them, and the object keeps a copy of each, so
-/// they can be changed or freed after it. A `count` of 0 takes them all
-/// away, and `contents` is not read then. A writer takes
-/// UAPI16_CONTENTS_MAX of them at most.
-/// Without contents objects, the data of a regular file is in the file of
-/// its own name next to the manifest. What follows from them is filled in
-/// as a reader fills it in, such as the size of the data where a contents
-/// object gives the size of all of it.
+/// Stores the target of a symbolic link in `ret_target`, and its size in
+/// `ret_size`: the literal the manifest carries for it, whole and as it is
+/// stored, the first there is. No NUL ends the bytes. -ENODATA for an
+/// object that is no symbolic link, and for one whose target the manifest
+/// doesn't carry that way: in an encoding, as a part of a literal, or in a
+/// file, or a literal of another size than the object gives. The bytes
+/// belong to the object.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_contents(
-    object: *mut uapi16_file_object,
-    contents: *const *mut uapi16_contents_object,
-    count: usize,
+unsafe extern "C" fn uapi16_file_object_symlink_target(
+    object: *const uapi16_file_object,
+    ret_target: *mut *const c_void,
+    ret_size: *mut usize,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `contents` is a list of objects:
-    // unless `count` is 0, it is NULL or aligned and valid for the read of
-    // `count` pointers that do not change during the call, and each of them
-    // is NULL or an object that nothing changes during the call.
-    let contents = unsafe { uapi16_contents_object::list(contents, count) };
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and each of `ret_target` and
+    // `ret_size` is NULL or valid for the write of what is stored there.
+    unsafe { uapi16_file_object::read_bytes(object, ret_target, ret_size, uapi16_file_object::symlink_target) }
+}
+
+/// Hands out the sources of `object` in the order of the manifest: stores
+/// in `ret_source` the first source at `*cursor` or after it whose kind is
+/// in `accept`, with `refused` judged by the rest of `accept`, and moves
+/// `*cursor` past it. Returns 1 where it stored one, and 0 where there are
+/// no more, as uapi16_reader_next() returns what it read. It stores nothing
+/// then. A caller starts with a cursor of 0. The cursor is no number of a
+/// source: uapi16_source_t.index has that. Sources of other kinds are
+/// passed over without a word, and a bit of `accept` that is no
+/// uapi16_accept_flag_t fails with -EINVAL.
+///
+/// `size` is sizeof(*ret_source) as the caller has it, as clone3() and
+/// openat2() take the size of their struct, so the struct needs no
+/// initializer. The library writes what fits and never more, clears the
+/// rest, and sets the bits of `mask` only of the fields that fit, as
+/// copy_struct_to_user() does. A size below that of the first
+/// uapi16_source_t fails with -EINVAL. The cursor is none of the `size`
+/// bytes of `*ret_source`.
+///
+/// Whether the object may be used now is not judged here: a caller checks
+/// it with uapi16_file_object_check_validity().
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_next_source(
+    object: *const uapi16_file_object,
+    accept: uapi16_accept_flags_t,
+    cursor: *mut usize,
+    ret_source: *mut uapi16_source_t,
+    size: usize,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call.
+    let object = unsafe { object.as_ref() };
+    // SAFETY: by the rules of the caller `cursor` is NULL or valid for the
+    // read and the write of a size that nothing else reads or writes during
+    // the call, and that is none of the `size` bytes of `ret_source`.
+    let cursor = unsafe { cursor.as_mut() };
+    // SAFETY: by the rules of the caller `ret_source` is NULL or valid for
+    // the write of `size` bytes, which nothing else reads or writes during
+    // the call: not even through `cursor`, which is none of them.
+    let place = unsafe { SourcePlace::new(ret_source, size) };
+    let found = match (object, cursor, place, Accept::from_bits(accept)) {
+        (Some(object), Some(cursor), Ok(place), Some(accept)) => object.next_source(accept, cursor, place),
+        _ => Err(uapi16_error::misuse()),
+    };
+    match found {
+        Ok(found) => c_int::from(found),
+        Err(e) => ErrorPlace::NONE.returned(Err(e)),
+    }
+}
+
+/// Stores in `ret_http_header` header field number `header`, counting from
+/// 0 in their order, of the URL of source number `index` of `object`, which
+/// is uapi16_source_t.index. An `index` that is no source and a `header`
+/// that is not below uapi16_source_t.http_headers fail with -EINVAL. The
+/// strings belong to the object, as those of a uapi16_source_t do, and the
+/// value is overwritten with zeroes when it goes.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_source_http_header(
+    object: *const uapi16_file_object,
+    index: usize,
+    header: usize,
+    ret_http_header: *mut uapi16_http_header_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_http_header` is NULL or
+    // valid for the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_http_header, |object| {
+            object.source_http_header(index, header)
+        })
+    }
+}
+
+/// Stores in `ret_accept` the bit of the content coding `name`, whatever
+/// the case of the name, as HTTP has it. -ENODATA for a name without a
+/// bit, which only UAPI16_ACCEPT_ENCODING_OTHER takes.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_accept_encoding(name: *const c_char, ret_accept: *mut uapi16_accept_flags_t) -> c_int {
+    // SAFETY: by the rules of the caller `name` is NULL or a string that
+    // does not change during the call.
+    let name = unsafe { Text::new(name) };
+    // SAFETY: by the rules of the caller `ret_accept` is NULL or valid for
+    // the write of a set of flags.
+    let ret_accept = unsafe { Place::new(ret_accept) };
+    let stored = match (name.read().map(CStr::to_str), ret_accept.needed()) {
+        (Some(Ok(name)), Ok(ret_accept)) => {
+            let bit = Accept::encoding(name).ok_or_else(uapi16_error::absent);
+            bit.map(|bit| ret_accept.store(bit.bits()))
+        }
+        _ => Err(uapi16_error::misuse()),
+    };
+    ErrorPlace::NONE.returned(stored)
+}
+
+/// The name of the refusal `refused`, such as "unverifiable", which never
+/// changes: "none" for UAPI16_REFUSED_NONE, and "unknown" for a number that
+/// is no uapi16_refused_t of this library. Never NULL. The string is a
+/// constant.
+#[no_mangle]
+extern "C" fn uapi16_refused_name(refused: RefusedNumber) -> *const c_char {
+    uapi16_refused_t::name_of(refused).as_ptr()
+}
+
+/// Takes all the contents objects of `object` away, as
+/// uapi16_contents_object_set_http_headers() takes all header fields away.
+/// A regular file then has its data in the file of its own name next to
+/// the manifest again, as the specification implies. What a reader filled
+/// in from them goes with them. uapi16_file_object_add_contents() adds
+/// contents objects, one at a time.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_contents(object: *mut uapi16_file_object) -> c_int {
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.set_contents(&contents?)) }
+    unsafe { uapi16_file_object::change(object, uapi16_file_object::set_contents) }
+}
+
+/// Adds the contents object `*contents` after the contents objects of
+/// `object`, as one more place the data of the file can be taken from, and
+/// takes it: the file object frees it, and `*contents` is NULL after the
+/// call, as the add_contents() of the Rust API moves what it is given.
+/// Where the call fails, nothing changes, and the caller keeps the contents
+/// object. What follows from the contents objects is filled in as a reader
+/// fills it in, such as the size of the data where a contents object gives
+/// the size of all of it. A writer takes UAPI16_CONTENTS_MAX of them at
+/// most.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_add_contents(
+    object: *mut uapi16_file_object,
+    contents: *mut *mut uapi16_contents_object,
+) -> c_int {
+    // SAFETY: by the rules of the caller `contents` is NULL, or valid for
+    // the read and the write of a pointer, which is NULL or an object that
+    // nothing else uses during the call, and that the caller uses no more
+    // once the call took it.
+    let contents = unsafe { Handover::new(contents) };
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe {
+        uapi16_file_object::change(object, |object| {
+            object.add_contents(contents.ok_or_else(uapi16_error::misuse)?)
+        })
+    }
 }
 
 /// Stores in `ret_count` how many contents objects the object has. A regular
@@ -5645,47 +6283,6 @@ unsafe extern "C" fn uapi16_file_object_contents_object(
     // SAFETY: by the rules of the caller `ret_contents` is NULL or valid for
     // the write of a pointer.
     unsafe { uapi16_contents_object::returned(made, ret_contents, ErrorPlace::NONE) }
-}
-
-/// Stores in `ret_data_location` where the data of the file is: the bytes of a
-/// regular file or the target of a symbolic link. Only a contents object
-/// without an encoding and without a URL counts. Of those, the first with a
-/// literal is taken, wherever it is, and otherwise the first that names a file
-/// next to the manifest, or no place, which is the file of the object's own
-/// name. A regular file without contents objects has its data in the file of
-/// its own name. UAPI16_DATA_LOCATION_NONE for an object without data.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_file_object_data_location(
-    object: *const uapi16_file_object,
-    ret_data_location: *mut DataLocationNumber,
-) -> c_int {
-    // SAFETY: by the rules of the caller `object` is NULL or an object that
-    // nothing changes during the call, and `ret_data_location` is NULL or
-    // valid for the write of what is stored there.
-    unsafe {
-        uapi16_file_object::read(object, ret_data_location, |object| {
-            object.data_location().map(|location| location as DataLocationNumber)
-        })
-    }
-}
-
-/// Stores the data of the file in `ret_literal` where the manifest carries it
-/// itself, such as the target of a symbolic link, and its size in
-/// `ret_size`. Where the object gives a size, the data is that many bytes.
-/// No NUL ends the bytes. -ENODATA where the data is not in the manifest.
-/// The bytes belong to the object.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_file_object_literal(
-    object: *const uapi16_file_object,
-    ret_literal: *mut *const c_void,
-    ret_size: *mut usize,
-) -> c_int {
-    // SAFETY: by the rules of the caller `object` is NULL or an object that
-    // nothing changes during the call, and each of `ret_literal` and
-    // `ret_size` is NULL or valid for the write of what is stored there.
-    unsafe { uapi16_file_object::read_bytes(object, ret_literal, ret_size, uapi16_file_object::literal) }
 }
 
 /// Sets the label of the file system. Only the root has one.
@@ -5981,7 +6578,10 @@ unsafe extern "C" fn uapi16_contents_object_file(
 }
 
 /// Says that the data is at the URL `url`, in place of the place the object
-/// named. A writer takes http and https URLs.
+/// named. The specification has http and https URLs alone, but a writer
+/// takes a URL of any scheme, as a reader does: an absolute URI, a scheme
+/// and a colon in front of what else it has. A consumer refuses what it
+/// can't fetch.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_set_url(
@@ -6045,9 +6645,10 @@ unsafe extern "C" fn uapi16_contents_object_literal(
 }
 
 /// Sets the encoding the data is stored in, an HTTP content coding such as
-/// "gzip". A writer takes a name in lower case, but not an empty one or
-/// "identity". An `encoding` of NULL takes it away: the data is stored as
-/// it is then.
+/// "gzip". A writer takes a name in lower case, but not an empty one. It
+/// takes "identity", which stands for no encoding, as a reader does, and a
+/// consumer refuses it. An `encoding` of NULL takes it away: the data is
+/// stored as it is then.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_set_encoding(
@@ -6259,7 +6860,9 @@ unsafe extern "C" fn uapi16_contents_object_set_http_headers(contents: *mut uapi
 /// case, the name `name` and the value `value` where the object has it
 /// already. A writer takes header fields only with a URL, with names that
 /// HTTP allows and values without a line break. It writes them in the order
-/// of their names, so a reader hands them out in that order.
+/// of their names, so a reader hands them out in that order. A value can
+/// carry a credential, so the object overwrites the one it replaces with
+/// zeroes, and so it does with every value it frees.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_add_http_header(
@@ -6292,7 +6895,8 @@ unsafe extern "C" fn uapi16_contents_object_http_headers(
 /// Stores in `ret_http_header` header field number `index`, counting from 0 in
 /// their order. An `index` that is not below the count of
 /// uapi16_contents_object_http_headers() fails with -EINVAL. The strings
-/// belong to the object and live until it is changed or freed.
+/// belong to the object and live until it is changed or freed. The value
+/// is overwritten with zeroes then, as the one the object keeps is.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_http_header(
@@ -6304,207 +6908,6 @@ unsafe extern "C" fn uapi16_contents_object_http_header(
     // nothing changes during the call, and `ret_http_header` is NULL or valid
     // for the write of what is stored there.
     unsafe { uapi16_contents_object::read(contents, ret_http_header, |object| object.http_header(index)) }
-}
-
-/// Makes a directory from the descriptor `dir_fd`, which may be opened with
-/// O_PATH, and stores it in `ret_directory`. `flags` is a set of
-/// uapi16_directory_flag_t. The directory borrows `dir_fd` until it is
-/// freed: the caller keeps it open until then, and closes it itself.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_directory_new(
-    dir_fd: c_int,
-    flags: uapi16_directory_flags_t,
-    ret_directory: *mut *mut uapi16_directory,
-    reterr_error: *mut *mut uapi16_error,
-) -> c_int {
-    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
-    // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
-    // SAFETY: by the rules of the caller `dir_fd` is one of its descriptors
-    // unless it is negative.
-    let dir = unsafe { Descriptor::new(dir_fd) };
-    let made = if !ret_directory.is_null() && reterr_error.is_clear() {
-        // SAFETY: by the rules of the caller `dir_fd` stays open until the
-        // directory is freed, which is when it is dropped.
-        unsafe { uapi16_directory::new(dir, flags) }
-    } else {
-        Err(uapi16_error::misuse())
-    };
-    // SAFETY: by the rules of the caller `ret_directory` is NULL or valid for
-    // the write of a pointer.
-    unsafe { uapi16_directory::returned(made, ret_directory, reterr_error) }
-}
-
-/// Opens the file the data of `object` is in, for reading, and stores a new
-/// descriptor in `ret_fd`, which the caller closes. The descriptor is open
-/// for reading, and blocks as a regular file does. Where the data starts in
-/// the file is stored in `ret_offset`. Both `ret_fd` and `ret_offset` are
-/// needed: a NULL one fails with -EINVAL. The data is as long as the object
-/// says, or reaches to the end of the file where the object gives no size.
-///
-/// The file is a regular file. One that is not there fails with
-/// UAPI16_ERROR_SOURCE_MISSING, one that is no regular file with
-/// UAPI16_ERROR_SOURCE_NOT_REGULAR, one that can't be opened with
-/// UAPI16_ERROR_IO and the errno of the system call, such as ELOOP for a
-/// symbolic link on the way, and one that is too short for the data, or of
-/// another size than the manifest gives for the file, with
-/// UAPI16_ERROR_SIZE_MISMATCH. An object whose data is not in a file, see
-/// uapi16_file_object_data_location(), fails with UAPI16_ERROR_UNSUPPORTED.
-///
-/// The caller checks what it reads with a uapi16_data_check. A file can hold
-/// the data of several file objects. Where the manifest gives a hash for
-/// the whole file and none for the object, the data of the object is not
-/// checked against it.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_directory_open_data(
-    directory: *const uapi16_directory,
-    object: *const uapi16_file_object,
-    ret_fd: *mut c_int,
-    ret_offset: *mut u64,
-    reterr_error: *mut *mut uapi16_error,
-) -> c_int {
-    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
-    // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
-    // SAFETY: by the rules of the caller `directory` and `object` are NULL or
-    // objects that nothing changes during the call.
-    let (directory, object) = unsafe { (directory.as_ref(), object.as_ref()) };
-    // SAFETY: by the rules of the caller `ret_fd` and `ret_offset` are NULL
-    // or valid for the write of a number.
-    let (ret_fd, ret_offset) = unsafe { (Place::new(ret_fd), Place::new(ret_offset)) };
-    // A descriptor that nobody takes would stay open, and data read from
-    // the wrong place is other data, so both places are needed.
-    let opened = match (directory, object, ret_fd.needed(), ret_offset.needed()) {
-        (Some(directory), Some(object), Ok(ret_fd), Ok(ret_offset)) if reterr_error.is_clear() => {
-            directory.open_data(object).map(|(file, offset)| {
-                // The descriptor is the caller's from here on.
-                ret_fd.store(file.into_raw_fd());
-                ret_offset.store(offset);
-            })
-        }
-        _ => Err(uapi16_error::misuse()),
-    };
-    reterr_error.returned(opened)
-}
-
-/// Frees a directory. NULL is fine. Returns NULL. The descriptor of the
-/// caller stays open, and so do those that uapi16_directory_open_data()
-/// stored.
-#[no_mangle]
-unsafe extern "C" fn uapi16_directory_free(directory: *mut uapi16_directory) -> *mut uapi16_directory {
-    // SAFETY: by the rules of the caller `directory` is NULL or an object that
-    // nothing uses any more.
-    unsafe { uapi16_directory::free(directory) }
-}
-
-/// Makes a check of the data of `object`, of which nothing has passed yet, and
-/// stores it in `ret_check`. The check keeps what it needs of the object,
-/// which can be changed or freed after the call.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_data_check_new(
-    object: *const uapi16_file_object,
-    ret_check: *mut *mut uapi16_data_check,
-) -> c_int {
-    // SAFETY: by the rules of the caller `object` is NULL or an object that
-    // nothing changes during the call.
-    let object = unsafe { object.as_ref() };
-    let made = match object {
-        Some(object) if !ret_check.is_null() => uapi16_data_check::new(object),
-        _ => Err(uapi16_error::misuse()),
-    };
-    // SAFETY: by the rules of the caller `ret_check` is NULL or valid for the
-    // write of a pointer.
-    unsafe { uapi16_data_check::returned(made, ret_check, ErrorPlace::NONE) }
-}
-
-/// Takes the `size` bytes at `data` as the next bytes of the data. Fails
-/// with UAPI16_ERROR_SIZE_MISMATCH, and takes none of them, where they
-/// would make the data larger than the size the object gives.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_data_check_update(
-    check: *mut uapi16_data_check,
-    data: *const c_void,
-    size: usize,
-    reterr_error: *mut *mut uapi16_error,
-) -> c_int {
-    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
-    // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
-    // SAFETY: by the rules of the caller `check` is NULL or an object that
-    // nothing else uses during the call.
-    let check = unsafe { check.as_mut() };
-    // SAFETY: by the rules of the caller `data` is NULL or valid for the
-    // read of `size` bytes, unless `size` is 0.
-    let data = unsafe { Bytes::new(data, size) };
-    let updated = match check {
-        Some(check) if reterr_error.is_clear() => check.update(data),
-        _ => Err(uapi16_error::misuse()),
-    };
-    reterr_error.returned(updated)
-}
-
-/// Takes `size` zero bytes as the next bytes of the data, such as a hole of
-/// a sparse file that the caller did not read. Fails as
-/// uapi16_data_check_update() does.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_data_check_update_zeros(
-    check: *mut uapi16_data_check,
-    size: u64,
-    reterr_error: *mut *mut uapi16_error,
-) -> c_int {
-    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
-    // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
-    // SAFETY: by the rules of the caller `check` is NULL or an object that
-    // nothing else uses during the call.
-    let check = unsafe { check.as_mut() };
-    let updated = match check {
-        Some(check) if reterr_error.is_clear() => check.update_zeros(size),
-        _ => Err(uapi16_error::misuse()),
-    };
-    reterr_error.returned(updated)
-}
-
-/// Checks the data that passed against the size and the hash the object
-/// gives, and stores how many bytes it is in `ret_size`, unless that is
-/// NULL. Data of another size fails with UAPI16_ERROR_SIZE_MISMATCH, and
-/// data with another hash with UAPI16_ERROR_HASH_MISMATCH. The check is
-/// finished then, whether it succeeded or failed: a later finish returns
-/// what this one returned, and a later update fails with -ESTALE.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_data_check_finish(
-    check: *mut uapi16_data_check,
-    ret_size: *mut u64,
-    reterr_error: *mut *mut uapi16_error,
-) -> c_int {
-    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
-    // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
-    // SAFETY: by the rules of the caller `check` is NULL or an object that
-    // nothing else uses during the call.
-    let check = unsafe { check.as_mut() };
-    // SAFETY: by the rules of the caller `ret_size` is NULL or valid for
-    // the write of a size.
-    let ret_size = unsafe { Place::new(ret_size) };
-    let finished = match check {
-        Some(check) if reterr_error.is_clear() => check.finish().map(|size| ret_size.store(size)),
-        _ => Err(uapi16_error::misuse()),
-    };
-    reterr_error.returned(finished)
-}
-
-/// Frees a check. NULL is fine. Returns NULL.
-#[no_mangle]
-unsafe extern "C" fn uapi16_data_check_free(check: *mut uapi16_data_check) -> *mut uapi16_data_check {
-    // SAFETY: by the rules of the caller `check` is NULL or an object that
-    // nothing uses any more.
-    unsafe { uapi16_data_check::free(check) }
 }
 
 /// Makes a computation that has taken no data yet, and stores it in
@@ -6882,8 +7285,8 @@ unsafe extern "C" fn uapi16_error_free(error: *mut uapi16_error) -> *mut uapi16_
 mod tests {
     use super::*;
     use crate::testing::TempDir;
+    use crate::NameBuf;
     use crate::Validity;
-    use crate::{FilePathBuf, NameBuf};
     use std::fs;
     use std::io::Seek;
     use std::mem::MaybeUninit;
@@ -7087,6 +7490,28 @@ mod tests {
         contents
     }
 
+    /// Hands `contents` over to `o`, as a caller in C does with
+    /// uapi16_file_object_add_contents(). Where the call fails, it gives
+    /// the contents object back with the error.
+    fn hand_over(
+        o: &mut uapi16_file_object,
+        contents: uapi16_contents_object,
+    ) -> Result<(), Box<(uapi16_error, uapi16_contents_object)>> {
+        let mut held = contents.into_raw();
+        // SAFETY: `held` is a local that holds an object nothing else has,
+        // and it is not used after the call took the object.
+        let handed = unsafe { Handover::new(&mut held) }.unwrap();
+        match o.add_contents(handed) {
+            Ok(()) => {
+                assert!(held.is_null());
+                Ok(())
+            }
+            // SAFETY: a call that fails leaves the object where it was,
+            // so `held` still holds it, and nothing else has it.
+            Err(e) => Err(Box::new((e, *unsafe { Box::from_raw(held) }))),
+        }
+    }
+
     /// The numbers of the enums, which never change: C callers are built
     /// with them.
     #[test]
@@ -7132,10 +7557,6 @@ mod tests {
             (UAPI16_ERROR_TOO_LARGE, 12),
             (UAPI16_ERROR_ENDED, 13),
             (UAPI16_ERROR_MANIFEST, 14),
-            (UAPI16_ERROR_SOURCE_MISSING, 15),
-            (UAPI16_ERROR_SOURCE_NOT_REGULAR, 16),
-            (UAPI16_ERROR_SIZE_MISMATCH, 17),
-            (UAPI16_ERROR_HASH_MISMATCH, 18),
             (UAPI16_ERROR_REVOKED, 19),
             (UAPI16_ERROR_NOT_YET_VALID, 20),
             (UAPI16_ERROR_EXPIRED, 21),
@@ -7156,16 +7577,59 @@ mod tests {
         for (problem, number) in problems {
             assert_eq!(problem as u64, number, "{:?}", problem);
         }
+        // Those of the sources.
+        assert_eq!(uapi16_source_kind_t::UAPI16_SOURCE_FILE as u64, 0);
+        assert_eq!(uapi16_source_kind_t::UAPI16_SOURCE_URL as u64, 1);
+        assert_eq!(uapi16_source_kind_t::UAPI16_SOURCE_LITERAL as u64, 2);
+        assert_eq!(uapi16_source_flag_t::UAPI16_SOURCE_IMPLIED as u64, 1 << 0);
+        assert_eq!(uapi16_source_flag_t::UAPI16_SOURCE_RANGE as u64, 1 << 1);
+        assert_eq!(uapi16_source_flag_t::UAPI16_SOURCE_CUT as u64, 1 << 2);
+        let has = [
+            (uapi16_source_has_t::UAPI16_SOURCE_HAS_FILE, 0),
+            (uapi16_source_has_t::UAPI16_SOURCE_HAS_URL, 1),
+            (uapi16_source_has_t::UAPI16_SOURCE_HAS_LITERAL, 2),
+            (uapi16_source_has_t::UAPI16_SOURCE_HAS_ENCODING, 3),
+            (uapi16_source_has_t::UAPI16_SOURCE_HAS_ENCODED_SIZE, 4),
+            (uapi16_source_has_t::UAPI16_SOURCE_HAS_ENCODED_SHA256, 5),
+            (uapi16_source_has_t::UAPI16_SOURCE_HAS_ORIGINAL_SIZE, 6),
+            (uapi16_source_has_t::UAPI16_SOURCE_HAS_ORIGINAL_SHA256, 7),
+            (uapi16_source_has_t::UAPI16_SOURCE_HAS_STORED_SIZE, 8),
+            (uapi16_source_has_t::UAPI16_SOURCE_HAS_STORED_SHA256, 9),
+            (uapi16_source_has_t::UAPI16_SOURCE_HAS_DECODED_SIZE, 10),
+            (uapi16_source_has_t::UAPI16_SOURCE_HAS_DECODED_SHA256, 11),
+            (uapi16_source_has_t::UAPI16_SOURCE_HAS_DATA_SIZE, 12),
+            (uapi16_source_has_t::UAPI16_SOURCE_HAS_DATA_SHA256, 13),
+        ];
+        for (bit, number) in has {
+            assert_eq!(bit as u64, 1 << number, "{:?}", bit);
+        }
+        for (number, (refused, _)) in uapi16_refused_t::ALL.into_iter().enumerate() {
+            assert_eq!(refused as u64, number as u64, "{:?}", refused);
+        }
+        let accepted = [
+            (uapi16_accept_flag_t::UAPI16_ACCEPT_FILE, 0),
+            (uapi16_accept_flag_t::UAPI16_ACCEPT_URL, 1),
+            (uapi16_accept_flag_t::UAPI16_ACCEPT_LITERAL, 2),
+            (uapi16_accept_flag_t::UAPI16_ACCEPT_UNVERIFIED, 3),
+            (uapi16_accept_flag_t::UAPI16_ACCEPT_RANGE, 4),
+            (uapi16_accept_flag_t::UAPI16_ACCEPT_CUT, 5),
+            (uapi16_accept_flag_t::UAPI16_ACCEPT_URL_OTHER, 6),
+            (uapi16_accept_flag_t::UAPI16_ACCEPT_ENCODING_OTHER, 7),
+            (uapi16_accept_flag_t::UAPI16_ACCEPT_GZIP, 16),
+            (uapi16_accept_flag_t::UAPI16_ACCEPT_DEFLATE, 17),
+            (uapi16_accept_flag_t::UAPI16_ACCEPT_BR, 18),
+            (uapi16_accept_flag_t::UAPI16_ACCEPT_ZSTD, 19),
+            (uapi16_accept_flag_t::UAPI16_ACCEPT_COMPRESS, 20),
+            (uapi16_accept_flag_t::UAPI16_ACCEPT_DCB, 21),
+            (uapi16_accept_flag_t::UAPI16_ACCEPT_DCZ, 22),
+        ];
+        for (bit, number) in accepted {
+            assert_eq!(bit as u64, 1 << number, "{:?}", bit);
+        }
         assert_eq!(uapi16_read_t::UAPI16_READ_END as u64, 0);
         assert_eq!(uapi16_read_t::UAPI16_READ_FILE as u64, 1);
         assert_eq!(uapi16_read_t::UAPI16_READ_SIGNATURES as u64, 2);
         assert_eq!(uapi16_read_t::UAPI16_READ_SIGNATURE as u64, 3);
-        assert_eq!(uapi16_data_location_t::UAPI16_DATA_LOCATION_NONE as u64, 0);
-        assert_eq!(uapi16_data_location_t::UAPI16_DATA_LOCATION_LITERAL as u64, 1);
-        assert_eq!(uapi16_data_location_t::UAPI16_DATA_LOCATION_EXTERNAL as u64, 2);
-        assert_eq!(uapi16_data_location_t::UAPI16_DATA_LOCATION_UNSUPPORTED as u64, 3);
-        assert_eq!(uapi16_directory_flag_t::UAPI16_DIRECTORY_NONE as u64, 0);
-        assert_eq!(uapi16_directory_flag_t::UAPI16_DIRECTORY_FOLLOW_SYMLINKS as u64, 1);
         // What a manifest has of the two kinds of flags is what the kernel
         // has for them.
         let inode_flags = uapi16_file_object::INODE_FLAGS.map(|(flag, _, _)| flag.bits());
@@ -7227,37 +7691,6 @@ mod tests {
                 libc::E2BIG,
             ),
             (
-                ErrorKind::Source(SourceProblem::Missing),
-                UAPI16_ERROR_SOURCE_MISSING,
-                libc::ENOENT,
-            ),
-            (
-                ErrorKind::Source(SourceProblem::NotRegular),
-                UAPI16_ERROR_SOURCE_NOT_REGULAR,
-                libc::EINVAL,
-            ),
-            (ErrorKind::Source(SourceProblem::Unreadable), UAPI16_ERROR_IO, libc::EIO),
-            (
-                ErrorKind::Data(DataProblem::SizeMismatch),
-                UAPI16_ERROR_SIZE_MISMATCH,
-                libc::EBADMSG,
-            ),
-            (
-                ErrorKind::Data(DataProblem::HashMismatch),
-                UAPI16_ERROR_HASH_MISMATCH,
-                libc::EBADMSG,
-            ),
-            (
-                ErrorKind::Unsupported(UnsupportedData::UrlOrEncoding),
-                UAPI16_ERROR_UNSUPPORTED,
-                libc::EOPNOTSUPP,
-            ),
-            (
-                ErrorKind::Unsupported(UnsupportedData::Absent),
-                UAPI16_ERROR_UNSUPPORTED,
-                libc::EOPNOTSUPP,
-            ),
-            (
                 ErrorKind::NotValid(ValidityProblem::Revoked),
                 UAPI16_ERROR_REVOKED,
                 libc::EKEYREVOKED,
@@ -7273,6 +7706,7 @@ mod tests {
                 libc::EKEYEXPIRED,
             ),
             (ErrorKind::Io, UAPI16_ERROR_IO, libc::EIO),
+            (ErrorKind::InvalidArgument, UAPI16_ERROR_INVALID_ARGUMENT, libc::EINVAL),
         ] {
             assert_eq!(kind_and_errno(of(kind)), (c, errno), "{:?}", kind);
         }
@@ -7303,15 +7737,12 @@ mod tests {
                 problem
             );
         }
-        // An I/O error has the errno of its system call, where it has one,
-        // and so has a file of a manifest that can't be read.
+        // An I/O error has the errno of its system call, where it has one.
         let io = |errno| io::Error::from_raw_os_error(errno);
         assert_eq!(
             kind_and_errno(Error::from(io(libc::ENOSPC))),
             (UAPI16_ERROR_IO, libc::ENOSPC)
         );
-        let unreadable = of(ErrorKind::Source(SourceProblem::Unreadable)).caused_by(io(libc::EACCES));
-        assert_eq!(kind_and_errno(unreadable), (UAPI16_ERROR_IO, libc::EACCES));
         let other = Error::from(io::Error::other("no errno"));
         assert_eq!(kind_and_errno(other), (UAPI16_ERROR_IO, libc::EIO));
         // EEXIST where a new file gets its name is the name that is taken.
@@ -8169,25 +8600,24 @@ mod tests {
         o.set_dos_attributes(flags(0x02 | 0x20 | 0x01, 0x20 | 0x04)).unwrap();
         assert_eq!(o.dos_attributes().unwrap(), flags(0x02 | 0x20, 0x20));
 
-        // Where the data is. A regular file without contents objects has
-        // it in the file of its own name. The object keeps copies of the
+        // Where the data can be taken from. A regular file without contents
+        // objects has it in the file of its own name. The object takes the
         // contents objects it is given, in their order, and hands out
         // copies of them.
-        assert_eq!(
-            o.data_location().unwrap(),
-            uapi16_data_location_t::UAPI16_DATA_LOCATION_EXTERNAL
-        );
-        absent(o.literal().unwrap_err());
+        let kinds = Accept::FILE | Accept::URL | Accept::LITERAL;
+        let implied = |o: &uapi16_file_object| {
+            let sources: Vec<_> = o.object.sources(kinds).map(|source| source.is_implied()).collect();
+            sources == [true]
+        };
+        assert!(implied(&o));
         assert_eq!(o.contents_count().unwrap(), 0);
         assert_eq!(o.contents_object(0).unwrap_err().errno, libc::EINVAL);
         let mut part = in_file(c"blobs/1");
         part.contents_mut().unwrap().set_offset(2);
-        o.set_contents(&[&part, &in_file(c"blobs/2")]).unwrap();
-        part.set_file(text(c"blobs/3")).unwrap();
-        assert_eq!(
-            o.data_location().unwrap(),
-            uapi16_data_location_t::UAPI16_DATA_LOCATION_EXTERNAL
-        );
+        hand_over(&mut o, part).unwrap();
+        hand_over(&mut o, in_file(c"blobs/2")).unwrap();
+        assert!(!implied(&o));
+        assert_eq!(o.object.sources(kinds).count(), 2);
         assert_eq!(o.contents_count().unwrap(), 2);
         let named = |o: &uapi16_file_object, i| {
             let contents = o.contents_object(i).unwrap();
@@ -8210,7 +8640,7 @@ mod tests {
         // changed while this reads it.
         assert_eq!(unsafe { CStr::from_ptr(copy.url().unwrap()) }, c"https://example.com/1");
         assert_eq!(named(&o, 0), (c"blobs/1".to_owned(), 2));
-        o.set_contents(&[]).unwrap();
+        o.set_contents().unwrap();
         assert_eq!(o.contents_count().unwrap(), 0);
         let empty = copy.set_file(text(c"")).unwrap_err();
         assert_eq!(
@@ -8218,19 +8648,13 @@ mod tests {
             Some(uapi16_name_problem_t::UAPI16_NAME_PROBLEM_EMPTY)
         );
         o.set_type(libc::S_IFLNK).unwrap();
-        o.set_target(bytes(b"to\xff")).unwrap();
-        assert_eq!(
-            o.data_location().unwrap(),
-            uapi16_data_location_t::UAPI16_DATA_LOCATION_LITERAL
-        );
-        assert_eq!(o.literal().unwrap(), b"to\xff");
+        o.set_symlink_target(bytes(b"to\xff")).unwrap();
+        assert_eq!(o.symlink_target().unwrap(), b"to\xff");
+        let sources: Vec<_> = o.object.sources(kinds).map(|source| source.location()).collect();
+        assert_eq!(sources, [SourceLocation::Literal(b"to\xff")]);
         let mut fifo = object(c"fifo");
         fifo.set_type(libc::S_IFIFO).unwrap();
-        assert_eq!(
-            fifo.data_location().unwrap(),
-            uapi16_data_location_t::UAPI16_DATA_LOCATION_NONE
-        );
-        absent(fifo.literal().unwrap_err());
+        assert_eq!(fifo.object.sources(kinds).count(), 0);
 
         // What the object states, as the features of its fields.
         let mut plain = object(c"plain");
@@ -8284,7 +8708,10 @@ mod tests {
         let setters: [(&CStr, Setter); 6] = [
             (c"size", |o| o.file_mut().unwrap().set_size(Some(1))),
             (c"sha256", |o| o.file_mut().unwrap().set_sha256(Some(Sha256::EMPTY))),
-            (c"contents", |o| o.set_target(bytes(b"t")).unwrap()),
+            (c"contents", |o| {
+                let literal = ContentsObject::new(ContentsSource::Literal(b"t".to_vec()));
+                o.file_mut().unwrap().add_contents(literal)
+            }),
             (c"inodeToken", |o| o.set_inode_token(1).unwrap()),
             (c"major", |o| o.file_mut().unwrap().set_major(Some(1))),
             (c"flagHidden", |o| o.set_dos_attributes(flags(0x02, 0)).unwrap()),
@@ -8568,7 +8995,7 @@ mod tests {
         o.set_user_xattrs().unwrap();
         o.add_user_xattr(text(c"key"), bytes(b"value")).unwrap();
         o.set_inode_token(4).unwrap();
-        o.set_contents(&[&in_file(c"blobs/1")]).unwrap();
+        hand_over(&mut o, in_file(c"blobs/1")).unwrap();
         let (name, user, group) = (o.name().unwrap(), o.user_name().unwrap(), o.group_name().unwrap());
         assert_eq!(o.user_xattr(0).map(|xattr| xattr.name.is_null()).ok(), Some(false));
         let all = o.stated_features();
@@ -8656,9 +9083,7 @@ mod tests {
         }
     }
 
-    /// Zero bytes that a caller did not read count as data: for a hash and
-    /// for a check of data, which takes no more of them than its object
-    /// has room for.
+    /// Zero bytes that a caller did not read count as data for a hash.
     #[test]
     fn zeros() {
         const HOLE: u64 = 70_000;
@@ -8673,188 +9098,11 @@ mod tests {
         let hash = Sha256::from(sha256.finish().unwrap());
         assert_eq!(hash, Sha256::digest(&data));
         assert_eq!(sha256.update_zeros(1).unwrap_err().errno, libc::ESTALE);
-
-        let mut o = object(c"sparse");
-        let file = o.file_mut().unwrap();
-        file.set_size(Some(data.len() as u64));
-        file.set_sha256(Some(hash));
-        let mut check = uapi16_data_check::new(&o).unwrap();
-        check.update(bytes(b"head")).unwrap();
-        check.update_zeros(HOLE).unwrap();
-        check.update(bytes(b"tail")).unwrap();
-        assert_eq!(check.finish().unwrap(), data.len() as u64);
-        assert_eq!(check.update_zeros(1).unwrap_err().errno, libc::ESTALE);
-        // More zero bytes than the object has room for are refused, as
-        // other bytes are, and none of them is taken.
-        let mut check = uapi16_data_check::new(&o).unwrap();
-        check.update(bytes(b"head")).unwrap();
-        let too_many = check.update_zeros(HOLE + 5).unwrap_err();
-        assert_eq!(too_many.kind, uapi16_error_kind_t::UAPI16_ERROR_SIZE_MISMATCH);
-        check.update_zeros(HOLE).unwrap();
-        check.update(bytes(b"tail")).unwrap();
-        assert_eq!(check.finish().unwrap(), data.len() as u64);
-        // Zero bytes where the data has others are another hash.
-        let mut check = uapi16_data_check::new(&o).unwrap();
-        check.update_zeros(data.len() as u64).unwrap();
-        assert_eq!(
-            check.finish().unwrap_err().kind,
-            uapi16_error_kind_t::UAPI16_ERROR_HASH_MISMATCH
-        );
-        let mut check = uapi16_data_check::new(&o).unwrap();
+        let mut sha256 = uapi16_sha256::new();
         if let Some(elsewhere) = Process::elsewhere() {
-            check.process = elsewhere;
-            assert_eq!(check.update_zeros(1).unwrap_err().errno, libc::ECHILD);
+            sha256.process = elsewhere;
+            assert_eq!(sha256.update_zeros(1).unwrap_err().errno, libc::ECHILD);
         }
-    }
-
-    /// A directory opens the file the data of a file object is in, below
-    /// the descriptor it has on loan, and says where the data starts. The
-    /// descriptor it returns is new, and the caller's.
-    #[test]
-    fn opened_data() {
-        let (tmp, top) = tree("capi-opened-data");
-        fs::create_dir(tmp.0.join("blobs")).unwrap();
-        fs::write(tmp.0.join("blobs/1"), b"0123456789").unwrap();
-        std::os::unix::fs::symlink("a/file", tmp.0.join("link")).unwrap();
-        let kind = |e: uapi16_error| (e.kind, e.errno);
-        let read = |opened: (OwnedFd, u64)| {
-            let mut data = Vec::new();
-            File::from(opened.0).read_to_end(&mut data).unwrap();
-            (data, opened.1)
-        };
-        // SAFETY: the directories are dropped before `top`.
-        let directory = unsafe { uapi16_directory::new(descriptor(&top), 0) }.unwrap();
-        let follow = uapi16_directory_flag_t::UAPI16_DIRECTORY_FOLLOW_SYMLINKS as u64;
-        // SAFETY: as above.
-        let following = unsafe { uapi16_directory::new(descriptor(&top), follow) }.unwrap();
-
-        // The file of its own name.
-        let mut file = object(c"a/file");
-        let opened = directory.open_data(&file).unwrap();
-        assert_ne!(opened.0.as_raw_fd(), top.as_raw_fd());
-        assert_eq!(read(opened), (b"hello".to_vec(), 0));
-        file.file_mut().unwrap().set_size(Some(5));
-        assert_eq!(read(directory.open_data(&file).unwrap()).0, b"hello");
-        // A file that is too short for the data.
-        file.file_mut().unwrap().set_size(Some(6));
-        assert_eq!(
-            kind(directory.open_data(&file).unwrap_err()),
-            (uapi16_error_kind_t::UAPI16_ERROR_SIZE_MISMATCH, libc::EBADMSG)
-        );
-        // The file the object refers to.
-        let mut blob = object(c"elsewhere");
-        blob.set_contents(&[&in_file(c"blobs/1")]).unwrap();
-        assert_eq!(read(directory.open_data(&blob).unwrap()), (b"0123456789".to_vec(), 0));
-        // A manifest can say how long that file is. A file of another size,
-        // shorter or longer, is not the one it means.
-        let mut sized = object(c"sized");
-        let mut contents = ContentsObject::new(ContentsSource::File(FilePathBuf::new("blobs/1").unwrap()));
-        for (original_size, fits) in [(10, true), (11, false), (9, false)] {
-            contents.set_original_size(Some(original_size));
-            sized.file_mut().unwrap().set_contents(vec![contents.clone()]);
-            let opened = directory.open_data(&sized);
-            if fits {
-                assert_eq!(read(opened.unwrap()).0, b"0123456789");
-            } else {
-                let mismatch = opened.unwrap_err();
-                assert_eq!(mismatch.path.as_deref(), Some(c"sized"));
-                assert_eq!(
-                    kind(mismatch),
-                    (uapi16_error_kind_t::UAPI16_ERROR_SIZE_MISMATCH, libc::EBADMSG)
-                );
-            }
-        }
-
-        let missing = object(c"a/none");
-        assert_eq!(
-            kind(directory.open_data(&missing).unwrap_err()),
-            (uapi16_error_kind_t::UAPI16_ERROR_SOURCE_MISSING, libc::ENOENT)
-        );
-        let no_file = object(c"a");
-        assert_eq!(
-            kind(directory.open_data(&no_file).unwrap_err()),
-            (uapi16_error_kind_t::UAPI16_ERROR_SOURCE_NOT_REGULAR, libc::EINVAL)
-        );
-        // A symbolic link on the way is followed only where the directory
-        // was made to follow them.
-        let through = object(c"link");
-        assert_eq!(
-            kind(directory.open_data(&through).unwrap_err()),
-            (uapi16_error_kind_t::UAPI16_ERROR_IO, libc::ELOOP)
-        );
-        assert_eq!(read(following.open_data(&through).unwrap()).0, b"hello");
-
-        // Data that is in the manifest, and an object without data.
-        let unsupported = (uapi16_error_kind_t::UAPI16_ERROR_UNSUPPORTED, libc::EOPNOTSUPP);
-        let mut link = object(c"l");
-        link.set_type(libc::S_IFLNK).unwrap();
-        link.set_target(bytes(b"to")).unwrap();
-        let carried = directory.open_data(&link).unwrap_err();
-        assert_eq!(carried.path.as_deref(), Some(c"l"));
-        assert_eq!(kind(carried), unsupported);
-        let mut fifo = object(c"fifo");
-        fifo.set_type(libc::S_IFIFO).unwrap();
-        assert_eq!(kind(directory.open_data(&fifo).unwrap_err()), unsupported);
-        assert_eq!(kind(directory.open_data(&object(c"")).unwrap_err()), unsupported);
-
-        // Through the pointers C has: nothing is stored where it fails, and
-        // both places are needed.
-        let (mut fd, mut offset) = (-7, 7u64);
-        let mut e: *mut uapi16_error = ptr::null_mut();
-        // SAFETY: the objects are locals that live through the calls, and
-        // the places are locals too.
-        unsafe {
-            let (d, o): (*const uapi16_directory, *const uapi16_file_object) = (&directory, &missing);
-            assert_eq!(
-                uapi16_directory_open_data(d, o, &mut fd, &mut offset, &mut e),
-                -libc::ENOENT
-            );
-            assert_eq!((fd, offset), (-7, 7));
-            assert_eq!(
-                uapi16_error_kind(e),
-                uapi16_error_kind_t::UAPI16_ERROR_SOURCE_MISSING as u64
-            );
-            e = uapi16_error_free(e);
-            let o: *const uapi16_file_object = &blob;
-            for (ret_fd, ret_offset) in [
-                (ptr::null_mut(), &mut offset as *mut u64),
-                (&mut fd as *mut c_int, ptr::null_mut()),
-            ] {
-                assert_eq!(
-                    uapi16_directory_open_data(d, o, ret_fd, ret_offset, &mut e),
-                    -libc::EINVAL
-                );
-                e = uapi16_error_free(e);
-            }
-            assert_eq!(
-                uapi16_directory_open_data(ptr::null(), o, &mut fd, &mut offset, &mut e),
-                -libc::EINVAL
-            );
-            e = uapi16_error_free(e);
-            assert_eq!(
-                uapi16_directory_open_data(d, ptr::null(), &mut fd, &mut offset, &mut e),
-                -libc::EINVAL
-            );
-            e = uapi16_error_free(e);
-            assert_eq!((fd, offset), (-7, 7));
-            assert_eq!(uapi16_directory_open_data(d, o, &mut fd, &mut offset, &mut e), 0);
-            assert!(fd >= 0 && offset == 0 && e.is_null());
-            // The descriptor is the caller's: it is open, and closed here.
-            assert_eq!(read((OwnedFd::from_raw_fd(fd), offset)).0, b"0123456789");
-        }
-        // In another process, and with an object of another process.
-        let mut elsewhere = object(c"a/file");
-        drop(following);
-        let mut directory = directory;
-        if let Some(other) = Process::elsewhere() {
-            elsewhere.process = other;
-            assert_eq!(directory.open_data(&elsewhere).unwrap_err().errno, libc::ECHILD);
-            directory.process = other;
-            assert_eq!(directory.open_data(&blob).unwrap_err().errno, libc::ECHILD);
-        }
-        drop(directory);
-        assert!(rustix::io::fcntl_getfd(&top).is_ok());
-        drop(tmp);
     }
 
     /// In another process than the one that made it, an object only fails
@@ -8890,9 +9138,15 @@ mod tests {
         let mut finished = unsafe { options.open(descriptor(&nowhere)) }.unwrap();
         finished.finish().unwrap();
         let mut file = object(c"a");
+        let mut link = object(c"l");
+        link.set_type(libc::S_IFLNK).unwrap();
+        let mut fetched = object(c"f");
+        let mut at_url = uapi16_contents_object::of(ContentsObject::default());
+        at_url.set_url(text(c"https://example.com/f")).unwrap();
+        at_url.add_http_header(text(c"Accept"), text(c"*/*")).unwrap();
+        hand_over(&mut fetched, at_url).unwrap();
         let mut contents = in_file(c"blobs/1");
         let mut sha256 = uapi16_sha256::new();
-        let mut check = uapi16_data_check::new(&file).unwrap();
         // SAFETY: as above.
         let mut records = unsafe { uapi16_writer::begin(&options, descriptor(&nowhere), None) }.unwrap();
         // A reader at the end of its manifest, with the hash of its signed
@@ -8917,9 +9171,10 @@ mod tests {
         created.process = elsewhere;
         finished.process = elsewhere;
         file.process = elsewhere;
+        link.process = elsewhere;
+        fetched.process = elsewhere;
         contents.process = elsewhere;
         sha256.process = elsewhere;
-        check.process = elsewhere;
         records.process = elsewhere;
         reader.process = elsewhere;
 
@@ -8940,13 +9195,35 @@ mod tests {
         child(file.set_name(text(c"b")).unwrap_err());
         child(file.user_xattrs().unwrap_err());
         child(file.contents_count().unwrap_err());
-        child(file.set_contents(&[]).unwrap_err());
+        child(file.set_contents().unwrap_err());
         child(file.check_validity(0).unwrap_err());
+        // A target goes to a symbolic link alone, which a call checks for
+        // after the process: the type is a field, which set_type() changes.
+        child(link.set_symlink_target(bytes(b"to")).unwrap_err());
+        child(link.symlink_target().unwrap_err());
+        child(file.symlink_target().unwrap_err());
+        child(file.set_symlink_target(bytes(b"to")).unwrap_err());
+        // So do the sources, and a header field that is not there fails
+        // for that first.
+        let mut source = MaybeUninit::<uapi16_source_t>::uninit();
+        // SAFETY: `source` is a local, as large as a source.
+        let place = unsafe { SourcePlace::new(source.as_mut_ptr(), size_of::<uapi16_source_t>()) }.unwrap();
+        child(fetched.next_source(Accept::URL, &mut 0, place).unwrap_err());
+        child(fetched.source_http_header(0, 0).unwrap_err());
+        assert_eq!(fetched.source_http_header(0, 1).unwrap_err().errno, libc::EINVAL);
         // A file object of this process takes no contents object of
-        // another one, and a contents object of another one changes and
-        // says nothing. One that is not given what it takes fails for that
-        // first.
-        child(object(c"b").set_contents(&[&in_file(c"c"), &contents]).unwrap_err());
+        // another one, and one of another process takes none of this one.
+        // Each gives back what it was handed. A contents object of another
+        // process changes and says nothing. One that is not given what it
+        // takes fails for that first.
+        let (e, contents) = *hand_over(&mut object(c"b"), contents).unwrap_err();
+        child(e);
+        child(hand_over(&mut file, in_file(c"c")).unwrap_err().0);
+        let mut no_contents: *mut uapi16_contents_object = ptr::null_mut();
+        // SAFETY: `no_contents` is a local that holds NULL.
+        let handed = unsafe { Handover::new(&mut no_contents) }.unwrap();
+        assert_eq!(file.add_contents(handed).unwrap_err().errno, libc::EINVAL);
+        let mut contents = contents;
         child(contents.set_file(text(c"d")).unwrap_err());
         child(contents.set_url(text(c"https://example.com/")).unwrap_err());
         child(contents.set_literal(bytes(b"x")).unwrap_err());
@@ -8957,11 +9234,8 @@ mod tests {
         assert_eq!(contents.set_file(text(c"")).unwrap_err().errno, libc::EINVAL);
         assert_eq!(contents.http_header(0).unwrap_err().errno, libc::EINVAL);
         assert_eq!(file.contents_object(0).unwrap_err().errno, libc::EINVAL);
-        child(uapi16_data_check::new(&file).unwrap_err());
         child(sha256.update(bytes(b"x")).unwrap_err());
         child(sha256.finish().unwrap_err());
-        child(check.update(bytes(b"x")).unwrap_err());
-        child(check.finish().unwrap_err());
         child(records.file(&object(c"x")).unwrap_err());
         child(records.finish().unwrap_err());
         // A reader fails for the process where it is asked for the hash of
@@ -9361,7 +9635,7 @@ mod tests {
             .unwrap();
         full.set_inode_flags(flags(0x20 | 0x10, 0x20)).unwrap();
         full.set_dos_attributes(flags(0x02 | 0x20, 0x20)).unwrap();
-        full.set_contents(&[&in_file(c"blobs/1")]).unwrap();
+        hand_over(&mut full, in_file(c"blobs/1")).unwrap();
         let mut options = uapi16_manifest_options::new();
         options.set_features(full.stated_features()).unwrap();
         let manifest = tempfile(&out);
@@ -9578,15 +9852,6 @@ mod tests {
             }
             drop(writer);
             assert!(open(&dir));
-
-            let directory = uapi16_directory::new(descriptor(&dir), 0).unwrap();
-            drop(directory);
-            assert!(open(&dir));
-            assert_eq!(
-                uapi16_directory::new(descriptor(&dir), 1 << 1).unwrap_err().errno,
-                libc::EINVAL
-            );
-            assert!(open(&dir));
         }
 
         // The functions that make no object borrow for the call.
@@ -9607,8 +9872,8 @@ mod tests {
     /// A manifest goes through a pipe, from a writer of records to a reader
     /// and into one object of the caller. The writer and the reader have
     /// their ends of the pipe on loan, and leave them open. So does a
-    /// directory, and a descriptor that was shared for a while. This test
-    /// needs no file system, so it runs under Miri as well.
+    /// descriptor that was shared for a while. This test needs no file
+    /// system, so it runs under Miri as well.
     #[test]
     fn through_a_pipe() {
         use uapi16_read_t::*;
@@ -9669,8 +9934,6 @@ mod tests {
 
         // SAFETY: what borrows `from` is dropped before it.
         unsafe {
-            drop(uapi16_directory::new(descriptor(&from), 0).unwrap());
-            assert!(open(&from));
             let lent = descriptor(&from).lend(Arc::new).unwrap();
             let shared = Arc::clone(&lent);
             assert_eq!(shared.as_raw_fd(), from.as_raw_fd());
@@ -10059,47 +10322,6 @@ mod tests {
         drop(tmp);
     }
 
-    /// A check of data holds what passes against the size and the hash of
-    /// its object. It has what it needs of the object as its own, the name
-    /// included, so the object of the caller can go.
-    #[test]
-    fn data_checks() {
-        let mut o = object(c"data");
-        let file = o.file_mut().unwrap();
-        file.set_size(Some(5));
-        file.set_sha256(Some(Sha256::digest(b"hello")));
-        let mut check = uapi16_data_check::new(&o).unwrap();
-        let mut wrong = uapi16_data_check::new(&o).unwrap();
-        let mut short = uapi16_data_check::new(&o).unwrap();
-        drop(o);
-        check.update(bytes(b"hel")).unwrap();
-        check.update(bytes(b"")).unwrap();
-        let more = check.update(bytes(b"lo!")).unwrap_err();
-        assert_eq!(more.kind, uapi16_error_kind_t::UAPI16_ERROR_SIZE_MISMATCH);
-        assert_eq!(more.path.as_deref(), Some(c"data"));
-        check.update(bytes(b"lo")).unwrap();
-        assert_eq!(check.finish().unwrap(), 5);
-        assert_eq!(check.finish().unwrap(), 5);
-        assert_eq!(check.update(bytes(b"x")).unwrap_err().errno, libc::ESTALE);
-
-        wrong.update(bytes(b"hallo")).unwrap();
-        for _ in 0..2 {
-            assert_eq!(
-                wrong.finish().unwrap_err().kind,
-                uapi16_error_kind_t::UAPI16_ERROR_HASH_MISMATCH
-            );
-        }
-        assert_eq!(wrong.update(bytes(b"x")).unwrap_err().errno, libc::ESTALE);
-        short.update(bytes(b"hell")).unwrap();
-        assert_eq!(
-            short.finish().unwrap_err().kind,
-            uapi16_error_kind_t::UAPI16_ERROR_SIZE_MISMATCH
-        );
-        // One that is dropped before it is finished frees what it has.
-        let unfinished = uapi16_data_check::new(&object(c"other")).unwrap();
-        drop(unfinished);
-    }
-
     /// A value that is made once: the first one who asks has it made, and
     /// whoever asks after that gets the same one. A thread that asks while
     /// another one is still making its value does not wait for it: it makes
@@ -10407,52 +10629,44 @@ mod tests {
 
             let (mut literal, mut literal_size) = (ptr::null(), 9usize);
             assert_eq!(
-                uapi16_file_object_literal(o, &mut literal, &mut literal_size),
+                uapi16_file_object_symlink_target(o, &mut literal, &mut literal_size),
                 -libc::ENODATA
             );
             assert_eq!((literal, literal_size), (ptr::null(), 9));
-            assert_eq!(uapi16_file_object_set_target(o, c"to".as_ptr().cast(), 2), 0);
-            assert_eq!(got_bytes(uapi16_file_object_literal, o), Ok(b"to".to_vec()));
-            assert_eq!(
-                uapi16_file_object_literal(o, &mut literal, ptr::null_mut()),
-                -libc::EINVAL
-            );
-            assert_eq!(
-                uapi16_file_object_literal(o, ptr::null_mut(), &mut literal_size),
-                -libc::EINVAL
-            );
+            // Only a symbolic link takes a target.
+            let to = c"to".as_ptr().cast();
             assert_eq!(got(uapi16_file_object_type, o), Ok(libc::S_IFREG));
+            assert_eq!(uapi16_file_object_set_symlink_target(o, to, 2), -libc::EINVAL);
+            assert_eq!(got_bytes(uapi16_file_object_symlink_target, o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_type(o, libc::S_IFLNK), 0);
+            assert_eq!(uapi16_file_object_set_symlink_target(o, to, 2), 0);
+            assert_eq!(got_bytes(uapi16_file_object_symlink_target, o), Ok(b"to".to_vec()));
+            assert_eq!(uapi16_file_object_set_symlink_target(o, ptr::null(), 2), -libc::EINVAL);
+            assert_eq!(
+                uapi16_file_object_set_symlink_target(ptr::null_mut(), to, 2),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_symlink_target(o, &mut literal, ptr::null_mut()),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_symlink_target(o, ptr::null_mut(), &mut literal_size),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_symlink_target(ptr::null(), &mut literal, &mut literal_size),
+                -libc::EINVAL
+            );
+            assert_eq!((literal, literal_size), (ptr::null(), 9));
+            assert_eq!(got(uapi16_file_object_type, o), Ok(libc::S_IFLNK));
             assert_eq!(got(uapi16_file_object_type, ptr::null()), Err(libc::EINVAL));
             assert_eq!(uapi16_file_object_inode_token(ptr::null(), &mut token), -libc::EINVAL);
             assert_eq!(got(uapi16_file_object_name, ptr::null()), Err(libc::EINVAL));
             assert_eq!(uapi16_file_object_name(o, ptr::null_mut()), -libc::EINVAL);
             assert!(!uapi16_file_object_has_stated_feature(ptr::null(), 1));
-            assert_eq!(got(uapi16_file_object_data_location, ptr::null()), Err(libc::EINVAL));
 
             assert!(uapi16_file_object_free(o).is_null());
-
-            // A check outlives the object it was made of.
-            let mut check: *mut uapi16_data_check = ptr::null_mut();
-            assert_eq!(uapi16_file_object_new(c"data".as_ptr(), &mut o, &mut e), 0);
-            assert_eq!(uapi16_file_object_set_size(o, 2), 0);
-            assert_eq!(uapi16_data_check_new(o, &mut check), 0);
-            assert_eq!(uapi16_data_check_new(o, ptr::null_mut()), -libc::EINVAL);
-            assert_eq!(uapi16_data_check_new(ptr::null(), &mut check), -libc::EINVAL);
-            assert!(uapi16_file_object_free(o).is_null());
-            let mut total = 0u64;
-            assert_eq!(uapi16_data_check_update(check, c"to".as_ptr().cast(), 2, &mut e), 0);
-            assert_eq!(uapi16_data_check_finish(check, &mut total, &mut e), 0);
-            assert_eq!(total, 2);
-            total = 0;
-            assert_eq!(uapi16_data_check_finish(check, &mut total, &mut e), 0);
-            assert_eq!(total, 2);
-            assert_eq!(
-                uapi16_data_check_update(check, c"x".as_ptr().cast(), 1, &mut e),
-                -libc::ESTALE
-            );
-            assert_eq!(uapi16_error_kind(e), uapi16_error_kind_t::UAPI16_ERROR_ENDED as u64);
-            e = uapi16_error_free(e);
-            assert!(uapi16_data_check_free(check).is_null() && e.is_null());
 
             assert_eq!(uapi16_sha256_new(ptr::null_mut()), -libc::EINVAL);
             let mut sha256: *mut uapi16_sha256 = ptr::null_mut();
@@ -10512,6 +10726,417 @@ mod tests {
         }
     }
 
+    /// A contents object that a caller hands over, as C hands it over: the
+    /// file object takes it and leaves NULL in its place, where the call
+    /// succeeds, and leaves both alone where it fails. Miri finds an object
+    /// that is freed twice or never.
+    #[test]
+    fn handed_over() {
+        // SAFETY: the pointers are locals, the strings are literals, and
+        // every object is used as the functions say: made once, freed once
+        // by whoever has it then, and not used after that.
+        unsafe {
+            let mut o: *mut uapi16_file_object = ptr::null_mut();
+            let mut c: *mut uapi16_contents_object = ptr::null_mut();
+            assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut o, ptr::null_mut()), 0);
+            assert_eq!(uapi16_contents_object_new(&mut c), 0);
+            assert_eq!(uapi16_contents_object_set_literal(c, c"hi".as_ptr().cast(), 2), 0);
+            // A call that is not valid takes nothing.
+            assert_eq!(uapi16_file_object_add_contents(ptr::null_mut(), &mut c), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_add_contents(o, ptr::null_mut()), -libc::EINVAL);
+            let mut none: *mut uapi16_contents_object = ptr::null_mut();
+            assert_eq!(uapi16_file_object_add_contents(o, &mut none), -libc::EINVAL);
+            assert!(!c.is_null());
+            assert_eq!(got_bytes(uapi16_contents_object_literal, c), Ok(b"hi".to_vec()));
+            // One that is takes it.
+            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert!(c.is_null());
+            assert_eq!(got(uapi16_file_object_contents, o), Ok(1));
+            assert_eq!(uapi16_file_object_contents_object(o, 0, &mut c), 0);
+            assert_eq!(got_bytes(uapi16_contents_object_literal, c), Ok(b"hi".to_vec()));
+            // The copy goes as well, and so do all of them.
+            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(got(uapi16_file_object_contents, o), Ok(2));
+            assert_eq!(uapi16_file_object_set_contents(o), 0);
+            assert_eq!(got(uapi16_file_object_contents, o), Ok(0));
+            assert_eq!(uapi16_file_object_set_contents(ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_contents_object_new(&mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert!(uapi16_file_object_free(o).is_null());
+        }
+    }
+
+    /// The sources of a file object as C reads them: into a struct of any
+    /// size from the first one on, which is filled as far as it goes and
+    /// cleared after that, with a cursor, and with the header fields of a
+    /// URL. Miri holds the calls to the size of the struct of the caller.
+    #[test]
+    fn sources_through_pointers() {
+        use uapi16_source_has_t as Has;
+        /// The size of the struct of this library.
+        const SIZE: usize = size_of::<uapi16_source_t>();
+        /// Room for a struct of a caller that is larger than that of the
+        /// library, aligned for one.
+        #[repr(C)]
+        struct Larger {
+            source: MaybeUninit<uapi16_source_t>,
+            more: [u8; 24],
+        }
+        let accept = |bits: &[uapi16_accept_flag_t]| bits.iter().fold(0, |all, bit| all | *bit as u64);
+        let file = uapi16_accept_flag_t::UAPI16_ACCEPT_FILE;
+        let url = uapi16_accept_flag_t::UAPI16_ACCEPT_URL;
+        let literal = uapi16_accept_flag_t::UAPI16_ACCEPT_LITERAL;
+        let kinds = accept(&[file, url, literal]);
+        let hash = uapi16_sha256_digest_t {
+            bytes: *Sha256::digest(b"hello").as_bytes(),
+        };
+        // SAFETY: the pointers are locals, the strings are literals, and
+        // every object is used as the functions say: made once, freed once
+        // by whoever has it then, and not used after that. What an object
+        // hands out is read while the object is as it was.
+        unsafe {
+            let mut o: *mut uapi16_file_object = ptr::null_mut();
+            assert_eq!(uapi16_file_object_new(c"x".as_ptr(), &mut o, ptr::null_mut()), 0);
+            assert_eq!(uapi16_file_object_set_size(o, 5), 0);
+            assert_eq!(uapi16_file_object_set_sha256(o, &hash), 0);
+            let mut source = MaybeUninit::<uapi16_source_t>::uninit();
+            // A regular file without contents objects has the file of its
+            // own name.
+            let mut cursor = 0usize;
+            assert_eq!(
+                uapi16_file_object_next_source(o, kinds, &mut cursor, source.as_mut_ptr(), SIZE),
+                1
+            );
+            let s = source.assume_init_read();
+            assert_eq!(cursor, 1);
+            assert_eq!((s.index, s.kind), (0, uapi16_source_kind_t::UAPI16_SOURCE_FILE as u64));
+            assert_eq!(s.flags, uapi16_source_flag_t::UAPI16_SOURCE_IMPLIED as u64);
+            assert_eq!(s.refused, uapi16_refused_t::UAPI16_REFUSED_NONE as u64);
+            let has = Has::UAPI16_SOURCE_HAS_FILE as u64
+                | Has::UAPI16_SOURCE_HAS_STORED_SIZE as u64
+                | Has::UAPI16_SOURCE_HAS_STORED_SHA256 as u64
+                | Has::UAPI16_SOURCE_HAS_DATA_SIZE as u64;
+            assert_eq!(s.mask, has);
+            assert_eq!(CStr::from_ptr(s.file), c"x");
+            assert!(s.url.is_null() && s.literal.is_null() && s.encoding.is_null());
+            assert_eq!(
+                (s.stored_offset, s.stored_size, s.cut_offset, s.data_size),
+                (0, 5, 0, 5)
+            );
+            assert_eq!(s.stored_sha256.bytes, hash.bytes);
+            assert_eq!(s.data_sha256.bytes, [0; UAPI16_SHA256_SIZE]);
+            // There are no more, and the cursor stays where it is.
+            assert_eq!(
+                uapi16_file_object_next_source(o, kinds, &mut cursor, source.as_mut_ptr(), SIZE),
+                0
+            );
+            assert_eq!(cursor, 1);
+            cursor = usize::MAX;
+            assert_eq!(
+                uapi16_file_object_next_source(o, kinds, &mut cursor, source.as_mut_ptr(), SIZE),
+                0
+            );
+
+            // A file, a URL with header fields, a literal and one that names
+            // no place, each after the one before.
+            let mut c: *mut uapi16_contents_object = ptr::null_mut();
+            assert_eq!(uapi16_contents_object_new(&mut c), 0);
+            assert_eq!(uapi16_contents_object_set_file(c, c"blob".as_ptr(), ptr::null_mut()), 0);
+            assert_eq!(uapi16_contents_object_set_original_size(c, 9), 0);
+            assert_eq!(uapi16_contents_object_set_offset(c, 2), 0);
+            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_contents_object_new(&mut c), 0);
+            assert_eq!(uapi16_contents_object_set_url(c, c"ftp://example.com/x".as_ptr()), 0);
+            assert_eq!(uapi16_contents_object_set_encoding(c, c"gzip".as_ptr()), 0);
+            assert_eq!(
+                uapi16_contents_object_add_http_header(c, c"A".as_ptr(), c"1".as_ptr()),
+                0
+            );
+            assert_eq!(
+                uapi16_contents_object_add_http_header(c, c"B".as_ptr(), c"2".as_ptr()),
+                0
+            );
+            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_contents_object_new(&mut c), 0);
+            assert_eq!(uapi16_contents_object_set_literal(c, c"hello".as_ptr().cast(), 5), 0);
+            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_contents_object_new(&mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+
+            // All of them in their order, with a struct of the size of the
+            // library and one that is larger, whose rest is cleared.
+            let mut larger = Larger {
+                source: MaybeUninit::uninit(),
+                more: [0xff; 24],
+            };
+            ptr::write_bytes(larger.source.as_mut_ptr(), 0xff, 1);
+            cursor = 0;
+            let mut seen = Vec::new();
+            loop {
+                // The place is all of `larger`.
+                let place = ptr::addr_of_mut!(larger).cast::<uapi16_source_t>();
+                if uapi16_file_object_next_source(o, kinds, &mut cursor, place, size_of::<Larger>()) != 1 {
+                    break;
+                }
+                assert_eq!(larger.more, [0; 24]);
+                let s = larger.source.assume_init_read();
+                seen.push((s.index, s.kind, cursor));
+                larger.more = [0xff; 24];
+            }
+            let (file_kind, url_kind, literal_kind) = (
+                uapi16_source_kind_t::UAPI16_SOURCE_FILE as u64,
+                uapi16_source_kind_t::UAPI16_SOURCE_URL as u64,
+                uapi16_source_kind_t::UAPI16_SOURCE_LITERAL as u64,
+            );
+            assert_eq!(
+                seen,
+                [
+                    (0, file_kind, 1),
+                    (1, url_kind, 2),
+                    (2, literal_kind, 3),
+                    (3, file_kind, 4)
+                ]
+            );
+            // The kinds that are not taken are passed over.
+            cursor = 0;
+            assert_eq!(
+                uapi16_file_object_next_source(o, accept(&[url]), &mut cursor, source.as_mut_ptr(), SIZE),
+                1
+            );
+            let s = source.assume_init_read();
+            assert_eq!((s.index, cursor), (1, 2));
+            assert_eq!(
+                s.mask & Has::UAPI16_SOURCE_HAS_URL as u64,
+                Has::UAPI16_SOURCE_HAS_URL as u64
+            );
+            assert_eq!(CStr::from_ptr(s.url), c"ftp://example.com/x");
+            assert_eq!(CStr::from_ptr(s.encoding), c"gzip");
+            assert_eq!(s.http_headers, 2);
+            // A URL of another scheme than http and https comes first.
+            assert_eq!(s.refused, uapi16_refused_t::UAPI16_REFUSED_URL_SCHEME as u64);
+            assert_eq!(
+                uapi16_file_object_next_source(o, accept(&[url]), &mut cursor, source.as_mut_ptr(), SIZE),
+                0
+            );
+            let other = accept(&[url, uapi16_accept_flag_t::UAPI16_ACCEPT_URL_OTHER]);
+            cursor = 1;
+            assert_eq!(
+                uapi16_file_object_next_source(o, other, &mut cursor, source.as_mut_ptr(), SIZE),
+                1
+            );
+            let s = source.assume_init_read();
+            assert_eq!(s.refused, uapi16_refused_t::UAPI16_REFUSED_ENCODING as u64);
+            cursor = 0;
+            assert_eq!(
+                uapi16_file_object_next_source(o, accept(&[literal]), &mut cursor, source.as_mut_ptr(), SIZE),
+                1
+            );
+            let s = source.assume_init_read();
+            assert_eq!(
+                s.mask & Has::UAPI16_SOURCE_HAS_LITERAL as u64,
+                Has::UAPI16_SOURCE_HAS_LITERAL as u64
+            );
+            assert_eq!(slice::from_raw_parts(s.literal.cast::<u8>(), s.literal_size), b"hello");
+
+            // The header fields of the URL, by its number.
+            let mut field = uapi16_http_header_t {
+                name: ptr::null(),
+                value: ptr::null(),
+            };
+            assert_eq!(uapi16_file_object_source_http_header(o, 1, 1, &mut field), 0);
+            assert_eq!((CStr::from_ptr(field.name), CStr::from_ptr(field.value)), (c"B", c"2"));
+            field.name = ptr::null();
+            assert_eq!(
+                uapi16_file_object_source_http_header(o, 1, 2, &mut field),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_source_http_header(o, 0, 0, &mut field),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_source_http_header(o, 4, 0, &mut field),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_source_http_header(o, 1, 0, ptr::null_mut()),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_source_http_header(ptr::null(), 1, 0, &mut field),
+                -libc::EINVAL
+            );
+            assert!(field.name.is_null());
+
+            // A call that is not valid stores nothing: a size below the
+            // first one, no place, no cursor, no object, and a bit that is
+            // none.
+            let mut pattern = MaybeUninit::<uapi16_source_t>::uninit();
+            ptr::write_bytes(pattern.as_mut_ptr(), 0x5a, 1);
+            cursor = 0;
+            for size in [0, 1, SIZE - 1] {
+                assert_eq!(
+                    uapi16_file_object_next_source(o, kinds, &mut cursor, pattern.as_mut_ptr(), size),
+                    -libc::EINVAL
+                );
+            }
+            assert_eq!(
+                uapi16_file_object_next_source(o, kinds, &mut cursor, ptr::null_mut(), SIZE),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_next_source(o, kinds, ptr::null_mut(), pattern.as_mut_ptr(), SIZE),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_next_source(ptr::null(), kinds, &mut cursor, pattern.as_mut_ptr(), SIZE),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_next_source(o, 1 << 63, &mut cursor, pattern.as_mut_ptr(), SIZE),
+                -libc::EINVAL
+            );
+            assert_eq!(cursor, 0);
+            let bytes = slice::from_raw_parts(pattern.as_ptr().cast::<u8>(), SIZE);
+            assert!(bytes.iter().all(|&byte| byte == 0x5a));
+
+            // A struct of a caller that is smaller than this one gets the
+            // fields that fit into it, with their bits of the mask and no
+            // others, and nothing past its end. No call takes a struct that
+            // small, which is a struct of a caller of a later library that
+            // has more fields: the place is made for it here.
+            let full = || uapi16_source_t {
+                mask: (1 << 14) - 1,
+                index: 1,
+                kind: uapi16_source_kind_t::UAPI16_SOURCE_URL as u64,
+                flags: uapi16_source_flag_t::UAPI16_SOURCE_CUT as u64,
+                refused: uapi16_refused_t::UAPI16_REFUSED_PART as u64,
+                file: c"file".as_ptr(),
+                url: c"url".as_ptr(),
+                http_headers: 2,
+                literal: c"literal".as_ptr().cast(),
+                literal_size: 7,
+                encoding: c"gzip".as_ptr(),
+                encoded_size: 3,
+                encoded_sha256: hash,
+                original_size: 4,
+                original_sha256: hash,
+                offset: 5,
+                stored_offset: 6,
+                stored_size: 7,
+                stored_sha256: hash,
+                decoded_size: 8,
+                decoded_sha256: hash,
+                cut_offset: 9,
+                data_size: 10,
+                data_sha256: hash,
+            };
+            let made = full();
+            macro_rules! end {
+                ($field:ident) => {
+                    mem::offset_of!(uapi16_source_t, $field) + size_of_val(&made.$field)
+                };
+            }
+            // Where the last field of each bit ends.
+            let ends = [
+                (Has::UAPI16_SOURCE_HAS_FILE, end!(file)),
+                (Has::UAPI16_SOURCE_HAS_URL, end!(http_headers)),
+                (Has::UAPI16_SOURCE_HAS_LITERAL, end!(literal_size)),
+                (Has::UAPI16_SOURCE_HAS_ENCODING, end!(encoding)),
+                (Has::UAPI16_SOURCE_HAS_ENCODED_SIZE, end!(encoded_size)),
+                (Has::UAPI16_SOURCE_HAS_ENCODED_SHA256, end!(encoded_sha256)),
+                (Has::UAPI16_SOURCE_HAS_ORIGINAL_SIZE, end!(original_size)),
+                (Has::UAPI16_SOURCE_HAS_ORIGINAL_SHA256, end!(original_sha256)),
+                (Has::UAPI16_SOURCE_HAS_STORED_SIZE, end!(stored_size)),
+                (Has::UAPI16_SOURCE_HAS_STORED_SHA256, end!(stored_sha256)),
+                (Has::UAPI16_SOURCE_HAS_DECODED_SIZE, end!(decoded_size)),
+                (Has::UAPI16_SOURCE_HAS_DECODED_SHA256, end!(decoded_sha256)),
+                (Has::UAPI16_SOURCE_HAS_DATA_SIZE, end!(data_size)),
+                (Has::UAPI16_SOURCE_HAS_DATA_SHA256, end!(data_sha256)),
+            ];
+            assert_eq!(ends.iter().fold(0, |all, &(bit, _)| all | bit as u64), made.mask);
+            for size in (size_of::<u64>()..=SIZE).step_by(4) {
+                let mut bytes = [0x5a_u8; SIZE + 8];
+                let place = SourcePlace {
+                    to: bytes.as_mut_ptr(),
+                    size,
+                    place: PhantomData,
+                };
+                place.store(full());
+                let fitting = ends.iter().filter(|&&(_, end)| end <= size);
+                let expected = fitting.fold(0, |all, &(bit, _)| all | bit as u64);
+                let mask = u64::from_ne_bytes(bytes[..size_of::<u64>()].try_into().unwrap());
+                assert_eq!(mask, expected, "{}", size);
+                assert!(bytes[size..].iter().all(|&byte| byte == 0x5a), "{}", size);
+            }
+
+            // The strings stay until the contents objects change.
+            cursor = 0;
+            assert_eq!(
+                uapi16_file_object_next_source(o, kinds, &mut cursor, source.as_mut_ptr(), SIZE),
+                1
+            );
+            let first = source.assume_init_read().file;
+            assert_eq!(
+                uapi16_file_object_next_source(o, kinds, &mut cursor, source.as_mut_ptr(), SIZE),
+                1
+            );
+            assert_eq!(CStr::from_ptr(first), c"blob");
+            assert_eq!(uapi16_file_object_set_contents(o), 0);
+            assert!(uapi16_file_object_free(o).is_null());
+
+            // The bits of the codings, and the names of the refusals.
+            let mut bit = 77u64;
+            assert_eq!(uapi16_accept_encoding(c"GZip".as_ptr(), &mut bit), 0);
+            assert_eq!(bit, uapi16_accept_flag_t::UAPI16_ACCEPT_GZIP as u64);
+            bit = 77;
+            assert_eq!(uapi16_accept_encoding(c"xz".as_ptr(), &mut bit), -libc::ENODATA);
+            assert_eq!(uapi16_accept_encoding(c"\xff".as_ptr(), &mut bit), -libc::EINVAL);
+            assert_eq!(uapi16_accept_encoding(ptr::null(), &mut bit), -libc::EINVAL);
+            assert_eq!(uapi16_accept_encoding(c"gzip".as_ptr(), ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(bit, 77);
+            assert_eq!(CStr::from_ptr(uapi16_refused_name(0)), c"none");
+            assert_eq!(CStr::from_ptr(uapi16_refused_name(6)), c"unverifiable");
+            assert_eq!(CStr::from_ptr(uapi16_refused_name(8)), c"unknown");
+        }
+    }
+
+    /// The numbers and the names of the refusals in C are those of Rust,
+    /// and the codings of C those of Rust.
+    #[test]
+    fn refusals_and_codings() {
+        let rust = [
+            None,
+            Some(Refused::UrlScheme),
+            Some(Refused::IdentityEncoding),
+            Some(Refused::NoFile),
+            Some(Refused::Encoding),
+            Some(Refused::ClientHeaderField),
+            Some(Refused::Unverifiable),
+            Some(Refused::Part),
+        ];
+        for (number, ((c, name), refused)) in uapi16_refused_t::ALL.into_iter().zip(rust).enumerate() {
+            assert_eq!(c as u64, number as u64);
+            assert_eq!(uapi16_refused_t::of(refused), c);
+            assert_eq!(name.to_str().unwrap(), refused.map_or("none", Refused::as_str));
+            assert_eq!(uapi16_refused_t::name_of(number as u64), name);
+        }
+        assert_eq!(uapi16_refused_t::name_of(u64::MAX), c"unknown");
+        for (name, c) in [
+            ("gzip", uapi16_accept_flag_t::UAPI16_ACCEPT_GZIP),
+            ("deflate", uapi16_accept_flag_t::UAPI16_ACCEPT_DEFLATE),
+            ("br", uapi16_accept_flag_t::UAPI16_ACCEPT_BR),
+            ("zstd", uapi16_accept_flag_t::UAPI16_ACCEPT_ZSTD),
+            ("compress", uapi16_accept_flag_t::UAPI16_ACCEPT_COMPRESS),
+            ("dcb", uapi16_accept_flag_t::UAPI16_ACCEPT_DCB),
+            ("dcz", uapi16_accept_flag_t::UAPI16_ACCEPT_DCZ),
+        ] {
+            assert_eq!(Accept::encoding(name).map(Accept::bits), Some(c as u64), "{}", name);
+        }
+        // The first struct is the one of this library.
+        assert_eq!(SourcePlace::SIZE_VER0, size_of::<uapi16_source_t>());
+    }
+
     /// The objects go from thread to thread: a caller uses one from one
     /// thread at a time, and reads reports, errors and file objects that
     /// nothing changes from any.
@@ -10531,18 +11156,33 @@ mod tests {
         send::<uapi16_writer>();
         send::<uapi16_signature>();
         send::<uapi16_sha256>();
-        send::<uapi16_directory>();
-        sync::<uapi16_directory>();
-        send::<uapi16_data_check>();
+    }
+
+    /// The first source of the file object `o`, of any kind.
+    ///
+    /// # Safety
+    ///
+    /// `o` is an object, which has a source.
+    unsafe fn first_source(o: *const uapi16_file_object) -> uapi16_source_t {
+        let mut source = MaybeUninit::<uapi16_source_t>::uninit();
+        let mut cursor = 0;
+        let kinds = Accept::FILE.bits() | Accept::URL.bits() | Accept::LITERAL.bits();
+        let size = size_of::<uapi16_source_t>();
+        // SAFETY: `o` is an object, as the caller says, and the source and
+        // the cursor are locals.
+        let found = unsafe { uapi16_file_object_next_source(o, kinds, &mut cursor, source.as_mut_ptr(), size) };
+        assert_eq!(found, 1);
+        // SAFETY: the call filled the source.
+        unsafe { source.assume_init() }
     }
 
     /// A call takes a string or bytes of the object it changes, and copies
     /// them before it frees them: the name, the owners, the label, an
-    /// extended attribute and the target of a file object, the file, the
-    /// URL, the encoding, a header field and the literal of a contents
-    /// object, and the key and the signature of a signature object. Miri
-    /// holds the calls to that, as no reference to what they are given may
-    /// last into the change.
+    /// extended attribute and the target of a file object, the strings of
+    /// its sources, the file, the URL, the encoding, a header field and the
+    /// literal of a contents object, and the key and the signature of a
+    /// signature object. Miri holds the calls to that, as no reference to
+    /// what they are given may last into the change.
     #[test]
     fn own_strings() {
         let (mut data, mut size): (*const c_void, usize) = (ptr::null(), 0);
@@ -10594,15 +11234,63 @@ mod tests {
             assert_eq!(uapi16_file_object_user_xattr(o, 0, &mut xattr), 0);
             assert_eq!(CStr::from_ptr(xattr.name), c"k");
             assert_eq!(slice::from_raw_parts(xattr.value.cast::<u8>(), xattr.size), b"alue");
-            assert_eq!(uapi16_file_object_set_target(o, c"target".as_ptr().cast(), 6), 0);
-            assert_eq!(uapi16_file_object_literal(o, &mut data, &mut size), 0);
+            assert_eq!(uapi16_file_object_set_type(o, libc::S_IFLNK), 0);
             assert_eq!(
-                uapi16_file_object_set_target(o, data.cast::<u8>().add(1).cast(), size - 1),
+                uapi16_file_object_set_symlink_target(o, c"target".as_ptr().cast(), 6),
                 0
             );
-            assert_eq!(uapi16_file_object_literal(o, &mut data, &mut size), 0);
+            assert_eq!(uapi16_file_object_symlink_target(o, &mut data, &mut size), 0);
+            assert_eq!(
+                uapi16_file_object_set_symlink_target(o, data.cast::<u8>().add(1).cast(), size - 1),
+                0
+            );
+            assert_eq!(uapi16_file_object_symlink_target(o, &mut data, &mut size), 0);
             assert_eq!(slice::from_raw_parts(data.cast::<u8>(), size), b"arget");
             assert!(uapi16_file_object_free(o).is_null());
+
+            // The strings of the sources, which go when the contents objects
+            // or the name change: those of a file, an encoding and a URL, and
+            // the name and the value of a header field.
+            let mut p: *mut uapi16_file_object = ptr::null_mut();
+            let mut blob: *mut uapi16_contents_object = ptr::null_mut();
+            assert_eq!(uapi16_file_object_new(c"b".as_ptr(), &mut p, ptr::null_mut()), 0);
+            assert_eq!(uapi16_file_object_set_name(p, first_source(p).file, ptr::null_mut()), 0);
+            assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, p).unwrap()), c"b");
+            assert_eq!(uapi16_contents_object_new(&mut blob), 0);
+            assert_eq!(
+                uapi16_contents_object_set_file(blob, c"blobs/1".as_ptr(), ptr::null_mut()),
+                0
+            );
+            assert_eq!(uapi16_file_object_add_contents(p, &mut blob), 0);
+            assert_eq!(uapi16_file_object_set_name(p, first_source(p).file, ptr::null_mut()), 0);
+            assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, p).unwrap()), c"blobs/1");
+            assert_eq!(uapi16_file_object_set_contents(p), 0);
+            assert_eq!(uapi16_contents_object_new(&mut blob), 0);
+            assert_eq!(
+                uapi16_contents_object_set_url(blob, c"https://example.com/x".as_ptr()),
+                0
+            );
+            assert_eq!(uapi16_contents_object_set_encoding(blob, c"gzip".as_ptr()), 0);
+            assert_eq!(
+                uapi16_contents_object_add_http_header(blob, c"Authorization".as_ptr(), c"Bearer t".as_ptr()),
+                0
+            );
+            assert_eq!(uapi16_file_object_add_contents(p, &mut blob), 0);
+            let encoding = first_source(p).encoding;
+            assert_eq!(uapi16_file_object_set_name(p, encoding, ptr::null_mut()), 0);
+            assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, p).unwrap()), c"gzip");
+            assert_eq!(uapi16_file_object_source_http_header(p, 0, 0, &mut header), 0);
+            assert_eq!(uapi16_file_object_set_name(p, header.name, ptr::null_mut()), 0);
+            assert_eq!(uapi16_file_object_source_http_header(p, 0, 0, &mut header), 0);
+            assert_eq!(uapi16_file_object_set_name(p, header.value, ptr::null_mut()), 0);
+            assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, p).unwrap()), c"Bearer t");
+            assert_eq!(uapi16_file_object_set_type(p, libc::S_IFLNK), 0);
+            let url = first_source(p).url;
+            let length = CStr::from_ptr(url).count_bytes();
+            assert_eq!(uapi16_file_object_set_symlink_target(p, url.cast(), length), 0);
+            assert_eq!(uapi16_file_object_symlink_target(p, &mut data, &mut size), 0);
+            assert_eq!(slice::from_raw_parts(data.cast::<u8>(), size), b"https://example.com/x");
+            assert!(uapi16_file_object_free(p).is_null());
 
             let mut c: *mut uapi16_contents_object = ptr::null_mut();
             assert_eq!(uapi16_contents_object_new(&mut c), 0);

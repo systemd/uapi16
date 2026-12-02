@@ -13,8 +13,9 @@ uapi16 can:
 - read a manifest and check every object against the rules of the
   specification,
 - write a manifest and check it the same way,
-- copy the data of the files a manifest describes and check its size and
-  hash,
+- list where the data of a file can be taken from, a file next to the
+  manifest, a URL or the manifest itself, and say for each what to read,
+  what to check it against, and what to decode and cut out of it,
 - build a manifest from the file objects a tool makes, in any order, for
   example while it writes a file system image,
 - build the manifest of a tree of files on the host, which it reads
@@ -28,8 +29,10 @@ Two checks are up to the caller: whether a manifest declares the order
 of its file objects (RootObject::require_order) and whether an object
 may be used at a given time (check_validity).
 
-Signature objects are read and not verified. Data that is stored in an
-encoding or that has to be fetched from a URL is not supported.
+Signature objects are read and not verified. The data of the files is
+read by the caller: uapi16 opens no file a manifest points to, fetches
+no URL and decodes nothing. A reader checks the literals a manifest
+carries as far as that takes no decoding.
 
 uapi16 reads JSON with serde_json. If another crate in the same build
 turns on serde_json's arbitrary_precision feature, numbers are read
@@ -78,9 +81,10 @@ with add_object(), in any order, and finish() writes the manifest.
 ## C library
 
 With the feature capi, the crate is also a C library, libuapi16. It
-builds manifests, reads and writes them record by record, and checks the
-data of the files they list. uapi16.h declares its functions and says
-what each of them does. What holds for all of them is at its top.
+builds manifests, reads and writes them record by record, and lists the
+sources of the data of the files they describe. uapi16.h declares its
+functions and says what each of them does. What holds for all of them
+is at its top.
 
 So can a release of the C library: it can take away a function or
 change how it is called. libuapi16.sym moves such a function to the node
@@ -94,7 +98,8 @@ examples/ has six programs that use it:
   of its files.
 - build.c copies a tree into an image and writes the manifest of the
   image while it does.
-- assemble.c builds an image from a manifest and the files next to it.
+- assemble.c builds an image from a manifest and the files next to it,
+  which it opens and hashes itself, as the sources of each file say.
 - sorted.c writes a manifest record by record, in the order of the
   manifest.
 - signed.c writes a manifest with a signature object and reads it back.

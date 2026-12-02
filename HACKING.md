@@ -40,25 +40,36 @@ pointers under Miri:
 
     cargo +nightly miri test -p uapi16 --features capi --lib capi::tests::own_strings
 
-The same goes for capi::tests::through_pointers and
-capi::tests::the_root_of_a_reader.
+The same goes for capi::tests::through_pointers,
+capi::tests::the_root_of_a_reader, capi::tests::handed_over and
+capi::tests::sources_through_pointers. A change to wipe.rs runs its
+tests, wipe::tests, under Miri too.
 
 ## One behavior
 
 - The Rust API and the C API behave the same. A change to what a call
   does goes into both, in the same series.
 - They differ only where the language forces it.
+- The writer takes what the reader takes, and refuses what it refuses.
 
 ## Calls
 
 - A call that can fail returns an int: 0, or a negative errno.
-  uapi16_reader_next() and uapi16_reader_next_signature() return what
-  they read instead.
+  uapi16_reader_next(), uapi16_reader_next_signature() and
+  uapi16_file_object_next_source() return what they read instead.
 - What a call is given is checked first, and fails with -EINVAL, -E2BIG
   or -EBADF. Then the process, which fails with -ECHILD. Then the state
   of the object and its fields.
 - A call that fails changes nothing and stores nothing.
-- A call that comes again with the same arguments is idempotent.
+- A call that comes again with the same arguments is idempotent, but for
+  one that takes an object over. uapi16_file_object_add_contents()
+  leaves NULL where the contents object was, so a second call with the
+  same place fails with -EINVAL and adds nothing.
+  FileObject::add_contents() can come again only with a clone, which it
+  adds. The other add calls replace what has the same name, and stay
+  idempotent: uapi16_contents_object_add_http_header(),
+  uapi16_file_object_add_user_xattr(), uapi16_features_add() and
+  uapi16_manifest_writer_add_object().
 
 ## Objects
 
@@ -85,7 +96,9 @@ capi::tests::the_root_of_a_reader.
 - Values that belong together come as one fixed struct, such as
   uapi16_flags_t. A struct that can grow carries its size and follows
   copy_struct_from_user() and copy_struct_to_user(), as
-  uapi16_features_t does.
+  uapi16_features_t does. A struct that only the library fills takes its
+  size as an argument of the call instead, as uapi16_source_t does, so a
+  caller needs no initializer.
 - A setter stores what it is given and checks the call alone. A writer
   checks the whole object.
 - A setter takes its field away with NULL, or with the NONE or UNSTATED
@@ -118,7 +131,7 @@ capi::tests::the_root_of_a_reader.
 ## Unsafe code
 
 - The crate denies unsafe code. The exceptions are the casts in name.rs,
-  the modules ioctl and nss, and the module capi.
+  the modules ioctl, nss and wipe, and the module capi.
 - Every unsafe block has a `// SAFETY:` comment that says why it holds.
   Every unsafe function has a `# Safety` section that says what its
   caller promises.

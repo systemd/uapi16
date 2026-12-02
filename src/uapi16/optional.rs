@@ -1037,9 +1037,9 @@ mod tests {
     const NO_PROCFS_DIR: &str = "UAPI16_TEST_NO_PROCFS_DIR";
 
     /// The variable that tells the test binary, run again by
-    /// [`extended_attributes_without_procfs`], that the kernel reopens a
-    /// regular file without a procfs, with O_EMPTYPATH.
-    const NO_PROCFS_REOPENS: &str = "UAPI16_TEST_NO_PROCFS_REOPENS";
+    /// [`extended_attributes_without_procfs`], to take the kernel to have no
+    /// O_EMPTYPATH, as an older kernel does not.
+    const NO_EMPTY_PATH: &str = "UAPI16_TEST_NO_PROCFS_NO_EMPTY_PATH";
 
     /// The extended attributes of a file that is open for reading are read
     /// through that descriptor, which takes no procfs. Those of a file that
@@ -1048,10 +1048,12 @@ mod tests {
     /// an empty tmpfs over /proc, in a user and a mount namespace from
     /// unshare(1), and it is skipped where unshare can't make them.
     ///
-    /// A directory is opened by its name. A regular file is opened through
-    /// its handle, with O_EMPTYPATH where the kernel has it and through
-    /// procfs where it does not, by pathrs, which panics where there is
-    /// none. So the regular file is left out there.
+    /// A directory is opened by its name, and that of a caller through its
+    /// handle, as `.` in itself where the kernel has no O_EMPTYPATH. A
+    /// regular file is opened through its handle, with O_EMPTYPATH where
+    /// the kernel has it and through procfs where it does not. So without
+    /// O_EMPTYPATH, which the test binary takes the kernel to have none of
+    /// once more, a regular file fails to be opened with ENOSYS.
     #[test]
     fn extended_attributes_without_procfs() {
         if let Some(dir) = std::env::var_os(NO_PROCFS_DIR) {
@@ -1070,39 +1072,50 @@ mod tests {
             eprintln!("skipping: unshare -Urm does not work here");
             return;
         }
-        let reopens = testing::has_empty_path();
-        if !reopens {
-            eprintln!("skipping the regular file: the kernel has no O_EMPTYPATH");
-        }
         let script = concat!(
             r#"mount -t tmpfs tmpfs /proc && "#,
             r#"exec "$1" --exact optional::tests::extended_attributes_without_procfs --nocapture"#
         );
-        let mut command = Command::new("unshare");
-        command
-            .args(["-Urm", "sh", "-c", script, "sh"])
-            .arg(std::env::current_exe().unwrap())
-            .env(NO_PROCFS_DIR, dir);
-        if reopens {
-            command.env(NO_PROCFS_REOPENS, "1");
+        for reopens in [testing::has_empty_path(), false] {
+            let mut command = Command::new("unshare");
+            command
+                .args(["-Urm", "sh", "-c", script, "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .env(NO_PROCFS_DIR, dir);
+            if !reopens {
+                command.env(NO_EMPTY_PATH, "1");
+            }
+            let output = command.output().unwrap();
+            // A test binary that runs no test succeeds as well.
+            let ran = String::from_utf8_lossy(&output.stdout).contains("1 passed");
+            assert!(output.status.success() && ran, "{:?}", output);
         }
-        let output = command.output().unwrap();
-        // A test binary that runs no test succeeds as well.
-        let ran = String::from_utf8_lossy(&output.stdout).contains("1 passed");
-        assert!(output.status.success() && ran, "{:?}", output);
     }
 
     /// The checks of [`extended_attributes_without_procfs`] in `dir`, with
     /// nothing in /proc.
     fn check_without_procfs(dir: &Path) {
         assert!(fs::read_dir("/proc").unwrap().next().is_none());
+        let reopens = std::env::var_os(NO_EMPTY_PATH).is_none();
+        if !reopens {
+            crate::sys::EMPTYPATH.store(crate::sys::EmptyPath::MISSING, std::sync::atomic::Ordering::Relaxed);
+        }
         let top = open_dir(dir);
         let features = Features::USER_XATTR;
         let object = read_open(features, &top, c"dir").unwrap();
         assert_eq!(object.inode().user_xattr("of the directory"), Some(&b"2"[..]));
-        if std::env::var_os(NO_PROCFS_REOPENS).is_some() {
-            let object = read_open(features, &top, c"file").unwrap();
-            assert_eq!(object.inode().user_xattr("of the file"), Some(&b"1"[..]));
+        // That of a caller, opened through its handle.
+        let own = Entry::of(top.as_fd()).unwrap().reopen(None).unwrap();
+        assert!(rustix::fs::fcntl_getfl(own.as_fd()).is_ok_and(|flags| !flags.contains(OFlags::PATH)));
+        let file = read_open(features, &top, c"file");
+        if reopens {
+            assert_eq!(file.unwrap().inode().user_xattr("of the file"), Some(&b"1"[..]));
+        } else {
+            let errno = match &file {
+                Err(Failure::Io(e)) => e.raw_os_error(),
+                _ => None,
+            };
+            assert_eq!(errno, Some(libc::ENOSYS), "{:?}", file);
         }
         // Nothing is opened for its attributes.
         for name in [c"dir", c"file", c"fifo"] {

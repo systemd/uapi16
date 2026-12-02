@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::decode::{SizeAndHash, ROOT_RECORD};
 use crate::error::{Error, ErrorKind, Field, Problem, ValidityProblem};
 use crate::hex::Hex;
+use crate::wipe::WipedString;
 use crate::{Features, FilePath, FilePathBuf, Name, NameBuf, Order, Sha256, STRING_RULES};
 
 /// The inode type of a file object, its `type` field.
@@ -1208,7 +1209,9 @@ pub enum ContentsSource {
     /// `file`: the data is in this file next to the manifest. It can be one
     /// that belongs to the manifest, which no file object can name.
     File(FilePathBuf),
-    /// `url`: the data is at this http or https URL.
+    /// `url`: the data is at this URL. The specification has http and https
+    /// URLs alone, but a reader and a writer take a URL of any scheme, an
+    /// absolute URI, and a consumer refuses what it can't fetch.
     Url(String),
     /// `literal`: the data is in the manifest, and here.
     Literal(Vec<u8>),
@@ -1229,7 +1232,9 @@ pub enum ContentsSource {
 #[non_exhaustive]
 pub struct ContentsObject {
     pub(crate) source: ContentsSource,
-    pub(crate) http_headers: Vec<(String, String)>,
+    /// The header fields. A value can carry a credential, so it is
+    /// overwritten with zeroes when it goes away.
+    pub(crate) http_headers: Vec<(String, WipedString)>,
     pub(crate) encoding: Option<String>,
     pub(crate) encoded_size: Option<u64>,
     pub(crate) encoded_sha256: Option<Sha256>,
@@ -1294,22 +1299,36 @@ impl ContentsObject {
 
     /// `httpHeaders`: the header fields of the HTTP requests for the data
     /// at `url`, by name, in the order the manifest lists them.
+    ///
+    /// A value can carry a credential, such as the token of an
+    /// `Authorization` field. So the contents object overwrites the copy it
+    /// keeps with zeroes when that goes away: when the object is dropped,
+    /// and when a setter replaces it. Its Debug shows none of it. Copies
+    /// elsewhere are not overwritten: those of the caller, those in the
+    /// buffers a [`Reader`](crate::Reader) reads a manifest into and in
+    /// those of its JSON parser, what a [`Writer`](crate::Writer) writes,
+    /// and the records a [`ManifestWriter`](crate::ManifestWriter) sorts.
     pub fn http_headers(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
         self.http_headers
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str()))
     }
 
-    /// Sets `httpHeaders`.
+    /// Sets `httpHeaders`. The values the object had are overwritten with
+    /// zeroes.
     pub fn set_http_headers(&mut self, headers: Vec<(String, String)>) {
-        self.http_headers = headers;
+        self.http_headers = headers
+            .into_iter()
+            .map(|(name, value)| (name, WipedString::from(value)))
+            .collect();
     }
 
-    /// Sets the header field `name` of `httpHeaders` to `value`: in place
-    /// of the field of that name, whatever its case, or after those it has.
-    /// The C API adds them one at a time.
-    #[cfg(feature = "capi")]
-    pub(crate) fn insert_http_header(&mut self, name: String, value: String) {
+    /// Adds the header field `name` with the value `value` to
+    /// `httpHeaders`, after those it has, or gives the field of that name,
+    /// whatever its case, the name `name` and the value `value` where the
+    /// object has it already. The value it had is overwritten with zeroes.
+    pub fn add_http_header(&mut self, name: String, value: String) {
+        let value = WipedString::from(value);
         let mut fields = self.http_headers.iter_mut();
         match fields.find(|(had, _)| had.eq_ignore_ascii_case(&name)) {
             Some(field) => *field = (name, value),
@@ -2067,7 +2086,7 @@ impl FileObject {
 
     /// `contents`: where the data can be taken from. A regular file without
     /// contents objects has its data in the file of its own name next to
-    /// the manifest, see [`FileObject::data_location`].
+    /// the manifest, see [`FileObject::sources`].
     pub fn contents(&self) -> &[ContentsObject] {
         &self.contents
     }
@@ -2076,8 +2095,8 @@ impl FileObject {
     /// does, see [`FilledIn`]: what each contents object says of its own
     /// data, and the size and the hash of the data of the file. Only a
     /// contents object a reader takes gives anything. Where one has a value
-    /// a reader refuses, such as a URL that is neither http nor https, or
-    /// fields that contradict each other, nothing is filled in for it, and
+    /// a reader refuses, such as a URL that is no absolute URI, or fields
+    /// that contradict each other, nothing is filled in for it, and
     /// the size and the hash of the file are not filled in either. What a
     /// reader filled in that no longer follows is dropped, and what the
     /// object states stays. A writer refuses an object whose fields
@@ -2089,6 +2108,16 @@ impl FileObject {
     pub fn set_contents(&mut self, contents: Vec<ContentsObject>) {
         self.drop_filled_in();
         self.put_contents(contents);
+        self.fill_in_from_contents();
+    }
+
+    /// Adds the contents object `contents` after those the object has, and
+    /// fills in what follows from them as [`FileObject::set_contents`]
+    /// does.
+    pub fn add_contents(&mut self, contents: ContentsObject) {
+        self.drop_filled_in();
+        self.contents.push(contents);
+        self.state_target();
         self.fill_in_from_contents();
     }
 
@@ -2116,6 +2145,46 @@ impl FileObject {
         self.drop_filled_in();
         self.stated.put(Features::SYMLINK, false);
         std::mem::take(&mut self.contents)
+    }
+
+    /// The target of a symbolic link: the literal the manifest carries for
+    /// it, whole and as it is stored, the first there is. None for an
+    /// object that is no symbolic link, and for one whose target the
+    /// manifest doesn't carry that way: in an encoding, as a part of a
+    /// literal or in a file. A literal of another size than the object
+    /// gives is no target either.
+    pub fn symlink_target(&self) -> Option<&[u8]> {
+        if self.inode_type != InodeType::Symlink {
+            return None;
+        }
+        self.contents.iter().find_map(|contents| {
+            let literal = contents.literal()?;
+            let whole = contents.encoding.is_none()
+                && contents.offset == 0
+                && self.size.is_none_or(|size| size == literal.len() as u64);
+            whole.then_some(literal)
+        })
+    }
+
+    /// Sets the target of a symbolic link to `target`, which need not be
+    /// UTF-8. The object gets one contents object with the target as its
+    /// literal, in place of those it had, and fills in what follows from
+    /// it as [`FileObject::set_contents`] does. An object that is no
+    /// symbolic link takes no target, fails with
+    /// [`ErrorKind::InvalidArgument`], and stays as it is: the data that the
+    /// manifest carries for a regular file is a contents object like any
+    /// other, see [`FileObject::add_contents`].
+    pub fn set_symlink_target(&mut self, target: Vec<u8>) -> Result<(), Error> {
+        if self.inode_type != InodeType::Symlink {
+            let message = format!(
+                "'{}': only a symbolic link has a target, and this is a {}",
+                self.name.as_str().escape_debug(),
+                self.inode_type
+            );
+            return Err(Error::new(ErrorKind::InvalidArgument, message).named(self.name.as_str()));
+        }
+        self.set_contents(vec![ContentsObject::new(ContentsSource::Literal(target))]);
+        Ok(())
     }
 
     /// States the feature `symlink` where the object is a symbolic link
@@ -4097,6 +4166,76 @@ mod tests {
         contents.set_http_headers(vec![("X-B".into(), "2".into()), ("X-A".into(), "1".into())]);
         let headers: Vec<(&str, &str)> = contents.http_headers().collect();
         assert_eq!(headers, [("X-B", "2"), ("X-A", "1")]);
+        // A field is added after those there are, or takes the place of
+        // the one of its name, whatever its case, as it does in C. Adding
+        // it again changes nothing.
+        for _ in 0..2 {
+            contents.add_http_header("X-C".into(), "3".into());
+            contents.add_http_header("x-b".into(), "4".into());
+            let headers: Vec<(&str, &str)> = contents.http_headers().collect();
+            assert_eq!(headers, [("x-b", "4"), ("X-A", "1"), ("X-C", "3")]);
+        }
+        contents.set_http_headers(Vec::new());
+        assert_eq!(contents.http_headers().len(), 0);
+        contents.add_http_header("X-A".into(), String::new());
+        let headers: Vec<(&str, &str)> = contents.http_headers().collect();
+        assert_eq!(headers, [("X-A", "")]);
+    }
+
+    /// Only a symbolic link has a target: the literal the manifest carries
+    /// whole for it, which set_symlink_target() gives it. An object of
+    /// another type takes none, and stays as it was.
+    #[test]
+    fn symlink_targets() {
+        let literal = |bytes: &[u8]| ContentsObject::new(ContentsSource::Literal(bytes.to_vec()));
+        let mut file = FileObject::new(NameBuf::new("x").unwrap());
+        let e = file.set_symlink_target(b"to".to_vec()).unwrap_err();
+        assert_eq!(
+            (e.kind(), e.field(), e.name()),
+            (ErrorKind::InvalidArgument, None, Some("x"))
+        );
+        assert!(file.contents().is_empty() && file.symlink_target().is_none());
+        file.add_contents(literal(b"data"));
+        assert_eq!(file.symlink_target(), None);
+        let mut directory = FileObject::new(NameBuf::new("d").unwrap());
+        directory.set_inode_type(InodeType::Directory);
+        assert!(directory.set_symlink_target(b"to".to_vec()).is_err());
+        assert!(directory.contents().is_empty());
+
+        let mut link = FileObject::new(NameBuf::new("l").unwrap());
+        link.set_inode_type(InodeType::Symlink);
+        assert_eq!(link.symlink_target(), None);
+        link.set_symlink_target(b"t\0\xff".to_vec()).unwrap();
+        assert_eq!(link.symlink_target(), Some(&b"t\0\xff"[..]));
+        assert_eq!(link.contents().len(), 1);
+        assert_eq!(link.contents()[0].literal(), Some(&b"t\0\xff"[..]));
+        assert_eq!(link.size(), Some(3));
+        assert!(link.filled_in().contains(Field::Size));
+        assert!(link.stated_features().contains(Features::SYMLINK));
+        link.set_symlink_target(Vec::new()).unwrap();
+        assert_eq!(link.symlink_target(), Some(&b""[..]));
+        // Neither a part of a literal, nor one in an encoding, nor a file
+        // is a target the manifest carries whole as it is. The first
+        // literal that is one is the target.
+        let part = ContentsObject {
+            offset: 1,
+            ..literal(b"xto")
+        };
+        let encoded = ContentsObject {
+            encoding: Some("gzip".into()),
+            ..literal(b"gz")
+        };
+        let in_file = ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
+        link.set_contents(vec![part, encoded, in_file]);
+        assert_eq!(link.symlink_target(), None);
+        link.add_contents(literal(b"to"));
+        link.add_contents(literal(b"no"));
+        assert_eq!(link.symlink_target(), Some(&b"to"[..]));
+        // Nor is one of another size than the object gives.
+        link.set_size(Some(3));
+        assert_eq!(link.symlink_target(), None);
+        link.set_size(Some(2));
+        assert_eq!(link.symlink_target(), Some(&b"to"[..]));
     }
 
     /// The fields of a partition change in place, and come out whole.

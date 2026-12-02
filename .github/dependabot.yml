@@ -31,8 +31,8 @@ updates:
           - "sha2"
           - "typenum"
     ignore:
-      # Stay on 0.2 like pathrs, errno, getrandom and sha2's cpufeatures,
-      # so that no build has two versions of libc.
+      # Stay on 0.2 like errno and sha2's cpufeatures, so that no build
+      # has two versions of libc.
       - dependency-name: "libc"
         update-types:
           - "version-update:semver-major"
