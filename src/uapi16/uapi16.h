@@ -3163,6 +3163,18 @@ UAPI16_NODISCARD int uapi16_error_record(const uapi16_error *error, uint64_t *re
 const char *uapi16_error_problem(const uapi16_error *error);
 
 /**
+ * What the error says, for a person to read. An error of the builder says
+ * what Display says of it in Rust, which names the record, the file and
+ * the field it is about where it has them. An error that the C API makes
+ * itself says what is wrong with the call: an argument it does not take,
+ * a name that is none and why, a negative descriptor, an object of the
+ * parent process, or an object that takes nothing more. Every error says
+ * something, so this is never NULL but for NULL. The string belongs to the
+ * error.
+ */
+const char *uapi16_error_message(const uapi16_error *error);
+
+/**
  * Frees an error. NULL is fine. Returns NULL.
  */
 uapi16_error *uapi16_error_free(uapi16_error *error);

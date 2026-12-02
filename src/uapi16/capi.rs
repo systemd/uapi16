@@ -94,7 +94,7 @@ use std::sync::Arc;
 
 use rustix::fs::IFlags;
 
-use crate::decode::ROOT_RECORD;
+use crate::decode::{Subject, ROOT_RECORD};
 use crate::error::{Error, ErrorKind, Field, Problem, TreeProblem, ValidityProblem};
 use crate::ioctl::DosAttributes;
 use crate::name::NamePair;
@@ -1380,7 +1380,10 @@ impl Process {
         if self.is(Process::current()) {
             Ok(())
         } else {
-            Err(uapi16_error::refused(libc::ECHILD))
+            Err(uapi16_error::refused(
+                libc::ECHILD,
+                c"the object is one of another process: the child of a fork() can't use an object of its parent",
+            ))
         }
     }
 
@@ -1573,7 +1576,10 @@ impl<'fd> Descriptor<'fd> {
     /// which stands for a directory only where a path is looked up.
     fn borrow(self) -> Result<BorrowedFd<'fd>, uapi16_error> {
         if self.0 < 0 {
-            return Err(uapi16_error::refused(uapi16_error::NO_DESCRIPTOR));
+            return Err(uapi16_error::refused(
+                uapi16_error::NO_DESCRIPTOR,
+                c"a descriptor is negative, which is no descriptor",
+            ));
         }
         // SAFETY: the number is not negative, so it is not -1, and whoever
         // made this said that it is an open descriptor then, which stays
@@ -2818,7 +2824,7 @@ impl uapi16_manifest_writer {
             let added = writer.add_root(&object.as_tree_root()?);
             added.map_err(|e| uapi16_error::from(e).of_root())?;
         } else {
-            writer.add_object(object.as_file()?)?;
+            writer.add_object(object.as_file(None)?)?;
         }
         Ok(())
     }
@@ -2880,6 +2886,8 @@ struct uapi16_error {
     record: Option<u64>,
     /// The rule of the specification that is broken.
     problem: Option<Problem>,
+    /// What the error says, see [`uapi16_error_message`].
+    message: Cow<'static, CStr>,
 }
 
 impl Object for uapi16_error {}
@@ -2908,8 +2916,8 @@ impl uapi16_error {
     const ENDED: (uapi16_error_kind_t, c_int) = (uapi16_error_kind_t::UAPI16_ERROR_ENDED, libc::ESTALE);
 
     /// An error of the kind `kind` with the errno `errno`, about nothing in
-    /// particular.
-    fn new(kind: uapi16_error_kind_t, errno: c_int) -> uapi16_error {
+    /// particular, which says `message`.
+    fn new(kind: uapi16_error_kind_t, errno: c_int, message: &'static CStr) -> uapi16_error {
         uapi16_error {
             kind,
             errno,
@@ -2921,19 +2929,23 @@ impl uapi16_error {
             field: None,
             record: None,
             problem: None,
+            message: Cow::Borrowed(message),
         }
     }
 
     /// The error of a call that is refused for how it was made, before it
-    /// did anything, with the errno `errno`.
-    fn refused(errno: c_int) -> uapi16_error {
-        uapi16_error::new(uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, errno)
+    /// did anything, with the errno `errno`, which says `message`.
+    fn refused(errno: c_int, message: &'static CStr) -> uapi16_error {
+        uapi16_error::new(uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, errno, message)
     }
 
     /// The error of a call with an object, a string or a `ret_` argument that
     /// is NULL, or with a flag, a bit or a number nothing knows.
     fn misuse() -> uapi16_error {
-        uapi16_error::refused(libc::EINVAL)
+        uapi16_error::refused(
+            libc::EINVAL,
+            c"the call is not valid: an object, a string or a place for a result is NULL, or a flag, a bit, a number or a size is none this library takes",
+        )
     }
 
     /// The error of a call with a set of features that is larger than a
@@ -2941,27 +2953,36 @@ impl uapi16_error {
     /// have. Such a call takes no `reterr_error`, so only its errno gets to a
     /// caller.
     fn too_large() -> uapi16_error {
-        uapi16_error::refused(uapi16_error::TOO_LARGE)
+        uapi16_error::refused(
+            uapi16_error::TOO_LARGE,
+            c"a set of features is larger than this library takes, and has more than zeros past that",
+        )
     }
 
     /// The error of a getter of what its object does not have. Such a
     /// getter takes no `reterr_error`, so only its errno gets to a caller.
     fn absent() -> uapi16_error {
-        uapi16_error::refused(uapi16_error::NO_DATA)
+        uapi16_error::refused(uapi16_error::NO_DATA, c"the object does not have what was asked for")
     }
 
     /// The error of a call on an object that takes nothing more: a writer
     /// or a computation that is finished, and a reader that failed.
     fn ended() -> uapi16_error {
         let (kind, errno) = uapi16_error::ENDED;
-        uapi16_error::new(kind, errno)
+        uapi16_error::new(
+            kind,
+            errno,
+            c"the object takes nothing more: it is finished, or it failed to read or to write",
+        )
     }
 
     /// The error of a call with a name that is not the name of a file
     /// object, for `problem`.
     fn bad_name(problem: NameProblem) -> uapi16_error {
+        let message = format!("not the name of a file object: {}", problem);
         uapi16_error {
             name_problem: uapi16_name_problem_t::of(problem),
+            message: Cow::Owned(CString::new(message).unwrap_or_default()),
             ..uapi16_error::misuse()
         }
     }
@@ -3064,12 +3085,17 @@ impl uapi16_error {
 
 impl From<Error> for uapi16_error {
     /// The error C has for the error `error` of the builder: its kind and
-    /// its errno, and what it is about as strings C can take.
+    /// its errno, and what it is about and what it says as strings C can
+    /// take.
     fn from(error: Error) -> uapi16_error {
         let (kind, errno) = uapi16_error::kind_of(&error);
         // No name of a file object has a NUL, which is a control character.
         let text = |text: Option<&str>| text.and_then(|text| CString::new(text).ok());
+        // A message quotes what was wrong, a NUL as well, which C takes as
+        // an escape.
+        let message = CString::new(error.to_string().replace('\0', "\\0")).unwrap_or_default();
         uapi16_error {
+            message: Cow::Owned(message),
             kind,
             errno,
             path: text(error.name()),
@@ -3308,7 +3334,8 @@ impl uapi16_file_object {
     /// the manifest of a tree says of its root. A root that says more is
     /// refused, as an object with a field it can't have: the UUID of a
     /// disk, and when the manifest may be used, which only a reader fills
-    /// in.
+    /// in. The error is about no record, as one of the manifest writer of
+    /// Rust.
     fn as_tree_root(&self) -> Result<RootObject, uapi16_error> {
         let root = self.as_root()?;
         let validity = root.validity();
@@ -3322,26 +3349,44 @@ impl uapi16_file_object {
             (Field::Validity, validity.state() != ValidityWindow::default().state()),
         ];
         match more.into_iter().find(|(_, has)| *has) {
-            Some((field, _)) => Err(self.not_permitted(field)),
+            Some((field, _)) => Err(self.not_permitted(
+                field,
+                None,
+                "is not permitted on the root file object of a manifest writer",
+            )),
             None => Ok(root),
         }
     }
 
     /// The error of a writer that is given an object with the field
-    /// `field`, which a manifest can't hold on it.
-    fn not_permitted(&self, field: Field) -> uapi16_error {
-        let message = format!("'{}' is not permitted on this file object", field);
-        Error::manifest(Problem::FieldNotPermitted, message)
+    /// `field`, which a manifest can't hold on it, as the record `record`,
+    /// or as one that is in no record yet for None. It says what a reader
+    /// says of such a record, which `rule` ends, and names the record and
+    /// the object as the errors of a writer of Rust do.
+    fn not_permitted(&self, field: Field, record: Option<u64>, rule: &str) -> uapi16_error {
+        let subject = match record {
+            _ if self.is_root() => Subject::root(),
+            Some(record) => Subject::new(&self.object, record),
+            None => Subject::unwritten(&self.object),
+        };
+        let message = format!("{}: '{}' {}", subject, field, rule);
+        let error = Error::manifest(Problem::FieldNotPermitted, message)
             .at(field)
-            .named(self.object.name().as_str())
-            .into()
+            .named(self.object.name().as_str());
+        let error = uapi16_error::from(error);
+        match record {
+            Some(record) => error.in_record(record),
+            None => error,
+        }
     }
 
     /// The object as the root file object a writer takes. The root has no
     /// size, no hash, no contents, no token, no device numbers, no DOS
     /// attributes and no fields of a partition, so an object that states
     /// one of them is refused, as a reader refuses a root with such a
-    /// field. An object with another name is no root.
+    /// field. An object with another name is no root. The error names the
+    /// root as a reader does, and no record: a writer of records puts in
+    /// the one of the root.
     fn as_root(&self) -> Result<RootObject, uapi16_error> {
         if !self.is_root() {
             return Err(uapi16_error::misuse());
@@ -3362,18 +3407,21 @@ impl uapi16_file_object {
         let mut fields = only_files_have.into_iter();
         let field = fields.find_map(|(field, has)| has.then_some(field));
         match field.or_else(|| object.gpt().and_then(GptPartition::first_field)) {
-            Some(field) => Err(self.not_permitted(field)),
+            Some(field) => Err(self.not_permitted(field, None, "is not permitted on the root file object")),
             None => Ok(self.root()),
         }
     }
 
-    /// The object as a file object a writer takes. Only the root has the
-    /// identity of a file system, so any other object that has a part of
-    /// one is refused, as a reader refuses it. The root is passed on as it
-    /// is: the writer says what it makes of a file object without a name.
-    fn as_file(&self) -> Result<&FileObject, uapi16_error> {
+    /// The object as a file object a writer takes, as the record `record`,
+    /// or as one in no record yet for None. Only the root has the identity
+    /// of a file system, so any other object that has a part of one is
+    /// refused, as a reader refuses it. The root is passed on as it is: the
+    /// writer says what it makes of a file object without a name.
+    fn as_file(&self, record: Option<u64>) -> Result<&FileObject, uapi16_error> {
         match self.only_the_root_has() {
-            Some(field) if !self.is_root() => Err(self.not_permitted(field)),
+            Some(field) if !self.is_root() => {
+                Err(self.not_permitted(field, record, "is only permitted on the root file object"))
+            }
             _ => Ok(&self.object),
         }
     }
@@ -4549,7 +4597,7 @@ impl uapi16_writer {
         self.process.check()?;
         object.process.check()?;
         let writer = self.writer()?;
-        let file = object.as_file().map_err(|e| e.in_record(writer.next_record()))?;
+        let file = object.as_file(Some(writer.next_record()))?;
         let written = writer.file(file);
         self.written(written)
     }
@@ -7719,6 +7767,22 @@ unsafe extern "C" fn uapi16_error_problem(error: *const uapi16_error) -> *const 
     problem.map_or(ptr::null(), CStr::as_ptr)
 }
 
+/// What the error says, for a person to read. An error of the builder says
+/// what Display says of it in Rust, which names the record, the file and
+/// the field it is about where it has them. An error that the C API makes
+/// itself says what is wrong with the call: an argument it does not take,
+/// a name that is none and why, a negative descriptor, an object of the
+/// parent process, or an object that takes nothing more. Every error says
+/// something, so this is never NULL but for NULL. The string belongs to the
+/// error.
+#[no_mangle]
+unsafe extern "C" fn uapi16_error_message(error: *const uapi16_error) -> *const c_char {
+    // SAFETY: by the rules of the caller `error` is NULL or an error that was
+    // not freed.
+    let error = unsafe { error.as_ref() };
+    error.map_or(ptr::null(), |error| error.message.as_ptr())
+}
+
 /// Frees an error. NULL is fine. Returns NULL.
 #[no_mangle]
 unsafe extern "C" fn uapi16_error_free(error: *mut uapi16_error) -> *mut uapi16_error {
@@ -9118,7 +9182,7 @@ mod tests {
         plain.file_mut().unwrap().set_size(Some(1));
         assert_eq!(plain.stated_features(), Features::MODE | Features::SIZE);
         plain.check_validity(0).unwrap();
-        plain.as_file().unwrap();
+        plain.as_file(None).unwrap();
         assert_eq!(plain.as_root().unwrap_err().errno, libc::EINVAL);
     }
 
@@ -9176,20 +9240,41 @@ mod tests {
             set(&mut root);
             assert_eq!(refused(root.as_root().unwrap_err(), field).as_deref(), Some(c""));
         }
+        // It says what a reader says of such a record.
+        let mut sized = object(c"");
+        sized.file_mut().unwrap().set_size(Some(1));
+        let e = sized.as_root().unwrap_err();
+        assert_eq!(
+            e.message.as_ref(),
+            c"manifest object 0 (root): 'size' is not permitted on the root file object"
+        );
+        assert_eq!(e.record, None);
 
-        // The other way round.
+        // The other way round, in a record and in none yet.
         let mut file = object(c"a/file");
-        file.as_file().unwrap();
+        file.as_file(Some(3)).unwrap();
         file.set_fs_label(text(c"label")).unwrap();
         assert_eq!(
-            refused(file.as_file().unwrap_err(), c"fsLabel").as_deref(),
+            refused(file.as_file(None).unwrap_err(), c"fsLabel").as_deref(),
             Some(c"a/file")
         );
+        let e = file.as_file(Some(3)).unwrap_err();
+        assert_eq!(
+            e.message.as_ref(),
+            c"manifest object 3 (a/file): 'fsLabel' is only permitted on the root file object"
+        );
+        assert_eq!(e.record, Some(3));
+        let e = file.as_file(None).unwrap_err();
+        assert_eq!(
+            e.message.as_ref(),
+            c"file object (a/file): 'fsLabel' is only permitted on the root file object"
+        );
+        assert_eq!(e.record, None);
         let mut file = object(c"a/file");
         file.file_system_mut()
             .unwrap()
             .set_uuid(Some(Uuid::new([1; Uuid::SIZE])));
-        refused(file.as_file().unwrap_err(), c"fsUUID");
+        refused(file.as_file(None).unwrap_err(), c"fsUUID");
 
         // A root that a reader read keeps what no setter sets.
         let mut read = RootObject::default();
@@ -9204,7 +9289,12 @@ mod tests {
         // A manifest writer lists the root directory and its file system,
         // and no more: it refuses a root with what only a manifest that
         // was read can say of it.
-        refused(handed_out.as_tree_root().unwrap_err(), c"gptDiskUuid");
+        let e = handed_out.as_tree_root().unwrap_err();
+        assert_eq!(
+            e.message.as_ref(),
+            c"manifest object 0 (root): 'gptDiskUuid' is not permitted on the root file object of a manifest writer"
+        );
+        refused(e, c"gptDiskUuid");
         type Window = fn(&mut ValidityWindow);
         let validity: [(&CStr, Window); 3] = [
             (c"validSinceUSec", |window| window.set_since_usec(1)),
@@ -11613,6 +11703,56 @@ mod tests {
         send::<uapi16_writer>();
         send::<uapi16_signature>();
         send::<uapi16_sha256>();
+    }
+
+    /// An error says in C what it says in Rust, a NUL in it as an escape,
+    /// and one that only C makes says what is wrong with the call. The
+    /// message belongs to the error. This test needs no file system, so it
+    /// runs under Miri as well.
+    #[test]
+    fn error_messages() {
+        let bytes = crate::testing::sequence(&["{not json}"]);
+        let rust = Reader::open(&bytes[..]).unwrap_err();
+        let said = rust.to_string();
+        let with_nul = Error::manifest(Problem::NotJson, "a\0b".to_string());
+        // SAFETY: the places are locals, and each error is made once, freed
+        // once, and not used after that.
+        unsafe {
+            let error = uapi16_error::from(rust).into_raw();
+            let message = uapi16_error_message(error);
+            assert_eq!(CStr::from_ptr(message).to_str(), Ok(said.as_str()));
+            assert_eq!(uapi16_error_message(error), message);
+            assert!(uapi16_error_message(ptr::null()).is_null());
+            assert!(uapi16_error_free(error).is_null());
+            let error = uapi16_error::from(with_nul).into_raw();
+            assert_eq!(CStr::from_ptr(uapi16_error_message(error)), c"a\\0b");
+            assert!(uapi16_error_free(error).is_null());
+            // Those of calls that are not valid, which only C has.
+            let mut error = ptr::null_mut();
+            let mut reader = ptr::null_mut();
+            assert_eq!(uapi16_reader_open(-1, &mut reader, &mut error), -libc::EBADF);
+            assert_eq!(
+                CStr::from_ptr(uapi16_error_message(error)),
+                c"a descriptor is negative, which is no descriptor"
+            );
+            assert!(uapi16_error_free(error).is_null());
+            let mut error = ptr::null_mut();
+            let mut object = ptr::null_mut();
+            assert_eq!(
+                uapi16_file_object_new(c"a//b".as_ptr(), &mut object, &mut error),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                CStr::from_ptr(uapi16_error_message(error)),
+                c"not the name of a file object: name has an empty component"
+            );
+            assert!(uapi16_error_free(error).is_null());
+            for error in [uapi16_error::misuse(), uapi16_error::too_large(), uapi16_error::ended()] {
+                let error = error.into_raw();
+                assert!(!CStr::from_ptr(uapi16_error_message(error)).is_empty());
+                assert!(uapi16_error_free(error).is_null());
+            }
+        }
     }
 
     /// The `gpt` fields of a file object go in and out one by one, each

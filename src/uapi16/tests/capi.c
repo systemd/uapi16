@@ -643,9 +643,16 @@ static void check_record(const uapi16_error *e, uint64_t record) {
         check_eq(got, record);
 }
 
-/* What a call with something missing or unknown fails with. */
+/* What a call with something missing or unknown fails with, and one on an
+ * object of the parent in the child of a fork(), which says so. */
 static void check_misuse(int r, uapi16_error **e, int error) {
         check_error(r, *e, UAPI16_ERROR_INVALID_ARGUMENT, error, NULL, 0);
+        if (error == ECHILD)
+                check_str(uapi16_error_message(*e),
+                          "the object is one of another process: the child of a fork() can't use an object of "
+                          "its parent");
+        else
+                check(*uapi16_error_message(*e));
         *e = uapi16_error_free(*e);
         check(!*e);
 }
@@ -653,6 +660,8 @@ static void check_misuse(int r, uapi16_error **e, int error) {
 /* What a call fails with on an object that takes nothing more. */
 static void check_ended(int r, uapi16_error **e) {
         check_error(r, *e, UAPI16_ERROR_ENDED, ESTALE, NULL, 0);
+        check_str(uapi16_error_message(*e),
+                  "the object takes nothing more: it is finished, or it failed to read or to write");
         *e = uapi16_error_free(*e);
         check(!*e);
 }
@@ -666,6 +675,7 @@ static void check_ended(int r, uapi16_error **e) {
 static void check_refused(int r, uapi16_error **e, const char *problem, const char *path,
                           const char *field) {
         check_error(r, *e, UAPI16_ERROR_MANIFEST, EBADMSG, path, CHECK_FIELD | CHECK_RECORD | CHECK_PROBLEM);
+        check(*uapi16_error_message(*e));
         check_str(uapi16_error_problem(*e), problem);
         if (field)
                 check_str(uapi16_error_field(*e), field);
@@ -1644,6 +1654,70 @@ static void test_error_places(void) {
         check_eq(uapi16_writer_file(records, file, &e), -EINVAL);
         check_eq(uapi16_writer_finish(records, &e), -EINVAL);
         check(e == held && !report);
+}
+
+/*
+ * An error says what the error of Rust says, and one that only the C API
+ * makes says what is wrong with the call. A field the C API refuses on an
+ * object is refused as a reader refuses it, and named as a writer names
+ * what it refuses. The message belongs to the error.
+ */
+static void test_error_messages(void) {
+        static const char unordered[] =
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
+        _cleanup_(closep) int fd = manifest_file(unordered), out = scratch_file();
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = open_reader(fd), *none = NULL;
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+        _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *listing = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = make_object(""), *x = make_object("x");
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        const char *message = NULL;
+        uint64_t record;
+
+        check_eq(uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, &e), -EBADMSG);
+        message = uapi16_error_message(e);
+        check_str(message, "the manifest does not declare \"order\": \"codepoint\" in its root file object");
+        check(uapi16_error_message(e) == message);
+        check(!uapi16_error_message(NULL));
+        e = uapi16_error_free(e);
+
+        /* Those of calls that are not valid, which only C has, say what is
+         * wrong with them. */
+        check_eq(uapi16_reader_open(-1, &none, &e), -EBADF);
+        check_str(uapi16_error_message(e), "a descriptor is negative, which is no descriptor");
+        check(!none);
+        e = uapi16_error_free(e);
+        check_eq(uapi16_reader_open(fd, NULL, &e), -EINVAL);
+        check(strstr(uapi16_error_message(e), "NULL"));
+        e = uapi16_error_free(e);
+
+        /* A field that only the root has, on another object, in the record
+         * it would have been and in none yet. */
+        check_eq(uapi16_file_object_set_fs_label(x, "label"), 0);
+        check_eq(uapi16_writer_begin(o, out, root, &w, &e), 0);
+        check_eq(uapi16_writer_file(w, x, &e), -EBADMSG);
+        check_str(uapi16_error_message(e),
+                  "manifest object 1 (x): 'fsLabel' is only permitted on the root file object");
+        check_eq(uapi16_error_record(e, &record), 0);
+        check_eq(record, 1);
+        check_str(uapi16_error_path(e), "x");
+        check_str(uapi16_error_field(e), "fsLabel");
+        e = uapi16_error_free(e);
+        check_eq(uapi16_manifest_writer_open(o, out, &listing, &e), 0);
+        check_eq(uapi16_manifest_writer_add_object(listing, x, &e), -EBADMSG);
+        check_str(uapi16_error_message(e), "file object (x): 'fsLabel' is only permitted on the root file object");
+        check_eq(uapi16_error_record(e, &record), -ENODATA);
+        e = uapi16_error_free(e);
+        /* A field that only another object has, on the root. */
+        w = uapi16_writer_free(w);
+        check_eq(uapi16_file_object_set_size(root, 5), 0);
+        check_eq(uapi16_writer_begin(o, out, root, &w, &e), -EBADMSG);
+        check_str(uapi16_error_message(e), "manifest object 0 (root): 'size' is not permitted on the root file object");
+        check_eq(uapi16_error_record(e, &record), 0);
+        check_eq(record, 0);
+        check_str(uapi16_error_path(e), "");
 }
 
 static void test_names(void) {
@@ -3705,6 +3779,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_error_errno(p->error), EINVAL);
         check_eq(uapi16_error_name_problem(p->error), UAPI16_NAME_PROBLEM_EMPTY_COMPONENT);
         check_eq(uapi16_error_record(p->error, &number), -ENODATA);
+        check_str(uapi16_error_message(p->error), "not the name of a file object: name has an empty component");
 
         /* What the child makes itself is its own, and works. */
         check_eq(uapi16_manifest_generate_at(mine, p->out, "child", p->tree, UAPI16_ADD_NONE, &no_report, &e), 0);
@@ -12712,6 +12787,7 @@ int main(int argc, char *argv[]) {
                 { "walk", test_walk },
                 { "extended attributes", test_walk_xattrs },
                 { "error places", test_error_places },
+                { "error messages", test_error_messages },
                 { "names", test_names },
                 { "unwritable names", test_unwritable_names },
                 { "changes", test_changes },

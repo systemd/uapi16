@@ -42,9 +42,9 @@ pointers under Miri:
 
 The same goes for capi::tests::through_pointers,
 capi::tests::the_root_of_a_reader, capi::tests::handed_over,
-capi::tests::sources_through_pointers and
-capi::tests::partitions_through_pointers. A change to wipe.rs runs its
-tests, wipe::tests, under Miri too.
+capi::tests::sources_through_pointers,
+capi::tests::partitions_through_pointers and capi::tests::error_messages.
+A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
 ## One behavior
 
@@ -91,7 +91,10 @@ tests, wipe::tests, under Miri too.
   argument. A field the object doesn't have fails with -ENODATA and
   stores nothing. A few getters store the value of an object without the
   field instead: uapi16_file_object_inode_flags(), dos_attributes() and
-  gpt_named_flags() store 0 in both `stated` and `set`.
+  gpt_named_flags() store 0 in both `stated` and `set`. A string of an
+  error is the other exception: its getter can't fail and returns it, or
+  NULL where the error has none, as uapi16_error_path() and
+  uapi16_error_message() do.
 - Strings and bytes that come out belong to the object. They live until
   their field is set again or the object is freed.
 - Bytes come as a pointer and a size. Bytes that are there and empty are
