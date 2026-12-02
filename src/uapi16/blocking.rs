@@ -45,6 +45,12 @@ pub(crate) const READ_SIZE: usize = 64 * 1024;
 /// requires the manifest to declare it with
 /// [`RootObject::require_order`].
 ///
+/// So in a manifest that declares no order, the reader does not find a
+/// name that comes again later, and hands it out once more. The
+/// specification says a consumer should refuse a name that comes twice: one
+/// that builds a tree from the file objects finds such a name itself, or
+/// requires an order.
+///
 /// Once the reader returned an error it returns nothing more. An error of
 /// the kind [`WouldBlock`](io::ErrorKind::WouldBlock) from the input is
 /// the exception: the reader lost nothing, and reads on when it is asked

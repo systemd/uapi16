@@ -657,11 +657,10 @@ struct uapi16_http_header_t {
 /// | unencoded, without any hash | the data | none | no | none | none | RANGE |
 ///
 /// decoded_size and decoded_sha256 are originalSize and originalSha256 of
-/// an encoded source, the hash where it is not that of the data, and none
-/// for any other one. The data starts at `offset` in the decoded source,
-/// which is stored_offset + cut_offset, and is data_size long. A
-/// consumer that hands the work to systemd-pull passes those as
-/// --source-offset and --source-size.
+/// an encoded source, the hash where it is not that of the data. The data
+/// starts at `offset` in the decoded source, which is stored_offset +
+/// cut_offset, and is data_size long. A consumer that hands the work to
+/// systemd-pull passes those as --source-offset and --source-size.
 ///
 /// UAPI16_SOURCE_RANGE is set where the data is known to be a part of the
 /// stored bytes: it starts past 0, or the size of all of them is known and
@@ -686,6 +685,20 @@ struct uapi16_http_header_t {
 /// against decoded_size, decoded_sha256 and data_sha256 itself, as it does
 /// for every source with an encoding.
 ///
+/// Every plan keeps to these rules, so a caller need not check them:
+///
+/// - UAPI16_SOURCE_RANGE comes neither with an encoding nor with
+///   UAPI16_SOURCE_CUT.
+/// - A plan with UAPI16_SOURCE_CUT has stored_offset 0, and one without it
+///   cut_offset 0. So at most one of the two is not 0, and with neither
+///   flag both are 0: the data starts at the start of the source, as it
+///   does for the implied one.
+/// - Only a source with an encoding has decoded_size and decoded_sha256.
+/// - A literal without an encoding has stored_size and data_size, and
+///   cut_offset 0: its data is [stored_offset, stored_offset + stored_size)
+///   of the literal. A reader refuses a manifest in which that is not
+///   inside the literal.
+///
 /// The caller opens a file source below the directory of the manifest
 /// itself, and nowhere else: with openat2() and RESOLVE_BENEATH,
 /// RESOLVE_NO_SYMLINKS and RESOLVE_NO_MAGICLINKS, and with O_RDONLY,
@@ -695,7 +708,10 @@ struct uapi16_http_header_t {
 /// it is a regular file of a size that fits: for an unencoded source at
 /// least offset + data_size long, and original_size long where the mask
 /// has that, and for an encoded one encoded_size long where the mask has
-/// that.
+/// that. A caller that looks at the file with O_PATH first passes O_PATH
+/// with O_CLOEXEC alone: openat2() fails with EINVAL where O_PATH comes
+/// with another flag than O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW and, since
+/// Linux 7.2, O_EMPTYPATH.
 ///
 /// The strings, the literal and the header fields belong to the object.
 /// They live until its contents objects or its name are set again, a
@@ -5088,6 +5104,15 @@ unsafe extern "C" fn uapi16_reader_check_validity(
 /// loop, as the buffer of getline() does. A call that reads no file object
 /// leaves `*ret_object` as it is. The object stays the caller's, to free with
 /// uapi16_file_object_free(), also after a call that failed.
+///
+/// A name that comes again right after itself, or right after the entries
+/// of the directory it names, fails the read with UAPI16_ERROR_MANIFEST,
+/// and so does one that comes again later in a manifest that declares an
+/// order. In a manifest that declares no order, the reader does not find a
+/// name that comes again later, and hands it out once more. The
+/// specification says a consumer should refuse a name that comes twice: a
+/// caller that builds a tree from the file objects finds such a name
+/// itself, or requires an order with uapi16_reader_require_order().
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_reader_next(

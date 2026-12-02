@@ -288,7 +288,7 @@ pub enum SourceLocation<'a> {
 ///
 /// `decoded_size` and `decoded_sha256` are `originalSize` and
 /// `originalSha256` for an encoded source, the hash where it is not the one
-/// of the data, and None for any other one.
+/// of the data.
 ///
 /// `range` is set where the data is known to be a part of the stored
 /// bytes: it starts past 0, or the size of all of them is known and
@@ -312,6 +312,20 @@ pub enum SourceLocation<'a> {
 /// literal without an encoding again. One that decodes a literal checks
 /// what that gives against `decoded_size`, `decoded_sha256` and
 /// `data_sha256` itself, as it does for every source with an encoding.
+///
+/// Every plan keeps to these rules, so a consumer need not check them:
+///
+/// - `range` comes neither with an encoding nor with `cut`.
+/// - A plan with `cut` has `stored_offset` 0, and one without it
+///   `cut_offset` 0. So at most one of the two is not 0, and with neither
+///   flag both are 0: the data starts at the start of the source, as it
+///   does for the implied one.
+/// - Only a source with an encoding has `decoded_size` and
+///   `decoded_sha256`.
+/// - A literal without an encoding has `stored_size` and `data_size`, and
+///   `cut_offset` 0: its data is `[stored_offset, stored_offset +
+///   stored_size)` of the literal. A reader refuses a manifest in which
+///   that is not inside the literal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SourcePlan {
@@ -356,11 +370,15 @@ impl SourcePlan {
 /// nowhere else: with openat2() and RESOLVE_BENEATH, RESOLVE_NO_SYMLINKS and
 /// RESOLVE_NO_MAGICLINKS, so that a symbolic link planted in the directory
 /// can't make a privileged copy read what the planter can't, and with
-/// O_NONBLOCK, so that a FIFO there doesn't block the open. Then fstat()
-/// says whether it is a regular file of a size that fits: at least as long
-/// as the data and its offset for an unencoded source, and as long as
-/// [`Source::original_size`] where that is known. For an encoded one it is
-/// as long as [`Source::encoded_size`].
+/// O_RDONLY, O_NONBLOCK, O_NOCTTY and O_CLOEXEC, so that a FIFO there
+/// doesn't block the open. Then fstat() says whether it is a regular file
+/// of a size that fits: at least as long as the data and its offset for an
+/// unencoded source, and as long as [`Source::original_size`] where that is
+/// known. For an encoded one it is as long as [`Source::encoded_size`]. A
+/// consumer that looks at the file with O_PATH first passes O_PATH with
+/// O_CLOEXEC alone: openat2() fails with EINVAL where O_PATH comes with
+/// another flag than O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW and, since Linux
+/// 7.2, O_EMPTYPATH.
 #[derive(Clone, Copy)]
 pub struct Source<'a> {
     object: &'a FileObject,
