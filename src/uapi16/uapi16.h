@@ -3284,8 +3284,12 @@ uapi16_error *uapi16_error_free(uapi16_error *error);
 
 /*
  * For __attribute__((cleanup(...))): each frees the object that its
- * argument points to, unless that is NULL.
+ * argument points to, unless that is NULL. A program that defines
+ * UAPI16_NO_FREEP before it includes this header gets none of them, and can
+ * define its own under these names, as one that calls the library through
+ * dlopen() does.
  */
+#ifndef UAPI16_NO_FREEP
 static inline void uapi16_manifest_options_freep(uapi16_manifest_options **options) {
         if (*options)
                 *options = uapi16_manifest_options_free(*options);
@@ -3335,5 +3339,6 @@ static inline void uapi16_reader_freep(uapi16_reader **reader) {
         if (*reader)
                 *reader = uapi16_reader_free(*reader);
 }
+#endif /* UAPI16_NO_FREEP */
 
 #endif /* UAPI16_H */

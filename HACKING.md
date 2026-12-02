@@ -18,7 +18,8 @@ its own:
 - The tests of the C library: tests/capi.c against the shared and the
   static library, and the programs of examples/, under ASan and UBSan.
 - The tests on FAT, of the crate and of the C library.
-- uapi16.h compiled on its own as C99 to C23 and as C++11 to C++23.
+- uapi16.h compiled on its own as C99 to C23 and as C++11 to C++23,
+  with UAPI16_NO_FREEP and without.
 
 The C library is tested where it is installed:
 

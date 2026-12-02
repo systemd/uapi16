@@ -13,7 +13,8 @@
 # What it cannot take from there is in this file: the rules at the top of
 # the header with the macro UAPI16_NODISCARD behind them, and the macros
 # UAPI16_FEATURES_SET() and UAPI16_FEATURES_EMPTY and the helpers for
-# __attribute__((cleanup)) at its end, which are C.
+# __attribute__((cleanup)) at its end, which are C. A program that defines
+# UAPI16_NO_FREEP gets no helpers.
 
 language = "C"
 # C++ can include the header as well.
@@ -309,8 +310,12 @@ trailer = '''
 
 /*
  * For __attribute__((cleanup(...))): each frees the object that its
- * argument points to, unless that is NULL.
+ * argument points to, unless that is NULL. A program that defines
+ * UAPI16_NO_FREEP before it includes this header gets none of them, and can
+ * define its own under these names, as one that calls the library through
+ * dlopen() does.
  */
+#ifndef UAPI16_NO_FREEP
 static inline void uapi16_manifest_options_freep(uapi16_manifest_options **options) {
         if (*options)
                 *options = uapi16_manifest_options_free(*options);
@@ -360,6 +365,7 @@ static inline void uapi16_reader_freep(uapi16_reader **reader) {
         if (*reader)
                 *reader = uapi16_reader_free(*reader);
 }
+#endif /* UAPI16_NO_FREEP */
 
 #endif /* UAPI16_H */'''
 
