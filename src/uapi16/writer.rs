@@ -387,6 +387,9 @@ impl RootObject {
         if let Some(name) = inode.group_name() {
             FileObject::check_owner_name(Field::GroupName, name, subject)?;
         }
+        if let Some(nsec) = inode.mtime_nsec() {
+            FileObject::check_number(Field::MTimeNSec, nsec, subject)?;
+        }
         if let Some(uid) = inode.uid() {
             FileObject::check_id(Field::Uid, u64::from(uid), subject)?;
         }
@@ -499,6 +502,17 @@ impl FileObject {
         }
         if let Some(name) = inode.group_name() {
             FileObject::check_owner_name(Field::GroupName, name, subject)?;
+        }
+        let numbers = [
+            (Field::MTimeNSec, inode.mtime_nsec()),
+            (Field::Major, self.major()),
+            (Field::Minor, self.minor()),
+            (Field::Size, self.size()),
+        ];
+        for (field, number) in numbers {
+            if let Some(number) = number {
+                FileObject::check_number(field, number, subject)?;
+            }
         }
         if let Some(uid) = inode.uid() {
             FileObject::check_id(Field::Uid, u64::from(uid), subject)?;
@@ -738,12 +752,27 @@ impl ContentsObject {
     /// order of the keys. [`ContentsObject::check_consistency`] checks the
     /// fields against each other.
     fn check(&self, subject: Subject<'_>) -> Result<(), Error> {
+        // Without an encoding the encoded size does not go out next to an
+        // original one, see write_fields() below, and a reader finds the
+        // original one.
+        let original_size = self
+            .original_size
+            .filter(|_| !self.filled_in.contains(Field::OriginalSize));
+        let encoded_size = self
+            .encoded_size
+            .filter(|_| self.encoding.is_some() || original_size.is_none());
+        if let Some(size) = encoded_size {
+            FileObject::check_number(Field::EncodedSize, size, subject)?;
+        }
         if let Some(encoding) = &self.encoding {
             ContentsObject::check_encoding(encoding, subject)?;
         }
         // A reader checks the header fields in the order they are written.
         if !self.http_headers.is_empty() {
             ContentsObject::check_headers(self.sorted_headers(), subject)?;
+        }
+        if let Some(size) = original_size {
+            FileObject::check_number(Field::OriginalSize, size, subject)?;
         }
         match self.url() {
             Some(url) => ContentsObject::check_url(url, subject),
@@ -1286,6 +1315,21 @@ mod tests {
                 "manifest object 0 (root): uid 4294967295 is out of range".to_string()
             )
         );
+        // The largest time, which C takes for none.
+        let mut root = RootObject {
+            features: Some(Features::DEFAULT | Features::MTIME),
+            ..RootObject::default()
+        };
+        root.inode.set_mtime_nsec(Some(u64::MAX));
+        assert_eq!(
+            refused(&root),
+            (
+                Problem::FieldOutOfRange,
+                Some(0),
+                Some(Field::MTimeNSec),
+                "manifest object 0 (root): mTimeNSec 18446744073709551615 is out of range".to_string()
+            )
+        );
         // The fields of the features the specification has had the
         // longest and of those it has had the shortest.
         let mut root = RootObject::default();
@@ -1364,6 +1408,24 @@ mod tests {
                 r#"flag-hidden","flag-immutable","read-only","user-xattr"#,
                 r#"{"name":"x"}"#.to_string(),
             ),
+            // The largest size, time and device numbers there are, one below
+            // what C takes for none.
+            (
+                r#"mtime","size"#,
+                r#"{"mTimeNSec":18446744073709551614,"name":"x","size":18446744073709551614}"#.to_string(),
+            ),
+            (
+                "device",
+                r#"{"major":18446744073709551614,"minor":18446744073709551614,"name":"x","type":"blk"}"#.to_string(),
+            ),
+            (
+                "",
+                concat!(
+                    r#"{"contents":[{"encodedSize":18446744073709551614,"encoding":"gzip","file":"a","#,
+                    r#""originalSize":18446744073709551614}],"name":"x"}"#
+                )
+                .to_string(),
+            ),
         ] {
             let root = format!(
                 r#"{{"features":[{}],"mediaType":"application/vnd.uapi.16.manifest"}}"#,
@@ -1388,6 +1450,10 @@ mod tests {
         let m = read_whole(&bytes).unwrap();
         assert_eq!(m.root.inode.read_only(), Some(false));
         assert_eq!(write_whole(&m).unwrap(), bytes);
+        let root =
+            r#"{"features":["mtime"],"mTimeNSec":18446744073709551614,"mediaType":"application/vnd.uapi.16.manifest"}"#;
+        let bytes = sequence(&[root, TRAILER]);
+        assert_eq!(write_whole(&read_whole(&bytes).unwrap()).unwrap(), bytes);
     }
 
     /// A readOnly a reader filled in is left out like every field a reader
@@ -1908,7 +1974,50 @@ mod tests {
                 ..GptPartition::default()
             })
         }
-        let cases: [(Give, Problem, Field); 20] = [
+        let cases: [(Give, Problem, Field); 27] = [
+            // The largest integer, which C takes for none of a size, a time
+            // or a device number. Without an encoding the encoded size does
+            // not go out next to the original one, so a reader finds the
+            // original one.
+            (|o| o.set_size(Some(u64::MAX)), Problem::FieldOutOfRange, Field::Size),
+            (
+                |o| o.inode_mut().set_mtime_nsec(Some(u64::MAX)),
+                Problem::FieldOutOfRange,
+                Field::MTimeNSec,
+            ),
+            (|o| o.set_major(Some(u64::MAX)), Problem::FieldOutOfRange, Field::Major),
+            (|o| o.set_minor(Some(u64::MAX)), Problem::FieldOutOfRange, Field::Minor),
+            (
+                |o| {
+                    o.put_contents(vec![ContentsObject {
+                        encoded_size: Some(u64::MAX),
+                        ..encoded("gzip")
+                    }])
+                },
+                Problem::FieldOutOfRange,
+                Field::EncodedSize,
+            ),
+            (
+                |o| {
+                    o.put_contents(vec![ContentsObject {
+                        original_size: Some(u64::MAX),
+                        ..encoded("gzip")
+                    }])
+                },
+                Problem::FieldOutOfRange,
+                Field::OriginalSize,
+            ),
+            (
+                |o| {
+                    o.put_contents(vec![ContentsObject {
+                        encoded_size: Some(u64::MAX),
+                        original_size: Some(u64::MAX),
+                        ..ContentsObject::new(ContentsSource::File(path("x")))
+                    }])
+                },
+                Problem::FieldOutOfRange,
+                Field::OriginalSize,
+            ),
             (
                 |o| o.inode_mut().set_uid(Some(u32::MAX)),
                 Problem::FieldOutOfRange,

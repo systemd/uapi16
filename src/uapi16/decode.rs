@@ -756,6 +756,23 @@ impl FileObject {
         }
     }
 
+    /// The number `number`, the value of `field`, a size, a time or a
+    /// device number, if a manifest can have it: any but u64::MAX. The C
+    /// API takes that for none of each of these fields, see
+    /// UAPI16_SIZE_NONE, UAPI16_TIME_NONE and UAPI16_DEVICE_NONE, so no
+    /// manifest has it, as none has an ID that stands for no ID, and what
+    /// a reader hands out goes back to a setter of C as it is.
+    pub(crate) fn check_number(field: Field, number: u64, subject: Subject<'_>) -> Result<u64, Error> {
+        if number == u64::MAX {
+            return Err(Error::manifest(
+                Problem::FieldOutOfRange,
+                format!("{}: {} {} is out of range", subject, field, number),
+            )
+            .at(field));
+        }
+        Ok(number)
+    }
+
     /// Whether `name` can be the name of a user or of a group. systemd's
     /// relaxed rules take anything that is not obviously broken or a number
     /// in disguise.
@@ -1492,6 +1509,13 @@ impl<'a> RecordDecoder<'a> {
         self.note_err(FileObject::check_id(field, id, self.subject()))
     }
 
+    /// The size, the time or the device number `value` is, which is any
+    /// unsigned integer but the largest, see [`FileObject::check_number`].
+    fn number<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<u64> {
+        let number = self.unsigned(field, value)?;
+        self.note_err(FileObject::check_number(field, number, self.subject()))
+    }
+
     /// The name of a user or of a group `value` is.
     fn user_or_group_name<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<String> {
         let name = self.string(field, value)?;
@@ -1582,15 +1606,15 @@ impl<'a> RecordDecoder<'a> {
                     }
                 }
             }
-            Field::Size => object.put_size(self.unsigned(field, value)),
+            Field::Size => object.put_size(self.number(field, value)),
             Field::Mode => object.inode_mut().set_mode(self.mode(field, value)),
             Field::Uid => object.inode_mut().set_uid(self.id(field, value)),
             Field::Gid => object.inode_mut().set_gid(self.id(field, value)),
             Field::UserName => object.inode_mut().set_user_name(self.user_or_group_name(field, value)),
             Field::GroupName => object.inode_mut().set_group_name(self.user_or_group_name(field, value)),
-            Field::Major => object.set_major(self.unsigned(field, value)),
-            Field::Minor => object.set_minor(self.unsigned(field, value)),
-            Field::MTimeNSec => object.inode_mut().set_mtime_nsec(self.unsigned(field, value)),
+            Field::Major => object.set_major(self.number(field, value)),
+            Field::Minor => object.set_minor(self.number(field, value)),
+            Field::MTimeNSec => object.inode_mut().set_mtime_nsec(self.number(field, value)),
             // The token 0 is that of a file with one name.
             Field::InodeToken => object.set_inode_token(self.unsigned(field, value).and_then(NonZeroU64::new)),
             Field::GptLabel => draft.gpt().label = self.gpt_label(field, value),
@@ -1983,9 +2007,9 @@ impl<'a> Part<'a> for ContentsElement {
                         }
                     }
                 }
-                Field::EncodedSize => contents.encoded_size = decoder.unsigned(field, value),
+                Field::EncodedSize => contents.encoded_size = decoder.number(field, value),
                 Field::EncodedSha256 => contents.encoded_sha256 = decoder.digest(field, value),
-                Field::OriginalSize => contents.original_size = decoder.unsigned(field, value),
+                Field::OriginalSize => contents.original_size = decoder.number(field, value),
                 Field::OriginalSha256 => contents.original_sha256 = decoder.digest(field, value),
                 Field::Offset => contents.offset = decoder.unsigned(field, value).unwrap_or_default(),
                 _ => {}
@@ -2220,10 +2244,10 @@ mod tests {
             (o.inode_type(), o.major(), o.minor()),
             (InodeType::CharDevice, Some(1), Some(3))
         );
-        let o = object(r#"{"name":"sda","type":"blk","major":18446744073709551615}"#);
+        let o = object(r#"{"name":"sda","type":"blk","major":18446744073709551614}"#);
         assert_eq!(
             (o.inode_type(), o.major(), o.minor()),
-            (InodeType::BlockDevice, Some(u64::MAX), None)
+            (InodeType::BlockDevice, Some(u64::MAX - 1), None)
         );
         let o = object(r#"{"contents":[{"literal":"YS50eHQ="}],"name":"link","size":5,"type":"lnk"}"#);
         assert_eq!(o.inode_type(), InodeType::Symlink);
@@ -2390,8 +2414,9 @@ mod tests {
             (e.kind(), e.field()),
             (ErrorKind::Manifest(Problem::WrongFieldType), Some(Field::Size))
         );
-        // Integers are numbers of up to 64 bits.
-        for (text, size) in [("5", 5), ("0", 0), ("18446744073709551615", u64::MAX)] {
+        // Integers are numbers of up to 64 bits. A size is any of them but
+        // the largest, see below.
+        for (text, size) in [("5", 5), ("0", 0), ("18446744073709551614", u64::MAX - 1)] {
             assert_eq!(
                 object(&format!(r#"{{"name":"x","size":{}}}"#, text)).size(),
                 Some(size),
@@ -2459,6 +2484,42 @@ mod tests {
                 "{}",
                 record
             );
+        }
+        // A size, a time and a device number are any integer but the
+        // largest, which C takes for none of the field.
+        let largest = [
+            (r#"{"name":"x","size":18446744073709551615}"#, Field::Size),
+            (r#"{"mTimeNSec":18446744073709551615,"name":"x"}"#, Field::MTimeNSec),
+            (
+                r#"{"major":18446744073709551615,"minor":0,"name":"x","type":"blk"}"#,
+                Field::Major,
+            ),
+            (
+                r#"{"major":0,"minor":18446744073709551615,"name":"x","type":"chr"}"#,
+                Field::Minor,
+            ),
+            (
+                r#"{"contents":[{"encodedSize":18446744073709551615,"encoding":"gzip","file":"a"}],"name":"x"}"#,
+                Field::EncodedSize,
+            ),
+            (
+                r#"{"contents":[{"file":"a","originalSize":18446744073709551615}],"name":"x"}"#,
+                Field::OriginalSize,
+            ),
+        ];
+        for (record, field) in largest {
+            let e = refused(record);
+            assert_eq!(
+                (e.kind(), e.field(), e.to_string()),
+                (
+                    ErrorKind::Manifest(Problem::FieldOutOfRange),
+                    Some(field),
+                    format!("manifest object 1: {} 18446744073709551615 is out of range", field)
+                ),
+                "{}",
+                record
+            );
+            object(&record.replace("18446744073709551615", "18446744073709551614"));
         }
         assert_eq!(object(r#"{"name":"x","inodeToken":0}"#).inode_token(), None);
         assert_eq!(

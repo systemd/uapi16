@@ -702,6 +702,10 @@ static int make_tree(const char *name) {
         return fd;
 }
 
+/* A list of extended attributes that has none: a pointer that is not
+ * NULL, with the count 0. */
+static const uapi16_xattr_t no_xattrs[1];
+
 /* user_xattr_of() into a place each for the name, the value
  * and its size, as most tests check them. Each can be NULL, and nothing is
  * stored where the call fails. */
@@ -2428,7 +2432,7 @@ static void test_too_large(void) {
         check(value);
         memset(value, 'x', RECORD_MAX);
         check_eq(uapi16_file_object_add_user_xattr(large, "large", value, RECORD_MAX), 0);
-        check_eq(uapi16_file_object_set_user_xattrs(small), 0);
+        check_eq(uapi16_file_object_set_user_xattrs(small, no_xattrs, 0), 0);
 
         /* The features of a writer of records need no root. */
         r = set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_USER_XATTR));
@@ -3518,8 +3522,8 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_signature_set_key(NULL, "k", 1), -EINVAL);
         check_eq(uapi16_file_object_set_type(p->file, 0), -EINVAL);
         check_eq(uapi16_file_object_set_read_only(p->file, 3), -EINVAL);
-        check_eq(uapi16_file_object_set_sha256(p->file, NULL), -EINVAL);
-        check_eq(uapi16_file_object_set_user_name(p->file, NULL), -EINVAL);
+        check_eq(uapi16_file_object_set_sha256(NULL, &hash), -EINVAL);
+        check_eq(uapi16_file_object_set_user_name(p->file, "\xff"), -EINVAL);
         check_eq(uapi16_file_object_add_user_xattr(p->file, NULL, "v", 1), -EINVAL);
         check_eq(uapi16_file_object_add_user_xattr(p->file, "k", NULL, 1), -EINVAL);
         check_eq(uapi16_file_object_mode(p->file, NULL), -EINVAL);
@@ -3530,8 +3534,8 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_contents_object(p->file, 1, &no_contents), -EINVAL);
         check_eq(uapi16_file_object_contents_object(p->file, 0, NULL), -EINVAL);
         check_eq(uapi16_contents_object_set_file(p->contents, "a//b", NULL), -EINVAL);
-        check_eq(uapi16_contents_object_set_url(p->contents, NULL), -EINVAL);
-        check_eq(uapi16_contents_object_set_literal(p->contents, NULL, 1), -EINVAL);
+        check_eq(uapi16_contents_object_set_url(p->contents, "https://\xff"), -EINVAL);
+        check_eq(uapi16_contents_object_set_literal(NULL, "x", 1), -EINVAL);
         check_eq(uapi16_contents_object_set_encoding(p->contents, "\xff"), -EINVAL);
         check_eq(uapi16_contents_object_original_size(p->contents, NULL), -EINVAL);
         check_eq(uapi16_contents_object_add_http_header(p->contents, "Accept", NULL), -EINVAL);
@@ -3555,6 +3559,13 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_set_name(p->file, "other", &e), -EINVAL);
         check(e == p->error);
         e = NULL;
+
+        /* NULL is valid for a setter, which takes its field away with it,
+         * so the call fails for the process. */
+        check_eq(uapi16_file_object_set_sha256(p->file, NULL), -ECHILD);
+        check_eq(uapi16_file_object_set_user_name(p->file, NULL), -ECHILD);
+        check_eq(uapi16_contents_object_set_url(p->contents, NULL), -ECHILD);
+        check_eq(uapi16_contents_object_set_literal(p->contents, NULL, 1), -ECHILD);
 
         /* Then for the process: options fail for it, however they are
          * used. */
@@ -3665,7 +3676,10 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_contents(p->file, &count), -ECHILD);
         check_eq(uapi16_file_object_contents_object(p->file, 0, &no_contents), -ECHILD);
         check(!no_contents);
-        check_eq(uapi16_file_object_set_user_xattrs(p->file), -ECHILD);
+        check_eq(uapi16_file_object_set_user_xattrs(p->file, no_xattrs, 0), -ECHILD);
+        check_eq(uapi16_file_object_set_user_xattrs(p->file, NULL, 0), -ECHILD);
+        /* A list that is not valid fails for that first. */
+        check_eq(uapi16_file_object_set_user_xattrs(p->file, &(uapi16_xattr_t) { .name = NULL }, 1), -EINVAL);
         check_eq(uapi16_file_object_add_user_xattr(p->file, "other", "v", 1), -ECHILD);
         check_eq(uapi16_file_object_user_xattrs(p->file, &count), -ECHILD);
         check_eq(user_xattr_of(p->file, 0, &name, &value, &size), -ECHILD);
@@ -3680,7 +3694,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_set_symlink_target(p->file, "other", 5), -ECHILD);
         check_eq(uapi16_file_object_set_symlink_target(p->hello, "other", 5), -ECHILD);
         check_eq(uapi16_file_object_set_symlink_target(p->link, "other", 5), -ECHILD);
-        check_eq(uapi16_file_object_set_symlink_target(p->link, NULL, 5), -EINVAL);
+        check_eq(uapi16_file_object_set_symlink_target(p->link, NULL, 5), -ECHILD);
         check_eq(uapi16_file_object_symlink_target(p->link, &value, &size), -ECHILD);
         check_eq(uapi16_file_object_symlink_target(p->file, &value, &size), -ECHILD);
         /* The sources of an object of the parent are none here either, but
@@ -3695,7 +3709,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_set_fs_label(p->file, "other"), -ECHILD);
         check_eq(uapi16_file_object_set_fs_uuid(p->file, &uuid), -ECHILD);
         check_eq(uapi16_file_object_fs_uuid(p->file, &read_uuid), -ECHILD);
-        check_eq(uapi16_file_object_set_fat_serial(p->file, 9), -ECHILD);
+        check_eq(uapi16_file_object_set_fat_serial(p->file, &(uint32_t) { 9 }), -ECHILD);
         check_eq(uapi16_file_object_fat_serial(p->file, &small), -ECHILD);
         check_eq(uapi16_file_object_set_gpt_label(p->file, "other"), -ECHILD);
         check_eq(uapi16_file_object_set_gpt_label(p->file, NULL), -ECHILD);
@@ -4011,7 +4025,7 @@ static void test_fork(void) {
         check_eq(set_literal(file, "target", 6), 0);
         check_eq(uapi16_file_object_set_fs_label(file, "label"), 0);
         check_eq(uapi16_file_object_set_fs_uuid(file, &uuid), 0);
-        check_eq(uapi16_file_object_set_fat_serial(file, 7), 0);
+        check_eq(uapi16_file_object_set_fat_serial(file, &(uint32_t) { 7 }), 0);
 
         /* Two writers with a file object each, and one that is finished. */
         check_eq(uapi16_manifest_writer_create_at(o, out, "created", &created, &e), 0);
@@ -5853,6 +5867,11 @@ static void test_file_objects(void) {
         check_eq(uapi16_file_object_set_mode(o, ~(uint32_t) S_IFMT), -EINVAL);
         check_eq(uapi16_file_object_mode(o, &small), 0);
         check_eq(small, 0);
+        /* UAPI16_MODE_NONE takes the mode away. */
+        check_eq(uapi16_file_object_set_mode(o, UAPI16_MODE_NONE), 0);
+        check_eq(uapi16_file_object_mode(o, &small), -ENODATA);
+        check_stated(o, features);
+        check_eq(uapi16_file_object_set_mode(o, 0), 0);
         check_eq(uapi16_file_object_set_mode(NULL, 0644), -EINVAL);
         check_eq(uapi16_file_object_mode(NULL, &small), -EINVAL);
         check_eq(uapi16_file_object_mode(o, NULL), -EINVAL);
@@ -5863,9 +5882,15 @@ static void test_file_objects(void) {
         small = 77;
         check_eq(uapi16_file_object_uid(o, &small), 0);
         check_eq(small, 0);
-        check_eq(uapi16_file_object_set_uid(o, UINT32_MAX), 0);
+        check_eq(uapi16_file_object_set_uid(o, UINT32_MAX - 1), 0);
         check_eq(uapi16_file_object_uid(o, &small), 0);
-        check_eq(small, UINT32_MAX);
+        check_eq(small, UINT32_MAX - 1);
+        /* UAPI16_ID_NONE takes the ID away. */
+        check_eq(uapi16_file_object_set_uid(o, UAPI16_ID_NONE), 0);
+        check_eq(uapi16_file_object_uid(o, &small), -ENODATA);
+        check_eq(small, UINT32_MAX - 1);
+        check_stated(o, features_without(features, UAPI16_FEATURE_UID));
+        check_eq(uapi16_file_object_set_uid(o, UINT32_MAX - 1), 0);
         check_eq(uapi16_file_object_set_uid(NULL, 1), -EINVAL);
         check_eq(uapi16_file_object_uid(NULL, &small), -EINVAL);
         check_eq(uapi16_file_object_uid(o, NULL), -EINVAL);
@@ -5875,6 +5900,10 @@ static void test_file_objects(void) {
         check_eq(uapi16_file_object_set_gid(o, 1000), 0);
         check_eq(uapi16_file_object_gid(o, &small), 0);
         check_eq(small, 1000);
+        check_eq(uapi16_file_object_set_gid(o, UAPI16_ID_NONE), 0);
+        check_eq(uapi16_file_object_gid(o, &small), -ENODATA);
+        check_stated(o, features);
+        check_eq(uapi16_file_object_set_gid(o, 1000), 0);
         check_eq(uapi16_file_object_set_gid(NULL, 1), -EINVAL);
         check_eq(uapi16_file_object_gid(NULL, &small), -EINVAL);
         check_eq(uapi16_file_object_gid(o, NULL), -EINVAL);
@@ -5903,12 +5932,18 @@ static void test_file_objects(void) {
          * line above checks. */
         check_eq(uapi16_file_object_set_user_name(o, "user"), 0);
         check_str(user_name_of(o), "user");
-        check_eq(uapi16_file_object_set_user_name(o, NULL), -EINVAL);
-        check_eq(uapi16_file_object_set_group_name(o, NULL), -EINVAL);
         check_eq(uapi16_file_object_set_user_name(NULL, "user"), -EINVAL);
         check_eq(uapi16_file_object_set_group_name(NULL, "group"), -EINVAL);
         check_str(user_name_of(o), "user");
         check_str(group_name_of(o), "group");
+        /* NULL takes a name away. */
+        check_eq(uapi16_file_object_set_user_name(o, NULL), 0);
+        check_eq(uapi16_file_object_set_group_name(o, NULL), 0);
+        check(!user_name_of(o));
+        check(!group_name_of(o));
+        check_stated(o, features);
+        check_eq(uapi16_file_object_set_user_name(o, "user"), 0);
+        check_eq(uapi16_file_object_set_group_name(o, "group"), 0);
         user = group = NULL;
         check_eq(uapi16_file_object_user_name(NULL, &user), -EINVAL);
         check_eq(uapi16_file_object_group_name(NULL, &group), -EINVAL);
@@ -5918,15 +5953,21 @@ static void test_file_objects(void) {
         features = WITH(features, UAPI16_FEATURE_USER_NAME, UAPI16_FEATURE_GROUP_NAME);
         check_stated(o, features);
 
-        /* The modification time and the size, which are any number. */
+        /* The modification time and the size, which are any number but
+         * the one that takes them away. */
         check_eq(uapi16_file_object_mtime_nsec(o, &number), -ENODATA);
         check_eq(number, 77);
         check_eq(uapi16_file_object_set_mtime_nsec(o, 0), 0);
         check_eq(uapi16_file_object_mtime_nsec(o, &number), 0);
         check_eq(number, 0);
-        check_eq(uapi16_file_object_set_mtime_nsec(o, UINT64_MAX), 0);
+        check_eq(uapi16_file_object_set_mtime_nsec(o, UINT64_MAX - 1), 0);
         check_eq(uapi16_file_object_mtime_nsec(o, &number), 0);
-        check_eq(number, UINT64_MAX);
+        check_eq(number, UINT64_MAX - 1);
+        check_eq(uapi16_file_object_set_mtime_nsec(o, UAPI16_TIME_NONE), 0);
+        check_eq(uapi16_file_object_mtime_nsec(o, &number), -ENODATA);
+        check_eq(number, UINT64_MAX - 1);
+        check_stated(o, features);
+        check_eq(uapi16_file_object_set_mtime_nsec(o, UINT64_MAX - 1), 0);
         check_eq(uapi16_file_object_set_mtime_nsec(NULL, 1), -EINVAL);
         check_eq(uapi16_file_object_mtime_nsec(NULL, &number), -EINVAL);
         check_eq(uapi16_file_object_mtime_nsec(o, NULL), -EINVAL);
@@ -5960,7 +6001,6 @@ static void test_file_objects(void) {
         memset(&hash, 0, sizeof(hash));
         check_eq(uapi16_file_object_sha256(o, &read_hash), 0);
         check_hash(&read_hash, SHA256_OF_HELLO);
-        check_eq(uapi16_file_object_set_sha256(o, NULL), -EINVAL);
         check_eq(uapi16_file_object_set_sha256(NULL, &hash), -EINVAL);
         check_eq(uapi16_file_object_sha256(NULL, &read_hash), -EINVAL);
         check_eq(uapi16_file_object_sha256(o, NULL), -EINVAL);
@@ -5968,6 +6008,13 @@ static void test_file_objects(void) {
         check_eq(uapi16_file_object_sha256(o, &read_hash), 0);
         check_hash(&read_hash, SHA256_OF_HELLO);
         features = WITH(features, UAPI16_FEATURE_SHA256);
+        check_stated(o, features);
+        /* NULL takes the hash away. */
+        check_eq(uapi16_file_object_set_sha256(o, NULL), 0);
+        check_eq(uapi16_file_object_sha256(o, &read_hash), -ENODATA);
+        check_stated(o, features_without(features, UAPI16_FEATURE_SHA256));
+        unhex(SHA256_OF_HELLO, &hash);
+        check_eq(uapi16_file_object_set_sha256(o, &hash), 0);
         check_stated(o, features);
 
         /* The device numbers, each on its own. */
@@ -5982,9 +6029,19 @@ static void test_file_objects(void) {
         check_eq(number, 8);
         features = WITH(features, UAPI16_FEATURE_DEVICE);
         check_stated(o, features);
-        check_eq(uapi16_file_object_set_minor(o, UINT64_MAX), 0);
+        check_eq(uapi16_file_object_set_minor(o, UINT64_MAX - 1), 0);
         check_eq(uapi16_file_object_minor(o, &number), 0);
-        check_eq(number, UINT64_MAX);
+        check_eq(number, UINT64_MAX - 1);
+        /* UAPI16_DEVICE_NONE takes each away, and the feature goes with
+         * the last one. */
+        check_eq(uapi16_file_object_set_major(o, UAPI16_DEVICE_NONE), 0);
+        check_eq(uapi16_file_object_major(o, &number), -ENODATA);
+        check_stated(o, features);
+        check_eq(uapi16_file_object_set_minor(o, UAPI16_DEVICE_NONE), 0);
+        check_eq(uapi16_file_object_minor(o, &number), -ENODATA);
+        check_stated(o, features_without(features, UAPI16_FEATURE_DEVICE));
+        check_eq(uapi16_file_object_set_major(o, 8), 0);
+        check_eq(uapi16_file_object_set_minor(o, UINT64_MAX - 1), 0);
         check_eq(uapi16_file_object_set_major(NULL, 1), -EINVAL);
         check_eq(uapi16_file_object_set_minor(NULL, 1), -EINVAL);
         check_eq(uapi16_file_object_major(NULL, &number), -EINVAL);
@@ -6023,7 +6080,7 @@ static void test_file_objects(void) {
         check_eq(count, 77);
         check_eq(user_xattr_of(o, 0, &xattr_name, &value, &size), -EINVAL);
         check_stated(o, features);
-        check_eq(uapi16_file_object_set_user_xattrs(o), 0);
+        check_eq(uapi16_file_object_set_user_xattrs(o, no_xattrs, 0), 0);
         check_eq(uapi16_file_object_user_xattrs(o, &count), 0);
         check_eq(count, 0);
         check_eq(user_xattr_of(o, 0, &xattr_name, &value, &size), -EINVAL);
@@ -6074,7 +6131,7 @@ static void test_file_objects(void) {
         check_eq(uapi16_file_object_add_user_xattr(o, NULL, "v", 1), -EINVAL);
         check_eq(uapi16_file_object_add_user_xattr(o, "d", NULL, 1), -EINVAL);
         check_eq(uapi16_file_object_add_user_xattr(NULL, "d", "v", 1), -EINVAL);
-        check_eq(uapi16_file_object_set_user_xattrs(NULL), -EINVAL);
+        check_eq(uapi16_file_object_set_user_xattrs(NULL, no_xattrs, 0), -EINVAL);
         check_eq(uapi16_file_object_user_xattrs(NULL, &count), -EINVAL);
         check_eq(uapi16_file_object_user_xattrs(o, NULL), -EINVAL);
         check_eq(user_xattr_of(NULL, 0, &xattr_name, &value, &size), -EINVAL);
@@ -6082,7 +6139,7 @@ static void test_file_objects(void) {
         check_eq(count, 4);
         /* Listing them again lists none, and an attribute that is added to
          * an object that said nothing makes it list its attributes. */
-        check_eq(uapi16_file_object_set_user_xattrs(o), 0);
+        check_eq(uapi16_file_object_set_user_xattrs(o, no_xattrs, 0), 0);
         check_eq(uapi16_file_object_user_xattrs(o, &count), 0);
         check_eq(count, 0);
         check_eq(user_xattr_of(o, 0, &xattr_name, &value, &size), -EINVAL);
@@ -6322,7 +6379,6 @@ static void test_file_objects(void) {
         /* A call that is not valid changes nothing and stores nothing. */
         value = NULL;
         size = 77;
-        check_eq(uapi16_file_object_set_symlink_target(o, NULL, 1), -EINVAL);
         check_eq(uapi16_file_object_set_symlink_target(NULL, target, sizeof(target)), -EINVAL);
         check_eq(uapi16_file_object_symlink_target(NULL, &value, &size), -EINVAL);
         check_eq(uapi16_file_object_symlink_target(o, NULL, &size), -EINVAL);
@@ -6330,12 +6386,22 @@ static void test_file_objects(void) {
         check(!value && size == 77);
         value = symlink_target_of(o, &size);
         check_same(value, size, target, sizeof(target));
-        /* A target of no bytes is one, and needs no pointer. */
+        /* A target of no bytes is one, and needs no bytes to read: any
+         * pointer but NULL does with the size 0. NULL takes the target away
+         * with the contents objects, whatever the size is. */
         check_eq(uapi16_file_object_set_symlink_target(o, unreadable(), 0), 0);
         size = 77;
         check(symlink_target_of(o, &size));
         check_eq(size, 0);
+        check_eq(source_kind_of(o), UAPI16_SOURCE_LITERAL);
+        check_stated(o, features);
+        check_eq(uapi16_file_object_set_symlink_target(o, NULL, 1), 0);
+        check(!symlink_target_of(o, &size));
+        check_eq(source_kind_of(o), NO_SOURCE);
+        check(!uapi16_file_object_has_stated_feature(o, UAPI16_FEATURE_SYMLINK));
         check_eq(uapi16_file_object_set_symlink_target(o, NULL, 0), 0);
+        check(!symlink_target_of(o, &size));
+        check_eq(uapi16_file_object_set_symlink_target(o, unreadable(), 0), 0);
         check_eq(source_kind_of(o), UAPI16_SOURCE_LITERAL);
         check_stated(o, features);
         /* The target is the literal the manifest carries whole and as it
@@ -6382,13 +6448,19 @@ static void test_file_objects(void) {
         text[0] = 'C';
         label = fs_label_of(o);
         check_str(label, "copied");
-        check_eq(uapi16_file_object_set_fs_label(o, NULL), -EINVAL);
         check_eq(uapi16_file_object_set_fs_label(NULL, "label"), -EINVAL);
         check_eq(uapi16_file_object_fs_label(NULL, &user), -EINVAL);
         check_eq(uapi16_file_object_fs_label(o, NULL), -EINVAL);
         check_str(label, "copied");
         features = WITH(features, UAPI16_FEATURE_FS_LABEL);
         check_stated(o, features);
+        /* NULL takes the label away. */
+        check_eq(uapi16_file_object_set_fs_label(o, NULL), 0);
+        check(!fs_label_of(o));
+        check_stated(o, features_without(features, UAPI16_FEATURE_FS_LABEL));
+        check_eq(uapi16_file_object_set_fs_label(o, "copied"), 0);
+        check_stated(o, features);
+        label = fs_label_of(o);
         check_eq(uapi16_file_object_fs_uuid(o, &read_uuid), -ENODATA);
         check_eq(read_uuid.bytes[0], 0);
         check_eq(uapi16_file_object_set_fs_uuid(o, &uuid), 0);
@@ -6396,7 +6468,11 @@ static void test_file_objects(void) {
         check_eq(uapi16_file_object_fs_uuid(o, &read_uuid), 0);
         for (size_t i = 0; i < UAPI16_UUID_SIZE; i++)
                 check_eq(read_uuid.bytes[i], i + 1);
-        check_eq(uapi16_file_object_set_fs_uuid(o, NULL), -EINVAL);
+        /* NULL takes the UUID away. */
+        check_eq(uapi16_file_object_set_fs_uuid(o, NULL), 0);
+        check_eq(uapi16_file_object_fs_uuid(o, &read_uuid), -ENODATA);
+        check_stated(o, features);
+        check_eq(uapi16_file_object_set_fs_uuid(o, &read_uuid), 0);
         check_eq(uapi16_file_object_set_fs_uuid(NULL, &uuid), -EINVAL);
         check_eq(uapi16_file_object_fs_uuid(NULL, &read_uuid), -EINVAL);
         check_eq(uapi16_file_object_fs_uuid(o, NULL), -EINVAL);
@@ -6405,13 +6481,21 @@ static void test_file_objects(void) {
         small = 77;
         check_eq(uapi16_file_object_fat_serial(o, &small), -ENODATA);
         check_eq(small, 77);
-        check_eq(uapi16_file_object_set_fat_serial(o, 0x1234abcd), 0);
+        check_eq(uapi16_file_object_set_fat_serial(o, &(uint32_t) { 0x1234abcd }), 0);
         check_eq(uapi16_file_object_fat_serial(o, &small), 0);
         check_eq(small, 0x1234abcd);
-        check_eq(uapi16_file_object_set_fat_serial(o, 0), 0);
+        check_eq(uapi16_file_object_set_fat_serial(o, &(uint32_t) { 0 }), 0);
         check_eq(uapi16_file_object_fat_serial(o, &small), 0);
         check_eq(small, 0);
-        check_eq(uapi16_file_object_set_fat_serial(NULL, 1), -EINVAL);
+        /* Every number is a serial number, and NULL takes it away. */
+        check_eq(uapi16_file_object_set_fat_serial(o, &(uint32_t) { UINT32_MAX }), 0);
+        check_eq(uapi16_file_object_fat_serial(o, &small), 0);
+        check_eq(small, UINT32_MAX);
+        check_eq(uapi16_file_object_set_fat_serial(o, NULL), 0);
+        check_eq(uapi16_file_object_fat_serial(o, &small), -ENODATA);
+        check_stated(o, features);
+        check_eq(uapi16_file_object_set_fat_serial(o, &(uint32_t) { 0 }), 0);
+        check_eq(uapi16_file_object_set_fat_serial(NULL, &(uint32_t) { 1 }), -EINVAL);
         check_eq(uapi16_file_object_fat_serial(NULL, &small), -EINVAL);
         check_eq(uapi16_file_object_fat_serial(o, NULL), -EINVAL);
         features = WITH(features, UAPI16_FEATURE_FAT_SERIAL);
@@ -6434,6 +6518,243 @@ static void test_file_objects(void) {
         o = uapi16_file_object_free(o);
         check(!o);
         check(!uapi16_file_object_free(NULL));
+}
+
+/*
+ * A list of extended attributes takes the place of what an object listed.
+ * NULL takes it away, whatever the count is, and a pointer with the count 0
+ * lists none, which is not read. An attribute that add_user_xattr() refuses
+ * and a name that comes twice fail, and change nothing, so what was handed
+ * out stays. The names and values can be those the object handed out. An
+ * empty list that a reader filled in counts as stated once it is handed
+ * back.
+ */
+static void test_user_xattr_lists(void) {
+        static const char text[] = RS "{\"features\":[\"user-xattr\"],"
+                                      "\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n" FILE_OBJECT("a")
+                                      TRAILER;
+        static const uapi16_xattr_t list[] = {
+                { .name = "y", .value = "1", .size = 1 },
+                { .name = "x", .value = NULL, .size = 0 },
+        };
+        static const uapi16_xattr_t twice[] = {
+                { .name = "z", .value = "1", .size = 1 },
+                { .name = "z", .value = "2", .size = 1 },
+        };
+        static const uapi16_xattr_t wrong[] = {
+                { .name = NULL, .value = "1", .size = 1 },
+                { .name = "w", .value = NULL, .size = 1 },
+                { .name = "\xff", .value = "1", .size = 1 },
+        };
+        _cleanup_(closep) int fd = manifest_file(text);
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = make_object("o"), *a = NULL;
+        uapi16_xattr_t own[2], swapped[2];
+        const char *name = NULL;
+        const void *value = NULL;
+        size_t count = 77, size = 77;
+
+        /* The list, in the order of the names, in place of what was
+         * listed. */
+        check_eq(uapi16_file_object_add_user_xattr(o, "gone", "1", 1), 0);
+        check_eq(uapi16_file_object_set_user_xattrs(o, list, ELEMENTSOF(list)), 0);
+        check_eq(uapi16_file_object_user_xattrs(o, &count), 0);
+        check_eq(count, 2);
+        check_eq(user_xattr_of(o, 0, &name, &value, &size), 0);
+        check_str(name, "x");
+        check_eq(size, 0);
+        check_eq(user_xattr_of(o, 1, &name, &value, &size), 0);
+        check_str(name, "y");
+        check_same(value, size, "1", 1);
+        check_stated(o, FEATURES(UAPI16_FEATURE_USER_XATTR));
+
+        /* What fails changes nothing. */
+        check_eq(uapi16_file_object_set_user_xattrs(o, twice, ELEMENTSOF(twice)), -EINVAL);
+        for (size_t i = 0; i < ELEMENTSOF(wrong); i++)
+                check_eq(uapi16_file_object_set_user_xattrs(o, &wrong[i], 1), -EINVAL);
+        check_eq(uapi16_file_object_set_user_xattrs(o, list, SIZE_MAX), -EINVAL);
+        check_eq(uapi16_file_object_set_user_xattrs(NULL, list, ELEMENTSOF(list)), -EINVAL);
+        check_eq(uapi16_file_object_user_xattrs(o, &count), 0);
+        check_eq(count, 2);
+        check_str(name, "y");
+        check_same(value, size, "1", 1);
+
+        /* The object's own names and values, here with the values
+         * swapped. */
+        check_eq(uapi16_file_object_user_xattr(o, 0, &own[0]), 0);
+        check_eq(uapi16_file_object_user_xattr(o, 1, &own[1]), 0);
+        swapped[0] = (uapi16_xattr_t) { .name = own[0].name, .value = own[1].value, .size = own[1].size };
+        swapped[1] = (uapi16_xattr_t) { .name = own[1].name, .value = own[0].value, .size = own[0].size };
+        check_eq(uapi16_file_object_set_user_xattrs(o, swapped, ELEMENTSOF(swapped)), 0);
+        check_eq(user_xattr_of(o, 0, &name, &value, &size), 0);
+        check_str(name, "x");
+        check_same(value, size, "1", 1);
+        check_eq(user_xattr_of(o, 1, &name, &value, &size), 0);
+        check_str(name, "y");
+        check_eq(size, 0);
+
+        /* NULL takes the list away, whatever the count is, and a pointer
+         * with the count 0 lists none. */
+        check_eq(uapi16_file_object_set_user_xattrs(o, NULL, ELEMENTSOF(list)), 0);
+        count = 77;
+        check_eq(uapi16_file_object_user_xattrs(o, &count), -ENODATA);
+        check_eq(count, 77);
+        check_eq(user_xattr_of(o, 0, &name, &value, &size), -EINVAL);
+        check_stated(o, features_none());
+        check_eq(uapi16_file_object_set_user_xattrs(o, unreadable(), 0), 0);
+        check_eq(uapi16_file_object_user_xattrs(o, &count), 0);
+        check_eq(count, 0);
+        check_stated(o, FEATURES(UAPI16_FEATURE_USER_XATTR));
+
+        /* An empty list that a reader filled in is stated once it is
+         * handed back. */
+        reader = open_reader(fd);
+        a = next_object(reader, "a");
+        check_ends(reader);
+        count = 77;
+        check_eq(uapi16_file_object_user_xattrs(a, &count), 0);
+        check_eq(count, 0);
+        check_stated(a, features_none());
+        check_eq(uapi16_file_object_set_user_xattrs(a, no_xattrs, 0), 0);
+        check_stated(a, FEATURES(UAPI16_FEATURE_USER_XATTR));
+}
+
+/*
+ * A size, a time and a device number are any 64-bit integer but the
+ * largest, which their setters take for none. A reader refuses a manifest
+ * that has the largest in one of these fields, with fieldRange, and C can't
+ * give it to a writer. So whatever a getter stores goes back to its setter
+ * as it is: a manifest with the integer below the largest in every one of
+ * them goes through the getters and the setters and is written back to the
+ * same bytes.
+ */
+static void test_largest_numbers(void) {
+#define MANIFEST_OF(root_fields)                                                                    \
+        RS "{\"features\":[\"device\",\"mtime\",\"size\"]," root_fields                             \
+           "\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
+        static const struct {
+                const char *text, *field;
+        } refused[] = {
+                { MANIFEST_OF("") RS "{\"name\":\"x\",\"size\":18446744073709551615}\n" TRAILER, "size" },
+                { MANIFEST_OF("") RS "{\"mTimeNSec\":18446744073709551615,\"name\":\"x\"}\n" TRAILER, "mTimeNSec" },
+                { MANIFEST_OF("") RS "{\"major\":18446744073709551615,\"minor\":0,\"name\":\"x\",\"type\":\"blk\"}\n"
+                          TRAILER,
+                  "major" },
+                { MANIFEST_OF("") RS "{\"major\":0,\"minor\":18446744073709551615,\"name\":\"x\",\"type\":\"chr\"}\n"
+                          TRAILER,
+                  "minor" },
+                { MANIFEST_OF("") RS "{\"contents\":[{\"encodedSize\":18446744073709551615,\"encoding\":\"gzip\","
+                                     "\"file\":\"a\"}],\"name\":\"x\"}\n" TRAILER,
+                  "encodedSize" },
+                { MANIFEST_OF("") RS "{\"contents\":[{\"file\":\"a\",\"originalSize\":18446744073709551615}],"
+                                     "\"name\":\"x\"}\n" TRAILER,
+                  "originalSize" },
+        };
+        static const struct {
+                const char *text, *field;
+        } refused_roots[] = {
+                { MANIFEST_OF("\"mTimeNSec\":18446744073709551615,") TRAILER, "mTimeNSec" },
+        };
+        static const char text[] =
+                MANIFEST_OF("\"mTimeNSec\":18446744073709551614,")
+                RS "{\"mTimeNSec\":18446744073709551614,\"name\":\"a\",\"size\":18446744073709551614}\n"
+                RS "{\"major\":18446744073709551614,\"minor\":18446744073709551614,\"name\":\"b\",\"type\":\"blk\"}\n"
+                RS "{\"contents\":[{\"encodedSize\":18446744073709551614,\"encoding\":\"gzip\",\"file\":\"blob\","
+                "\"originalSize\":18446744073709551614}],\"name\":\"c\",\"size\":18446744073709551614}\n" TRAILER;
+#undef MANIFEST_OF
+        _cleanup_(closep) int fd = manifest_file(text), out = scratch_file(), other = scratch_file();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = make_object(""), *a = NULL, *b = NULL,
+                                                                *c = NULL;
+        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        _cleanup_(freep) char *written = NULL;
+        uapi16_features_t features = UAPI16_FEATURES_EMPTY;
+        uint64_t number;
+        size_t size;
+        int r;
+
+        /* The largest is refused in every one of the fields, also in the
+         * root, which the reader reads first. */
+        for (size_t i = 0; i < ELEMENTSOF(refused); i++) {
+                _cleanup_(closep) int refused_fd = manifest_file(refused[i].text);
+                _cleanup_(uapi16_reader_freep) uapi16_reader *refusing = open_reader(refused_fd);
+                uapi16_file_object *file = NULL;
+
+                r = uapi16_reader_next(refusing, &file, &e);
+                check_refused(r, &e, "fieldRange", "x", refused[i].field);
+                check(!file);
+        }
+        for (size_t i = 0; i < ELEMENTSOF(refused_roots); i++) {
+                _cleanup_(closep) int refused_fd = manifest_file(refused_roots[i].text);
+                uapi16_reader *none = NULL;
+
+                check_eq(uapi16_reader_open(refused_fd, &none, &e), -EBADMSG);
+                check(!none);
+                check_str(uapi16_error_problem(e), "fieldRange");
+                check_str(uapi16_error_field(e), refused_roots[i].field);
+                e = uapi16_error_free(e);
+        }
+
+        /* The integer below it goes from each getter to its setter, and
+         * the manifest is written back as it was. */
+        reader = open_reader(fd);
+        check_eq(uapi16_reader_features(reader, &features), 0);
+        check_eq(set_features(o, features), 0);
+        check_eq(uapi16_manifest_options_set_order(o, UAPI16_ORDER_NONE), 0);
+        check_eq(uapi16_file_object_mtime_nsec(root_of(reader), &number), 0);
+        check_eq(number, UINT64_MAX - 1);
+        check_eq(uapi16_file_object_set_mtime_nsec(root, number), 0);
+        check_eq(uapi16_writer_begin(o, out, root, &w, &e), 0);
+        a = next_object(reader, "a");
+        check_eq(uapi16_file_object_mtime_nsec(a, &number), 0);
+        check_eq(number, UINT64_MAX - 1);
+        check_eq(uapi16_file_object_set_mtime_nsec(a, number), 0);
+        check_eq(uapi16_file_object_size(a, &number), 0);
+        check_eq(number, UINT64_MAX - 1);
+        check_eq(uapi16_file_object_set_size(a, number), 0);
+        check_eq(uapi16_writer_file(w, a, &e), 0);
+        b = next_object(reader, "b");
+        check_eq(uapi16_file_object_major(b, &number), 0);
+        check_eq(number, UINT64_MAX - 1);
+        check_eq(uapi16_file_object_set_major(b, number), 0);
+        check_eq(uapi16_file_object_minor(b, &number), 0);
+        check_eq(number, UINT64_MAX - 1);
+        check_eq(uapi16_file_object_set_minor(b, number), 0);
+        check_eq(uapi16_writer_file(w, b, &e), 0);
+        c = next_object(reader, "c");
+        check_eq(uapi16_file_object_contents_object(c, 0, &contents), 0);
+        check_eq(uapi16_contents_object_encoded_size(contents, &number), 0);
+        check_eq(number, UINT64_MAX - 1);
+        check_eq(uapi16_contents_object_set_encoded_size(contents, number), 0);
+        check_eq(uapi16_contents_object_original_size(contents, &number), 0);
+        check_eq(number, UINT64_MAX - 1);
+        check_eq(uapi16_contents_object_set_original_size(contents, number), 0);
+        check_eq(uapi16_file_object_set_contents(c), 0);
+        check_eq(uapi16_file_object_add_contents(c, &contents), 0);
+        check_eq(uapi16_file_object_size(c, &number), 0);
+        check_eq(uapi16_file_object_set_size(c, number), 0);
+        check_eq(uapi16_writer_file(w, c, &e), 0);
+        check_ends(reader);
+        check_eq(uapi16_writer_finish(w, &e), 0);
+        w = uapi16_writer_free(w);
+        written = read_all(out, &size);
+        check_same(written, size, text, strlen(text));
+
+        /* C can't give a writer the largest: it takes each field away. */
+        check_eq(uapi16_file_object_set_size(a, UAPI16_SIZE_NONE), 0);
+        check_eq(uapi16_file_object_set_mtime_nsec(a, UAPI16_TIME_NONE), 0);
+        check_eq(uapi16_file_object_set_major(b, UAPI16_DEVICE_NONE), 0);
+        check_eq(uapi16_file_object_set_minor(b, UAPI16_DEVICE_NONE), 0);
+        check_eq(uapi16_file_object_size(a, &number), -ENODATA);
+        check_eq(uapi16_file_object_mtime_nsec(a, &number), -ENODATA);
+        check_eq(uapi16_file_object_major(b, &number), -ENODATA);
+        check_eq(uapi16_file_object_minor(b, &number), -ENODATA);
+        check_eq(uapi16_writer_begin(o, other, root, &w, &e), 0);
+        check_eq(uapi16_writer_file(w, a, &e), 0);
+        check(!e);
 }
 
 /*
@@ -6634,7 +6955,7 @@ static void test_retained_features(void) {
         check_eq(uapi16_file_object_set_mode(root, 0755), 0);
         check_eq(uapi16_file_object_set_fs_label(root, "label"), 0);
         check_eq(uapi16_file_object_set_fs_uuid(root, &uuid), 0);
-        check_eq(uapi16_file_object_set_fat_serial(root, 7), 0);
+        check_eq(uapi16_file_object_set_fat_serial(root, &(uint32_t) { 7 }), 0);
         label = fs_label_of(root);
         check_str(label, "label");
         all = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_FS_LABEL, UAPI16_FEATURE_FS_UUID,
@@ -6826,7 +7147,7 @@ static void test_roots(void) {
                         check_eq(uapi16_file_object_set_fs_uuid(refused, &uuid), 0);
                         break;
                 case 2:
-                        check_eq(uapi16_file_object_set_fat_serial(refused, 1), 0);
+                        check_eq(uapi16_file_object_set_fat_serial(refused, &(uint32_t) { 1 }), 0);
                         break;
                 default:
                         check_eq(uapi16_file_object_set_gpt_disk_uuid(refused, &uuid), 0);
@@ -6858,7 +7179,7 @@ static void test_roots(void) {
         check_eq(uapi16_file_object_set_inode_flags(root, FLAGS(NODUMP_FL | IMMUTABLE_FL, NODUMP_FL)), 0);
         check_eq(uapi16_file_object_set_fs_label(root, "label"), 0);
         check_eq(uapi16_file_object_set_fs_uuid(root, &uuid), 0);
-        check_eq(uapi16_file_object_set_fat_serial(root, 0x1234abcd), 0);
+        check_eq(uapi16_file_object_set_fat_serial(root, &(uint32_t) { 0x1234abcd }), 0);
         features = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID, UAPI16_FEATURE_GID,
                             UAPI16_FEATURE_USER_NAME, UAPI16_FEATURE_GROUP_NAME,
                             UAPI16_FEATURE_MTIME, UAPI16_FEATURE_USER_XATTR,
@@ -7020,7 +7341,7 @@ static void test_root_adds(void) {
         check_eq(uapi16_file_object_set_inode_flags(root, FLAGS(NODUMP_FL | IMMUTABLE_FL, NODUMP_FL)), 0);
         check_eq(uapi16_file_object_set_fs_label(root, "label"), 0);
         check_eq(uapi16_file_object_set_fs_uuid(root, &uuid), 0);
-        check_eq(uapi16_file_object_set_fat_serial(root, 0x1234abcd), 0);
+        check_eq(uapi16_file_object_set_fat_serial(root, &(uint32_t) { 0x1234abcd }), 0);
 
         /* A writer whose manifest records every feature of a tree takes
          * it, after a file object here. It is no file the report counts
@@ -7127,7 +7448,7 @@ static void test_root_adds(void) {
          * of the file system, and no volume serial number. A root with one
          * is refused for the field, and adds nothing. */
         check_eq(uapi16_file_object_set_mode(unlisted, 0700), 0);
-        check_eq(uapi16_file_object_set_fat_serial(unlisted, 7), 0);
+        check_eq(uapi16_file_object_set_fat_serial(unlisted, &(uint32_t) { 7 }), 0);
         check_eq(uapi16_manifest_writer_open(narrow, narrow_fd, &w, &e), 0);
         r = uapi16_manifest_writer_add_object(w, unlisted, &e);
         check_refused(r, &e, "unlistedFeature", "", "fatSerial");
@@ -7206,7 +7527,7 @@ static void test_root_adds(void) {
                 if (of_the_root[i] == UAPI16_FEATURE_FS_UUID)
                         check_eq(uapi16_file_object_set_fs_uuid(with, &uuid), 0);
                 else
-                        check_eq(uapi16_file_object_set_fat_serial(with, 0xfeedf00d), 0);
+                        check_eq(uapi16_file_object_set_fat_serial(with, &(uint32_t) { 0xfeedf00d }), 0);
                 for (int has_it = -1; has_it < 2; has_it++) {
                         empty(bare_fd);
                         check_eq(uapi16_manifest_writer_open(o, bare_fd, &w, &e), 0);
@@ -8443,7 +8764,7 @@ static void test_record_fields(void) {
          * attributes. */
         check_eq(uapi16_file_object_set_mode(f, 0444), 0);
         check_eq(uapi16_file_object_set_read_only(f, UAPI16_READ_ONLY_YES), 0);
-        check_eq(uapi16_file_object_set_user_xattrs(f), 0);
+        check_eq(uapi16_file_object_set_user_xattrs(f, no_xattrs, 0), 0);
 
         w = begin_records(o, written);
         check_eq(uapi16_writer_file(w, d, &e), 0);
@@ -9995,7 +10316,7 @@ static void test_refilled_objects(void) {
         check_eq(set_literal(full, "target", 6), 0);
         check_eq(uapi16_file_object_set_fs_label(full, "label"), 0);
         check_eq(uapi16_file_object_set_fs_uuid(full, &uuid), 0);
-        check_eq(uapi16_file_object_set_fat_serial(full, 7), 0);
+        check_eq(uapi16_file_object_set_fat_serial(full, &(uint32_t) { 7 }), 0);
         check_str(name_of(full), "full");
         check_str(user_name_of(full), "user");
         check_str(group_name_of(full), "group");
@@ -10675,10 +10996,8 @@ static void test_contents_objects(void) {
         number = count = 77;
         check_misuse(uapi16_contents_object_set_file(NULL, "blobs/1", &e), &e, EINVAL);
         check_eq(uapi16_contents_object_set_url(NULL, url), -EINVAL);
-        check_eq(uapi16_contents_object_set_url(c, NULL), -EINVAL);
         check_eq(uapi16_contents_object_set_url(c, "https://\xff"), -EINVAL);
         check_eq(uapi16_contents_object_set_literal(NULL, "x", 1), -EINVAL);
-        check_eq(uapi16_contents_object_set_literal(c, NULL, 1), -EINVAL);
         check_eq(uapi16_contents_object_set_encoding(NULL, "gzip"), -EINVAL);
         check_eq(uapi16_contents_object_set_encoding(c, "\xff"), -EINVAL);
         check_eq(uapi16_contents_object_set_encoded_size(NULL, 1), -EINVAL);
@@ -10718,6 +11037,18 @@ static void test_contents_objects(void) {
         check_str(encoding_of(c), "gzip");
         check_eq(uapi16_contents_object_http_headers(c, &count), 0);
         check_eq(count, 2);
+
+        /* A URL or a literal of NULL names no place, as a file of NULL
+         * does, whatever the size is. */
+        check_eq(uapi16_contents_object_set_url(c, NULL), 0);
+        check(!file_of(c));
+        check_eq(uapi16_contents_object_url(c, &file), -ENODATA);
+        check_eq(uapi16_contents_object_set_literal(c, "x", 1), 0);
+        check_eq(uapi16_contents_object_set_literal(c, NULL, 1), 0);
+        check_eq(uapi16_contents_object_literal(c, &bytes, &size), -ENODATA);
+        check(!file);
+        check_eq(uapi16_contents_object_set_file(c, "blobs/1", &e), 0);
+        check_str(file_of(c), "blobs/1");
 
         /* Written and read back with their file objects, as they were: a
          * part of all of the data in a file, which is at a URL as well,
@@ -10944,7 +11275,7 @@ static void test_own_strings(void) {
         check_eq(uapi16_file_object_set_fs_label(o, "label"), 0);
         check_eq(uapi16_file_object_set_fs_label(o, fs_label_of(o)), 0);
         check_str(fs_label_of(o), "label");
-        check_eq(uapi16_file_object_set_user_xattrs(o), 0);
+        check_eq(uapi16_file_object_set_user_xattrs(o, no_xattrs, 0), 0);
         check_eq(uapi16_file_object_add_user_xattr(o, "k", "value", 5), 0);
         check_eq(user_xattr_of(o, 0, &name, &bytes, &size), 0);
         check_eq(uapi16_file_object_add_user_xattr(o, name, (const char *) bytes + 1, size - 1), 0);
@@ -12846,6 +13177,8 @@ int main(int argc, char *argv[]) {
                 { "linked names", test_linked_names },
                 { "threads", test_threads },
                 { "file objects", test_file_objects },
+                { "extended attribute lists", test_user_xattr_lists },
+                { "largest numbers", test_largest_numbers },
                 { "retained features", test_retained_features },
                 { "feature sets", test_feature_sets },
                 { "roots", test_roots },

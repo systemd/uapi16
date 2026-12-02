@@ -103,7 +103,9 @@ wipe::tests, under Miri too.
 - Strings and bytes that come out belong to the object. They live until
   their field is set again or the object is freed.
 - Bytes come as a pointer and a size. Bytes that are there and empty are
-  a pointer that is not NULL, with the size 0.
+  a pointer that is not NULL, with the size 0. A list comes the same way,
+  as a pointer to its first element and how many there are, such as the
+  extended attributes of uapi16_file_object_set_user_xattrs().
 - Values that belong together come as one fixed struct, such as
   uapi16_flags_t. A struct that can grow carries its size and follows
   copy_struct_from_user() and copy_struct_to_user(), as
@@ -119,8 +121,23 @@ wipe::tests, under Miri too.
   on i386, so a change of the layout fails CI.
 - A setter stores what it is given and checks the call alone. A writer
   checks the whole object.
-- A setter takes its field away with NULL, or with the NONE or UNSTATED
-  value of its type.
+- A setter fails with -EINVAL for an argument it can't take, and with
+  -ECHILD in a child after fork(), and in no other way.
+  uapi16_manifest_options_set_features() and
+  uapi16_file_object_retain_features() fail with -E2BIG as well, for a set
+  of features that is too large.
+- Every setter takes its field away, with NULL or with the NONE or
+  UNSTATED value of its type, such as UAPI16_SIZE_NONE, or, where the
+  getter stores a value for an object without the field, with that
+  value. Bytes and lists that are NULL are none, whatever their size.
+  What every object has is the exception: the name and the type of a
+  file object, and the features of options. NULL fails with -EINVAL for
+  a name and for features, and a type has no NONE.
+- A NONE value is never the value of a field: a reader refuses a
+  manifest that has it, and a writer an object that has it, with
+  fieldRange, as for the user ID 4294967295. So whatever a getter stores
+  goes back to its setter as it is. inodeToken 0, which the specification
+  has for a file with one name, reads as no token.
 - Strings that go in are NUL-terminated UTF-8, read during the call. The
   object keeps a copy, so a setter can be given a string of its own
   object.

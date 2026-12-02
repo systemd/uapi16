@@ -571,7 +571,8 @@ type uapi16_inode_token_t = u64;
 pub const UAPI16_INODE_TOKEN_NONE: uapi16_inode_token_t = 0;
 
 /// The number that is no size, see uapi16_file_object_set_size() and
-/// uapi16_contents_object_set_encoded_size(). No data is that long.
+/// uapi16_contents_object_set_encoded_size(). No data is that long, and a
+/// reader and a writer refuse it as a size.
 #[allow(unreachable_pub)]
 pub const UAPI16_SIZE_NONE: u64 = u64::MAX;
 
@@ -579,6 +580,28 @@ pub const UAPI16_SIZE_NONE: u64 = u64::MAX;
 fn size_in(size: u64) -> Option<u64> {
     (size != UAPI16_SIZE_NONE).then_some(size)
 }
+
+/// The number that is no user or group ID, see
+/// uapi16_file_object_set_uid() and uapi16_file_object_set_gid(). A
+/// manifest holds no ID of that number.
+#[allow(unreachable_pub)]
+pub const UAPI16_ID_NONE: u32 = u32::MAX;
+
+/// The number that is no mode, see uapi16_file_object_set_mode(). No mode
+/// has its bits.
+#[allow(unreachable_pub)]
+pub const UAPI16_MODE_NONE: u32 = u32::MAX;
+
+/// The number that is no time, see uapi16_file_object_set_mtime_nsec(). A
+/// reader and a writer refuse it as a time.
+#[allow(unreachable_pub)]
+pub const UAPI16_TIME_NONE: u64 = u64::MAX;
+
+/// The number that is no major or minor number of a device node, see
+/// uapi16_file_object_set_major() and uapi16_file_object_set_minor(). A
+/// reader and a writer refuse it as either.
+#[allow(unreachable_pub)]
+pub const UAPI16_DEVICE_NONE: u64 = u64::MAX;
 
 /// The most contents objects a writer takes for a file object, see
 /// uapi16_file_object_add_contents().
@@ -643,8 +666,9 @@ struct uapi16_flags_t {
 }
 
 /// An extended attribute of the user namespace, as
-/// uapi16_file_object_user_xattr() hands it out. The name and the value
-/// belong to the file object.
+/// uapi16_file_object_user_xattr() hands it out and
+/// uapi16_file_object_set_user_xattrs() takes it. The name and the value
+/// that a file object hands out belong to it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 struct uapi16_xattr_t {
@@ -2099,6 +2123,21 @@ impl<'a> Bytes<'a> {
         Bytes(bytes, PhantomData)
     }
 
+    /// The bytes a setter takes: the `size` bytes at `data`, or none at all
+    /// for a `data` of NULL, which takes them away whatever the size is.
+    ///
+    /// # Safety
+    ///
+    /// `data` is NULL, or as for [`Bytes::new`].
+    unsafe fn optional(data: *const c_void, size: usize) -> Option<Bytes<'a>> {
+        if data.is_null() {
+            return None;
+        }
+        // SAFETY: `data` is not NULL, so it is as for Bytes::new(), as the
+        // caller says.
+        Some(unsafe { Bytes::new(data, size) })
+    }
+
     /// The bytes, which have to be there.
     fn get(self) -> Result<&'a [u8], uapi16_error> {
         match self.0 {
@@ -2110,6 +2149,59 @@ impl<'a> Bytes<'a> {
             // said, and no call has freed them before it read them.
             Some((data, size)) => Ok(unsafe { slice::from_raw_parts(data, size) }),
         }
+    }
+}
+
+/// Extended attributes as a caller passes them: a pointer to the first and
+/// how many there are. Their names and values stay the caller's pointers
+/// until a call reads them, as a string does, see [`Text`]: they can be
+/// those of the object that the call changes.
+#[derive(Clone, Copy, Debug)]
+struct Xattrs<'a>(*const uapi16_xattr_t, usize, PhantomData<&'a [uapi16_xattr_t]>);
+
+impl<'a> Xattrs<'a> {
+    /// The `count` extended attributes at `xattrs` of a caller.
+    ///
+    /// # Safety
+    ///
+    /// `xattrs` is NULL, or valid for the read of `count` attributes unless
+    /// `count` is 0 or more than anything in memory holds. The name and the
+    /// value of each are as [`Text::new`] and [`Bytes::new`] take them.
+    /// None of it changes for `'a`, but for the call itself, which can free
+    /// names and values once it read them.
+    unsafe fn new(xattrs: *const uapi16_xattr_t, count: usize) -> Xattrs<'a> {
+        Xattrs(xattrs, count, PhantomData)
+    }
+
+    /// A copy of the attributes, by their names, or None for NULL, whatever
+    /// the count is. An attribute that uapi16_file_object_add_user_xattr()
+    /// would not take, a name that comes twice and a count that nothing in
+    /// memory has fail with -EINVAL.
+    fn copy(self) -> Result<Option<BTreeMap<String, Vec<u8>>>, uapi16_error> {
+        let Xattrs(first, count, _) = self;
+        if first.is_null() {
+            return Ok(None);
+        }
+        let size = count.checked_mul(size_of::<uapi16_xattr_t>());
+        if size.is_none_or(|size| isize::try_from(size).is_err()) {
+            return Err(uapi16_error::misuse());
+        }
+        let mut xattrs = BTreeMap::new();
+        for index in 0..count {
+            // SAFETY: the pointer is not NULL and the count fits in memory,
+            // so the pointer is valid for the read of `count` attributes, as
+            // whoever made this said, and `index` is below that.
+            let xattr = unsafe { first.add(index).read() };
+            // SAFETY: the name and the value are as Text::new() and
+            // Bytes::new() take them, as whoever made this said, and they
+            // are read before the call changes anything.
+            let (name, value) = unsafe { (Text::new(xattr.name), Bytes::new(xattr.value, xattr.size)) };
+            let (name, value) = (uapi16_file_object::text(name)?, value.get()?.to_vec());
+            if xattrs.insert(name, value).is_some() {
+                return Err(uapi16_error::misuse());
+            }
+        }
+        Ok(Some(xattrs))
     }
 }
 
@@ -3470,11 +3562,15 @@ impl uapi16_file_object {
         Ok(())
     }
 
-    /// What uapi16_file_object_set_mode() does.
+    /// What uapi16_file_object_set_mode() does: UAPI16_MODE_NONE takes the
+    /// mode away.
     fn set_mode(&mut self, st_mode: u32) -> Result<(), uapi16_error> {
-        let mode = Mode::new(st_mode & !libc::S_IFMT).map_err(|_| uapi16_error::misuse())?;
+        let mode = match st_mode {
+            UAPI16_MODE_NONE => None,
+            st_mode => Some(Mode::new(st_mode & !libc::S_IFMT).map_err(|_| uapi16_error::misuse())?),
+        };
         self.process.check()?;
-        self.object.inode_mut().set_mode(Some(mode));
+        self.object.inode_mut().set_mode(mode);
         Ok(())
     }
 
@@ -3524,10 +3620,11 @@ impl uapi16_file_object {
         Ok(text.to_owned())
     }
 
-    /// What uapi16_file_object_set_user_name() does.
+    /// What uapi16_file_object_set_user_name() does: NULL takes the name
+    /// away.
     fn set_user_name(&mut self, name: Text<'_>) -> Result<(), uapi16_error> {
-        let name = uapi16_file_object::text(name)?;
-        self.inode_mut()?.set_user_name(Some(name));
+        let name = name.optional().map(uapi16_file_object::text).transpose()?;
+        self.inode_mut()?.set_user_name(name);
         self.texts.user_name.reset();
         Ok(())
     }
@@ -3537,10 +3634,11 @@ impl uapi16_file_object {
         Texts::stored(&self.texts.user_name, self.inode()?.user_name())
     }
 
-    /// What uapi16_file_object_set_group_name() does.
+    /// What uapi16_file_object_set_group_name() does: NULL takes the name
+    /// away.
     fn set_group_name(&mut self, name: Text<'_>) -> Result<(), uapi16_error> {
-        let name = uapi16_file_object::text(name)?;
-        self.inode_mut()?.set_group_name(Some(name));
+        let name = name.optional().map(uapi16_file_object::text).transpose()?;
+        self.inode_mut()?.set_group_name(name);
         self.texts.group_name.reset();
         Ok(())
     }
@@ -3561,12 +3659,15 @@ impl uapi16_file_object {
         Ok(())
     }
 
-    /// What uapi16_file_object_set_user_xattrs() does.
-    fn set_user_xattrs(&mut self) -> Result<(), uapi16_error> {
-        self.inode_mut()?.set_user_xattrs(Some(BTreeMap::new()));
-        // No attribute is left, so no name is handed out before one is
-        // added, which has the names made anew. This frees the old ones
-        // early.
+    /// What uapi16_file_object_set_user_xattrs() does: the object lists
+    /// the attributes `xattrs` and no other, and NULL takes them away. It
+    /// copies all of them before it changes anything, as they can be its
+    /// own.
+    fn set_user_xattrs(&mut self, xattrs: Xattrs<'_>) -> Result<(), uapi16_error> {
+        let xattrs = xattrs.copy()?;
+        self.inode_mut()?.set_user_xattrs(xattrs);
+        // The names that were handed out are those of the attributes it
+        // listed before. The next call that hands one out makes them anew.
         self.texts.xattr_names.reset();
         Ok(())
     }
@@ -3673,9 +3774,10 @@ impl uapi16_file_object {
     /// What uapi16_file_object_set_symlink_target() does. What the call is
     /// given is checked first, then the process, and only then the type of
     /// the object, which a call that sets the type changes: an object that
-    /// is no symbolic link is no valid one for the call.
-    fn set_symlink_target(&mut self, target: Bytes<'_>) -> Result<(), uapi16_error> {
-        let target = target.get()?.to_vec();
+    /// is no symbolic link is no valid one for the call. None for NULL
+    /// takes the target away.
+    fn set_symlink_target(&mut self, target: Option<Bytes<'_>>) -> Result<(), uapi16_error> {
+        let target = target.map(Bytes::get).transpose()?.map(<[u8]>::to_vec);
         self.file_mut()?.set_symlink_target(target)?;
         self.texts.sources.reset();
         Ok(())
@@ -3877,10 +3979,11 @@ impl uapi16_file_object {
         Ok(uapi16_contents_object::of(contents.clone()))
     }
 
-    /// What uapi16_file_object_set_fs_label() does.
+    /// What uapi16_file_object_set_fs_label() does: NULL takes the label
+    /// away.
     fn set_fs_label(&mut self, label: Text<'_>) -> Result<(), uapi16_error> {
-        let label = uapi16_file_object::text(label)?;
-        self.file_system_mut()?.set_label(Some(label));
+        let label = label.optional().map(uapi16_file_object::text).transpose()?;
+        self.file_system_mut()?.set_label(label);
         self.texts.fs_label.reset();
         Ok(())
     }
@@ -4024,7 +4127,9 @@ impl uapi16_file_object {
             self.texts.group_name.reset();
         }
         if inode.user_xattrs().is_none() {
-            // As in set_user_xattrs(): this frees the old names early.
+            // No attribute is left, so no name is handed out before one is
+            // added, which has the names made anew. This frees the old ones
+            // early.
             self.texts.xattr_names.reset();
         }
         if self.file_system.label().is_none() {
@@ -4152,8 +4257,12 @@ impl uapi16_contents_object {
         Texts::stored(&self.texts.file, self.contents()?.file().map(FilePath::as_str))
     }
 
-    /// What uapi16_contents_object_set_url() does.
+    /// What uapi16_contents_object_set_url() does. NULL takes the URL
+    /// away, and names no place, as it does for a file.
     fn set_url(&mut self, url: Text<'_>) -> Result<(), uapi16_error> {
+        let Some(url) = url.optional() else {
+            return self.set_source(ContentsSource::Implied);
+        };
         let url = uapi16_file_object::text(url)?;
         self.set_source(ContentsSource::Url(url))
     }
@@ -4163,8 +4272,12 @@ impl uapi16_contents_object {
         Texts::stored(&self.texts.url, self.contents()?.url())
     }
 
-    /// What uapi16_contents_object_set_literal() does.
-    fn set_literal(&mut self, data: Bytes<'_>) -> Result<(), uapi16_error> {
+    /// What uapi16_contents_object_set_literal() does. None for NULL takes
+    /// the literal away, and names no place, as it does for a file.
+    fn set_literal(&mut self, data: Option<Bytes<'_>>) -> Result<(), uapi16_error> {
+        let Some(data) = data else {
+            return self.set_source(ContentsSource::Implied);
+        };
         let data = data.get()?.to_vec();
         self.set_source(ContentsSource::Literal(data))
     }
@@ -4287,22 +4400,6 @@ impl uapi16_signature {
     fn signature(&self) -> Result<&SignatureObject, uapi16_error> {
         self.process.check()?;
         Ok(&self.signature)
-    }
-
-    /// Bytes as the two setters take them: the `size` bytes at `data`, or
-    /// none at all for a `data` of NULL, which takes them away.
-    ///
-    /// # Safety
-    ///
-    /// `data` is NULL, or valid for the read of `size` bytes that do not
-    /// change for `'a`.
-    unsafe fn bytes<'a>(data: *const c_void, size: usize) -> Option<Bytes<'a>> {
-        if data.is_null() {
-            return None;
-        }
-        // SAFETY: `data` is not NULL, so it is valid for the read of `size`
-        // bytes that stay as they are for `'a`, as the caller says.
-        Some(unsafe { Bytes::new(data, size) })
     }
 }
 
@@ -5802,7 +5899,7 @@ unsafe extern "C" fn uapi16_signature_set_key(
     let signature = unsafe { signature.as_mut() };
     // SAFETY: by the rules of the caller `key` is NULL or valid for the
     // read of `size` bytes.
-    let key = unsafe { uapi16_signature::bytes(key, size) };
+    let key = unsafe { Bytes::optional(key, size) };
     let set = signature.ok_or_else(uapi16_error::misuse).and_then(|signature| {
         let key = key.map(Bytes::get).transpose()?.map(<[u8]>::to_vec);
         signature.signature_mut().map(|signature| signature.set_key(key))
@@ -5844,7 +5941,7 @@ unsafe extern "C" fn uapi16_signature_set_data(
     let signature = unsafe { signature.as_mut() };
     // SAFETY: by the rules of the caller `data` is NULL or valid for the
     // read of `size` bytes.
-    let data = unsafe { uapi16_signature::bytes(data, size) };
+    let data = unsafe { Bytes::optional(data, size) };
     let set = signature.ok_or_else(uapi16_error::misuse).and_then(|signature| {
         let data = data.map(Bytes::get).transpose()?.map(<[u8]>::to_vec);
         signature.signature_mut().map(|signature| signature.set_data(data))
@@ -5987,7 +6084,8 @@ unsafe extern "C" fn uapi16_file_object_type(object: *const uapi16_file_object, 
 
 /// Sets the access mode from an `st_mode` as stat() gives it: the permission
 /// bits with the set-user-ID, the set-group-ID and the sticky bit. The bits
-/// of the file type are not read.
+/// of the file type are not read, and any other bit fails with -EINVAL.
+/// UAPI16_MODE_NONE takes the mode away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_mode(object: *mut uapi16_file_object, st_mode: u32) -> c_int {
@@ -6012,17 +6110,14 @@ unsafe extern "C" fn uapi16_file_object_mode(object: *const uapi16_file_object, 
     }
 }
 
-/// Sets the user ID of the owner.
+/// Sets the user ID of the owner. UAPI16_ID_NONE takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_uid(object: *mut uapi16_file_object, uid: u32) -> c_int {
+    let uid = (uid != UAPI16_ID_NONE).then_some(uid);
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe {
-        uapi16_file_object::change(object, |object| {
-            object.inode_mut().map(|inode| inode.set_uid(Some(uid)))
-        })
-    }
+    unsafe { uapi16_file_object::change(object, |object| object.inode_mut().map(|inode| inode.set_uid(uid))) }
 }
 
 /// Stores the user ID of the owner in `ret_uid`.
@@ -6039,17 +6134,14 @@ unsafe extern "C" fn uapi16_file_object_uid(object: *const uapi16_file_object, r
     }
 }
 
-/// Sets the group ID of the owner.
+/// Sets the group ID of the owner. UAPI16_ID_NONE takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_gid(object: *mut uapi16_file_object, gid: u32) -> c_int {
+    let gid = (gid != UAPI16_ID_NONE).then_some(gid);
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe {
-        uapi16_file_object::change(object, |object| {
-            object.inode_mut().map(|inode| inode.set_gid(Some(gid)))
-        })
-    }
+    unsafe { uapi16_file_object::change(object, |object| object.inode_mut().map(|inode| inode.set_gid(gid))) }
 }
 
 /// Stores the group ID of the owner in `ret_gid`.
@@ -6066,7 +6158,7 @@ unsafe extern "C" fn uapi16_file_object_gid(object: *const uapi16_file_object, r
     }
 }
 
-/// Sets the name of the owning user.
+/// Sets the name of the owning user. NULL takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_user_name(object: *mut uapi16_file_object, name: *const c_char) -> c_int {
@@ -6092,7 +6184,7 @@ unsafe extern "C" fn uapi16_file_object_user_name(
     unsafe { uapi16_file_object::read(object, ret_user_name, uapi16_file_object::user_name) }
 }
 
-/// Sets the name of the owning group.
+/// Sets the name of the owning group. NULL takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_group_name(object: *mut uapi16_file_object, name: *const c_char) -> c_int {
@@ -6118,15 +6210,17 @@ unsafe extern "C" fn uapi16_file_object_group_name(
     unsafe { uapi16_file_object::read(object, ret_group_name, uapi16_file_object::group_name) }
 }
 
-/// Sets the modification time, in nanoseconds since 1970.
+/// Sets the modification time, in nanoseconds since 1970. UAPI16_TIME_NONE,
+/// a time no manifest has, takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_mtime_nsec(object: *mut uapi16_file_object, nsec: u64) -> c_int {
+    let nsec = (nsec != UAPI16_TIME_NONE).then_some(nsec);
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
     unsafe {
         uapi16_file_object::change(object, |object| {
-            object.inode_mut().map(|inode| inode.set_mtime_nsec(Some(nsec)))
+            object.inode_mut().map(|inode| inode.set_mtime_nsec(nsec))
         })
     }
 }
@@ -6150,10 +6244,10 @@ unsafe extern "C" fn uapi16_file_object_mtime_nsec(
 }
 
 /// Sets the size of the data in bytes. For a symbolic link that is the
-/// length of its target. UAPI16_SIZE_NONE takes it away. A size and a hash
-/// that follow from the contents objects are filled in again then, as a
-/// reader fills them in, so a size can stay after UAPI16_SIZE_NONE, though
-/// the object no longer gives it.
+/// length of its target. UAPI16_SIZE_NONE, a size no manifest has, takes it
+/// away. A size and a hash that follow from the contents objects are filled
+/// in again then, as a reader fills them in, so a size can stay after
+/// UAPI16_SIZE_NONE, though the object no longer gives it.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_size(object: *mut uapi16_file_object, size: u64) -> c_int {
@@ -6177,9 +6271,9 @@ unsafe extern "C" fn uapi16_file_object_size(object: *const uapi16_file_object, 
     }
 }
 
-/// Sets the SHA-256 hash of the data to the one at `sha256`. A size and a
-/// hash that follow from the contents objects are filled in again then, as
-/// a reader fills them in.
+/// Sets the SHA-256 hash of the data to the one at `sha256`. NULL takes it
+/// away. A size and a hash that follow from the contents objects are filled
+/// in again then, as a reader fills them in.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_sha256(
@@ -6189,14 +6283,10 @@ unsafe extern "C" fn uapi16_file_object_set_sha256(
     // SAFETY: by the rules of the caller `sha256` is NULL or valid for the
     // read of a hash, which is its bytes.
     let sha256 = unsafe { sha256.cast::<[u8; UAPI16_SHA256_SIZE]>().as_ref() };
+    let sha256 = sha256.map(|sha256| Sha256::from(*sha256));
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe {
-        uapi16_file_object::change(object, |object| {
-            let sha256 = Sha256::from(*sha256.ok_or_else(uapi16_error::misuse)?);
-            object.file_mut().map(|file| file.set_sha256(Some(sha256)))
-        })
-    }
+    unsafe { uapi16_file_object::change(object, |object| object.file_mut().map(|file| file.set_sha256(sha256))) }
 }
 
 /// Stores the SHA-256 hash of the data in `ret_sha256`.
@@ -6220,17 +6310,15 @@ unsafe extern "C" fn uapi16_file_object_sha256(
     }
 }
 
-/// Sets the major number of a device node.
+/// Sets the major number of a device node. UAPI16_DEVICE_NONE, a number no
+/// manifest has, takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_major(object: *mut uapi16_file_object, major: u64) -> c_int {
+    let major = (major != UAPI16_DEVICE_NONE).then_some(major);
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe {
-        uapi16_file_object::change(object, |object| {
-            object.file_mut().map(|file| file.set_major(Some(major)))
-        })
-    }
+    unsafe { uapi16_file_object::change(object, |object| object.file_mut().map(|file| file.set_major(major))) }
 }
 
 /// Stores the major number of a device node in `ret_major`.
@@ -6247,17 +6335,15 @@ unsafe extern "C" fn uapi16_file_object_major(object: *const uapi16_file_object,
     }
 }
 
-/// Sets the minor number of a device node.
+/// Sets the minor number of a device node. UAPI16_DEVICE_NONE, a number no
+/// manifest has, takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_minor(object: *mut uapi16_file_object, minor: u64) -> c_int {
+    let minor = (minor != UAPI16_DEVICE_NONE).then_some(minor);
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe {
-        uapi16_file_object::change(object, |object| {
-            object.file_mut().map(|file| file.set_minor(Some(minor)))
-        })
-    }
+    unsafe { uapi16_file_object::change(object, |object| object.file_mut().map(|file| file.set_minor(minor))) }
 }
 
 /// Stores the minor number of a device node in `ret_minor`.
@@ -6311,15 +6397,30 @@ unsafe extern "C" fn uapi16_file_object_inode_token(
     }
 }
 
-/// Makes the object list its extended attributes of the user namespace, and
-/// lists none: the file has none, until uapi16_file_object_add_user_xattr()
-/// adds one. An object that does not list them says nothing about them.
+/// Sets the extended attributes of the user namespace that the object lists
+/// to the `n_xattrs` at `xattrs`, in place of those it listed. NULL takes
+/// them away, whatever `n_xattrs` is: the object says nothing about them
+/// then. A pointer that is not NULL with an `n_xattrs` of 0 makes the object
+/// list none: the file has none. Each name is the name without "user." in
+/// front. Each attribute is checked as uapi16_file_object_add_user_xattr()
+/// checks its arguments, and a name that comes twice fails with -EINVAL. A
+/// call that fails changes nothing. The names and the values can be those
+/// that the object handed out.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_user_xattrs(object: *mut uapi16_file_object) -> c_int {
+unsafe extern "C" fn uapi16_file_object_set_user_xattrs(
+    object: *mut uapi16_file_object,
+    xattrs: *const uapi16_xattr_t,
+    n_xattrs: usize,
+) -> c_int {
+    // SAFETY: by the rules of the caller `xattrs` is NULL or valid for the
+    // read of `n_xattrs` attributes, whose names are strings and whose
+    // values are valid for the read of their sizes, and none of it changes
+    // during the call, but for what the call frees itself.
+    let xattrs = unsafe { Xattrs::new(xattrs, n_xattrs) };
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, uapi16_file_object::set_user_xattrs) }
+    unsafe { uapi16_file_object::change(object, |object| object.set_user_xattrs(xattrs)) }
 }
 
 /// Adds the extended attribute `name` of the user namespace with the `size`
@@ -6358,8 +6459,9 @@ unsafe extern "C" fn uapi16_file_object_user_xattrs(object: *const uapi16_file_o
 
 /// Stores in `ret_user_xattr` the extended attribute number `index`, counting
 /// from 0 in the order of the names. An `index` that is not below the count of
-/// uapi16_file_object_user_xattrs() fails with -EINVAL. The name and the
-/// value belong to the object and live until it is changed or freed.
+/// uapi16_file_object_user_xattrs() fails with -EINVAL, and so does every
+/// `index` of an object that does not list them. The name and the value
+/// belong to the object and live until it is changed or freed.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_user_xattr(
@@ -6476,10 +6578,12 @@ unsafe extern "C" fn uapi16_file_object_dos_attributes(
 /// need not be UTF-8 and which no NUL ends. The manifest carries the target
 /// itself. The object gets one contents object with the bytes as its
 /// literal, in place of those it had, and what follows from it is filled
-/// in, such as the size. An object that is no symbolic link fails with
-/// -EINVAL: the data that a manifest carries for a regular file is a
-/// contents object like any other, see uapi16_contents_object_set_literal()
-/// and uapi16_file_object_add_contents().
+/// in, such as the size. A `target` of NULL takes the target away, with
+/// all contents objects, whatever the size is. A target of no bytes is
+/// any other pointer with the size 0. An object that is no symbolic link
+/// fails with -EINVAL: the data that a manifest carries for a regular file
+/// is a contents object like any other, see
+/// uapi16_contents_object_set_literal() and uapi16_file_object_add_contents().
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_symlink_target(
@@ -6489,7 +6593,7 @@ unsafe extern "C" fn uapi16_file_object_set_symlink_target(
 ) -> c_int {
     // SAFETY: by the rules of the caller `target` is NULL or valid for the
     // read of `size` bytes, unless `size` is 0.
-    let target = unsafe { Bytes::new(target, size) };
+    let target = unsafe { Bytes::optional(target, size) };
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
     unsafe { uapi16_file_object::change(object, |object| object.set_symlink_target(target)) }
@@ -6698,7 +6802,8 @@ unsafe extern "C" fn uapi16_file_object_contents_object(
     unsafe { uapi16_contents_object::returned(made, ret_contents, ErrorPlace::NONE) }
 }
 
-/// Sets the label of the file system. Only the root has one.
+/// Sets the label of the file system. NULL takes it away. Only the root has
+/// one.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_fs_label(object: *mut uapi16_file_object, label: *const c_char) -> c_int {
@@ -6724,8 +6829,8 @@ unsafe extern "C" fn uapi16_file_object_fs_label(
     unsafe { uapi16_file_object::read(object, ret_fs_label, uapi16_file_object::fs_label) }
 }
 
-/// Sets the UUID of the file system to the one at `uuid`. Only the root has
-/// one.
+/// Sets the UUID of the file system to the one at `uuid`. NULL takes it
+/// away. Only the root has one.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_fs_uuid(
@@ -6735,14 +6840,12 @@ unsafe extern "C" fn uapi16_file_object_set_fs_uuid(
     // SAFETY: by the rules of the caller `uuid` is NULL or valid for the
     // read of a UUID, which is its bytes.
     let uuid = unsafe { uuid.cast::<[u8; UAPI16_UUID_SIZE]>().as_ref() };
+    let uuid = uuid.map(|uuid| Uuid::new(*uuid));
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
     unsafe {
         uapi16_file_object::change(object, |object| {
-            let uuid = Uuid::new(*uuid.ok_or_else(uapi16_error::misuse)?);
-            object
-                .file_system_mut()
-                .map(|file_system| file_system.set_uuid(Some(uuid)))
+            object.file_system_mut().map(|file_system| file_system.set_uuid(uuid))
         })
     }
 }
@@ -6768,18 +6871,21 @@ unsafe extern "C" fn uapi16_file_object_fs_uuid(
     }
 }
 
-/// Sets the volume serial number of a FAT or exFAT file system. Only the
-/// root has one.
+/// Sets the volume serial number of a FAT or exFAT file system to the one
+/// at `serial`. NULL takes it away. Only the root has one.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_fat_serial(object: *mut uapi16_file_object, serial: u32) -> c_int {
+unsafe extern "C" fn uapi16_file_object_set_fat_serial(object: *mut uapi16_file_object, serial: *const u32) -> c_int {
+    // SAFETY: by the rules of the caller `serial` is NULL or valid for the
+    // read of a serial number.
+    let serial = unsafe { serial.as_ref() }.copied().map(FatSerial::new);
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
     unsafe {
         uapi16_file_object::change(object, |object| {
             object
                 .file_system_mut()
-                .map(|file_system| file_system.set_fat_serial(Some(FatSerial::new(serial))))
+                .map(|file_system| file_system.set_fat_serial(serial))
         })
     }
 }
@@ -7200,7 +7306,7 @@ unsafe extern "C" fn uapi16_contents_object_file(
 /// named. The specification has http and https URLs alone, but a writer
 /// takes a URL of any scheme, as a reader does: an absolute URI, a scheme
 /// and a colon in front of what else it has. A consumer refuses what it
-/// can't fetch.
+/// can't fetch. A `url` of NULL names no place, as a `file` of NULL does.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_set_url(
@@ -7231,7 +7337,9 @@ unsafe extern "C" fn uapi16_contents_object_url(
 
 /// Says that the data is the `size` bytes at `data`, which the manifest
 /// carries itself, in place of the place the object named. The bytes need
-/// not be UTF-8, and no NUL ends them.
+/// not be UTF-8, and no NUL ends them. A `data` of NULL names no place, as a
+/// `file` of NULL does, whatever the size is. Data of no bytes is any other
+/// pointer with the size 0.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_set_literal(
@@ -7241,7 +7349,7 @@ unsafe extern "C" fn uapi16_contents_object_set_literal(
 ) -> c_int {
     // SAFETY: by the rules of the caller `data` is NULL or valid for the read
     // of `size` bytes, unless `size` is 0.
-    let data = unsafe { Bytes::new(data, size) };
+    let data = unsafe { Bytes::optional(data, size) };
     // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
     unsafe { uapi16_contents_object::change(contents, |object| object.set_literal(data)) }
@@ -7296,8 +7404,8 @@ unsafe extern "C" fn uapi16_contents_object_encoding(
     unsafe { uapi16_contents_object::read(contents, ret_encoding, uapi16_contents_object::encoding) }
 }
 
-/// Sets the size of the data as it is stored, in bytes. UAPI16_SIZE_NONE
-/// takes it away.
+/// Sets the size of the data as it is stored, in bytes. UAPI16_SIZE_NONE, a
+/// size no manifest has, takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_set_encoded_size(
@@ -7368,7 +7476,8 @@ unsafe extern "C" fn uapi16_contents_object_encoded_sha256(
 }
 
 /// Sets the size of all of the decoded data, in bytes. The data of the file
-/// object can be a part of it. UAPI16_SIZE_NONE takes it away.
+/// object can be a part of it. UAPI16_SIZE_NONE, a size no manifest has,
+/// takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_set_original_size(
@@ -8053,6 +8162,25 @@ mod tests {
         // SAFETY: the bytes stay as they are for as long as they are
         // borrowed.
         unsafe { Bytes::new(bytes.as_ptr().cast(), bytes.len()) }
+    }
+
+    /// The extended attributes `xattrs` as a caller in C passes them.
+    fn xattrs(xattrs: &[uapi16_xattr_t]) -> Xattrs<'_> {
+        // SAFETY: the attributes stay as they are for as long as they are
+        // borrowed, and so do the names and values of those attribute()
+        // makes, and of those an object hands out, which a test passes
+        // before it changes the object.
+        unsafe { Xattrs::new(xattrs.as_ptr(), xattrs.len()) }
+    }
+
+    /// The extended attribute `name` with the value `value`, as a caller
+    /// in C makes it.
+    fn attribute(name: &'static CStr, value: &'static [u8]) -> uapi16_xattr_t {
+        uapi16_xattr_t {
+            name: name.as_ptr(),
+            value: value.as_ptr().cast(),
+            size: value.len(),
+        }
     }
 
     /// What the getter `get` of C stores for the object `o` points to, or
@@ -9092,8 +9220,8 @@ mod tests {
         // an empty key is a key.
         let (gone, empty) = unsafe {
             (
-                uapi16_signature::bytes(ptr::null(), 3),
-                uapi16_signature::bytes(three.as_ptr().cast(), 0),
+                Bytes::optional(ptr::null(), 3),
+                Bytes::optional(three.as_ptr().cast(), 0),
             )
         };
         assert!(gone.is_none());
@@ -9167,11 +9295,12 @@ mod tests {
         assert_eq!((user, group), (c"root", c"wheel"));
         assert_eq!(o.user_name().unwrap(), o.user_name().unwrap());
         assert_eq!(o.set_user_name(text(c"\xff")).unwrap_err().errno, libc::EINVAL);
-        assert_eq!(
-            o.set_user_name(Text(ptr::null(), PhantomData)).unwrap_err().errno,
-            libc::EINVAL
-        );
         assert_eq!(o.object.inode().user_name(), Some("root"));
+        // NULL takes the name away.
+        o.set_user_name(Text(ptr::null(), PhantomData)).unwrap();
+        assert_eq!(o.object.inode().user_name(), None);
+        absent(o.user_name().unwrap_err());
+        o.set_user_name(text(c"root")).unwrap();
 
         o.set_inode_token(7).unwrap();
         assert_eq!(o.object.inode_token().map(NonZeroU64::get), Some(7));
@@ -9182,7 +9311,7 @@ mod tests {
         // order of their names.
         absent(o.user_xattrs().unwrap_err());
         assert_eq!(o.user_xattr(0).unwrap_err().errno, libc::EINVAL);
-        o.set_user_xattrs().unwrap();
+        o.set_user_xattrs(xattrs(&[])).unwrap();
         assert_eq!(o.user_xattrs().unwrap(), 0);
         o.add_user_xattr(text(c"b"), bytes(b"two")).unwrap();
         o.add_user_xattr(text(c"a"), bytes(b"")).unwrap();
@@ -9210,7 +9339,7 @@ mod tests {
             assert_eq!(o.user_xattr(0).unwrap_err().errno, libc::ECHILD);
             o.process = made;
         }
-        o.set_user_xattrs().unwrap();
+        o.set_user_xattrs(xattrs(&[])).unwrap();
         assert_eq!(o.user_xattrs().unwrap(), 0);
         // None of the names that were handed out is one of its attributes.
         assert_eq!(o.user_xattr(0).unwrap_err().errno, libc::EINVAL);
@@ -9221,7 +9350,48 @@ mod tests {
         o.add_user_xattr(text(c"y"), bytes(b"2")).unwrap();
         assert_eq!(xattr(&o, 0), (c"y".to_owned(), b"2".to_vec()));
         assert_eq!(xattr(&o, 1), (c"z".to_owned(), b"1".to_vec()));
-        o.set_user_xattrs().unwrap();
+        // A list takes the place of what the object listed. An attribute
+        // that add_user_xattr() refuses and a name that comes twice fail,
+        // and change nothing, also in another process, where what the
+        // call is given comes first.
+        let list = [attribute(c"b", b"2"), attribute(c"a", b"")];
+        o.set_user_xattrs(xattrs(&list)).unwrap();
+        assert_eq!(o.user_xattrs().unwrap(), 2);
+        assert_eq!(xattr(&o, 0), (c"a".to_owned(), b"".to_vec()));
+        assert_eq!(xattr(&o, 1), (c"b".to_owned(), b"2".to_vec()));
+        let no_name = uapi16_xattr_t {
+            name: ptr::null(),
+            ..attribute(c"c", b"1")
+        };
+        let no_value = uapi16_xattr_t {
+            value: ptr::null(),
+            ..attribute(c"c", b"1")
+        };
+        let wrong: [&[uapi16_xattr_t]; 4] = [
+            &[attribute(c"c", b"1"), attribute(c"c", b"2")],
+            &[attribute(c"c", b"1"), no_name],
+            &[no_value],
+            &[attribute(c"\xff", b"1")],
+        ];
+        for list in wrong {
+            assert_eq!(o.set_user_xattrs(xattrs(list)).unwrap_err().errno, libc::EINVAL);
+            assert_eq!(o.user_xattrs().unwrap(), 2);
+            assert_eq!(xattr(&o, 1), (c"b".to_owned(), b"2".to_vec()));
+        }
+        if let Some(elsewhere) = Process::elsewhere() {
+            let made = mem::replace(&mut o.process, elsewhere);
+            assert_eq!(o.set_user_xattrs(xattrs(wrong[0])).unwrap_err().errno, libc::EINVAL);
+            assert_eq!(o.set_user_xattrs(xattrs(&list)).unwrap_err().errno, libc::ECHILD);
+            o.process = made;
+        }
+        // NULL takes the list away, whatever the count is, and an empty
+        // one lists none.
+        // SAFETY: NULL is no attributes.
+        o.set_user_xattrs(unsafe { Xattrs::new(ptr::null(), 2) }).unwrap();
+        absent(o.user_xattrs().unwrap_err());
+        assert_eq!(o.user_xattr(0).unwrap_err().errno, libc::EINVAL);
+        o.set_user_xattrs(xattrs(&[])).unwrap();
+        assert_eq!(o.user_xattrs().unwrap(), 0);
 
         // Whether it is read-only has three answers, and a setter for
         // each.
@@ -9292,7 +9462,7 @@ mod tests {
             Some(uapi16_name_problem_t::UAPI16_NAME_PROBLEM_EMPTY)
         );
         o.set_type(libc::S_IFLNK).unwrap();
-        o.set_symlink_target(bytes(b"to\xff")).unwrap();
+        o.set_symlink_target(Some(bytes(b"to\xff"))).unwrap();
         assert_eq!(o.symlink_target().unwrap(), b"to\xff");
         let sources: Vec<_> = o.object.sources(kinds).map(|source| source.location()).collect();
         assert_eq!(sources, [SourceLocation::Literal(b"to\xff")]);
@@ -9579,7 +9749,7 @@ mod tests {
                     let mut expected = Features::NONE;
                     if with_inode_attributes {
                         o.set_mode(0o755).unwrap();
-                        o.set_user_xattrs().unwrap();
+                        o.set_user_xattrs(xattrs(&[])).unwrap();
                         o.add_user_xattr(text(c"key"), bytes(b"value")).unwrap();
                         expected |= Features::MODE | Features::USER_XATTR;
                     }
@@ -9632,7 +9802,7 @@ mod tests {
                 if with_fields {
                     for o in [&mut root, &mut file] {
                         o.set_mode(0o755).unwrap();
-                        o.set_user_xattrs().unwrap();
+                        o.set_user_xattrs(xattrs(&[])).unwrap();
                         o.add_user_xattr(text(c"key"), bytes(b"value")).unwrap();
                         o.set_fs_label(text(c"label")).unwrap();
                     }
@@ -9662,7 +9832,7 @@ mod tests {
         o.set_user_name(text(c"user")).unwrap();
         o.set_group_name(text(c"group")).unwrap();
         o.file_mut().unwrap().set_size(Some(3));
-        o.set_user_xattrs().unwrap();
+        o.set_user_xattrs(xattrs(&[])).unwrap();
         o.add_user_xattr(text(c"key"), bytes(b"value")).unwrap();
         o.set_inode_token(4).unwrap();
         hand_over(&mut o, in_file(c"blobs/1")).unwrap();
@@ -9697,7 +9867,7 @@ mod tests {
         let later = o.user_xattr(0).unwrap().name;
         // SAFETY: the name is a string of the object, which is there.
         assert_eq!(unsafe { CStr::from_ptr(later) }, c"later");
-        o.set_user_xattrs().unwrap();
+        o.set_user_xattrs(xattrs(&[])).unwrap();
         o.retain_features(kept).unwrap();
         // What belongs to no feature stays.
         assert_eq!(o.object.inode_type(), InodeType::Regular);
@@ -9869,10 +10039,10 @@ mod tests {
         child(file.check_validity(0).unwrap_err());
         // A target goes to a symbolic link alone, which a call checks for
         // after the process: the type is a field, which set_type() changes.
-        child(link.set_symlink_target(bytes(b"to")).unwrap_err());
+        child(link.set_symlink_target(Some(bytes(b"to"))).unwrap_err());
         child(link.symlink_target().unwrap_err());
         child(file.symlink_target().unwrap_err());
-        child(file.set_symlink_target(bytes(b"to")).unwrap_err());
+        child(file.set_symlink_target(Some(bytes(b"to"))).unwrap_err());
         // So do the sources, and a header field that is not there fails
         // for that first.
         let mut source = MaybeUninit::<uapi16_source_t>::uninit();
@@ -9896,7 +10066,7 @@ mod tests {
         let mut contents = contents;
         child(contents.set_file(text(c"d")).unwrap_err());
         child(contents.set_url(text(c"https://example.com/")).unwrap_err());
-        child(contents.set_literal(bytes(b"x")).unwrap_err());
+        child(contents.set_literal(Some(bytes(b"x"))).unwrap_err());
         child(contents.set_encoding(text(c"gzip")).unwrap_err());
         child(contents.add_http_header(text(c"Accept"), text(c"*/*")).unwrap_err());
         child(contents.contents().unwrap_err());
@@ -10375,7 +10545,7 @@ mod tests {
         file.set_size(Some(0));
         file.set_sha256(Some(Sha256::digest(b"")));
         full.set_inode_token(9).unwrap();
-        full.set_user_xattrs().unwrap();
+        full.set_user_xattrs(xattrs(&[])).unwrap();
         full.add_user_xattr(text(c"key"), bytes(b"value")).unwrap();
         full.set_read_only(uapi16_read_only_t::UAPI16_READ_ONLY_YES as u64)
             .unwrap();
@@ -10488,7 +10658,7 @@ mod tests {
         // names of the first record are not those of the second.
         let named = |name: &CStr, attribute: &CStr| {
             let mut o = object(name);
-            o.set_user_xattrs().unwrap();
+            o.set_user_xattrs(xattrs(&[])).unwrap();
             o.add_user_xattr(text(attribute), bytes(b"1")).unwrap();
             o
         };
@@ -11328,6 +11498,37 @@ mod tests {
             assert_eq!(uapi16_file_object_uid(o, ptr::null_mut()), -libc::EINVAL);
             assert_eq!(uapi16_file_object_uid(ptr::null(), &mut number), -libc::EINVAL);
             assert_eq!(uapi16_file_object_set_uid(ptr::null_mut(), 1), -libc::EINVAL);
+            // The NONE of a number takes its field away, and NULL that of
+            // the serial number, of which every number is one.
+            assert_eq!(uapi16_file_object_set_uid(o, UAPI16_ID_NONE), 0);
+            assert_eq!(uapi16_file_object_uid(o, &mut number), -libc::ENODATA);
+            assert_eq!(number, 1000);
+            assert_eq!(uapi16_file_object_set_uid(o, 1000), 0);
+            assert_eq!(uapi16_file_object_set_gid(o, UAPI16_ID_NONE - 1), 0);
+            assert_eq!(got(uapi16_file_object_gid, o), Ok(UAPI16_ID_NONE - 1));
+            assert_eq!(uapi16_file_object_set_gid(o, UAPI16_ID_NONE), 0);
+            assert_eq!(got(uapi16_file_object_gid, o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_mode(o, 0o640), 0);
+            assert_eq!(got(uapi16_file_object_mode, o), Ok(0o640));
+            assert_eq!(uapi16_file_object_set_mode(o, UAPI16_MODE_NONE - 1), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_set_mode(o, UAPI16_MODE_NONE), 0);
+            assert_eq!(got(uapi16_file_object_mode, o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_mtime_nsec(o, UAPI16_TIME_NONE - 1), 0);
+            assert_eq!(got(uapi16_file_object_mtime_nsec, o), Ok(UAPI16_TIME_NONE - 1));
+            assert_eq!(uapi16_file_object_set_mtime_nsec(o, UAPI16_TIME_NONE), 0);
+            assert_eq!(got(uapi16_file_object_mtime_nsec, o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_major(o, UAPI16_DEVICE_NONE - 1), 0);
+            assert_eq!(uapi16_file_object_set_minor(o, 0), 0);
+            assert_eq!(got(uapi16_file_object_major, o), Ok(UAPI16_DEVICE_NONE - 1));
+            assert_eq!(uapi16_file_object_set_major(o, UAPI16_DEVICE_NONE), 0);
+            assert_eq!(uapi16_file_object_set_minor(o, UAPI16_DEVICE_NONE), 0);
+            assert_eq!(got(uapi16_file_object_major, o), Err(libc::ENODATA));
+            assert_eq!(got(uapi16_file_object_minor, o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_fat_serial(o, &u32::MAX), 0);
+            assert_eq!(got(uapi16_file_object_fat_serial, o), Ok(u32::MAX));
+            assert_eq!(uapi16_file_object_set_fat_serial(o, ptr::null()), 0);
+            assert_eq!(got(uapi16_file_object_fat_serial, o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_fat_serial(ptr::null_mut(), &1), -libc::EINVAL);
 
             let hash = uapi16_sha256_digest_t {
                 bytes: [7; UAPI16_SHA256_SIZE],
@@ -11336,10 +11537,13 @@ mod tests {
                 bytes: [0; UAPI16_SHA256_SIZE],
             };
             assert_eq!(uapi16_file_object_sha256(o, &mut read), -libc::ENODATA);
-            assert_eq!(uapi16_file_object_set_sha256(o, ptr::null()), -libc::EINVAL);
             assert_eq!(uapi16_file_object_set_sha256(o, &hash), 0);
             assert_eq!(uapi16_file_object_sha256(o, &mut read), 0);
             assert_eq!(read.bytes, hash.bytes);
+            // NULL takes the hash away.
+            assert_eq!(uapi16_file_object_set_sha256(o, ptr::null()), 0);
+            assert_eq!(uapi16_file_object_sha256(o, &mut read), -libc::ENODATA);
+            assert_eq!(uapi16_file_object_set_sha256(o, &hash), 0);
 
             assert_eq!(got(uapi16_file_object_read_only, o), Err(libc::ENODATA));
             assert_eq!(uapi16_file_object_set_read_only(o, 5), -libc::EINVAL);
@@ -11372,6 +11576,35 @@ mod tests {
             assert_eq!((CStr::from_ptr(xattr.name), xattr.size), (c"k", 0));
             assert_eq!(uapi16_file_object_user_xattr(o, 0, ptr::null_mut()), -libc::EINVAL);
             assert_eq!(uapi16_file_object_user_xattr(o, 1, &mut xattr), -libc::EINVAL);
+            // A list takes the place of what the object listed. A name that
+            // comes twice and a count that nothing in memory has fail, and
+            // change nothing. NULL takes the list away, whatever the count
+            // is, and a pointer with the count 0 lists none.
+            let list = [attribute(c"b", b"2"), attribute(c"a", b"1")];
+            assert_eq!(uapi16_file_object_set_user_xattrs(o, list.as_ptr(), 2), 0);
+            assert_eq!(got(uapi16_file_object_user_xattrs, o), Ok(2));
+            assert_eq!(uapi16_file_object_user_xattr(o, 0, &mut xattr), 0);
+            assert_eq!((CStr::from_ptr(xattr.name), xattr.size), (c"a", 1));
+            let twice = [attribute(c"c", b"1"), attribute(c"c", b"2")];
+            assert_eq!(uapi16_file_object_set_user_xattrs(o, twice.as_ptr(), 2), -libc::EINVAL);
+            assert_eq!(
+                uapi16_file_object_set_user_xattrs(o, list.as_ptr(), usize::MAX),
+                -libc::EINVAL
+            );
+            assert_eq!(got(uapi16_file_object_user_xattrs, o), Ok(2));
+            assert_eq!(uapi16_file_object_set_user_xattrs(o, twice.as_ptr(), 1), 0);
+            assert_eq!(got(uapi16_file_object_user_xattrs, o), Ok(1));
+            assert_eq!(uapi16_file_object_set_user_xattrs(o, list.as_ptr(), 0), 0);
+            assert_eq!(got(uapi16_file_object_user_xattrs, o), Ok(0));
+            assert_eq!(uapi16_file_object_set_user_xattrs(o, ptr::null(), 2), 0);
+            assert_eq!(got(uapi16_file_object_user_xattrs, o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_user_xattr(o, 0, &mut xattr), -libc::EINVAL);
+            assert_eq!(
+                uapi16_file_object_set_user_xattrs(ptr::null_mut(), list.as_ptr(), 2),
+                -libc::EINVAL
+            );
+            let k = [attribute(c"k", b"")];
+            assert_eq!(uapi16_file_object_set_user_xattrs(o, k.as_ptr(), 1), 0);
 
             let (mut literal, mut literal_size) = (ptr::null(), 9usize);
             assert_eq!(
@@ -11387,7 +11620,10 @@ mod tests {
             assert_eq!(uapi16_file_object_set_type(o, libc::S_IFLNK), 0);
             assert_eq!(uapi16_file_object_set_symlink_target(o, to, 2), 0);
             assert_eq!(got_bytes(uapi16_file_object_symlink_target, o), Ok(b"to".to_vec()));
-            assert_eq!(uapi16_file_object_set_symlink_target(o, ptr::null(), 2), -libc::EINVAL);
+            // NULL takes it away, whatever the size is.
+            assert_eq!(uapi16_file_object_set_symlink_target(o, ptr::null(), 2), 0);
+            assert_eq!(got_bytes(uapi16_file_object_symlink_target, o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_symlink_target(o, to, 2), 0);
             assert_eq!(
                 uapi16_file_object_set_symlink_target(ptr::null_mut(), to, 2),
                 -libc::EINVAL
@@ -11904,6 +12140,26 @@ mod tests {
         send::<uapi16_writer>();
         send::<uapi16_signature>();
         send::<uapi16_sha256>();
+    }
+
+    /// NULL takes the UUID of a file system away, as None does in Rust.
+    #[test]
+    fn fs_uuid_taken_away() {
+        let uuid = uapi16_uuid_t {
+            bytes: [7; UAPI16_UUID_SIZE],
+        };
+        // SAFETY: the pointers are locals, the string is a literal, and the
+        // object is made once, freed once, and not used after that.
+        unsafe {
+            let mut o = ptr::null_mut();
+            assert_eq!(uapi16_file_object_new(c"".as_ptr(), &mut o, ptr::null_mut()), 0);
+            assert_eq!(uapi16_file_object_set_fs_uuid(o, &uuid), 0);
+            let got_uuid = || got(uapi16_file_object_fs_uuid, o).map(|uuid| uuid.bytes);
+            assert_eq!(got_uuid(), Ok([7; UAPI16_UUID_SIZE]));
+            assert_eq!(uapi16_file_object_set_fs_uuid(o, ptr::null()), 0);
+            assert_eq!(got_uuid(), Err(libc::ENODATA));
+            assert!(uapi16_file_object_free(o).is_null());
+        }
     }
 
     /// An error says in C what it says in Rust, a NUL in it as an escape,
@@ -12432,11 +12688,8 @@ mod tests {
             let label = got(uapi16_file_object_fs_label, o).unwrap();
             assert_eq!(uapi16_file_object_set_fs_label(o, label), 0);
             assert_eq!(CStr::from_ptr(got(uapi16_file_object_fs_label, o).unwrap()), c"label");
-            assert_eq!(uapi16_file_object_set_user_xattrs(o), 0);
-            assert_eq!(
-                uapi16_file_object_add_user_xattr(o, c"k".as_ptr(), c"value".as_ptr().cast(), 5),
-                0
-            );
+            let first = [attribute(c"k", b"value")];
+            assert_eq!(uapi16_file_object_set_user_xattrs(o, first.as_ptr(), 1), 0);
             assert_eq!(uapi16_file_object_user_xattr(o, 0, &mut xattr), 0);
             assert_eq!(
                 uapi16_file_object_add_user_xattr(
@@ -12450,6 +12703,37 @@ mod tests {
             assert_eq!(uapi16_file_object_user_xattr(o, 0, &mut xattr), 0);
             assert_eq!(CStr::from_ptr(xattr.name), c"k");
             assert_eq!(slice::from_raw_parts(xattr.value.cast::<u8>(), xattr.size), b"alue");
+            // A whole list of what the object handed out: the two attributes
+            // swap their values. A list that fails changes nothing, so what
+            // was handed out stays.
+            assert_eq!(
+                uapi16_file_object_add_user_xattr(o, c"l".as_ptr(), c"other".as_ptr().cast(), 5),
+                0
+            );
+            let mut own = [xattr; 2];
+            assert_eq!(uapi16_file_object_user_xattr(o, 0, &mut own[0]), 0);
+            assert_eq!(uapi16_file_object_user_xattr(o, 1, &mut own[1]), 0);
+            let twice = [own[0], own[0]];
+            assert_eq!(uapi16_file_object_set_user_xattrs(o, twice.as_ptr(), 2), -libc::EINVAL);
+            let swapped = [
+                uapi16_xattr_t {
+                    value: own[1].value,
+                    size: own[1].size,
+                    ..own[0]
+                },
+                uapi16_xattr_t {
+                    value: own[0].value,
+                    size: own[0].size,
+                    ..own[1]
+                },
+            ];
+            assert_eq!(uapi16_file_object_set_user_xattrs(o, swapped.as_ptr(), 2), 0);
+            let expected: [(&CStr, &[u8]); 2] = [(c"k", b"other"), (c"l", b"alue")];
+            for (index, (name, value)) in expected.into_iter().enumerate() {
+                assert_eq!(uapi16_file_object_user_xattr(o, index, &mut xattr), 0);
+                assert_eq!(CStr::from_ptr(xattr.name), name);
+                assert_eq!(slice::from_raw_parts(xattr.value.cast::<u8>(), xattr.size), value);
+            }
             assert_eq!(uapi16_file_object_set_type(o, libc::S_IFLNK), 0);
             assert_eq!(
                 uapi16_file_object_set_symlink_target(o, c"target".as_ptr().cast(), 6),

@@ -571,7 +571,7 @@ pub(crate) mod testing {
         object.inode_mut().set_gid(Some(2));
         object.inode_mut().set_user_name(Some("user".into()));
         object.inode_mut().set_group_name(Some("group".into()));
-        object.inode_mut().set_mtime_nsec(Some(u64::MAX));
+        object.inode_mut().set_mtime_nsec(Some(u64::MAX - 1));
         object.set_inode_token(NonZeroU64::new(3));
         object.inode_mut().set_user_xattrs(Some(BTreeMap::from([
             ("text".to_string(), b"value".to_vec()),

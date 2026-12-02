@@ -1443,7 +1443,8 @@ impl ContentsObject {
         self.encoding = encoding;
     }
 
-    /// `encodedSize`: the size of the data as it is stored.
+    /// `encodedSize`: the size of the data as it is stored. A manifest has
+    /// any but `u64::MAX`.
     pub fn encoded_size(&self) -> Option<u64> {
         self.encoded_size
     }
@@ -1465,7 +1466,8 @@ impl ContentsObject {
         self.encoded_sha256 = sha256;
     }
 
-    /// `originalSize`: the size of the decoded data.
+    /// `originalSize`: the size of the decoded data. A manifest has any but
+    /// `u64::MAX`.
     pub fn original_size(&self) -> Option<u64> {
         self.original_size
     }
@@ -1779,7 +1781,7 @@ impl InodeAttributes {
     }
 
     /// `mTimeNSec`: the modification time in nanoseconds since the epoch,
-    /// see [`InodeAttributes::mtime`].
+    /// see [`InodeAttributes::mtime`]. A manifest has any but `u64::MAX`.
     pub fn mtime_nsec(&self) -> Option<u64> {
         self.mtime_nsec
     }
@@ -1898,10 +1900,13 @@ impl InodeAttributes {
 
     /// Sets the modification time to `time`. `mTimeNSec` counts
     /// nanoseconds since the epoch in 64 bits, which ends in the year
-    /// 2554. A time it cannot express leaves the attributes without one.
+    /// 2554, and no manifest has the last of them, which the C API takes
+    /// for no time. A time it cannot express leaves the attributes without
+    /// one.
     pub fn set_mtime(&mut self, time: SystemTime) {
         let since = time.duration_since(UNIX_EPOCH).ok();
-        self.set_mtime_nsec(since.and_then(|since| u64::try_from(since.as_nanos()).ok()));
+        let nsec = since.and_then(|since| u64::try_from(since.as_nanos()).ok());
+        self.set_mtime_nsec(nsec.filter(|&nsec| nsec != u64::MAX));
     }
 
     /// Whether the file gets the read-only attribute in a file system with
@@ -2171,7 +2176,8 @@ impl FileObject {
 
     /// `size`: the size of the data in bytes. For a symbolic link that is
     /// the length of its target, for a directory the size of the manifest
-    /// of its own that `contents` refers to.
+    /// of its own that `contents` refers to. A manifest has any but
+    /// `u64::MAX`.
     pub fn size(&self) -> Option<u64> {
         self.size
     }
@@ -2304,12 +2310,12 @@ impl FileObject {
     /// Sets the target of a symbolic link to `target`, which need not be
     /// UTF-8. The object gets one contents object with the target as its
     /// literal, in place of those it had, and fills in what follows from
-    /// it as [`FileObject::set_contents`] does. An object that is no
-    /// symbolic link takes no target, fails with
-    /// [`ErrorKind::InvalidArgument`], and stays as it is: the data that the
-    /// manifest carries for a regular file is a contents object like any
-    /// other, see [`FileObject::add_contents`].
-    pub fn set_symlink_target(&mut self, target: Vec<u8>) -> Result<(), Error> {
+    /// it as [`FileObject::set_contents`] does. None takes the target away
+    /// with all contents objects. An object that is no symbolic link takes
+    /// no target, fails with [`ErrorKind::InvalidArgument`], and stays as it
+    /// is: the data that the manifest carries for a regular file is a
+    /// contents object like any other, see [`FileObject::add_contents`].
+    pub fn set_symlink_target(&mut self, target: Option<Vec<u8>>) -> Result<(), Error> {
         if self.inode_type != InodeType::Symlink {
             let message = format!(
                 "'{}': only a symbolic link has a target, and this is a {}",
@@ -2318,7 +2324,8 @@ impl FileObject {
             );
             return Err(Error::new(ErrorKind::InvalidArgument, message).named(self.name.as_str()));
         }
-        self.set_contents(vec![ContentsObject::new(ContentsSource::Literal(target))]);
+        let literal = target.map(|target| ContentsObject::new(ContentsSource::Literal(target)));
+        self.set_contents(literal.into_iter().collect());
         Ok(())
     }
 
@@ -2357,7 +2364,8 @@ impl FileObject {
         self.stated.put(Features::HARDLINK, token.is_some());
     }
 
-    /// `major`: the major number of a device node.
+    /// `major`: the major number of a device node. A manifest has any but
+    /// `u64::MAX`.
     pub fn major(&self) -> Option<u64> {
         self.major
     }
@@ -2368,7 +2376,8 @@ impl FileObject {
         self.state_device();
     }
 
-    /// `minor`: the minor number of a device node.
+    /// `minor`: the minor number of a device node. A manifest has any but
+    /// `u64::MAX`.
     pub fn minor(&self) -> Option<u64> {
         self.minor
     }
@@ -3204,11 +3213,14 @@ mod tests {
         assert_eq!(inode.mtime_nsec, Some(1_700_000_000_000_000_005));
         assert_eq!(inode.mtime(), Some(time));
         // mTimeNSec holds nanoseconds since the epoch in 64 bits: up to the
-        // year 2554, and nothing before 1970.
-        let last = UNIX_EPOCH + Duration::from_nanos(u64::MAX);
+        // year 2554 but for the last of them, which C takes for none, and
+        // nothing before 1970.
+        let last = UNIX_EPOCH + Duration::from_nanos(u64::MAX - 1);
         inode.set_mtime(last);
-        assert_eq!((inode.mtime_nsec, inode.mtime()), (Some(u64::MAX), Some(last)));
+        assert_eq!((inode.mtime_nsec, inode.mtime()), (Some(u64::MAX - 1), Some(last)));
         inode.set_mtime(last + Duration::from_nanos(1));
+        assert_eq!(inode.mtime_nsec, None);
+        inode.set_mtime(last + Duration::from_nanos(2));
         assert_eq!(inode.mtime_nsec, None);
         inode.set_mtime(UNIX_EPOCH - Duration::from_secs(1));
         assert_eq!(inode.mtime_nsec, None);
@@ -4355,13 +4367,13 @@ mod tests {
     }
 
     /// Only a symbolic link has a target: the literal the manifest carries
-    /// whole for it, which set_symlink_target() gives it. An object of
-    /// another type takes none, and stays as it was.
+    /// whole for it, which set_symlink_target() gives it and None takes
+    /// away. An object of another type takes none, and stays as it was.
     #[test]
     fn symlink_targets() {
         let literal = |bytes: &[u8]| ContentsObject::new(ContentsSource::Literal(bytes.to_vec()));
         let mut file = FileObject::new(NameBuf::new("x").unwrap());
-        let e = file.set_symlink_target(b"to".to_vec()).unwrap_err();
+        let e = file.set_symlink_target(Some(b"to".to_vec())).unwrap_err();
         assert_eq!(
             (e.kind(), e.field(), e.name()),
             (ErrorKind::InvalidArgument, None, Some("x"))
@@ -4369,23 +4381,30 @@ mod tests {
         assert!(file.contents().is_empty() && file.symlink_target().is_none());
         file.add_contents(literal(b"data"));
         assert_eq!(file.symlink_target(), None);
+        assert!(file.set_symlink_target(None).is_err());
+        assert_eq!(file.contents().len(), 1);
         let mut directory = FileObject::new(NameBuf::new("d").unwrap());
         directory.set_inode_type(InodeType::Directory);
-        assert!(directory.set_symlink_target(b"to".to_vec()).is_err());
+        assert!(directory.set_symlink_target(Some(b"to".to_vec())).is_err());
         assert!(directory.contents().is_empty());
 
         let mut link = FileObject::new(NameBuf::new("l").unwrap());
         link.set_inode_type(InodeType::Symlink);
         assert_eq!(link.symlink_target(), None);
-        link.set_symlink_target(b"t\0\xff".to_vec()).unwrap();
+        link.set_symlink_target(Some(b"t\0\xff".to_vec())).unwrap();
         assert_eq!(link.symlink_target(), Some(&b"t\0\xff"[..]));
         assert_eq!(link.contents().len(), 1);
         assert_eq!(link.contents()[0].literal(), Some(&b"t\0\xff"[..]));
         assert_eq!(link.size(), Some(3));
         assert!(link.filled_in().contains(Field::Size));
         assert!(link.stated_features().contains(Features::SYMLINK));
-        link.set_symlink_target(Vec::new()).unwrap();
+        link.set_symlink_target(Some(Vec::new())).unwrap();
         assert_eq!(link.symlink_target(), Some(&b""[..]));
+        link.set_symlink_target(None).unwrap();
+        assert_eq!(link.symlink_target(), None);
+        assert!(link.contents().is_empty() && link.size().is_none());
+        assert!(!link.stated_features().contains(Features::SYMLINK));
+        link.set_symlink_target(Some(Vec::new())).unwrap();
         // Neither a part of a literal, nor one in an encoding, nor a file
         // is a target the manifest carries whole as it is. The first
         // literal that is one is the target.
