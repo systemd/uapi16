@@ -148,9 +148,16 @@ Options:
   --cross-mounts   Walk into mount points. Without the option a
                    directory that is a mount point is recorded as an
                    empty directory.
-  --graceful       Leave out files whose names a manifest can't hold, a
-                   directory with everything below it, instead of
-                   failing.
+  --graceful       Leave out files that a manifest can't hold as they
+                   are, such as one whose name it can't hold, and files
+                   that may not be read, a directory with everything
+                   below it, instead of failing. A file whose data may
+                   not be read is recorded without its hash.
+  --available-features
+                   Record only the features that the file systems
+                   provide, and leave out every other one of LIST
+                   instead of failing. A feature one of them can't
+                   provide is left out for all files.
   -h, --help       Show this help.
 
 A field that has no value a manifest can hold is left out, such as a
@@ -203,6 +210,7 @@ none for no features.
                 },
                 Long("cross-mounts") => flags |= AddFlags::CROSS_MOUNTS,
                 Long("graceful") => flags |= AddFlags::GRACEFUL,
+                Long("available-features") => flags |= AddFlags::AVAILABLE_FEATURES,
                 Long("help") => return Command::flag(&mut parser, "--help", Command::Help(Generate::HELP)),
                 Short('h') => return Command::flag(&mut parser, "-h", Command::Help(Generate::HELP)),
                 Value(path) if dir.is_none() => dir = Some(PathBuf::from(path)),
@@ -258,26 +266,50 @@ none for no features.
     }
 
     /// Says on standard error what the manifest that `report` is of leaves
-    /// out: files whose names a manifest can't hold, and fields that have no
-    /// value a manifest can hold.
+    /// out: files that a manifest can't hold as they are or that may not be
+    /// read, fields that have no value a manifest can hold or that may not
+    /// be read, and features that a file system can't provide.
     fn report_omitted(report: &ManifestReport) {
         let mut err = io::stderr().lock();
         let _ = match report.entries_omitted() {
             0 => Ok(()),
-            1 => writeln!(err, "{}: left out 1 file whose name a manifest can't hold", NAME),
+            1 => writeln!(
+                err,
+                "{}: left out 1 file that a manifest can't hold or that may not be read",
+                NAME
+            ),
             files => writeln!(
                 err,
-                "{}: left out {} files whose names a manifest can't hold",
+                "{}: left out {} files that a manifest can't hold or that may not be read",
                 NAME, files
             ),
         };
         let _ = match report.fields_omitted() {
             0 => Ok(()),
-            1 => writeln!(err, "{}: left out 1 field that has no value a manifest can hold", NAME),
+            1 => writeln!(
+                err,
+                "{}: left out 1 field that has no value a manifest can hold or that may not be read",
+                NAME
+            ),
             fields => writeln!(
                 err,
-                "{}: left out {} fields that have no value a manifest can hold",
+                "{}: left out {} fields that have no value a manifest can hold or that may not be read",
                 NAME, fields
+            ),
+        };
+        let dropped: Vec<&str> = report.features_dropped().names().collect();
+        let _ = match dropped.as_slice() {
+            [] => Ok(()),
+            [feature] => writeln!(
+                err,
+                "{}: left out the feature {}, which a file system can't provide",
+                NAME, feature
+            ),
+            features => writeln!(
+                err,
+                "{}: left out the features {}, which a file system can't provide",
+                NAME,
+                features.join(",")
             ),
         };
     }
@@ -350,6 +382,15 @@ mod tests {
             asked(&["--graceful", "dir", "--cross-mounts"]),
             (Features::DEFAULT, both)
         );
+        assert_eq!(
+            asked(&["dir", "--available-features"]),
+            (Features::DEFAULT, AddFlags::AVAILABLE_FEATURES)
+        );
+        let all = both | AddFlags::AVAILABLE_FEATURES;
+        assert_eq!(
+            asked(&["--available-features", "--graceful", "dir", "--cross-mounts"]),
+            (Features::DEFAULT, all)
+        );
         assert_eq!(asked(&["--features=mtime", "dir"]), (Features::MTIME, AddFlags::NONE));
         assert_eq!(asked(&["--features=none", "dir"]), (Features::NONE, AddFlags::NONE));
         assert_eq!(
@@ -375,6 +416,8 @@ mod tests {
             (&["dir", "--graceful=yes"], "--graceful"),
             (&["--cross-mounts=yes", "dir"], "--cross-mounts"),
             (&["dir", "--cross-mounts=yes"], "--cross-mounts"),
+            (&["--available-features=yes", "dir"], "--available-features"),
+            (&["dir", "--available-features=yes"], "--available-features"),
             (&["--help=yes"], "--help"),
             (&["dir", "--help=yes"], "--help"),
             (&["-h=yes"], "-h"),

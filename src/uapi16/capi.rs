@@ -235,10 +235,68 @@ enum uapi16_add_flag_t {
     /// Walk into mount points instead of writing them as empty
     /// directories.
     UAPI16_ADD_CROSS_MOUNTS = 1 << 0,
-    /// Leave out files whose names a manifest can't hold, a directory with
-    /// everything below it, and count them in
-    /// uapi16_manifest_report_entries_omitted(), instead of failing.
+    /// Leave out what the walk can't list as it is, a directory with
+    /// everything below it, and count it in
+    /// uapi16_manifest_report_entries_omitted(), instead of failing: a file
+    /// whose name a manifest can't hold, a file with an extended attribute
+    /// whose name a manifest can't hold, where the manifest records extended
+    /// attributes, since a manifest lists all of them or none, an automount
+    /// point, which the walk never opens, where the manifest records what is
+    /// read from the open file, its inode flags or its DOS attributes, a
+    /// file the walk may not open or
+    /// take the status of, which fails with EACCES or EPERM, a directory it
+    /// may not list, such as lost+found of ext4 for anybody but root, as a
+    /// directory is never listed without what is in it, and a file whose
+    /// extended attributes, inode flags or DOS attributes it may not read
+    /// where the manifest records them. Its object without them would say
+    /// that it has none, or that its flags are cleared. The extended
+    /// attributes of a regular file whose data is hashed are read through
+    /// the file opened for that, so one the walk may not open is left out
+    /// where the manifest records them. A regular file whose data the walk
+    /// may not read is listed without its hash, which the specification
+    /// gives no meaning, and that counts in
+    /// uapi16_manifest_report_fields_omitted() where the manifest records
+    /// hashes. Any other error fails the walk still, such as EIO or a file
+    /// that was removed while the walk read its directory. So does one at
+    /// the root of the walk, which is never left out.
     UAPI16_ADD_GRACEFUL = 1 << 1,
+    /// Record only the features the file systems of the walk provide.
+    /// Without the flag a feature that was asked for and that a file system
+    /// can't provide fails the walk with UAPI16_ERROR_UNSUPPORTED. With it
+    /// the feature is dropped from the whole manifest, since a manifest
+    /// records a feature for all of its files: it is not declared, and no
+    /// file object has its fields, not even those collected before it was
+    /// dropped, the root's among them. One file system that can't provide it
+    /// drops it, also below a mount point the walk crosses. A file system
+    /// can't provide the inode flags where it has none, which drops every
+    /// inode flag that was asked for, the DOS attributes where it has none,
+    /// which drops every one of hidden, system and archive that was asked
+    /// for, extended attributes where it has none, or where /proc is not
+    /// mounted to read them through, the label of the root where it can't
+    /// tell it, or where a manifest can't hold it, since the root is never
+    /// left out, and a UUID or a volume serial number of the root where the
+    /// kernel doesn't tell it, the UUID of btrfs and of any file system before
+    /// Linux 6.9 and the volume serial number of exFAT, which drops
+    /// UAPI16_FEATURE_FS_UUID or UAPI16_FEATURE_FAT_SERIAL instead of counting
+    /// it in uapi16_manifest_report_fields_omitted(). So a feature is dropped
+    /// only where what it records is unknown. One that a file system has none
+    /// of says so: the root of a file system without a UUID or a volume serial
+    /// number, such as FAT or ext4, has none in the manifest, which declares
+    /// its feature all the same, as without the flag. A caller can pass the
+    /// flag always, and take a feature it asked for among those dropped for an
+    /// error.
+    /// uapi16_manifest_report_features_dropped() says what was dropped.
+    /// Nothing else that was asked for is dropped: not what a manifest can't
+    /// hold of one file, an extended attribute whose name it can't hold or
+    /// what is read from the open file of an automount point, which fails the
+    /// walk as before, and which UAPI16_ADD_GRACEFUL leaves out with the
+    /// file. An automount point at the root fails the walk for that, and the
+    /// UUID and the volume serial number of one count in
+    /// uapi16_manifest_report_fields_omitted() as before. The flag is about
+    /// what a file system provides and UAPI16_ADD_GRACEFUL about what the walk
+    /// may read and what a manifest can hold of one file, and the two are
+    /// independent of each other.
+    UAPI16_ADD_AVAILABLE_FEATURES = 1 << 2,
 }
 
 /// What kind of error a uapi16_error is, with the errno of each kind.
@@ -1849,9 +1907,13 @@ impl FilePath {
 
 impl uapi16_add_flag_t {
     /// Every flag, as C has it and as Rust has it.
-    const ALL: [(uapi16_add_flag_t, AddFlags); 2] = [
+    const ALL: [(uapi16_add_flag_t, AddFlags); 3] = [
         (uapi16_add_flag_t::UAPI16_ADD_CROSS_MOUNTS, AddFlags::CROSS_MOUNTS),
         (uapi16_add_flag_t::UAPI16_ADD_GRACEFUL, AddFlags::GRACEFUL),
+        (
+            uapi16_add_flag_t::UAPI16_ADD_AVAILABLE_FEATURES,
+            AddFlags::AVAILABLE_FEATURES,
+        ),
     ];
 }
 
@@ -5060,7 +5122,8 @@ unsafe extern "C" fn uapi16_manifest_options_free(
 ///
 /// Where the features record UAPI16_FEATURE_FLAG_HIDDEN,
 /// UAPI16_FEATURE_FLAG_SYSTEM or UAPI16_FEATURE_FLAG_ARCHIVE, a tree on a
-/// file system without DOS attributes fails before anything is read.
+/// file system without DOS attributes fails before anything is read, unless
+/// `flags` has UAPI16_ADD_AVAILABLE_FEATURES, which drops them.
 ///
 /// A regular file whose data is hashed, or that is opened for its inode
 /// flags or its DOS attributes, is opened again through its handle: with
@@ -5408,7 +5471,12 @@ unsafe extern "C" fn uapi16_manifest_report_bytes(report: *const uapi16_manifest
 }
 
 /// Stores in `ret_entries_omitted` how many files UAPI16_ADD_GRACEFUL left
-/// out, a directory with everything below it as one.
+/// out, a directory with everything below it as one: those a manifest can't
+/// hold as they are, with a name or the name of an extended attribute it
+/// can't hold, or automount points of which the open file is to be read,
+/// those the walk may not open, list or read, and those whose extended
+/// attributes, inode flags or DOS attributes it may not read where the
+/// manifest records them.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_report_entries_omitted(
@@ -5429,9 +5497,11 @@ unsafe extern "C" fn uapi16_manifest_report_entries_omitted(
 /// objects, which have a value that can't be read or that a manifest can't
 /// hold: the names of owners that the user database does not have, the user
 /// and group IDs 65535 and 4294967295, modification times before 1970 or
-/// after 2554, and a UUID or a volume serial number of a file system that
-/// the kernel doesn't tell, see UAPI16_FEATURE_FS_UUID. One that the file
-/// system doesn't have is not counted.
+/// after 2554, the hash of the data of a regular file that a walk with
+/// UAPI16_ADD_GRACEFUL may not read, and a UUID or a volume serial number of
+/// a file system that the kernel doesn't tell, see UAPI16_FEATURE_FS_UUID.
+/// One that the file system doesn't have is not counted, and neither is a
+/// field of a feature that UAPI16_ADD_AVAILABLE_FEATURES dropped.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_report_fields_omitted(
@@ -5442,6 +5512,30 @@ unsafe extern "C" fn uapi16_manifest_report_fields_omitted(
     // not freed, and `ret_fields_omitted` is NULL or valid for the write of
     // what is stored there.
     unsafe { uapi16_manifest_report::read(report, ret_fields_omitted, |report| Ok(report.report.fields_omitted())) }
+}
+
+/// Stores in `ret_features_dropped` the features that were asked for and that
+/// UAPI16_ADD_AVAILABLE_FEATURES dropped from the manifest, as a file system
+/// of the walk can't provide them. The manifest does not declare them, and no
+/// file object has their fields. None without the flag.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_manifest_report_features_dropped(
+    report: *const uapi16_manifest_report,
+    ret_features_dropped: *mut uapi16_features_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `report` is NULL or a report that was
+    // not freed.
+    let report = unsafe { report.as_ref() };
+    // SAFETY: by the rules of the caller `ret_features_dropped` is NULL or a
+    // set that nothing else uses during the call.
+    let ret_features_dropped = unsafe { SetWordsMut::new(ret_features_dropped) };
+    let stored = report.ok_or_else(uapi16_error::misuse).and_then(|report| {
+        let mut ret_features_dropped = ret_features_dropped?;
+        ret_features_dropped.fill(report.report.features_dropped());
+        Ok(())
+    });
+    ErrorPlace::NONE.returned(stored)
 }
 
 /// Frees a report. NULL is fine. Returns NULL.
@@ -8491,6 +8585,7 @@ mod tests {
         assert_eq!(uapi16_add_flag_t::UAPI16_ADD_NONE as u64, 0);
         assert_eq!(uapi16_add_flag_t::UAPI16_ADD_CROSS_MOUNTS as u64, 1);
         assert_eq!(uapi16_add_flag_t::UAPI16_ADD_GRACEFUL as u64, 2);
+        assert_eq!(uapi16_add_flag_t::UAPI16_ADD_AVAILABLE_FEATURES as u64, 4);
         assert_eq!(UAPI16_INODE_TOKEN_NONE, 0);
         let kinds = [
             (UAPI16_ERROR_IO, 1),
@@ -9362,7 +9457,11 @@ mod tests {
             AddFlags::of_bits(3).unwrap(),
             AddFlags::CROSS_MOUNTS | AddFlags::GRACEFUL
         );
-        for bits in [1 << 2, 1 << 63, u64::MAX] {
+        assert_eq!(
+            AddFlags::of_bits(7).unwrap(),
+            AddFlags::CROSS_MOUNTS | AddFlags::GRACEFUL | AddFlags::AVAILABLE_FEATURES
+        );
+        for bits in [1 << 3, 1 << 63, u64::MAX] {
             misuse(AddFlags::of_bits(bits).unwrap_err());
         }
         assert_eq!(Order::of_number(1).unwrap(), Some(Order::CodePoint));
@@ -10354,8 +10453,34 @@ mod tests {
         let exists = options.generate_at(descriptor(&dir), text(c"m"), descriptor(&top), 0);
         let exists = exists.unwrap_err();
         assert_eq!(exists.kind, uapi16_error_kind_t::UAPI16_ERROR_EXISTS);
-        let unknown = options.generate(descriptor(&dir), descriptor(&top), 1 << 2);
+        let unknown = options.generate(descriptor(&dir), descriptor(&top), 1 << 3);
         assert_eq!(unknown.unwrap_err().errno, libc::EINVAL);
+        // A DOS attribute of a file system that is not FAT fails a walk,
+        // unless only what the file systems provide is recorded, which
+        // drops it, as the report says.
+        let mut hidden = uapi16_manifest_options::new();
+        hidden.set_features(Features::DEFAULT | Features::FLAG_HIDDEN).unwrap();
+        let into = tempfile(&out);
+        match hidden.generate(descriptor(&into), descriptor(&top), 0) {
+            Ok(_) => eprintln!("skipping the features dropped: the temporary directory is on FAT"),
+            Err(e) => {
+                assert_eq!(e.kind, uapi16_error_kind_t::UAPI16_ERROR_UNSUPPORTED);
+                let available = uapi16_add_flag_t::UAPI16_ADD_AVAILABLE_FEATURES as u64;
+                let made = hidden.generate(descriptor(&into), descriptor(&top), available).unwrap();
+                let hidden = uapi16_feature_t::UAPI16_FEATURE_FLAG_HIDDEN as FeatureNumber;
+                let mut set = CallerSet::with_words(&[u64::MAX; UAPI16_FEATURES_WORDS]);
+                // SAFETY: the report is there, and the set is as long as its
+                // size says.
+                unsafe {
+                    assert_eq!(uapi16_manifest_report_features_dropped(&made, set.as_mut_ptr()), 0);
+                    assert_eq!(set, CallerSet::of(UAPI16_FEATURES_WORDS, &[hidden]));
+                    let null = uapi16_manifest_report_features_dropped(ptr::null(), set.as_mut_ptr());
+                    assert_eq!(null, -libc::EINVAL);
+                    let nowhere = uapi16_manifest_report_features_dropped(&made, ptr::null_mut());
+                    assert_eq!(nowhere, -libc::EINVAL);
+                }
+            }
+        }
 
         // The same manifest from file objects, which come in any order.
         let mut objects = Vec::new();

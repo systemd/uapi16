@@ -133,8 +133,9 @@ const TURN: u64 = 1;
 const OPEN: u64 = 4096;
 
 /// How [`ManifestOptions::generate_at`] and [`ManifestOptions::generate`]
-/// walk: whether they cross mount points, and what they do with a file
-/// whose name a manifest can't hold.
+/// walk: whether they cross mount points, what they do with a file whose
+/// name a manifest can't hold or that they may not read, and with a
+/// feature that a file system can't provide.
 /// The flags combine with `|`.
 ///
 /// ```
@@ -152,15 +153,92 @@ pub struct AddFlags(u8);
 
 impl AddFlags {
     /// No flags: mount points are not crossed, and a name a manifest can't
-    /// hold is an error.
+    /// hold is an error, as is a file the walk may not read.
     pub const NONE: AddFlags = AddFlags(0);
     /// Walk into mount points instead of writing them as empty directories.
     pub const CROSS_MOUNTS: AddFlags = AddFlags(1 << 0);
-    /// Leave out files whose names a manifest can't hold, a directory with
-    /// everything below it, and count them in
+    /// Leave out what the walk can't list as it is, a directory with
+    /// everything below it, and count it in
     /// [`ManifestReport::entries_omitted`](crate::ManifestReport::entries_omitted),
-    /// instead of failing.
+    /// instead of failing:
+    ///
+    /// - a file whose name a manifest can't hold;
+    /// - a file with an extended attribute whose name a manifest can't hold,
+    ///   where the manifest records extended attributes, since a manifest
+    ///   lists all of them or none;
+    /// - an automount point, where the manifest records what is read from
+    ///   the open file: its inode flags or its DOS attributes. The walk
+    ///   never opens one, see
+    ///   [`ManifestOptions::generate_at`](crate::ManifestOptions::generate_at),
+    ///   and lists it as an empty directory otherwise;
+    /// - a file the walk may not open or take the status of, which fails
+    ///   with EACCES or EPERM, and a directory it may not list, such as
+    ///   `lost+found` of ext4 for anybody but root: a directory is never
+    ///   listed without what is in it;
+    /// - a file whose extended attributes, inode flags or DOS attributes
+    ///   the walk may not read, where the manifest records them. Its object
+    ///   without them would say that it has none, or that its flags are
+    ///   cleared. The extended attributes of a regular file whose data is
+    ///   hashed are read through the file opened for that, so one the walk
+    ///   may not open is left out where the manifest records them.
+    ///
+    /// A regular file whose data the walk may not read is listed without
+    /// its hash, which the specification gives no meaning, and that counts
+    /// in [`ManifestReport::fields_omitted`](crate::ManifestReport::fields_omitted)
+    /// where the manifest records hashes.
+    ///
+    /// Any other error fails the walk still, such as EIO or a file that
+    /// was removed while the walk read its directory. So does one at the
+    /// root of the walk, which is never left out.
     pub const GRACEFUL: AddFlags = AddFlags(1 << 1);
+    /// Record only the features the file systems of the walk provide.
+    /// Without the flag a feature that was asked for and that a file system
+    /// can't provide fails the walk with [`TreeProblem::FeatureUnavailable`].
+    /// With it the feature is dropped from the whole manifest, since a
+    /// manifest records a feature for all of its files: it is not declared,
+    /// and no file object has its fields, not even those collected before
+    /// it was dropped, the root's among them. One file system that can't
+    /// provide it drops it, also below a mount point the walk crosses.
+    ///
+    /// A file system can't provide
+    ///
+    /// - the inode flags where it has none, which drops every inode flag
+    ///   that was asked for;
+    /// - the DOS attributes where it has none, which drops every one of
+    ///   hidden, system and archive that was asked for;
+    /// - extended attributes where it has none, or where /proc is not
+    ///   mounted to read them through, which drops [`Features::USER_XATTR`];
+    /// - the label of the root where it can't tell it, or where a manifest
+    ///   can't hold it, which drops [`Features::FS_LABEL`], since the root
+    ///   is never left out;
+    /// - a UUID or a volume serial number of the root where the kernel
+    ///   doesn't tell it, the UUID of btrfs and of any file system before
+    ///   Linux 6.9 and the volume serial number of exFAT, which drops
+    ///   [`Features::FS_UUID`] or [`Features::FAT_SERIAL`] instead of
+    ///   counting it in
+    ///   [`ManifestReport::fields_omitted`](crate::ManifestReport::fields_omitted).
+    ///
+    /// So a feature is dropped only where what it records is unknown. One
+    /// that a file system has none of says so: the root of a file system
+    /// without a UUID or a volume serial number, such as FAT or ext4, has
+    /// none in the manifest, which declares its feature all the same, as
+    /// without the flag. A caller can pass the flag always, and take a
+    /// feature it asked for among those dropped for an error.
+    ///
+    /// [`ManifestReport::features_dropped`](crate::ManifestReport::features_dropped)
+    /// says what was dropped. Nothing else that was asked for is dropped:
+    /// not what a manifest can't hold of one file, an extended attribute
+    /// whose name it can't hold or what is read from the open file of an
+    /// automount point, which fails the walk as before, and which
+    /// [`AddFlags::GRACEFUL`] leaves out with the file, see there. An
+    /// automount point at the root fails the walk for that, and the UUID
+    /// and the volume serial number of one count in
+    /// [`ManifestReport::fields_omitted`](crate::ManifestReport::fields_omitted)
+    /// as before. The flag is about what a file system provides and
+    /// [`AddFlags::GRACEFUL`] about what the walk may read and what a
+    /// manifest can hold of one file, and the two are independent of each
+    /// other.
+    pub const AVAILABLE_FEATURES: AddFlags = AddFlags(1 << 2);
 
     /// Whether every flag of `flags` is among these.
     pub const fn contains(self, flags: AddFlags) -> bool {
@@ -208,20 +286,36 @@ pub(crate) enum Add<'a> {
 }
 
 /// What the adds left out of the manifest.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Omitted {
-    /// The entries whose names a manifest cannot hold, which the walk
-    /// passed over. A directory counts once.
+    /// The entries the walk passed over where it is graceful: those whose
+    /// names a manifest cannot hold, and those it may not read, see
+    /// [`AddFlags::GRACEFUL`]. A directory counts once.
     pub(crate) entries: u64,
     /// The fields that were left out of file objects: the names of owners
     /// the user database does not have, the user and group IDs 65535 and
-    /// 4294967295, which the specification does not permit, and
-    /// modification times `mTimeNSec` cannot express, before 1970 or after
-    /// 2554. And of the root of a walk, the UUID and the volume serial
+    /// 4294967295, which the specification does not permit, modification
+    /// times `mTimeNSec` cannot express, before 1970 or after 2554, and
+    /// where the walk is graceful the hash of data it may not read. And of
+    /// the root of a walk, the UUID and the volume serial
     /// number of its file system where it has one that the kernel doesn't
     /// tell, and both where the root is an automount point, which is not
     /// opened. What a file system does not have is none of them.
     pub(crate) fields: u64,
+    /// The features that were dropped from the manifest, as a file system
+    /// can't provide them, see [`AddFlags::AVAILABLE_FEATURES`].
+    pub(crate) features: Features,
+}
+
+impl Default for Omitted {
+    /// Nothing left out, and no feature dropped.
+    fn default() -> Omitted {
+        Omitted {
+            entries: 0,
+            fields: 0,
+            features: Features::NONE,
+        }
+    }
 }
 
 /// What follows once an entry is read and its file object went to the
@@ -500,7 +594,12 @@ impl Walker {
     /// [`Listing::finish`], and nothing is closed: the files of the
     /// manifest's own stay open with what writes the manifest.
     pub(crate) fn finish(self) -> (Writing, Omitted) {
-        (self.listing.finish(), self.omitted)
+        let features = self.reader.dropped();
+        let omitted = Omitted {
+            features,
+            ..self.omitted
+        };
+        (self.listing.finish(features), omitted)
     }
 
     /// The buffer the data of regular files is read through.
@@ -553,7 +652,8 @@ impl Walker {
             return Err(Walker::not_directory());
         }
         let then = task.walk_into(&entry);
-        Ok(Next::Read(self.reading(entry, None, NameBuf::default(), then)?))
+        let reading = self.reading(entry, None, NameBuf::default(), then, task.flags)?;
+        Ok(Next::Read(reading.expect("a walk leaves out no root")))
     }
 
     /// Takes the next entry of the directory the walk of `task` lists.
@@ -603,6 +703,10 @@ impl Walker {
         let entry = match Entry::open_at(level.entries.as_fd(), listed.name()) {
             Ok(entry) => entry,
             Err(Failure::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Err(Walker::vanished(&name)),
+            Err(failure) if failure.is_denied() && flags.contains(AddFlags::GRACEFUL) => {
+                self.omitted.entries += 1;
+                return Ok(None);
+            }
             Err(failure) => return Err(failure.into_error(&name)),
         };
         let status = *entry.status();
@@ -635,7 +739,13 @@ impl Walker {
             dir: level.entries.as_fd(),
             name: listed.name(),
         };
-        Ok(Some(Next::Read(self.reading(entry, Some(place), name, then)?)))
+        match self.reading(entry, Some(place), name, then, flags)? {
+            Some(reading) => Ok(Some(Next::Read(reading))),
+            None => {
+                self.omitted.entries += 1;
+                Ok(None)
+            }
+        }
     }
 
     /// Whether the data of the file with the status `status` is hashed:
@@ -651,56 +761,85 @@ impl Walker {
     /// [`Entry::reopen`], and whose name in the manifest is `name`: what
     /// its status says, the optional features, and the target of a
     /// symbolic link. The data of a regular file is hashed in the steps
-    /// that follow, see [`Walker::hashes`].
+    /// that follow, see [`Walker::hashes`]. Returns nothing for an entry
+    /// that a walk with the flags `flags` leaves out, see
+    /// [`AddFlags::GRACEFUL`].
     fn reading<'a>(
         &mut self,
         entry: Entry<'a>,
         place: Option<Place<'_>>,
         name: NameBuf,
         then: Then,
-    ) -> Result<Box<Reading<'a>>, Error> {
+        flags: AddFlags,
+    ) -> Result<Option<Box<Reading<'a>>>, Error> {
         let features = self.features;
         let status = *entry.status();
         let hashed = self.hashes(&status);
         if hashed {
             DataHash::admits(&status).map_err(|failure| failure.into_error(&name))?;
         }
+        // What a graceful walk may not read of a file below the root leaves
+        // it out.
+        let graceful = flags.contains(AddFlags::GRACEFUL) && !name.is_root();
+        let left_out = |failure: &Failure| graceful && (failure.is_denied() || failure.is_unwritable());
+        // A feature that a file system can't provide is dropped, and what
+        // was read of the file is read again without it.
+        let available = flags.contains(AddFlags::AVAILABLE_FEATURES);
         let xattrs = features.contains(Features::USER_XATTR) && status.file_type != FileType::Symlink;
         // A directory that is walked into is opened for its listing before
         // anything else is read of it, and so before its object goes to the
         // listing. A regular file that is hashed is opened for that before
         // its extended attributes are read, which are read through the open
         // file then.
-        let mut opened = match then {
-            Then::Descend => Some(entry.reopen(place).map_err(|failure| failure.into_error(&name))?),
-            _ if hashed && xattrs => Some(entry.reopen(place).map_err(|failure| failure.into_error(&name))?),
+        let reopened = match then {
+            Then::Descend => Some(entry.reopen(place)),
+            _ if hashed && xattrs => Some(entry.reopen(place)),
             _ => None,
+        };
+        let mut opened = match reopened.transpose() {
+            Ok(opened) => opened,
+            Err(failure) if left_out(&failure) => return Ok(None),
+            Err(failure) => return Err(failure.into_error(&name)),
         };
         let (object, omitted) = if name.is_root() {
             // Every file below the root is asked for its DOS attributes,
             // and the root has none. So the file system is asked before the
             // root of a walk goes to the listing.
             if matches!(then, Then::Descend) {
-                self.reader
-                    .check_dos_attributes(&entry, &mut opened)
-                    .map_err(|failure| failure.into_error(&name))?;
+                loop {
+                    match self.reader.check_dos_attributes(&entry, &mut opened) {
+                        Ok(()) => break,
+                        Err(Failure::Unavailable(feature, why))
+                            if available && why.is_of_file_system() && self.reader.drop_feature(feature) => {}
+                        Err(failure) => return Err(failure.into_error(&name)),
+                    }
+                }
             }
             let (inode, omitted) = InodeAttributes::of_status(&status, features);
             let mut root = RootObject {
                 inode,
                 ..RootObject::default()
             };
-            let left_out = self
-                .reader
-                .read_root(&entry, &mut opened, &mut root)
-                .map_err(|failure| failure.into_error(&name))?;
+            let left_out = loop {
+                match self.reader.read_root(&entry, &mut opened, &mut root, available) {
+                    Ok(left_out) => break left_out,
+                    Err(Failure::Unavailable(feature, why))
+                        if available && why.is_of_file_system() && self.reader.drop_feature(feature) => {}
+                    Err(failure) => return Err(failure.into_error(&name)),
+                }
+            };
             (Object::Root(Box::new(root)), omitted + left_out)
         } else {
             let (mut object, omitted) = FileObject::of_status(name, &status, features)?;
-            let names = self
-                .reader
-                .read(&entry, place, &mut opened, &mut object)
-                .map_err(|failure| failure.into_error(object.name()))?;
+            let names = loop {
+                match self.reader.read(&entry, place, &mut opened, &mut object) {
+                    Ok(names) => break names,
+                    Err(Failure::Unavailable(feature, why))
+                        if available && why.is_of_file_system() && self.reader.drop_feature(feature) => {}
+                    Err(failure) if left_out(&failure) => return Ok(None),
+                    Err(failure) => return Err(failure.into_error(object.name())),
+                }
+            };
             // The size of a symbolic link is the length of its target, as
             // for systemd-manifest, which knows it once it read the
             // target.
@@ -713,12 +852,22 @@ impl Walker {
             }
             (Object::File(Box::new(object)), omitted + names)
         };
+        let mut omitted = omitted;
         let hash = if hashed {
             let hash = match opened.take() {
                 Some(readable) => DataHash::of(&entry, readable),
                 None => DataHash::start(&entry),
             };
-            Some(hash.map_err(|failure| failure.into_error(object.name()))?)
+            match hash {
+                Ok(hash) => Some(hash),
+                // A graceful walk lists a file whose data it may not read
+                // without the hash of its data.
+                Err(failure) if left_out(&failure) => {
+                    omitted += u64::from(features.contains(Features::SHA256));
+                    None
+                }
+                Err(failure) => return Err(failure.into_error(object.name())),
+            }
         } else {
             None
         };
@@ -728,7 +877,7 @@ impl Walker {
         // attributes and the identity of the file system through the file
         // opened for reading, or the extended attributes.
         let check = hash.is_none() && !matches!(then, Then::Descend) && (opened.is_some() || xattrs);
-        Ok(Box::new(Reading {
+        Ok(Some(Box::new(Reading {
             entry,
             object,
             opened,
@@ -738,7 +887,7 @@ impl Walker {
             check,
             omitted,
             then,
-        }))
+        })))
     }
 
     /// Goes on reading the entry of `reading`: hashes a part of its data,
@@ -753,17 +902,28 @@ impl Walker {
         if let Some(hash) = reading.hash.take() {
             let size = reading.entry.status().size;
             let budget = *left;
-            let read = hash
-                .read(self.buffer(), budget)
-                .map_err(|failure| failure.into_error(reading.object.name()))?;
+            let read = match hash.read(self.buffer(), budget) {
+                Ok(ControlFlow::Continue(hash)) => ControlFlow::Continue(hash),
+                Ok(ControlFlow::Break(data)) => ControlFlow::Break(Some(data)),
+                // As for data the walk may not open, see Walker::reading().
+                // Its status is compared once more, as for a file of which
+                // more than that was read.
+                Err(failure) if failure.is_denied() && task.flags.contains(AddFlags::GRACEFUL) => {
+                    reading.omitted += u64::from(self.features.contains(Features::SHA256));
+                    reading.check = true;
+                    ControlFlow::Break(None)
+                }
+                Err(failure) => return Err(failure.into_error(reading.object.name())),
+            };
             match read {
+                ControlFlow::Break(None) => {}
                 ControlFlow::Continue(hash) => {
                     reading.hashed += budget;
                     reading.hash = Some(hash);
                     *left = 0;
                     return Ok(Next::Read(reading));
                 }
-                ControlFlow::Break(data) => {
+                ControlFlow::Break(Some(data)) => {
                     *left = left.saturating_sub(size.saturating_sub(reading.hashed).max(TURN));
                     reading.data = Some(data);
                     if let Object::File(object) = &mut reading.object {
@@ -962,7 +1122,7 @@ mod tests {
     use super::*;
     use crate::listing::Totals;
     use crate::scratch::Scratch;
-    use crate::sys::ScratchFile;
+    use crate::sys::{FsLabel, ScratchFile};
     use crate::testing::{self, read_whole, write_whole, TempDir, Whole};
     use crate::tree::{DeviceNumber, Identity, Timestamp};
     use crate::{Mode, Order};
@@ -1278,6 +1438,183 @@ mod tests {
         assert_eq!(e.raw_name(), Some(OsStr::new(&component)));
         let (whole, _, omitted) = walked(&tmp.0, Features::NONE, AddFlags::GRACEFUL).unwrap();
         assert_eq!((whole.objects.len(), omitted.entries), (fits, 1));
+    }
+
+    /// What a walk may not read: a directory that may not be opened, one
+    /// that may be searched but not listed, and a regular file that may not
+    /// be opened. Without [`AddFlags::GRACEFUL`] each fails the walk with
+    /// EACCES. With it a directory is left out with everything in it, as
+    /// one entry, and the file is listed without the hash of its data, as
+    /// one field, unless the manifest records what is read through the open
+    /// file: its extended attributes or an inode flag. Then it is left out,
+    /// as its object would say that it has none, or that the flag is
+    /// cleared. A feature the temporary directory has not skips its case,
+    /// and the test is skipped where the tests may read any file.
+    #[test]
+    fn what_a_walk_may_not_read() {
+        let cases = [
+            (true, 0o000, Features::DEFAULT, false, (1, 0)),
+            (true, 0o311, Features::DEFAULT, false, (1, 0)),
+            (false, 0o000, Features::DEFAULT, true, (0, 1)),
+            (false, 0o000, Features::DEFAULT | Features::USER_XATTR, false, (1, 0)),
+            (
+                false,
+                0o000,
+                Features::DEFAULT | Features::FLAG_IMMUTABLE,
+                false,
+                (1, 0),
+            ),
+        ];
+        for (i, (directory, mode, features, kept, left_out)) in cases.into_iter().enumerate() {
+            let tmp = TempDir::new(&format!("walk-denied-{}", i));
+            let dir = &tmp.0;
+            fs::write(dir.join("plain"), b"data").unwrap();
+            let denied = dir.join("denied");
+            if directory {
+                fs::create_dir(&denied).unwrap();
+                fs::write(denied.join("file"), b"").unwrap();
+            } else {
+                fs::write(&denied, b"data").unwrap();
+            }
+            fs::set_permissions(&denied, fs::Permissions::from_mode(mode)).unwrap();
+            let readable = match directory {
+                true => fs::read_dir(&denied).is_ok(),
+                false => File::open(&denied).is_ok(),
+            };
+            let walks = (!readable).then(|| {
+                (
+                    walked(dir, features, AddFlags::NONE),
+                    walked(dir, features, AddFlags::GRACEFUL),
+                )
+            });
+            fs::set_permissions(&denied, fs::Permissions::from_mode(0o755)).unwrap();
+            let Some((strict, graceful)) = walks else {
+                eprintln!("skipping: the tests may read any file");
+                return;
+            };
+            match &graceful {
+                Err(e) if e.kind() == ErrorKind::Tree(TreeProblem::FeatureUnavailable) => {
+                    eprintln!("skipping {:?}: {}", features, e);
+                    continue;
+                }
+                _ => {}
+            }
+            let e = strict.unwrap_err();
+            assert_eq!(
+                (e.io_error().map(io::Error::kind), e.name()),
+                (Some(io::ErrorKind::PermissionDenied), Some("denied")),
+                "{:?}: {}",
+                features,
+                e
+            );
+            let (whole, _, omitted) = graceful.unwrap();
+            let listed = if kept { vec!["denied", "plain"] } else { vec!["plain"] };
+            assert_eq!(names(&whole), listed, "{:?}", features);
+            assert_eq!((omitted.entries, omitted.fields), left_out, "{:?}", features);
+            assert!(object(&whole, "plain").sha256().is_some());
+            if kept {
+                assert_eq!(object(&whole, "denied").sha256(), None);
+                assert_eq!(object(&whole, "denied").size(), Some(4));
+            }
+        }
+    }
+
+    /// A file with an extended attribute whose name a manifest can't hold
+    /// fails a walk that records extended attributes, as a manifest lists
+    /// all of them or none, and a graceful walk leaves it out, as one
+    /// entry. It is skipped where the temporary directory takes no such
+    /// name.
+    #[test]
+    fn extended_attribute_names_a_manifest_cannot_hold() {
+        let tmp = TempDir::new("walk-xattr-names");
+        let dir = &tmp.0;
+        fs::write(dir.join("plain"), b"").unwrap();
+        fs::write(dir.join("odd"), b"").unwrap();
+        let set = rustix::fs::setxattr(dir.join("odd"), c"user.\xff", b"", XattrFlags::empty());
+        if let Err(e) = set {
+            eprintln!("skipping: the temporary directory takes no such name: {}", e);
+            return;
+        }
+        let features = Features::DEFAULT | Features::USER_XATTR;
+        let e = walked(dir, features, AddFlags::NONE).unwrap_err();
+        assert_eq!(
+            (e.kind(), e.name(), e.feature()),
+            (
+                ErrorKind::Tree(TreeProblem::FeatureUnavailable),
+                Some("odd"),
+                Some(Features::USER_XATTR)
+            ),
+            "{}",
+            e
+        );
+        let (whole, _, omitted) = walked(dir, features, AddFlags::GRACEFUL).unwrap();
+        assert_eq!(names(&whole), ["plain"]);
+        assert_eq!((omitted.entries, omitted.fields), (1, 0));
+        // It is about the file, not about what its file system provides:
+        // nothing is dropped for it.
+        let available = AddFlags::AVAILABLE_FEATURES;
+        let e = walked(dir, features, available).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureUnavailable), "{}", e);
+        let (whole, _, omitted) = walked(dir, features, available | AddFlags::GRACEFUL).unwrap();
+        assert_eq!(names(&whole), ["plain"]);
+        assert_eq!((omitted.entries, omitted.features), (1, Features::NONE));
+        assert_eq!(whole.root.recorded_features(), features);
+    }
+
+    /// What the file system of the temporary directory can't provide fails
+    /// a walk, and is dropped from the whole manifest with
+    /// [`AddFlags::AVAILABLE_FEATURES`]: the DOS attributes of a file system
+    /// that is not FAT, every one that was asked for, and its label where it
+    /// can't tell it. The volume serial number it has none of is an answer,
+    /// and stays declared.
+    /// The manifest declares none of them, and no file object has their
+    /// fields, not even one a caller adds after the walk. Nothing that was
+    /// dropped counts as a field left out, and what the file system
+    /// provides stays. It is skipped where the temporary directory is on
+    /// FAT.
+    #[test]
+    fn available_features() {
+        let tmp = TempDir::new("walk-available");
+        let dir = &tmp.0;
+        fs::create_dir(dir.join("dir")).unwrap();
+        fs::write(dir.join("dir/file"), b"data").unwrap();
+        let asked = Entry::of(open_path(dir).as_fd()).unwrap().reopen(None).unwrap();
+        if asked.dos_attributes().unwrap().is_some() {
+            eprintln!("skipping: the temporary directory is on FAT");
+            return;
+        }
+        let labelled = matches!(asked.fs_label().unwrap(), Some(FsLabel::Label(_) | FsLabel::Empty));
+        let dos = Features::FLAG_HIDDEN | Features::FLAG_ARCHIVE;
+        let features = Features::DEFAULT | dos | Features::FAT_SERIAL | Features::FS_LABEL;
+        let e = walked(dir, features, AddFlags::NONE).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureUnavailable), "{}", e);
+        let mut build = Build::new(features);
+        build
+            .add_all(open_path(dir).as_fd(), AddFlags::AVAILABLE_FEATURES)
+            .unwrap();
+        let mut given = FileObject::new(testing::name("given"));
+        given.set_flag_hidden(Some(true));
+        build.run(Add::Object(&given)).unwrap();
+        let (whole, _, omitted) = build.finish().unwrap();
+        // A file system that is not FAT has no volume serial number, which
+        // is an answer: the feature stays declared, and the root has none.
+        let mut dropped = dos;
+        if !labelled {
+            dropped |= Features::FS_LABEL;
+        }
+        assert_eq!((omitted.features, omitted.fields), (dropped, 0));
+        assert_eq!(whole.root.recorded_features(), features.without(dropped));
+        assert!(whole.root.recorded_features().contains(Features::FAT_SERIAL));
+        assert_eq!(whole.root.file_system().fat_serial(), None);
+        assert_eq!(names(&whole), ["dir", "dir/file", "given"]);
+        for object in &whole.objects {
+            assert_eq!(object.stated_features() & dropped, Features::NONE, "{:?}", object);
+        }
+        assert!(object(&whole, "dir/file").sha256().is_some());
+        // Without what it can't provide nothing is dropped.
+        let (whole, _, omitted) = walked(dir, Features::DEFAULT, AddFlags::AVAILABLE_FEATURES).unwrap();
+        assert_eq!(omitted.features, Features::NONE);
+        assert_eq!(whole.root.recorded_features(), Features::DEFAULT);
     }
 
     /// The status of a file that a test makes up, with the owner `uid` and
@@ -2189,7 +2526,8 @@ mod tests {
     /// statx() says of it, and nothing is mounted on it: where a walk comes
     /// to it, and where it is the directory a walk starts at, whether mount
     /// points are crossed or not. What is read from the open file can't be
-    /// read of it.
+    /// read of it, which fails the walk, and a graceful walk leaves it out,
+    /// unless it is the root of the walk, which is never left out.
     ///
     /// Only root can make an automount point, so the test takes one that is
     /// there: `UAPI16_TEST_AUTOMOUNT` names a directory that is one and
@@ -2232,25 +2570,60 @@ mod tests {
             assert_eq!(whole.root.inode().mode(), Some(mode));
         }
         // The inode flags are read from the open file, which there is none
-        // of.
-        let e = walked(point, Features::DEFAULT | Features::FLAG_NO_DUMP, AddFlags::NONE).unwrap_err();
+        // of. Where a walk comes to it, a graceful walk leaves it out.
+        let flagged = Features::DEFAULT | Features::FLAG_NO_DUMP;
+        let e = walked(point.parent().unwrap(), flagged, AddFlags::NONE).unwrap_err();
         assert_eq!(
             (e.kind(), e.name(), e.feature()),
             (
                 ErrorKind::Tree(TreeProblem::FeatureUnavailable),
-                Some(""),
+                Some(name),
                 Some(Features::FLAG_NO_DUMP)
             ),
             "{}",
             e
         );
+        match walked(point.parent().unwrap(), flagged, AddFlags::GRACEFUL) {
+            Ok((whole, _, omitted)) => {
+                assert!(!names(&whole).contains(&name));
+                assert!(omitted.entries >= 1);
+            }
+            // Its directory can have more files that a graceful walk can't
+            // list, whose inode flags can't be read.
+            Err(e) => assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureUnavailable), "{}", e),
+        }
+        // Nor is anything dropped for it, also not at the root.
+        let available = AddFlags::AVAILABLE_FEATURES;
+        let e = walked(point.parent().unwrap(), flagged, available).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureUnavailable), "{}", e);
+        for flags in [
+            AddFlags::NONE,
+            AddFlags::GRACEFUL,
+            available,
+            available | AddFlags::GRACEFUL,
+        ] {
+            let e = walked(point, flagged, flags).unwrap_err();
+            assert_eq!(
+                (e.kind(), e.name(), e.feature()),
+                (
+                    ErrorKind::Tree(TreeProblem::FeatureUnavailable),
+                    Some(""),
+                    Some(Features::FLAG_NO_DUMP)
+                ),
+                "{}",
+                e
+            );
+        }
         // The UUID and the volume serial number of the file system are
         // read from the open file as well, and are left out and counted as
         // where a file system has none.
         let identified = Features::MODE | Features::FS_UUID | Features::FAT_SERIAL;
-        let (whole, _, omitted) = walked(point, identified, AddFlags::NONE).unwrap();
-        assert!(whole.root.file_system().is_empty());
-        assert_eq!(omitted.fields, 2);
+        for flags in [AddFlags::NONE, AddFlags::AVAILABLE_FEATURES] {
+            let (whole, _, omitted) = walked(point, identified, flags).unwrap();
+            assert!(whole.root.file_system().is_empty());
+            assert_eq!((omitted.fields, omitted.features), (2, Features::NONE));
+            assert_eq!(whole.root.recorded_features(), identified);
+        }
         assert!(entry().is_automount(), "something was mounted on {}", point.display());
     }
 

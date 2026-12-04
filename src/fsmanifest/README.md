@@ -29,11 +29,16 @@ The manifest records the default features of the specification.
 ones. The `gpt-*` ones are for manifests of partitions, and generate
 refuses them for a tree. `--cross-mounts` walks into mount points.
 Without it a directory that is a mount point is recorded as an empty
-directory. `--graceful` leaves out files whose names a manifest can't
-hold, a directory with everything below it, instead of failing. A field
-that has no value a manifest can hold is left out as well, such as a
-modification time before 1970. generate says on standard error how many
-files and fields it left out.
+directory. `--graceful` leaves out files that a manifest can't hold as
+they are, such as one whose name it can't hold, and files that may not
+be read, a directory with everything below it, instead of failing, and
+records a file whose data may not be read without its hash.
+`--available-features` records only the features that the file systems
+provide, and leaves out a feature that one of them can't provide for all
+files instead of failing, such as the DOS attributes of a file system
+that is not FAT. A field that has no value a manifest can hold is left
+out as well, such as a modification time before 1970. generate says on
+standard error how many files and fields and which features it left out.
 
 `fsmanifest check` checks a manifest, in a file or on standard input
 with `-`:

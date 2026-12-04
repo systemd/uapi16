@@ -1203,7 +1203,7 @@ static void test_options(void) {
 }
 
 static void test_misuse(void) {
-        static const uint64_t no_flags[] = { UINT64_C(1) << 2, UINT64_C(1) << 3, UINT64_C(1) << 63,
+        static const uint64_t no_flags[] = { UINT64_C(1) << 3, UINT64_C(1) << 4, UINT64_C(1) << 63,
                                              UINT64_MAX };
         static const uapi16_add_flags_t both = UAPI16_ADD_CROSS_MOUNTS | UAPI16_ADD_GRACEFUL;
         static const int no_descriptors[] = { -1, AT_FDCWD, INT_MIN };
@@ -2007,6 +2007,124 @@ static void check_unwritable(int tree, const char *in, const char *raw, int erro
         check(size_of(fd) > 0);
 }
 
+/*
+ * What a walk may not read: a directory that may not be opened, one that
+ * may be searched but not listed, and a regular file that may not be
+ * opened. Without UAPI16_ADD_GRACEFUL each fails the walk with EACCES. With
+ * it a directory is left out with everything in it, as one entry, and the
+ * file is listed without the hash of its data, as one field, unless the
+ * manifest records what is read through the open file: its extended
+ * attributes or an inode flag. Then it is left out, as its object would
+ * say that it has none, or that the flag is cleared. A feature the
+ * temporary directory has not skips its case. Nothing stops root.
+ */
+static void test_graceful_permissions(void) {
+        static const struct {
+                bool directory;
+                mode_t mode;
+                uapi16_feature_t feature;
+                bool kept;
+                uint64_t entries, fields;
+        } cases[] = {
+                { true, 0000, UAPI16_FEATURE_NONE, false, 1, 0 },
+                { true, 0311, UAPI16_FEATURE_NONE, false, 1, 0 },
+                { false, 0000, UAPI16_FEATURE_NONE, true, 0, 1 },
+                { false, 0000, UAPI16_FEATURE_USER_XATTR, false, 1, 0 },
+                { false, 0000, UAPI16_FEATURE_FLAG_IMMUTABLE, false, 1, 0 },
+        };
+
+        if (geteuid() == 0) {
+                fprintf(stderr, "skipping files a walk may not read: nothing stops root\n");
+                return;
+        }
+        for (size_t i = 0; i < ELEMENTSOF(cases); i++) {
+                _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+                _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
+                _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *denied = NULL, *plain = NULL;
+                _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+                _cleanup_(closep) int tree = -1, fd = scratch_file();
+                uapi16_sha256_digest_t hash;
+                char name[32];
+                int r;
+
+                snprintf(name, sizeof(name), "graceful-%zu", i);
+                tree = make_dir(tmp_fd, name);
+                make_file(tree, "plain", "data");
+                if (cases[i].directory) {
+                        _cleanup_(closep) int dir = make_dir(tree, "denied");
+
+                        make_file(dir, "file", "");
+                } else
+                        make_file(tree, "denied", "data");
+                if (cases[i].feature != UAPI16_FEATURE_NONE)
+                        check_eq(set_features(o, FEATURES(DEFAULT_FEATURES, cases[i].feature)), 0);
+                check_eq(fchmodat(tree, "denied", cases[i].mode, 0), 0);
+                r = uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, NULL, &e);
+                if (r == -EOPNOTSUPP) {
+                        fprintf(stderr, "skipping a file a walk may not read: %s\n", uapi16_error_message(e));
+                        check_eq(fchmodat(tree, "denied", 0755, 0), 0);
+                        continue;
+                }
+                check_error(r, e, UAPI16_ERROR_IO, EACCES, "denied", 0);
+                e = uapi16_error_free(e);
+                check_eq(size_of(fd), 0);
+                check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_GRACEFUL, &report, &e), 0);
+                check_eq(fchmodat(tree, "denied", 0755, 0), 0);
+                check_eq(entries_omitted_of(report), cases[i].entries);
+                check_eq(fields_omitted_of(report), cases[i].fields);
+                check_eq(files_of(report), cases[i].kept ? 2 : 1);
+                reader = open_reader(fd);
+                if (cases[i].kept) {
+                        denied = next_object(reader, "denied");
+                        check_eq(uapi16_file_object_sha256(denied, &hash), -ENODATA);
+                }
+                plain = next_object(reader, "plain");
+                check_eq(uapi16_file_object_sha256(plain, &hash), 0);
+                check_ends(reader);
+                check(!e);
+        }
+}
+
+/*
+ * A file with an extended attribute whose name a manifest can't hold fails
+ * a walk that records extended attributes, as a manifest lists all of them
+ * or none, and UAPI16_ADD_GRACEFUL leaves it out, as one entry. It is
+ * skipped where the temporary directory takes no such name.
+ */
+static void test_graceful_xattr_names(void) {
+        _cleanup_(closep) int tree = make_dir(tmp_fd, "graceful-xattr-names"), fd = scratch_file();
+        _cleanup_(closep) int odd = -1;
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *plain = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        int r;
+
+        make_file(tree, "plain", "");
+        make_file(tree, "odd", "");
+        odd = openat(tree, "odd", O_RDONLY | O_CLOEXEC);
+        check(odd >= 0);
+        if (fsetxattr(odd, "user.\xff", "", 0, 0) < 0) {
+                fprintf(stderr, "skipping an attribute name a manifest can't hold: %m\n");
+                return;
+        }
+        check_eq(set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_USER_XATTR)), 0);
+        r = uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, NULL, &e);
+        check_error(r, e, UAPI16_ERROR_UNSUPPORTED, EOPNOTSUPP, "odd", CHECK_FEATURE);
+        check_eq(uapi16_error_feature(e), UAPI16_FEATURE_USER_XATTR);
+        e = uapi16_error_free(e);
+        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_GRACEFUL, &report, &e), 0);
+        check_eq(entries_omitted_of(report), 1);
+        check_eq(fields_omitted_of(report), 0);
+        check_eq(files_of(report), 1);
+        reader = open_reader(fd);
+        plain = next_object(reader, "plain");
+        check_ends(reader);
+        check(!e);
+}
+
 static void test_unwritable_names(void) {
         char component[COMPONENT_MAX + 1], deep[NAME_OF_OBJECT_MAX + 1];
         _cleanup_(closep) int control = make_dir(tmp_fd, "unwritable-control");
@@ -2311,6 +2429,26 @@ static void test_errors(void) {
                 check_error(r, e, UAPI16_ERROR_UNSUPPORTED, EOPNOTSUPP, "", CHECK_FEATURE);
                 check_eq(uapi16_error_feature(e), UAPI16_FEATURE_FLAG_HIDDEN);
                 check_eq(size_of(fd), 0);
+                e = uapi16_error_free(e);
+
+                /* Where only what the file systems provide is recorded, the
+                 * feature is dropped from the manifest instead, which does
+                 * not declare it, and the report says so. */
+                r = uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_AVAILABLE_FEATURES, &report, &e);
+                check_eq(r, 0);
+                {
+                        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = open_reader(fd);
+                        uapi16_features_t dropped = UAPI16_FEATURES_EMPTY;
+
+                        check_eq(uapi16_manifest_report_features_dropped(report, &dropped), 0);
+                        check_same_features(dropped, FEATURES(UAPI16_FEATURE_FLAG_HIDDEN));
+                        check_eq(fields_omitted_of(report), 0);
+                        check_recorded(reader, FEATURES(DEFAULT_FEATURES));
+                        check_eq(uapi16_manifest_report_features_dropped(NULL, &dropped), -EINVAL);
+                        check_eq(uapi16_manifest_report_features_dropped(report, NULL), -EINVAL);
+                }
+                report = uapi16_manifest_report_free(report);
+                empty(fd);
         }
         e = uapi16_error_free(e);
 
@@ -2341,6 +2479,29 @@ static void test_errors(void) {
                  * leaves nothing out. A UUID the kernel doesn't tell is left
                  * out: one of btrfs, or any before Linux 6.9. */
                 check_eq(fields_omitted_of(report), tells_fs_uuid(tree) ? 0 : 1);
+                report = uapi16_manifest_report_free(report);
+                empty(fd);
+
+                /* Where only what the file systems provide is recorded, a
+                 * UUID the kernel doesn't tell drops its feature instead, and
+                 * nothing counts as left out. That the file system has no
+                 * volume serial number is an answer, which keeps its feature
+                 * declared. */
+                check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_AVAILABLE_FEATURES, &report, &e), 0);
+                {
+                        _cleanup_(uapi16_reader_freep) uapi16_reader *available = open_reader(fd);
+                        uapi16_features_t dropped = UAPI16_FEATURES_EMPTY;
+                        uapi16_features_t kept = FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FAT_SERIAL);
+                        bool unknown_uuid = !tells_fs_uuid(tree);
+
+                        check_eq(uapi16_manifest_report_features_dropped(report, &dropped), 0);
+                        check_eq(uapi16_features_has(&dropped, UAPI16_FEATURE_FS_UUID), unknown_uuid);
+                        check(!uapi16_features_has(&dropped, UAPI16_FEATURE_FAT_SERIAL));
+                        check_eq(fields_omitted_of(report), 0);
+                        if (!unknown_uuid)
+                                check_eq(uapi16_features_add(&kept, UAPI16_FEATURE_FS_UUID), 0);
+                        check_recorded(available, kept);
+                }
         }
         report = uapi16_manifest_report_free(report);
         empty(fd);
@@ -2766,6 +2927,30 @@ static void test_fat(void) {
         root = root_of(reader);
         check_eq(uapi16_file_object_fat_serial(root, &serial), 0);
         check_eq(uapi16_file_object_fs_uuid(root, &uuid), -ENODATA);
+        reader = uapi16_reader_free(reader);
+        report = uapi16_manifest_report_free(report);
+        empty(fd);
+
+        /* Where only what the file system provides is recorded, FAT keeps
+         * its DOS attributes and its volume serial number, and that it has
+         * no UUID is an answer, which keeps the feature declared: nothing is
+         * dropped. */
+        check_eq(set_features(o, FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_FS_UUID, UAPI16_FEATURE_FAT_SERIAL,
+                                          UAPI16_FEATURE_FLAG_HIDDEN, UAPI16_FEATURE_FLAG_ARCHIVE)),
+                 0);
+        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_AVAILABLE_FEATURES, &report, &e), 0);
+        {
+                uapi16_features_t dropped = UAPI16_FEATURES_EMPTY;
+
+                check_eq(uapi16_manifest_report_features_dropped(report, &dropped), 0);
+                check_same_features(dropped, features_none());
+        }
+        check_eq(fields_omitted_of(report), 0);
+        reader = open_reader(fd);
+        check_recorded(reader, FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_FS_UUID, UAPI16_FEATURE_FAT_SERIAL,
+                                        UAPI16_FEATURE_FLAG_HIDDEN, UAPI16_FEATURE_FLAG_ARCHIVE));
+        check_eq(uapi16_file_object_fat_serial(root_of(reader), &serial), 0);
+        check_eq(uapi16_file_object_fs_uuid(root_of(reader), &uuid), -ENODATA);
 
         /* FAT has no O_TMPFILE, so a new file is in its directory under a
          * temporary name until its manifest is complete. A child that
@@ -13292,6 +13477,7 @@ static void test_numbers(void) {
         check_eq(UAPI16_ADD_NONE, 0);
         check_eq(UAPI16_ADD_CROSS_MOUNTS, 1 << 0);
         check_eq(UAPI16_ADD_GRACEFUL, 1 << 1);
+        check_eq(UAPI16_ADD_AVAILABLE_FEATURES, 1 << 2);
 
         /* uapi16_error_kind_t: 1 to 21, without 15 to 18, which were kinds
          * of errors of the data of files and are no others. */
@@ -13551,6 +13737,8 @@ int main(int argc, char *argv[]) {
                 { "error messages", test_error_messages },
                 { "names", test_names },
                 { "unwritable names", test_unwritable_names },
+                { "graceful permissions", test_graceful_permissions },
+                { "graceful xattr names", test_graceful_xattr_names },
                 { "changes", test_changes },
                 { "errors", test_errors },
                 { "too large", test_too_large },

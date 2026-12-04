@@ -3080,7 +3080,6 @@ impl RootObject {
 
     /// Takes away `field`, one of [`RootObject::FEATURE_FIELDS`], as its
     /// setter does with None.
-    #[cfg(feature = "capi")]
     fn take_feature_field(&mut self, field: Field) {
         match field {
             Field::FatSerial => self.file_system.set_fat_serial(None),
@@ -3094,8 +3093,8 @@ impl RootObject {
     /// Takes away the fields of every feature that is not in `features`,
     /// those of the inode attributes among them, as
     /// [`FileObject::retain_features`] does for a file object. The C API
-    /// has one function for the two.
-    #[cfg(feature = "capi")]
+    /// has one function for the two, and a listing takes away what a walk
+    /// dropped.
     pub(crate) fn retain_features(&mut self, features: Features) {
         for (field, feature) in RootObject::FEATURE_FIELDS {
             if !features.contains(feature) {

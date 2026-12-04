@@ -53,7 +53,8 @@ _fsmanifest() {
       _arguments -S \
         '--features=[Record the features of LIST]:LIST:_fsmanifest_features' \
         '--cross-mounts[Walk into mount points]' \
-        "--graceful[Leave out files whose names a manifest can't hold]" \
+        "--graceful[Leave out files that a manifest can't hold or that may not be read]" \
+        '--available-features[Record only the features that the file systems provide]' \
         '(- *)'{-h,--help}'[Show this help]' \
         '1:DIR:_files -/' \
         '2:MANIFEST:_files' && ret=0

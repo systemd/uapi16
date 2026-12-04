@@ -89,7 +89,8 @@ complete -c fsmanifest -n __fsmanifest_command_next -l version -d 'Show the vers
 
 complete -c fsmanifest -n '__fsmanifest_command generate' -l features -x -a '(__fsmanifest_features)' -d 'Record the features of LIST'
 complete -c fsmanifest -n '__fsmanifest_command generate' -l cross-mounts -d 'Walk into mount points'
-complete -c fsmanifest -n '__fsmanifest_command generate' -l graceful -d "Leave out files whose names a manifest can't hold"
+complete -c fsmanifest -n '__fsmanifest_command generate' -l graceful -d "Leave out files that a manifest can't hold or that may not be read"
+complete -c fsmanifest -n '__fsmanifest_command generate' -l available-features -d 'Record only the features that the file systems provide'
 complete -c fsmanifest -n '__fsmanifest_command generate' -s h -l help -d 'Show this help'
 complete -c fsmanifest -n '__fsmanifest_argument generate 1' -a '(__fish_complete_directories)'
 complete -c fsmanifest -n '__fsmanifest_argument generate 2' -F

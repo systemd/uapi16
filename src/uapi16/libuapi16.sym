@@ -131,6 +131,7 @@ global:
         uapi16_manifest_report_bytes;
         uapi16_manifest_report_entries_omitted;
         uapi16_manifest_report_fields_omitted;
+        uapi16_manifest_report_features_dropped;
         uapi16_reader_root;
         uapi16_reader_order;
         uapi16_signature_mechanism;

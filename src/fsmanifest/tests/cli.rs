@@ -495,14 +495,38 @@ fn generate_leaves_out_what_a_manifest_cannot_hold() {
     // With --graceful they are left out, the directory with what is below
     // it as one.
     let written = Run::of(&["generate", "--graceful", &tree, &out])
-        .output_with("left out 2 files whose names a manifest can't hold");
+        .output_with("left out 2 files that a manifest can't hold or that may not be read");
     assert_eq!(written, b"");
     let manifest = Manifest::read(&fs::read(&out).unwrap());
     assert_eq!(manifest.names(), ["dir", "dir/hard", "dir/inner", "file", "link"]);
     fs::remove_file(&not_utf8).unwrap();
-    let written =
-        Run::of(&["generate", "--graceful", &tree]).output_with("left out 1 file whose name a manifest can't hold");
+    let written = Run::of(&["generate", "--graceful", &tree])
+        .output_with("left out 1 file that a manifest can't hold or that may not be read");
     assert_eq!(written, fs::read(&out).unwrap());
+}
+
+#[test]
+fn generate_records_what_the_file_systems_provide() {
+    let tmp = TempDir::new("available");
+    let tree = tmp.tree();
+    // A DOS attribute is none that a file system that is not FAT provides.
+    let asked = "--features=default,flag-hidden,flag-archive";
+    let run = Run::of(&["generate", asked, &tree]);
+    if run.status == SUCCESS {
+        eprintln!("skipping: the temporary directory is on FAT");
+        return;
+    }
+    let said = run.failure();
+    assert!(said.contains("'flag-archive' cannot be read"), "{}", said);
+    // With --available-features both are left out, for all files.
+    let written = Run::of(&["generate", asked, "--available-features", &tree])
+        .output_with("left out the features flag-archive,flag-hidden, which a file system can't provide");
+    let manifest = Manifest::read(&written);
+    assert_eq!(manifest.root.recorded_features(), Features::DEFAULT);
+    assert_eq!(manifest.names(), ["dir", "dir/hard", "dir/inner", "file", "link"]);
+    // What the file systems provide leaves nothing out.
+    let written = Run::of(&["generate", "--available-features", &tree]).output();
+    assert_eq!(written, Run::of(&["generate", &tree]).output());
 }
 
 #[test]
@@ -514,14 +538,14 @@ fn generate_says_how_many_fields_it_left_out() {
     file.set_modified(UNIX_EPOCH - Duration::from_secs(1)).unwrap();
     // The file has two names, and neither of its file objects has the time.
     let written = Run::of(&["generate", "--features=default,mtime", &tree])
-        .output_with("left out 2 fields that have no value a manifest can hold");
+        .output_with("left out 2 fields that have no value a manifest can hold or that may not be read");
     let manifest = Manifest::read(&written);
     assert_eq!(manifest.file("file").inode().mtime_nsec(), None);
     assert_eq!(manifest.file("dir/hard").inode().mtime_nsec(), None);
     assert!(manifest.file("dir/inner").inode().mtime_nsec().is_some());
     fs::remove_file(Path::new(&tree).join("dir/hard")).unwrap();
     Run::of(&["generate", "--features=default,mtime", &tree])
-        .output_with("left out 1 field that has no value a manifest can hold");
+        .output_with("left out 1 field that has no value a manifest can hold or that may not be read");
     // A manifest that does not record the time leaves nothing out.
     assert_eq!(Run::of(&["generate", &tree]).manifest().names().len(), 4);
 }

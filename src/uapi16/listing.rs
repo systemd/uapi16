@@ -519,9 +519,18 @@ impl Listing {
     /// is never more than it holds there. Nothing is closed either: the
     /// scratch space goes on to the [`Writing`], with the files of the
     /// manifest's own.
-    pub(crate) fn finish(self) -> Writing {
+    ///
+    /// The manifest does not record the features `dropped`, which a file
+    /// system can't provide, see [`AddFlags::AVAILABLE_FEATURES`]: it does
+    /// not declare them, and their fields are taken away from every file
+    /// object as it is written, the root's among them, also from those
+    /// that were added before they were dropped and from those of a caller.
+    ///
+    /// [`AddFlags::AVAILABLE_FEATURES`]: crate::AddFlags::AVAILABLE_FEATURES
+    pub(crate) fn finish(self, dropped: Features) -> Writing {
         Writing {
-            features: self.features,
+            features: self.features.without(dropped),
+            dropped,
             order: self.order,
             links: self.links,
             merge: self.sorter.finish(),
@@ -541,7 +550,11 @@ impl Listing {
 /// module.
 #[derive(Debug)]
 pub(crate) struct Writing {
+    /// The features the manifest records.
     features: Features,
+    /// Those that were asked for and dropped, whose fields file objects
+    /// may have still, see [`Listing::finish`].
+    dropped: Features,
     order: Order,
     links: HardlinkTable,
     merge: Merge,
@@ -691,7 +704,10 @@ impl Writing {
         file_system: FileSystemIdentity,
         text: &mut String,
     ) -> Result<&mut Encoder, Error> {
-        let root = RootObject::listed(inode, file_system, self.features, self.order);
+        let mut root = RootObject::listed(inode, file_system, self.features, self.order);
+        if self.dropped != Features::NONE {
+            root.retain_features(Features::ALL.without(self.dropped));
+        }
         let encoder = Encoder::begin(&root, text)?;
         self.totals.directories += 1;
         Ok(self.encoder.insert(encoder))
@@ -740,8 +756,12 @@ impl Writing {
         Ok(Some(parent))
     }
 
-    /// Appends the record of `object`, whose directory went out.
-    fn put(&mut self, object: FileObject, text: &mut String) -> Result<(), Error> {
+    /// Appends the record of `object`, whose directory went out, without
+    /// the fields of a feature that was dropped.
+    fn put(&mut self, mut object: FileObject, text: &mut String) -> Result<(), Error> {
+        if self.dropped != Features::NONE {
+            object.retain_features(Features::ALL.without(self.dropped));
+        }
         self.encoder(text)?.file(&object, text)?;
         match object.inode_type() {
             InodeType::Regular => self.totals.files += 1,
@@ -880,7 +900,7 @@ mod tests {
     /// it took and with how many records the step appended that appended
     /// the most.
     fn write(listing: Listing, budget: u64) -> Result<(String, Totals, u64, usize), Error> {
-        let mut writing = listing.finish();
+        let mut writing = listing.finish(Features::NONE);
         let (mut text, mut steps, mut most) = (String::new(), 0, 0);
         loop {
             steps += 1;
@@ -1220,7 +1240,7 @@ mod tests {
             // runs, two of which it merges at a time, are three passes.
             // The smallest budget moves one record in a step, and each of
             // the last two passes moves all that are in a run.
-            let mut writing = added().finish();
+            let mut writing = added().finish(Features::NONE);
             let mut before = 0u64;
             while !writing.merge.prepare(budget).unwrap() {
                 before += 1;
@@ -1249,7 +1269,7 @@ mod tests {
         // Without a budget nothing happens, and after the end nothing can.
         let mut listing = listing(Features::DEFAULT, Memory::All, &tmp);
         add(&mut listing, &adds[0]).unwrap();
-        let mut writing = listing.finish();
+        let mut writing = listing.finish(Features::NONE);
         let mut text = String::new();
         assert_eq!(writing.step(0, &mut text).unwrap(), ControlFlow::Continue(()));
         assert!(text.is_empty());
@@ -1287,7 +1307,7 @@ mod tests {
             adds.push(file(&format!("f{:05}", inode), b"x", 5000 + inode, 2));
             add(&mut listing, &adds[adds.len() - 1]).unwrap();
         }
-        let mut writing = listing.finish();
+        let mut writing = listing.finish(Features::NONE);
         let (mut text, mut steps) = (String::new(), 0);
         while text.is_empty() {
             assert_eq!(writing.step(1, &mut text).unwrap(), ControlFlow::Continue(()));
@@ -1343,7 +1363,7 @@ mod tests {
             }
             // What the table has left to do is none of this.
             while !listing.make_room(u64::MAX).unwrap() {}
-            let mut writing = listing.finish();
+            let mut writing = listing.finish(Features::NONE);
             let mut text = String::new();
             let (mut steps, mut paid) = (0, 0);
             loop {
@@ -1390,7 +1410,7 @@ mod tests {
         ] {
             add(&mut listing, &one).unwrap();
         }
-        let mut writing = listing.finish();
+        let mut writing = listing.finish(Features::NONE);
         let mut text = String::new();
         let first = loop {
             match writing.step(1, &mut text) {
@@ -1663,7 +1683,7 @@ mod tests {
         let record = |features: Features, add: &Add| {
             let mut listing = listing(features, Memory::All, &tmp);
             self::add(&mut listing, add).unwrap();
-            let mut writing = listing.finish();
+            let mut writing = listing.finish(Features::NONE);
             while !writing.merge.prepare(u64::MAX).unwrap() {}
             let (_, body) = writing.merge.next().unwrap().unwrap();
             body.to_vec()
@@ -2175,7 +2195,7 @@ mod tests {
             listing.add_walked(&object, &status, None).unwrap();
         }
         let added = started.elapsed();
-        let mut writing = listing.finish();
+        let mut writing = listing.finish(Features::NONE);
         // A megabyte of the manifest at a time, which goes nowhere.
         let (mut text, mut size, mut records) = (String::new(), 0, 0u64);
         let totals = loop {
@@ -2298,7 +2318,7 @@ mod tests {
         let listing = Listing::new(Features::DEFAULT, Order::CodePoint, scratch);
         let open = OpenFile::made_in(&tmp.0);
         assert_eq!(open.len(), 1);
-        let writing = listing.finish();
+        let writing = listing.finish(Features::NONE);
         let kept = OpenFile::made_in(&tmp.0);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].inode, open[0].inode);

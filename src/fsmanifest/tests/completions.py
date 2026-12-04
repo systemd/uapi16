@@ -64,7 +64,10 @@ def tests(names, stub, missing):
     return [
         ("fsmanifest ", {"generate", "check"}),
         ("fsmanifest -", {"-h", "--help", "--version"}),
-        ("fsmanifest generate --", {"--features", "--cross-mounts", "--graceful", "--help"}),
+        (
+            "fsmanifest generate --",
+            {"--features", "--cross-mounts", "--graceful", "--available-features", "--help"},
+        ),
         ("fsmanifest check -", {"-h", "--help"}),
         ("fsmanifest generate ", directories),
         ("fsmanifest generate my", {"my dir"}),
