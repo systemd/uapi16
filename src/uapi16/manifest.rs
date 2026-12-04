@@ -225,7 +225,8 @@ impl ManifestOptions {
     ///
     /// Where the features record [`Features::FLAG_HIDDEN`],
     /// [`Features::FLAG_SYSTEM`] or [`Features::FLAG_ARCHIVE`], a tree on a
-    /// file system without DOS attributes fails before anything is read.
+    /// file system without DOS attributes fails before anything is read,
+    /// unless `flags` has [`AddFlags::AVAILABLE_FEATURES`], which drops them.
     ///
     /// A file below `top` is listed as what it is: a regular file, a
     /// directory, a symbolic link, a device node, a FIFO or a socket.
@@ -292,6 +293,11 @@ impl ManifestOptions {
     /// A file below `top` that the walk may not open, list or read, which
     /// fails with EACCES or EPERM, is an [`Io`](ErrorKind::Io) error, unless
     /// `flags` has [`AddFlags::GRACEFUL`], which says what it leaves out.
+    ///
+    /// A feature the options ask for and that a file system of the walk
+    /// can't provide, such as the DOS attributes of a file system that is
+    /// not FAT, is [`TreeProblem::FeatureUnavailable`], unless `flags` has
+    /// [`AddFlags::AVAILABLE_FEATURES`], which drops it from the manifest.
     ///
     /// A file that changes while it is read is [`TreeProblem::Changed`],
     /// where the change shows: its size, its modification time, its change
@@ -637,7 +643,7 @@ impl<W: Write> ManifestWriter<W> {
 
 /// What a manifest lists, counted per file object: a file with three names
 /// counts three times.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ManifestReport {
     files: u64,
     directories: u64,
@@ -645,6 +651,15 @@ pub struct ManifestReport {
     bytes: u64,
     entries_omitted: u64,
     fields_omitted: u64,
+    features_dropped: Features,
+}
+
+impl Default for ManifestReport {
+    /// The report of a manifest that lists nothing, of adds that left out
+    /// nothing and dropped no feature.
+    fn default() -> ManifestReport {
+        ManifestReport::new(Totals::default(), Omitted::default())
+    }
 }
 
 impl ManifestReport {
@@ -658,6 +673,7 @@ impl ManifestReport {
             bytes: totals.bytes,
             entries_omitted: omitted.entries,
             fields_omitted: omitted.fields,
+            features_dropped: omitted.features,
         }
     }
 
@@ -704,9 +720,18 @@ impl ManifestReport {
     /// [`AddFlags::GRACEFUL`] may not read, and a UUID or a volume serial
     /// number of a file system that the kernel doesn't tell, see
     /// [`ManifestOptions`]. One that the file system doesn't have is not
-    /// counted.
+    /// counted, and neither is a field of a feature that
+    /// [`AddFlags::AVAILABLE_FEATURES`] dropped.
     pub fn fields_omitted(&self) -> u64 {
         self.fields_omitted
+    }
+
+    /// The features that were asked for and that
+    /// [`AddFlags::AVAILABLE_FEATURES`] dropped from the manifest, as a file
+    /// system of the walk can't provide them. The manifest does not declare
+    /// them, and no file object has their fields. None without the flag.
+    pub fn features_dropped(&self) -> Features {
+        self.features_dropped
     }
 }
 
@@ -1994,6 +2019,39 @@ mod tests {
                 "{}",
                 variable
             );
+            // Where only what the file systems provide is recorded, one that
+            // the kernel doesn't tell drops its feature instead, and nothing
+            // counts as left out. One the file system has none of stays
+            // declared, as that it has none is an answer.
+            let asked = Features::DEFAULT | Features::FS_UUID | Features::FAT_SERIAL;
+            options.features(asked);
+            let available = AddFlags::AVAILABLE_FEATURES;
+            let (out, report) = options.generate(Vec::new(), open_path(tree), available).unwrap();
+            let root: RootObject = read_whole(&out).unwrap().root;
+            let unknown = [
+                (kind.can_have_uuid() && told.is_none(), Features::FS_UUID),
+                (kind == FsKind::ExFat && serial.is_none(), Features::FAT_SERIAL),
+            ];
+            let dropped = unknown
+                .into_iter()
+                .filter(|&(gone, _)| gone)
+                .fold(Features::NONE, |dropped, (_, feature)| dropped | feature);
+            assert_eq!(
+                (
+                    report.features_dropped(),
+                    report.fields_omitted(),
+                    root.recorded_features()
+                ),
+                (dropped, 0, asked.without(dropped)),
+                "{}",
+                variable
+            );
+            assert_eq!(
+                (root.file_system().uuid(), root.file_system().fat_serial()),
+                (uuid, serial),
+                "{}",
+                variable
+            );
         }
     }
 
@@ -2034,6 +2092,17 @@ mod tests {
                 assert_eq!(
                     (root.file_system(), report.fields_omitted(), report.files()),
                     (&FileSystemIdentity::default(), 0, 1),
+                    "{:?}",
+                    features
+                );
+                // That it has neither is an answer, which drops nothing
+                // where only what the file system provides is recorded.
+                let available = AddFlags::AVAILABLE_FEATURES;
+                let (out, report) = options.generate(Vec::new(), open_path(&tree), available).unwrap();
+                let root: RootObject = read_whole(&out).unwrap().root;
+                assert_eq!(
+                    (report.features_dropped(), root.recorded_features(), root.file_system()),
+                    (Features::NONE, features, &FileSystemIdentity::default()),
                     "{:?}",
                     features
                 );
@@ -2220,6 +2289,27 @@ mod tests {
                 features
             );
         }
+        // Where only what the file system provides is recorded, FAT keeps
+        // its DOS attributes and its volume serial number. That it has no
+        // UUID is an answer, which keeps the feature declared, and its label
+        // goes where it can't tell it.
+        let asked = Entry::of(open_path(&tree).as_fd()).unwrap().reopen(None).unwrap();
+        let labelled = matches!(
+            asked.fs_label().unwrap(),
+            Some(crate::sys::FsLabel::Label(_) | crate::sys::FsLabel::Empty)
+        );
+        let dos = Features::FLAG_HIDDEN | Features::FLAG_SYSTEM | Features::FLAG_ARCHIVE;
+        let features = Features::DEFAULT | dos | Features::FS_UUID | Features::FAT_SERIAL | Features::FS_LABEL;
+        let mut options = ManifestOptions::new();
+        options.features(features);
+        let available = AddFlags::AVAILABLE_FEATURES;
+        let (out, report) = options.generate(Vec::new(), open_path(&tree), available).unwrap();
+        let root: RootObject = read_whole(&out).unwrap().root;
+        let dropped = if labelled { Features::NONE } else { Features::FS_LABEL };
+        assert_eq!((report.features_dropped(), report.fields_omitted()), (dropped, 0));
+        assert_eq!(root.recorded_features(), features.without(dropped));
+        assert!(root.file_system().fat_serial().is_some());
+        assert_eq!(root.file_system().uuid(), None);
         fs::remove_dir_all(&fat).unwrap();
     }
 

@@ -1203,7 +1203,7 @@ static void test_options(void) {
 }
 
 static void test_misuse(void) {
-        static const uint64_t no_flags[] = { UINT64_C(1) << 2, UINT64_C(1) << 3, UINT64_C(1) << 63,
+        static const uint64_t no_flags[] = { UINT64_C(1) << 3, UINT64_C(1) << 4, UINT64_C(1) << 63,
                                              UINT64_MAX };
         static const uapi16_add_flags_t both = UAPI16_ADD_CROSS_MOUNTS | UAPI16_ADD_GRACEFUL;
         static const int no_descriptors[] = { -1, AT_FDCWD, INT_MIN };
@@ -2429,6 +2429,26 @@ static void test_errors(void) {
                 check_error(r, e, UAPI16_ERROR_UNSUPPORTED, EOPNOTSUPP, "", CHECK_FEATURE);
                 check_eq(uapi16_error_feature(e), UAPI16_FEATURE_FLAG_HIDDEN);
                 check_eq(size_of(fd), 0);
+                e = uapi16_error_free(e);
+
+                /* Where only what the file systems provide is recorded, the
+                 * feature is dropped from the manifest instead, which does
+                 * not declare it, and the report says so. */
+                r = uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_AVAILABLE_FEATURES, &report, &e);
+                check_eq(r, 0);
+                {
+                        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = open_reader(fd);
+                        uapi16_features_t dropped = UAPI16_FEATURES_EMPTY;
+
+                        check_eq(uapi16_manifest_report_features_dropped(report, &dropped), 0);
+                        check_same_features(dropped, FEATURES(UAPI16_FEATURE_FLAG_HIDDEN));
+                        check_eq(fields_omitted_of(report), 0);
+                        check_recorded(reader, FEATURES(DEFAULT_FEATURES));
+                        check_eq(uapi16_manifest_report_features_dropped(NULL, &dropped), -EINVAL);
+                        check_eq(uapi16_manifest_report_features_dropped(report, NULL), -EINVAL);
+                }
+                report = uapi16_manifest_report_free(report);
+                empty(fd);
         }
         e = uapi16_error_free(e);
 
@@ -2459,6 +2479,29 @@ static void test_errors(void) {
                  * leaves nothing out. A UUID the kernel doesn't tell is left
                  * out: one of btrfs, or any before Linux 6.9. */
                 check_eq(fields_omitted_of(report), tells_fs_uuid(tree) ? 0 : 1);
+                report = uapi16_manifest_report_free(report);
+                empty(fd);
+
+                /* Where only what the file systems provide is recorded, a
+                 * UUID the kernel doesn't tell drops its feature instead, and
+                 * nothing counts as left out. That the file system has no
+                 * volume serial number is an answer, which keeps its feature
+                 * declared. */
+                check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_AVAILABLE_FEATURES, &report, &e), 0);
+                {
+                        _cleanup_(uapi16_reader_freep) uapi16_reader *available = open_reader(fd);
+                        uapi16_features_t dropped = UAPI16_FEATURES_EMPTY;
+                        uapi16_features_t kept = FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FAT_SERIAL);
+                        bool unknown_uuid = !tells_fs_uuid(tree);
+
+                        check_eq(uapi16_manifest_report_features_dropped(report, &dropped), 0);
+                        check_eq(uapi16_features_has(&dropped, UAPI16_FEATURE_FS_UUID), unknown_uuid);
+                        check(!uapi16_features_has(&dropped, UAPI16_FEATURE_FAT_SERIAL));
+                        check_eq(fields_omitted_of(report), 0);
+                        if (!unknown_uuid)
+                                check_eq(uapi16_features_add(&kept, UAPI16_FEATURE_FS_UUID), 0);
+                        check_recorded(available, kept);
+                }
         }
         report = uapi16_manifest_report_free(report);
         empty(fd);
@@ -2884,6 +2927,30 @@ static void test_fat(void) {
         root = root_of(reader);
         check_eq(uapi16_file_object_fat_serial(root, &serial), 0);
         check_eq(uapi16_file_object_fs_uuid(root, &uuid), -ENODATA);
+        reader = uapi16_reader_free(reader);
+        report = uapi16_manifest_report_free(report);
+        empty(fd);
+
+        /* Where only what the file system provides is recorded, FAT keeps
+         * its DOS attributes and its volume serial number, and that it has
+         * no UUID is an answer, which keeps the feature declared: nothing is
+         * dropped. */
+        check_eq(set_features(o, FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_FS_UUID, UAPI16_FEATURE_FAT_SERIAL,
+                                          UAPI16_FEATURE_FLAG_HIDDEN, UAPI16_FEATURE_FLAG_ARCHIVE)),
+                 0);
+        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_AVAILABLE_FEATURES, &report, &e), 0);
+        {
+                uapi16_features_t dropped = UAPI16_FEATURES_EMPTY;
+
+                check_eq(uapi16_manifest_report_features_dropped(report, &dropped), 0);
+                check_same_features(dropped, features_none());
+        }
+        check_eq(fields_omitted_of(report), 0);
+        reader = open_reader(fd);
+        check_recorded(reader, FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_FS_UUID, UAPI16_FEATURE_FAT_SERIAL,
+                                        UAPI16_FEATURE_FLAG_HIDDEN, UAPI16_FEATURE_FLAG_ARCHIVE));
+        check_eq(uapi16_file_object_fat_serial(root_of(reader), &serial), 0);
+        check_eq(uapi16_file_object_fs_uuid(root_of(reader), &uuid), -ENODATA);
 
         /* FAT has no O_TMPFILE, so a new file is in its directory under a
          * temporary name until its manifest is complete. A child that
@@ -13410,6 +13477,7 @@ static void test_numbers(void) {
         check_eq(UAPI16_ADD_NONE, 0);
         check_eq(UAPI16_ADD_CROSS_MOUNTS, 1 << 0);
         check_eq(UAPI16_ADD_GRACEFUL, 1 << 1);
+        check_eq(UAPI16_ADD_AVAILABLE_FEATURES, 1 << 2);
 
         /* uapi16_error_kind_t: 1 to 21, without 15 to 18, which were kinds
          * of errors of the data of files and are no others. */

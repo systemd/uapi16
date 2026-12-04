@@ -284,6 +284,17 @@ pub(crate) enum Unreadable {
     Automount,
 }
 
+impl Unreadable {
+    /// Whether it is that the file system can't provide the feature: it
+    /// has none of it, /proc is not mounted to read it through, or it can't
+    /// tell the label of its root, or a manifest can't hold it. The other
+    /// reasons are that a manifest can't hold the one file as it is, see
+    /// [`Failure::is_unwritable`].
+    pub(crate) fn is_of_file_system(self) -> bool {
+        !matches!(self, Unreadable::XattrName | Unreadable::Automount)
+    }
+}
+
 impl fmt::Display for Unreadable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

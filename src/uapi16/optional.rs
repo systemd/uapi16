@@ -131,6 +131,9 @@ pub(crate) struct FeatureReader {
     /// file systems that were asked so far. A file system is a device as
     /// one mount shows it.
     dos_attributes: Cache<(MountId, DeviceNumber), bool>,
+    /// The features it no longer reads, as a file system can't provide
+    /// them, see [`FeatureReader::drop_feature`].
+    dropped: Features,
 }
 
 impl FeatureReader {
@@ -149,7 +152,40 @@ impl FeatureReader {
             names: OwnerNames::new(),
             xattrs: UserXattrs::new(),
             dos_attributes: Cache::new(FeatureReader::FILE_SYSTEMS),
+            dropped: Features::NONE,
         }
+    }
+
+    /// The features a flag of the kind `F` records, all of them.
+    fn features_of<F: FlagSet>() -> Features {
+        F::FIELDS
+            .iter()
+            .fold(Features::NONE, |features, &(_, _, feature)| features | feature)
+    }
+
+    /// Stops reading `feature`, which a file system can't provide, and the
+    /// features that are read with it: every inode flag, or every one of
+    /// the DOS attributes hidden, system and archive. Returns whether it
+    /// read any of them until now. What it drops is never read again.
+    pub(crate) fn drop_feature(&mut self, feature: Features) -> bool {
+        let group = [
+            FeatureReader::features_of::<InodeFlags>(),
+            FeatureReader::features_of::<DosFlags>(),
+        ]
+        .into_iter()
+        .find(|group| group.contains(feature))
+        .unwrap_or(feature);
+        let dropped = self.features & group;
+        self.features = self.features.without(dropped);
+        self.inode_flags = InodeFlags::recorded_by(self.features);
+        self.dos_flags = DosFlags::recorded_by(self.features);
+        self.dropped = self.dropped.union(dropped);
+        dropped != Features::NONE
+    }
+
+    /// The features it stopped reading, see [`FeatureReader::drop_feature`].
+    pub(crate) fn dropped(&self) -> Features {
+        self.dropped
     }
 
     /// Reads what the features record of the file of `entry`, which is not
@@ -183,16 +219,19 @@ impl FeatureReader {
     /// of a descriptor of a caller, which has no name to be opened by.
     /// Returns how many fields were left out: the names of owners that have
     /// none, and the UUID and the volume serial number of a file system
-    /// that has none.
+    /// that has one that the kernel doesn't tell. Where `available` says so
+    /// it drops the feature of such a UUID or volume serial number instead
+    /// of counting it, see [`FeatureReader::drop_feature`].
     pub(crate) fn read_root(
         &mut self,
         entry: &Entry<'_>,
         opened: &mut Option<Readable>,
         root: &mut RootObject,
+        available: bool,
     ) -> Result<u64, Failure> {
         debug_assert_eq!(entry.status().file_type, FileType::Directory);
         self.read_inode_flags(entry, None, opened, &mut root.inode)?;
-        let identity = self.read_identity(entry, opened, &mut root.file_system)?;
+        let identity = self.read_identity(entry, opened, &mut root.file_system, available)?;
         let names = self.read_inode(entry, opened, None, &mut root.inode)?;
         Ok(identity + names)
     }
@@ -396,12 +435,17 @@ impl FeatureReader {
     /// see [`FeatureReader::uuid`] and [`FeatureReader::fat_serial`], and
     /// so are both of an automount point, which is not opened. One the file
     /// system doesn't have leaves nothing out. Returns how many of the two
-    /// were left out.
+    /// were left out. Where `available` says so, the feature of one that
+    /// the kernel doesn't tell is dropped instead, see
+    /// [`FeatureReader::drop_feature`], but not of an automount point,
+    /// which is not opened. That a file system has none is an answer, and
+    /// drops nothing.
     fn read_identity(
         &mut self,
         entry: &Entry<'_>,
         opened: &mut Option<Readable>,
         identity: &mut FileSystemIdentity,
+        available: bool,
     ) -> Result<u64, Failure> {
         if (self.features & FeatureReader::IDENTITY) == Features::NONE {
             return Ok(0);
@@ -420,7 +464,11 @@ impl FeatureReader {
                 };
                 let (serial, left_out) = FeatureReader::fat_serial(kind, answer);
                 identity.fat_serial = serial;
-                omitted += u64::from(left_out);
+                if available && left_out {
+                    self.drop_feature(Features::FAT_SERIAL);
+                } else {
+                    omitted += u64::from(left_out);
+                }
             } else {
                 omitted += 1;
             }
@@ -436,7 +484,11 @@ impl FeatureReader {
                 let answer = if kind.can_have_uuid() { root.fs_uuid()? } else { None };
                 let (uuid, left_out) = FeatureReader::uuid(kind, answer);
                 identity.uuid = uuid;
-                omitted += u64::from(left_out);
+                if available && left_out {
+                    self.drop_feature(Features::FS_UUID);
+                } else {
+                    omitted += u64::from(left_out);
+                }
             } else {
                 omitted += 1;
             }
@@ -633,7 +685,7 @@ mod tests {
             }
             let mut root = RootObject::default();
             let mut opened = None;
-            let read = FeatureReader::new(features).read_root(&root_entry(&tmp.0), &mut opened, &mut root);
+            let read = FeatureReader::new(features).read_root(&root_entry(&tmp.0), &mut opened, &mut root, false);
             assert_eq!(
                 (read.unwrap(), opened.is_some(), root),
                 (0, false, RootObject::default())
@@ -684,7 +736,7 @@ mod tests {
             let mut root = RootObject::default();
             let mut opened = None;
             FeatureReader::new(features)
-                .read_root(&root_entry(dir), &mut opened, &mut root)
+                .read_root(&root_entry(dir), &mut opened, &mut root, false)
                 .unwrap();
             assert_eq!(
                 (root.inode().read_only(), opened.is_some()),
@@ -814,7 +866,7 @@ mod tests {
         };
         let mut opened = None;
         FeatureReader::new(all)
-            .read_root(&root_entry(dir), &mut opened, &mut root)
+            .read_root(&root_entry(dir), &mut opened, &mut root, false)
             .unwrap();
         assert!(opened.is_some());
         let of_root = rustix::fs::ioctl_getflags(fs::File::open(dir).unwrap()).unwrap();
@@ -886,7 +938,9 @@ mod tests {
             }
             let mut root = RootObject::default();
             let mut opened = None;
-            reader.read_root(&root_entry(dir), &mut opened, &mut root).unwrap();
+            reader
+                .read_root(&root_entry(dir), &mut opened, &mut root, false)
+                .unwrap();
             assert!(opened.is_none());
         }
         // Whether a file is read-only only asks with a regular file.
@@ -1511,7 +1565,7 @@ mod tests {
         let identity = |features| {
             let mut root = RootObject::default();
             let mut opened = None;
-            let read = FeatureReader::new(features).read_root(&entry, &mut opened, &mut root);
+            let read = FeatureReader::new(features).read_root(&entry, &mut opened, &mut root, false);
             read.map(|omitted| {
                 assert!(opened.is_some());
                 (root.file_system().clone(), omitted)
@@ -1537,6 +1591,15 @@ mod tests {
             None
         };
         let (serial, no_serial) = FeatureReader::fat_serial(kind, serial);
+        // Where only what the file system provides is recorded, what is
+        // left out otherwise is dropped, and nothing else.
+        for (features, unknown) in [(Features::FS_UUID, no_uuid), (Features::FAT_SERIAL, no_serial)] {
+            let mut reader = FeatureReader::new(features);
+            let mut root = RootObject::default();
+            let omitted = reader.read_root(&entry, &mut None, &mut root, true).unwrap();
+            let dropped = if unknown { features } else { Features::NONE };
+            assert_eq!((omitted, reader.dropped()), (0, dropped), "{:?}", features);
+        }
         let (no_uuid, no_serial) = (u64::from(no_uuid), u64::from(no_serial));
         let (with_uuid, omitted) = identity(Features::FS_UUID).unwrap();
         assert_eq!((with_uuid.uuid(), omitted), (uuid, no_uuid));
@@ -1558,28 +1621,33 @@ mod tests {
         if rustix::fs::statfs("/proc").is_ok_and(|proc| proc.f_type == rustix::fs::PROC_SUPER_MAGIC) {
             let process = root_entry(Path::new("/proc/self"));
             assert_eq!(process.reopen(None).unwrap().fs_kind().unwrap(), FsKind::Anonymous);
-            let read = |features| {
+            let read = |features, available| {
                 let mut root = RootObject::default();
-                let read = FeatureReader::new(features).read_root(&process, &mut None, &mut root);
-                read.map(|omitted| (root, omitted))
+                let mut reader = FeatureReader::new(features);
+                let read = reader.read_root(&process, &mut None, &mut root, available);
+                read.map(|omitted| (root, omitted, reader.dropped()))
             };
             assert_eq!(
-                unavailable(read(Features::FS_LABEL)),
+                unavailable(read(Features::FS_LABEL, false)),
                 (Features::FS_LABEL, Unreadable::NoLabel)
             );
-            assert_eq!(unavailable(read(FeatureReader::IDENTITY)).0, Features::FS_LABEL);
+            assert_eq!(unavailable(read(FeatureReader::IDENTITY, false)).0, Features::FS_LABEL);
+            // That it has neither of the other two is an answer, which
+            // drops nothing where only what it provides is recorded.
             for features in [
                 Features::FS_UUID,
                 Features::FAT_SERIAL,
                 Features::FS_UUID | Features::FAT_SERIAL,
             ] {
-                let (root, omitted) = read(features).unwrap();
-                assert_eq!(
-                    (root.file_system(), omitted),
-                    (&FileSystemIdentity::default(), 0),
-                    "{:?}",
-                    features
-                );
+                for available in [false, true] {
+                    let (root, omitted, dropped) = read(features, available).unwrap();
+                    assert_eq!(
+                        (root.file_system(), omitted, dropped),
+                        (&FileSystemIdentity::default(), 0, Features::NONE),
+                        "{:?}",
+                        features
+                    );
+                }
             }
         }
     }
@@ -1639,7 +1707,7 @@ mod tests {
         );
         let identity = |features| {
             let mut root = RootObject::default();
-            let read = FeatureReader::new(features).read_root(&root_entry(dir), &mut None, &mut root);
+            let read = FeatureReader::new(features).read_root(&root_entry(dir), &mut None, &mut root, false);
             read.map(|omitted| (root, omitted))
         };
         let asked = root_entry(dir).reopen(None).unwrap();

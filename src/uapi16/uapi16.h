@@ -530,6 +530,45 @@ enum uapi16_add_flag_t
          * the root of the walk, which is never left out.
          */
         UAPI16_ADD_GRACEFUL = (1 << 1),
+        /**
+         * Record only the features the file systems of the walk provide.
+         * Without the flag a feature that was asked for and that a file system
+         * can't provide fails the walk with UAPI16_ERROR_UNSUPPORTED. With it
+         * the feature is dropped from the whole manifest, since a manifest
+         * records a feature for all of its files: it is not declared, and no
+         * file object has its fields, not even those collected before it was
+         * dropped, the root's among them. One file system that can't provide it
+         * drops it, also below a mount point the walk crosses. A file system
+         * can't provide the inode flags where it has none, which drops every
+         * inode flag that was asked for, the DOS attributes where it has none,
+         * which drops every one of hidden, system and archive that was asked
+         * for, extended attributes where it has none, or where /proc is not
+         * mounted to read them through, the label of the root where it can't
+         * tell it, or where a manifest can't hold it, since the root is never
+         * left out, and a UUID or a volume serial number of the root where the
+         * kernel doesn't tell it, the UUID of btrfs and of any file system before
+         * Linux 6.9 and the volume serial number of exFAT, which drops
+         * UAPI16_FEATURE_FS_UUID or UAPI16_FEATURE_FAT_SERIAL instead of counting
+         * it in uapi16_manifest_report_fields_omitted(). So a feature is dropped
+         * only where what it records is unknown. One that a file system has none
+         * of says so: the root of a file system without a UUID or a volume serial
+         * number, such as FAT or ext4, has none in the manifest, which declares
+         * its feature all the same, as without the flag. A caller can pass the
+         * flag always, and take a feature it asked for among those dropped for an
+         * error.
+         * uapi16_manifest_report_features_dropped() says what was dropped.
+         * Nothing else that was asked for is dropped: not what a manifest can't
+         * hold of one file, an extended attribute whose name it can't hold or
+         * what is read from the open file of an automount point, which fails the
+         * walk as before, and which UAPI16_ADD_GRACEFUL leaves out with the
+         * file. An automount point at the root fails the walk for that, and the
+         * UUID and the volume serial number of one count in
+         * uapi16_manifest_report_fields_omitted() as before. The flag is about
+         * what a file system provides and UAPI16_ADD_GRACEFUL about what the walk
+         * may read and what a manifest can hold of one file, and the two are
+         * independent of each other.
+         */
+        UAPI16_ADD_AVAILABLE_FEATURES = (1 << 2),
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -1721,7 +1760,8 @@ uapi16_manifest_options *uapi16_manifest_options_free(uapi16_manifest_options *o
  *
  * Where the features record UAPI16_FEATURE_FLAG_HIDDEN,
  * UAPI16_FEATURE_FLAG_SYSTEM or UAPI16_FEATURE_FLAG_ARCHIVE, a tree on a
- * file system without DOS attributes fails before anything is read.
+ * file system without DOS attributes fails before anything is read, unless
+ * `flags` has UAPI16_ADD_AVAILABLE_FEATURES, which drops them.
  *
  * A regular file whose data is hashed, or that is opened for its inode
  * flags or its DOS attributes, is opened again through its handle: with
@@ -1947,11 +1987,22 @@ int uapi16_manifest_report_entries_omitted(const uapi16_manifest_report *report,
  * after 2554, the hash of the data of a regular file that a walk with
  * UAPI16_ADD_GRACEFUL may not read, and a UUID or a volume serial number of
  * a file system that the kernel doesn't tell, see UAPI16_FEATURE_FS_UUID.
- * One that the file system doesn't have is not counted.
+ * One that the file system doesn't have is not counted, and neither is a
+ * field of a feature that UAPI16_ADD_AVAILABLE_FEATURES dropped.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_report_fields_omitted(const uapi16_manifest_report *report,
                                           uint64_t *ret_fields_omitted);
+
+/**
+ * Stores in `ret_features_dropped` the features that were asked for and that
+ * UAPI16_ADD_AVAILABLE_FEATURES dropped from the manifest, as a file system
+ * of the walk can't provide them. The manifest does not declare them, and no
+ * file object has their fields. None without the flag.
+ */
+UAPI16_NODISCARD
+int uapi16_manifest_report_features_dropped(const uapi16_manifest_report *report,
+                                            uapi16_features_t *ret_features_dropped);
 
 /**
  * Frees a report. NULL is fine. Returns NULL.

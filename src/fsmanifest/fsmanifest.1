@@ -91,6 +91,14 @@ name it can't hold, and files that may not be read, a directory with
 everything below it, instead of failing.
 A file whose data may not be read is recorded without its hash.
 .TP
+.B \-\-available\-features
+Record only the features that the file systems provide, and leave out
+every other one of the list of
+.B \-\-features
+instead of failing, such as the DOS attributes of a file system that is
+not FAT.
+A feature one of them can't provide is left out for all files.
+.TP
 .BR \-h ", " \-\-help
 Show the help of
 .BR generate .

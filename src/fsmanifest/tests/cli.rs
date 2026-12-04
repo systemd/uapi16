@@ -506,6 +506,30 @@ fn generate_leaves_out_what_a_manifest_cannot_hold() {
 }
 
 #[test]
+fn generate_records_what_the_file_systems_provide() {
+    let tmp = TempDir::new("available");
+    let tree = tmp.tree();
+    // A DOS attribute is none that a file system that is not FAT provides.
+    let asked = "--features=default,flag-hidden,flag-archive";
+    let run = Run::of(&["generate", asked, &tree]);
+    if run.status == SUCCESS {
+        eprintln!("skipping: the temporary directory is on FAT");
+        return;
+    }
+    let said = run.failure();
+    assert!(said.contains("'flag-archive' cannot be read"), "{}", said);
+    // With --available-features both are left out, for all files.
+    let written = Run::of(&["generate", asked, "--available-features", &tree])
+        .output_with("left out the features flag-archive,flag-hidden, which a file system can't provide");
+    let manifest = Manifest::read(&written);
+    assert_eq!(manifest.root.recorded_features(), Features::DEFAULT);
+    assert_eq!(manifest.names(), ["dir", "dir/hard", "dir/inner", "file", "link"]);
+    // What the file systems provide leaves nothing out.
+    let written = Run::of(&["generate", "--available-features", &tree]).output();
+    assert_eq!(written, Run::of(&["generate", &tree]).output());
+}
+
+#[test]
 fn generate_says_how_many_fields_it_left_out() {
     let tmp = TempDir::new("fields");
     let tree = tmp.tree();
