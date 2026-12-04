@@ -94,7 +94,7 @@ use std::sync::Arc;
 
 use rustix::fs::IFlags;
 
-use crate::decode::ROOT_RECORD;
+use crate::decode::{Subject, ROOT_RECORD};
 use crate::error::{Error, ErrorKind, Field, Problem, TreeProblem, ValidityProblem};
 use crate::ioctl::DosAttributes;
 use crate::name::NamePair;
@@ -103,9 +103,9 @@ use crate::sys::NewFile;
 use crate::wipe::WipedCString;
 use crate::{
     Accept, AddFlags, ContentsObject, ContentsSource, FatSerial, Features, FileObject, FilePath, FileSystemIdentity,
-    InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter, Mode, Name, NameProblem, Order,
-    Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject, Source, SourceLocation, Uuid, ValidityWindow,
-    Writer,
+    GptPartition, InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter, Mode, Name, NameProblem,
+    Order, Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject, Source, SourceLocation, Uuid, Validity,
+    ValidityWindow, Writer,
 };
 
 /// A feature of a manifest: what its file objects record. The features
@@ -182,10 +182,13 @@ enum uapi16_feature_t {
     ///
     /// UAPI16_FEATURE_FS_UUID and UAPI16_FEATURE_FAT_SERIAL are read from the
     /// root. A root whose file system has no UUID is written without one,
-    /// and so is one whose volume serial number can't be read, which only
-    /// FAT gives. Before Linux 6.9 no UUID can be read. Each is counted in
-    /// uapi16_manifest_report_fields_omitted() as well. A manifest without a
-    /// root has neither.
+    /// as FAT and exFAT have none, and so is one whose file system has no
+    /// volume serial number, which only FAT and exFAT have. That leaves
+    /// nothing out. A UUID or a volume serial number the file system has
+    /// and the kernel doesn't tell is left out as well, and counted in
+    /// uapi16_manifest_report_fields_omitted(): the UUID of btrfs, any UUID
+    /// before Linux 6.9, and the volume serial number of exFAT. A manifest
+    /// without a root has neither.
     UAPI16_FEATURE_FS_UUID = 22,
     /// The label of the file system of the root.
     UAPI16_FEATURE_FS_LABEL = 23,
@@ -470,6 +473,12 @@ enum uapi16_refused_t {
     /// UAPI16_ACCEPT_RANGE, or it has UAPI16_SOURCE_CUT and `accept` lacks
     /// UAPI16_ACCEPT_CUT. A literal never needs UAPI16_ACCEPT_RANGE.
     UAPI16_REFUSED_PART = 7,
+    /// The source is a literal that is too short for the plan:
+    /// [stored_offset, stored_offset + stored_size) does not lie inside
+    /// it. Nothing waives it. A reader refuses a manifest with such a
+    /// literal, so only an object a caller changed has one, such as one
+    /// given a size larger than its literal.
+    UAPI16_REFUSED_SHORT_LITERAL = 8,
 }
 
 /// What a caller can take of the sources of a file object. The bits of the
@@ -521,11 +530,40 @@ enum uapi16_accept_flag_t {
     UAPI16_ACCEPT_DCZ = 1 << 22,
 }
 
+/// A flag of uapi16_gpt_flags_t that a field of a file object stands for,
+/// as the Discoverable Partitions Specification defines it for its
+/// partition types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+enum uapi16_gpt_flag_t {
+    /// gptFlagGrowFileSystem.
+    UAPI16_GPT_FLAG_GROW_FILE_SYSTEM = 1u64 << 59,
+    /// readOnly, see uapi16_file_object_set_read_only().
+    // C has it for readOnly, and Rust in GptPartition, which the assertion
+    // below holds it to. rustc 1.85 doesn't count that as a use.
+    #[allow(dead_code)]
+    UAPI16_GPT_FLAG_READ_ONLY = 1u64 << 60,
+    /// gptFlagNoAuto.
+    UAPI16_GPT_FLAG_NO_AUTO = 1u64 << 63,
+}
+
+const _: () = {
+    assert!(uapi16_gpt_flag_t::UAPI16_GPT_FLAG_GROW_FILE_SYSTEM as u64 == GptPartition::FLAG_GROW_FILE_SYSTEM);
+    assert!(uapi16_gpt_flag_t::UAPI16_GPT_FLAG_READ_ONLY as u64 == GptPartition::FLAG_READ_ONLY);
+    assert!(uapi16_gpt_flag_t::UAPI16_GPT_FLAG_NO_AUTO as u64 == GptPartition::FLAG_NO_AUTO);
+};
+
 /// A set of uapi16_add_flag_t: their bitwise OR.
 type uapi16_add_flags_t = u64;
 
 /// A set of uapi16_accept_flag_t: their bitwise OR.
 type uapi16_accept_flags_t = u64;
+
+/// gptFlags: the attribute field of a GPT partition entry, all 64 bits of
+/// it. Bits 0 to 2 are defined by UEFI, bits 3 to 47 are reserved, and bits
+/// 48 to 63 are defined by the partition type. uapi16_gpt_flag_t names the
+/// three of the latter that a field of a file object stands for.
+type uapi16_gpt_flags_t = u64;
 
 /// The token of a file, see uapi16_file_object_set_inode_token().
 type uapi16_inode_token_t = u64;
@@ -536,7 +574,8 @@ type uapi16_inode_token_t = u64;
 pub const UAPI16_INODE_TOKEN_NONE: uapi16_inode_token_t = 0;
 
 /// The number that is no size, see uapi16_file_object_set_size() and
-/// uapi16_contents_object_set_encoded_size(). No data is that long.
+/// uapi16_contents_object_set_encoded_size(). No data is that long, and a
+/// reader and a writer refuse it as a size.
 #[allow(unreachable_pub)]
 pub const UAPI16_SIZE_NONE: u64 = u64::MAX;
 
@@ -544,6 +583,29 @@ pub const UAPI16_SIZE_NONE: u64 = u64::MAX;
 fn size_in(size: u64) -> Option<u64> {
     (size != UAPI16_SIZE_NONE).then_some(size)
 }
+
+/// The number that is no user or group ID, see
+/// uapi16_file_object_set_uid() and uapi16_file_object_set_gid(). A
+/// manifest holds no ID of that number.
+#[allow(unreachable_pub)]
+pub const UAPI16_ID_NONE: u32 = u32::MAX;
+
+/// The number that is no mode, see uapi16_file_object_set_mode(). No mode
+/// has its bits.
+#[allow(unreachable_pub)]
+pub const UAPI16_MODE_NONE: u32 = u32::MAX;
+
+/// The number that is no time, see uapi16_file_object_set_mtime_nsec() and
+/// uapi16_file_object_set_valid_until_usec(). A reader and a writer refuse
+/// it as a time.
+#[allow(unreachable_pub)]
+pub const UAPI16_TIME_NONE: u64 = u64::MAX;
+
+/// The number that is no major or minor number of a device node, see
+/// uapi16_file_object_set_major() and uapi16_file_object_set_minor(). A
+/// reader and a writer refuse it as either.
+#[allow(unreachable_pub)]
+pub const UAPI16_DEVICE_NONE: u64 = u64::MAX;
 
 /// The most contents objects a writer takes for a file object, see
 /// uapi16_file_object_add_contents().
@@ -567,7 +629,8 @@ pub const UAPI16_UUID_QWORDS: usize = 2;
 
 const _: () = assert!(UAPI16_UUID_QWORDS * size_of::<u64>() == UAPI16_UUID_SIZE);
 
-/// A UUID, as the fs-uuid field carries one.
+/// A UUID, as the fields fsUUID, gptUuid, gptTypeUuid and gptDiskUuid carry
+/// one.
 #[repr(C)]
 union uapi16_uuid_t {
     bytes: [u8; UAPI16_UUID_SIZE],
@@ -607,8 +670,9 @@ struct uapi16_flags_t {
 }
 
 /// An extended attribute of the user namespace, as
-/// uapi16_file_object_user_xattr() hands it out. The name and the value
-/// belong to the file object.
+/// uapi16_file_object_user_xattr() hands it out and
+/// uapi16_file_object_set_user_xattrs() takes it. The name and the value
+/// that a file object hands out belong to it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 struct uapi16_xattr_t {
@@ -657,11 +721,10 @@ struct uapi16_http_header_t {
 /// | unencoded, without any hash | the data | none | no | none | none | RANGE |
 ///
 /// decoded_size and decoded_sha256 are originalSize and originalSha256 of
-/// an encoded source, the hash where it is not that of the data, and none
-/// for any other one. The data starts at `offset` in the decoded source,
-/// which is stored_offset + cut_offset, and is data_size long. A
-/// consumer that hands the work to systemd-pull passes those as
-/// --source-offset and --source-size.
+/// an encoded source, the hash where it is not that of the data. The data
+/// starts at `offset` in the decoded source, which is stored_offset +
+/// cut_offset, and is data_size long. A consumer that hands the work to
+/// systemd-pull passes those as --source-offset and --source-size.
 ///
 /// UAPI16_SOURCE_RANGE is set where the data is known to be a part of the
 /// stored bytes: it starts past 0, or the size of all of them is known and
@@ -686,6 +749,21 @@ struct uapi16_http_header_t {
 /// against decoded_size, decoded_sha256 and data_sha256 itself, as it does
 /// for every source with an encoding.
 ///
+/// Every plan keeps to these rules, so a caller need not check them:
+///
+/// - UAPI16_SOURCE_RANGE comes neither with an encoding nor with
+///   UAPI16_SOURCE_CUT.
+/// - A plan with UAPI16_SOURCE_CUT has stored_offset 0, and one without it
+///   cut_offset 0. So at most one of the two is not 0, and with neither
+///   flag both are 0: the data starts at the start of the source, as it
+///   does for the implied one.
+/// - Only a source with an encoding has decoded_size and decoded_sha256.
+/// - A literal without an encoding has stored_size and data_size, and
+///   cut_offset 0: its data is [stored_offset, stored_offset + stored_size)
+///   of the literal. An encoded one has stored_offset 0 and stored_size.
+///   The bytes to read lie inside the literal, or the source is refused
+///   with UAPI16_REFUSED_SHORT_LITERAL, whatever the caller takes.
+///
 /// The caller opens a file source below the directory of the manifest
 /// itself, and nowhere else: with openat2() and RESOLVE_BENEATH,
 /// RESOLVE_NO_SYMLINKS and RESOLVE_NO_MAGICLINKS, and with O_RDONLY,
@@ -695,7 +773,10 @@ struct uapi16_http_header_t {
 /// it is a regular file of a size that fits: for an unencoded source at
 /// least offset + data_size long, and original_size long where the mask
 /// has that, and for an encoded one encoded_size long where the mask has
-/// that.
+/// that. A caller that looks at the file with O_PATH first passes O_PATH
+/// with O_CLOEXEC alone: openat2() fails with EINVAL where O_PATH comes
+/// with another flag than O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW and, since
+/// Linux 7.2, O_EMPTYPATH.
 ///
 /// The strings, the literal and the header fields belong to the object.
 /// They live until its contents objects or its name are set again, a
@@ -811,6 +892,49 @@ const _: () = {
     assert!(UAPI16_FEATURES_SIZE_MAX % size_of::<u64>() == 0);
 };
 
+// This is for C, and Rust has it in GptPartition, which the assertion
+// below holds it to. rustc 1.85 doesn't count that as a use.
+/// The longest label of a partition, in UTF-16 units.
+#[allow(unreachable_pub, dead_code)]
+pub const UAPI16_GPT_LABEL_MAX: usize = 36;
+
+const _: () = assert!(UAPI16_GPT_LABEL_MAX == GptPartition::LABEL_MAX);
+
+/// Whether a file may be used: the field validity of a file object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+enum uapi16_validity_t {
+    /// good, and any value the specification adds later.
+    UAPI16_VALIDITY_GOOD = 0,
+    /// revoked: the file is not to be used anymore.
+    UAPI16_VALIDITY_REVOKED = 1,
+}
+
+impl uapi16_validity_t {
+    /// Every state, as C has it and as Rust has it.
+    const ALL: [(uapi16_validity_t, Validity); 2] = [
+        (uapi16_validity_t::UAPI16_VALIDITY_GOOD, Validity::Good),
+        (uapi16_validity_t::UAPI16_VALIDITY_REVOKED, Validity::Revoked),
+    ];
+
+    /// What C has for the state `validity`. The match has every state, so
+    /// one that is added does not build until it is here.
+    fn of(validity: Validity) -> uapi16_validity_t {
+        match validity {
+            Validity::Good => uapi16_validity_t::UAPI16_VALIDITY_GOOD,
+            Validity::Revoked => uapi16_validity_t::UAPI16_VALIDITY_REVOKED,
+        }
+    }
+
+    /// The state a caller in C passes as `validity`, a number of
+    /// uapi16_validity_t. One that is none is no valid argument.
+    fn rust_of(validity: ValidityNumber) -> Result<Validity, uapi16_error> {
+        let mut all = uapi16_validity_t::ALL.into_iter();
+        let found = all.find(|(c, _)| *c as ValidityNumber == validity);
+        found.map(|(_, rust)| rust).ok_or_else(uapi16_error::misuse)
+    }
+}
+
 /// A number of uapi16_order_t as a caller passes it: any number, since
 /// nothing holds C to those of the enum. uapi16.h has it as
 /// uapi16_order_t, see cbindgen.toml.
@@ -842,6 +966,10 @@ type SourceKindNumber = u64;
 /// uapi16.h has it as uapi16_refused_t.
 /// cbindgen:no-export
 type RefusedNumber = u64;
+/// A number of uapi16_validity_t as a caller passes it and gets it.
+/// uapi16.h has it as uapi16_validity_t.
+/// cbindgen:no-export
+type ValidityNumber = u64;
 
 impl uapi16_read_only_t {
     /// Every answer, as C has it and as Rust has it.
@@ -870,7 +998,7 @@ impl uapi16_read_only_t {
 impl uapi16_refused_t {
     /// Every refusal, as C has it, with its name, which is the one Rust
     /// has for it, and "none" for no refusal.
-    const ALL: [(uapi16_refused_t, &'static CStr); 8] = [
+    const ALL: [(uapi16_refused_t, &'static CStr); 9] = [
         (uapi16_refused_t::UAPI16_REFUSED_NONE, c"none"),
         (uapi16_refused_t::UAPI16_REFUSED_URL_SCHEME, c"urlScheme"),
         (uapi16_refused_t::UAPI16_REFUSED_IDENTITY_ENCODING, c"identityEncoding"),
@@ -882,6 +1010,7 @@ impl uapi16_refused_t {
         ),
         (uapi16_refused_t::UAPI16_REFUSED_UNVERIFIABLE, c"unverifiable"),
         (uapi16_refused_t::UAPI16_REFUSED_PART, c"part"),
+        (uapi16_refused_t::UAPI16_REFUSED_SHORT_LITERAL, c"shortLiteral"),
     ];
 
     /// What C has for the refusal `refused`, or for none. The match has
@@ -897,6 +1026,7 @@ impl uapi16_refused_t {
             Some(Refused::ClientHeaderField) => uapi16_refused_t::UAPI16_REFUSED_CLIENT_HEADER_FIELD,
             Some(Refused::Unverifiable) => uapi16_refused_t::UAPI16_REFUSED_UNVERIFIABLE,
             Some(Refused::Part) => uapi16_refused_t::UAPI16_REFUSED_PART,
+            Some(Refused::ShortLiteral) => uapi16_refused_t::UAPI16_REFUSED_SHORT_LITERAL,
         }
     }
 
@@ -1317,7 +1447,10 @@ impl Process {
         if self.is(Process::current()) {
             Ok(())
         } else {
-            Err(uapi16_error::refused(libc::ECHILD))
+            Err(uapi16_error::refused(
+                libc::ECHILD,
+                c"the object is one of another process: the child of a fork() can't use an object of its parent",
+            ))
         }
     }
 
@@ -1510,7 +1643,10 @@ impl<'fd> Descriptor<'fd> {
     /// which stands for a directory only where a path is looked up.
     fn borrow(self) -> Result<BorrowedFd<'fd>, uapi16_error> {
         if self.0 < 0 {
-            return Err(uapi16_error::refused(uapi16_error::NO_DESCRIPTOR));
+            return Err(uapi16_error::refused(
+                uapi16_error::NO_DESCRIPTOR,
+                c"a descriptor is negative, which is no descriptor",
+            ));
         }
         // SAFETY: the number is not negative, so it is not -1, and whoever
         // made this said that it is an open descriptor then, which stays
@@ -2030,6 +2166,21 @@ impl<'a> Bytes<'a> {
         Bytes(bytes, PhantomData)
     }
 
+    /// The bytes a setter takes: the `size` bytes at `data`, or none at all
+    /// for a `data` of NULL, which takes them away whatever the size is.
+    ///
+    /// # Safety
+    ///
+    /// `data` is NULL, or as for [`Bytes::new`].
+    unsafe fn optional(data: *const c_void, size: usize) -> Option<Bytes<'a>> {
+        if data.is_null() {
+            return None;
+        }
+        // SAFETY: `data` is not NULL, so it is as for Bytes::new(), as the
+        // caller says.
+        Some(unsafe { Bytes::new(data, size) })
+    }
+
     /// The bytes, which have to be there.
     fn get(self) -> Result<&'a [u8], uapi16_error> {
         match self.0 {
@@ -2041,6 +2192,59 @@ impl<'a> Bytes<'a> {
             // said, and no call has freed them before it read them.
             Some((data, size)) => Ok(unsafe { slice::from_raw_parts(data, size) }),
         }
+    }
+}
+
+/// Extended attributes as a caller passes them: a pointer to the first and
+/// how many there are. Their names and values stay the caller's pointers
+/// until a call reads them, as a string does, see [`Text`]: they can be
+/// those of the object that the call changes.
+#[derive(Clone, Copy, Debug)]
+struct Xattrs<'a>(*const uapi16_xattr_t, usize, PhantomData<&'a [uapi16_xattr_t]>);
+
+impl<'a> Xattrs<'a> {
+    /// The `count` extended attributes at `xattrs` of a caller.
+    ///
+    /// # Safety
+    ///
+    /// `xattrs` is NULL, or valid for the read of `count` attributes unless
+    /// `count` is 0 or more than anything in memory holds. The name and the
+    /// value of each are as [`Text::new`] and [`Bytes::new`] take them.
+    /// None of it changes for `'a`, but for the call itself, which can free
+    /// names and values once it read them.
+    unsafe fn new(xattrs: *const uapi16_xattr_t, count: usize) -> Xattrs<'a> {
+        Xattrs(xattrs, count, PhantomData)
+    }
+
+    /// A copy of the attributes, by their names, or None for NULL, whatever
+    /// the count is. An attribute that uapi16_file_object_add_user_xattr()
+    /// would not take, a name that comes twice and a count that nothing in
+    /// memory has fail with -EINVAL.
+    fn copy(self) -> Result<Option<BTreeMap<String, Vec<u8>>>, uapi16_error> {
+        let Xattrs(first, count, _) = self;
+        if first.is_null() {
+            return Ok(None);
+        }
+        let size = count.checked_mul(size_of::<uapi16_xattr_t>());
+        if size.is_none_or(|size| isize::try_from(size).is_err()) {
+            return Err(uapi16_error::misuse());
+        }
+        let mut xattrs = BTreeMap::new();
+        for index in 0..count {
+            // SAFETY: the pointer is not NULL and the count fits in memory,
+            // so the pointer is valid for the read of `count` attributes, as
+            // whoever made this said, and `index` is below that.
+            let xattr = unsafe { first.add(index).read() };
+            // SAFETY: the name and the value are as Text::new() and
+            // Bytes::new() take them, as whoever made this said, and they
+            // are read before the call changes anything.
+            let (name, value) = unsafe { (Text::new(xattr.name), Bytes::new(xattr.value, xattr.size)) };
+            let (name, value) = (uapi16_file_object::text(name)?, value.get()?.to_vec());
+            if xattrs.insert(name, value).is_some() {
+                return Err(uapi16_error::misuse());
+            }
+        }
+        Ok(Some(xattrs))
     }
 }
 
@@ -2384,6 +2588,60 @@ impl<'a> SourcePlace<'a> {
     }
 }
 
+// A struct that a call fills with the size its caller passes along,
+// uapi16_source_t, ends at its last field on every ABI, with no padding
+// after it. So the bytes past the struct of the library are those past its
+// last field. Where each field is never changes: these are the numbers of
+// x86-64 and of i386, which CI builds for, and tests/layout.h holds C to
+// them.
+const _: () = assert!(size_of::<uapi16_source_t>() == SourcePlace::SIZE_VER0);
+
+#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+const _: () = {
+    // The number of x86-64, or of i386.
+    const fn at(x86_64: usize, i386: usize) -> usize {
+        if cfg!(target_arch = "x86_64") {
+            x86_64
+        } else {
+            i386
+        }
+    }
+    macro_rules! layout {
+        ($struct:ty, $size:expr, $($field:ident: $offset:expr),+ $(,)?) => {
+            assert!(size_of::<$struct>() == $size);
+            $(assert!(mem::offset_of!($struct, $field) == $offset);)+
+        };
+    }
+    layout!(
+        uapi16_source_t,
+        at(312, 284),
+        mask: 0,
+        index: 8,
+        kind: at(16, 12),
+        flags: at(24, 20),
+        refused: at(32, 28),
+        file: at(40, 36),
+        url: at(48, 40),
+        http_headers: at(56, 44),
+        literal: at(64, 48),
+        literal_size: at(72, 52),
+        encoding: at(80, 56),
+        encoded_size: at(88, 60),
+        encoded_sha256: at(96, 68),
+        original_size: at(128, 100),
+        original_sha256: at(136, 108),
+        offset: at(168, 140),
+        stored_offset: at(176, 148),
+        stored_size: at(184, 156),
+        stored_sha256: at(192, 164),
+        decoded_size: at(224, 196),
+        decoded_sha256: at(232, 204),
+        cut_offset: at(264, 236),
+        data_size: at(272, 244),
+        data_sha256: at(280, 252),
+    );
+};
+
 impl InodeType {
     /// Every type, with the bits `st_mode` has for it.
     const ST_MODES: [(InodeType, u32); 7] = [
@@ -2701,7 +2959,7 @@ impl uapi16_manifest_writer {
             let added = writer.add_root(&object.as_tree_root()?);
             added.map_err(|e| uapi16_error::from(e).of_root())?;
         } else {
-            writer.add_object(object.as_file()?)?;
+            writer.add_object(object.as_file(None)?)?;
         }
         Ok(())
     }
@@ -2763,6 +3021,8 @@ struct uapi16_error {
     record: Option<u64>,
     /// The rule of the specification that is broken.
     problem: Option<Problem>,
+    /// What the error says, see [`uapi16_error_message`].
+    message: Cow<'static, CStr>,
 }
 
 impl Object for uapi16_error {}
@@ -2791,8 +3051,8 @@ impl uapi16_error {
     const ENDED: (uapi16_error_kind_t, c_int) = (uapi16_error_kind_t::UAPI16_ERROR_ENDED, libc::ESTALE);
 
     /// An error of the kind `kind` with the errno `errno`, about nothing in
-    /// particular.
-    fn new(kind: uapi16_error_kind_t, errno: c_int) -> uapi16_error {
+    /// particular, which says `message`.
+    fn new(kind: uapi16_error_kind_t, errno: c_int, message: &'static CStr) -> uapi16_error {
         uapi16_error {
             kind,
             errno,
@@ -2804,19 +3064,23 @@ impl uapi16_error {
             field: None,
             record: None,
             problem: None,
+            message: Cow::Borrowed(message),
         }
     }
 
     /// The error of a call that is refused for how it was made, before it
-    /// did anything, with the errno `errno`.
-    fn refused(errno: c_int) -> uapi16_error {
-        uapi16_error::new(uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, errno)
+    /// did anything, with the errno `errno`, which says `message`.
+    fn refused(errno: c_int, message: &'static CStr) -> uapi16_error {
+        uapi16_error::new(uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, errno, message)
     }
 
     /// The error of a call with an object, a string or a `ret_` argument that
     /// is NULL, or with a flag, a bit or a number nothing knows.
     fn misuse() -> uapi16_error {
-        uapi16_error::refused(libc::EINVAL)
+        uapi16_error::refused(
+            libc::EINVAL,
+            c"the call is not valid: an object, a string or a place for a result is NULL, or a flag, a bit, a number or a size is none this library takes",
+        )
     }
 
     /// The error of a call with a set of features that is larger than a
@@ -2824,27 +3088,36 @@ impl uapi16_error {
     /// have. Such a call takes no `reterr_error`, so only its errno gets to a
     /// caller.
     fn too_large() -> uapi16_error {
-        uapi16_error::refused(uapi16_error::TOO_LARGE)
+        uapi16_error::refused(
+            uapi16_error::TOO_LARGE,
+            c"a set of features is larger than this library takes, and has more than zeros past that",
+        )
     }
 
     /// The error of a getter of what its object does not have. Such a
     /// getter takes no `reterr_error`, so only its errno gets to a caller.
     fn absent() -> uapi16_error {
-        uapi16_error::refused(uapi16_error::NO_DATA)
+        uapi16_error::refused(uapi16_error::NO_DATA, c"the object does not have what was asked for")
     }
 
     /// The error of a call on an object that takes nothing more: a writer
     /// or a computation that is finished, and a reader that failed.
     fn ended() -> uapi16_error {
         let (kind, errno) = uapi16_error::ENDED;
-        uapi16_error::new(kind, errno)
+        uapi16_error::new(
+            kind,
+            errno,
+            c"the object takes nothing more: it is finished, or it failed to read or to write",
+        )
     }
 
     /// The error of a call with a name that is not the name of a file
     /// object, for `problem`.
     fn bad_name(problem: NameProblem) -> uapi16_error {
+        let message = format!("not the name of a file object: {}", problem);
         uapi16_error {
             name_problem: uapi16_name_problem_t::of(problem),
+            message: Cow::Owned(CString::new(message).unwrap_or_default()),
             ..uapi16_error::misuse()
         }
     }
@@ -2947,12 +3220,17 @@ impl uapi16_error {
 
 impl From<Error> for uapi16_error {
     /// The error C has for the error `error` of the builder: its kind and
-    /// its errno, and what it is about as strings C can take.
+    /// its errno, and what it is about and what it says as strings C can
+    /// take.
     fn from(error: Error) -> uapi16_error {
         let (kind, errno) = uapi16_error::kind_of(&error);
         // No name of a file object has a NUL, which is a control character.
         let text = |text: Option<&str>| text.and_then(|text| CString::new(text).ok());
+        // A message quotes what was wrong, a NUL as well, which C takes as
+        // an escape.
+        let message = CString::new(error.to_string().replace('\0', "\\0")).unwrap_or_default();
         uapi16_error {
+            message: Cow::Owned(message),
             kind,
             errno,
             path: text(error.name()),
@@ -2987,6 +3265,7 @@ struct Texts {
     user_name: OnceBox<Option<CString>>,
     group_name: OnceBox<Option<CString>>,
     fs_label: OnceBox<Option<CString>>,
+    gpt_label: OnceBox<Option<CString>>,
     /// The names of the extended attributes, in their order.
     xattr_names: OnceBox<Box<[CString]>>,
     /// The strings of the sources, each at its number, made for all of
@@ -3030,16 +3309,21 @@ impl Texts {
 ///
 /// The root is the object with the empty name. It is a directory. Besides
 /// its attributes it has the label, the UUID and the FAT serial number of
-/// the file system. It has no size, no hash, no target, no device numbers,
-/// no token and no DOS attributes.
+/// the file system, and the UUID of the disk of a GPT partition table. It
+/// has no size, no hash, no target, no device numbers, no token, no DOS
+/// attributes and no `gpt` fields of a partition.
 ///
 /// A setter stores what it is given and checks the call alone. A writer
 /// checks the object when it gets it. A getter of a field that the object
 /// does not have fails with -ENODATA and stores nothing. What a reader
 /// filled in reads like any other value: a size and a hash that follow from
-/// other fields, and a flag that is cleared, a file that is not read-only
-/// and extended attributes there are none of, where the features of the
-/// manifest say so. A writer leaves these out again.
+/// other fields, and a flag that is cleared, a file that is not read-only,
+/// extended attributes there are none of, the flags of the partition of a
+/// regular file, which are 0 and false, and the empty label of a file
+/// system that has none, where the features of the manifest say so. A
+/// writer leaves these out again. A value that a reader filled in and that
+/// a caller hands back to a setter counts as stated from then on, as any
+/// value a caller sets.
 ///
 /// The object keeps a copy of every string and of all bytes it is given,
 /// and takes the contents objects it is given.
@@ -3053,8 +3337,8 @@ struct uapi16_file_object {
     /// What only the root says: the identity of its file system. A writer
     /// refuses any other object that has one.
     file_system: FileSystemIdentity,
-    /// `gptDiskUuid` of a root that a reader handed out, which no setter
-    /// sets. A writer of records writes it back.
+    /// `gptDiskUuid`, which only the root says. A writer refuses any other
+    /// object that has it, and a manifest writer the root as well.
     gpt_disk_uuid: Option<Uuid>,
     texts: Texts,
     process: Process,
@@ -3109,6 +3393,20 @@ impl uapi16_file_object {
             DosAttributes::ARCHIVE,
             FileObject::flag_archive,
             FileObject::set_flag_archive,
+        ),
+    ];
+    /// The flags of a partition that have a field of their own: the bit
+    /// gptFlags has for each, how it is read and how it is set.
+    const GPT_FLAGS: [(uapi16_gpt_flag_t, FlagGetter<GptPartition>, FlagSetter<GptPartition>); 2] = [
+        (
+            uapi16_gpt_flag_t::UAPI16_GPT_FLAG_NO_AUTO,
+            GptPartition::no_auto,
+            GptPartition::set_no_auto,
+        ),
+        (
+            uapi16_gpt_flag_t::UAPI16_GPT_FLAG_GROW_FILE_SYSTEM,
+            GptPartition::grow_file_system,
+            GptPartition::set_grow_file_system,
         ),
     ];
 
@@ -3169,9 +3467,10 @@ impl uapi16_file_object {
     /// The root as a manifest writer lists it: the inode attributes of the
     /// root directory and the identity of its file system, which is all
     /// the manifest of a tree says of its root. A root that says more is
-    /// refused, as an object with a field it can't have. Only a root that
-    /// a reader read can: the UUID of a disk, and when the manifest may be
-    /// used.
+    /// refused, as an object with a field it can't have: the UUID of a
+    /// disk, and when the manifest may be used. ManifestWriter::add_root()
+    /// takes neither in Rust. The error is about no record, as one of the
+    /// manifest writer of Rust.
     fn as_tree_root(&self) -> Result<RootObject, uapi16_error> {
         let root = self.as_root()?;
         let validity = root.validity();
@@ -3185,26 +3484,44 @@ impl uapi16_file_object {
             (Field::Validity, validity.state() != ValidityWindow::default().state()),
         ];
         match more.into_iter().find(|(_, has)| *has) {
-            Some((field, _)) => Err(self.not_permitted(field)),
+            Some((field, _)) => Err(self.not_permitted(
+                field,
+                None,
+                "is not permitted on the root file object of a manifest writer",
+            )),
             None => Ok(root),
         }
     }
 
     /// The error of a writer that is given an object with the field
-    /// `field`, which a manifest can't hold on it.
-    fn not_permitted(&self, field: Field) -> uapi16_error {
-        let message = format!("'{}' is not permitted on this file object", field);
-        Error::manifest(Problem::FieldNotPermitted, message)
+    /// `field`, which a manifest can't hold on it, as the record `record`,
+    /// or as one that is in no record yet for None. It says what a reader
+    /// says of such a record, which `rule` ends, and names the record and
+    /// the object as the errors of a writer of Rust do.
+    fn not_permitted(&self, field: Field, record: Option<u64>, rule: &str) -> uapi16_error {
+        let subject = match record {
+            _ if self.is_root() => Subject::root(),
+            Some(record) => Subject::new(&self.object, record),
+            None => Subject::unwritten(&self.object),
+        };
+        let message = format!("{}: '{}' {}", subject, field, rule);
+        let error = Error::manifest(Problem::FieldNotPermitted, message)
             .at(field)
-            .named(self.object.name().as_str())
-            .into()
+            .named(self.object.name().as_str());
+        let error = uapi16_error::from(error);
+        match record {
+            Some(record) => error.in_record(record),
+            None => error,
+        }
     }
 
     /// The object as the root file object a writer takes. The root has no
-    /// size, no hash, no contents, no token, no device numbers and no DOS
-    /// attributes, so an object that states one of them is refused, as a
-    /// reader refuses a root with such a field. An object with another name
-    /// is no root.
+    /// size, no hash, no contents, no token, no device numbers, no DOS
+    /// attributes and no fields of a partition, so an object that states
+    /// one of them is refused, as a reader refuses a root with such a
+    /// field. An object with another name is no root. The error names the
+    /// root as a reader does, and no record: a writer of records puts in
+    /// the one of the root.
     fn as_root(&self) -> Result<RootObject, uapi16_error> {
         if !self.is_root() {
             return Err(uapi16_error::misuse());
@@ -3222,19 +3539,24 @@ impl uapi16_file_object {
             (Field::FlagHidden, object.flag_hidden().is_some()),
             (Field::FlagSystem, object.flag_system().is_some()),
         ];
-        match only_files_have.into_iter().find(|(_, has)| *has) {
-            Some((field, _)) => Err(self.not_permitted(field)),
+        let mut fields = only_files_have.into_iter();
+        let field = fields.find_map(|(field, has)| has.then_some(field));
+        match field.or_else(|| object.gpt().and_then(GptPartition::first_field)) {
+            Some(field) => Err(self.not_permitted(field, None, "is not permitted on the root file object")),
             None => Ok(self.root()),
         }
     }
 
-    /// The object as a file object a writer takes. Only the root has the
-    /// identity of a file system, so any other object that has a part of
-    /// one is refused, as a reader refuses it. The root is passed on as it
-    /// is: the writer says what it makes of a file object without a name.
-    fn as_file(&self) -> Result<&FileObject, uapi16_error> {
+    /// The object as a file object a writer takes, as the record `record`,
+    /// or as one in no record yet for None. Only the root has the identity
+    /// of a file system, so any other object that has a part of one is
+    /// refused, as a reader refuses it. The root is passed on as it is: the
+    /// writer says what it makes of a file object without a name.
+    fn as_file(&self, record: Option<u64>) -> Result<&FileObject, uapi16_error> {
         match self.only_the_root_has() {
-            Some(field) if !self.is_root() => Err(self.not_permitted(field)),
+            Some(field) if !self.is_root() => {
+                Err(self.not_permitted(field, record, "is only permitted on the root file object"))
+            }
             _ => Ok(&self.object),
         }
     }
@@ -3283,11 +3605,15 @@ impl uapi16_file_object {
         Ok(())
     }
 
-    /// What uapi16_file_object_set_mode() does.
+    /// What uapi16_file_object_set_mode() does: UAPI16_MODE_NONE takes the
+    /// mode away.
     fn set_mode(&mut self, st_mode: u32) -> Result<(), uapi16_error> {
-        let mode = Mode::new(st_mode & !libc::S_IFMT).map_err(|_| uapi16_error::misuse())?;
+        let mode = match st_mode {
+            UAPI16_MODE_NONE => None,
+            st_mode => Some(Mode::new(st_mode & !libc::S_IFMT).map_err(|_| uapi16_error::misuse())?),
+        };
         self.process.check()?;
-        self.object.inode_mut().set_mode(Some(mode));
+        self.object.inode_mut().set_mode(mode);
         Ok(())
     }
 
@@ -3337,10 +3663,11 @@ impl uapi16_file_object {
         Ok(text.to_owned())
     }
 
-    /// What uapi16_file_object_set_user_name() does.
+    /// What uapi16_file_object_set_user_name() does: NULL takes the name
+    /// away.
     fn set_user_name(&mut self, name: Text<'_>) -> Result<(), uapi16_error> {
-        let name = uapi16_file_object::text(name)?;
-        self.inode_mut()?.set_user_name(Some(name));
+        let name = name.optional().map(uapi16_file_object::text).transpose()?;
+        self.inode_mut()?.set_user_name(name);
         self.texts.user_name.reset();
         Ok(())
     }
@@ -3350,10 +3677,11 @@ impl uapi16_file_object {
         Texts::stored(&self.texts.user_name, self.inode()?.user_name())
     }
 
-    /// What uapi16_file_object_set_group_name() does.
+    /// What uapi16_file_object_set_group_name() does: NULL takes the name
+    /// away.
     fn set_group_name(&mut self, name: Text<'_>) -> Result<(), uapi16_error> {
-        let name = uapi16_file_object::text(name)?;
-        self.inode_mut()?.set_group_name(Some(name));
+        let name = name.optional().map(uapi16_file_object::text).transpose()?;
+        self.inode_mut()?.set_group_name(name);
         self.texts.group_name.reset();
         Ok(())
     }
@@ -3374,12 +3702,15 @@ impl uapi16_file_object {
         Ok(())
     }
 
-    /// What uapi16_file_object_set_user_xattrs() does.
-    fn set_user_xattrs(&mut self) -> Result<(), uapi16_error> {
-        self.inode_mut()?.set_user_xattrs(Some(BTreeMap::new()));
-        // No attribute is left, so no name is handed out before one is
-        // added, which has the names made anew. This frees the old ones
-        // early.
+    /// What uapi16_file_object_set_user_xattrs() does: the object lists
+    /// the attributes `xattrs` and no other, and NULL takes them away. It
+    /// copies all of them before it changes anything, as they can be its
+    /// own.
+    fn set_user_xattrs(&mut self, xattrs: Xattrs<'_>) -> Result<(), uapi16_error> {
+        let xattrs = xattrs.copy()?;
+        self.inode_mut()?.set_user_xattrs(xattrs);
+        // The names that were handed out are those of the attributes it
+        // listed before. The next call that hands one out makes them anew.
         self.texts.xattr_names.reset();
         Ok(())
     }
@@ -3486,9 +3817,10 @@ impl uapi16_file_object {
     /// What uapi16_file_object_set_symlink_target() does. What the call is
     /// given is checked first, then the process, and only then the type of
     /// the object, which a call that sets the type changes: an object that
-    /// is no symbolic link is no valid one for the call.
-    fn set_symlink_target(&mut self, target: Bytes<'_>) -> Result<(), uapi16_error> {
-        let target = target.get()?.to_vec();
+    /// is no symbolic link is no valid one for the call. None for NULL
+    /// takes the target away.
+    fn set_symlink_target(&mut self, target: Option<Bytes<'_>>) -> Result<(), uapi16_error> {
+        let target = target.map(Bytes::get).transpose()?.map(<[u8]>::to_vec);
         self.file_mut()?.set_symlink_target(target)?;
         self.texts.sources.reset();
         Ok(())
@@ -3690,10 +4022,11 @@ impl uapi16_file_object {
         Ok(uapi16_contents_object::of(contents.clone()))
     }
 
-    /// What uapi16_file_object_set_fs_label() does.
+    /// What uapi16_file_object_set_fs_label() does: NULL takes the label
+    /// away.
     fn set_fs_label(&mut self, label: Text<'_>) -> Result<(), uapi16_error> {
-        let label = uapi16_file_object::text(label)?;
-        self.file_system_mut()?.set_label(Some(label));
+        let label = label.optional().map(uapi16_file_object::text).transpose()?;
+        self.file_system_mut()?.set_label(label);
         self.texts.fs_label.reset();
         Ok(())
     }
@@ -3701,6 +4034,112 @@ impl uapi16_file_object {
     /// What uapi16_file_object_fs_label() stores.
     fn fs_label(&self) -> Result<*const c_char, uapi16_error> {
         Texts::stored(&self.texts.fs_label, self.file_system()?.label())
+    }
+
+    /// Changes the `gpt` fields of the object with `change`, in the process
+    /// that made it. An object that describes no partition gets one with
+    /// none of them first, which is no partition either, see
+    /// FileObject::gpt().
+    fn change_gpt(&mut self, change: impl FnOnce(&mut GptPartition)) -> Result<(), uapi16_error> {
+        change(self.file_mut()?.gpt_or_default());
+        Ok(())
+    }
+
+    /// The `gpt` fields of the object, in the process that made it: None
+    /// where it describes no partition.
+    fn gpt(&self) -> Result<Option<&GptPartition>, uapi16_error> {
+        Ok(self.file()?.gpt())
+    }
+
+    /// What `field` reads of the `gpt` fields of the object, in the process
+    /// that made it: -ENODATA where the object does not have that field.
+    fn gpt_field<T>(&self, field: impl FnOnce(&GptPartition) -> Option<T>) -> Result<T, uapi16_error> {
+        self.gpt()?.and_then(field).ok_or_else(uapi16_error::absent)
+    }
+
+    /// What uapi16_file_object_set_gpt_label() does: NULL takes the label
+    /// away.
+    fn set_gpt_label(&mut self, label: Text<'_>) -> Result<(), uapi16_error> {
+        let label = label.optional().map(uapi16_file_object::text).transpose()?;
+        self.change_gpt(|gpt| gpt.set_label(label))?;
+        self.texts.gpt_label.reset();
+        Ok(())
+    }
+
+    /// What uapi16_file_object_gpt_label() stores. A label with a NUL,
+    /// which C can't take, is none.
+    fn gpt_label(&self) -> Result<*const c_char, uapi16_error> {
+        let label = self.gpt()?.and_then(GptPartition::label);
+        Texts::stored(&self.texts.gpt_label, label)
+    }
+
+    /// What uapi16_file_object_set_gpt_named_flags() does. A bit of
+    /// `stated` that is no flag with a field of its own fails, so a flag
+    /// that is not one of them is never dropped without a word.
+    fn set_gpt_named_flags(&mut self, flags: uapi16_flags_t) -> Result<(), uapi16_error> {
+        let named = uapi16_file_object::GPT_FLAGS
+            .into_iter()
+            .fold(0, |named, (flag, _, _)| named | flag as u64);
+        if flags.stated & !named != 0 {
+            return Err(uapi16_error::misuse());
+        }
+        self.change_gpt(|gpt| {
+            for (flag, _, put) in uapi16_file_object::GPT_FLAGS {
+                let flag = flag as u64;
+                put(gpt, (flags.stated & flag != 0).then_some(flags.set & flag != 0));
+            }
+        })
+    }
+
+    /// What uapi16_file_object_gpt_named_flags() stores: the flags with a
+    /// field of their own that the object has, and those of them that are
+    /// set.
+    fn gpt_named_flags(&self) -> Result<uapi16_flags_t, uapi16_error> {
+        let gpt = self.gpt()?;
+        let mut flags = uapi16_flags_t::default();
+        for (flag, get, _) in uapi16_file_object::GPT_FLAGS {
+            if let Some(set) = gpt.and_then(get) {
+                let flag = flag as u64;
+                flags.stated |= flag;
+                flags.set |= if set { flag } else { 0 };
+            }
+        }
+        Ok(flags)
+    }
+
+    /// What uapi16_file_object_set_gpt_disk_uuid() does with the UUID it
+    /// was given, or with None for NULL.
+    fn set_gpt_disk_uuid(&mut self, uuid: Option<Uuid>) -> Result<(), uapi16_error> {
+        self.process.check()?;
+        self.gpt_disk_uuid = uuid;
+        Ok(())
+    }
+
+    /// What uapi16_file_object_gpt_disk_uuid() stores.
+    fn gpt_disk_uuid(&self) -> Result<[u8; UAPI16_UUID_SIZE], uapi16_error> {
+        self.process.check()?;
+        let uuid = self.gpt_disk_uuid.ok_or_else(uapi16_error::absent)?;
+        Ok(*uuid.as_bytes())
+    }
+
+    /// Changes when the object may be used with `change`, in the process
+    /// that made it. The root keeps its window where any other object
+    /// does.
+    fn change_validity(&mut self, change: impl FnOnce(&mut ValidityWindow)) -> Result<(), uapi16_error> {
+        change(self.file_mut()?.validity_mut());
+        Ok(())
+    }
+
+    /// When the object may be used, as its own fields say, in the process
+    /// that made it. What it inherits is not in them.
+    fn validity(&self) -> Result<ValidityWindow, uapi16_error> {
+        Ok(self.file()?.validity())
+    }
+
+    /// What uapi16_file_object_set_validity() does.
+    fn set_validity(&mut self, validity: ValidityNumber) -> Result<(), uapi16_error> {
+        let state = uapi16_validity_t::rust_of(validity)?;
+        self.change_validity(|window| window.set_state(state))
     }
 
     /// What uapi16_file_object_has_stated_feature() says and
@@ -3721,7 +4160,9 @@ impl uapi16_file_object {
         let mut root = RootObject::default();
         let identity = root.file_system_mut();
         identity.set_uuid(self.file_system.uuid());
-        identity.set_label(self.file_system.label().map(|_| String::new()));
+        let label = self.file_system.label();
+        let stated_label = label.filter(|_| !self.file_system.filled_in.contains(Field::FsLabel));
+        identity.set_label(stated_label.map(|_| String::new()));
         identity.set_fat_serial(self.file_system.fat_serial());
         root.set_gpt_disk_uuid(self.gpt_disk_uuid);
         self.object.stated_features() | root.stated_features()
@@ -3749,11 +4190,16 @@ impl uapi16_file_object {
             self.texts.group_name.reset();
         }
         if inode.user_xattrs().is_none() {
-            // As in set_user_xattrs(): this frees the old names early.
+            // No attribute is left, so no name is handed out before one is
+            // added, which has the names made anew. This frees the old ones
+            // early.
             self.texts.xattr_names.reset();
         }
         if self.file_system.label().is_none() {
             self.texts.fs_label.reset();
+        }
+        if self.object.gpt().and_then(GptPartition::label).is_none() {
+            self.texts.gpt_label.reset();
         }
         // The target of a symbolic link goes without its feature, and the
         // strings of its source with it.
@@ -3874,8 +4320,12 @@ impl uapi16_contents_object {
         Texts::stored(&self.texts.file, self.contents()?.file().map(FilePath::as_str))
     }
 
-    /// What uapi16_contents_object_set_url() does.
+    /// What uapi16_contents_object_set_url() does. NULL takes the URL
+    /// away, and names no place, as it does for a file.
     fn set_url(&mut self, url: Text<'_>) -> Result<(), uapi16_error> {
+        let Some(url) = url.optional() else {
+            return self.set_source(ContentsSource::Implied);
+        };
         let url = uapi16_file_object::text(url)?;
         self.set_source(ContentsSource::Url(url))
     }
@@ -3885,8 +4335,12 @@ impl uapi16_contents_object {
         Texts::stored(&self.texts.url, self.contents()?.url())
     }
 
-    /// What uapi16_contents_object_set_literal() does.
-    fn set_literal(&mut self, data: Bytes<'_>) -> Result<(), uapi16_error> {
+    /// What uapi16_contents_object_set_literal() does. None for NULL takes
+    /// the literal away, and names no place, as it does for a file.
+    fn set_literal(&mut self, data: Option<Bytes<'_>>) -> Result<(), uapi16_error> {
+        let Some(data) = data else {
+            return self.set_source(ContentsSource::Implied);
+        };
         let data = data.get()?.to_vec();
         self.set_source(ContentsSource::Literal(data))
     }
@@ -4010,32 +4464,23 @@ impl uapi16_signature {
         self.process.check()?;
         Ok(&self.signature)
     }
-
-    /// Bytes as the two setters take them: the `size` bytes at `data`, or
-    /// none at all for a `data` of NULL, which takes them away.
-    ///
-    /// # Safety
-    ///
-    /// `data` is NULL, or valid for the read of `size` bytes that do not
-    /// change for `'a`.
-    unsafe fn bytes<'a>(data: *const c_void, size: usize) -> Option<Bytes<'a>> {
-        if data.is_null() {
-            return None;
-        }
-        // SAFETY: `data` is not NULL, so it is valid for the read of `size`
-        // bytes that stay as they are for `'a`, as the caller says.
-        Some(unsafe { Bytes::new(data, size) })
-    }
 }
 
 /// Reads a manifest record by record, and checks it. Made by
-/// uapi16_reader_open(), and freed by uapi16_reader_free().
+/// uapi16_reader_open() and uapi16_reader_open_memory(), and freed by
+/// uapi16_reader_free().
 ///
 /// The reader checks every object against the rules of the specification,
 /// and where it comes: right after the object of its directory, and in the
-/// order the manifest declares. It keeps one record in memory, whatever the
-/// size of the manifest, and reads its descriptor once, so a manifest can
-/// come through a pipe.
+/// order the manifest declares. It keeps one record and a buffer of 64 KiB
+/// in memory, whatever the size of the manifest, with the name of the last
+/// file object and the windows of validity of the directories that object
+/// is in: of each one with a window of its own or that is revoked, the
+/// window and the length of its name, see
+/// uapi16_file_object_check_validity(). It reads its descriptor once, so a
+/// manifest can come through a pipe. A reader of memory reads the bytes it
+/// borrows the same way, into that buffer a piece at a time, and never
+/// keeps a copy of all of them.
 ///
 /// uapi16_reader_next() reads the file objects, and says what it read with
 /// a uapi16_read_t. It returns UAPI16_READ_END once it has read and checked
@@ -4057,14 +4502,77 @@ impl uapi16_signature {
 /// next call.
 #[derive(Debug)]
 struct uapi16_reader {
-    /// The reader, of the descriptor the caller lent to
-    /// uapi16_reader_open().
-    reader: Reader<Lent<File>>,
+    /// The reader, of what the reader was opened on.
+    reader: Reader<Input>,
     /// The root of the manifest as the file object that
     /// uapi16_reader_root() hands out.
     root: uapi16_file_object,
     stage: Stage,
     process: Process,
+}
+
+/// What a reader of the C API reads its manifest from.
+#[derive(Debug)]
+enum Input {
+    /// The descriptor that the caller lent to uapi16_reader_open().
+    Lent(Lent<File>),
+    /// The bytes that the caller lent to uapi16_reader_open_memory().
+    Memory(LentBytes),
+}
+
+impl Read for Input {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Input::Lent(file) => file.read(buf),
+            Input::Memory(bytes) => bytes.read(buf),
+        }
+    }
+}
+
+/// The bytes that a caller lent to uapi16_reader_open_memory(): where they
+/// are, how many there are, and how many of them were read. They stay
+/// where they are and as they are until the reader is freed, which drops
+/// this. No reference to them is kept but for each read.
+#[derive(Debug)]
+struct LentBytes {
+    at: *const u8,
+    size: usize,
+    read: usize,
+}
+
+// SAFETY: the bytes stay as they are while this has them, as whoever made
+// it said, so any thread can read them. A reader, which has this, is used
+// by one thread at a time.
+unsafe impl Send for LentBytes {}
+
+impl LentBytes {
+    /// The bytes `bytes` of a caller, to read until this is dropped.
+    ///
+    /// # Safety
+    ///
+    /// The bytes stay where they are and as they are until this is
+    /// dropped, not only for the lifetime of `bytes`.
+    unsafe fn new(bytes: &[u8]) -> LentBytes {
+        LentBytes {
+            at: bytes.as_ptr(),
+            size: bytes.len(),
+            read: 0,
+        }
+    }
+}
+
+impl Read for LentBytes {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // SAFETY: the pointer and the size are those of a slice, whose
+        // bytes stay where they are and as they are until this is dropped,
+        // as whoever made this said.
+        let bytes = unsafe { slice::from_raw_parts(self.at, self.size) };
+        let rest = bytes.get(self.read..).unwrap_or_default();
+        let count = rest.len().min(buf.len());
+        buf[..count].copy_from_slice(&rest[..count]);
+        self.read += count;
+        Ok(count)
+    }
 }
 
 /// How far a reader of the C API has got in its manifest.
@@ -4095,7 +4603,27 @@ impl uapi16_reader {
         // SAFETY: the reader keeps the file until it is dropped, and the
         // descriptor stays open for that long, as the caller says.
         let file = unsafe { fd.lend(File::from) }?;
-        let reader = Reader::open(file).map_err(|e| uapi16_error::from(e).of_root_record())?;
+        uapi16_reader::of(Input::Lent(file))
+    }
+
+    /// What uapi16_reader_open_memory() does. The reader reads `bytes` as
+    /// it reads a file, through its buffer a piece at a time, and never
+    /// keeps a copy of all of them.
+    ///
+    /// # Safety
+    ///
+    /// The bytes stay where they are and as they are until the reader this
+    /// returns is dropped.
+    unsafe fn open_memory(bytes: &[u8]) -> Result<uapi16_reader, uapi16_error> {
+        // SAFETY: the reader keeps them until it is dropped, and they stay
+        // where they are and as they are for that long, as the caller says.
+        uapi16_reader::of(Input::Memory(unsafe { LentBytes::new(bytes) }))
+    }
+
+    /// The reader of the manifest that `input` has, which has read its
+    /// root.
+    fn of(input: Input) -> Result<uapi16_reader, uapi16_error> {
+        let reader = Reader::open(input).map_err(|e| uapi16_error::from(e).of_root_record())?;
         Ok(uapi16_reader {
             root: uapi16_file_object::of_root(reader.root()),
             reader,
@@ -4319,7 +4847,7 @@ impl uapi16_writer {
         self.process.check()?;
         object.process.check()?;
         let writer = self.writer()?;
-        let file = object.as_file().map_err(|e| e.in_record(writer.next_record()))?;
+        let file = object.as_file(Some(writer.next_record()))?;
         let written = writer.file(file);
         self.written(written)
     }
@@ -4748,9 +5276,10 @@ unsafe extern "C" fn uapi16_manifest_writer_open(
 ///
 /// The objects can come in any order. The object with the empty name is the
 /// root, and says what the root directory and its file system are like. A
-/// root with a validity, a validity window or a GPT disk UUID, which only a
-/// root that a reader read can have, is refused, since this writer writes
-/// none of them. uapi16_writer_begin() writes them. The first object of a
+/// root with a validity, a validity window or a GPT disk UUID is refused:
+/// this writer writes the root of a tree, of which it takes the inode
+/// attributes and the identity of the file system, as its Rust counterpart
+/// does. uapi16_writer_begin() writes them. The first object of a
 /// directory says what the directory is like. Two equal objects of one name
 /// are listed once, and two that differ and are not both directories are
 /// UAPI16_ERROR_DUPLICATE, from uapi16_manifest_writer_finish().
@@ -4897,10 +5426,12 @@ unsafe extern "C" fn uapi16_manifest_report_entries_omitted(
 }
 
 /// Stores in `ret_fields_omitted` how many fields were left out of the file
-/// objects: the names of owners that the user database does not have, the user
-/// and group IDs 65535 and 4294967295, modification times before 1970 or after
-/// 2554, and the UUID or the volume serial number of a file system that gives
-/// none.
+/// objects, which have a value that can't be read or that a manifest can't
+/// hold: the names of owners that the user database does not have, the user
+/// and group IDs 65535 and 4294967295, modification times before 1970 or
+/// after 2554, and a UUID or a volume serial number of a file system that
+/// the kernel doesn't tell, see UAPI16_FEATURE_FS_UUID. One that the file
+/// system doesn't have is not counted.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_report_fields_omitted(
@@ -4944,6 +5475,45 @@ unsafe extern "C" fn uapi16_reader_open(
         // SAFETY: by the rules of the caller `fd` stays open until the
         // reader is freed, which is when it is dropped.
         unsafe { uapi16_reader::open(fd) }
+    } else {
+        Err(uapi16_error::misuse())
+    };
+    // SAFETY: by the rules of the caller `ret_reader` is NULL or valid for the
+    // write of a pointer.
+    unsafe { uapi16_reader::returned(made, ret_reader, reterr_error) }
+}
+
+/// Starts to read the manifest of the `size` bytes at `data`, reads its
+/// root, and stores the reader in `ret_reader`. The reader borrows the
+/// bytes and reads them a piece at a time, as it reads a descriptor, and
+/// never copies all of them: the caller keeps them alive and
+/// unchanged until uapi16_reader_free() returns, and it is the caller's
+/// bug to free them or change them earlier. Nothing the reader hands out
+/// points into them, so the file objects it read and the errors stay once
+/// the bytes are gone. The reader is a reader as any other, and never
+/// waits for more. A call that fails leaves the bytes with the caller.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_reader_open_memory(
+    data: *const c_void,
+    size: usize,
+    ret_reader: *mut *mut uapi16_reader,
+    reterr_error: *mut *mut uapi16_error,
+) -> c_int {
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `data` is NULL or valid for the read
+    // of `size` bytes, which do not change until the reader that the call
+    // makes is freed, or until the call returns where it makes none.
+    let bytes = unsafe { Bytes::new(data, size) };
+    let made = if !ret_reader.is_null() && reterr_error.is_clear() {
+        bytes.get().and_then(|bytes| {
+            // SAFETY: the bytes stay where they are and as they are until
+            // the reader is freed, which is when it is dropped, as the
+            // caller says.
+            unsafe { uapi16_reader::open_memory(bytes) }
+        })
     } else {
         Err(uapi16_error::misuse())
     };
@@ -5088,6 +5658,17 @@ unsafe extern "C" fn uapi16_reader_check_validity(
 /// loop, as the buffer of getline() does. A call that reads no file object
 /// leaves `*ret_object` as it is. The object stays the caller's, to free with
 /// uapi16_file_object_free(), also after a call that failed.
+///
+/// A name that comes again right after itself, or right after the entries
+/// of the directory it names, fails the read with UAPI16_ERROR_MANIFEST,
+/// and so does one that comes again later in a manifest that declares an
+/// order. In a manifest that declares no order, the reader does not find a
+/// name that comes again later, and hands it out once more. The
+/// specification says a consumer should refuse a name that comes twice: a
+/// caller that builds a tree from the file objects finds such a name
+/// itself, or requires an order with uapi16_reader_require_order(). Where a
+/// directory comes again so, its later record gives the window of validity
+/// that the entries that follow it inherit.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_reader_next(
@@ -5389,7 +5970,7 @@ unsafe extern "C" fn uapi16_signature_set_key(
     let signature = unsafe { signature.as_mut() };
     // SAFETY: by the rules of the caller `key` is NULL or valid for the
     // read of `size` bytes.
-    let key = unsafe { uapi16_signature::bytes(key, size) };
+    let key = unsafe { Bytes::optional(key, size) };
     let set = signature.ok_or_else(uapi16_error::misuse).and_then(|signature| {
         let key = key.map(Bytes::get).transpose()?.map(<[u8]>::to_vec);
         signature.signature_mut().map(|signature| signature.set_key(key))
@@ -5431,7 +6012,7 @@ unsafe extern "C" fn uapi16_signature_set_data(
     let signature = unsafe { signature.as_mut() };
     // SAFETY: by the rules of the caller `data` is NULL or valid for the
     // read of `size` bytes.
-    let data = unsafe { uapi16_signature::bytes(data, size) };
+    let data = unsafe { Bytes::optional(data, size) };
     let set = signature.ok_or_else(uapi16_error::misuse).and_then(|signature| {
         let data = data.map(Bytes::get).transpose()?.map(<[u8]>::to_vec);
         signature.signature_mut().map(|signature| signature.set_data(data))
@@ -5574,7 +6155,8 @@ unsafe extern "C" fn uapi16_file_object_type(object: *const uapi16_file_object, 
 
 /// Sets the access mode from an `st_mode` as stat() gives it: the permission
 /// bits with the set-user-ID, the set-group-ID and the sticky bit. The bits
-/// of the file type are not read.
+/// of the file type are not read, and any other bit fails with -EINVAL.
+/// UAPI16_MODE_NONE takes the mode away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_mode(object: *mut uapi16_file_object, st_mode: u32) -> c_int {
@@ -5599,17 +6181,14 @@ unsafe extern "C" fn uapi16_file_object_mode(object: *const uapi16_file_object, 
     }
 }
 
-/// Sets the user ID of the owner.
+/// Sets the user ID of the owner. UAPI16_ID_NONE takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_uid(object: *mut uapi16_file_object, uid: u32) -> c_int {
+    let uid = (uid != UAPI16_ID_NONE).then_some(uid);
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe {
-        uapi16_file_object::change(object, |object| {
-            object.inode_mut().map(|inode| inode.set_uid(Some(uid)))
-        })
-    }
+    unsafe { uapi16_file_object::change(object, |object| object.inode_mut().map(|inode| inode.set_uid(uid))) }
 }
 
 /// Stores the user ID of the owner in `ret_uid`.
@@ -5626,17 +6205,14 @@ unsafe extern "C" fn uapi16_file_object_uid(object: *const uapi16_file_object, r
     }
 }
 
-/// Sets the group ID of the owner.
+/// Sets the group ID of the owner. UAPI16_ID_NONE takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_gid(object: *mut uapi16_file_object, gid: u32) -> c_int {
+    let gid = (gid != UAPI16_ID_NONE).then_some(gid);
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe {
-        uapi16_file_object::change(object, |object| {
-            object.inode_mut().map(|inode| inode.set_gid(Some(gid)))
-        })
-    }
+    unsafe { uapi16_file_object::change(object, |object| object.inode_mut().map(|inode| inode.set_gid(gid))) }
 }
 
 /// Stores the group ID of the owner in `ret_gid`.
@@ -5653,7 +6229,7 @@ unsafe extern "C" fn uapi16_file_object_gid(object: *const uapi16_file_object, r
     }
 }
 
-/// Sets the name of the owning user.
+/// Sets the name of the owning user. NULL takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_user_name(object: *mut uapi16_file_object, name: *const c_char) -> c_int {
@@ -5679,7 +6255,7 @@ unsafe extern "C" fn uapi16_file_object_user_name(
     unsafe { uapi16_file_object::read(object, ret_user_name, uapi16_file_object::user_name) }
 }
 
-/// Sets the name of the owning group.
+/// Sets the name of the owning group. NULL takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_group_name(object: *mut uapi16_file_object, name: *const c_char) -> c_int {
@@ -5705,15 +6281,17 @@ unsafe extern "C" fn uapi16_file_object_group_name(
     unsafe { uapi16_file_object::read(object, ret_group_name, uapi16_file_object::group_name) }
 }
 
-/// Sets the modification time, in nanoseconds since 1970.
+/// Sets the modification time, in nanoseconds since 1970. UAPI16_TIME_NONE,
+/// a time no manifest has, takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_mtime_nsec(object: *mut uapi16_file_object, nsec: u64) -> c_int {
+    let nsec = (nsec != UAPI16_TIME_NONE).then_some(nsec);
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
     unsafe {
         uapi16_file_object::change(object, |object| {
-            object.inode_mut().map(|inode| inode.set_mtime_nsec(Some(nsec)))
+            object.inode_mut().map(|inode| inode.set_mtime_nsec(nsec))
         })
     }
 }
@@ -5737,10 +6315,10 @@ unsafe extern "C" fn uapi16_file_object_mtime_nsec(
 }
 
 /// Sets the size of the data in bytes. For a symbolic link that is the
-/// length of its target. UAPI16_SIZE_NONE takes it away. A size and a hash
-/// that follow from the contents objects are filled in again then, as a
-/// reader fills them in, so a size can stay after UAPI16_SIZE_NONE, though
-/// the object no longer gives it.
+/// length of its target. UAPI16_SIZE_NONE, a size no manifest has, takes it
+/// away. A size and a hash that follow from the contents objects are filled
+/// in again then, as a reader fills them in, so a size can stay after
+/// UAPI16_SIZE_NONE, though the object no longer gives it.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_size(object: *mut uapi16_file_object, size: u64) -> c_int {
@@ -5764,9 +6342,9 @@ unsafe extern "C" fn uapi16_file_object_size(object: *const uapi16_file_object, 
     }
 }
 
-/// Sets the SHA-256 hash of the data to the one at `sha256`. A size and a
-/// hash that follow from the contents objects are filled in again then, as
-/// a reader fills them in.
+/// Sets the SHA-256 hash of the data to the one at `sha256`. NULL takes it
+/// away. A size and a hash that follow from the contents objects are filled
+/// in again then, as a reader fills them in.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_sha256(
@@ -5776,14 +6354,10 @@ unsafe extern "C" fn uapi16_file_object_set_sha256(
     // SAFETY: by the rules of the caller `sha256` is NULL or valid for the
     // read of a hash, which is its bytes.
     let sha256 = unsafe { sha256.cast::<[u8; UAPI16_SHA256_SIZE]>().as_ref() };
+    let sha256 = sha256.map(|sha256| Sha256::from(*sha256));
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe {
-        uapi16_file_object::change(object, |object| {
-            let sha256 = Sha256::from(*sha256.ok_or_else(uapi16_error::misuse)?);
-            object.file_mut().map(|file| file.set_sha256(Some(sha256)))
-        })
-    }
+    unsafe { uapi16_file_object::change(object, |object| object.file_mut().map(|file| file.set_sha256(sha256))) }
 }
 
 /// Stores the SHA-256 hash of the data in `ret_sha256`.
@@ -5807,17 +6381,15 @@ unsafe extern "C" fn uapi16_file_object_sha256(
     }
 }
 
-/// Sets the major number of a device node.
+/// Sets the major number of a device node. UAPI16_DEVICE_NONE, a number no
+/// manifest has, takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_major(object: *mut uapi16_file_object, major: u64) -> c_int {
+    let major = (major != UAPI16_DEVICE_NONE).then_some(major);
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe {
-        uapi16_file_object::change(object, |object| {
-            object.file_mut().map(|file| file.set_major(Some(major)))
-        })
-    }
+    unsafe { uapi16_file_object::change(object, |object| object.file_mut().map(|file| file.set_major(major))) }
 }
 
 /// Stores the major number of a device node in `ret_major`.
@@ -5834,17 +6406,15 @@ unsafe extern "C" fn uapi16_file_object_major(object: *const uapi16_file_object,
     }
 }
 
-/// Sets the minor number of a device node.
+/// Sets the minor number of a device node. UAPI16_DEVICE_NONE, a number no
+/// manifest has, takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_minor(object: *mut uapi16_file_object, minor: u64) -> c_int {
+    let minor = (minor != UAPI16_DEVICE_NONE).then_some(minor);
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe {
-        uapi16_file_object::change(object, |object| {
-            object.file_mut().map(|file| file.set_minor(Some(minor)))
-        })
-    }
+    unsafe { uapi16_file_object::change(object, |object| object.file_mut().map(|file| file.set_minor(minor))) }
 }
 
 /// Stores the minor number of a device node in `ret_minor`.
@@ -5898,15 +6468,30 @@ unsafe extern "C" fn uapi16_file_object_inode_token(
     }
 }
 
-/// Makes the object list its extended attributes of the user namespace, and
-/// lists none: the file has none, until uapi16_file_object_add_user_xattr()
-/// adds one. An object that does not list them says nothing about them.
+/// Sets the extended attributes of the user namespace that the object lists
+/// to the `n_xattrs` at `xattrs`, in place of those it listed. NULL takes
+/// them away, whatever `n_xattrs` is: the object says nothing about them
+/// then. A pointer that is not NULL with an `n_xattrs` of 0 makes the object
+/// list none: the file has none. Each name is the name without "user." in
+/// front. Each attribute is checked as uapi16_file_object_add_user_xattr()
+/// checks its arguments, and a name that comes twice fails with -EINVAL. A
+/// call that fails changes nothing. The names and the values can be those
+/// that the object handed out.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_user_xattrs(object: *mut uapi16_file_object) -> c_int {
+unsafe extern "C" fn uapi16_file_object_set_user_xattrs(
+    object: *mut uapi16_file_object,
+    xattrs: *const uapi16_xattr_t,
+    n_xattrs: usize,
+) -> c_int {
+    // SAFETY: by the rules of the caller `xattrs` is NULL or valid for the
+    // read of `n_xattrs` attributes, whose names are strings and whose
+    // values are valid for the read of their sizes, and none of it changes
+    // during the call, but for what the call frees itself.
+    let xattrs = unsafe { Xattrs::new(xattrs, n_xattrs) };
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, uapi16_file_object::set_user_xattrs) }
+    unsafe { uapi16_file_object::change(object, |object| object.set_user_xattrs(xattrs)) }
 }
 
 /// Adds the extended attribute `name` of the user namespace with the `size`
@@ -5945,8 +6530,9 @@ unsafe extern "C" fn uapi16_file_object_user_xattrs(object: *const uapi16_file_o
 
 /// Stores in `ret_user_xattr` the extended attribute number `index`, counting
 /// from 0 in the order of the names. An `index` that is not below the count of
-/// uapi16_file_object_user_xattrs() fails with -EINVAL. The name and the
-/// value belong to the object and live until it is changed or freed.
+/// uapi16_file_object_user_xattrs() fails with -EINVAL, and so does every
+/// `index` of an object that does not list them. The name and the value
+/// belong to the object and live until it is changed or freed.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_user_xattr(
@@ -6063,10 +6649,12 @@ unsafe extern "C" fn uapi16_file_object_dos_attributes(
 /// need not be UTF-8 and which no NUL ends. The manifest carries the target
 /// itself. The object gets one contents object with the bytes as its
 /// literal, in place of those it had, and what follows from it is filled
-/// in, such as the size. An object that is no symbolic link fails with
-/// -EINVAL: the data that a manifest carries for a regular file is a
-/// contents object like any other, see uapi16_contents_object_set_literal()
-/// and uapi16_file_object_add_contents().
+/// in, such as the size. A `target` of NULL takes the target away, with
+/// all contents objects, whatever the size is. A target of no bytes is
+/// any other pointer with the size 0. An object that is no symbolic link
+/// fails with -EINVAL: the data that a manifest carries for a regular file
+/// is a contents object like any other, see
+/// uapi16_contents_object_set_literal() and uapi16_file_object_add_contents().
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_symlink_target(
@@ -6076,7 +6664,7 @@ unsafe extern "C" fn uapi16_file_object_set_symlink_target(
 ) -> c_int {
     // SAFETY: by the rules of the caller `target` is NULL or valid for the
     // read of `size` bytes, unless `size` is 0.
-    let target = unsafe { Bytes::new(target, size) };
+    let target = unsafe { Bytes::optional(target, size) };
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
     unsafe { uapi16_file_object::change(object, |object| object.set_symlink_target(target)) }
@@ -6285,7 +6873,8 @@ unsafe extern "C" fn uapi16_file_object_contents_object(
     unsafe { uapi16_contents_object::returned(made, ret_contents, ErrorPlace::NONE) }
 }
 
-/// Sets the label of the file system. Only the root has one.
+/// Sets the label of the file system. NULL takes it away. Only the root has
+/// one.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_fs_label(object: *mut uapi16_file_object, label: *const c_char) -> c_int {
@@ -6311,8 +6900,8 @@ unsafe extern "C" fn uapi16_file_object_fs_label(
     unsafe { uapi16_file_object::read(object, ret_fs_label, uapi16_file_object::fs_label) }
 }
 
-/// Sets the UUID of the file system to the one at `uuid`. Only the root has
-/// one.
+/// Sets the UUID of the file system to the one at `uuid`. NULL takes it
+/// away. Only the root has one.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_fs_uuid(
@@ -6322,14 +6911,12 @@ unsafe extern "C" fn uapi16_file_object_set_fs_uuid(
     // SAFETY: by the rules of the caller `uuid` is NULL or valid for the
     // read of a UUID, which is its bytes.
     let uuid = unsafe { uuid.cast::<[u8; UAPI16_UUID_SIZE]>().as_ref() };
+    let uuid = uuid.map(|uuid| Uuid::new(*uuid));
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
     unsafe {
         uapi16_file_object::change(object, |object| {
-            let uuid = Uuid::new(*uuid.ok_or_else(uapi16_error::misuse)?);
-            object
-                .file_system_mut()
-                .map(|file_system| file_system.set_uuid(Some(uuid)))
+            object.file_system_mut().map(|file_system| file_system.set_uuid(uuid))
         })
     }
 }
@@ -6355,18 +6942,21 @@ unsafe extern "C" fn uapi16_file_object_fs_uuid(
     }
 }
 
-/// Sets the volume serial number of a FAT or exFAT file system. Only the
-/// root has one.
+/// Sets the volume serial number of a FAT or exFAT file system to the one
+/// at `serial`. NULL takes it away. Only the root has one.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_fat_serial(object: *mut uapi16_file_object, serial: u32) -> c_int {
+unsafe extern "C" fn uapi16_file_object_set_fat_serial(object: *mut uapi16_file_object, serial: *const u32) -> c_int {
+    // SAFETY: by the rules of the caller `serial` is NULL or valid for the
+    // read of a serial number.
+    let serial = unsafe { serial.as_ref() }.copied().map(FatSerial::new);
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
     unsafe {
         uapi16_file_object::change(object, |object| {
             object
                 .file_system_mut()
-                .map(|file_system| file_system.set_fat_serial(Some(FatSerial::new(serial))))
+                .map(|file_system| file_system.set_fat_serial(serial))
         })
     }
 }
@@ -6390,6 +6980,212 @@ unsafe extern "C" fn uapi16_file_object_fat_serial(
                 .map(FatSerial::get)
                 .ok_or_else(uapi16_error::absent)
         })
+    }
+}
+
+/// Sets gptLabel, the label of the partition, to `label`. NULL takes it
+/// away. The empty string is a label, which a writer writes as
+/// "gptLabel":"", and not the same as none: a consumer that writes a
+/// partition without a label should label it with the name of the file
+/// object, as the specification says. Only a regular file has one. A label
+/// that is not UTF-8 fails with -EINVAL. A writer refuses a label of more
+/// than UAPI16_GPT_LABEL_MAX UTF-16 units or with a control character.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_gpt_label(object: *mut uapi16_file_object, label: *const c_char) -> c_int {
+    // SAFETY: by the rules of the caller `label` is NULL or a string that
+    // does not change during the call.
+    let label = unsafe { Text::new(label) };
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_gpt_label(label)) }
+}
+
+/// Stores gptLabel in `ret_gpt_label`. The string belongs to the object.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_gpt_label(
+    object: *const uapi16_file_object,
+    ret_gpt_label: *mut *const c_char,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_gpt_label` is NULL or valid
+    // for the write of what is stored there.
+    unsafe { uapi16_file_object::read(object, ret_gpt_label, uapi16_file_object::gpt_label) }
+}
+
+/// Sets gptUuid, the UUID of the partition, to the one at `uuid`. NULL
+/// takes it away. Only a regular file has one.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_gpt_uuid(
+    object: *mut uapi16_file_object,
+    uuid: *const uapi16_uuid_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `uuid` is NULL or valid for the
+    // read of a UUID, which is its bytes.
+    let uuid = unsafe { uuid.cast::<[u8; UAPI16_UUID_SIZE]>().as_ref() };
+    let uuid = uuid.map(|uuid| Uuid::new(*uuid));
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.change_gpt(|gpt| gpt.set_uuid(uuid))) }
+}
+
+/// Stores gptUuid in `ret_gpt_uuid`.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_gpt_uuid(
+    object: *const uapi16_file_object,
+    ret_gpt_uuid: *mut uapi16_uuid_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_gpt_uuid` is NULL or valid
+    // for the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_gpt_uuid.cast::<[u8; UAPI16_UUID_SIZE]>(), |object| {
+            object.gpt_field(GptPartition::uuid).map(|uuid| *uuid.as_bytes())
+        })
+    }
+}
+
+/// Sets gptTypeUuid, the UUID of the type of the partition, to the one at
+/// `type_uuid`. NULL takes it away. Only a regular file has one.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_gpt_type_uuid(
+    object: *mut uapi16_file_object,
+    type_uuid: *const uapi16_uuid_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `type_uuid` is NULL or valid for
+    // the read of a UUID, which is its bytes.
+    let type_uuid = unsafe { type_uuid.cast::<[u8; UAPI16_UUID_SIZE]>().as_ref() };
+    let type_uuid = type_uuid.map(|uuid| Uuid::new(*uuid));
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.change_gpt(|gpt| gpt.set_type_uuid(type_uuid))) }
+}
+
+/// Stores gptTypeUuid in `ret_gpt_type_uuid`.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_gpt_type_uuid(
+    object: *const uapi16_file_object,
+    ret_gpt_type_uuid: *mut uapi16_uuid_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_gpt_type_uuid` is NULL or
+    // valid for the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_gpt_type_uuid.cast::<[u8; UAPI16_UUID_SIZE]>(), |object| {
+            object.gpt_field(GptPartition::type_uuid).map(|uuid| *uuid.as_bytes())
+        })
+    }
+}
+
+/// Sets gptFlags to the ones at `flags`: the whole attribute field, every
+/// bit as it is. NULL takes them away. Only a regular file has them. A
+/// writer checks that they agree with gptFlagNoAuto, gptFlagGrowFileSystem
+/// and readOnly. Each of those counts as cleared where it is missing and
+/// the manifest lists its feature.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_gpt_flags(
+    object: *mut uapi16_file_object,
+    flags: *const uapi16_gpt_flags_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `flags` is NULL or valid for the
+    // read of the flags.
+    let flags = unsafe { flags.as_ref() }.copied();
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.change_gpt(|gpt| gpt.set_flags(flags))) }
+}
+
+/// Stores gptFlags in `ret_gpt_flags`.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_gpt_flags(
+    object: *const uapi16_file_object,
+    ret_gpt_flags: *mut uapi16_gpt_flags_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_gpt_flags` is NULL or valid
+    // for the write of what is stored there.
+    unsafe { uapi16_file_object::read(object, ret_gpt_flags, |object| object.gpt_field(GptPartition::flags)) }
+}
+
+/// Sets gptFlagNoAuto and gptFlagGrowFileSystem, as their bits
+/// UAPI16_GPT_FLAG_NO_AUTO and UAPI16_GPT_FLAG_GROW_FILE_SYSTEM: those in
+/// `stated` of `flags` are the fields the object has, and those in `set`
+/// the ones that are true. A flag that is not in `stated` is taken away.
+/// Any other bit of `stated` fails with -EINVAL, UAPI16_GPT_FLAG_READ_ONLY
+/// as well: readOnly is uapi16_file_object_set_read_only(). The bits of
+/// `set` that are not in `stated` are not read, so `set` can be the whole
+/// attribute field, as gptFlags has it. A flag in `stated` counts as
+/// stated, also one that a reader filled in and that the caller hands back
+/// as it got it, so `stated` holds only the flags the caller means to
+/// state. Only a regular file has them.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_gpt_named_flags(
+    object: *mut uapi16_file_object,
+    flags: uapi16_flags_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_gpt_named_flags(flags)) }
+}
+
+/// Stores in `ret_gpt_named_flags` which of gptFlagNoAuto and
+/// gptFlagGrowFileSystem the object has, and those of them that are true,
+/// as their bits. An object that has neither stores 0 in both.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_gpt_named_flags(
+    object: *const uapi16_file_object,
+    ret_gpt_named_flags: *mut uapi16_flags_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_gpt_named_flags` is NULL or
+    // valid for the write of what is stored there.
+    unsafe { uapi16_file_object::read(object, ret_gpt_named_flags, uapi16_file_object::gpt_named_flags) }
+}
+
+/// Sets the UUID of the disk of the GPT partition table that the file
+/// objects are partitions of to the one at `uuid`. NULL takes it away. Only
+/// the root has one.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_gpt_disk_uuid(
+    object: *mut uapi16_file_object,
+    uuid: *const uapi16_uuid_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `uuid` is NULL or valid for the
+    // read of a UUID, which is its bytes.
+    let uuid = unsafe { uuid.cast::<[u8; UAPI16_UUID_SIZE]>().as_ref() };
+    let uuid = uuid.map(|uuid| Uuid::new(*uuid));
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_gpt_disk_uuid(uuid)) }
+}
+
+/// Stores the UUID of the disk of the GPT partition table in
+/// `ret_gpt_disk_uuid`.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_gpt_disk_uuid(
+    object: *const uapi16_file_object,
+    ret_gpt_disk_uuid: *mut uapi16_uuid_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_gpt_disk_uuid` is NULL or
+    // valid for the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(
+            object,
+            ret_gpt_disk_uuid.cast::<[u8; UAPI16_UUID_SIZE]>(),
+            uapi16_file_object::gpt_disk_uuid,
+        )
     }
 }
 
@@ -6452,11 +7248,128 @@ unsafe extern "C" fn uapi16_file_object_retain_features(
     unsafe { uapi16_file_object::change(object, |object| object.retain_features(features?)) }
 }
 
+/// Sets validSinceUSec, the time from which the file may be used, in
+/// microseconds since 1970. 0 takes it away: no start. Any object can have
+/// these fields, the root as well, whose window is that of the whole
+/// manifest. What an object inherits from the directories it is in and
+/// from the root counts only in uapi16_file_object_check_validity().
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_valid_since_usec(object: *mut uapi16_file_object, usec: u64) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe {
+        uapi16_file_object::change(object, |object| {
+            object.change_validity(|window| window.set_since_usec(usec))
+        })
+    }
+}
+
+/// Stores validSinceUSec in `ret_valid_since_usec`, the object's own. An
+/// object without one stores 0, no start. Whether the object may be used
+/// is what uapi16_file_object_check_validity() says: the windows of the
+/// directories it is in and of the root, and whether one of them is
+/// revoked, are in none of its own fields.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_valid_since_usec(
+    object: *const uapi16_file_object,
+    ret_valid_since_usec: *mut u64,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_valid_since_usec` is NULL or
+    // valid for the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_valid_since_usec, |object| {
+            Ok(object.validity()?.since_usec())
+        })
+    }
+}
+
+/// Sets validUntilUSec, the time from which on the file is not to be used,
+/// in microseconds since 1970. UAPI16_TIME_NONE, a time no manifest has,
+/// takes it away: no end. 0 is an end like any other.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_valid_until_usec(object: *mut uapi16_file_object, usec: u64) -> c_int {
+    let usec = (usec != UAPI16_TIME_NONE).then_some(usec);
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe {
+        uapi16_file_object::change(object, |object| {
+            object.change_validity(|window| window.set_until_usec(usec))
+        })
+    }
+}
+
+/// Stores validUntilUSec in `ret_valid_until_usec`, the object's own.
+/// Whether the object may be used is what
+/// uapi16_file_object_check_validity() says: the windows of the directories
+/// it is in and of the root, and whether one of them is revoked, are in
+/// none of its own fields.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_valid_until_usec(
+    object: *const uapi16_file_object,
+    ret_valid_until_usec: *mut u64,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_valid_until_usec` is NULL or
+    // valid for the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_valid_until_usec, |object| {
+            object.validity()?.until_usec().ok_or_else(uapi16_error::absent)
+        })
+    }
+}
+
+/// Sets validity: UAPI16_VALIDITY_REVOKED, or UAPI16_VALIDITY_GOOD, which
+/// takes it away. Any other number fails with -EINVAL.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_validity(
+    object: *mut uapi16_file_object,
+    validity: ValidityNumber,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_validity(validity)) }
+}
+
+/// Stores validity in `ret_validity`, the object's own. An object without
+/// it stores UAPI16_VALIDITY_GOOD. Whether the object may be used is what
+/// uapi16_file_object_check_validity() says: the windows of the directories
+/// it is in and of the root, and whether one of them is revoked, are in
+/// none of its own fields.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_validity(
+    object: *const uapi16_file_object,
+    ret_validity: *mut ValidityNumber,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_validity` is NULL or valid
+    // for the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_validity, |object| {
+            Ok(uapi16_validity_t::of(object.validity()?.state()) as ValidityNumber)
+        })
+    }
+}
+
 /// Checks that the object may be used at the time `now_usec`, in
-/// microseconds since 1970: that it is not revoked and that the time is
-/// inside its validity window. The check looks at the object alone. A caller
-/// that uses a file checks the objects of the directories it is in as well,
-/// which come before it in the manifest.
+/// microseconds since 1970: that it is not revoked, that the time is inside
+/// its validity window, and that it is inside the windows of the
+/// directories it is in and of the root, none of which is revoked, as the
+/// specification has it: "If a directory file object is invalidated via
+/// these two settings, then all file objects within it are invalidated
+/// implicitly too." and "If a directory file object is revoked, then all
+/// file objects within it are revoked implicitly too." A revocation counts
+/// before any window. The error names the directory that is revoked or
+/// whose window the time is not in, or says the manifest for the root. A
+/// reader notes those windows in each object it hands out. An object made
+/// with uapi16_file_object_new() inherits none, and neither does one that
+/// uapi16_file_object_set_name() moves to another directory.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_check_validity(
@@ -6581,7 +7494,7 @@ unsafe extern "C" fn uapi16_contents_object_file(
 /// named. The specification has http and https URLs alone, but a writer
 /// takes a URL of any scheme, as a reader does: an absolute URI, a scheme
 /// and a colon in front of what else it has. A consumer refuses what it
-/// can't fetch.
+/// can't fetch. A `url` of NULL names no place, as a `file` of NULL does.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_set_url(
@@ -6612,7 +7525,9 @@ unsafe extern "C" fn uapi16_contents_object_url(
 
 /// Says that the data is the `size` bytes at `data`, which the manifest
 /// carries itself, in place of the place the object named. The bytes need
-/// not be UTF-8, and no NUL ends them.
+/// not be UTF-8, and no NUL ends them. A `data` of NULL names no place, as a
+/// `file` of NULL does, whatever the size is. Data of no bytes is any other
+/// pointer with the size 0.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_set_literal(
@@ -6622,7 +7537,7 @@ unsafe extern "C" fn uapi16_contents_object_set_literal(
 ) -> c_int {
     // SAFETY: by the rules of the caller `data` is NULL or valid for the read
     // of `size` bytes, unless `size` is 0.
-    let data = unsafe { Bytes::new(data, size) };
+    let data = unsafe { Bytes::optional(data, size) };
     // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
     unsafe { uapi16_contents_object::change(contents, |object| object.set_literal(data)) }
@@ -6677,8 +7592,8 @@ unsafe extern "C" fn uapi16_contents_object_encoding(
     unsafe { uapi16_contents_object::read(contents, ret_encoding, uapi16_contents_object::encoding) }
 }
 
-/// Sets the size of the data as it is stored, in bytes. UAPI16_SIZE_NONE
-/// takes it away.
+/// Sets the size of the data as it is stored, in bytes. UAPI16_SIZE_NONE, a
+/// size no manifest has, takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_set_encoded_size(
@@ -6749,7 +7664,8 @@ unsafe extern "C" fn uapi16_contents_object_encoded_sha256(
 }
 
 /// Sets the size of all of the decoded data, in bytes. The data of the file
-/// object can be a part of it. UAPI16_SIZE_NONE takes it away.
+/// object can be a part of it. UAPI16_SIZE_NONE, a size no manifest has,
+/// takes it away.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_set_original_size(
@@ -7273,6 +8189,22 @@ unsafe extern "C" fn uapi16_error_problem(error: *const uapi16_error) -> *const 
     problem.map_or(ptr::null(), CStr::as_ptr)
 }
 
+/// What the error says, for a person to read. An error of the builder says
+/// what Display says of it in Rust, which names the record, the file and
+/// the field it is about where it has them. An error that the C API makes
+/// itself says what is wrong with the call: an argument it does not take,
+/// a name that is none and why, a negative descriptor, an object of the
+/// parent process, or an object that takes nothing more. Every error says
+/// something, so this is never NULL but for NULL. The string belongs to the
+/// error.
+#[no_mangle]
+unsafe extern "C" fn uapi16_error_message(error: *const uapi16_error) -> *const c_char {
+    // SAFETY: by the rules of the caller `error` is NULL or an error that was
+    // not freed.
+    let error = unsafe { error.as_ref() };
+    error.map_or(ptr::null(), |error| error.message.as_ptr())
+}
+
 /// Frees an error. NULL is fine. Returns NULL.
 #[no_mangle]
 unsafe extern "C" fn uapi16_error_free(error: *mut uapi16_error) -> *mut uapi16_error {
@@ -7286,7 +8218,6 @@ mod tests {
     use super::*;
     use crate::testing::TempDir;
     use crate::NameBuf;
-    use crate::Validity;
     use std::fs;
     use std::io::Seek;
     use std::mem::MaybeUninit;
@@ -7418,6 +8349,25 @@ mod tests {
         // SAFETY: the bytes stay as they are for as long as they are
         // borrowed.
         unsafe { Bytes::new(bytes.as_ptr().cast(), bytes.len()) }
+    }
+
+    /// The extended attributes `xattrs` as a caller in C passes them.
+    fn xattrs(xattrs: &[uapi16_xattr_t]) -> Xattrs<'_> {
+        // SAFETY: the attributes stay as they are for as long as they are
+        // borrowed, and so do the names and values of those attribute()
+        // makes, and of those an object hands out, which a test passes
+        // before it changes the object.
+        unsafe { Xattrs::new(xattrs.as_ptr(), xattrs.len()) }
+    }
+
+    /// The extended attribute `name` with the value `value`, as a caller
+    /// in C makes it.
+    fn attribute(name: &'static CStr, value: &'static [u8]) -> uapi16_xattr_t {
+        uapi16_xattr_t {
+            name: name.as_ptr(),
+            value: value.as_ptr().cast(),
+            size: value.len(),
+        }
     }
 
     /// What the getter `get` of C stores for the object `o` points to, or
@@ -7625,6 +8575,23 @@ mod tests {
         ];
         for (bit, number) in accepted {
             assert_eq!(bit as u64, 1 << number, "{:?}", bit);
+        }
+        // The states of validity.
+        let states = uapi16_validity_t::ALL.map(|(c, _)| c as u64);
+        assert_eq!(states, [0, 1]);
+        for (c, rust) in uapi16_validity_t::ALL {
+            assert_eq!(uapi16_validity_t::of(rust), c);
+            assert_eq!(uapi16_validity_t::rust_of(c as u64).ok(), Some(rust));
+        }
+        assert_eq!(uapi16_validity_t::rust_of(2).unwrap_err().errno, libc::EINVAL);
+        // The flags of a partition, at the bits the Discoverable Partitions
+        // Specification has for them.
+        for (flag, bit) in [
+            (uapi16_gpt_flag_t::UAPI16_GPT_FLAG_GROW_FILE_SYSTEM, 59),
+            (uapi16_gpt_flag_t::UAPI16_GPT_FLAG_READ_ONLY, 60),
+            (uapi16_gpt_flag_t::UAPI16_GPT_FLAG_NO_AUTO, 63),
+        ] {
+            assert_eq!(flag as u64, 1 << bit, "{:?}", flag);
         }
         assert_eq!(uapi16_read_t::UAPI16_READ_END as u64, 0);
         assert_eq!(uapi16_read_t::UAPI16_READ_FILE as u64, 1);
@@ -8448,8 +9415,8 @@ mod tests {
         // an empty key is a key.
         let (gone, empty) = unsafe {
             (
-                uapi16_signature::bytes(ptr::null(), 3),
-                uapi16_signature::bytes(three.as_ptr().cast(), 0),
+                Bytes::optional(ptr::null(), 3),
+                Bytes::optional(three.as_ptr().cast(), 0),
             )
         };
         assert!(gone.is_none());
@@ -8523,11 +9490,12 @@ mod tests {
         assert_eq!((user, group), (c"root", c"wheel"));
         assert_eq!(o.user_name().unwrap(), o.user_name().unwrap());
         assert_eq!(o.set_user_name(text(c"\xff")).unwrap_err().errno, libc::EINVAL);
-        assert_eq!(
-            o.set_user_name(Text(ptr::null(), PhantomData)).unwrap_err().errno,
-            libc::EINVAL
-        );
         assert_eq!(o.object.inode().user_name(), Some("root"));
+        // NULL takes the name away.
+        o.set_user_name(Text(ptr::null(), PhantomData)).unwrap();
+        assert_eq!(o.object.inode().user_name(), None);
+        absent(o.user_name().unwrap_err());
+        o.set_user_name(text(c"root")).unwrap();
 
         o.set_inode_token(7).unwrap();
         assert_eq!(o.object.inode_token().map(NonZeroU64::get), Some(7));
@@ -8538,7 +9506,7 @@ mod tests {
         // order of their names.
         absent(o.user_xattrs().unwrap_err());
         assert_eq!(o.user_xattr(0).unwrap_err().errno, libc::EINVAL);
-        o.set_user_xattrs().unwrap();
+        o.set_user_xattrs(xattrs(&[])).unwrap();
         assert_eq!(o.user_xattrs().unwrap(), 0);
         o.add_user_xattr(text(c"b"), bytes(b"two")).unwrap();
         o.add_user_xattr(text(c"a"), bytes(b"")).unwrap();
@@ -8566,7 +9534,7 @@ mod tests {
             assert_eq!(o.user_xattr(0).unwrap_err().errno, libc::ECHILD);
             o.process = made;
         }
-        o.set_user_xattrs().unwrap();
+        o.set_user_xattrs(xattrs(&[])).unwrap();
         assert_eq!(o.user_xattrs().unwrap(), 0);
         // None of the names that were handed out is one of its attributes.
         assert_eq!(o.user_xattr(0).unwrap_err().errno, libc::EINVAL);
@@ -8577,7 +9545,48 @@ mod tests {
         o.add_user_xattr(text(c"y"), bytes(b"2")).unwrap();
         assert_eq!(xattr(&o, 0), (c"y".to_owned(), b"2".to_vec()));
         assert_eq!(xattr(&o, 1), (c"z".to_owned(), b"1".to_vec()));
-        o.set_user_xattrs().unwrap();
+        // A list takes the place of what the object listed. An attribute
+        // that add_user_xattr() refuses and a name that comes twice fail,
+        // and change nothing, also in another process, where what the
+        // call is given comes first.
+        let list = [attribute(c"b", b"2"), attribute(c"a", b"")];
+        o.set_user_xattrs(xattrs(&list)).unwrap();
+        assert_eq!(o.user_xattrs().unwrap(), 2);
+        assert_eq!(xattr(&o, 0), (c"a".to_owned(), b"".to_vec()));
+        assert_eq!(xattr(&o, 1), (c"b".to_owned(), b"2".to_vec()));
+        let no_name = uapi16_xattr_t {
+            name: ptr::null(),
+            ..attribute(c"c", b"1")
+        };
+        let no_value = uapi16_xattr_t {
+            value: ptr::null(),
+            ..attribute(c"c", b"1")
+        };
+        let wrong: [&[uapi16_xattr_t]; 4] = [
+            &[attribute(c"c", b"1"), attribute(c"c", b"2")],
+            &[attribute(c"c", b"1"), no_name],
+            &[no_value],
+            &[attribute(c"\xff", b"1")],
+        ];
+        for list in wrong {
+            assert_eq!(o.set_user_xattrs(xattrs(list)).unwrap_err().errno, libc::EINVAL);
+            assert_eq!(o.user_xattrs().unwrap(), 2);
+            assert_eq!(xattr(&o, 1), (c"b".to_owned(), b"2".to_vec()));
+        }
+        if let Some(elsewhere) = Process::elsewhere() {
+            let made = mem::replace(&mut o.process, elsewhere);
+            assert_eq!(o.set_user_xattrs(xattrs(wrong[0])).unwrap_err().errno, libc::EINVAL);
+            assert_eq!(o.set_user_xattrs(xattrs(&list)).unwrap_err().errno, libc::ECHILD);
+            o.process = made;
+        }
+        // NULL takes the list away, whatever the count is, and an empty
+        // one lists none.
+        // SAFETY: NULL is no attributes.
+        o.set_user_xattrs(unsafe { Xattrs::new(ptr::null(), 2) }).unwrap();
+        absent(o.user_xattrs().unwrap_err());
+        assert_eq!(o.user_xattr(0).unwrap_err().errno, libc::EINVAL);
+        o.set_user_xattrs(xattrs(&[])).unwrap();
+        assert_eq!(o.user_xattrs().unwrap(), 0);
 
         // Whether it is read-only has three answers, and a setter for
         // each.
@@ -8648,7 +9657,7 @@ mod tests {
             Some(uapi16_name_problem_t::UAPI16_NAME_PROBLEM_EMPTY)
         );
         o.set_type(libc::S_IFLNK).unwrap();
-        o.set_symlink_target(bytes(b"to\xff")).unwrap();
+        o.set_symlink_target(Some(bytes(b"to\xff"))).unwrap();
         assert_eq!(o.symlink_target().unwrap(), b"to\xff");
         let sources: Vec<_> = o.object.sources(kinds).map(|source| source.location()).collect();
         assert_eq!(sources, [SourceLocation::Literal(b"to\xff")]);
@@ -8663,7 +9672,7 @@ mod tests {
         plain.file_mut().unwrap().set_size(Some(1));
         assert_eq!(plain.stated_features(), Features::MODE | Features::SIZE);
         plain.check_validity(0).unwrap();
-        plain.as_file().unwrap();
+        plain.as_file(None).unwrap();
         assert_eq!(plain.as_root().unwrap_err().errno, libc::EINVAL);
     }
 
@@ -8721,20 +9730,41 @@ mod tests {
             set(&mut root);
             assert_eq!(refused(root.as_root().unwrap_err(), field).as_deref(), Some(c""));
         }
+        // It says what a reader says of such a record.
+        let mut sized = object(c"");
+        sized.file_mut().unwrap().set_size(Some(1));
+        let e = sized.as_root().unwrap_err();
+        assert_eq!(
+            e.message.as_ref(),
+            c"manifest object 0 (root): 'size' is not permitted on the root file object"
+        );
+        assert_eq!(e.record, None);
 
-        // The other way round.
+        // The other way round, in a record and in none yet.
         let mut file = object(c"a/file");
-        file.as_file().unwrap();
+        file.as_file(Some(3)).unwrap();
         file.set_fs_label(text(c"label")).unwrap();
         assert_eq!(
-            refused(file.as_file().unwrap_err(), c"fsLabel").as_deref(),
+            refused(file.as_file(None).unwrap_err(), c"fsLabel").as_deref(),
             Some(c"a/file")
         );
+        let e = file.as_file(Some(3)).unwrap_err();
+        assert_eq!(
+            e.message.as_ref(),
+            c"manifest object 3 (a/file): 'fsLabel' is only permitted on the root file object"
+        );
+        assert_eq!(e.record, Some(3));
+        let e = file.as_file(None).unwrap_err();
+        assert_eq!(
+            e.message.as_ref(),
+            c"file object (a/file): 'fsLabel' is only permitted on the root file object"
+        );
+        assert_eq!(e.record, None);
         let mut file = object(c"a/file");
         file.file_system_mut()
             .unwrap()
             .set_uuid(Some(Uuid::new([1; Uuid::SIZE])));
-        refused(file.as_file().unwrap_err(), c"fsUUID");
+        refused(file.as_file(None).unwrap_err(), c"fsUUID");
 
         // A root that a reader read keeps what no setter sets.
         let mut read = RootObject::default();
@@ -8749,7 +9779,12 @@ mod tests {
         // A manifest writer lists the root directory and its file system,
         // and no more: it refuses a root with what only a manifest that
         // was read can say of it.
-        refused(handed_out.as_tree_root().unwrap_err(), c"gptDiskUuid");
+        let e = handed_out.as_tree_root().unwrap_err();
+        assert_eq!(
+            e.message.as_ref(),
+            c"manifest object 0 (root): 'gptDiskUuid' is not permitted on the root file object of a manifest writer"
+        );
+        refused(e, c"gptDiskUuid");
         type Window = fn(&mut ValidityWindow);
         let validity: [(&CStr, Window); 3] = [
             (c"validSinceUSec", |window| window.set_since_usec(1)),
@@ -8909,7 +9944,7 @@ mod tests {
                     let mut expected = Features::NONE;
                     if with_inode_attributes {
                         o.set_mode(0o755).unwrap();
-                        o.set_user_xattrs().unwrap();
+                        o.set_user_xattrs(xattrs(&[])).unwrap();
                         o.add_user_xattr(text(c"key"), bytes(b"value")).unwrap();
                         expected |= Features::MODE | Features::USER_XATTR;
                     }
@@ -8962,7 +9997,7 @@ mod tests {
                 if with_fields {
                     for o in [&mut root, &mut file] {
                         o.set_mode(0o755).unwrap();
-                        o.set_user_xattrs().unwrap();
+                        o.set_user_xattrs(xattrs(&[])).unwrap();
                         o.add_user_xattr(text(c"key"), bytes(b"value")).unwrap();
                         o.set_fs_label(text(c"label")).unwrap();
                     }
@@ -8992,7 +10027,7 @@ mod tests {
         o.set_user_name(text(c"user")).unwrap();
         o.set_group_name(text(c"group")).unwrap();
         o.file_mut().unwrap().set_size(Some(3));
-        o.set_user_xattrs().unwrap();
+        o.set_user_xattrs(xattrs(&[])).unwrap();
         o.add_user_xattr(text(c"key"), bytes(b"value")).unwrap();
         o.set_inode_token(4).unwrap();
         hand_over(&mut o, in_file(c"blobs/1")).unwrap();
@@ -9027,7 +10062,7 @@ mod tests {
         let later = o.user_xattr(0).unwrap().name;
         // SAFETY: the name is a string of the object, which is there.
         assert_eq!(unsafe { CStr::from_ptr(later) }, c"later");
-        o.set_user_xattrs().unwrap();
+        o.set_user_xattrs(xattrs(&[])).unwrap();
         o.retain_features(kept).unwrap();
         // What belongs to no feature stays.
         assert_eq!(o.object.inode_type(), InodeType::Regular);
@@ -9199,10 +10234,10 @@ mod tests {
         child(file.check_validity(0).unwrap_err());
         // A target goes to a symbolic link alone, which a call checks for
         // after the process: the type is a field, which set_type() changes.
-        child(link.set_symlink_target(bytes(b"to")).unwrap_err());
+        child(link.set_symlink_target(Some(bytes(b"to"))).unwrap_err());
         child(link.symlink_target().unwrap_err());
         child(file.symlink_target().unwrap_err());
-        child(file.set_symlink_target(bytes(b"to")).unwrap_err());
+        child(file.set_symlink_target(Some(bytes(b"to"))).unwrap_err());
         // So do the sources, and a header field that is not there fails
         // for that first.
         let mut source = MaybeUninit::<uapi16_source_t>::uninit();
@@ -9226,7 +10261,7 @@ mod tests {
         let mut contents = contents;
         child(contents.set_file(text(c"d")).unwrap_err());
         child(contents.set_url(text(c"https://example.com/")).unwrap_err());
-        child(contents.set_literal(bytes(b"x")).unwrap_err());
+        child(contents.set_literal(Some(bytes(b"x"))).unwrap_err());
         child(contents.set_encoding(text(c"gzip")).unwrap_err());
         child(contents.add_http_header(text(c"Accept"), text(c"*/*")).unwrap_err());
         child(contents.contents().unwrap_err());
@@ -9442,6 +10477,82 @@ mod tests {
         unsafe { uapi16_reader::open(descriptor(file)) }.unwrap()
     }
 
+    /// The descriptor that the reader `reader` reads from, which its
+    /// caller lent it.
+    fn lent_fd(reader: &uapi16_reader) -> c_int {
+        match reader.reader.get_ref() {
+            Input::Lent(file) => file.as_raw_fd(),
+            Input::Memory(_) => panic!("the reader reads from memory"),
+        }
+    }
+
+    /// A reader of memory borrows the bytes, which stay until it is freed,
+    /// and reads the manifest as a reader of a descriptor does. What it
+    /// hands out owns what it has, and stays once the reader and the bytes
+    /// are gone. No bytes are no manifest. This test needs no file system,
+    /// so it runs under Miri as well, which finds a read of the bytes after
+    /// they are gone.
+    #[test]
+    fn readers_of_memory() {
+        use uapi16_read_t::*;
+        let manifest = crate::testing::manifest(&[r#"{"name":"a","type":"dir"}"#, r#"{"name":"a/b","size":0}"#]);
+        // SAFETY: the places are locals, each object is made once, freed
+        // once, and not used after that, and the bytes are there and as
+        // they are until the reader that borrows them is freed.
+        unsafe {
+            let mut reader = ptr::null_mut();
+            let lent = manifest.clone();
+            assert_eq!(
+                uapi16_reader_open_memory(lent.as_ptr().cast(), lent.len(), &mut reader, ptr::null_mut()),
+                0
+            );
+            match (*reader).reader.get_ref() {
+                Input::Memory(bytes) => assert_eq!((bytes.at, bytes.size), (lent.as_ptr(), lent.len())),
+                Input::Lent(_) => panic!("the reader reads from a descriptor"),
+            }
+            let root = got(uapi16_reader_root, reader).unwrap();
+            assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, root).unwrap()), c"");
+            let mut object = ptr::null_mut();
+            let mut first: *mut uapi16_file_object = ptr::null_mut();
+            for name in [c"a", c"a/b"] {
+                let read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
+                assert_eq!(read, UAPI16_READ_FILE as c_int);
+                assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, object).unwrap()), name);
+                if first.is_null() {
+                    first = mem::replace(&mut object, ptr::null_mut());
+                }
+            }
+            let read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
+            assert_eq!(read, UAPI16_READ_END as c_int);
+            assert!(uapi16_file_object_free(object).is_null());
+            reader = uapi16_reader_free(reader);
+            drop(lent);
+            assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, first).unwrap()), c"a");
+            assert!(uapi16_file_object_free(first).is_null());
+            // No bytes are no manifest, and NULL with a size is no bytes.
+            let mut error = ptr::null_mut();
+            assert_eq!(
+                uapi16_reader_open_memory(ptr::null(), 0, &mut reader, &mut error),
+                -libc::EBADMSG
+            );
+            assert_eq!(
+                uapi16_error_kind(error),
+                uapi16_error_kind_t::UAPI16_ERROR_MANIFEST as u64
+            );
+            assert!(uapi16_error_free(error).is_null());
+            assert_eq!(
+                uapi16_reader_open_memory(ptr::null(), 1, &mut reader, ptr::null_mut()),
+                -libc::EINVAL
+            );
+            let (data, size) = (manifest.as_ptr().cast(), manifest.len());
+            assert_eq!(
+                uapi16_reader_open_memory(data, size, ptr::null_mut(), ptr::null_mut()),
+                -libc::EINVAL
+            );
+            assert!(reader.is_null());
+        }
+    }
+
     /// A reader hands out the file objects, says when signature objects
     /// follow, and reads those for a caller that asks for them, or passes
     /// over them. The manifest is complete once it said so. A read fills
@@ -9629,7 +10740,7 @@ mod tests {
         file.set_size(Some(0));
         file.set_sha256(Some(Sha256::digest(b"")));
         full.set_inode_token(9).unwrap();
-        full.set_user_xattrs().unwrap();
+        full.set_user_xattrs(xattrs(&[])).unwrap();
         full.add_user_xattr(text(c"key"), bytes(b"value")).unwrap();
         full.set_read_only(uapi16_read_only_t::UAPI16_READ_ONLY_YES as u64)
             .unwrap();
@@ -9742,7 +10853,7 @@ mod tests {
         // names of the first record are not those of the second.
         let named = |name: &CStr, attribute: &CStr| {
             let mut o = object(name);
-            o.set_user_xattrs().unwrap();
+            o.set_user_xattrs(xattrs(&[])).unwrap();
             o.add_user_xattr(text(attribute), bytes(b"1")).unwrap();
             o
         };
@@ -9793,7 +10904,7 @@ mod tests {
         // which is open until the test ends.
         unsafe {
             let reader = uapi16_reader::open(descriptor(&manifest)).unwrap();
-            assert_eq!(reader.reader.get_ref().as_raw_fd(), manifest.as_raw_fd());
+            assert_eq!(lent_fd(&reader), manifest.as_raw_fd());
             drop(reader);
             assert!(open(&manifest));
             // A file that is no manifest makes no reader, and stays open.
@@ -9913,7 +11024,7 @@ mod tests {
 
         // SAFETY: the reader is dropped before `from`.
         let mut reader = unsafe { reader_of(&from) };
-        assert_eq!(reader.reader.get_ref().as_raw_fd(), from.as_raw_fd());
+        assert_eq!(lent_fd(&reader), from.as_raw_fd());
         let mut kept = Kept::new();
         let mut names = Vec::new();
         let mut places = Vec::new();
@@ -10582,6 +11693,37 @@ mod tests {
             assert_eq!(uapi16_file_object_uid(o, ptr::null_mut()), -libc::EINVAL);
             assert_eq!(uapi16_file_object_uid(ptr::null(), &mut number), -libc::EINVAL);
             assert_eq!(uapi16_file_object_set_uid(ptr::null_mut(), 1), -libc::EINVAL);
+            // The NONE of a number takes its field away, and NULL that of
+            // the serial number, of which every number is one.
+            assert_eq!(uapi16_file_object_set_uid(o, UAPI16_ID_NONE), 0);
+            assert_eq!(uapi16_file_object_uid(o, &mut number), -libc::ENODATA);
+            assert_eq!(number, 1000);
+            assert_eq!(uapi16_file_object_set_uid(o, 1000), 0);
+            assert_eq!(uapi16_file_object_set_gid(o, UAPI16_ID_NONE - 1), 0);
+            assert_eq!(got(uapi16_file_object_gid, o), Ok(UAPI16_ID_NONE - 1));
+            assert_eq!(uapi16_file_object_set_gid(o, UAPI16_ID_NONE), 0);
+            assert_eq!(got(uapi16_file_object_gid, o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_mode(o, 0o640), 0);
+            assert_eq!(got(uapi16_file_object_mode, o), Ok(0o640));
+            assert_eq!(uapi16_file_object_set_mode(o, UAPI16_MODE_NONE - 1), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_set_mode(o, UAPI16_MODE_NONE), 0);
+            assert_eq!(got(uapi16_file_object_mode, o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_mtime_nsec(o, UAPI16_TIME_NONE - 1), 0);
+            assert_eq!(got(uapi16_file_object_mtime_nsec, o), Ok(UAPI16_TIME_NONE - 1));
+            assert_eq!(uapi16_file_object_set_mtime_nsec(o, UAPI16_TIME_NONE), 0);
+            assert_eq!(got(uapi16_file_object_mtime_nsec, o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_major(o, UAPI16_DEVICE_NONE - 1), 0);
+            assert_eq!(uapi16_file_object_set_minor(o, 0), 0);
+            assert_eq!(got(uapi16_file_object_major, o), Ok(UAPI16_DEVICE_NONE - 1));
+            assert_eq!(uapi16_file_object_set_major(o, UAPI16_DEVICE_NONE), 0);
+            assert_eq!(uapi16_file_object_set_minor(o, UAPI16_DEVICE_NONE), 0);
+            assert_eq!(got(uapi16_file_object_major, o), Err(libc::ENODATA));
+            assert_eq!(got(uapi16_file_object_minor, o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_fat_serial(o, &u32::MAX), 0);
+            assert_eq!(got(uapi16_file_object_fat_serial, o), Ok(u32::MAX));
+            assert_eq!(uapi16_file_object_set_fat_serial(o, ptr::null()), 0);
+            assert_eq!(got(uapi16_file_object_fat_serial, o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_fat_serial(ptr::null_mut(), &1), -libc::EINVAL);
 
             let hash = uapi16_sha256_digest_t {
                 bytes: [7; UAPI16_SHA256_SIZE],
@@ -10590,10 +11732,13 @@ mod tests {
                 bytes: [0; UAPI16_SHA256_SIZE],
             };
             assert_eq!(uapi16_file_object_sha256(o, &mut read), -libc::ENODATA);
-            assert_eq!(uapi16_file_object_set_sha256(o, ptr::null()), -libc::EINVAL);
             assert_eq!(uapi16_file_object_set_sha256(o, &hash), 0);
             assert_eq!(uapi16_file_object_sha256(o, &mut read), 0);
             assert_eq!(read.bytes, hash.bytes);
+            // NULL takes the hash away.
+            assert_eq!(uapi16_file_object_set_sha256(o, ptr::null()), 0);
+            assert_eq!(uapi16_file_object_sha256(o, &mut read), -libc::ENODATA);
+            assert_eq!(uapi16_file_object_set_sha256(o, &hash), 0);
 
             assert_eq!(got(uapi16_file_object_read_only, o), Err(libc::ENODATA));
             assert_eq!(uapi16_file_object_set_read_only(o, 5), -libc::EINVAL);
@@ -10626,6 +11771,35 @@ mod tests {
             assert_eq!((CStr::from_ptr(xattr.name), xattr.size), (c"k", 0));
             assert_eq!(uapi16_file_object_user_xattr(o, 0, ptr::null_mut()), -libc::EINVAL);
             assert_eq!(uapi16_file_object_user_xattr(o, 1, &mut xattr), -libc::EINVAL);
+            // A list takes the place of what the object listed. A name that
+            // comes twice and a count that nothing in memory has fail, and
+            // change nothing. NULL takes the list away, whatever the count
+            // is, and a pointer with the count 0 lists none.
+            let list = [attribute(c"b", b"2"), attribute(c"a", b"1")];
+            assert_eq!(uapi16_file_object_set_user_xattrs(o, list.as_ptr(), 2), 0);
+            assert_eq!(got(uapi16_file_object_user_xattrs, o), Ok(2));
+            assert_eq!(uapi16_file_object_user_xattr(o, 0, &mut xattr), 0);
+            assert_eq!((CStr::from_ptr(xattr.name), xattr.size), (c"a", 1));
+            let twice = [attribute(c"c", b"1"), attribute(c"c", b"2")];
+            assert_eq!(uapi16_file_object_set_user_xattrs(o, twice.as_ptr(), 2), -libc::EINVAL);
+            assert_eq!(
+                uapi16_file_object_set_user_xattrs(o, list.as_ptr(), usize::MAX),
+                -libc::EINVAL
+            );
+            assert_eq!(got(uapi16_file_object_user_xattrs, o), Ok(2));
+            assert_eq!(uapi16_file_object_set_user_xattrs(o, twice.as_ptr(), 1), 0);
+            assert_eq!(got(uapi16_file_object_user_xattrs, o), Ok(1));
+            assert_eq!(uapi16_file_object_set_user_xattrs(o, list.as_ptr(), 0), 0);
+            assert_eq!(got(uapi16_file_object_user_xattrs, o), Ok(0));
+            assert_eq!(uapi16_file_object_set_user_xattrs(o, ptr::null(), 2), 0);
+            assert_eq!(got(uapi16_file_object_user_xattrs, o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_user_xattr(o, 0, &mut xattr), -libc::EINVAL);
+            assert_eq!(
+                uapi16_file_object_set_user_xattrs(ptr::null_mut(), list.as_ptr(), 2),
+                -libc::EINVAL
+            );
+            let k = [attribute(c"k", b"")];
+            assert_eq!(uapi16_file_object_set_user_xattrs(o, k.as_ptr(), 1), 0);
 
             let (mut literal, mut literal_size) = (ptr::null(), 9usize);
             assert_eq!(
@@ -10641,7 +11815,10 @@ mod tests {
             assert_eq!(uapi16_file_object_set_type(o, libc::S_IFLNK), 0);
             assert_eq!(uapi16_file_object_set_symlink_target(o, to, 2), 0);
             assert_eq!(got_bytes(uapi16_file_object_symlink_target, o), Ok(b"to".to_vec()));
-            assert_eq!(uapi16_file_object_set_symlink_target(o, ptr::null(), 2), -libc::EINVAL);
+            // NULL takes it away, whatever the size is.
+            assert_eq!(uapi16_file_object_set_symlink_target(o, ptr::null(), 2), 0);
+            assert_eq!(got_bytes(uapi16_file_object_symlink_target, o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_symlink_target(o, to, 2), 0);
             assert_eq!(
                 uapi16_file_object_set_symlink_target(ptr::null_mut(), to, 2),
                 -libc::EINVAL
@@ -11097,7 +12274,8 @@ mod tests {
             assert_eq!(bit, 77);
             assert_eq!(CStr::from_ptr(uapi16_refused_name(0)), c"none");
             assert_eq!(CStr::from_ptr(uapi16_refused_name(6)), c"unverifiable");
-            assert_eq!(CStr::from_ptr(uapi16_refused_name(8)), c"unknown");
+            assert_eq!(CStr::from_ptr(uapi16_refused_name(8)), c"shortLiteral");
+            assert_eq!(CStr::from_ptr(uapi16_refused_name(9)), c"unknown");
         }
     }
 
@@ -11114,6 +12292,7 @@ mod tests {
             Some(Refused::ClientHeaderField),
             Some(Refused::Unverifiable),
             Some(Refused::Part),
+            Some(Refused::ShortLiteral),
         ];
         for (number, ((c, name), refused)) in uapi16_refused_t::ALL.into_iter().zip(rust).enumerate() {
             assert_eq!(c as u64, number as u64);
@@ -11156,6 +12335,645 @@ mod tests {
         send::<uapi16_writer>();
         send::<uapi16_signature>();
         send::<uapi16_sha256>();
+    }
+
+    /// NULL takes the UUID of a file system away, as None does in Rust.
+    #[test]
+    fn fs_uuid_taken_away() {
+        let uuid = uapi16_uuid_t {
+            bytes: [7; UAPI16_UUID_SIZE],
+        };
+        // SAFETY: the pointers are locals, the string is a literal, and the
+        // object is made once, freed once, and not used after that.
+        unsafe {
+            let mut o = ptr::null_mut();
+            assert_eq!(uapi16_file_object_new(c"".as_ptr(), &mut o, ptr::null_mut()), 0);
+            assert_eq!(uapi16_file_object_set_fs_uuid(o, &uuid), 0);
+            let got_uuid = || got(uapi16_file_object_fs_uuid, o).map(|uuid| uuid.bytes);
+            assert_eq!(got_uuid(), Ok([7; UAPI16_UUID_SIZE]));
+            assert_eq!(uapi16_file_object_set_fs_uuid(o, ptr::null()), 0);
+            assert_eq!(got_uuid(), Err(libc::ENODATA));
+            assert!(uapi16_file_object_free(o).is_null());
+        }
+    }
+
+    /// An error says in C what it says in Rust, a NUL in it as an escape,
+    /// and one that only C makes says what is wrong with the call. The
+    /// message belongs to the error. This test needs no file system, so it
+    /// runs under Miri as well.
+    #[test]
+    fn error_messages() {
+        let bytes = crate::testing::sequence(&["{not json}"]);
+        let rust = Reader::open(&bytes[..]).unwrap_err();
+        let said = rust.to_string();
+        let with_nul = Error::manifest(Problem::NotJson, "a\0b".to_string());
+        // SAFETY: the places are locals, and each error is made once, freed
+        // once, and not used after that.
+        unsafe {
+            let error = uapi16_error::from(rust).into_raw();
+            let message = uapi16_error_message(error);
+            assert_eq!(CStr::from_ptr(message).to_str(), Ok(said.as_str()));
+            assert_eq!(uapi16_error_message(error), message);
+            assert!(uapi16_error_message(ptr::null()).is_null());
+            assert!(uapi16_error_free(error).is_null());
+            let error = uapi16_error::from(with_nul).into_raw();
+            assert_eq!(CStr::from_ptr(uapi16_error_message(error)), c"a\\0b");
+            assert!(uapi16_error_free(error).is_null());
+            // Those of calls that are not valid, which only C has.
+            let mut error = ptr::null_mut();
+            let mut reader = ptr::null_mut();
+            assert_eq!(uapi16_reader_open(-1, &mut reader, &mut error), -libc::EBADF);
+            assert_eq!(
+                CStr::from_ptr(uapi16_error_message(error)),
+                c"a descriptor is negative, which is no descriptor"
+            );
+            assert!(uapi16_error_free(error).is_null());
+            let mut error = ptr::null_mut();
+            let mut object = ptr::null_mut();
+            assert_eq!(
+                uapi16_file_object_new(c"a//b".as_ptr(), &mut object, &mut error),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                CStr::from_ptr(uapi16_error_message(error)),
+                c"not the name of a file object: name has an empty component"
+            );
+            assert!(uapi16_error_free(error).is_null());
+            for error in [uapi16_error::misuse(), uapi16_error::too_large(), uapi16_error::ended()] {
+                let error = error.into_raw();
+                assert!(!CStr::from_ptr(uapi16_error_message(error)).is_empty());
+                assert!(uapi16_error_free(error).is_null());
+            }
+        }
+    }
+
+    /// The `gpt` fields of a file object go in and out one by one, each
+    /// through a pointer of its own, and NULL takes each away. A getter of a
+    /// field that is not there fails with -ENODATA and stores nothing, but
+    /// for the flags with a field of their own, which come as bits. A setter
+    /// changes its own fields and no others. This test needs no file system,
+    /// so it runs under Miri as well.
+    #[test]
+    fn partitions_through_pointers() {
+        use uapi16_feature_t::*;
+        use uapi16_gpt_flag_t as Flag;
+        let uuid = |byte| uapi16_uuid_t {
+            bytes: [byte; UAPI16_UUID_SIZE],
+        };
+        let flags = |stated, set| uapi16_flags_t { stated, set };
+        let (no_auto, grow) = (
+            Flag::UAPI16_GPT_FLAG_NO_AUTO as u64,
+            Flag::UAPI16_GPT_FLAG_GROW_FILE_SYSTEM as u64,
+        );
+        let read_only = Flag::UAPI16_GPT_FLAG_READ_ONLY as u64;
+        let partitions = [
+            UAPI16_FEATURE_GPT_LABEL,
+            UAPI16_FEATURE_GPT_UUID,
+            UAPI16_FEATURE_GPT_TYPE_UUID,
+            UAPI16_FEATURE_GPT_FLAGS,
+            UAPI16_FEATURE_GPT_FLAG_NO_AUTO,
+            UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM,
+        ]
+        .map(|feature| feature as FeatureNumber);
+        // SAFETY: the pointers are locals, the strings are literals, and the
+        // object is used as the functions say: made once, freed once, and
+        // not used after that. A label that a getter handed out is read while
+        // the object keeps it.
+        unsafe {
+            let mut o: *mut uapi16_file_object = ptr::null_mut();
+            assert_eq!(uapi16_file_object_new(c"esp".as_ptr(), &mut o, ptr::null_mut()), 0);
+            let stated = |o| partitions.map(|feature| uapi16_file_object_has_stated_feature(o, feature));
+            let label = |o| got(uapi16_file_object_gpt_label, o).map(|label| CStr::from_ptr(label));
+            let uuid_of = |get, o| got(get, o).map(|uuid: uapi16_uuid_t| uuid.bytes);
+            let gpt_uuid = |o| uuid_of(uapi16_file_object_gpt_uuid, o);
+            let gpt_type_uuid = |o| uuid_of(uapi16_file_object_gpt_type_uuid, o);
+            let gpt_flags = |o| got(uapi16_file_object_gpt_flags, o);
+            let named = |o| got(uapi16_file_object_gpt_named_flags, o);
+
+            // A new object has none of the fields, and nothing is stored but
+            // for the flags with a field of their own, of which it has none.
+            let mut text = c"untouched".as_ptr();
+            assert_eq!(uapi16_file_object_gpt_label(o, &mut text), -libc::ENODATA);
+            assert_eq!(CStr::from_ptr(text), c"untouched");
+            let mut untouched = uuid(0xff);
+            assert_eq!(uapi16_file_object_gpt_uuid(o, &mut untouched), -libc::ENODATA);
+            assert_eq!(uapi16_file_object_gpt_type_uuid(o, &mut untouched), -libc::ENODATA);
+            assert_eq!(untouched.bytes, [0xff; UAPI16_UUID_SIZE]);
+            let mut number = 77;
+            assert_eq!(uapi16_file_object_gpt_flags(o, &mut number), -libc::ENODATA);
+            assert_eq!(number, 77);
+            assert_eq!(named(o), Ok(flags(0, 0)));
+            assert_eq!(stated(o), [false; 6]);
+
+            // It takes every field, and hands each out as it is, with its
+            // feature. gptFlags are all 64 bits, and the flags with a field
+            // of their own are fields of their own.
+            assert_eq!(uapi16_file_object_set_gpt_label(o, c"esp".as_ptr()), 0);
+            assert_eq!(uapi16_file_object_set_gpt_uuid(o, &uuid(1)), 0);
+            assert_eq!(uapi16_file_object_set_gpt_type_uuid(o, &uuid(2)), 0);
+            assert_eq!(uapi16_file_object_set_gpt_flags(o, &u64::MAX), 0);
+            assert_eq!(
+                uapi16_file_object_set_gpt_named_flags(o, flags(no_auto | grow, no_auto)),
+                0
+            );
+            assert_eq!(label(o), Ok(c"esp"));
+            assert_eq!(gpt_uuid(o), Ok([1; UAPI16_UUID_SIZE]));
+            assert_eq!(gpt_type_uuid(o), Ok([2; UAPI16_UUID_SIZE]));
+            assert_eq!(gpt_flags(o), Ok(u64::MAX));
+            assert_eq!(named(o), Ok(flags(no_auto | grow, no_auto)));
+            assert_eq!(stated(o), [true; 6]);
+            let disk_uuid = UAPI16_FEATURE_GPT_DISK_UUID as FeatureNumber;
+            assert!(!uapi16_file_object_has_stated_feature(o, disk_uuid));
+
+            // The label stays where it is until it is set again, and the
+            // setter takes the label of its own object.
+            let kept = got(uapi16_file_object_gpt_label, o).unwrap();
+            assert_eq!(uapi16_file_object_set_gpt_uuid(o, &uuid(3)), 0);
+            assert_eq!(got(uapi16_file_object_gpt_label, o), Ok(kept));
+            assert_eq!(uapi16_file_object_set_gpt_label(o, kept), 0);
+            assert_eq!(label(o), Ok(c"esp"));
+            // The empty string is a label.
+            assert_eq!(uapi16_file_object_set_gpt_label(o, c"".as_ptr()), 0);
+            assert_eq!(label(o), Ok(c""));
+            assert!(stated(o)[0]);
+
+            // A setter changes its own fields and no others.
+            assert_eq!(uapi16_file_object_set_gpt_flags(o, &0), 0);
+            assert_eq!(gpt_flags(o), Ok(0));
+            assert_eq!(named(o), Ok(flags(no_auto | grow, no_auto)));
+            assert_eq!(
+                uapi16_file_object_set_gpt_named_flags(o, flags(no_auto | grow, grow)),
+                0
+            );
+            assert_eq!(gpt_flags(o), Ok(0));
+            assert_eq!(gpt_uuid(o), Ok([3; UAPI16_UUID_SIZE]));
+            assert_eq!(gpt_type_uuid(o), Ok([2; UAPI16_UUID_SIZE]));
+            assert_eq!(label(o), Ok(c""));
+
+            // A flag that is not in `stated` is taken away, and the bits of
+            // `set` that are not are not read: `set` can be all of gptFlags.
+            let all = u64::MAX;
+            assert_eq!(uapi16_file_object_set_gpt_named_flags(o, flags(no_auto, all)), 0);
+            assert_eq!(named(o), Ok(flags(no_auto, no_auto)));
+            assert_eq!(stated(o)[4..], [true, false]);
+            assert_eq!(
+                uapi16_file_object_set_gpt_named_flags(o, flags(grow, no_auto | read_only)),
+                0
+            );
+            assert_eq!(named(o), Ok(flags(grow, 0)));
+            assert_eq!(stated(o)[4..], [false, true]);
+            // Any other bit of `stated` fails, that of readOnly as well, and
+            // changes nothing.
+            for other in [read_only, 1, 1 << 48] {
+                let set = uapi16_file_object_set_gpt_named_flags(o, flags(no_auto | other, all));
+                assert_eq!(set, -libc::EINVAL, "{:#x}", other);
+            }
+            assert_eq!(named(o), Ok(flags(grow, 0)));
+
+            // A label that is not UTF-8 fails, and changes nothing.
+            assert_eq!(uapi16_file_object_set_gpt_label(o, c"\xff".as_ptr()), -libc::EINVAL);
+            assert_eq!(label(o), Ok(c""));
+
+            // NULL takes each away, and the flags with a field of their own
+            // go without their bits in `stated`. An object without any of the
+            // fields describes no partition.
+            assert_eq!(uapi16_file_object_set_gpt_label(o, ptr::null()), 0);
+            assert_eq!(label(o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_gpt_uuid(o, ptr::null()), 0);
+            assert_eq!(gpt_uuid(o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_gpt_type_uuid(o, ptr::null()), 0);
+            assert_eq!(gpt_type_uuid(o), Err(libc::ENODATA));
+            assert_eq!(uapi16_file_object_set_gpt_flags(o, ptr::null()), 0);
+            assert_eq!(gpt_flags(o), Err(libc::ENODATA));
+            assert!((*o).object.gpt().is_some());
+            assert_eq!(uapi16_file_object_set_gpt_named_flags(o, flags(0, all)), 0);
+            assert_eq!(named(o), Ok(flags(0, 0)));
+            assert!((*o).object.gpt().is_none());
+            assert_eq!(stated(o), [false; 6]);
+
+            // A call that is not valid fails, and stores nothing.
+            assert_eq!(
+                uapi16_file_object_set_gpt_label(ptr::null_mut(), c"esp".as_ptr()),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_set_gpt_uuid(ptr::null_mut(), &uuid(1)),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_set_gpt_type_uuid(ptr::null_mut(), &uuid(2)),
+                -libc::EINVAL
+            );
+            assert_eq!(uapi16_file_object_set_gpt_flags(ptr::null_mut(), &0), -libc::EINVAL);
+            let none = flags(0, 0);
+            assert_eq!(
+                uapi16_file_object_set_gpt_named_flags(ptr::null_mut(), none),
+                -libc::EINVAL
+            );
+            assert_eq!(label(ptr::null()), Err(libc::EINVAL));
+            assert_eq!(gpt_uuid(ptr::null()), Err(libc::EINVAL));
+            assert_eq!(gpt_type_uuid(ptr::null()), Err(libc::EINVAL));
+            assert_eq!(gpt_flags(ptr::null()), Err(libc::EINVAL));
+            assert_eq!(named(ptr::null()), Err(libc::EINVAL));
+            assert_eq!(uapi16_file_object_gpt_label(o, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_gpt_uuid(o, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_gpt_type_uuid(o, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_gpt_flags(o, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_gpt_named_flags(o, ptr::null_mut()), -libc::EINVAL);
+
+            // The fields go with their features, and the label with its
+            // string, and with none of them the partition goes.
+            assert_eq!(uapi16_file_object_set_gpt_label(o, c"esp".as_ptr()), 0);
+            assert_eq!(uapi16_file_object_set_gpt_uuid(o, &uuid(1)), 0);
+            assert_eq!(uapi16_file_object_set_gpt_flags(o, &1), 0);
+            assert_eq!(uapi16_file_object_set_gpt_named_flags(o, flags(no_auto, 0)), 0);
+            let kept = CallerSet::of(2, &partitions[1..]);
+            assert_eq!(uapi16_file_object_retain_features(o, kept.as_ptr()), 0);
+            assert_eq!(label(o), Err(libc::ENODATA));
+            assert_eq!(gpt_uuid(o), Ok([1; UAPI16_UUID_SIZE]));
+            assert_eq!(gpt_flags(o), Ok(1));
+            assert_eq!(named(o), Ok(flags(no_auto, 0)));
+            assert_eq!(uapi16_file_object_retain_features(o, CallerSet::of(2, &[]).as_ptr()), 0);
+            assert!((*o).object.gpt().is_none());
+            assert_eq!(named(o), Ok(flags(0, 0)));
+
+            // The UUID of the disk.
+            let mut disk = uuid(0xff);
+            assert_eq!(uapi16_file_object_gpt_disk_uuid(o, &mut disk), -libc::ENODATA);
+            assert_eq!(uapi16_file_object_set_gpt_disk_uuid(o, &uuid(9)), 0);
+            assert_eq!(uapi16_file_object_gpt_disk_uuid(o, &mut disk), 0);
+            assert_eq!(disk.bytes, [9; UAPI16_UUID_SIZE]);
+            assert!(uapi16_file_object_has_stated_feature(o, disk_uuid));
+            assert_eq!(
+                uapi16_file_object_set_gpt_disk_uuid(ptr::null_mut(), &uuid(9)),
+                -libc::EINVAL
+            );
+            assert_eq!(uapi16_file_object_gpt_disk_uuid(ptr::null(), &mut disk), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_gpt_disk_uuid(o, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_set_gpt_disk_uuid(o, ptr::null()), 0);
+            assert_eq!(uapi16_file_object_gpt_disk_uuid(o, &mut disk), -libc::ENODATA);
+
+            // An object of another process takes nothing, and has nothing to
+            // give, but a call that is not valid fails for that first.
+            if let Some(elsewhere) = Process::elsewhere() {
+                let made_here = mem::replace(&mut (*o).process, elsewhere);
+                let other = flags(read_only, 0);
+                assert_eq!(uapi16_file_object_set_gpt_named_flags(o, other), -libc::EINVAL);
+                assert_eq!(uapi16_file_object_set_gpt_label(o, c"\xff".as_ptr()), -libc::EINVAL);
+                assert_eq!(uapi16_file_object_gpt_flags(o, ptr::null_mut()), -libc::EINVAL);
+                assert_eq!(uapi16_file_object_set_gpt_label(o, c"esp".as_ptr()), -libc::ECHILD);
+                assert_eq!(uapi16_file_object_set_gpt_label(o, ptr::null()), -libc::ECHILD);
+                assert_eq!(uapi16_file_object_set_gpt_uuid(o, &uuid(1)), -libc::ECHILD);
+                assert_eq!(uapi16_file_object_set_gpt_type_uuid(o, ptr::null()), -libc::ECHILD);
+                assert_eq!(uapi16_file_object_set_gpt_flags(o, &0), -libc::ECHILD);
+                assert_eq!(uapi16_file_object_set_gpt_named_flags(o, none), -libc::ECHILD);
+                assert_eq!(label(o), Err(libc::ECHILD));
+                assert_eq!(gpt_uuid(o), Err(libc::ECHILD));
+                assert_eq!(gpt_type_uuid(o), Err(libc::ECHILD));
+                assert_eq!(gpt_flags(o), Err(libc::ECHILD));
+                assert_eq!(named(o), Err(libc::ECHILD));
+                assert_eq!(uapi16_file_object_set_gpt_disk_uuid(o, &uuid(9)), -libc::ECHILD);
+                assert_eq!(uapi16_file_object_gpt_disk_uuid(o, &mut disk), -libc::ECHILD);
+                (*o).process = made_here;
+            }
+            assert!(uapi16_file_object_free(o).is_null());
+        }
+    }
+
+    /// When a file object may be used goes in and out one field at a time,
+    /// for the root as for any other object, and the value of no limit
+    /// takes each away. The getters of validSinceUSec and validity store 0
+    /// and UAPI16_VALIDITY_GOOD for an object without them, and never fail
+    /// with -ENODATA. validUntilUSec is there where it was set, and 0 is an
+    /// end like any other. The getters hand out the object's own fields and
+    /// nothing it inherits, which only uapi16_file_object_check_validity()
+    /// holds it to. This test needs no file system, so it runs under Miri
+    /// as well.
+    #[test]
+    fn validity_through_pointers() {
+        let good = uapi16_validity_t::UAPI16_VALIDITY_GOOD as ValidityNumber;
+        let revoked = uapi16_validity_t::UAPI16_VALIDITY_REVOKED as ValidityNumber;
+        let mut window = ValidityWindow::default();
+        window.set_since_usec(10);
+        window.set_until_usec(Some(20));
+        window.set_state(Validity::Revoked);
+        let bytes = crate::testing::sequence(&[
+            r#"{"mediaType":"application/vnd.uapi.16.manifest","validity":"revoked"}"#,
+            r#"{"name":"d","type":"dir","validUntilUSec":100}"#,
+            r#"{"name":"d/f","size":0}"#,
+            crate::testing::TRAILER,
+        ]);
+        // SAFETY: the pointers are locals, the strings are literals, each
+        // object is used as the functions say: made once, freed once, and
+        // not used after that, and the bytes are there and as they are until
+        // the reader that borrows them is freed.
+        unsafe {
+            let since = |o: *const uapi16_file_object| got(uapi16_file_object_valid_since_usec, o);
+            let until = |o: *const uapi16_file_object| got(uapi16_file_object_valid_until_usec, o);
+            let state = |o: *const uapi16_file_object| got(uapi16_file_object_validity, o);
+            for name in [c"a", c""] {
+                let mut o: *mut uapi16_file_object = ptr::null_mut();
+                assert_eq!(uapi16_file_object_new(name.as_ptr(), &mut o, ptr::null_mut()), 0);
+                // A new object says nothing and inherits nothing: it may be
+                // used at any time. A getter of a field that is not there
+                // stores nothing.
+                assert_eq!((since(o), state(o)), (Ok(0), Ok(good)));
+                let mut usec = 77;
+                assert_eq!(uapi16_file_object_valid_until_usec(o, &mut usec), -libc::ENODATA);
+                assert_eq!(usec, 77);
+                assert_eq!(uapi16_file_object_check_validity(o, 0, ptr::null_mut()), 0);
+
+                // It takes every field, and hands each out as it is.
+                assert_eq!(uapi16_file_object_set_valid_since_usec(o, 10), 0);
+                assert_eq!(uapi16_file_object_set_valid_until_usec(o, 20), 0);
+                assert_eq!(uapi16_file_object_set_validity(o, revoked), 0);
+                assert_eq!((*o).object.validity(), window);
+                assert_eq!((since(o), until(o), state(o)), (Ok(10), Ok(20), Ok(revoked)));
+                assert_eq!(
+                    uapi16_file_object_check_validity(o, 15, ptr::null_mut()),
+                    -libc::EKEYREVOKED
+                );
+                // A setter changes its own field and no other.
+                assert_eq!(uapi16_file_object_set_validity(o, good), 0);
+                assert_eq!((since(o), until(o), state(o)), (Ok(10), Ok(20), Ok(good)));
+                assert_eq!(uapi16_file_object_check_validity(o, 15, ptr::null_mut()), 0);
+                assert_eq!(
+                    uapi16_file_object_check_validity(o, 9, ptr::null_mut()),
+                    -libc::EKEYEXPIRED
+                );
+                // 0 is an end like any other, and so is the last time before
+                // UAPI16_TIME_NONE, which takes the end away.
+                assert_eq!(uapi16_file_object_set_valid_until_usec(o, 0), 0);
+                assert_eq!(until(o), Ok(0));
+                assert_eq!(
+                    uapi16_file_object_check_validity(o, 15, ptr::null_mut()),
+                    -libc::EKEYEXPIRED
+                );
+                assert_eq!(uapi16_file_object_set_valid_until_usec(o, UAPI16_TIME_NONE - 1), 0);
+                assert_eq!(until(o), Ok(UAPI16_TIME_NONE - 1));
+                assert_eq!(uapi16_file_object_set_valid_until_usec(o, UAPI16_TIME_NONE), 0);
+                assert_eq!(until(o), Err(libc::ENODATA));
+                assert_eq!(uapi16_file_object_check_validity(o, u64::MAX, ptr::null_mut()), 0);
+                // 0 takes the start away, and the object says nothing again.
+                assert_eq!(uapi16_file_object_set_valid_since_usec(o, 0), 0);
+                assert_eq!(since(o), Ok(0));
+                assert_eq!((*o).object.validity(), ValidityWindow::default());
+
+                // A state that is none fails, and changes nothing. So does a
+                // call that is not valid, which stores nothing.
+                assert_eq!(uapi16_file_object_set_validity(o, revoked), 0);
+                assert_eq!(uapi16_file_object_set_validity(o, 2), -libc::EINVAL);
+                assert_eq!(state(o), Ok(revoked));
+                assert_eq!(
+                    uapi16_file_object_set_valid_since_usec(ptr::null_mut(), 1),
+                    -libc::EINVAL
+                );
+                assert_eq!(
+                    uapi16_file_object_set_valid_until_usec(ptr::null_mut(), 1),
+                    -libc::EINVAL
+                );
+                assert_eq!(uapi16_file_object_set_validity(ptr::null_mut(), good), -libc::EINVAL);
+                assert_eq!(since(ptr::null()), Err(libc::EINVAL));
+                assert_eq!(until(ptr::null()), Err(libc::EINVAL));
+                assert_eq!(state(ptr::null()), Err(libc::EINVAL));
+                assert_eq!(uapi16_file_object_valid_since_usec(o, ptr::null_mut()), -libc::EINVAL);
+                assert_eq!(uapi16_file_object_valid_until_usec(o, ptr::null_mut()), -libc::EINVAL);
+                assert_eq!(uapi16_file_object_validity(o, ptr::null_mut()), -libc::EINVAL);
+
+                // An object of another process takes nothing, and has
+                // nothing to give, but a call that is not valid fails for
+                // that first.
+                if let Some(elsewhere) = Process::elsewhere() {
+                    let made_here = mem::replace(&mut (*o).process, elsewhere);
+                    assert_eq!(uapi16_file_object_set_validity(o, 2), -libc::EINVAL);
+                    assert_eq!(uapi16_file_object_validity(o, ptr::null_mut()), -libc::EINVAL);
+                    assert_eq!(uapi16_file_object_set_valid_since_usec(o, 1), -libc::ECHILD);
+                    assert_eq!(uapi16_file_object_set_valid_until_usec(o, 1), -libc::ECHILD);
+                    assert_eq!(
+                        uapi16_file_object_set_valid_until_usec(o, UAPI16_TIME_NONE),
+                        -libc::ECHILD
+                    );
+                    assert_eq!(uapi16_file_object_set_validity(o, good), -libc::ECHILD);
+                    assert_eq!(since(o), Err(libc::ECHILD));
+                    assert_eq!(until(o), Err(libc::ECHILD));
+                    assert_eq!(state(o), Err(libc::ECHILD));
+                    (*o).process = made_here;
+                }
+                assert!(uapi16_file_object_free(o).is_null());
+            }
+
+            // What an object inherits from the directories it is in and from
+            // the root is in none of its own fields. A revoked root revokes
+            // it all the same.
+            let mut reader = ptr::null_mut();
+            assert_eq!(
+                uapi16_reader_open_memory(bytes.as_ptr().cast(), bytes.len(), &mut reader, ptr::null_mut()),
+                0
+            );
+            let root = got(uapi16_reader_root, reader).unwrap();
+            assert_eq!(
+                (since(root), until(root), state(root)),
+                (Ok(0), Err(libc::ENODATA), Ok(revoked))
+            );
+            let mut o: *mut uapi16_file_object = ptr::null_mut();
+            let read = uapi16_reader_next(reader, &mut o, ptr::null_mut());
+            assert_eq!(read, uapi16_read_t::UAPI16_READ_FILE as c_int);
+            assert_eq!((since(o), until(o), state(o)), (Ok(0), Ok(100), Ok(good)));
+            let read = uapi16_reader_next(reader, &mut o, ptr::null_mut());
+            assert_eq!(read, uapi16_read_t::UAPI16_READ_FILE as c_int);
+            assert_eq!((since(o), until(o), state(o)), (Ok(0), Err(libc::ENODATA), Ok(good)));
+            assert_eq!(
+                uapi16_file_object_check_validity(o, 0, ptr::null_mut()),
+                -libc::EKEYREVOKED
+            );
+            assert!(uapi16_file_object_free(o).is_null());
+            assert!(uapi16_reader_free(reader).is_null());
+        }
+    }
+
+    /// A writer of records writes the `gpt` fields that C sets, the empty
+    /// label as well, and a reader reads them back. The writer leaves out
+    /// flags that are cleared, which a manifest that lists their features
+    /// has cleared where they are not there, and a reader fills them in as
+    /// cleared. One that is there and cleared is read as such. The root
+    /// keeps the UUID of its disk. A setter stores the fields on any
+    /// object, but a writer refuses a root and a file that is no regular
+    /// file with any of them, and any other object than the root with the
+    /// UUID of a disk.
+    #[test]
+    fn partitions_written_and_read() {
+        use uapi16_feature_t::*;
+        use uapi16_gpt_flag_t as Flag;
+        let uuid = |byte| uapi16_uuid_t {
+            bytes: [byte; UAPI16_UUID_SIZE],
+        };
+        let flags = |stated, set| uapi16_flags_t { stated, set };
+        let (no_auto, grow) = (
+            Flag::UAPI16_GPT_FLAG_NO_AUTO as u64,
+            Flag::UAPI16_GPT_FLAG_GROW_FILE_SYSTEM as u64,
+        );
+        let both = no_auto | grow;
+        let partitions = [
+            UAPI16_FEATURE_GPT_LABEL,
+            UAPI16_FEATURE_GPT_UUID,
+            UAPI16_FEATURE_GPT_TYPE_UUID,
+            UAPI16_FEATURE_GPT_DISK_UUID,
+            UAPI16_FEATURE_GPT_FLAGS,
+            UAPI16_FEATURE_GPT_FLAG_NO_AUTO,
+            UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM,
+        ];
+        let fields = [
+            c"gptLabel",
+            c"gptUuid",
+            c"gptTypeUuid",
+            c"gptFlags",
+            c"gptFlagNoAuto",
+            c"gptFlagGrowFileSystem",
+        ];
+        let mut ends = [0; 2];
+        // SAFETY: pipe2() stores two descriptors in the array.
+        assert_eq!(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+        // SAFETY: the two are new descriptors, which nothing else has.
+        let (from, into) = unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) };
+        // SAFETY: the pointers are locals, the strings are literals, and
+        // every object is used as the functions say: made once, freed once,
+        // and not used after that. The ends of the pipe are open for as long
+        // as the writer and the reader are there.
+        unsafe {
+            // Gives `o` the field `field` of a partition, and no other.
+            let set = |o: *mut uapi16_file_object, field: &CStr| match field.to_bytes() {
+                b"gptLabel" => uapi16_file_object_set_gpt_label(o, c"esp".as_ptr()),
+                b"gptUuid" => uapi16_file_object_set_gpt_uuid(o, &uuid(1)),
+                b"gptTypeUuid" => uapi16_file_object_set_gpt_type_uuid(o, &uuid(2)),
+                b"gptFlags" => uapi16_file_object_set_gpt_flags(o, &(both | 1)),
+                b"gptFlagNoAuto" => uapi16_file_object_set_gpt_named_flags(o, flags(no_auto, no_auto)),
+                _ => uapi16_file_object_set_gpt_named_flags(o, flags(grow, grow)),
+            };
+            let mut options: *mut uapi16_manifest_options = ptr::null_mut();
+            assert_eq!(uapi16_manifest_options_new(&mut options), 0);
+            let mut features = CallerSet::of(2, &[]);
+            assert_eq!(uapi16_features_default(features.as_mut_ptr()), 0);
+            for feature in partitions {
+                assert_eq!(uapi16_features_add(features.as_mut_ptr(), feature as FeatureNumber), 0);
+            }
+            assert_eq!(uapi16_manifest_options_set_features(options, features.as_ptr()), 0);
+            let mut writer: *mut uapi16_writer = ptr::null_mut();
+            let mut e: *mut uapi16_error = ptr::null_mut();
+            // The root takes each field, and is no partition.
+            for field in fields {
+                let mut root: *mut uapi16_file_object = ptr::null_mut();
+                assert_eq!(uapi16_file_object_new(c"".as_ptr(), &mut root, ptr::null_mut()), 0);
+                assert_eq!(set(root, field), 0);
+                let begun = uapi16_writer_begin(options, into.as_raw_fd(), root, &mut writer, &mut e);
+                assert_eq!(begun, -libc::EBADMSG);
+                assert_eq!(CStr::from_ptr(uapi16_error_field(e)), field);
+                e = uapi16_error_free(e);
+                uapi16_file_object_free(root);
+            }
+            let mut root: *mut uapi16_file_object = ptr::null_mut();
+            assert_eq!(uapi16_file_object_new(c"".as_ptr(), &mut root, ptr::null_mut()), 0);
+            assert_eq!(uapi16_file_object_set_gpt_disk_uuid(root, &uuid(9)), 0);
+            let begun = uapi16_writer_begin(options, into.as_raw_fd(), root, &mut writer, ptr::null_mut());
+            assert_eq!(begun, 0);
+            // Neither is a file that is no regular file.
+            for field in fields {
+                let mut directory: *mut uapi16_file_object = ptr::null_mut();
+                assert_eq!(
+                    uapi16_file_object_new(c"d".as_ptr(), &mut directory, ptr::null_mut()),
+                    0
+                );
+                assert_eq!(uapi16_file_object_set_type(directory, libc::S_IFDIR), 0);
+                assert_eq!(set(directory, field), 0);
+                assert_eq!(uapi16_writer_file(writer, directory, &mut e), -libc::EBADMSG);
+                assert_eq!(CStr::from_ptr(uapi16_error_field(e)), field);
+                e = uapi16_error_free(e);
+                uapi16_file_object_free(directory);
+            }
+            // Only the root has the UUID of a disk.
+            let mut other: *mut uapi16_file_object = ptr::null_mut();
+            assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut other, ptr::null_mut()), 0);
+            assert_eq!(uapi16_file_object_set_gpt_disk_uuid(other, &uuid(9)), 0);
+            assert_eq!(uapi16_writer_file(writer, other, &mut e), -libc::EBADMSG);
+            assert_eq!(CStr::from_ptr(uapi16_error_field(e)), c"gptDiskUuid");
+            uapi16_error_free(e);
+            uapi16_file_object_free(other);
+            // A file with every field, one whose flags are cleared, one
+            // without any, and one with the empty label.
+            let mut files = [c"a", c"b", c"c", c"d"].map(|name| {
+                let mut file: *mut uapi16_file_object = ptr::null_mut();
+                assert_eq!(uapi16_file_object_new(name.as_ptr(), &mut file, ptr::null_mut()), 0);
+                file
+            });
+            for &field in &fields[..4] {
+                assert_eq!(set(files[0], field), 0);
+            }
+            assert_eq!(uapi16_file_object_set_gpt_named_flags(files[0], flags(both, both)), 0);
+            assert_eq!(uapi16_file_object_set_gpt_named_flags(files[1], flags(both, 0)), 0);
+            assert_eq!(uapi16_file_object_set_gpt_label(files[3], c"".as_ptr()), 0);
+            for file in &mut files {
+                assert_eq!(uapi16_writer_file(writer, *file, ptr::null_mut()), 0);
+                *file = uapi16_file_object_free(*file);
+            }
+            assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
+            uapi16_writer_free(writer);
+            uapi16_file_object_free(root);
+            uapi16_manifest_options_free(options);
+            drop(into);
+
+            let mut reader: *mut uapi16_reader = ptr::null_mut();
+            assert_eq!(uapi16_reader_open(from.as_raw_fd(), &mut reader, ptr::null_mut()), 0);
+            let root = got(uapi16_reader_root, reader).unwrap();
+            assert_eq!(
+                got(uapi16_file_object_gpt_disk_uuid, root).map(|uuid| uuid.bytes),
+                Ok([9; UAPI16_UUID_SIZE])
+            );
+            let mut file: *mut uapi16_file_object = ptr::null_mut();
+            let label = |o| got(uapi16_file_object_gpt_label, o).map(|label| CStr::from_ptr(label));
+            let named = |o| got(uapi16_file_object_gpt_named_flags, o);
+            assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 1);
+            assert_eq!(label(file), Ok(c"esp"));
+            assert_eq!(
+                got(uapi16_file_object_gpt_uuid, file).map(|uuid| uuid.bytes),
+                Ok([1; UAPI16_UUID_SIZE])
+            );
+            assert_eq!(
+                got(uapi16_file_object_gpt_type_uuid, file).map(|uuid| uuid.bytes),
+                Ok([2; UAPI16_UUID_SIZE])
+            );
+            assert_eq!(got(uapi16_file_object_gpt_flags, file), Ok(both | 1));
+            assert_eq!(named(file), Ok(flags(both, both)));
+            for name in [c"b", c"c"] {
+                assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 1);
+                assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, file).unwrap()), name);
+                assert_eq!(got(uapi16_file_object_gpt_flags, file), Ok(0));
+                assert_eq!(named(file), Ok(flags(both, 0)));
+            }
+            assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 1);
+            assert_eq!(label(file), Ok(c""));
+            assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 0);
+            uapi16_reader_free(reader);
+            drop(from);
+
+            // A manifest that has the flags as false.
+            let text = concat!(
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\",",
+                "\"features\":[\"gpt-flag-no-auto\",\"gpt-flag-grow-file-system\"]}\n",
+                "\x1e{\"name\":\"a\",\"gptFlagNoAuto\":false,\"gptFlagGrowFileSystem\":false}\n",
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
+            );
+            assert_eq!(libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC), 0);
+            let (from, mut into) = (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1]));
+            into.write_all(text.as_bytes()).unwrap();
+            drop(into);
+            let mut reader: *mut uapi16_reader = ptr::null_mut();
+            assert_eq!(uapi16_reader_open(from.as_raw_fd(), &mut reader, ptr::null_mut()), 0);
+            assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 1);
+            assert_eq!(named(file), Ok(flags(both, 0)));
+            assert_eq!(got(uapi16_file_object_gpt_flags, file), Err(libc::ENODATA));
+            assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 0);
+            uapi16_file_object_free(file);
+            uapi16_reader_free(reader);
+        }
     }
 
     /// The first source of the file object `o`, of any kind.
@@ -11216,11 +13034,8 @@ mod tests {
             let label = got(uapi16_file_object_fs_label, o).unwrap();
             assert_eq!(uapi16_file_object_set_fs_label(o, label), 0);
             assert_eq!(CStr::from_ptr(got(uapi16_file_object_fs_label, o).unwrap()), c"label");
-            assert_eq!(uapi16_file_object_set_user_xattrs(o), 0);
-            assert_eq!(
-                uapi16_file_object_add_user_xattr(o, c"k".as_ptr(), c"value".as_ptr().cast(), 5),
-                0
-            );
+            let first = [attribute(c"k", b"value")];
+            assert_eq!(uapi16_file_object_set_user_xattrs(o, first.as_ptr(), 1), 0);
             assert_eq!(uapi16_file_object_user_xattr(o, 0, &mut xattr), 0);
             assert_eq!(
                 uapi16_file_object_add_user_xattr(
@@ -11234,6 +13049,37 @@ mod tests {
             assert_eq!(uapi16_file_object_user_xattr(o, 0, &mut xattr), 0);
             assert_eq!(CStr::from_ptr(xattr.name), c"k");
             assert_eq!(slice::from_raw_parts(xattr.value.cast::<u8>(), xattr.size), b"alue");
+            // A whole list of what the object handed out: the two attributes
+            // swap their values. A list that fails changes nothing, so what
+            // was handed out stays.
+            assert_eq!(
+                uapi16_file_object_add_user_xattr(o, c"l".as_ptr(), c"other".as_ptr().cast(), 5),
+                0
+            );
+            let mut own = [xattr; 2];
+            assert_eq!(uapi16_file_object_user_xattr(o, 0, &mut own[0]), 0);
+            assert_eq!(uapi16_file_object_user_xattr(o, 1, &mut own[1]), 0);
+            let twice = [own[0], own[0]];
+            assert_eq!(uapi16_file_object_set_user_xattrs(o, twice.as_ptr(), 2), -libc::EINVAL);
+            let swapped = [
+                uapi16_xattr_t {
+                    value: own[1].value,
+                    size: own[1].size,
+                    ..own[0]
+                },
+                uapi16_xattr_t {
+                    value: own[0].value,
+                    size: own[0].size,
+                    ..own[1]
+                },
+            ];
+            assert_eq!(uapi16_file_object_set_user_xattrs(o, swapped.as_ptr(), 2), 0);
+            let expected: [(&CStr, &[u8]); 2] = [(c"k", b"other"), (c"l", b"alue")];
+            for (index, (name, value)) in expected.into_iter().enumerate() {
+                assert_eq!(uapi16_file_object_user_xattr(o, index, &mut xattr), 0);
+                assert_eq!(CStr::from_ptr(xattr.name), name);
+                assert_eq!(slice::from_raw_parts(xattr.value.cast::<u8>(), xattr.size), value);
+            }
             assert_eq!(uapi16_file_object_set_type(o, libc::S_IFLNK), 0);
             assert_eq!(
                 uapi16_file_object_set_symlink_target(o, c"target".as_ptr().cast(), 6),

@@ -10,7 +10,7 @@ use std::os::unix::fs::FileTypeExt;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::decode::{SizeAndHash, ROOT_RECORD};
+use crate::decode::{SizeAndHash, Vacant, ROOT_RECORD};
 use crate::error::{Error, ErrorKind, Field, Problem, ValidityProblem};
 use crate::hex::Hex;
 use crate::wipe::WipedString;
@@ -239,9 +239,15 @@ impl fmt::Display for Validity {
 /// When a file may be used: from `validSinceUSec` on and before
 /// `validUntilUSec`, unless `validity` says it is revoked.
 ///
-/// A file object and the root file object both have these fields. What is
-/// true of a directory is true of everything in it, so the window of the
-/// root file object is that of the whole manifest.
+/// A file object and the root file object both have these fields. The
+/// window of a directory is that of everything in it, as the specification
+/// has it: "If a directory file object is invalidated via these two
+/// settings, then all file objects within it are invalidated implicitly
+/// too." The same goes for `validity`: "If a directory file object is
+/// revoked, then all file objects within it are revoked implicitly too.
+/// This specifically means that a revoked root directory object revokes
+/// the whole manifest file." So the window of the root file object is
+/// that of the whole manifest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ValidityWindow {
@@ -263,7 +269,7 @@ impl ValidityWindow {
     }
 
     /// `validUntilUSec`: the file is not to be used from this time on, in
-    /// microseconds since the epoch.
+    /// microseconds since the epoch. A manifest has any but `u64::MAX`.
     pub fn until_usec(&self) -> Option<u64> {
         self.until_usec
     }
@@ -283,23 +289,138 @@ impl ValidityWindow {
         self.state = state;
     }
 
+    /// What keeps what the window is of from being used at the time
+    /// `now_usec`, in microseconds since the epoch, with what a message
+    /// says of it: that it is revoked, or that the time is outside the
+    /// window. None where nothing does.
+    fn problem(&self, now_usec: u64) -> Option<(ValidityProblem, &'static str)> {
+        if self.state == Validity::Revoked {
+            Some((ValidityProblem::Revoked, "is revoked"))
+        } else if now_usec < self.since_usec {
+            Some((ValidityProblem::NotYetValid, "is not valid yet"))
+        } else if self.until_usec.is_some_and(|until| now_usec >= until) {
+            Some((ValidityProblem::Expired, "has expired"))
+        } else {
+            None
+        }
+    }
+
     /// Checks that what the window is of, which a message calls `subject`,
     /// may be used at the time `now_usec`, in microseconds since the epoch:
     /// that it is not revoked and that the time is inside the window.
     fn check(&self, now_usec: u64, subject: impl fmt::Display) -> Result<(), Error> {
-        let (reason, state) = if self.state == Validity::Revoked {
-            (ValidityProblem::Revoked, "is revoked")
-        } else if now_usec < self.since_usec {
-            (ValidityProblem::NotYetValid, "is not valid yet")
-        } else if self.until_usec.is_some_and(|until| now_usec >= until) {
-            (ValidityProblem::Expired, "has expired")
-        } else {
+        match self.problem(now_usec) {
+            Some((reason, state)) => Err(Error::new(
+                ErrorKind::NotValid(reason),
+                format!("{} {}", subject, state),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the window lets what it is of be used at any time: it has
+    /// no start and no end, and it is not revoked.
+    pub(crate) fn is_open(&self) -> bool {
+        self.since_usec == 0 && self.until_usec.is_none() && self.state != Validity::Revoked
+    }
+}
+
+/// The window a file object inherits from the directories it is in and
+/// from the root file object, see [`ValidityWindow`]: the part of their
+/// windows that all of them share, whether one of them is revoked, and
+/// which of them its start, its end and the revocation are of. A reader
+/// notes it in each file object it hands out, and
+/// [`FileObject::check_validity`] holds the object against it. It is none
+/// of the fields of the object: a writer writes nothing of it, `==` leaves
+/// it out, and the setters of the object leave it alone, but for
+/// [`FileObject::set_name`] where the object leaves its directory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct InheritedWindow {
+    since_usec: u64,
+    until_usec: Option<u64>,
+    /// Which window the start is of: that of the directory whose name is
+    /// as many bytes of the name of the object long, or of the root for 0.
+    since_of: u16,
+    /// The same for the end.
+    until_of: u16,
+    /// The same for the revocation, where one of the windows is revoked.
+    revoked_by: Option<u16>,
+}
+
+// A name is no longer than the lengths of InheritedWindow can count.
+const _: () = assert!(Name::MAX_LEN <= u16::MAX as usize);
+
+impl InheritedWindow {
+    /// The window of the root file object, whose window is `validity`.
+    pub(crate) fn of_root(validity: ValidityWindow) -> InheritedWindow {
+        InheritedWindow {
+            since_usec: validity.since_usec,
+            until_usec: validity.until_usec,
+            since_of: 0,
+            until_of: 0,
+            revoked_by: (validity.state == Validity::Revoked).then_some(0),
+        }
+    }
+
+    /// The part of the window that the window `validity` of the directory
+    /// whose name is `len` bytes long shares: the later start and the
+    /// earlier end, each with the window it is of, and a revocation of
+    /// either. Where the two are the same, or both are revoked, the one of
+    /// this window is kept, which is that of a directory further up or of
+    /// the root.
+    pub(crate) fn within(self, len: u16, validity: ValidityWindow) -> InheritedWindow {
+        let mut window = self;
+        if validity.since_usec > self.since_usec {
+            (window.since_usec, window.since_of) = (validity.since_usec, len);
+        }
+        if let Some(until) = validity
+            .until_usec
+            .filter(|&until| self.until_usec.is_none_or(|end| until < end))
+        {
+            (window.until_usec, window.until_of) = (Some(until), len);
+        }
+        if validity.state == Validity::Revoked && self.revoked_by.is_none() {
+            window.revoked_by = Some(len);
+        }
+        window
+    }
+
+    /// Whether a directory the object is in, or the root, is revoked.
+    fn is_revoked(self) -> bool {
+        self.revoked_by.is_some()
+    }
+
+    /// Checks that nothing the file object with the name `name` is in is
+    /// revoked, and that the time `now_usec` is inside the window it
+    /// inherited. The error names the directory that is revoked or whose
+    /// window the time is not in, or says the manifest for the root.
+    fn check(self, now_usec: u64, name: &str) -> Result<(), Error> {
+        let window = ValidityWindow {
+            since_usec: self.since_usec,
+            until_usec: self.until_usec,
+            state: match self.revoked_by {
+                Some(_) => Validity::Revoked,
+                None => Validity::Good,
+            },
+        };
+        let Some((reason, state)) = window.problem(now_usec) else {
             return Ok(());
         };
-        Err(Error::new(
-            ErrorKind::NotValid(reason),
-            format!("{} {}", subject, state),
-        ))
+        let of = match reason {
+            ValidityProblem::Revoked => self.revoked_by.unwrap_or(0),
+            ValidityProblem::NotYetValid => self.since_of,
+            _ => self.until_of,
+        };
+        let message = match name.get(..usize::from(of)).filter(|_| of > 0) {
+            Some(directory) => format!(
+                "'{}' is in '{}', which {}",
+                name.escape_debug(),
+                directory.escape_debug(),
+                state
+            ),
+            None => format!("'{}' is in the manifest, which {}", name.escape_debug(), state),
+        };
+        Err(Error::new(ErrorKind::NotValid(reason), message))
     }
 }
 
@@ -428,9 +549,17 @@ impl FromStr for Uuid {
 /// `gptFlagGrowFileSystem` and `readOnly` give one of them each, and where
 /// a flag is given both ways the two agree. Where the manifest lists the
 /// feature of one of these fields, a regular file without the field has the
-/// flags it gives cleared. A reader checks the fields against each other
-/// that way and leaves them as the manifest has them: a regular file
-/// without any `gpt` field has no `GptPartition`.
+/// flags it gives cleared. A reader fills them in so: `gptFlags` as 0 and
+/// the two flags as false, noted as filled in, see [`FilledIn`]. So in a
+/// manifest that lists one of the three features every regular file has a
+/// `GptPartition`. A reader checks the fields against each other, and a
+/// writer checks them the same way, and leaves out what a reader filled
+/// in, flags that are 0 and a flag that is false, which mean the same
+/// there. What a reader filled in counts as not there in both checks.
+///
+/// `==` compares which values a reader filled in as well, as it does for a
+/// [`FileObject`]. [`GptPartition::eq_ignore_filled_in`] compares the
+/// values alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GptPartition {
@@ -440,6 +569,8 @@ pub struct GptPartition {
     pub(crate) flags: Option<u64>,
     pub(crate) no_auto: Option<bool>,
     pub(crate) grow_file_system: Option<bool>,
+    /// Which flags a reader filled in.
+    pub(crate) filled_in: FilledIn,
 }
 
 impl GptPartition {
@@ -496,6 +627,7 @@ impl GptPartition {
     /// Sets `gptFlags`.
     pub fn set_flags(&mut self, flags: Option<u64>) {
         self.flags = flags;
+        self.filled_in.remove(Field::GptFlags);
     }
 
     /// `gptFlagNoAuto`: the flag of that name in the Discoverable
@@ -507,6 +639,7 @@ impl GptPartition {
     /// Sets `gptFlagNoAuto`.
     pub fn set_no_auto(&mut self, no_auto: Option<bool>) {
         self.no_auto = no_auto;
+        self.filled_in.remove(Field::GptFlagNoAuto);
     }
 
     /// `gptFlagGrowFileSystem`: the flag of that name in the Discoverable
@@ -518,6 +651,52 @@ impl GptPartition {
     /// Sets `gptFlagGrowFileSystem`.
     pub fn set_grow_file_system(&mut self, grow_file_system: Option<bool>) {
         self.grow_file_system = grow_file_system;
+        self.filled_in.remove(Field::GptFlagGrowFileSystem);
+    }
+
+    /// Fills in what `features`, which the manifest records, say about the
+    /// flags a regular file does not have: `gptFlags` is 0, and
+    /// `gptFlagNoAuto` and `gptFlagGrowFileSystem` are false. Each is noted
+    /// as filled in.
+    pub(crate) fn fill_in(&mut self, features: Features) {
+        if features.contains(Features::GPT_FLAGS) && self.flags.is_none() {
+            self.flags = Some(0);
+            self.filled_in.insert(Field::GptFlags);
+        }
+        if features.contains(Features::GPT_FLAG_NO_AUTO) && self.no_auto.is_none() {
+            self.no_auto = Some(false);
+            self.filled_in.insert(Field::GptFlagNoAuto);
+        }
+        if features.contains(Features::GPT_FLAG_GROW_FILE_SYSTEM) && self.grow_file_system.is_none() {
+            self.grow_file_system = Some(false);
+            self.filled_in.insert(Field::GptFlagGrowFileSystem);
+        }
+    }
+
+    /// `gptFlags`, as the record of the object has it: None where a reader
+    /// filled it in.
+    pub(crate) fn stated_flags(&self) -> Option<u64> {
+        self.flags.filter(|_| !self.filled_in.contains(Field::GptFlags))
+    }
+
+    /// `gptFlagNoAuto`, as the record of the object has it.
+    pub(crate) fn stated_no_auto(&self) -> Option<bool> {
+        self.no_auto.filter(|_| !self.filled_in.contains(Field::GptFlagNoAuto))
+    }
+
+    /// `gptFlagGrowFileSystem`, as the record of the object has it.
+    pub(crate) fn stated_grow_file_system(&self) -> Option<bool> {
+        self.grow_file_system
+            .filter(|_| !self.filled_in.contains(Field::GptFlagGrowFileSystem))
+    }
+
+    /// Whether `other` has the same values, whichever a reader filled in.
+    /// `==` compares which values a reader filled in as well.
+    pub fn eq_ignore_filled_in(&self, other: &GptPartition) -> bool {
+        GptPartition {
+            filled_in: other.filled_in,
+            ..self.clone()
+        } == *other
     }
 
     /// Whether any of the fields is set. Only a regular file describes a
@@ -532,8 +711,12 @@ impl GptPartition {
     }
 
     /// Whether the partition has `field`, one of the fields of a partition
-    /// among [`FileObject::FEATURE_FIELDS`].
-    fn has_feature_field(&self, field: Field) -> bool {
+    /// among [`FileObject::FEATURE_FIELDS`], other than one a reader
+    /// filled in.
+    pub(crate) fn has_feature_field(&self, field: Field) -> bool {
+        if self.filled_in.contains(field) {
+            return false;
+        }
         match field {
             Field::GptFlagGrowFileSystem => self.grow_file_system.is_some(),
             Field::GptFlagNoAuto => self.no_auto.is_some(),
@@ -907,16 +1090,20 @@ impl StatedFeatures {
 /// The fields of an object of a manifest that a reader filled in, which
 /// the record of the object does not have: the sizes and hashes that
 /// follow from other fields, `readOnly` and the flags, which are false
-/// where the manifest records their features, and `extendedAttributes`,
-/// which lists none where the manifest records `user-xattr`. A writer
-/// leaves them out, and the checks of an object take a filled-in
+/// where the manifest records their features, `extendedAttributes`, which
+/// lists none where the manifest records `user-xattr`, the flags of a
+/// partition, which are 0 and false, and `fsLabel`, which is empty. A
+/// writer leaves them out, and the checks of an object take a filled-in
 /// `readOnly`, flag or `extendedAttributes` for one that is not there.
 ///
 /// The `size`, the `sha256` and the DOS attributes of a [`FileObject`],
-/// the sizes and hashes of a [`ContentsObject`] and the `readOnly`, the
-/// inode flags and the `extendedAttributes` of [`InodeAttributes`] can be
-/// filled in. [`FileObject::filled_in()`], [`ContentsObject::filled_in()`]
-/// and [`InodeAttributes::filled_in()`] say which were.
+/// the sizes and hashes of a [`ContentsObject`], the `readOnly`, the inode
+/// flags and the `extendedAttributes` of [`InodeAttributes`], `gptFlags`,
+/// `gptFlagNoAuto` and `gptFlagGrowFileSystem` of a [`GptPartition`] and
+/// `fsLabel` of a [`FileSystemIdentity`] can be filled in.
+/// [`FileObject::filled_in()`], [`RootObject::filled_in()`],
+/// [`ContentsObject::filled_in()`] and [`InodeAttributes::filled_in()`]
+/// say which were.
 ///
 /// A value that is set is not one a reader filled in. A value that the
 /// sizes and hashes of the same object follow from also drops those that
@@ -934,14 +1121,16 @@ impl StatedFeatures {
 /// same record, and a writer writes or refuses them alike. An object with a
 /// value a reader filled in is not equal to one with the same value set.
 /// [`FileObject::eq_ignore_filled_in`], [`RootObject::eq_ignore_filled_in`],
-/// [`InodeAttributes::eq_ignore_filled_in`] and
-/// [`ContentsObject::eq_ignore_filled_in`] compare the values alone.
+/// [`InodeAttributes::eq_ignore_filled_in`],
+/// [`ContentsObject::eq_ignore_filled_in`],
+/// [`GptPartition::eq_ignore_filled_in`] and
+/// [`FileSystemIdentity::eq_ignore_filled_in`] compare the values alone.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct FilledIn(u16);
+pub struct FilledIn(u32);
 
 impl FilledIn {
     /// The fields that can be filled in, in the order of their bits.
-    const FIELDS: [Field; 16] = [
+    const FIELDS: [Field; 20] = [
         Field::Size,
         Field::Sha256,
         Field::EncodedSize,
@@ -958,10 +1147,14 @@ impl FilledIn {
         Field::FlagNoCow,
         Field::FlagNoDump,
         Field::FlagSystem,
+        Field::GptFlags,
+        Field::GptFlagNoAuto,
+        Field::GptFlagGrowFileSystem,
+        Field::FsLabel,
     ];
 
     /// The bit of `field`, none for one that cannot be filled in.
-    fn bit(field: Field) -> u16 {
+    fn bit(field: Field) -> u32 {
         FilledIn::FIELDS
             .iter()
             .position(|&fillable| fillable == field)
@@ -1002,12 +1195,12 @@ impl FilledIn {
 
     /// The marks as bits, one for each field that can be filled in, as the
     /// manifest builder keeps them while it sorts.
-    pub(crate) const fn bits(self) -> u16 {
+    pub(crate) const fn bits(self) -> u32 {
         self.0
     }
 
     /// The marks the bits `bits` are.
-    pub(crate) const fn from_bits(bits: u16) -> FilledIn {
+    pub(crate) const fn from_bits(bits: u32) -> FilledIn {
         FilledIn(bits)
     }
 }
@@ -1117,13 +1310,21 @@ impl FromStr for FatSerial {
 
 /// The identity of the file system the file objects of a manifest are
 /// placed in: the fields `fsUUID`, `fsLabel` and `fatSerial`, which only
-/// the root file object has.
+/// the root file object has. Where the manifest records `fs-label` and the
+/// root has no `fsLabel`, a reader fills in the empty label, which says the
+/// file system has none, see [`FilledIn`].
+///
+/// `==` compares whether a reader filled in the label as well, as it does
+/// for a [`FileObject`]. [`FileSystemIdentity::eq_ignore_filled_in`]
+/// compares the values alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FileSystemIdentity {
     pub(crate) uuid: Option<Uuid>,
     pub(crate) label: Option<String>,
     pub(crate) fat_serial: Option<FatSerial>,
+    /// Whether a reader filled in the label.
+    pub(crate) filled_in: FilledIn,
 }
 
 impl FileSystemIdentity {
@@ -1146,6 +1347,21 @@ impl FileSystemIdentity {
     /// Sets `fsLabel`.
     pub fn set_label(&mut self, label: Option<String>) {
         self.label = label;
+        self.filled_in.remove(Field::FsLabel);
+    }
+
+    /// Whether `other` has the same values, whichever a reader filled in.
+    /// `==` compares whether a reader filled in the label as well.
+    pub fn eq_ignore_filled_in(&self, other: &FileSystemIdentity) -> bool {
+        // Every field is named, so that a new field breaks the build here
+        // until it is compared.
+        let FileSystemIdentity {
+            uuid,
+            label,
+            fat_serial,
+            filled_in: _,
+        } = self;
+        *uuid == other.uuid && *label == other.label && *fat_serial == other.fat_serial
     }
 
     /// `fatSerial`: the volume serial number of a FAT or exFAT file system.
@@ -1348,7 +1564,8 @@ impl ContentsObject {
         self.encoding = encoding;
     }
 
-    /// `encodedSize`: the size of the data as it is stored.
+    /// `encodedSize`: the size of the data as it is stored. A manifest has
+    /// any but `u64::MAX`.
     pub fn encoded_size(&self) -> Option<u64> {
         self.encoded_size
     }
@@ -1370,7 +1587,8 @@ impl ContentsObject {
         self.encoded_sha256 = sha256;
     }
 
-    /// `originalSize`: the size of the decoded data.
+    /// `originalSize`: the size of the decoded data. A manifest has any but
+    /// `u64::MAX`.
     pub fn original_size(&self) -> Option<u64> {
         self.original_size
     }
@@ -1684,7 +1902,7 @@ impl InodeAttributes {
     }
 
     /// `mTimeNSec`: the modification time in nanoseconds since the epoch,
-    /// see [`InodeAttributes::mtime`].
+    /// see [`InodeAttributes::mtime`]. A manifest has any but `u64::MAX`.
     pub fn mtime_nsec(&self) -> Option<u64> {
         self.mtime_nsec
     }
@@ -1803,10 +2021,13 @@ impl InodeAttributes {
 
     /// Sets the modification time to `time`. `mTimeNSec` counts
     /// nanoseconds since the epoch in 64 bits, which ends in the year
-    /// 2554. A time it cannot express leaves the attributes without one.
+    /// 2554, and no manifest has the last of them, which the C API takes
+    /// for no time. A time it cannot express leaves the attributes without
+    /// one.
     pub fn set_mtime(&mut self, time: SystemTime) {
         let since = time.duration_since(UNIX_EPOCH).ok();
-        self.set_mtime_nsec(since.and_then(|since| u64::try_from(since.as_nanos()).ok()));
+        let nsec = since.and_then(|since| u64::try_from(since.as_nanos()).ok());
+        self.set_mtime_nsec(nsec.filter(|&nsec| nsec != u64::MAX));
     }
 
     /// Whether the file gets the read-only attribute in a file system with
@@ -1925,8 +2146,10 @@ impl InodeAttributes {
 ///
 /// `==` compares which values a reader filled in as well, see
 /// [`FilledIn`]. [`FileObject::eq_ignore_filled_in`] compares the values
-/// alone.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// alone. Neither compares the windows of the directories the object is in,
+/// which a reader notes, see [`FileObject::check_validity`]: they are what
+/// the manifest says of other objects.
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct FileObject {
     name: NameBuf,
@@ -1943,6 +2166,9 @@ pub struct FileObject {
     dos_flags: FlagStates<DosFlags>,
     inode: InodeAttributes,
     validity: ValidityWindow,
+    /// The window the object inherits from the directories it is in and
+    /// from the root, which a reader notes.
+    inherited_validity: InheritedWindow,
     /// The size and the hash, where a reader filled them in. `dos_flags`
     /// notes the DOS attributes a reader filled in.
     filled_in: FilledIn,
@@ -1953,6 +2179,47 @@ pub struct FileObject {
     /// keeps its feature in step.
     stated: StatedFeatures,
 }
+
+impl PartialEq for FileObject {
+    fn eq(&self, other: &FileObject) -> bool {
+        // Every field is named, so that a new field breaks the build here
+        // until it is compared. A partition without fields is none, as
+        // FileObject::gpt() has it.
+        let FileObject {
+            name,
+            inode_type,
+            size,
+            sha256,
+            contents,
+            inode_token,
+            major,
+            minor,
+            gpt: _,
+            dos_flags,
+            inode,
+            validity,
+            inherited_validity: _,
+            filled_in,
+            stated,
+        } = self;
+        *name == other.name
+            && *inode_type == other.inode_type
+            && *size == other.size
+            && *sha256 == other.sha256
+            && *contents == other.contents
+            && *inode_token == other.inode_token
+            && *major == other.major
+            && *minor == other.minor
+            && self.gpt() == other.gpt()
+            && *dos_flags == other.dos_flags
+            && *inode == other.inode
+            && *validity == other.validity
+            && *filled_in == other.filled_in
+            && *stated == other.stated
+    }
+}
+
+impl Eq for FileObject {}
 
 impl FileObject {
     /// The fields of a file object that belong to a feature, each with its
@@ -1990,6 +2257,7 @@ impl FileObject {
             dos_flags: FlagStates::default(),
             inode: InodeAttributes::default(),
             validity: ValidityWindow::default(),
+            inherited_validity: InheritedWindow::default(),
             filled_in: FilledIn::default(),
             stated: StatedFeatures::default(),
         }
@@ -2000,8 +2268,13 @@ impl FileObject {
         &self.name
     }
 
-    /// Sets `name`.
+    /// Sets `name`. An object that leaves the directory it is in for
+    /// another one leaves what it inherited from the directories it was in
+    /// behind, which a reader noted, see [`FileObject::check_validity`].
     pub fn set_name(&mut self, name: NameBuf) {
+        if name.parent() != self.name.parent() {
+            self.inherited_validity = InheritedWindow::default();
+        }
         self.name = name;
     }
 
@@ -2036,7 +2309,8 @@ impl FileObject {
 
     /// `size`: the size of the data in bytes. For a symbolic link that is
     /// the length of its target, for a directory the size of the manifest
-    /// of its own that `contents` refers to.
+    /// of its own that `contents` refers to. A manifest has any but
+    /// `u64::MAX`.
     pub fn size(&self) -> Option<u64> {
         self.size
     }
@@ -2169,12 +2443,12 @@ impl FileObject {
     /// Sets the target of a symbolic link to `target`, which need not be
     /// UTF-8. The object gets one contents object with the target as its
     /// literal, in place of those it had, and fills in what follows from
-    /// it as [`FileObject::set_contents`] does. An object that is no
-    /// symbolic link takes no target, fails with
-    /// [`ErrorKind::InvalidArgument`], and stays as it is: the data that the
-    /// manifest carries for a regular file is a contents object like any
-    /// other, see [`FileObject::add_contents`].
-    pub fn set_symlink_target(&mut self, target: Vec<u8>) -> Result<(), Error> {
+    /// it as [`FileObject::set_contents`] does. None takes the target away
+    /// with all contents objects. An object that is no symbolic link takes
+    /// no target, fails with [`ErrorKind::InvalidArgument`], and stays as it
+    /// is: the data that the manifest carries for a regular file is a
+    /// contents object like any other, see [`FileObject::add_contents`].
+    pub fn set_symlink_target(&mut self, target: Option<Vec<u8>>) -> Result<(), Error> {
         if self.inode_type != InodeType::Symlink {
             let message = format!(
                 "'{}': only a symbolic link has a target, and this is a {}",
@@ -2183,7 +2457,8 @@ impl FileObject {
             );
             return Err(Error::new(ErrorKind::InvalidArgument, message).named(self.name.as_str()));
         }
-        self.set_contents(vec![ContentsObject::new(ContentsSource::Literal(target))]);
+        let literal = target.map(|target| ContentsObject::new(ContentsSource::Literal(target)));
+        self.set_contents(literal.into_iter().collect());
         Ok(())
     }
 
@@ -2222,7 +2497,8 @@ impl FileObject {
         self.stated.put(Features::HARDLINK, token.is_some());
     }
 
-    /// `major`: the major number of a device node.
+    /// `major`: the major number of a device node. A manifest has any but
+    /// `u64::MAX`.
     pub fn major(&self) -> Option<u64> {
         self.major
     }
@@ -2233,7 +2509,8 @@ impl FileObject {
         self.state_device();
     }
 
-    /// `minor`: the minor number of a device node.
+    /// `minor`: the minor number of a device node. A manifest has any but
+    /// `u64::MAX`.
     pub fn minor(&self) -> Option<u64> {
         self.minor
     }
@@ -2251,14 +2528,19 @@ impl FileObject {
             .put(Features::DEVICE, self.major.is_some() || self.minor.is_some());
     }
 
-    /// The `gpt` fields, if the object describes a partition.
+    /// The `gpt` fields, if the object describes a partition. A partition
+    /// without any of them is none, also one whose fields were taken away
+    /// in place, see [`FileObject::gpt_mut`].
     pub fn gpt(&self) -> Option<&GptPartition> {
-        self.gpt.as_deref()
+        self.gpt.as_deref().filter(|gpt| gpt.describes_partition())
     }
 
-    /// The `gpt` fields to change in place. Nothing follows from them.
+    /// The `gpt` fields to change in place, if the object describes a
+    /// partition. Nothing follows from them. Once all of them are taken
+    /// away, the object describes no partition, as with
+    /// [`FileObject::set_gpt`].
     pub fn gpt_mut(&mut self) -> Option<&mut GptPartition> {
-        self.gpt.as_deref_mut()
+        self.gpt.as_deref_mut().filter(|gpt| gpt.describes_partition())
     }
 
     /// The `gpt` fields to change in place, made first where the object
@@ -2267,14 +2549,18 @@ impl FileObject {
         self.gpt.get_or_insert_with(Box::default)
     }
 
-    /// Sets the `gpt` fields.
+    /// Sets the `gpt` fields. A partition without any of them is none, as
+    /// None is: the object describes no partition then.
     pub fn set_gpt(&mut self, gpt: Option<GptPartition>) {
-        self.gpt = gpt.map(Box::new);
+        self.gpt = gpt.filter(GptPartition::describes_partition).map(Box::new);
     }
 
     /// Takes the `gpt` fields out of the object.
     pub fn take_gpt(&mut self) -> Option<GptPartition> {
-        self.gpt.take().map(|gpt| *gpt)
+        self.gpt
+            .take()
+            .map(|gpt| *gpt)
+            .filter(GptPartition::describes_partition)
     }
 
     /// The inode attributes of the file.
@@ -2304,6 +2590,12 @@ impl FileObject {
         &mut self.validity
     }
 
+    /// Notes the window the object inherits from the directories it is in
+    /// and from the root, as a reader does.
+    pub(crate) fn set_inherited_validity(&mut self, window: InheritedWindow) {
+        self.inherited_validity = window;
+    }
+
     /// The size and the hash, where a reader filled them in: the marks the
     /// object keeps itself, without those of its DOS attributes, which
     /// [`FileObject::dos_flags`] has, and of its inode attributes.
@@ -2319,12 +2611,15 @@ impl FileObject {
         self.stated.put(Features::SHA256, self.has_feature_field(Field::Sha256));
     }
 
-    /// What a reader filled in of the object: its size, its hash and its
-    /// DOS attributes, and what [`InodeAttributes::filled_in()`] says of its
-    /// inode attributes, see [`FilledIn`]. A writer leaves these out.
+    /// What a reader filled in of the object: its size, its hash, its DOS
+    /// attributes and the flags of its partition, and what
+    /// [`InodeAttributes::filled_in()`] says of its inode attributes, see
+    /// [`FilledIn`]. A writer leaves these out.
     pub fn filled_in(&self) -> FilledIn {
+        let gpt = self.gpt.as_deref().map(|gpt| gpt.filled_in);
         self.filled_in
             .union(self.dos_flags.filled_in())
+            .union(gpt.unwrap_or_default())
             .union(self.inode.filled_in())
     }
 
@@ -2365,10 +2660,11 @@ impl FileObject {
             inode_token,
             major,
             minor,
-            gpt,
+            gpt: _,
             dos_flags,
             inode,
             validity,
+            inherited_validity: _,
             filled_in: _,
             stated: _,
         } = self;
@@ -2384,7 +2680,10 @@ impl FileObject {
             && *inode_token == other.inode_token
             && *major == other.major
             && *minor == other.minor
-            && *gpt == other.gpt
+            && match (self.gpt(), other.gpt()) {
+                (Some(gpt), Some(other)) => gpt.eq_ignore_filled_in(other),
+                (gpt, other) => gpt.is_none() && other.is_none(),
+            }
             && dos_flags.eq_ignore_filled_in(&other.dos_flags)
             && inode.eq_ignore_filled_in(&other.inode)
             && *validity == other.validity
@@ -2466,11 +2765,13 @@ impl FileObject {
     /// The fields the object has that belong to a feature, each with its
     /// feature: the fields a manifest that does not record the feature
     /// cannot have. Its own come first, then those of its inode
-    /// attributes.
-    pub(crate) fn feature_fields(&self) -> impl Iterator<Item = (Field, Features)> + '_ {
+    /// attributes. Its own include the fields `vacant` that its record
+    /// states and that it does not keep.
+    pub(crate) fn feature_fields(&self, vacant: Vacant) -> impl Iterator<Item = (Field, Features)> + '_ {
+        let inode_type = self.inode_type;
         FileObject::FEATURE_FIELDS
             .into_iter()
-            .filter(|(field, _)| self.has_feature_field(*field))
+            .filter(move |(field, _)| self.has_feature_field(*field) || vacant.has_feature_field(*field, inode_type))
             .chain(self.dos_flags.feature_fields())
             .chain(self.inode.feature_fields())
     }
@@ -2506,12 +2807,17 @@ impl FileObject {
     /// Fills in what `features`, which its manifest records, say about the
     /// fields the object does not have: a flag the manifest records is
     /// cleared, the file is not read-only if the manifest records
-    /// `readOnly`, and it has no extended attributes if the manifest
-    /// records them. The `gpt` fields are not filled in, see
-    /// [`GptPartition`]. What is filled in states no feature.
+    /// `readOnly`, it has no extended attributes if the manifest records
+    /// them, and a regular file has the flags of its partition cleared
+    /// where the manifest records them, see [`GptPartition`]. What is
+    /// filled in states no feature.
     pub(crate) fn fill_in(&mut self, features: Features) {
         self.dos_flags.fill_in(features, self.inode_type);
         self.inode.fill_in(features, self.inode_type);
+        let flags = Features::GPT_FLAGS | Features::GPT_FLAG_NO_AUTO | Features::GPT_FLAG_GROW_FILE_SYSTEM;
+        if self.inode_type == InodeType::Regular && features & flags != Features::NONE {
+            self.gpt_or_default().fill_in(features);
+        }
     }
 
     /// What the object says about the DOS attributes: which of them it
@@ -2542,15 +2848,25 @@ impl FileObject {
     }
 
     /// Checks that the object may be used at the time `now_usec`, in
-    /// microseconds since the epoch: that it is not revoked and that the
-    /// time is inside its validity window. What is true of a directory is
-    /// true of everything in it, but the check looks at the object alone. A
-    /// caller that uses an entry checks the objects of the directories it
-    /// is in as well, which come before it in the manifest.
+    /// microseconds since the epoch: that it is not revoked, that the time
+    /// is inside its validity window, and that it is inside the windows of
+    /// the directories it is in and of the root, none of which is revoked,
+    /// which it inherits, see [`ValidityWindow`]. A revocation counts before
+    /// any window. The error names the directory that is revoked or whose
+    /// window the time is not in, or says the manifest for the root. A
+    /// reader notes those windows in each object it hands out, and a copy
+    /// keeps them. An object made by hand inherits nothing, and neither does
+    /// one that [`FileObject::set_name`] moves to another directory.
     pub fn check_validity(&self, now_usec: u64) -> Result<(), Error> {
-        self.validity
-            .check(now_usec, self.name.as_str().escape_debug())
-            .map_err(|e| e.named(self.name.as_str()))
+        let name = self.name.as_str();
+        let (own, inherited) = (&self.validity, self.inherited_validity);
+        let checked = if own.state != Validity::Revoked && inherited.is_revoked() {
+            inherited.check(now_usec, name)
+        } else {
+            own.check(now_usec, format_args!("'{}'", name.escape_debug()))
+                .and_then(|()| inherited.check(now_usec, name))
+        };
+        checked.map_err(|e| e.named(name))
     }
 
     /// `flagArchive`: whether the DOS attribute `ATTR_ARCHIVE` is set. None
@@ -2714,19 +3030,27 @@ impl RootObject {
             validity,
         } = self;
         inode.eq_ignore_filled_in(&other.inode)
-            && *file_system == other.file_system
+            && file_system.eq_ignore_filled_in(&other.file_system)
             && *gpt_disk_uuid == other.gpt_disk_uuid
             && *order == other.order
             && *features == other.features
             && *validity == other.validity
     }
 
+    /// What a reader filled in of the root: the label of its file system,
+    /// and what [`InodeAttributes::filled_in()`] says of the inode
+    /// attributes of the root directory, see [`FilledIn`]. A writer leaves
+    /// these out.
+    pub fn filled_in(&self) -> FilledIn {
+        self.inode.filled_in().union(self.file_system.filled_in)
+    }
+
     /// Whether the object has `field`, one of
-    /// [`RootObject::FEATURE_FIELDS`].
+    /// [`RootObject::FEATURE_FIELDS`], other than one a reader filled in.
     fn has_feature_field(&self, field: Field) -> bool {
         match field {
             Field::FatSerial => self.file_system.fat_serial.is_some(),
-            Field::FsLabel => self.file_system.label.is_some(),
+            Field::FsLabel => self.file_system.label.is_some() && !self.file_system.filled_in.contains(field),
             Field::FsUuid => self.file_system.uuid.is_some(),
             Field::GptDiskUuid => self.gpt_disk_uuid.is_some(),
             _ => false,
@@ -2810,9 +3134,15 @@ impl RootObject {
 
     /// Fills in what `features`, which the manifest records, say about the
     /// fields of the root directory the object does not have, as
-    /// [`FileObject::fill_in`] does for a file object.
+    /// [`FileObject::fill_in`] does for a file object, and the empty label
+    /// of a file system that has none where the manifest records
+    /// `fs-label`.
     pub(crate) fn fill_in(&mut self, features: Features) {
         self.inode.fill_in(features, InodeType::Directory);
+        if features.contains(Features::FS_LABEL) && self.file_system.label.is_none() {
+            self.file_system.label = Some(String::new());
+            self.file_system.filled_in.insert(Field::FsLabel);
+        }
     }
 
     /// Checks that the manifest may be used at the time `now_usec`, in
@@ -2890,7 +3220,7 @@ mod tests {
     /// tables. What the object keeps is held against them.
     fn stated_by_the_fields(object: &FileObject) -> Features {
         object
-            .feature_fields()
+            .feature_fields(Vacant::NONE)
             .fold(Features::NONE, |features, (_, feature)| features | feature)
     }
 
@@ -3035,11 +3365,14 @@ mod tests {
         assert_eq!(inode.mtime_nsec, Some(1_700_000_000_000_000_005));
         assert_eq!(inode.mtime(), Some(time));
         // mTimeNSec holds nanoseconds since the epoch in 64 bits: up to the
-        // year 2554, and nothing before 1970.
-        let last = UNIX_EPOCH + Duration::from_nanos(u64::MAX);
+        // year 2554 but for the last of them, which C takes for none, and
+        // nothing before 1970.
+        let last = UNIX_EPOCH + Duration::from_nanos(u64::MAX - 1);
         inode.set_mtime(last);
-        assert_eq!((inode.mtime_nsec, inode.mtime()), (Some(u64::MAX), Some(last)));
+        assert_eq!((inode.mtime_nsec, inode.mtime()), (Some(u64::MAX - 1), Some(last)));
         inode.set_mtime(last + Duration::from_nanos(1));
+        assert_eq!(inode.mtime_nsec, None);
+        inode.set_mtime(last + Duration::from_nanos(2));
         assert_eq!(inode.mtime_nsec, None);
         inode.set_mtime(UNIX_EPOCH - Duration::from_secs(1));
         assert_eq!(inode.mtime_nsec, None);
@@ -3083,17 +3416,17 @@ mod tests {
         assert_eq!(kind(&object, 19), Ok(()));
         assert_eq!(kind(&object, 20), Err(ErrorKind::NotValid(ValidityProblem::Expired)));
         let e = object.check_validity(20).unwrap_err();
-        assert_eq!((e.name(), e.to_string().as_str()), (Some("d/x"), "d/x has expired"));
+        assert_eq!((e.name(), e.to_string().as_str()), (Some("d/x"), "'d/x' has expired"));
         assert_eq!(
             object.check_validity(9).unwrap_err().to_string(),
-            "d/x is not valid yet"
+            "'d/x' is not valid yet"
         );
         // Revoked whatever the time is.
         object.validity.state = Validity::Revoked;
         for now in [9, 15, 20] {
             assert_eq!(kind(&object, now), Err(ErrorKind::NotValid(ValidityProblem::Revoked)));
         }
-        assert_eq!(object.check_validity(15).unwrap_err().to_string(), "d/x is revoked");
+        assert_eq!(object.check_validity(15).unwrap_err().to_string(), "'d/x' is revoked");
         // The root file object speaks for the manifest, which has no name.
         let mut root = RootObject::default();
         assert_eq!(root.check_validity(u64::MAX).map_err(|e| e.kind()), Ok(()));
@@ -3945,11 +4278,14 @@ mod tests {
             other.retain_features(Features::NONE);
             assert_eq!(other, before, "{}", inode_type);
         }
-        // A partition that was given no field has none to take away.
+        // A partition that was given no field is none, and so is one that
+        // the crate made without a field, which has none to take away.
         let mut object = FileObject::new(NameBuf::new("f").unwrap());
         object.set_gpt(Some(GptPartition::default()));
+        assert_eq!(object.gpt(), None);
+        object.gpt_or_default();
         object.retain_features(Features::NONE);
-        assert_eq!(object.gpt(), Some(&GptPartition::default()));
+        assert_eq!(object.gpt(), None);
     }
 
     /// What a reader filled in goes with the feature of its field, as its
@@ -4183,13 +4519,13 @@ mod tests {
     }
 
     /// Only a symbolic link has a target: the literal the manifest carries
-    /// whole for it, which set_symlink_target() gives it. An object of
-    /// another type takes none, and stays as it was.
+    /// whole for it, which set_symlink_target() gives it and None takes
+    /// away. An object of another type takes none, and stays as it was.
     #[test]
     fn symlink_targets() {
         let literal = |bytes: &[u8]| ContentsObject::new(ContentsSource::Literal(bytes.to_vec()));
         let mut file = FileObject::new(NameBuf::new("x").unwrap());
-        let e = file.set_symlink_target(b"to".to_vec()).unwrap_err();
+        let e = file.set_symlink_target(Some(b"to".to_vec())).unwrap_err();
         assert_eq!(
             (e.kind(), e.field(), e.name()),
             (ErrorKind::InvalidArgument, None, Some("x"))
@@ -4197,23 +4533,30 @@ mod tests {
         assert!(file.contents().is_empty() && file.symlink_target().is_none());
         file.add_contents(literal(b"data"));
         assert_eq!(file.symlink_target(), None);
+        assert!(file.set_symlink_target(None).is_err());
+        assert_eq!(file.contents().len(), 1);
         let mut directory = FileObject::new(NameBuf::new("d").unwrap());
         directory.set_inode_type(InodeType::Directory);
-        assert!(directory.set_symlink_target(b"to".to_vec()).is_err());
+        assert!(directory.set_symlink_target(Some(b"to".to_vec())).is_err());
         assert!(directory.contents().is_empty());
 
         let mut link = FileObject::new(NameBuf::new("l").unwrap());
         link.set_inode_type(InodeType::Symlink);
         assert_eq!(link.symlink_target(), None);
-        link.set_symlink_target(b"t\0\xff".to_vec()).unwrap();
+        link.set_symlink_target(Some(b"t\0\xff".to_vec())).unwrap();
         assert_eq!(link.symlink_target(), Some(&b"t\0\xff"[..]));
         assert_eq!(link.contents().len(), 1);
         assert_eq!(link.contents()[0].literal(), Some(&b"t\0\xff"[..]));
         assert_eq!(link.size(), Some(3));
         assert!(link.filled_in().contains(Field::Size));
         assert!(link.stated_features().contains(Features::SYMLINK));
-        link.set_symlink_target(Vec::new()).unwrap();
+        link.set_symlink_target(Some(Vec::new())).unwrap();
         assert_eq!(link.symlink_target(), Some(&b""[..]));
+        link.set_symlink_target(None).unwrap();
+        assert_eq!(link.symlink_target(), None);
+        assert!(link.contents().is_empty() && link.size().is_none());
+        assert!(!link.stated_features().contains(Features::SYMLINK));
+        link.set_symlink_target(Some(Vec::new())).unwrap();
         // Neither a part of a literal, nor one in an encoding, nor a file
         // is a target the manifest carries whole as it is. The first
         // literal that is one is the target.
@@ -4238,16 +4581,47 @@ mod tests {
         assert_eq!(link.symlink_target(), Some(&b"to"[..]));
     }
 
-    /// The fields of a partition change in place, and come out whole.
+    /// The fields of a partition change in place, and come out whole. A
+    /// partition without any of them is none.
     #[test]
     fn gpt_in_place() {
         let mut object = FileObject::new(NameBuf::new("a").unwrap());
         assert!(object.gpt_mut().is_none());
         object.set_gpt(Some(GptPartition::default()));
+        assert!(object.gpt_mut().is_none());
+        let mut partition = GptPartition::default();
+        partition.set_uuid(Some(Uuid::new([1; Uuid::SIZE])));
+        object.set_gpt(Some(partition));
         object.gpt_mut().unwrap().set_label(Some("esp".to_string()));
         assert_eq!(object.gpt().and_then(GptPartition::label), Some("esp"));
         let gpt = object.take_gpt().unwrap();
         assert_eq!((gpt.label(), object.gpt()), (Some("esp"), None));
+    }
+
+    /// A partition whose fields are taken away in place is none, as one
+    /// that is set without any is: the object equals one without a
+    /// partition, and a writer takes both as the same object.
+    #[test]
+    fn emptied_partitions_are_none() {
+        let plain = FileObject::new(NameBuf::new("a").unwrap());
+        let mut emptied = plain.clone();
+        let mut partition = GptPartition::default();
+        partition.set_label(Some("x".to_string()));
+        emptied.set_gpt(Some(partition));
+        assert_ne!(emptied, plain);
+        emptied.gpt_mut().unwrap().set_label(None);
+        assert!(emptied.gpt_mut().is_none());
+        assert_eq!(emptied.gpt(), None);
+        assert_eq!(emptied, plain);
+        assert!(emptied.eq_ignore_filled_in(&plain));
+        let mut writer = crate::ManifestOptions::new().open(Vec::new()).unwrap();
+        writer.add_object(&plain).unwrap();
+        writer.add_object(&emptied).unwrap();
+        let (out, report) = writer.finish().unwrap();
+        assert_eq!(report.files(), 1);
+        let objects = crate::testing::read_whole(&out).unwrap().objects;
+        assert_eq!((objects.len(), &objects[0]), (1, &plain));
+        assert_eq!(emptied.take_gpt(), None);
     }
 
     /// A value that is set drops the sizes and hashes a reader filled in on
@@ -4441,6 +4815,7 @@ mod tests {
             },
             inode: inode.clone(),
             validity: ValidityWindow::default(),
+            inherited_validity: InheritedWindow::default(),
             filled_in: FilledIn::default(),
             stated: StatedFeatures(Features::SIZE | Features::SHA256 | Features::HARDLINK | Features::FLAG_HIDDEN),
         };
@@ -4497,7 +4872,7 @@ mod tests {
                 |o| o.set_inode_token(None),
                 |o| o.set_major(Some(1)),
                 |o| o.set_minor(Some(1)),
-                |o| o.set_gpt(Some(GptPartition::default())),
+                |o| o.gpt_or_default().label = Some(String::new()),
                 |o| o.set_flag_hidden(None),
                 |o| o.set_flag_hidden(Some(true)),
                 |o| o.inode.set_uid(None),

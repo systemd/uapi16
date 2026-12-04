@@ -520,6 +520,64 @@ impl<'fd> Entry<'fd> {
     }
 }
 
+/// What a file system is, as far as what it identifies itself with goes,
+/// by the type statfs(2) gives for it, see [`Readable::fs_kind`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FsKind {
+    /// FAT, which the kernel calls msdos and vfat. It has a volume serial
+    /// number, which FAT_IOCTL_GET_VOLUME_ID reads, and no UUID: since
+    /// Linux 6.9 FS_IOC_GETFSUUID gives the serial, and before nothing.
+    Fat,
+    /// exFAT, which has a volume serial number that nothing reads, and no
+    /// UUID.
+    ExFat,
+    /// A file system without an identity of its own: procfs and ramfs.
+    Anonymous,
+    /// Any other file system, which can have a UUID and has no volume
+    /// serial number.
+    Other,
+}
+
+impl FsKind {
+    /// `MSDOS_SUPER_MAGIC`, include/uapi/linux/magic.h: the type of FAT.
+    const MSDOS_SUPER_MAGIC: u32 = 0x4d44;
+    /// `EXFAT_SUPER_MAGIC`.
+    const EXFAT_SUPER_MAGIC: u32 = 0x2011_bab0;
+    /// `PROC_SUPER_MAGIC` and `RAMFS_MAGIC`.
+    const ANONYMOUS: [u32; 2] = [0x9fa0, 0x8584_58f6];
+
+    /// The kind of the file system of the type `f_type`.
+    fn of_type(f_type: FsWord) -> FsKind {
+        match fs_magic(f_type) {
+            FsKind::MSDOS_SUPER_MAGIC => FsKind::Fat,
+            FsKind::EXFAT_SUPER_MAGIC => FsKind::ExFat,
+            magic if FsKind::ANONYMOUS.contains(&magic) => FsKind::Anonymous,
+            _ => FsKind::Other,
+        }
+    }
+
+    /// Whether the file system has a volume serial number: FAT and exFAT
+    /// have one.
+    pub(crate) fn has_fat_serial(self) -> bool {
+        matches!(self, FsKind::Fat | FsKind::ExFat)
+    }
+
+    /// Whether the file system can have a UUID: any but FAT, exFAT and
+    /// those without an identity of their own.
+    pub(crate) fn can_have_uuid(self) -> bool {
+        self == FsKind::Other
+    }
+}
+
+/// The type of a file system that statfs(2) gives in `f_type`, as the
+/// number of 32 bits that include/uapi/linux/magic.h has for it. `f_type`
+/// holds it in a signed word as wide as a long on most architectures, and
+/// in 32 bits without a sign on others, so its low 32 bits are the type.
+#[allow(clippy::unnecessary_cast)]
+pub(crate) fn fs_magic(f_type: FsWord) -> u32 {
+    f_type as u32
+}
+
 /// A regular file or a directory of a tree, opened for reading, see
 /// [`Entry::reopen`]. The data of a regular file is read through it, the
 /// entries of a directory are listed through it, and the inode flags, the
@@ -591,10 +649,16 @@ impl Readable {
     }
 
     /// What the file system the file is in identifies itself with, or
-    /// nothing if it has no identifier or the kernel is older than Linux
-    /// 6.9.
+    /// nothing if it doesn't tell: one without an identifier, one that
+    /// keeps it to itself such as btrfs, and every one before Linux 6.9.
     pub(crate) fn fs_uuid(&self) -> io::Result<Option<FsUuid>> {
         Readable::answer(|| ioctl::fs_uuid(self.as_fd()))
+    }
+
+    /// What statfs(2) says the file system the file is in is.
+    pub(crate) fn fs_kind(&self) -> io::Result<FsKind> {
+        let file_system = retry_on_intr(|| rustix::fs::fstatfs(&self.0))?;
+        Ok(FsKind::of_type(file_system.f_type))
     }
 
     /// The entries of the directory this is, which lists them from the
@@ -1947,6 +2011,22 @@ mod tests {
     use std::sync::{Mutex, PoisonError};
     use std::thread;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    /// The types of file systems that statfs(2) gives are told apart by
+    /// their low 32 bits, whatever `f_type` is on the architecture.
+    #[test]
+    fn kinds_of_file_systems() {
+        for (f_type, kind) in [
+            (0x4d44, FsKind::Fat),
+            (0x2011_bab0, FsKind::ExFat),
+            (0x9fa0, FsKind::Anonymous),
+            // ext4 and tmpfs.
+            (0xef53, FsKind::Other),
+            (0x0102_1994, FsKind::Other),
+        ] {
+            assert_eq!(FsKind::of_type(f_type), kind, "{:#x}", f_type);
+        }
+    }
 
     /// Taken by a test while it sets [`EMPTYPATH`], so that one test sets
     /// it at a time: what a reopen in such a test does depends on it.

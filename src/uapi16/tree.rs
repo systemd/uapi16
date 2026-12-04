@@ -83,13 +83,16 @@ pub(crate) struct Timestamp {
 impl Timestamp {
     /// The time as `mTimeNSec` has it, in nanoseconds since the epoch. A
     /// time before the epoch has none, and neither has one that does not
-    /// fit into 64 bits, after the year 2554.
+    /// fit into 64 bits, after the year 2554, nor the last one that does,
+    /// which no manifest has, see [`FileObject::check_number`].
+    ///
+    /// [`FileObject::check_number`]: crate::FileObject::check_number
     pub(crate) fn since_epoch_nsec(self) -> Option<u64> {
         let seconds = u64::try_from(self.seconds).ok()?;
         // Nanoseconds of a second or more carry into the seconds, of which
         // there are less than 2^63.
         let since = Duration::new(seconds, self.nanoseconds);
-        u64::try_from(since.as_nanos()).ok()
+        u64::try_from(since.as_nanos()).ok().filter(|&nsec| nsec != u64::MAX)
     }
 }
 

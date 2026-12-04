@@ -21,9 +21,10 @@ use std::hash::Hash;
 use rustix::fs::FileType;
 
 use crate::object::{
-    DosFlags, FileObject, FileSystemIdentity, FlagSet, FlagStates, InodeAttributes, InodeFlags, RootObject, Uuid,
+    DosFlags, FatSerial, FileObject, FileSystemIdentity, FlagSet, FlagStates, InodeAttributes, InodeFlags, RootObject,
+    Uuid,
 };
-use crate::sys::{DosAttributes, FsLabel, FsUuid, Readable, UserDatabase, UserXattrs};
+use crate::sys::{DosAttributes, FsKind, FsLabel, FsUuid, Readable, UserDatabase, UserXattrs};
 use crate::tree::{DeviceNumber, Entry, Failure, MountId, Place, Unreadable};
 use crate::Features;
 
@@ -354,25 +355,48 @@ impl FeatureReader {
         }
     }
 
-    /// The UUID a manifest records for what a file system says it
-    /// identifies itself with, in `identifier`. There is none where the
-    /// file system has no identifier or the kernel can't be asked for it,
-    /// and none where the identifier is no UUID: the one of all zeroes, or
-    /// one of another size, as the volume serial number of FAT is.
-    fn uuid(identifier: Option<FsUuid>) -> Option<Uuid> {
-        match identifier {
-            Some(FsUuid::Uuid(uuid)) => Some(uuid),
-            Some(FsUuid::Null | FsUuid::NotUuid(_)) | None => None,
+    /// The UUID a manifest records of a file system of the kind `kind`,
+    /// for what FS_IOC_GETFSUUID gave of it, `answer`, and whether a UUID
+    /// it has is left out. FAT and exFAT have none, whatever the kernel
+    /// gives, and neither has a file system without an identity of its own.
+    /// Of any other, the 16 bytes the kernel gives are the UUID, unless all
+    /// are zeroes, which say that there is none, and what it gives of
+    /// another size is none either. One that doesn't answer can have a UUID
+    /// all the same, as btrfs does, and any before Linux 6.9, which is left
+    /// out then.
+    fn uuid(kind: FsKind, answer: Option<FsUuid>) -> (Option<Uuid>, bool) {
+        if !kind.can_have_uuid() {
+            return (None, false);
+        }
+        match answer {
+            Some(FsUuid::Uuid(uuid)) => (Some(uuid), false),
+            Some(FsUuid::Null | FsUuid::NotUuid(_)) => (None, false),
+            None => (None, true),
+        }
+    }
+
+    /// The volume serial number a manifest records of a file system of the
+    /// kind `kind`, for what FAT_IOCTL_GET_VOLUME_ID read of it, `answer`,
+    /// and whether one it has is left out. Only FAT and exFAT have one, and
+    /// nothing reads that of exFAT, which is left out. Any other file system
+    /// has none, which leaves nothing out.
+    fn fat_serial(kind: FsKind, answer: Option<FatSerial>) -> (Option<FatSerial>, bool) {
+        if kind.has_fat_serial() {
+            (answer, answer.is_none())
+        } else {
+            (None, false)
         }
     }
 
     /// Reads the identity of the file system the root of the tree, the
     /// directory of `entry`, is in into `identity`, as far as the features
     /// record it. A label that can't be read fails, since a root without
-    /// one says that its file system has none. The UUID and the volume
-    /// serial number are left out where the file system has none. An
-    /// automount point, which is not opened, is not asked for them.
-    /// Returns how many of the two were left out.
+    /// one says that its file system has none. A UUID or a volume serial
+    /// number that the file system has and that can't be read is left out,
+    /// see [`FeatureReader::uuid`] and [`FeatureReader::fat_serial`], and
+    /// so are both of an automount point, which is not opened. One the file
+    /// system doesn't have leaves nothing out. Returns how many of the two
+    /// were left out.
     fn read_identity(
         &mut self,
         entry: &Entry<'_>,
@@ -388,9 +412,18 @@ impl FeatureReader {
         if self.features.contains(Features::FAT_SERIAL) {
             if asked {
                 let root = FeatureReader::open(entry, None, opened, Features::FAT_SERIAL)?;
-                identity.fat_serial = root.fat_serial()?;
+                let kind = root.fs_kind()?;
+                let answer = if kind.has_fat_serial() {
+                    root.fat_serial()?
+                } else {
+                    None
+                };
+                let (serial, left_out) = FeatureReader::fat_serial(kind, answer);
+                identity.fat_serial = serial;
+                omitted += u64::from(left_out);
+            } else {
+                omitted += 1;
             }
-            omitted += u64::from(identity.fat_serial.is_none());
         }
         if self.features.contains(Features::FS_LABEL) {
             let root = FeatureReader::open(entry, None, opened, Features::FS_LABEL)?;
@@ -399,9 +432,14 @@ impl FeatureReader {
         if self.features.contains(Features::FS_UUID) {
             if asked {
                 let root = FeatureReader::open(entry, None, opened, Features::FS_UUID)?;
-                identity.uuid = FeatureReader::uuid(root.fs_uuid()?);
+                let kind = root.fs_kind()?;
+                let answer = if kind.can_have_uuid() { root.fs_uuid()? } else { None };
+                let (uuid, left_out) = FeatureReader::uuid(kind, answer);
+                identity.uuid = uuid;
+                omitted += u64::from(left_out);
+            } else {
+                omitted += 1;
             }
-            omitted += u64::from(identity.uuid.is_none());
         }
         Ok(omitted)
     }
@@ -1438,13 +1476,12 @@ mod tests {
         written(&root, |writer| writer.file(&object).unwrap());
     }
 
-    /// What a file system says of its label and of what it identifies
-    /// itself with, as a manifest records it: an empty label is no label,
-    /// and a label a manifest cannot hold cannot be recorded, and neither
-    /// can one the file system cannot say. An identifier that is not a UUID
-    /// is none, and so is one the file system cannot say.
+    /// What a file system says of its label, as a manifest records it: an
+    /// empty label is no label, and a label a manifest cannot hold cannot
+    /// be recorded, and neither can one the file system cannot say. What it
+    /// identifies itself with is in [`identities`].
     #[test]
-    fn labels_and_uuids() {
+    fn labels() {
         assert_eq!(
             FeatureReader::label(Some(FsLabel::Label("ESP".into()))).unwrap(),
             Some("ESP".into())
@@ -1458,22 +1495,13 @@ mod tests {
             unavailable(FeatureReader::label(None)),
             (Features::FS_LABEL, Unreadable::NoLabel)
         );
-        let uuid = Uuid::new([7; Uuid::SIZE]);
-        assert_eq!(FeatureReader::uuid(Some(FsUuid::Uuid(uuid))), Some(uuid));
-        for identifier in [
-            Some(FsUuid::Null),
-            Some(FsUuid::NotUuid(4)),
-            Some(FsUuid::NotUuid(8)),
-            None,
-        ] {
-            assert_eq!(FeatureReader::uuid(identifier), None, "{:?}", identifier);
-        }
     }
 
     /// The root of a tree has the identity of its file system, as far as
     /// the features record it and as the file system gives it. A label it
     /// cannot give fails. A UUID or a volume serial number it does not have
-    /// is left out and counted, and fails nothing.
+    /// is not there, and is neither counted as left out nor fails anything.
+    /// One it has and that can't be read is left out and counted.
     #[test]
     fn identity_of_the_file_system() {
         let tmp = TempDir::new("optional-identity");
@@ -1501,15 +1529,20 @@ mod tests {
                 unavailable::<()>(Err(failure))
             ),
         }
-        let uuid = FeatureReader::uuid(asked.fs_uuid().unwrap());
-        let serial = asked.fat_serial().unwrap();
-        let (no_uuid, no_serial) = (u64::from(uuid.is_none()), u64::from(serial.is_none()));
+        let kind = asked.fs_kind().unwrap();
+        let (uuid, no_uuid) = FeatureReader::uuid(kind, asked.fs_uuid().unwrap());
+        let serial = if kind.has_fat_serial() {
+            asked.fat_serial().unwrap()
+        } else {
+            None
+        };
+        let (serial, no_serial) = FeatureReader::fat_serial(kind, serial);
+        let (no_uuid, no_serial) = (u64::from(no_uuid), u64::from(no_serial));
         let (with_uuid, omitted) = identity(Features::FS_UUID).unwrap();
         assert_eq!((with_uuid.uuid(), omitted), (uuid, no_uuid));
         let (with_serial, omitted) = identity(Features::FAT_SERIAL).unwrap();
         assert_eq!((with_serial.fat_serial(), omitted), (serial, no_serial));
-        // Asked for both, it gives the one it has: the other one is left
-        // out, and counted.
+        // Asked for both, it gives what it has, and what can be read.
         let (both, omitted) = identity(Features::FS_UUID | Features::FAT_SERIAL).unwrap();
         assert_eq!(
             (both.uuid(), both.fat_serial(), omitted),
@@ -1521,10 +1554,10 @@ mod tests {
         let (object, opened, _) = read(FeatureReader::IDENTITY, &top, c"dir").unwrap();
         assert_eq!((object, opened), (FileObject::new(NameBuf::new("dir").unwrap()), false));
         // procfs has no label, no UUID and no volume serial number: the
-        // label fails, and the other two are left out, and each of them is
-        // counted.
+        // label fails, and the other two are not there.
         if rustix::fs::statfs("/proc").is_ok_and(|proc| proc.f_type == rustix::fs::PROC_SUPER_MAGIC) {
             let process = root_entry(Path::new("/proc/self"));
+            assert_eq!(process.reopen(None).unwrap().fs_kind().unwrap(), FsKind::Anonymous);
             let read = |features| {
                 let mut root = RootObject::default();
                 let read = FeatureReader::new(features).read_root(&process, &mut None, &mut root);
@@ -1535,15 +1568,15 @@ mod tests {
                 (Features::FS_LABEL, Unreadable::NoLabel)
             );
             assert_eq!(unavailable(read(FeatureReader::IDENTITY)).0, Features::FS_LABEL);
-            for (features, left_out) in [
-                (Features::FS_UUID, 1),
-                (Features::FAT_SERIAL, 1),
-                (Features::FS_UUID | Features::FAT_SERIAL, 2),
+            for features in [
+                Features::FS_UUID,
+                Features::FAT_SERIAL,
+                Features::FS_UUID | Features::FAT_SERIAL,
             ] {
                 let (root, omitted) = read(features).unwrap();
                 assert_eq!(
                     (root.file_system(), omitted),
-                    (&FileSystemIdentity::default(), left_out),
+                    (&FileSystemIdentity::default(), 0),
                     "{:?}",
                     features
                 );
@@ -1559,9 +1592,9 @@ mod tests {
     /// On a FAT file system a regular file and a directory have their DOS
     /// attributes, a regular file is read-only if it has that attribute,
     /// the root has no DOS attributes, and the file system has a volume
-    /// serial number, no UUID, which is left out and counted, and no label
-    /// that can be read. Its root directory says that it has DOS attributes
-    /// where a walk asks it.
+    /// serial number, no UUID, which is not there and not counted, whatever
+    /// FS_IOC_GETFSUUID gives, and no label that can be read. Its root
+    /// directory says that it has DOS attributes where a walk asks it.
     #[test]
     fn fat() {
         let Some(dir) = std::env::var_os(FAT_DIR) else {
@@ -1609,6 +1642,8 @@ mod tests {
             let read = FeatureReader::new(features).read_root(&root_entry(dir), &mut None, &mut root);
             read.map(|omitted| (root, omitted))
         };
+        let asked = root_entry(dir).reopen(None).unwrap();
+        assert_eq!(asked.fs_kind().unwrap(), FsKind::Fat);
         let (root, omitted) = identity(features | Features::FAT_SERIAL).unwrap();
         assert!(root.file_system().fat_serial().is_some());
         assert_eq!(omitted, 0);
@@ -1617,12 +1652,12 @@ mod tests {
             (Features::FS_LABEL, Unreadable::NoLabel)
         );
         // What FAT identifies itself with is its volume serial number,
-        // which is no UUID: the UUID is left out, and counted.
+        // which is no UUID: the UUID is not there, and nothing was left out.
         let (root, omitted) = identity(Features::FS_UUID).unwrap();
-        assert_eq!((root.file_system().uuid(), omitted), (None, 1));
+        assert_eq!((root.file_system().uuid(), omitted), (None, 0));
         let (root, omitted) = identity(Features::FS_UUID | Features::FAT_SERIAL).unwrap();
         assert!(root.file_system().fat_serial().is_some());
-        assert_eq!((root.file_system().uuid(), omitted), (None, 1));
+        assert_eq!((root.file_system().uuid(), omitted), (None, 0));
         // A walk asks the directory it starts at whether its file system
         // has DOS attributes. The root directory of the file system has an
         // answer as well, though none is recorded of the root of a tree.
@@ -1631,5 +1666,49 @@ mod tests {
             .check_dos_attributes(&root_entry(dir), &mut opened)
             .unwrap();
         assert!(opened.is_some());
+    }
+
+    /// What is recorded of the identity of a file system and what is left
+    /// out, by the kind of the file system and by what the kernel tells.
+    #[test]
+    fn identities() {
+        let serial = Some(FatSerial::new(1));
+        for (kind, answer, recorded) in [
+            (FsKind::Fat, serial, (serial, false)),
+            (FsKind::Fat, None, (None, true)),
+            // exFAT has one, and nothing reads it.
+            (FsKind::ExFat, None, (None, true)),
+            (FsKind::ExFat, serial, (serial, false)),
+            (FsKind::Anonymous, None, (None, false)),
+            (FsKind::Other, None, (None, false)),
+            (FsKind::Other, serial, (None, false)),
+        ] {
+            assert_eq!(
+                FeatureReader::fat_serial(kind, answer),
+                recorded,
+                "{:?} {:?}",
+                kind,
+                answer
+            );
+        }
+        let uuid = Uuid::new([1; Uuid::SIZE]);
+        for (kind, answer, recorded) in [
+            (FsKind::Other, Some(FsUuid::Uuid(uuid)), (Some(uuid), false)),
+            (FsKind::Other, Some(FsUuid::Null), (None, false)),
+            (FsKind::Other, Some(FsUuid::NotUuid(8)), (None, false)),
+            // btrfs doesn't tell its UUID, and no file system does before
+            // Linux 6.9.
+            (FsKind::Other, None, (None, true)),
+            // FAT and exFAT have none, whatever the kernel gives: FAT gives
+            // its volume serial number since Linux 6.9, and nothing before.
+            (FsKind::Fat, Some(FsUuid::NotUuid(4)), (None, false)),
+            (FsKind::Fat, None, (None, false)),
+            (FsKind::ExFat, None, (None, false)),
+            (FsKind::Fat, Some(FsUuid::Uuid(uuid)), (None, false)),
+            // procfs and ramfs have none.
+            (FsKind::Anonymous, None, (None, false)),
+        ] {
+            assert_eq!(FeatureReader::uuid(kind, answer), recorded, "{:?} {:?}", kind, answer);
+        }
     }
 }

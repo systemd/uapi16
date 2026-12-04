@@ -18,7 +18,8 @@ its own:
 - The tests of the C library: tests/capi.c against the shared and the
   static library, and the programs of examples/, under ASan and UBSan.
 - The tests on FAT, of the crate and of the C library.
-- uapi16.h compiled on its own as C99 to C23 and as C++11 to C++23.
+- uapi16.h compiled on its own as C99 to C23 and as C++11 to C++23,
+  with UAPI16_NO_FREEP and without.
 
 The C library is tested where it is installed:
 
@@ -41,9 +42,11 @@ pointers under Miri:
     cargo +nightly miri test -p uapi16 --features capi --lib capi::tests::own_strings
 
 The same goes for capi::tests::through_pointers,
-capi::tests::the_root_of_a_reader, capi::tests::handed_over and
-capi::tests::sources_through_pointers. A change to wipe.rs runs its
-tests, wipe::tests, under Miri too.
+capi::tests::the_root_of_a_reader, capi::tests::handed_over,
+capi::tests::sources_through_pointers,
+capi::tests::partitions_through_pointers, capi::tests::error_messages,
+capi::tests::readers_of_memory and capi::tests::validity_through_pointers.
+A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
 ## One behavior
 
@@ -82,27 +85,60 @@ tests, wipe::tests, under Miri too.
   returned.
 - In the child of a fork(), every call on an object of the parent that
   can fail fails with -ECHILD.
-- Descriptors are borrowed. The library never closes one of the caller.
+- Descriptors, and the bytes of a reader of memory, are borrowed: the
+  caller keeps them open, or alive and unchanged, until the object that
+  borrows them is freed. The library never closes a descriptor of the
+  caller.
 
 ## Getters and setters
 
 - A getter returns an int, and stores what it gets in its last
   argument. A field the object doesn't have fails with -ENODATA and
-  stores nothing.
+  stores nothing. A few getters store the value of an object without the
+  field instead: uapi16_file_object_inode_flags(), dos_attributes() and
+  gpt_named_flags() store 0 in both `stated` and `set`,
+  valid_since_usec() stores 0 and validity() UAPI16_VALIDITY_GOOD. A
+  string of an error is the other exception: its getter can't fail and
+  returns it, or NULL where the error has none, as uapi16_error_path() and
+  uapi16_error_message() do.
 - Strings and bytes that come out belong to the object. They live until
   their field is set again or the object is freed.
 - Bytes come as a pointer and a size. Bytes that are there and empty are
-  a pointer that is not NULL, with the size 0.
+  a pointer that is not NULL, with the size 0. A list comes the same way,
+  as a pointer to its first element and how many there are, such as the
+  extended attributes of uapi16_file_object_set_user_xattrs().
 - Values that belong together come as one fixed struct, such as
   uapi16_flags_t. A struct that can grow carries its size and follows
   copy_struct_from_user() and copy_struct_to_user(), as
   uapi16_features_t does. A struct that only the library fills takes its
   size as an argument of the call instead, as uapi16_source_t does, so a
   caller needs no initializer.
+- A struct that the library fills ends at its last field on every ABI,
+  with no padding after it. Its pointers and sizes have their natural
+  types, as in the options of libbpf and not as the u64 of the kernel's
+  structs: the caller and the library always share an ABI. It has no
+  bools: a flag is a bit of a u64, and a state the number of an enum.
+  tests/layout.h and capi.rs pin its size and every offset on x86-64 and
+  on i386, so a change of the layout fails CI.
 - A setter stores what it is given and checks the call alone. A writer
   checks the whole object.
-- A setter takes its field away with NULL, or with the NONE or UNSTATED
-  value of its type.
+- A setter fails with -EINVAL for an argument it can't take, and with
+  -ECHILD in a child after fork(), and in no other way.
+  uapi16_manifest_options_set_features() and
+  uapi16_file_object_retain_features() fail with -E2BIG as well, for a set
+  of features that is too large.
+- Every setter takes its field away, with NULL or with the NONE or
+  UNSTATED value of its type, such as UAPI16_SIZE_NONE, or, where the
+  getter stores a value for an object without the field, with that
+  value. Bytes and lists that are NULL are none, whatever their size.
+  What every object has is the exception: the name and the type of a
+  file object, and the features of options. NULL fails with -EINVAL for
+  a name and for features, and a type has no NONE.
+- A NONE value is never the value of a field: a reader refuses a
+  manifest that has it, and a writer an object that has it, with
+  fieldRange, as for the user ID 4294967295. So whatever a getter stores
+  goes back to its setter as it is. inodeToken 0, which the specification
+  has for a file with one name, reads as no token.
 - Strings that go in are NUL-terminated UTF-8, read during the call. The
   object keeps a copy, so a setter can be given a string of its own
   object.

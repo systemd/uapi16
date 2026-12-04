@@ -2,7 +2,7 @@
 //! The rules for the file objects of a manifest one after the other: which
 //! fields each of them may have, and where it may come.
 
-use crate::decode::Subject;
+use crate::decode::{Subject, Vacant};
 use crate::error::{Error, Field, Problem};
 use crate::name::NamePair;
 use crate::{Features, FileObject, InodeType, Order, RootObject};
@@ -49,6 +49,12 @@ impl SequenceCheck {
         self.features
     }
 
+    /// The name of the last file object, the empty one of the root before
+    /// the first.
+    pub(crate) fn last(&self) -> &str {
+        &self.last
+    }
+
     /// Checks the fields of the root file object `root`: they have to be of
     /// features the manifest records. The error names the first field of a
     /// feature the manifest does not record.
@@ -62,18 +68,20 @@ impl SequenceCheck {
 
     /// Checks the fields of `object`, which `subject` names, against what
     /// the manifest records: they have to be of features the manifest
-    /// records, the fields a reader filled in aside, a symbolic link has
-    /// its target in a manifest that records them, and the flags of a
-    /// partition agree, see [`FileObject::check_partition_flags`]. The
-    /// error names the first field of a feature the manifest does not
-    /// record.
-    pub(crate) fn check_fields(&self, object: &FileObject, subject: Subject<'_>) -> Result<(), Error> {
+    /// records, the fields a reader filled in aside, and so do the fields
+    /// `vacant` that its record states and that it does not keep. A
+    /// symbolic link has its target in a manifest that records them, and
+    /// the flags of a partition agree, see
+    /// [`FileObject::check_partition_flags`]. The error names the first
+    /// field of a feature the manifest does not record.
+    pub(crate) fn check_fields(&self, object: &FileObject, vacant: Vacant, subject: Subject<'_>) -> Result<(), Error> {
         // An object keeps the features it states, so they are held against
-        // those of the manifest all at once. Its fields are gone through
-        // only to name the first one of a feature the manifest does not
-        // record.
-        if !self.features.contains(object.stated_features()) {
-            self.check_features_listed(object.feature_fields(), subject)?;
+        // those of the manifest all at once, unless its record states fields
+        // that it does not keep. Its fields are gone through only to name
+        // the first one of a feature the manifest does not record, and to
+        // look at those.
+        if vacant != Vacant::NONE || !self.features.contains(object.stated_features()) {
+            self.check_features_listed(object.feature_fields(vacant), subject)?;
         }
         let target = object.contents().iter().any(|contents| contents.literal().is_some());
         if self.features.contains(Features::SYMLINK) && object.inode_type() == InodeType::Symlink && !target {
@@ -315,10 +323,12 @@ mod tests {
         let check = SequenceCheck::new(Features::SIZE | Features::SYMLINK, None);
         let mut file = object("f", InodeType::Regular);
         file.set_size(Some(1));
-        assert!(check.check_fields(&file, Subject::new(&file, 1)).is_ok());
+        assert!(check.check_fields(&file, Vacant::NONE, Subject::new(&file, 1)).is_ok());
         // A field of a feature the manifest does not record is named.
         file.inode_mut().set_mtime_nsec(Some(1));
-        let e = check.check_fields(&file, Subject::new(&file, 1)).unwrap_err();
+        let e = check
+            .check_fields(&file, Vacant::NONE, Subject::new(&file, 1))
+            .unwrap_err();
         assert_eq!(
             (e.kind(), e.field()),
             (ErrorKind::Manifest(Problem::UnlistedFeature), Some(Field::MTimeNSec))
@@ -367,15 +377,17 @@ mod tests {
         for (inode_type, set, field) in cases {
             let mut o = object("o", inode_type);
             set(&mut o);
-            let e = none.check_fields(&o, Subject::new(&o, 1)).unwrap_err();
+            let e = none.check_fields(&o, Vacant::NONE, Subject::new(&o, 1)).unwrap_err();
             assert_eq!(e.field(), Some(field), "{:?}", o);
         }
         let link = object("l", InodeType::Symlink);
-        let e = check.check_fields(&link, Subject::new(&link, 2)).unwrap_err();
+        let e = check
+            .check_fields(&link, Vacant::NONE, Subject::new(&link, 2))
+            .unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Manifest(Problem::NoTarget));
         assert!(e.to_string().starts_with("manifest object 2 (l): "), "{}", e);
         let quiet = SequenceCheck::new(Features::SIZE, None);
-        assert!(quiet.check_fields(&link, Subject::new(&link, 2)).is_ok());
+        assert!(quiet.check_fields(&link, Vacant::NONE, Subject::new(&link, 2)).is_ok());
         // The root file object has the fields of features too.
         let mut root = RootObject::default();
         assert!(none.check_root_fields(&root).is_ok());
@@ -428,7 +440,10 @@ mod tests {
         for (give, field) in fields {
             give(&mut object);
             let subject = Subject::new(&object, 1);
-            assert_eq!(none.check_fields(&object, subject).unwrap_err().field(), Some(field));
+            assert_eq!(
+                none.check_fields(&object, Vacant::NONE, subject).unwrap_err().field(),
+                Some(field)
+            );
         }
         let mut root = RootObject::default();
         let fields: [(Give<RootObject>, Field); 6] = [

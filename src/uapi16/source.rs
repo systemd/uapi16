@@ -221,6 +221,12 @@ pub enum Refused {
     /// take [`Accept::RANGE`], or it cuts the data out of what was read and
     /// the consumer does not take [`Accept::CUT`].
     Part,
+    /// The source is a literal that is too short for the plan: the bytes
+    /// it reads, `stored_size` of them from `stored_offset` on, do not lie
+    /// inside the literal. Nothing waives it. A reader refuses a manifest
+    /// with such a literal, so only an object a caller changed has one,
+    /// such as one given a size larger than its literal.
+    ShortLiteral,
 }
 
 impl Refused {
@@ -235,6 +241,7 @@ impl Refused {
             Refused::ClientHeaderField => "clientHeaderField",
             Refused::Unverifiable => "unverifiable",
             Refused::Part => "part",
+            Refused::ShortLiteral => "shortLiteral",
         }
     }
 }
@@ -288,7 +295,7 @@ pub enum SourceLocation<'a> {
 ///
 /// `decoded_size` and `decoded_sha256` are `originalSize` and
 /// `originalSha256` for an encoded source, the hash where it is not the one
-/// of the data, and None for any other one.
+/// of the data.
 ///
 /// `range` is set where the data is known to be a part of the stored
 /// bytes: it starts past 0, or the size of all of them is known and
@@ -312,6 +319,22 @@ pub enum SourceLocation<'a> {
 /// literal without an encoding again. One that decodes a literal checks
 /// what that gives against `decoded_size`, `decoded_sha256` and
 /// `data_sha256` itself, as it does for every source with an encoding.
+///
+/// Every plan keeps to these rules, so a consumer need not check them:
+///
+/// - `range` comes neither with an encoding nor with `cut`.
+/// - A plan with `cut` has `stored_offset` 0, and one without it
+///   `cut_offset` 0. So at most one of the two is not 0, and with neither
+///   flag both are 0: the data starts at the start of the source, as it
+///   does for the implied one.
+/// - Only a source with an encoding has `decoded_size` and
+///   `decoded_sha256`.
+/// - A literal without an encoding has `stored_size` and `data_size`, and
+///   `cut_offset` 0: its data is `[stored_offset, stored_offset +
+///   stored_size)` of the literal. An encoded one has `stored_offset` 0
+///   and `stored_size`. The bytes to read lie inside the literal, or
+///   [`Source::refused`] refuses the source as a
+///   [`Refused::ShortLiteral`], whatever the consumer takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SourcePlan {
@@ -344,6 +367,15 @@ impl SourcePlan {
     fn has_hash(&self) -> bool {
         self.stored_sha256.is_some() || self.decoded_sha256.is_some() || self.data_sha256.is_some()
     }
+
+    /// Whether the bytes the plan reads lie inside stored bytes that are
+    /// `len` long.
+    fn reads_inside(&self, len: u64) -> bool {
+        match self.stored_size {
+            Some(size) => self.stored_offset.checked_add(size).is_some_and(|end| end <= len),
+            None => self.stored_offset <= len,
+        }
+    }
 }
 
 /// One place the data of a file object can be taken from: a contents object
@@ -356,11 +388,15 @@ impl SourcePlan {
 /// nowhere else: with openat2() and RESOLVE_BENEATH, RESOLVE_NO_SYMLINKS and
 /// RESOLVE_NO_MAGICLINKS, so that a symbolic link planted in the directory
 /// can't make a privileged copy read what the planter can't, and with
-/// O_NONBLOCK, so that a FIFO there doesn't block the open. Then fstat()
-/// says whether it is a regular file of a size that fits: at least as long
-/// as the data and its offset for an unencoded source, and as long as
-/// [`Source::original_size`] where that is known. For an encoded one it is
-/// as long as [`Source::encoded_size`].
+/// O_RDONLY, O_NONBLOCK, O_NOCTTY and O_CLOEXEC, so that a FIFO there
+/// doesn't block the open. Then fstat() says whether it is a regular file
+/// of a size that fits: at least as long as the data and its offset for an
+/// unencoded source, and as long as [`Source::original_size`] where that is
+/// known. For an encoded one it is as long as [`Source::encoded_size`]. A
+/// consumer that looks at the file with O_PATH first passes O_PATH with
+/// O_CLOEXEC alone: openat2() fails with EINVAL where O_PATH comes with
+/// another flag than O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW and, since Linux
+/// 7.2, O_EMPTYPATH.
 #[derive(Clone, Copy)]
 pub struct Source<'a> {
     object: &'a FileObject,
@@ -504,7 +540,10 @@ impl<'a> Source<'a> {
         if (plan.range && !literal && !accept.contains(Accept::RANGE)) || (plan.cut && !accept.contains(Accept::CUT)) {
             return Some(Refused::Part);
         }
-        None
+        match location {
+            SourceLocation::Literal(bytes) if !plan.reads_inside(bytes.len() as u64) => Some(Refused::ShortLiteral),
+            _ => None,
+        }
     }
 
     /// The header fields of the HTTP requests for the data at the URL, in
@@ -1070,6 +1109,57 @@ mod tests {
         assert_eq!(source.refused(), None);
     }
 
+    /// A literal that does not hold the bytes its plan reads is refused to
+    /// every consumer: the object was given a size larger than the
+    /// literal, the contents object an offset past its end, or an encoded
+    /// size larger than it. A reader refuses each of them.
+    #[test]
+    fn short_literals() {
+        let mut o = object(r#"{"name":"x","contents":[{"literal":"aGVsbG8="}]}"#);
+        assert_eq!(only(&o, Accept::ALL).refused(), None);
+        o.set_size(Some(100));
+        let source = only(&o, Accept::ALL);
+        assert_eq!(source.plan().stored_size, Some(100));
+        assert_eq!(source.refused(), Some(Refused::ShortLiteral));
+        // The data from the offset on, as long as the object is, has to
+        // fit, and an empty part at the very end does.
+        let made = |offset: u64, size: Option<u64>| {
+            let mut contents = ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()));
+            contents.set_offset(offset);
+            let mut o = FileObject::new(NameBuf::new("x").unwrap());
+            o.set_contents(vec![contents]);
+            o.set_size(size);
+            o
+        };
+        for (offset, size, refused) in [
+            (0, None, None),
+            (0, Some(5), None),
+            (1, Some(4), None),
+            (1, None, None),
+            (5, None, None),
+            (5, Some(0), None),
+            (1, Some(5), Some(Refused::ShortLiteral)),
+            (5, Some(1), Some(Refused::ShortLiteral)),
+            (6, None, Some(Refused::ShortLiteral)),
+            (6, Some(0), Some(Refused::ShortLiteral)),
+            (u64::MAX, Some(1), Some(Refused::ShortLiteral)),
+        ] {
+            let o = made(offset, size);
+            assert_eq!(only(&o, Accept::ALL).refused(), refused, "{} {:?}", offset, size);
+        }
+        // An encoded literal is read from its start, as many bytes as it is
+        // said to have stored.
+        let mut o = object(r#"{"name":"x","contents":[{"literal":"aGVsbG8=","encoding":"gzip"}]}"#);
+        assert_eq!(only(&o, Accept::ALL).refused(), None);
+        o.contents_mut()[0].set_encoded_size(Some(6));
+        assert_eq!(only(&o, Accept::ALL).refused(), Some(Refused::ShortLiteral));
+        o.contents_mut()[0].set_encoded_size(Some(4));
+        assert_eq!(only(&o, Accept::ALL).refused(), None);
+        // The other refusals come first.
+        o.contents_mut()[0].set_encoded_size(Some(6));
+        assert_eq!(only(&o, Accept::LITERAL).refused(), Some(Refused::Encoding));
+    }
+
     /// Each refusal, where it applies first, and the bit that waives it
     /// where one does.
     #[test]
@@ -1250,6 +1340,7 @@ mod tests {
             (Refused::ClientHeaderField, "clientHeaderField"),
             (Refused::Unverifiable, "unverifiable"),
             (Refused::Part, "part"),
+            (Refused::ShortLiteral, "shortLiteral"),
         ];
         for (refused, name) in names {
             // A refusal added to the enum does not build without an arm
@@ -1261,7 +1352,8 @@ mod tests {
                 | Refused::Encoding
                 | Refused::ClientHeaderField
                 | Refused::Unverifiable
-                | Refused::Part => assert_eq!(refused.as_str(), name),
+                | Refused::Part
+                | Refused::ShortLiteral => assert_eq!(refused.as_str(), name),
             }
             assert_eq!(refused.to_string(), name);
         }

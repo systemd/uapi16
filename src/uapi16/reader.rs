@@ -6,7 +6,7 @@ use std::io::{self, BufRead};
 
 use crate::decode::{DecodedObject, RecordDecoder, Subject, ROOT_RECORD};
 use crate::error::{Error, Problem};
-use crate::object::{FileObject, RootObject, SignatureObject};
+use crate::object::{FileObject, InheritedWindow, InodeType, RootObject, SignatureObject, ValidityWindow};
 use crate::sequence::SequenceCheck;
 use crate::strict::is_whitespace;
 use crate::{Sha256, Sha256Context, MAX_RECORD_SIZE, RECORD_END, RECORD_SEPARATOR};
@@ -336,9 +336,11 @@ pub(crate) enum Step {
 /// up to the record separator behind it, and keeps one record without its
 /// separator and the name of the last file object in memory: less than
 /// [`MAX_RECORD_SIZE`] and at most [`Name::MAX_LEN`](crate::Name::MAX_LEN)
-/// bytes, in whatever pieces the manifest comes. It hashes the signed part
-/// of the manifest record by record, from the start, until
-/// [`Decoder::drop_hash`] is called.
+/// bytes, in whatever pieces the manifest comes. Besides those it keeps a
+/// [`ValidityStack`]: a window and the length of a name for each directory
+/// the last object is in that has a window of its own or is revoked. It
+/// hashes the signed part of the manifest record by record, from the start,
+/// until [`Decoder::drop_hash`] is called.
 ///
 /// [`Read`]: std::io::Read
 /// [`Reader`]: crate::Reader
@@ -354,6 +356,60 @@ pub(crate) struct Decoder {
     signed: Option<u64>,
     /// The hash of the signed part.
     hash: SignedHash,
+    /// The windows of validity that the file objects inherit.
+    validity: ValidityStack,
+}
+
+/// The windows of validity that the file objects of a manifest inherit,
+/// see [`InheritedWindow`]: that of the root, and those of the directories
+/// they are in. The file objects are in tree order, so the directories
+/// more objects can be in are the ones the last object is in, and the last
+/// object itself. Only those with a window of their own or that are revoked
+/// are kept, each with the window the objects in it inherit, and with the
+/// length of its name: the name of the last object starts with it, which
+/// [`SequenceCheck`] keeps. So no name is copied, and there is one entry at
+/// most for each level of the last name.
+#[derive(Debug, Default)]
+struct ValidityStack {
+    root: InheritedWindow,
+    directories: Vec<(u16, InheritedWindow)>,
+}
+
+impl ValidityStack {
+    /// The windows of a manifest whose root file object has the window
+    /// `validity`.
+    fn of_root(validity: ValidityWindow) -> ValidityStack {
+        ValidityStack {
+            root: InheritedWindow::of_root(validity),
+            directories: Vec::new(),
+        }
+    }
+
+    /// The window that `object`, the file object that comes after the one
+    /// named `last`, inherits. A directory with a window of its own, or one
+    /// that is revoked, is kept for the objects in it.
+    fn admit(&mut self, last: &str, object: &FileObject) -> InheritedWindow {
+        let name = object.name().as_str();
+        // A directory that is kept has a name that `last` starts with, so
+        // the object is in it where the two names agree that far and a
+        // separator follows in the name of the object.
+        let common = last.bytes().zip(name.bytes()).take_while(|(a, b)| a == b).count();
+        let is_in = |len: u16| {
+            let len = usize::from(len);
+            len <= common && name.as_bytes().get(len) == Some(&b'/')
+        };
+        while self.directories.last().is_some_and(|&(len, _)| !is_in(len)) {
+            self.directories.pop();
+        }
+        let inherited = self.directories.last().map_or(self.root, |&(_, window)| window);
+        let own = object.validity();
+        if object.inode_type() == InodeType::Directory && !own.is_open() {
+            // A name is at most Name::MAX_LEN bytes long, which fits.
+            let len = u16::try_from(name.len()).unwrap_or(u16::MAX);
+            self.directories.push((len, inherited.within(len, own)));
+        }
+        inherited
+    }
 }
 
 impl Decoder {
@@ -366,6 +422,7 @@ impl Decoder {
             stage: Stage::Root,
             signed: None,
             hash: SignedHash::Hashing(Sha256Context::new()),
+            validity: ValidityStack::default(),
         }
     }
 
@@ -467,6 +524,7 @@ impl Decoder {
             .check_root_fields(&root)
             .map_err(|e| e.in_record(ROOT_RECORD))?;
         root.fill_in(features);
+        self.validity = ValidityStack::of_root(root.validity());
         self.hash.update(&self.splitter.record);
         self.stage = Stage::Files(sequence_check);
         self.next_record = ROOT_RECORD + 1;
@@ -512,12 +570,16 @@ impl Decoder {
                     let Stage::Files(sequence_check) = &mut self.stage else {
                         return Err(Error::file_after_signature(number));
                     };
-                    let mut object = object?;
+                    let (mut object, vacant) = object?;
+                    // The window is taken before the object is the last
+                    // one, against the name of the one before it.
+                    let inherited = self.validity.admit(sequence_check.last(), &object);
                     let checked = sequence_check
-                        .check_fields(&object, Subject::new(&object, number))
+                        .check_fields(&object, vacant, Subject::new(&object, number))
                         .and_then(|()| sequence_check.admit(&object, number));
                     checked.map_err(|e| e.in_record(number).named(object.name().as_str()))?;
                     object.fill_in(sequence_check.features());
+                    object.set_inherited_validity(inherited);
                     self.hash.update(&self.splitter.record);
                     self.last_record = number;
                     return Ok(Step::Object(Object::File(object)));
@@ -832,11 +894,11 @@ mod tests {
         assert_eq!(a.inode().read_only(), Some(false));
         assert_eq!(a.inode().user_xattr_map().map(BTreeMap::len), Some(0));
         assert_eq!(m.objects[1].inode().read_only(), Some(true));
-        // The gpt fields are as the records have them: a missing gptFlags
-        // is 0, but nothing fills it in, and a regular file without any
-        // gpt field has no GptPartition.
-        assert_eq!(a.gpt().map(|gpt| gpt.flags), Some(None));
-        assert_eq!(m.objects[2].gpt(), None);
+        // A missing gptFlags is 0 where the manifest records it, which a
+        // reader fills in, for a regular file without any gpt field as well.
+        assert_eq!(a.gpt().map(|gpt| gpt.flags), Some(Some(0)));
+        assert!(a.filled_in().contains(Field::GptFlags));
+        assert_eq!(m.objects[2].gpt().map(|gpt| gpt.flags), Some(Some(0)));
         // A symbolic link has no flags.
         let link = &m.objects[3];
         assert_eq!(
@@ -1323,5 +1385,254 @@ mod tests {
                 assert!(debug.len() < READ_SIZE, "{} at a time: {}", size, debug.len());
             }
         }
+    }
+
+    /// A file object is in the windows of the directories it is in and of
+    /// the root, which it inherits, and its check holds it against them,
+    /// with a declared order and without. A directory that is revoked
+    /// revokes what is in it. A copy keeps what it inherited, which its own
+    /// setters leave alone, a writer writes none of it, and an object made
+    /// by hand inherits nothing.
+    #[test]
+    fn inherited_validity() {
+        use crate::error::ValidityProblem::{Expired, NotYetValid, Revoked};
+        for order in ["", r#","order":"codepoint""#] {
+            let root = format!(
+                r#"{{"mediaType":"application/vnd.uapi.16.manifest"{},"validSinceUSec":1000,"validUntilUSec":2000}}"#,
+                order
+            );
+            let bytes = sequence(&[
+                &root,
+                r#"{"name":"d","type":"dir","validSinceUSec":1100,"validUntilUSec":1900}"#,
+                r#"{"name":"d/e","type":"dir","validSinceUSec":1200}"#,
+                r#"{"name":"d/e/f","validUntilUSec":1800}"#,
+                r#"{"name":"d/g"}"#,
+                r#"{"name":"r","type":"dir","validity":"revoked"}"#,
+                r#"{"name":"r/f"}"#,
+                r#"{"name":"x"}"#,
+                TRAILER,
+            ]);
+            let m = read_whole(&bytes).unwrap();
+            let problem = |name: &str, now| {
+                let object = m.objects.iter().find(|o| o.name().as_str() == name).unwrap();
+                object.check_validity(now).err().map(|e| e.kind())
+            };
+            let not_valid = |problem| Some(ErrorKind::NotValid(problem));
+            // d/e/f ends itself, and starts with d/e.
+            assert_eq!(problem("d/e/f", 1199), not_valid(NotYetValid));
+            assert_eq!(problem("d/e/f", 1200), None);
+            assert_eq!(problem("d/e/f", 1800), not_valid(Expired));
+            // d/g is in the window of d.
+            assert_eq!(problem("d/g", 1099), not_valid(NotYetValid));
+            assert_eq!(problem("d/g", 1899), None);
+            assert_eq!(problem("d/g", 1900), not_valid(Expired));
+            // r is revoked, and so is r/f in it, at any time.
+            assert_eq!(problem("r", 1500), not_valid(Revoked));
+            assert_eq!(problem("r/f", 1500), not_valid(Revoked));
+            assert_eq!(problem("r/f", 999), not_valid(Revoked));
+            assert_eq!(problem("x", 2000), not_valid(Expired));
+            let e = m.objects[3].check_validity(0).unwrap_err();
+            assert_eq!(e.name(), Some("d/g"));
+            assert_eq!(crate::testing::write_whole(&m).unwrap(), bytes);
+            let mut copy = m.objects[2].clone();
+            copy.set_validity(ValidityWindow::default());
+            assert!(copy.check_validity(1850).is_ok());
+            assert_eq!(problem("d/e/f", 1850), not_valid(Expired));
+            let e = copy.check_validity(1199).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::NotValid(NotYetValid));
+            let made = FileObject::new(crate::NameBuf::new("d/e/f").unwrap());
+            assert!(made.check_validity(0).is_ok() && made.check_validity(u64::MAX).is_ok());
+            // The error names the directory that is revoked or whose window
+            // the time is not in, or the manifest for the root, and quotes
+            // names as the error of the object's own window does.
+            let said = |name: &str, now| {
+                let object = m.objects.iter().find(|o| o.name().as_str() == name).unwrap();
+                object.check_validity(now).unwrap_err().to_string()
+            };
+            assert_eq!(said("d/e/f", 1199), "'d/e/f' is in 'd/e', which is not valid yet");
+            assert_eq!(said("d/e/f", 1800), "'d/e/f' has expired");
+            assert_eq!(said("d/g", 1900), "'d/g' is in 'd', which has expired");
+            assert_eq!(said("r", 1500), "'r' is revoked");
+            assert_eq!(said("r/f", 999), "'r/f' is in 'r', which is revoked");
+            assert_eq!(said("x", 2000), "'x' is in the manifest, which has expired");
+        }
+    }
+
+    /// The reader keeps the windows of the directories the last object is
+    /// in: one that leaves several of them at once inherits none of them,
+    /// one whose name starts with that of a directory without being in it
+    /// inherits nothing of it, and a directory without a window of its own
+    /// between two that have one passes on the window of the outer one.
+    #[test]
+    fn windows_of_directories() {
+        use crate::error::ValidityProblem::{Expired, NotYetValid};
+        for order in ["", r#","order":"codepoint""#] {
+            let root = format!(r#"{{"mediaType":"application/vnd.uapi.16.manifest"{}}}"#, order);
+            let bytes = sequence(&[
+                &root,
+                r#"{"name":"d","type":"dir","validSinceUSec":100,"validUntilUSec":200}"#,
+                r#"{"name":"d/e","type":"dir","validSinceUSec":120}"#,
+                r#"{"name":"d/e/f"}"#,
+                r#"{"name":"m","type":"dir","validUntilUSec":300}"#,
+                r#"{"name":"mx"}"#,
+                r#"{"name":"n","type":"dir","validUntilUSec":400}"#,
+                r#"{"name":"n/o","type":"dir"}"#,
+                r#"{"name":"n/o/p","type":"dir","validSinceUSec":150}"#,
+                r#"{"name":"n/o/p/q"}"#,
+                r#"{"name":"n/r"}"#,
+                TRAILER,
+            ]);
+            let m = read_whole(&bytes).unwrap();
+            let problem = |name: &str, now| {
+                let object = m.objects.iter().find(|o| o.name().as_str() == name).unwrap();
+                object.check_validity(now).err().map(|e| (e.kind(), e.to_string()))
+            };
+            let not_valid = |problem, said: &str| Some((ErrorKind::NotValid(problem), said.to_string()));
+            assert_eq!(
+                problem("d/e/f", 110),
+                not_valid(NotYetValid, "'d/e/f' is in 'd/e', which is not valid yet")
+            );
+            assert_eq!(problem("d/e/f", 130), None);
+            assert_eq!(
+                problem("d/e/f", 250),
+                not_valid(Expired, "'d/e/f' is in 'd', which has expired")
+            );
+            // m comes after d/e/f, and is in neither d/e nor d.
+            assert_eq!(problem("m", 50), None);
+            assert_eq!(problem("m", 250), None);
+            // mx is not in m.
+            assert_eq!(problem("mx", 350), None);
+            // n/o has no window of its own, and n/o/p is in that of n.
+            assert_eq!(
+                problem("n/o/p/q", 140),
+                not_valid(NotYetValid, "'n/o/p/q' is in 'n/o/p', which is not valid yet")
+            );
+            assert_eq!(problem("n/o/p/q", 160), None);
+            assert_eq!(
+                problem("n/o/p/q", 400),
+                not_valid(Expired, "'n/o/p/q' is in 'n', which has expired")
+            );
+            assert_eq!(problem("n/o", 140), None);
+            // n/r is in n, and no longer in n/o/p.
+            assert_eq!(problem("n/r", 140), None);
+            assert_eq!(
+                problem("n/r", 400),
+                not_valid(Expired, "'n/r' is in 'n', which has expired")
+            );
+        }
+    }
+
+    /// The window an object inherits is no field of it: `==` leaves it out,
+    /// as an object of another manifest says the same of itself, and it
+    /// stays with a new name in the same directory and goes with one in
+    /// another directory.
+    #[test]
+    fn inherited_windows_are_no_fields() {
+        let read = |until: u64| {
+            let directory = format!(r#"{{"name":"d","type":"dir","validUntilUSec":{}}}"#, until);
+            let m = read_whole(&sequence(&[ROOT, &directory, r#"{"name":"d/x"}"#, TRAILER])).unwrap();
+            m.objects.into_iter().nth(1).unwrap()
+        };
+        let (one, other) = (read(100), read(200));
+        assert!(one.check_validity(150).is_err() && other.check_validity(150).is_ok());
+        assert_eq!(one, other);
+        assert!(one.eq_ignore_filled_in(&other));
+        let mut renamed = one.clone();
+        renamed.set_name(crate::NameBuf::new("d/y").unwrap());
+        assert_eq!(
+            renamed.check_validity(150).unwrap_err().to_string(),
+            "'d/y' is in 'd', which has expired"
+        );
+        renamed.set_name(crate::NameBuf::new("y").unwrap());
+        assert!(renamed.check_validity(150).is_ok());
+        renamed.set_name(crate::NameBuf::new("d/x").unwrap());
+        assert!(renamed.check_validity(150).is_ok());
+    }
+
+    /// A directory that is revoked revokes everything in it, whether it has
+    /// a window or not, and a root that is revoked the whole manifest. The
+    /// error names the outermost directory that is revoked, or the
+    /// manifest, and a revocation counts before any window. An object that
+    /// leaves a directory that is revoked, or several at once, is not
+    /// revoked, and neither is one whose name starts with that of the
+    /// directory without being in it.
+    #[test]
+    fn revocations_of_directories() {
+        use crate::error::ValidityProblem::Revoked;
+        let revoked = |said: &str| Some((ErrorKind::NotValid(Revoked), said.to_string()));
+        for order in ["", r#","order":"codepoint""#] {
+            let root = format!(r#"{{"mediaType":"application/vnd.uapi.16.manifest"{}}}"#, order);
+            let bytes = sequence(&[
+                &root,
+                r#"{"name":"d","type":"dir","validity":"revoked"}"#,
+                r#"{"name":"d/e","type":"dir"}"#,
+                r#"{"name":"d/e/f"}"#,
+                r#"{"name":"d/w","validSinceUSec":500}"#,
+                r#"{"name":"dx"}"#,
+                r#"{"name":"m","type":"dir","validUntilUSec":300,"validity":"revoked"}"#,
+                r#"{"name":"m/n","type":"dir","validity":"revoked"}"#,
+                r#"{"name":"m/n/o"}"#,
+                r#"{"name":"p"}"#,
+                TRAILER,
+            ]);
+            let m = read_whole(&bytes).unwrap();
+            let problem = |name: &str, now| {
+                let object = m.objects.iter().find(|o| o.name().as_str() == name).unwrap();
+                object.check_validity(now).err().map(|e| (e.kind(), e.to_string()))
+            };
+            // d has no window, and revokes what is in it at any time.
+            assert_eq!(problem("d/e", 0), revoked("'d/e' is in 'd', which is revoked"));
+            assert_eq!(
+                problem("d/e/f", u64::MAX),
+                revoked("'d/e/f' is in 'd', which is revoked")
+            );
+            // d/w is revoked before its own window starts.
+            assert_eq!(problem("d/w", 100), revoked("'d/w' is in 'd', which is revoked"));
+            // dx is not in d.
+            assert_eq!(problem("dx", 100), None);
+            // m/n/o is in two directories that are revoked, and m/n is
+            // revoked itself.
+            assert_eq!(problem("m/n/o", 100), revoked("'m/n/o' is in 'm', which is revoked"));
+            assert_eq!(problem("m/n", 100), revoked("'m/n' is revoked"));
+            // p leaves both at once.
+            assert_eq!(problem("p", 100), None);
+            assert_eq!(problem("p", 400), None);
+            assert_eq!(crate::testing::write_whole(&m).unwrap(), bytes);
+        }
+        let m = read_whole(&sequence(&[
+            r#"{"mediaType":"application/vnd.uapi.16.manifest","validity":"revoked"}"#,
+            r#"{"name":"d","type":"dir"}"#,
+            r#"{"name":"d/f"}"#,
+            TRAILER,
+        ]))
+        .unwrap();
+        assert_eq!(
+            m.root.check_validity(0).unwrap_err().to_string(),
+            "the manifest is revoked"
+        );
+        for object in &m.objects {
+            let e = object.check_validity(0).map_err(|e| (e.kind(), e.to_string()));
+            let said = format!("'{}' is in the manifest, which is revoked", object.name().as_str());
+            assert_eq!(e.err(), revoked(&said));
+        }
+    }
+
+    /// In a manifest that declares no order, a directory that comes again
+    /// gives the window of the entries that follow its later record.
+    #[test]
+    fn windows_of_a_directory_that_comes_again() {
+        let m = read_whole(&sequence(&[
+            ROOT,
+            r#"{"name":"d","type":"dir","validUntilUSec":100}"#,
+            r#"{"name":"d/x"}"#,
+            r#"{"name":"e"}"#,
+            r#"{"name":"d","type":"dir","validUntilUSec":200}"#,
+            r#"{"name":"d/y"}"#,
+            TRAILER,
+        ]))
+        .unwrap();
+        let (x, y) = (&m.objects[1], &m.objects[4]);
+        assert!(x.check_validity(150).is_err() && y.check_validity(150).is_ok());
+        assert!(y.check_validity(200).is_err());
     }
 }

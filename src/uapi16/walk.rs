@@ -217,8 +217,10 @@ pub(crate) struct Omitted {
     /// the user database does not have, the user and group IDs 65535 and
     /// 4294967295, which the specification does not permit, and
     /// modification times `mTimeNSec` cannot express, before 1970 or after
-    /// 2554. And of the root of a walk the UUID and the volume serial
-    /// number of its file system, where that has none.
+    /// 2554. And of the root of a walk, the UUID and the volume serial
+    /// number of its file system where it has one that the kernel doesn't
+    /// tell, and both where the root is an automount point, which is not
+    /// opened. What a file system does not have is none of them.
     pub(crate) fields: u64,
 }
 
@@ -904,7 +906,8 @@ impl InodeAttributes {
     /// group ID of the owner, and the modification time. Returns them with
     /// how many of them were left out: the IDs 65535 and 4294967295, which
     /// the specification does not permit, and a time before 1970 or after
-    /// 2554, which `mTimeNSec` cannot express.
+    /// 2554, which `mTimeNSec` cannot express, or in its last nanosecond,
+    /// which no manifest has.
     fn of_status(status: &Status, features: Features) -> (InodeAttributes, u64) {
         let mut inode = InodeAttributes::default();
         let mut omitted = 0;
@@ -1300,15 +1303,16 @@ mod tests {
         }
     }
 
-    /// The IDs 65535 and 4294967295 and a time before 1970 or after 2554
-    /// are left out and counted. Everything else is taken as it is.
+    /// The IDs 65535 and 4294967295 and a time before 1970, after 2554 or
+    /// in the last nanosecond of 2^64 are left out and counted. Everything
+    /// else is taken as it is.
     #[test]
     fn fields_a_manifest_cannot_hold() {
         /// The nanoseconds of a second.
         const SECOND: u64 = 1_000_000_000;
         let features = Features::UID | Features::GID | Features::MTIME;
         let time = |seconds, nanoseconds| Timestamp { seconds, nanoseconds };
-        let last = u64::MAX;
+        let last = u64::MAX - 1;
         let last_second = i64::try_from(last / SECOND).unwrap();
         let last_nanosecond = u32::try_from(last % SECOND).unwrap();
         let cases = [
@@ -1328,6 +1332,11 @@ mod tests {
             ),
             (
                 made_up(1, 1, time(last_second, last_nanosecond + 1)),
+                (Some(1), Some(1), None),
+                1,
+            ),
+            (
+                made_up(1, 1, time(last_second, last_nanosecond + 2)),
                 (Some(1), Some(1), None),
                 1,
             ),

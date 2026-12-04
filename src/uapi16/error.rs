@@ -67,7 +67,8 @@ pub enum Problem {
     /// manifest declares.
     OutOfOrder,
     /// A file object has a field of a feature the manifest does not list in
-    /// `features`.
+    /// `features`, whatever the field holds: `inodeToken` 0 and `contents`
+    /// without a contents object are fields too.
     UnlistedFeature,
     /// A symbolic link has no target in a manifest that records the targets
     /// of symbolic links.
@@ -78,14 +79,14 @@ pub enum Problem {
     WrongFieldType,
     /// The value of a field is out of range.
     FieldOutOfRange,
-    /// A field the object cannot have: one its inode type does not permit,
-    /// one only the root file object has on another object, or one only the
-    /// other file objects have on the root file object.
+    /// A field the object cannot have, whatever it holds: one its inode type
+    /// does not permit, one only the root file object has on another object,
+    /// or one only the other file objects have on the root file object.
     FieldNotPermitted,
     /// Two fields contradict each other.
     Contradiction,
-    /// A contents object is malformed, or there are more than
-    /// [`MAX_CONTENTS`] of them.
+    /// A contents object is malformed, there are more than [`MAX_CONTENTS`]
+    /// of them, or a regular file has `contents` without one.
     InvalidContents,
     /// A signature object is malformed.
     InvalidSignature,

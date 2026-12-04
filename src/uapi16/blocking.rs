@@ -27,16 +27,23 @@ pub(crate) const READ_SIZE: usize = 64 * 1024;
 /// passed over, as it asks.
 ///
 /// The reader keeps one record and the name of the last file object in
-/// memory. It checks every object against the rules of the specification,
-/// and the order of the objects: the file objects in tree order, each
-/// right after the object of its directory, then signature objects, then
-/// the trailer, and nothing behind it. A file object has no field of a
-/// feature the manifest does not record, and the reader fills in what the
-/// features say about the fields it does not have, see
-/// [`Features`](crate::Features): a
-/// flag the manifest records is cleared, a file is not read-only and has
-/// no extended attributes. It leaves the `gpt` fields as they are, see
-/// [`GptPartition`](crate::GptPartition).
+/// memory, and the windows of validity of the directories that object is
+/// in, which the objects in them inherit, see
+/// [`FileObject::check_validity`](crate::FileObject::check_validity): of
+/// each one that has a window of its own or is revoked, the window and the
+/// length of its name. It reads its input through a buffer of 64 KiB, a
+/// slice of bytes as well, and never keeps the whole manifest. It checks
+/// every object against the rules of the specification, and the order of
+/// the objects: the file objects in tree order, each right after the
+/// object of its directory, then signature objects, then the trailer, and
+/// nothing behind it. A file object has no field of a feature the manifest
+/// does not record, and the reader fills in what the features say about
+/// the fields it does not have, see
+/// [`Features`](crate::Features) and [`FilledIn`](crate::FilledIn): a flag
+/// the manifest records is cleared, a file is not read-only and has no
+/// extended attributes, a regular file has the flags of its partition
+/// cleared, see [`GptPartition`](crate::GptPartition), and the file system
+/// of the root has the empty label.
 ///
 /// A name that comes again right after the entries of the directory it
 /// names is an error, a name that comes again later only if the manifest
@@ -44,6 +51,13 @@ pub(crate) const READ_SIZE: usize = 64 * 1024;
 /// before it, and none can come twice. A consumer that relies on the order
 /// requires the manifest to declare it with
 /// [`RootObject::require_order`].
+///
+/// So in a manifest that declares no order, the reader does not find a
+/// name that comes again later, and hands it out once more. The
+/// specification says a consumer should refuse a name that comes twice: one
+/// that builds a tree from the file objects finds such a name itself, or
+/// requires an order. Where a directory comes again so, its later record
+/// gives the window of validity that the entries that follow it inherit.
 ///
 /// Once the reader returned an error it returns nothing more. An error of
 /// the kind [`WouldBlock`](io::ErrorKind::WouldBlock) from the input is

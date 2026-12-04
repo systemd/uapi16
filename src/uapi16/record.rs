@@ -21,7 +21,7 @@ use crate::object::{
     GptPartition, InodeAttributes, InodeFlags, InodeType, Mode, Uuid, Validity, ValidityWindow,
 };
 use crate::wipe::WipedString;
-use crate::{FilePathBuf, NameBuf, Sha256, MAX_CONTENTS};
+use crate::{Field, FilePathBuf, NameBuf, Sha256, MAX_CONTENTS};
 
 /// An error for bytes that are not what was written.
 fn damaged() -> io::Error {
@@ -245,9 +245,16 @@ impl GptPartition {
     const NO_AUTO_SET: u16 = 1 << 5;
     const GROW_FILE_SYSTEM: u16 = 1 << 6;
     const GROW_FILE_SYSTEM_SET: u16 = 1 << 7;
-    const KNOWN: u16 = (1 << 8) - 1;
+    /// The fields a reader filled in, each with the bit of its value.
+    const FILLED_IN: [(Field, u16, u16); 3] = [
+        (Field::GptFlags, GptPartition::FLAGS, 1 << 8),
+        (Field::GptFlagNoAuto, GptPartition::NO_AUTO, 1 << 9),
+        (Field::GptFlagGrowFileSystem, GptPartition::GROW_FILE_SYSTEM, 1 << 10),
+    ];
+    const KNOWN: u16 = (1 << 11) - 1;
 
     fn to_record(&self, record: &mut RecordWriter<'_>) {
+        let filled_in = |at: usize| self.filled_in.contains(GptPartition::FILLED_IN[at].0);
         record.u16(RecordWriter::mask([
             (self.label.is_some(), GptPartition::LABEL),
             (self.uuid.is_some(), GptPartition::UUID),
@@ -257,6 +264,9 @@ impl GptPartition {
             (self.no_auto == Some(true), GptPartition::NO_AUTO_SET),
             (self.grow_file_system.is_some(), GptPartition::GROW_FILE_SYSTEM),
             (self.grow_file_system == Some(true), GptPartition::GROW_FILE_SYSTEM_SET),
+            (filled_in(0), GptPartition::FILLED_IN[0].2),
+            (filled_in(1), GptPartition::FILLED_IN[1].2),
+            (filled_in(2), GptPartition::FILLED_IN[2].2),
         ]));
         if let Some(label) = &self.label {
             record.bytes(label.as_bytes());
@@ -276,6 +286,15 @@ impl GptPartition {
             (false, false) => Ok(None),
             (false, true) => Err(damaged()),
         };
+        // A field that was filled in is there.
+        let mut filled_in = FilledIn::default();
+        for (field, there, bit) in GptPartition::FILLED_IN {
+            match (mask & bit != 0, mask & there != 0) {
+                (true, false) => return Err(damaged()),
+                (true, true) => filled_in.insert(field),
+                (false, _) => {}
+            }
+        }
         Ok(GptPartition {
             label: record.optional(mask, GptPartition::LABEL, RecordReader::string)?,
             uuid: record.optional(mask, GptPartition::UUID, |record| record.array().map(Uuid::new))?,
@@ -283,6 +302,7 @@ impl GptPartition {
             flags: record.optional(mask, GptPartition::FLAGS, RecordReader::u64)?,
             no_auto: flag(GptPartition::NO_AUTO, GptPartition::NO_AUTO_SET)?,
             grow_file_system: flag(GptPartition::GROW_FILE_SYSTEM, GptPartition::GROW_FILE_SYSTEM_SET)?,
+            filled_in,
         })
     }
 }
@@ -345,7 +365,7 @@ impl ContentsObject {
             record.raw(sha256.as_bytes());
         }
         record.u64(self.offset);
-        record.u16(self.filled_in.bits());
+        record.u32(self.filled_in.bits());
     }
 
     fn from_record(record: &mut RecordReader<'_>) -> io::Result<ContentsObject> {
@@ -372,7 +392,7 @@ impl ContentsObject {
             original_size: record.optional(mask, ContentsObject::ORIGINAL_SIZE, RecordReader::u64)?,
             original_sha256: record.optional(mask, ContentsObject::ORIGINAL_SHA256, sha256)?,
             offset: record.u64()?,
-            filled_in: FilledIn::from_bits(record.u16()?),
+            filled_in: FilledIn::from_bits(record.u32()?),
         })
     }
 }
@@ -431,7 +451,7 @@ impl InodeAttributes {
             record.flags(&self.flags(), InodeFlags::bits);
         }
         if !self.marks().is_empty() {
-            record.u16(self.marks().bits());
+            record.u32(self.marks().bits());
         }
     }
 
@@ -472,7 +492,7 @@ impl InodeAttributes {
         let flags = record.optional(mask, InodeAttributes::FLAGS, |record| {
             record.flags(InodeFlags::from_bits)
         })?;
-        let filled_in = record.optional(mask, InodeAttributes::FILLED_IN, RecordReader::u16)?;
+        let filled_in = record.optional(mask, InodeAttributes::FILLED_IN, RecordReader::u32)?;
         if flags == Some(FlagStates::default()) || filled_in == Some(0) {
             return Err(damaged());
         }
@@ -497,7 +517,9 @@ impl FileSystemIdentity {
     const UUID: u16 = 1 << 0;
     const LABEL: u16 = 1 << 1;
     const FAT_SERIAL: u16 = 1 << 2;
-    const KNOWN: u16 = (1 << 3) - 1;
+    /// The label is one a reader filled in.
+    const LABEL_FILLED_IN: u16 = 1 << 3;
+    const KNOWN: u16 = (1 << 4) - 1;
 
     /// Writes the identity of a file system, which the root of a tree
     /// has.
@@ -506,6 +528,10 @@ impl FileSystemIdentity {
             (self.uuid.is_some(), FileSystemIdentity::UUID),
             (self.label.is_some(), FileSystemIdentity::LABEL),
             (self.fat_serial.is_some(), FileSystemIdentity::FAT_SERIAL),
+            (
+                self.filled_in.contains(Field::FsLabel),
+                FileSystemIdentity::LABEL_FILLED_IN,
+            ),
         ]));
         if let Some(uuid) = &self.uuid {
             record.raw(uuid.as_bytes());
@@ -521,12 +547,21 @@ impl FileSystemIdentity {
     /// Reads the identity of a file system back.
     pub(crate) fn from_record(record: &mut RecordReader<'_>) -> io::Result<FileSystemIdentity> {
         let mask = record.mask(FileSystemIdentity::KNOWN)?;
+        // A label that was filled in is there.
+        let mut filled_in = FilledIn::default();
+        if mask & FileSystemIdentity::LABEL_FILLED_IN != 0 {
+            if mask & FileSystemIdentity::LABEL == 0 {
+                return Err(damaged());
+            }
+            filled_in.insert(Field::FsLabel);
+        }
         Ok(FileSystemIdentity {
             uuid: record.optional(mask, FileSystemIdentity::UUID, |record| record.array().map(Uuid::new))?,
             label: record.optional(mask, FileSystemIdentity::LABEL, RecordReader::string)?,
             fat_serial: record.optional(mask, FileSystemIdentity::FAT_SERIAL, |record| {
                 record.u32().map(FatSerial::new)
             })?,
+            filled_in,
         })
     }
 }
@@ -593,7 +628,7 @@ impl FileObject {
             self.validity().to_record(record);
         }
         if !self.marks().is_empty() {
-            record.u16(self.marks().bits());
+            record.u32(self.marks().bits());
         }
         self.inode().to_record(record);
     }
@@ -626,7 +661,7 @@ impl FileObject {
         })?;
         let dos_flags = record.optional(mask, FileObject::DOS_FLAGS, |record| record.flags(DosFlags::from_bits))?;
         let validity = record.optional(mask, FileObject::VALIDITY, ValidityWindow::from_record)?;
-        let filled_in = record.optional(mask, FileObject::FILLED_IN, RecordReader::u16)?;
+        let filled_in = record.optional(mask, FileObject::FILLED_IN, RecordReader::u32)?;
         // What is there says something: nothing is written that an
         // object without it would not say as well.
         if contents.as_ref().is_some_and(Vec::is_empty)
@@ -682,7 +717,7 @@ mod tests {
     fn objects() -> Vec<FileObject> {
         let mut objects = vec![FileObject::new(name("plain")), everything()];
         type Change = fn(&mut FileObject);
-        let changes: [Change; 32] = [
+        let changes: [Change; 33] = [
             |o| o.set_inode_type(InodeType::Socket),
             |o| o.set_size(Some(0)),
             |o| o.set_size(Some(u64::MAX)),
@@ -691,7 +726,7 @@ mod tests {
             |o| o.set_inode_token(Some(NonZeroU64::MAX)),
             |o| o.set_major(Some(0)),
             |o| o.set_minor(Some(0)),
-            |o| o.set_gpt(Some(GptPartition::default())),
+            |o| o.gpt_or_default().uuid = Some(Uuid::new([0; Uuid::SIZE])),
             |o| o.gpt_or_default().no_auto = Some(false),
             |o| o.gpt_or_default().grow_file_system = Some(true),
             |o| o.gpt_or_default().label = Some(String::new()),
@@ -721,10 +756,11 @@ mod tests {
             |o| o.inode_mut().set_user_xattrs(Some(BTreeMap::new())),
             |o| o.inode_mut().set_read_only(Some(false)),
             |o| o.fill_in(crate::Features::READ_ONLY | crate::Features::USER_XATTR),
+            |o| o.fill_in(crate::Features::GPT_FLAGS | crate::Features::GPT_FLAG_GROW_FILE_SYSTEM),
             |o| o.validity_mut().until_usec = Some(0),
             |o| {
                 let mut marks = o.marks();
-                marks.insert(crate::Field::Size);
+                marks.insert(Field::Size);
                 o.set_marks(marks);
             },
         ];
@@ -837,11 +873,18 @@ mod tests {
                 uuid: Some(Uuid::new([7; Uuid::SIZE])),
                 label: Some("ESP".into()),
                 fat_serial: Some(FatSerial::new(0x1234_abcd)),
+                ..FileSystemIdentity::default()
             },
+            // A label that a reader filled in stays one.
             FileSystemIdentity {
                 uuid: None,
                 label: Some(String::new()),
                 fat_serial: Some(FatSerial::new(0)),
+                filled_in: {
+                    let mut marks = FilledIn::default();
+                    marks.insert(Field::FsLabel);
+                    marks
+                },
             },
         ];
         for identity in &identities {

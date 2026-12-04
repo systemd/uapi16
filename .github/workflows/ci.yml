@@ -2,10 +2,11 @@
 #
 # The build and the tests with the oldest and the newest rustc on x86_64,
 # the same with musl, the build and the tests on i686, the tests on FAT,
-# the lints for twelve targets, the formatting, the documentation with the
-# man page of fsmanifest, the completions of fsmanifest in their shells,
-# the C library with its header and its tests, the packages cargo publish
-# uploads, the dependency check and the sign-offs.
+# btrfs, ext4 and exFAT, the lints for twelve targets, the formatting, the
+# documentation with the man page of fsmanifest, the completions of
+# fsmanifest in their shells, the C library with its header and its tests,
+# the packages cargo publish uploads, the dependency check and the
+# sign-offs.
 #
 # The tests and the lints run without and with the feature capi, the C
 # API.
@@ -233,7 +234,7 @@ jobs:
         run: cargo test --locked --target "$TARGET" --features capi
 
   fat:
-    name: Tests on FAT
+    name: Tests on FAT, btrfs, ext4 and exFAT
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -244,7 +245,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends dosfstools
+          sudo apt-get install -y -q --no-install-recommends dosfstools btrfs-progs exfatprogs
 
       - name: Install rustc
         run: |
@@ -285,6 +286,34 @@ jobs:
         # names they lose right away, and the manifest gets its name with
         # RENAME_NOREPLACE.
         run: TMPDIR=$UAPI16_TEST_FAT_DIR/tmp cargo test --locked --lib -- --exact manifest::tests::on_fat
+
+      - name: Make a btrfs, an ext4 and an exFAT file system
+        # Each one the user can walk: a btrfs and an ext4 the user owns, the
+        # latter without lost+found, and an exFAT mounted for the user.
+        run: |
+          for fs in btrfs ext4 exfat; do
+            truncate -s 1G "$RUNNER_TEMP/$fs.img"
+            mkdir "$RUNNER_TEMP/$fs"
+          done
+          /usr/sbin/mkfs.btrfs -q "$RUNNER_TEMP/btrfs.img"
+          /usr/sbin/mkfs.ext4 -q "$RUNNER_TEMP/ext4.img"
+          /usr/sbin/mkfs.exfat "$RUNNER_TEMP/exfat.img"
+          for fs in btrfs ext4; do
+            sudo mount -o loop "$RUNNER_TEMP/$fs.img" "$RUNNER_TEMP/$fs"
+            sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/$fs"
+          done
+          sudo rmdir "$RUNNER_TEMP/ext4/lost+found"
+          sudo mount -o "loop,uid=$(id -u),gid=$(id -g)" "$RUNNER_TEMP/exfat.img" "$RUNNER_TEMP/exfat"
+          {
+            echo "UAPI16_TEST_BTRFS_DIR=$RUNNER_TEMP/btrfs"
+            echo "UAPI16_TEST_EXT4_DIR=$RUNNER_TEMP/ext4"
+            echo "UAPI16_TEST_EXFAT_DIR=$RUNNER_TEMP/exfat"
+          } >> "$GITHUB_ENV"
+
+      - name: Test what btrfs, ext4 and exFAT identify themselves with
+        # btrfs doesn't tell its UUID, and exFAT has a volume serial
+        # number that nothing reads: each is left out and counted.
+        run: cargo test --locked --lib -- --exact manifest::tests::identities_of_file_systems
 
   clippy:
     name: clippy (rustc ${{ matrix.rust }})
@@ -469,21 +498,37 @@ jobs:
       - name: Compile uapi16.h on its own
         # A program includes the header and nothing before it: as C99 to
         # C23 with and without the extensions of GNU, for 64 and for 32
-        # bits, and from C++11 to C++23.
+        # bits, and from C++11 to C++23. So does one that defines
+        # UAPI16_NO_FREEP first, and its own helpers for
+        # __attribute__((cleanup)) under the names of those of the header,
+        # which would be defined twice if the header had them. A C program
+        # that includes tests/layout.h after the header checks where each
+        # field of the structs is that a call fills with their size.
         working-directory: src/uapi16
         run: |
+          own=$(echo '#define UAPI16_NO_FREEP'
+            echo '#include "uapi16.h"'
+            for type in manifest_options manifest_writer manifest_report error file_object \
+                contents_object writer signature sha256 reader; do
+              echo "void uapi16_${type}_freep(uapi16_${type} **object) { (void) object; }"
+            done)
+          layout=$(printf '%s\n' '#include "uapi16.h"' '#include "tests/layout.h"')
           for cc in gcc clang; do
             for std in c99 c11 c17 c23 gnu99 gnu11 gnu17 gnu23; do
               for bits in -m64 -m32; do
-                echo '#include "uapi16.h"' |
-                  $cc -std=$std $bits -Wall -Wextra -Werror -I. -x c -fsyntax-only -
+                for program in '#include "uapi16.h"' "$own" "$layout"; do
+                  echo "$program" |
+                    $cc -std=$std $bits -Wall -Wextra -Werror -I. -x c -fsyntax-only -
+                done
               done
             done
           done
           for cxx in g++ clang++; do
             for std in c++11 c++14 c++17 c++20 c++23; do
-              echo '#include "uapi16.h"' |
-                $cxx -std=$std -Wall -Wextra -Werror -I. -x c++ -fsyntax-only -
+              for program in '#include "uapi16.h"' "$own"; do
+                echo "$program" |
+                  $cxx -std=$std -Wall -Wextra -Werror -I. -x c++ -fsyntax-only -
+              done
             done
           done
           # A program uses the two macros: with constants, with a variable
@@ -606,6 +651,7 @@ jobs:
             -e '^skipping a new file' \
             -e '^skipping a fork that nothing tells' \
             -e '^skipping forks:' \
+            -e '^skipping an unreadable UUID' \
             "$out"; then
             echo "::error::a part of the tests under a seccomp filter did not run"
             exit 1

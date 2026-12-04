@@ -11,7 +11,7 @@ use std::num::NonZeroU64;
 use serde_core::ser::{Serialize, SerializeMap, Serializer};
 
 use crate::base64::Base64;
-use crate::decode::{Subject, ROOT_RECORD};
+use crate::decode::{Subject, Vacant, ROOT_RECORD};
 use crate::error::{Error, Field, Problem};
 use crate::hex::Hex;
 use crate::object::{
@@ -154,7 +154,7 @@ impl Encoder {
                 _ => Ok(()),
             })
             .and_then(|()| file.check(subject))
-            .and_then(|()| self.sequence_check.check_fields(file, subject))
+            .and_then(|()| self.sequence_check.check_fields(file, Vacant::NONE, subject))
             .and_then(|()| self.sequence_check.admit(file, record_number));
         if let Err(e) = encoded {
             self.clear_record();
@@ -387,12 +387,16 @@ impl RootObject {
         if let Some(name) = inode.group_name() {
             FileObject::check_owner_name(Field::GroupName, name, subject)?;
         }
+        if let Some(nsec) = inode.mtime_nsec() {
+            FileObject::check_number(Field::MTimeNSec, nsec, subject)?;
+        }
         if let Some(uid) = inode.uid() {
             FileObject::check_id(Field::Uid, u64::from(uid), subject)?;
         }
         if let Some(name) = inode.user_name() {
             FileObject::check_owner_name(Field::UserName, name, subject)?;
         }
+        self.validity.check_values(subject)?;
         self.check_consistency()
     }
 }
@@ -401,7 +405,7 @@ impl RootObject {
 /// name nor a type: it is a directory.
 impl Fields for RootObject {
     fn filled_in(&self) -> FilledIn {
-        self.inode.filled_in()
+        RootObject::filled_in(self)
     }
 
     fn write_fields<M: SerializeMap>(&self, fields: &mut FieldWriter<M>) -> Result<(), M::Error> {
@@ -451,7 +455,7 @@ impl FileObject {
         Encoder::put_together(&mut Vec::new(), self)
             .and_then(|()| self.check_strings(subject))
             .and_then(|()| self.check(subject))
-            .and_then(|()| SequenceCheck::new(features, Some(order)).check_fields(self, subject))
+            .and_then(|()| SequenceCheck::new(features, Some(order)).check_fields(self, Vacant::NONE, subject))
             .map_err(|e| match self.name().is_root() {
                 true => e,
                 false => e.named(self.name().as_str()),
@@ -500,16 +504,28 @@ impl FileObject {
         if let Some(name) = inode.group_name() {
             FileObject::check_owner_name(Field::GroupName, name, subject)?;
         }
+        let numbers = [
+            (Field::MTimeNSec, inode.mtime_nsec()),
+            (Field::Major, self.major()),
+            (Field::Minor, self.minor()),
+            (Field::Size, self.size()),
+        ];
+        for (field, number) in numbers {
+            if let Some(number) = number {
+                FileObject::check_number(field, number, subject)?;
+            }
+        }
         if let Some(uid) = inode.uid() {
             FileObject::check_id(Field::Uid, u64::from(uid), subject)?;
         }
         if let Some(name) = inode.user_name() {
             FileObject::check_owner_name(Field::UserName, name, subject)?;
         }
+        self.validity().check_values(subject)?;
         if self.name().is_root() {
             return Err(Error::no_name(subject));
         }
-        self.check_permitted_fields(subject)?;
+        self.check_permitted_fields(Vacant::NONE, subject)?;
         // The contents objects were checked above. This is for what
         // follows from them.
         self.check_consistency(subject, contents_data.iter().copied())?;
@@ -687,6 +703,16 @@ impl<F: FlagSet> FlagStates<F> {
 }
 
 impl ValidityWindow {
+    /// Checks the values of the window, of the object `subject` names, as a
+    /// reader does: `validUntilUSec` is any time but the largest, see
+    /// [`FileObject::check_number`].
+    fn check_values(&self, subject: Subject<'_>) -> Result<(), Error> {
+        match self.until_usec {
+            Some(usec) => FileObject::check_number(Field::ValidUntilUSec, usec, subject).map(drop),
+            None => Ok(()),
+        }
+    }
+
     /// Writes the fields of the window in the order of their names, which
     /// are the last ones of the root file object and of a file object. A
     /// `validSinceUSec` of 0 and a `validity` of good are what the
@@ -738,12 +764,27 @@ impl ContentsObject {
     /// order of the keys. [`ContentsObject::check_consistency`] checks the
     /// fields against each other.
     fn check(&self, subject: Subject<'_>) -> Result<(), Error> {
+        // Without an encoding the encoded size does not go out next to an
+        // original one, see write_fields() below, and a reader finds the
+        // original one.
+        let original_size = self
+            .original_size
+            .filter(|_| !self.filled_in.contains(Field::OriginalSize));
+        let encoded_size = self
+            .encoded_size
+            .filter(|_| self.encoding.is_some() || original_size.is_none());
+        if let Some(size) = encoded_size {
+            FileObject::check_number(Field::EncodedSize, size, subject)?;
+        }
         if let Some(encoding) = &self.encoding {
             ContentsObject::check_encoding(encoding, subject)?;
         }
         // A reader checks the header fields in the order they are written.
         if !self.http_headers.is_empty() {
             ContentsObject::check_headers(self.sorted_headers(), subject)?;
+        }
+        if let Some(size) = original_size {
+            FileObject::check_number(Field::OriginalSize, size, subject)?;
         }
         match self.url() {
             Some(url) => ContentsObject::check_url(url, subject),
@@ -1009,10 +1050,14 @@ mod tests {
         assert_eq!(read.inode().flags().get(InodeFlags::NO_DUMP), Some(false));
         assert_eq!(read.inode().read_only(), Some(false));
         assert_eq!(read.inode().user_xattr_map(), Some(&BTreeMap::new()));
-        // A reader leaves the fields of a partition as they are: a regular
-        // file without any is no partition, whose flags the manifest says
-        // are cleared.
-        assert_eq!(read.gpt(), None);
+        // A reader fills the flags of the partition in again, which the
+        // manifest says are cleared.
+        let gpt = read.gpt().unwrap();
+        assert_eq!(
+            (gpt.flags(), gpt.no_auto(), gpt.grow_file_system()),
+            (Some(0), Some(false), Some(false))
+        );
+        assert!(read.filled_in().contains(Field::GptFlagNoAuto));
         // What a manifest does not record, an object cannot have, whatever
         // it says.
         let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
@@ -1052,6 +1097,7 @@ mod tests {
             uuid: Some(Uuid::new([0xcd; Uuid::SIZE])),
             label: Some("ESP".into()),
             fat_serial: Some(FatSerial(0x1234_abcd)),
+            ..FileSystemIdentity::default()
         };
         root.inode.set_mtime_nsec(Some(0));
         let mut signature = SignatureObject::new("pkcs7");
@@ -1281,6 +1327,32 @@ mod tests {
                 "manifest object 0 (root): uid 4294967295 is out of range".to_string()
             )
         );
+        // The largest time, which C takes for none.
+        let mut root = RootObject {
+            features: Some(Features::DEFAULT | Features::MTIME),
+            ..RootObject::default()
+        };
+        root.inode.set_mtime_nsec(Some(u64::MAX));
+        assert_eq!(
+            refused(&root),
+            (
+                Problem::FieldOutOfRange,
+                Some(0),
+                Some(Field::MTimeNSec),
+                "manifest object 0 (root): mTimeNSec 18446744073709551615 is out of range".to_string()
+            )
+        );
+        let mut root = RootObject::default();
+        root.validity.set_until_usec(Some(u64::MAX));
+        assert_eq!(
+            refused(&root),
+            (
+                Problem::FieldOutOfRange,
+                Some(0),
+                Some(Field::ValidUntilUSec),
+                "manifest object 0 (root): validUntilUSec 18446744073709551615 is out of range".to_string()
+            )
+        );
         // The fields of the features the specification has had the
         // longest and of those it has had the shortest.
         let mut root = RootObject::default();
@@ -1359,6 +1431,25 @@ mod tests {
                 r#"flag-hidden","flag-immutable","read-only","user-xattr"#,
                 r#"{"name":"x"}"#.to_string(),
             ),
+            // The largest size, time and device numbers there are, one below
+            // what C takes for none.
+            (
+                r#"mtime","size"#,
+                r#"{"mTimeNSec":18446744073709551614,"name":"x","size":18446744073709551614}"#.to_string(),
+            ),
+            (
+                "device",
+                r#"{"major":18446744073709551614,"minor":18446744073709551614,"name":"x","type":"blk"}"#.to_string(),
+            ),
+            (
+                "",
+                concat!(
+                    r#"{"contents":[{"encodedSize":18446744073709551614,"encoding":"gzip","file":"a","#,
+                    r#""originalSize":18446744073709551614}],"name":"x"}"#
+                )
+                .to_string(),
+            ),
+            ("", r#"{"name":"x","validUntilUSec":18446744073709551614}"#.to_string()),
         ] {
             let root = format!(
                 r#"{{"features":[{}],"mediaType":"application/vnd.uapi.16.manifest"}}"#,
@@ -1383,6 +1474,13 @@ mod tests {
         let m = read_whole(&bytes).unwrap();
         assert_eq!(m.root.inode.read_only(), Some(false));
         assert_eq!(write_whole(&m).unwrap(), bytes);
+        for root in [
+            r#"{"features":["mtime"],"mTimeNSec":18446744073709551614,"mediaType":"application/vnd.uapi.16.manifest"}"#,
+            r#"{"mediaType":"application/vnd.uapi.16.manifest","validUntilUSec":18446744073709551614}"#,
+        ] {
+            let bytes = sequence(&[root, TRAILER]);
+            assert_eq!(write_whole(&read_whole(&bytes).unwrap()).unwrap(), bytes);
+        }
     }
 
     /// A readOnly a reader filled in is left out like every field a reader
@@ -1433,6 +1531,84 @@ mod tests {
         let read_only = root.inode.read_only();
         root.inode.set_read_only(read_only);
         assert_eq!(contradiction(Writer::begin(Vec::new(), &root).unwrap_err()), expected);
+    }
+
+    /// A reader fills in what the features of partitions and `fs-label`
+    /// say: a regular file has the flags of its partition cleared, and the
+    /// file system of the root has the empty label. They state no feature,
+    /// the writer leaves them out, and a manifest is written back to the
+    /// same bytes. A value a caller sets is stated.
+    #[test]
+    fn writes_back_partitions_and_labels_a_reader_filled_in() {
+        let root = concat!(
+            r#"{"features":["fs-label","gpt-flag-grow-file-system","gpt-flag-no-auto","gpt-flags"],"#,
+            r#""mediaType":"application/vnd.uapi.16.manifest"}"#
+        );
+        let bytes = sequence(&[root, r#"{"name":"d","type":"dir"}"#, r#"{"name":"d/x"}"#, TRAILER]);
+        let m = read_whole(&bytes).unwrap();
+        // The root has the empty label, and a regular file a partition with
+        // its flags cleared. A directory has no partition.
+        assert_eq!(m.root.file_system().label(), Some(""));
+        assert!(m.root.filled_in().contains(Field::FsLabel));
+        let (directory, file) = (&m.objects[0], &m.objects[1]);
+        assert!(directory.gpt().is_none());
+        let gpt = file.gpt().unwrap();
+        assert_eq!(
+            (gpt.flags(), gpt.no_auto(), gpt.grow_file_system()),
+            (Some(0), Some(false), Some(false))
+        );
+        for field in [Field::GptFlags, Field::GptFlagNoAuto, Field::GptFlagGrowFileSystem] {
+            assert!(file.filled_in().contains(field), "{:?}", field);
+        }
+        assert_eq!(
+            (m.root.stated_features(), file.stated_features()),
+            (Features::NONE, Features::NONE)
+        );
+        assert_eq!(write_whole(&m).unwrap(), bytes);
+        // Set by a caller, a value is stated, and is no longer the one a
+        // reader filled in.
+        let mut set = file.clone();
+        set.gpt_mut().unwrap().set_no_auto(Some(false));
+        assert!(!set.filled_in().contains(Field::GptFlagNoAuto));
+        assert_eq!(set.stated_features(), Features::GPT_FLAG_NO_AUTO);
+        assert!(set.eq_ignore_filled_in(file) && set != *file);
+        let (set_gpt, gpt) = (set.gpt().unwrap(), file.gpt().unwrap());
+        assert!(set_gpt.eq_ignore_filled_in(gpt) && set_gpt != gpt);
+        let mut root = m.root.clone();
+        root.file_system_mut().set_label(Some(String::new()));
+        assert_eq!(root.stated_features(), Features::FS_LABEL);
+        assert!(root.eq_ignore_filled_in(&m.root) && root != m.root);
+        let (set_identity, identity) = (root.file_system(), m.root.file_system());
+        assert!(set_identity.eq_ignore_filled_in(identity) && set_identity != identity);
+
+        // What a reader filled in is not in the record of the object, and
+        // a writer holds it neither against the type of the object nor
+        // against the features of the manifest it writes: a regular file
+        // made a directory, and a read-only file in a manifest that records
+        // no flags of partitions.
+        let root = concat!(
+            r#"{"features":["gpt-flags","read-only"],"#,
+            r#""mediaType":"application/vnd.uapi.16.manifest"}"#
+        );
+        let m = read_whole(&sequence(&[root, r#"{"name":"a"}"#, TRAILER])).unwrap();
+        let mut directory = m.objects[0].clone();
+        directory.set_inode_type(InodeType::Directory);
+        Writer::begin(Vec::new(), &m.root).unwrap().file(&directory).unwrap();
+        let mut read_only = m.objects[0].clone();
+        read_only.inode_mut().set_read_only(Some(true));
+        let mut other = m.root.clone();
+        other.set_features(Some(Features::READ_ONLY));
+        Writer::begin(Vec::new(), &other).unwrap().file(&read_only).unwrap();
+        // Where the manifest records gptFlags, gptFlags that are not there
+        // are 0, which a read-only file contradicts.
+        let e = Writer::begin(Vec::new(), &m.root)
+            .unwrap()
+            .file(&read_only)
+            .unwrap_err();
+        assert_eq!(
+            (e.kind(), e.field()),
+            (ErrorKind::Manifest(Problem::Contradiction), Some(Field::ReadOnly))
+        );
     }
 
     /// The flags and the extended attributes a reader filled in are, like
@@ -1825,7 +2001,55 @@ mod tests {
                 ..GptPartition::default()
             })
         }
-        let cases: [(Give, Problem, Field); 20] = [
+        let cases: [(Give, Problem, Field); 28] = [
+            // The largest integer, which C takes for none of a size, a time
+            // or a device number. Without an encoding the encoded size does
+            // not go out next to the original one, so a reader finds the
+            // original one.
+            (|o| o.set_size(Some(u64::MAX)), Problem::FieldOutOfRange, Field::Size),
+            (
+                |o| o.inode_mut().set_mtime_nsec(Some(u64::MAX)),
+                Problem::FieldOutOfRange,
+                Field::MTimeNSec,
+            ),
+            (|o| o.set_major(Some(u64::MAX)), Problem::FieldOutOfRange, Field::Major),
+            (|o| o.set_minor(Some(u64::MAX)), Problem::FieldOutOfRange, Field::Minor),
+            (
+                |o| {
+                    o.put_contents(vec![ContentsObject {
+                        encoded_size: Some(u64::MAX),
+                        ..encoded("gzip")
+                    }])
+                },
+                Problem::FieldOutOfRange,
+                Field::EncodedSize,
+            ),
+            (
+                |o| {
+                    o.put_contents(vec![ContentsObject {
+                        original_size: Some(u64::MAX),
+                        ..encoded("gzip")
+                    }])
+                },
+                Problem::FieldOutOfRange,
+                Field::OriginalSize,
+            ),
+            (
+                |o| {
+                    o.put_contents(vec![ContentsObject {
+                        encoded_size: Some(u64::MAX),
+                        original_size: Some(u64::MAX),
+                        ..ContentsObject::new(ContentsSource::File(path("x")))
+                    }])
+                },
+                Problem::FieldOutOfRange,
+                Field::OriginalSize,
+            ),
+            (
+                |o| o.validity_mut().set_until_usec(Some(u64::MAX)),
+                Problem::FieldOutOfRange,
+                Field::ValidUntilUSec,
+            ),
             (
                 |o| o.inode_mut().set_uid(Some(u32::MAX)),
                 Problem::FieldOutOfRange,
