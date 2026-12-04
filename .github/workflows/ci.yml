@@ -469,14 +469,19 @@ jobs:
       - name: Compile uapi16.h on its own
         # A program includes the header and nothing before it: as C99 to
         # C23 with and without the extensions of GNU, for 64 and for 32
-        # bits, and from C++11 to C++23.
+        # bits, and from C++11 to C++23. A C program that includes
+        # tests/layout.h after it checks where each field of the structs
+        # is that a call fills with their size.
         working-directory: src/uapi16
         run: |
+          layout=$(printf '%s\n' '#include "uapi16.h"' '#include "tests/layout.h"')
           for cc in gcc clang; do
             for std in c99 c11 c17 c23 gnu99 gnu11 gnu17 gnu23; do
               for bits in -m64 -m32; do
-                echo '#include "uapi16.h"' |
-                  $cc -std=$std $bits -Wall -Wextra -Werror -I. -x c -fsyntax-only -
+                for program in '#include "uapi16.h"' "$layout"; do
+                  echo "$program" |
+                    $cc -std=$std $bits -Wall -Wextra -Werror -I. -x c -fsyntax-only -
+                done
               done
             done
           done

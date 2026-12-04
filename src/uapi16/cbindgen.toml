@@ -173,6 +173,12 @@ after_includes = '''
  *   take theirs, and the call fills it as copy_struct_to_user() does: what
  *   fits, with the bit of each field it filled in, and the rest cleared.
  *
+ * - Such a struct ends at its last field on every ABI, with no padding
+ *   after it, so the bytes past the struct of the library are those past
+ *   its last field, and where each of its fields is never changes. Its
+ *   pointers and sizes have their own types, as the caller and the
+ *   library share an ABI, and it has no bools: a flag is a bit.
+ *
  * - A getter of a field that an object does not have fails with -ENODATA
  *   and stores nothing.
  *

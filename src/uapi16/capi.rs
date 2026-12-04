@@ -2409,6 +2409,60 @@ impl<'a> SourcePlace<'a> {
     }
 }
 
+// A struct that a call fills with the size its caller passes along,
+// uapi16_source_t, ends at its last field on every ABI, with no padding
+// after it. So the bytes past the struct of the library are those past its
+// last field. Where each field is never changes: these are the numbers of
+// x86-64 and of i386, which CI builds for, and tests/layout.h holds C to
+// them.
+const _: () = assert!(size_of::<uapi16_source_t>() == SourcePlace::SIZE_VER0);
+
+#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+const _: () = {
+    // The number of x86-64, or of i386.
+    const fn at(x86_64: usize, i386: usize) -> usize {
+        if cfg!(target_arch = "x86_64") {
+            x86_64
+        } else {
+            i386
+        }
+    }
+    macro_rules! layout {
+        ($struct:ty, $size:expr, $($field:ident: $offset:expr),+ $(,)?) => {
+            assert!(size_of::<$struct>() == $size);
+            $(assert!(mem::offset_of!($struct, $field) == $offset);)+
+        };
+    }
+    layout!(
+        uapi16_source_t,
+        at(312, 284),
+        mask: 0,
+        index: 8,
+        kind: at(16, 12),
+        flags: at(24, 20),
+        refused: at(32, 28),
+        file: at(40, 36),
+        url: at(48, 40),
+        http_headers: at(56, 44),
+        literal: at(64, 48),
+        literal_size: at(72, 52),
+        encoding: at(80, 56),
+        encoded_size: at(88, 60),
+        encoded_sha256: at(96, 68),
+        original_size: at(128, 100),
+        original_sha256: at(136, 108),
+        offset: at(168, 140),
+        stored_offset: at(176, 148),
+        stored_size: at(184, 156),
+        stored_sha256: at(192, 164),
+        decoded_size: at(224, 196),
+        decoded_sha256: at(232, 204),
+        cut_offset: at(264, 236),
+        data_size: at(272, 244),
+        data_sha256: at(280, 252),
+    );
+};
+
 impl InodeType {
     /// Every type, with the bits `st_mode` has for it.
     const ST_MODES: [(InodeType, u32); 7] = [

@@ -53,6 +53,8 @@
 
 #include <uapi16.h>
 
+#include "layout.h"
+
 #define _cleanup_(f) __attribute__((cleanup(f)))
 #define ELEMENTSOF(x) (sizeof(x) / sizeof((x)[0]))
 

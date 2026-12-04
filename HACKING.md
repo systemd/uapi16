@@ -99,6 +99,13 @@ tests, wipe::tests, under Miri too.
   uapi16_features_t does. A struct that only the library fills takes its
   size as an argument of the call instead, as uapi16_source_t does, so a
   caller needs no initializer.
+- A struct that the library fills ends at its last field on every ABI,
+  with no padding after it. Its pointers and sizes have their natural
+  types, as in the options of libbpf and not as the u64 of the kernel's
+  structs: the caller and the library always share an ABI. It has no
+  bools: a flag is a bit of a u64, and a state the number of an enum.
+  tests/layout.h and capi.rs pin its size and every offset on x86-64 and
+  on i386, so a change of the layout fails CI.
 - A setter stores what it is given and checks the call alone. A writer
   checks the whole object.
 - A setter takes its field away with NULL, or with the NONE or UNSTATED
