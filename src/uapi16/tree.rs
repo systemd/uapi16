@@ -320,6 +320,23 @@ pub(crate) enum Failure {
 }
 
 impl Failure {
+    /// Whether the failure is that the file may not be opened or read:
+    /// EACCES or EPERM.
+    pub(crate) fn is_denied(&self) -> bool {
+        matches!(self, Failure::Io(e) if e.kind() == io::ErrorKind::PermissionDenied)
+    }
+
+    /// Whether the failure is that a manifest can't hold the file as it
+    /// is, whatever its file system provides: it has an extended attribute
+    /// whose name a manifest can't hold, or it is an automount point, which
+    /// is not opened, and the open file is to be read.
+    pub(crate) fn is_unwritable(&self) -> bool {
+        matches!(
+            self,
+            Failure::Unavailable(_, Unreadable::XattrName | Unreadable::Automount)
+        )
+    }
+
     /// The error of a failure that is about no file of the manifest, such
     /// as a failure of statx() of a descriptor a caller gave. Only a system
     /// call or a kernel that is too old fail so.

@@ -148,9 +148,11 @@ Options:
   --cross-mounts   Walk into mount points. Without the option a
                    directory that is a mount point is recorded as an
                    empty directory.
-  --graceful       Leave out files whose names a manifest can't hold, a
-                   directory with everything below it, instead of
-                   failing.
+  --graceful       Leave out files that a manifest can't hold as they
+                   are, such as one whose name it can't hold, and files
+                   that may not be read, a directory with everything
+                   below it, instead of failing. A file whose data may
+                   not be read is recorded without its hash.
   -h, --help       Show this help.
 
 A field that has no value a manifest can hold is left out, such as a
@@ -258,25 +260,34 @@ none for no features.
     }
 
     /// Says on standard error what the manifest that `report` is of leaves
-    /// out: files whose names a manifest can't hold, and fields that have no
-    /// value a manifest can hold.
+    /// out: files that a manifest can't hold as they are or that may not be
+    /// read, and fields that have no value a manifest can hold or that may
+    /// not be read.
     fn report_omitted(report: &ManifestReport) {
         let mut err = io::stderr().lock();
         let _ = match report.entries_omitted() {
             0 => Ok(()),
-            1 => writeln!(err, "{}: left out 1 file whose name a manifest can't hold", NAME),
+            1 => writeln!(
+                err,
+                "{}: left out 1 file that a manifest can't hold or that may not be read",
+                NAME
+            ),
             files => writeln!(
                 err,
-                "{}: left out {} files whose names a manifest can't hold",
+                "{}: left out {} files that a manifest can't hold or that may not be read",
                 NAME, files
             ),
         };
         let _ = match report.fields_omitted() {
             0 => Ok(()),
-            1 => writeln!(err, "{}: left out 1 field that has no value a manifest can hold", NAME),
+            1 => writeln!(
+                err,
+                "{}: left out 1 field that has no value a manifest can hold or that may not be read",
+                NAME
+            ),
             fields => writeln!(
                 err,
-                "{}: left out {} fields that have no value a manifest can hold",
+                "{}: left out {} fields that have no value a manifest can hold or that may not be read",
                 NAME, fields
             ),
         };

@@ -248,7 +248,10 @@ impl ManifestOptions {
     /// not used so far, is an empty directory with its own attributes,
     /// whether mount points are crossed or not. It is not opened, so what
     /// is read from the open file, such as an inode flag, can't be read of
-    /// it. There is one known limit. The walk looks at a directory before it
+    /// it: where the features record that, it is
+    /// [`TreeProblem::FeatureUnavailable`], unless `flags` has
+    /// [`AddFlags::GRACEFUL`], which leaves it out, but for the root of the
+    /// walk, which is never left out. There is one known limit. The walk looks at a directory before it
     /// opens it, and a directory that becomes an automount point in between
     /// has its file system mounted by that open. The walk fails with
     /// [`TreeProblem::Changed`] then. That takes someone who can mount in
@@ -285,6 +288,10 @@ impl ManifestOptions {
     /// [`AddFlags::GRACEFUL`]. The names the specification reserves for the
     /// manifest at the top of a tree, such as `Uapi16Manifest`, are passed
     /// over.
+    ///
+    /// A file below `top` that the walk may not open, list or read, which
+    /// fails with EACCES or EPERM, is an [`Io`](ErrorKind::Io) error, unless
+    /// `flags` has [`AddFlags::GRACEFUL`], which says what it leaves out.
     ///
     /// A file that changes while it is read is [`TreeProblem::Changed`],
     /// where the change shows: its size, its modification time, its change
@@ -679,7 +686,12 @@ impl ManifestReport {
     }
 
     /// How many files [`AddFlags::GRACEFUL`] left out, a directory with
-    /// everything below it as one.
+    /// everything below it as one: those a manifest can't hold as they are,
+    /// with a name or the name of an extended attribute it can't hold, or
+    /// automount points of which the open file is to be read, those the
+    /// walk may not open, list or read, and those whose extended
+    /// attributes, inode flags or DOS attributes it may not read where the
+    /// manifest records them.
     pub fn entries_omitted(&self) -> u64 {
         self.entries_omitted
     }
@@ -688,9 +700,11 @@ impl ManifestReport {
     /// value that can't be read or that a manifest can't hold: the names of
     /// owners that the user database does not have, the user and group IDs
     /// 65535 and 4294967295, modification times before 1970 or after 2554,
-    /// and a UUID or a volume serial number of a file system that the
-    /// kernel doesn't tell, see [`ManifestOptions`]. One that the file
-    /// system doesn't have is not counted.
+    /// the hash of the data of a regular file that a walk with
+    /// [`AddFlags::GRACEFUL`] may not read, and a UUID or a volume serial
+    /// number of a file system that the kernel doesn't tell, see
+    /// [`ManifestOptions`]. One that the file system doesn't have is not
+    /// counted.
     pub fn fields_omitted(&self) -> u64 {
         self.fields_omitted
     }

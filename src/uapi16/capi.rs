@@ -235,9 +235,30 @@ enum uapi16_add_flag_t {
     /// Walk into mount points instead of writing them as empty
     /// directories.
     UAPI16_ADD_CROSS_MOUNTS = 1 << 0,
-    /// Leave out files whose names a manifest can't hold, a directory with
-    /// everything below it, and count them in
-    /// uapi16_manifest_report_entries_omitted(), instead of failing.
+    /// Leave out what the walk can't list as it is, a directory with
+    /// everything below it, and count it in
+    /// uapi16_manifest_report_entries_omitted(), instead of failing: a file
+    /// whose name a manifest can't hold, a file with an extended attribute
+    /// whose name a manifest can't hold, where the manifest records extended
+    /// attributes, since a manifest lists all of them or none, an automount
+    /// point, which the walk never opens, where the manifest records what is
+    /// read from the open file, its inode flags or its DOS attributes, a
+    /// file the walk may not open or
+    /// take the status of, which fails with EACCES or EPERM, a directory it
+    /// may not list, such as lost+found of ext4 for anybody but root, as a
+    /// directory is never listed without what is in it, and a file whose
+    /// extended attributes, inode flags or DOS attributes it may not read
+    /// where the manifest records them. Its object without them would say
+    /// that it has none, or that its flags are cleared. The extended
+    /// attributes of a regular file whose data is hashed are read through
+    /// the file opened for that, so one the walk may not open is left out
+    /// where the manifest records them. A regular file whose data the walk
+    /// may not read is listed without its hash, which the specification
+    /// gives no meaning, and that counts in
+    /// uapi16_manifest_report_fields_omitted() where the manifest records
+    /// hashes. Any other error fails the walk still, such as EIO or a file
+    /// that was removed while the walk read its directory. So does one at
+    /// the root of the walk, which is never left out.
     UAPI16_ADD_GRACEFUL = 1 << 1,
 }
 
@@ -5408,7 +5429,12 @@ unsafe extern "C" fn uapi16_manifest_report_bytes(report: *const uapi16_manifest
 }
 
 /// Stores in `ret_entries_omitted` how many files UAPI16_ADD_GRACEFUL left
-/// out, a directory with everything below it as one.
+/// out, a directory with everything below it as one: those a manifest can't
+/// hold as they are, with a name or the name of an extended attribute it
+/// can't hold, or automount points of which the open file is to be read,
+/// those the walk may not open, list or read, and those whose extended
+/// attributes, inode flags or DOS attributes it may not read where the
+/// manifest records them.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_report_entries_omitted(
@@ -5429,9 +5455,10 @@ unsafe extern "C" fn uapi16_manifest_report_entries_omitted(
 /// objects, which have a value that can't be read or that a manifest can't
 /// hold: the names of owners that the user database does not have, the user
 /// and group IDs 65535 and 4294967295, modification times before 1970 or
-/// after 2554, and a UUID or a volume serial number of a file system that
-/// the kernel doesn't tell, see UAPI16_FEATURE_FS_UUID. One that the file
-/// system doesn't have is not counted.
+/// after 2554, the hash of the data of a regular file that a walk with
+/// UAPI16_ADD_GRACEFUL may not read, and a UUID or a volume serial number of
+/// a file system that the kernel doesn't tell, see UAPI16_FEATURE_FS_UUID.
+/// One that the file system doesn't have is not counted.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_report_fields_omitted(

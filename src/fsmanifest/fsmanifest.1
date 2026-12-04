@@ -86,8 +86,10 @@ Without the option a directory that is a mount point is recorded as an
 empty directory.
 .TP
 .B \-\-graceful
-Leave out files whose names a manifest can't hold, a directory with
+Leave out files that a manifest can't hold as they are, such as one whose
+name it can't hold, and files that may not be read, a directory with
 everything below it, instead of failing.
+A file whose data may not be read is recorded without its hash.
 .TP
 .BR \-h ", " \-\-help
 Show the help of
