@@ -77,14 +77,12 @@ global:
         uapi16_file_object_minor;
         uapi16_file_object_set_inode_token;
         uapi16_file_object_inode_token;
-        uapi16_file_object_set_user_xattrs;
         uapi16_file_object_add_user_xattr;
         uapi16_file_object_user_xattrs;
         uapi16_file_object_set_read_only;
         uapi16_file_object_set_fs_label;
         uapi16_file_object_set_fs_uuid;
         uapi16_file_object_fs_uuid;
-        uapi16_file_object_set_fat_serial;
         uapi16_file_object_fat_serial;
         uapi16_file_object_has_stated_feature;
         uapi16_file_object_stated_features;
@@ -205,4 +203,6 @@ global:
         uapi16_file_object_valid_until_usec;
         uapi16_file_object_set_validity;
         uapi16_file_object_validity;
+        uapi16_file_object_set_user_xattrs;
+        uapi16_file_object_set_fat_serial;
 } LIBUAPI16_0.1.0;
