@@ -512,10 +512,14 @@ impl Error {
         Error::new(ErrorKind::Manifest(problem), message)
     }
 
-    /// Names the record the error is about, unless one is named.
+    /// Names the record the error is about, unless one is named, or
+    /// `record_number` is None: the number is not known, as for a writer
+    /// behind a signed part that it did not write.
     #[must_use]
-    pub(crate) fn in_record(mut self, record_number: u64) -> Error {
-        self.0.record_number.get_or_insert(record_number);
+    pub(crate) fn in_record(mut self, record_number: impl Into<Option<u64>>) -> Error {
+        if let Some(record_number) = record_number.into() {
+            self.0.record_number.get_or_insert(record_number);
+        }
         self
     }
 
@@ -641,9 +645,9 @@ impl Error {
         Error::manifest(Problem::NoName, format!("{} has no name", subject)).at(Field::Name)
     }
 
-    /// A file object in the record with the number `record_number`, behind
-    /// a signature object.
-    pub(crate) fn file_after_signature(record_number: u64) -> Error {
+    /// A file object in the record with the number `record_number`, where
+    /// that is known, behind a signature object.
+    pub(crate) fn file_after_signature(record_number: impl Into<Option<u64>>) -> Error {
         Error::manifest(
             Problem::FileAfterSignature,
             "manifest contains a file object after a signature object".into(),
@@ -651,9 +655,9 @@ impl Error {
         .in_record(record_number)
     }
 
-    /// Data in the record with the number `record_number`, behind the
-    /// trailer object.
-    pub(crate) fn data_after_trailer(record_number: u64) -> Error {
+    /// Data in the record with the number `record_number`, where that is
+    /// known, behind the trailer object.
+    pub(crate) fn data_after_trailer(record_number: impl Into<Option<u64>>) -> Error {
         Error::manifest(
             Problem::DataAfterTrailer,
             "manifest contains data after the trailer object".into(),

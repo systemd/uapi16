@@ -739,7 +739,6 @@ impl SignedPartFn {
     }
 
     /// No callback: every piece is taken, and goes nowhere.
-    #[cfg(test)]
     fn none() -> SignedPartFn {
         SignedPartFn {
             callback: None,
@@ -5033,7 +5032,9 @@ impl From<uapi16_error> for Unread {
 /// Writes a manifest record by record, for a caller that has its file
 /// objects in the order of the manifest already: every directory before
 /// what is in it, and the names of a directory in the order of their bytes.
-/// Made by uapi16_writer_begin(), and freed by uapi16_writer_free().
+/// Made by uapi16_writer_begin(), or by uapi16_writer_begin_signatures()
+/// behind a signed part that the caller wrote, and freed by
+/// uapi16_writer_free().
 ///
 /// With options whose order is UAPI16_ORDER_NONE the manifest declares no
 /// order, and the file objects are written in the order of the caller. Each
@@ -5093,6 +5094,24 @@ impl uapi16_writer {
         })
     }
 
+    /// What uapi16_writer_begin_signatures() does: a writer behind the
+    /// signed part that the caller wrote to `fd`, which it has on loan.
+    /// There is no callback: the writer writes nothing of the signed part.
+    ///
+    /// # Safety
+    ///
+    /// `fd` stays open until the writer this returns is dropped.
+    unsafe fn begin_signatures(fd: Descriptor<'_>) -> Result<uapi16_writer, uapi16_error> {
+        // SAFETY: the writer keeps the file until it is dropped, and the
+        // descriptor stays open for that long, as the caller says.
+        let out = unsafe { fd.lend(File::from) }?;
+        let callback = SignedPartFn::none();
+        Ok(uapi16_writer {
+            writer: Finishing::Open(Writer::behind_signed_part(out, callback)),
+            process: Process::current(),
+        })
+    }
+
     /// The writer, unless it is finished: one that is takes nothing more.
     fn writer(&mut self) -> Result<&mut Writer<Lent<File>, SignedPartFn>, uapi16_error> {
         self.writer.open()
@@ -5106,7 +5125,7 @@ impl uapi16_writer {
         self.process.check()?;
         object.process.check()?;
         let writer = self.writer()?;
-        let file = object.as_file(Some(writer.next_record()))?;
+        let file = object.as_file(writer.next_record())?;
         let written = writer.file(file);
         let ended = writer.has_failed();
         self.written(written, ended)
@@ -6260,6 +6279,43 @@ unsafe extern "C" fn uapi16_writer_begin(
             uapi16_writer::begin(options, fd, root, callback)
         },
         _ => Err(uapi16_error::misuse()),
+    };
+    // SAFETY: by the rules of the caller `ret_writer` is NULL or valid for the
+    // write of a pointer.
+    unsafe { uapi16_writer::returned(made, ret_writer, reterr_error) }
+}
+
+/// Starts a writer of records on the descriptor `fd` behind a signed part
+/// that the caller wrote there itself, byte for byte as the callback of a
+/// reader got it, and stores the writer in `ret_writer`. It is for a signer
+/// that adds a signature to a manifest that another program wrote, or that
+/// was signed before: the callback of its reader writes the signed part to
+/// `fd`, and once the reader read the trailer, which says that the manifest
+/// is whole, the writer writes the signature objects that the reader read
+/// and the one of the signer, then the trailer. It writes signature objects
+/// and the trailer only: uapi16_writer_file() fails on it as after a
+/// signature object. This call writes nothing. The writer does not know
+/// how many records the signed part has, so its errors name no record. It
+/// borrows `fd` as uapi16_writer_begin() does.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_writer_begin_signatures(
+    fd: c_int,
+    ret_writer: *mut *mut uapi16_writer,
+    reterr_error: *mut *mut uapi16_error,
+) -> c_int {
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `fd` is one of its descriptors
+    // unless it is negative.
+    let fd = unsafe { Descriptor::new(fd) };
+    let made = if !ret_writer.is_null() && reterr_error.is_clear() {
+        // SAFETY: by the rules of the caller `fd` stays open until the
+        // writer is freed, which is when it is dropped.
+        unsafe { uapi16_writer::begin_signatures(fd) }
+    } else {
+        Err(uapi16_error::misuse())
     };
     // SAFETY: by the rules of the caller `ret_writer` is NULL or valid for the
     // write of a pointer.

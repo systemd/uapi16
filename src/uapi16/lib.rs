@@ -106,6 +106,8 @@
 //! the bytes they sign to the caller, who verifies or signs them:
 //! [`Reader::open_with_tap`] while the reader reads them, and
 //! [`Writer::begin_with_tap`] while a writer of records writes them.
+//! [`Writer::begin_signatures`] adds a signature to a manifest that was
+//! signed before.
 //!
 //! The reader takes every field the specification has. A field it does
 //! not know is passed over, as the specification asks, unless it holds a

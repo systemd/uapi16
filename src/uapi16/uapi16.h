@@ -1382,7 +1382,9 @@ typedef struct uapi16_signature uapi16_signature;
  * Writes a manifest record by record, for a caller that has its file
  * objects in the order of the manifest already: every directory before
  * what is in it, and the names of a directory in the order of their bytes.
- * Made by uapi16_writer_begin(), and freed by uapi16_writer_free().
+ * Made by uapi16_writer_begin(), or by uapi16_writer_begin_signatures()
+ * behind a signed part that the caller wrote, and freed by
+ * uapi16_writer_free().
  *
  * With options whose order is UAPI16_ORDER_NONE the manifest declares no
  * order, and the file objects are written in the order of the caller. Each
@@ -2352,6 +2354,25 @@ int uapi16_writer_begin(const uapi16_manifest_options *options,
                         void *userdata,
                         uapi16_writer **ret_writer,
                         uapi16_error **reterr_error);
+
+/**
+ * Starts a writer of records on the descriptor `fd` behind a signed part
+ * that the caller wrote there itself, byte for byte as the callback of a
+ * reader got it, and stores the writer in `ret_writer`. It is for a signer
+ * that adds a signature to a manifest that another program wrote, or that
+ * was signed before: the callback of its reader writes the signed part to
+ * `fd`, and once the reader read the trailer, which says that the manifest
+ * is whole, the writer writes the signature objects that the reader read
+ * and the one of the signer, then the trailer. It writes signature objects
+ * and the trailer only: uapi16_writer_file() fails on it as after a
+ * signature object. This call writes nothing. The writer does not know
+ * how many records the signed part has, so its errors name no record. It
+ * borrows `fd` as uapi16_writer_begin() does.
+ */
+UAPI16_NODISCARD
+int uapi16_writer_begin_signatures(int fd,
+                                   uapi16_writer **ret_writer,
+                                   uapi16_error **reterr_error);
 
 /**
  * Writes the file object `object`. The writer checks it as a reader does: it

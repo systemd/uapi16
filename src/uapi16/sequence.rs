@@ -121,9 +121,9 @@ impl SequenceCheck {
     }
 
     /// Checks that `object`, the file object of the record with the number
-    /// `record_number`, which comes after the root file object, may come
-    /// next, and makes it the last one.
-    pub(crate) fn admit(&mut self, object: &FileObject, record_number: u64) -> Result<(), Error> {
+    /// `record_number`, where that is known, which comes after the root
+    /// file object, may come next, and makes it the last one.
+    pub(crate) fn admit(&mut self, object: &FileObject, record_number: impl Into<Option<u64>>) -> Result<(), Error> {
         let name = object.name().as_str();
         if object.name().is_root() {
             return Ok(());

@@ -205,4 +205,5 @@ global:
         uapi16_reader_feed;
         uapi16_reader_feed_end;
         uapi16_writer_begin;
+        uapi16_writer_begin_signatures;
 } LIBUAPI16_0.1.0;

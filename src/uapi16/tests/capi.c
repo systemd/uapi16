@@ -13241,6 +13241,164 @@ static void test_written_signed_part(void) {
         check(!e);
 }
 
+/* What the callback of a second signer has: the descriptor it copies the
+ * signed part to, and the hash of the signed part. */
+struct copy {
+        int fd;
+        uapi16_sha256 *sha;
+};
+
+/* A callback that writes every piece to the descriptor of the struct copy
+ * at `userdata`, and takes it into its hash. */
+static int copy_piece(const void *data, size_t size, void *userdata) {
+        struct copy *c = userdata;
+        ssize_t n = write(c->fd, data, size);
+
+        if (n < 0)
+                return -errno;
+        if ((size_t) n != size)
+                return -EIO;
+        return uapi16_sha256_update(c->sha, data, size);
+}
+
+/* Copies the manifest `text` to `out` as a second signer does, and adds the
+ * signature object of the mechanism "openpgp" with the hash of the signed
+ * part as its data. Returns what the reader or the writer failed with. */
+static int sign_again(const char *text, int out, uapi16_sha256_digest_t *ret_digest, uapi16_error **e) {
+        _cleanup_(closep) int in = manifest_file(text);
+        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = make_sha256();
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
+        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL, *mine = NULL;
+        struct copy c = { .fd = out, .sha = sha };
+        int r;
+
+        check_eq(uapi16_reader_open(in, copy_piece, &c, &reader, e), 0);
+        while ((r = uapi16_reader_next(reader, &o, e)) == UAPI16_READ_ROOT || r == UAPI16_READ_FILE)
+                ;
+        if (r < 0)
+                return r;
+        check_eq(uapi16_writer_begin_signatures(out, &w, e), 0);
+        if (r == UAPI16_READ_SIGNATURES)
+                while ((r = uapi16_reader_next_signature(reader, &signature, e)) == UAPI16_READ_SIGNATURE)
+                        check_eq(uapi16_writer_signature(w, signature, e), 0);
+        if (r < 0)
+                return r;
+        /* The reader read the trailer: the manifest is whole, and only now
+         * does the signer sign. */
+        check_eq(r, UAPI16_READ_END);
+        check_eq(uapi16_sha256_finish(sha, ret_digest), 0);
+        check_eq(uapi16_signature_new("openpgp", &mine), 0);
+        check_eq(uapi16_signature_set_data(mine, ret_digest->bytes, sizeof(ret_digest->bytes)), 0);
+        check_eq(uapi16_writer_signature(w, mine, e), 0);
+        return uapi16_writer_finish(w, e);
+}
+
+/*
+ * A second signer copies a manifest with the callback of its reader, then
+ * the signature objects it read with a writer of
+ * uapi16_writer_begin_signatures(), and adds its own: the copy has the same
+ * signed part, both signature objects, and the second one signs the bytes
+ * that the callback of a reader of the copy gets. So does a signer of a
+ * manifest without signature objects. A manifest that is cut fails before
+ * the signer signs. The writer takes no file object, and its errors name no
+ * record.
+ */
+static void test_second_signer(void) {
+        static const char signed_part[] = ROOT FILE_OBJECT("a");
+        static const char *texts[] = {
+                ROOT FILE_OBJECT("a") SIGNATURE_OBJECT("pkcs7") TRAILER,
+                ROOT FILE_OBJECT("a") TRAILER,
+        };
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *b = make_object("b");
+        _cleanup_(uapi16_signature_freep) uapi16_signature *pkcs7 = NULL;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        _cleanup_(closep) int out = scratch_file();
+        uapi16_sha256_digest_t digest;
+        uint64_t record = 77;
+
+        for (size_t i = 0; i < ELEMENTSOF(texts); i++) {
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
+                _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+                _cleanup_(freep) char *copy = NULL;
+                struct pieces read = { .size = 0 };
+                const char *mechanism;
+                const void *data;
+                size_t size, data_size, signatures = 0;
+                int r;
+
+                empty(out);
+                check_eq(sign_again(texts[i], out, &digest, &e), 0);
+                check(!e);
+                copy = read_all(out, &size);
+                check_eq(uapi16_reader_open_memory(copy, size, keep_piece, &read, &reader, NULL), 0);
+                while ((r = uapi16_reader_next(reader, &o, NULL)) == UAPI16_READ_ROOT || r == UAPI16_READ_FILE)
+                        ;
+                check_eq(r, UAPI16_READ_SIGNATURES);
+                check_same(read.bytes, read.size, signed_part, strlen(signed_part));
+                while ((r = uapi16_reader_next_signature(reader, &signature, NULL)) == UAPI16_READ_SIGNATURE) {
+                        signatures++;
+                        check_eq(uapi16_signature_mechanism(signature, &mechanism), 0);
+                        if (i == 0 && signatures == 1) {
+                                check_str(mechanism, "pkcs7");
+                                continue;
+                        }
+                        check_str(mechanism, "openpgp");
+                        check_eq(uapi16_signature_data(signature, &data, &data_size), 0);
+                        check_same(data, data_size, digest.bytes, sizeof(digest.bytes));
+                }
+                check_eq(r, UAPI16_READ_END);
+                check_eq(signatures, i == 0 ? 2 : 1);
+                reader = uapi16_reader_free(reader);
+        }
+
+        /* Cut, the copy is what came, without a trailer, and the signer did
+         * not sign. */
+        {
+                static const char cut[] = ROOT FILE_OBJECT("a") SIGNATURE_OBJECT("pkcs7");
+                _cleanup_(freep) char *copy = NULL;
+                size_t size;
+
+                empty(out);
+                check_broken(sign_again(cut, out, &digest, &e), &e, "noTrailer");
+                copy = read_all(out, &size);
+                check_same(copy, size, cut, strlen(cut));
+        }
+
+        /* A file object is refused as one after a signature object, the
+         * writer goes on, and nothing names a record. */
+        empty(out);
+        check_eq(uapi16_writer_begin_signatures(out, &w, &e), 0);
+        check_eq(size_of(out), 0);
+        {
+                int r = uapi16_writer_file(w, b, &e);
+
+                check_eq(uapi16_error_record(e, &record), -ENODATA);
+                check_eq(record, 77);
+                check_refused(r, &e, "fileAfterSignature", "b", NULL);
+        }
+        check_eq(uapi16_signature_new("pkcs7", &pkcs7), 0);
+        check_eq(uapi16_writer_signature(w, pkcs7, &e), 0);
+        check_eq(uapi16_writer_finish(w, &e), 0);
+        w = uapi16_writer_free(w);
+        {
+                _cleanup_(freep) char *written = NULL;
+                size_t size;
+
+                written = read_all(out, &size);
+                check_same(written, size, SIGNATURE_OBJECT("pkcs7") TRAILER,
+                           strlen(SIGNATURE_OBJECT("pkcs7") TRAILER));
+        }
+
+        check_misuse(uapi16_writer_begin_signatures(-1, &w, &e), &e, EBADF);
+        check_misuse(uapi16_writer_begin_signatures(out, NULL, &e), &e, EINVAL);
+        check_eq(uapi16_writer_begin_signatures(out, NULL, NULL), -EINVAL);
+        check(!w && !e);
+}
+
 /* The SHA-256 hash of data that comes in pieces. */
 static void test_sha256(void) {
         _cleanup_(uapi16_sha256_freep) uapi16_sha256 *s = make_sha256();
@@ -14334,6 +14492,7 @@ int main(int argc, char *argv[]) {
                 { "fed", test_fed },
                 { "read root", test_read_root },
                 { "written signed part", test_written_signed_part },
+                { "second signer", test_second_signer },
                 { "sha256", test_sha256 },
                 { "zeros", test_zeros },
                 { "names and features", test_names_and_features },

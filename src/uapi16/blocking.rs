@@ -459,10 +459,11 @@ impl<R: Read, T: Write> Iterator for Reader<R, T> {
 impl<R: Read, T: Write> FusedIterator for Reader<R, T> {}
 
 /// A write of a [`Writer`] that failed, or the handing over of what it
-/// wrote to its tap: the number of its record and what it says of that.
+/// wrote to its tap: the number of its record, where the writer knows it,
+/// and what it says of that.
 #[derive(Debug)]
 struct FailedWrite {
-    record_number: u64,
+    record_number: Option<u64>,
     said: String,
 }
 
@@ -472,23 +473,26 @@ impl FailedWrite {
 
     /// The write of the record with the number `record_number`, which
     /// failed with `error`.
-    fn new(record_number: u64, error: &io::Error) -> FailedWrite {
-        FailedWrite {
-            record_number,
-            said: format!("the write of record {} failed earlier: {}", record_number, error),
-        }
+    fn new(record_number: Option<u64>, error: &io::Error) -> FailedWrite {
+        let said = match record_number {
+            Some(record_number) => format!("the write of record {} failed earlier: {}", record_number, error),
+            None => format!("the write of a record failed earlier: {}", error),
+        };
+        FailedWrite { record_number, said }
     }
 
     /// The record with the number `record_number`, which went out, and
-    /// which the tap failed to take with `error`.
-    fn tap(record_number: u64, error: &io::Error) -> FailedWrite {
-        FailedWrite {
-            record_number,
-            said: format!(
+    /// which the tap failed to take with `error`. Only a writer that knows
+    /// the number has a tap that takes something.
+    fn tap(record_number: Option<u64>, error: &io::Error) -> FailedWrite {
+        let said = match record_number {
+            Some(record_number) => format!(
                 "record {} went out, and handing it over failed earlier: {}",
                 record_number, error
             ),
-        }
+            None => format!("a record went out, and handing it over failed earlier: {}", error),
+        };
+        FailedWrite { record_number, said }
     }
 
     /// The error of a call that comes after the write: an I/O error of
@@ -621,6 +625,46 @@ impl<W: Write> Writer<W> {
     pub fn begin(out: W, root: &RootObject) -> Result<Writer<W>, Error> {
         Writer::begin_with_tap(out, root, io::sink())
     }
+
+    /// Starts a writer behind a signed part that the caller wrote to `out`
+    /// itself, byte for byte as the tap of a [`Reader`] got it: a signer
+    /// that adds a signature to a manifest that another program wrote, or
+    /// that was signed before, copies the signed part, then the signature
+    /// objects it read, and adds its own. The writer writes signature
+    /// objects and the trailer object only: [`Writer::file`] fails as after
+    /// a signature object. It writes nothing here. It does not know how
+    /// many records the signed part has, so its errors name no record.
+    ///
+    /// ```
+    /// use std::io::Read;
+    /// use uapi16::{Object, Reader, SignatureObject, Writer};
+    ///
+    /// # let manifest = b"\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n\
+    /// #     \x1e{\"mechanism\":\"pkcs7\",\"mediaType\":\"application/vnd.uapi.16.signature\"}\n\
+    /// #     \x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
+    /// // The tap copies the signed part.
+    /// let mut reader = Reader::open_with_tap(&manifest[..], Vec::new());
+    /// let mut signatures = Vec::new();
+    /// for object in reader.by_ref() {
+    ///     if let Object::Signature(signature) = object? {
+    ///         signatures.push(signature);
+    ///     }
+    /// }
+    /// // The reader read the trailer: the manifest is whole.
+    /// let (_, copy) = reader.into_parts();
+    /// let mut writer = Writer::begin_signatures(copy);
+    /// for signature in &signatures {
+    ///     writer.signature(signature)?;
+    /// }
+    /// // A signer makes its signature over the copy up to here.
+    /// writer.signature(&SignatureObject::new("openpgp"))?;
+    /// let manifest = writer.finish()?;
+    /// assert_eq!(Reader::open(&manifest[..]).filter(|o| matches!(o, Ok(Object::Signature(_)))).count(), 2);
+    /// # Ok::<(), uapi16::Error>(())
+    /// ```
+    pub fn begin_signatures(out: W) -> Writer<W> {
+        Writer::behind_signed_part(out, io::sink())
+    }
 }
 
 impl<W: Write, T: Write> Writer<W, T> {
@@ -669,8 +713,20 @@ impl<W: Write, T: Write> Writer<W, T> {
             failed: None,
             tap,
         };
-        writer.write_out(ROOT_RECORD, true)?;
+        writer.write_out(Some(ROOT_RECORD), true)?;
         Ok(writer)
+    }
+
+    /// What [`Writer::begin_signatures`] makes, with the tap `tap`, which
+    /// gets nothing: the writer writes nothing of the signed part. The C
+    /// API has the type of its writer of records take its callback.
+    pub(crate) fn behind_signed_part(out: W, tap: T) -> Writer<W, T> {
+        Writer {
+            out,
+            encoder: Encoder::behind_signed_part(),
+            failed: None,
+            tap,
+        }
     }
 
     /// Writes the file object `file`.
@@ -710,9 +766,9 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// The number of the record that is written next, counting from 0 for
     /// the root: the number a record that is refused would have had. The C
     /// API names that record in an error about an object that it refuses
-    /// itself.
+    /// itself. A writer behind a signed part does not know it.
     #[cfg(feature = "capi")]
-    pub(crate) fn next_record(&self) -> u64 {
+    pub(crate) fn next_record(&self) -> Option<u64> {
         self.encoder.next_record
     }
 
@@ -749,11 +805,12 @@ impl<W: Write, T: Write> Writer<W, T> {
     }
 
     /// Writes out the record the encoder put together, the one with the
-    /// number `record_number`, in one write, and hands it to the tap where
-    /// `signed` says that it is one of the signed part. A write that fails
-    /// is the last one: the encoder has taken the record by then, and a
-    /// part of it may be written. So is one that the tap fails to take.
-    fn write_out(&mut self, record_number: u64, signed: bool) -> Result<(), Error> {
+    /// number `record_number`, where the writer knows it, in one write, and
+    /// hands it to the tap where `signed` says that it is one of the signed
+    /// part. A write that fails is the last one: the encoder has taken the
+    /// record by then, and a part of it may be written. So is one that the
+    /// tap fails to take.
+    fn write_out(&mut self, record_number: Option<u64>, signed: bool) -> Result<(), Error> {
         let written = self.out.write_all(&self.encoder.record).map_err(|e| {
             self.failed = Some(FailedWrite::new(record_number, &e));
             Error::from(e).in_record(record_number)
@@ -1326,6 +1383,101 @@ mod tests {
             assert!(reader.by_ref().all(|object| object.is_ok()));
             assert_eq!(reader.into_parts().1, signed);
         }
+    }
+
+    /// A second signer copies a signed manifest: the signed part as the tap
+    /// of its reader got it, then, once the reader read the trailer, a
+    /// writer behind it with the signature objects it read and its own.
+    /// Both sign the same bytes. So does a signer of a manifest that was
+    /// not signed. A manifest that is cut is refused before the signer gets
+    /// to sign.
+    #[test]
+    fn a_second_signer() {
+        let signed = sequence(&[ROOT, r#"{"name":"a","size":0}"#]);
+        let first = SignatureObject::new("pkcs7");
+        let mut second = SignatureObject::new("openpgp");
+        second.set_data(Some(Sha256::digest(&signed).as_bytes().to_vec()));
+        let signatures = [&sequence(&[SIGNATURE])[..], &[]];
+        for signature in signatures {
+            let bytes = [&signed[..], signature, &sequence(&[TRAILER])].concat();
+            let mut reader = Reader::open_with_tap(&bytes[..], Vec::new());
+            let mut read = Vec::new();
+            for object in reader.by_ref() {
+                if let Object::Signature(signature) = object.unwrap() {
+                    read.push(signature);
+                }
+            }
+            let (_, copy) = reader.into_parts();
+            assert_eq!(copy, signed);
+            let mut writer = Writer::begin_signatures(copy);
+            assert_eq!(*writer.get_ref(), signed);
+            for signature in &read {
+                writer.signature(signature).unwrap();
+            }
+            writer.signature(&second).unwrap();
+            let copied = writer.finish().unwrap();
+
+            let mut reader = Reader::open_with_tap(&copied[..], Vec::new());
+            let objects: Vec<Object> = reader.by_ref().collect::<Result<_, _>>().unwrap();
+            assert_eq!(reader.into_parts().1, signed);
+            let got: Vec<&SignatureObject> = objects
+                .iter()
+                .filter_map(|object| match object {
+                    Object::Signature(signature) => Some(signature),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(got.len(), read.len() + 1);
+            assert_eq!(*got[got.len() - 1], second);
+            if !read.is_empty() {
+                assert_eq!(got[0].mechanism(), first.mechanism());
+            }
+        }
+
+        let cut = [&signed[..], &sequence(&[SIGNATURE])].concat();
+        let e = Reader::open(&cut[..]).find_map(Result::err).unwrap();
+        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::NoTrailer));
+    }
+
+    /// A writer behind a signed part writes nothing before its first
+    /// record, and takes no file object, which it refuses as one after a
+    /// signature object, and goes on. It does not know how many records
+    /// came before, so no error of it names a record: neither one about an
+    /// object nor one of a write that failed, which ends it.
+    #[test]
+    fn a_writer_behind_a_signed_part() {
+        let mut writer = Writer::begin_signatures(Vec::new());
+        assert!(writer.get_ref().is_empty());
+        let e = writer.file(&FileObject::new(name("a"))).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::FileAfterSignature));
+        assert_eq!((e.record_number(), e.name()), (None, Some("a")));
+        let e = writer.signature(&SignatureObject::new("a\0")).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::InvalidString));
+        assert_eq!(e.record_number(), None);
+        assert!(e.to_string().starts_with("signature object: "));
+        writer.signature(&SignatureObject::new("pkcs7")).unwrap();
+        let pkcs7 = r#"{"mechanism":"pkcs7","mediaType":"application/vnd.uapi.16.signature"}"#;
+        assert_eq!(writer.finish().unwrap(), sequence(&[pkcs7, TRAILER]));
+
+        let out = FullTap {
+            room: 0,
+            kind: io::ErrorKind::Other,
+        };
+        let mut writer = Writer::begin_signatures(out);
+        let e = writer.signature(&SignatureObject::new("pkcs7")).unwrap_err();
+        assert_eq!((e.kind(), e.record_number()), (ErrorKind::Io, None));
+        let first = io::Error::from(io::ErrorKind::Other);
+        let ended = (
+            ErrorKind::Io,
+            Some(libc::ESTALE),
+            None,
+            format!("the write of a record failed earlier: {}", first),
+        );
+        assert_eq!(
+            facts(&writer.signature(&SignatureObject::new("pkcs7")).unwrap_err()),
+            ended
+        );
+        assert_eq!(facts(&writer.finish().map(drop).unwrap_err()), ended);
     }
 
     /// A tap that fails ends the writer as a write that fails does: at the
