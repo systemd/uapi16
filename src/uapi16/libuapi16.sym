@@ -73,8 +73,7 @@ global:
         uapi16_file_object_set_fs_uuid;
         uapi16_file_object_fs_uuid;
         uapi16_file_object_fat_serial;
-        uapi16_file_object_stated_features;
-        uapi16_file_object_retain_features;
+        uapi16_file_object_has_stated_feature;
         uapi16_file_object_check_validity;
         uapi16_sha256_update;
         uapi16_sha256_update_zeros;
@@ -120,7 +119,7 @@ global:
         uapi16_manifest_report_bytes;
         uapi16_manifest_report_entries_omitted;
         uapi16_manifest_report_fields_omitted;
-        uapi16_manifest_report_features_dropped;
+        uapi16_manifest_report_feature_dropped;
         uapi16_reader_root;
         uapi16_signature_mechanism;
         uapi16_signature_key;
@@ -186,9 +185,12 @@ global:
         uapi16_file_object_set_features;
         uapi16_file_object_add_feature;
         uapi16_file_object_remove_feature;
-        uapi16_file_object_features;
+        uapi16_file_object_has_feature;
+        uapi16_file_object_retain_features;
         uapi16_file_object_set_order;
         uapi16_file_object_order;
+        uapi16_feature_next;
+        uapi16_feature_is_default;
         uapi16_error_message;
         uapi16_reader_open_memory;
         uapi16_file_object_set_valid_since_usec;

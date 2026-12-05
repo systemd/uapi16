@@ -102,7 +102,8 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   installs no signal handlers, and runs no thread of its own once a call
   returned.
 - In the child of a fork(), every call on an object of the parent that
-  can fail fails with -ECHILD.
+  can fail fails with -ECHILD. A call that can't fail answers there as
+  in the parent, such as uapi16_file_object_has_feature().
 - Descriptors, and the bytes of a reader of memory, are borrowed: the
   caller keeps them open, or alive and unchanged, until the object that
   borrows them is freed. The library never closes a descriptor of the
@@ -115,13 +116,18 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   stores nothing. A few getters store the value of an object without the
   field instead: uapi16_file_object_inode_flags(), dos_attributes() and
   gpt_named_flags() store 0 in both `stated` and `set`,
-  valid_since_usec() stores 0 and validity() UAPI16_VALIDITY_GOOD,
-  features() stores the default features for a root that lists none, and
+  valid_since_usec() stores 0 and validity() UAPI16_VALIDITY_GOOD, and
   the counts uapi16_file_object_contents() and
   uapi16_contents_object_http_headers() store 0. A string of an error is
-  the other exception: its getter can't fail and returns it, or NULL
-  where the error has none, as uapi16_error_path() and
-  uapi16_error_message() do.
+  another exception: its getter can't fail and returns it, or NULL where
+  the error has none, as uapi16_error_path() and uapi16_error_message()
+  do. The features are the last one: they are asked for one at a time,
+  and uapi16_file_object_has_feature(),
+  uapi16_file_object_has_stated_feature() and
+  uapi16_manifest_report_feature_dropped() can't fail and return a bool,
+  false for a feature this library doesn't have, for UAPI16_FEATURE_NONE
+  and for NULL. has_feature() answers for the default features where the
+  root lists none.
 - Strings and bytes that come out belong to the object. They live until
   their field is set again or the object is freed.
 - Bytes come as a pointer and a size. Bytes that are there and empty are
@@ -148,8 +154,6 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   refuses it on any other.
 - A setter fails with -EINVAL for an argument it can't take, and with
   -ECHILD in a child after fork(), and in no other way.
-  uapi16_file_object_retain_features() fails with -E2BIG as well, for a
-  set of features that is too large.
 - A value that a later header can name and this library doesn't know is
   the exception: a feature, an order, a state of validity, a flag or a
   bit of flags of a later library fails with -EOPNOTSUPP instead, so that
@@ -164,7 +168,9 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   its own, such as UAPI16_GPT_FLAG_READ_ONLY in
   uapi16_file_object_set_gpt_named_flags(). A call that has both fails
   with -EINVAL. A call that turns a feature off takes one that this
-  library doesn't have, which is off anyway.
+  library doesn't have, which is off anyway, and so does
+  uapi16_file_object_retain_features(), as an object has no fields of
+  it.
 - Every setter takes its field away, with NULL or with the NONE or
   UNSTATED value of its type, such as UAPI16_SIZE_NONE, or, where the
   getter stores a value for an object without the field, with that

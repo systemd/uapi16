@@ -328,23 +328,6 @@ impl Features {
             0
         }
     }
-
-    /// The features whose bits are set in `words`, from the first word on.
-    /// None where a bit is set that is the bit of no feature.
-    pub(crate) const fn of_words(words: &[u64]) -> Option<Features> {
-        let mut features = Features::NONE;
-        let mut index = 0;
-        while index < words.len() {
-            if words[index] & !Features::ALL.word(index) != 0 {
-                return None;
-            }
-            if index < Features::WORDS {
-                features.0[index] = words[index];
-            }
-            index += 1;
-        }
-        Some(features)
-    }
 }
 
 impl Default for Features {

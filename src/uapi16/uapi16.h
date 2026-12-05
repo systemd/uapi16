@@ -101,7 +101,9 @@
  *
  * - After fork(), the child can't use the objects of its parent: a
  *   function that can fail fails with -ECHILD there. Reports and errors
- *   are the exception: the child reads them as the parent does.
+ *   are the exception: the child reads them as the parent does. So are
+ *   the calls that can't fail, which answer there as in the parent, such
+ *   as uapi16_file_object_has_feature().
  *
  * - The library installs no signal handlers and changes no signal masks.
  *   A system call that a signal interrupts is made again. SIGPIPE behaves
@@ -128,7 +130,9 @@
  *   feature, a bit past its field, a bit that is none of the field, such
  *   as the DOS bits for the kind of an entry, and a bit for a field that
  *   has a setter of its own. A call that turns a feature off takes one
- *   that this library doesn't have, which is off anyway.
+ *   that this library doesn't have, which is off anyway, and so does
+ *   uapi16_file_object_retain_features(), as an object has no fields of
+ *   it.
  *
  * - A call is checked in this order: what it is given first, which fails
  *   with -EINVAL, -E2BIG or -EBADF, and after those with -EOPNOTSUPP, then
@@ -161,14 +165,9 @@
  *   set has no room for. add() and remove() fail with -EINVAL for NONE,
  *   and for a number the set has no room for.
  *
- * - A call that takes a set (retain_features) follows
- *   copy_struct_from_user(). Non-zero words past the library's fail with
- *   -E2BIG, a feature the library doesn't have fails with -EINVAL, and
- *   nothing changes.
- *
- * - Getters (default, known and the object's) follow copy_struct_to_user()
- *   with the set's own size. They copy what fits, clear the rest of the
- *   set, drop what doesn't fit, and return 0.
+ * - The calls that fill a set (default and known) follow
+ *   copy_struct_to_user() with the set's own size. They copy what fits,
+ *   clear the rest of the set, drop what doesn't fit, and return 0.
  *
  * - A struct that only the library fills, uapi16_source_t, carries no size.
  *   The caller passes sizeof() of it to the call, as clone3() and openat2()
@@ -187,10 +186,15 @@
  *   uapi16_file_object_dos_attributes() and
  *   uapi16_file_object_gpt_named_flags() store 0 in both `stated` and
  *   `set`, uapi16_file_object_valid_since_usec() stores 0 and
- *   uapi16_file_object_validity() UAPI16_VALIDITY_GOOD,
- *   uapi16_file_object_features() stores the default features for a root
- *   that lists none, and the counts uapi16_file_object_contents() and
- *   uapi16_contents_object_http_headers() store 0.
+ *   uapi16_file_object_validity() UAPI16_VALIDITY_GOOD, and the counts
+ *   uapi16_file_object_contents() and uapi16_contents_object_http_headers()
+ *   store 0. The features are asked for one at a time, by calls that
+ *   can't fail and return a bool: uapi16_file_object_has_feature(),
+ *   uapi16_file_object_has_stated_feature() and
+ *   uapi16_manifest_report_feature_dropped() return false for a feature
+ *   this library doesn't have, for UAPI16_FEATURE_NONE and for NULL.
+ *   uapi16_file_object_has_feature() answers for the default features
+ *   where the root lists none.
  *
  * - Every setter takes its field away, with NULL or with the NONE or
  *   UNSTATED value of its type, such as UAPI16_SIZE_NONE, or, where the
@@ -208,9 +212,7 @@
  *
  * - A setter fails with -EINVAL for an argument it can't take, with
  *   -EOPNOTSUPP for a value that only a later library knows, see above,
- *   and with -ECHILD in a child after fork(). It fails in no other way, but
- *   for uapi16_file_object_retain_features(), which takes a set of features
- *   and fails with -E2BIG for one that is too large, see above.
+ *   and with -ECHILD in a child after fork(), and in no other way.
  *
  * - A setter that is called again with the same arguments changes nothing
  *   more, and returns what it returned before. The exception is
@@ -605,7 +607,7 @@ enum uapi16_add_flag_t
          * its feature all the same, as without the flag. A caller can pass the
          * flag always, and take a feature it asked for among those dropped for an
          * error.
-         * uapi16_manifest_report_features_dropped() says what was dropped.
+         * uapi16_manifest_report_feature_dropped() says what was dropped.
          * Nothing else that was asked for is dropped: not what a manifest can't
          * hold of one file, an extended attribute whose name it can't hold or
          * what is read from the open file of an automount point, which fails the
@@ -1448,21 +1450,6 @@ typedef uint64_t uapi16_add_flags_t;
 typedef int (*uapi16_signed_part_fn_t)(const void *data, size_t size, void *userdata);
 
 /**
- * A set of features that a program owns. UAPI16_FEATURES_EMPTY and
- * UAPI16_FEATURES_SET() make one.
- */
-typedef struct {
-        /**
-         * sizeof(uapi16_features_t), in bytes.
-         */
-        uint64_t size;
-        /**
-         * The features: feature f is bit (f - 1) % 64 of word (f - 1) / 64.
-         */
-        uint64_t words[UAPI16_FEATURES_WORDS];
-} uapi16_features_t;
-
-/**
  * A SHA-256 hash.
  */
 typedef union {
@@ -1757,6 +1744,21 @@ typedef union {
  * three of the latter that a field of a file object stands for.
  */
 typedef uint64_t uapi16_gpt_flags_t;
+
+/**
+ * A set of features that a program owns. UAPI16_FEATURES_EMPTY and
+ * UAPI16_FEATURES_SET() make one.
+ */
+typedef struct {
+        /**
+         * sizeof(uapi16_features_t), in bytes.
+         */
+        uint64_t size;
+        /**
+         * The features: feature f is bit (f - 1) % 64 of word (f - 1) / 64.
+         */
+        uint64_t words[UAPI16_FEATURES_WORDS];
+} uapi16_features_t;
 
 /**
  * The number that is no token, see uapi16_file_object_set_inode_token().
@@ -2162,14 +2164,14 @@ int uapi16_manifest_report_fields_omitted(const uapi16_manifest_report *report,
                                           uint64_t *ret_fields_omitted);
 
 /**
- * Stores in `ret_features_dropped` the features that were asked for and that
- * UAPI16_ADD_AVAILABLE_FEATURES dropped from the manifest, as a file system
- * of the walk can't provide them. The manifest does not declare them, and no
- * file object has their fields. None without the flag.
+ * Whether the feature `feature` was asked for and
+ * UAPI16_ADD_AVAILABLE_FEATURES dropped it from the manifest, as a file
+ * system of the walk can't provide it. The manifest does not declare it then,
+ * and no file object has its fields. false without the flag, for a feature
+ * this library doesn't have, for UAPI16_FEATURE_NONE and for NULL.
  */
-UAPI16_NODISCARD
-int uapi16_manifest_report_features_dropped(const uapi16_manifest_report *report,
-                                            uapi16_features_t *ret_features_dropped);
+bool uapi16_manifest_report_feature_dropped(const uapi16_manifest_report *report,
+                                            uapi16_feature_t feature);
 
 /**
  * Frees a report. NULL is fine. Returns NULL.
@@ -2397,7 +2399,7 @@ uapi16_reader *uapi16_reader_free(uapi16_reader *reader);
  * Starts a manifest on the descriptor `fd` with the root `root`, and stores
  * the writer in `ret_writer`. `root` is an object with the empty name, and
  * says what the manifest records and the order it lists its file objects
- * in, see uapi16_file_object_features() and uapi16_file_object_order(). A
+ * in, see uapi16_file_object_has_feature() and uapi16_file_object_order(). A
  * root whose order is UAPI16_ORDER_NONE makes a manifest that declares no
  * order. NULL is a new root, see uapi16_file_object_new(), which says
  * nothing else: the manifest records the default features and declares the
@@ -3235,14 +3237,17 @@ int uapi16_file_object_remove_feature(uapi16_file_object *object,
                                       uapi16_feature_t feature);
 
 /**
- * Stores the features the manifest records in `ret_features`: those the
- * root lists, or the default ones where it lists none. Any other object
- * fails with -ENODATA, unless uapi16_file_object_set_features() gave it
- * some.
+ * Whether the manifest records the feature `feature`: whether the root
+ * lists it, or where it lists none, whether it is one of the default
+ * features, see uapi16_feature_is_default(). Any other object records a
+ * feature only where uapi16_file_object_set_features() or
+ * uapi16_file_object_add_feature() gave it one. So a file object that
+ * uapi16_reader_next() reads has none: ask the root of its reader, see
+ * uapi16_reader_root(). false for a feature this library doesn't have, for
+ * UAPI16_FEATURE_NONE and for NULL. It can't fail, so it answers for an
+ * object of the parent in the child of a fork() as well.
  */
-UAPI16_NODISCARD
-int uapi16_file_object_features(const uapi16_file_object *object,
-                                uapi16_features_t *ret_features);
+bool uapi16_file_object_has_feature(const uapi16_file_object *object, uapi16_feature_t feature);
 
 /**
  * Sets order, the order the manifest lists its file objects in, to `order`.
@@ -3264,26 +3269,32 @@ int uapi16_file_object_order(const uapi16_file_object *object,
                              uapi16_order_t *ret_order);
 
 /**
- * Stores the features whose fields the object has in `ret_stated_features`.
- * A manifest records every such feature, or the object is not one of its
- * file objects. What a reader filled in does not count.
+ * Whether the object has the fields of the feature `feature`. A manifest
+ * records every such feature, or the object is not one of its file objects.
+ * What a reader filled in does not count. false for a feature this library
+ * doesn't have, for UAPI16_FEATURE_NONE and for NULL. It can't fail, so it
+ * answers for an object of the parent in the child of a fork() as well.
  */
-UAPI16_NODISCARD
-int uapi16_file_object_stated_features(const uapi16_file_object *object,
-                                       uapi16_features_t *ret_stated_features);
+bool uapi16_file_object_has_stated_feature(const uapi16_file_object *object,
+                                           uapi16_feature_t feature);
 
 /**
- * Takes away the fields of every feature that is not in the set `features`.
- * So a caller sets all it knows of a file and keeps what its manifest
- * records. The name, the type and what belongs to no feature stay. The target
- * of a symbolic link goes without UAPI16_FEATURE_SYMLINK. The contents
- * objects of a regular file belong to no feature, and stay. An object whose
- * data starts at an offset in a file reaches to the end of it once its size
- * goes, and a hash that stays no longer fits.
+ * Takes away the fields of every feature that is not among the `n_features`
+ * at `features`. So a caller sets all it knows of a file and keeps what its
+ * manifest records. NULL or a count of 0 keeps none. The list can have a
+ * feature that this library doesn't have: the object has no fields of it,
+ * so keeping it changes nothing, as uapi16_file_object_remove_feature()
+ * takes one away. UAPI16_FEATURE_NONE and a number above INT_MAX fail with
+ * -EINVAL, wherever they are in the list, and the call changes nothing
+ * then. The name, the type and what belongs to no feature stay. The target of a symbolic link goes without UAPI16_FEATURE_SYMLINK.
+ * The contents objects of a regular file belong to no feature, and stay. An
+ * object whose data starts at an offset in a file reaches to the end of it
+ * once its size goes, and a hash that stays no longer fits.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_retain_features(uapi16_file_object *object,
-                                       const uapi16_features_t *features);
+                                       const uapi16_feature_t *features,
+                                       size_t n_features);
 
 /**
  * Sets validSinceUSec, the time from which the file may be used, in
@@ -3703,6 +3714,24 @@ const char *uapi16_feature_name(uapi16_feature_t feature);
  * tell that the library is too old.
  */
 uapi16_feature_t uapi16_feature_from_name(const char *name);
+
+/**
+ * The feature that comes after `after` among those of the library that is
+ * loaded, in the order of their numbers. UAPI16_FEATURE_NONE as `after`
+ * gives the first one, and UAPI16_FEATURE_NONE comes back after the last
+ * one, and after a number that is no feature of this library. So a walk
+ * from UAPI16_FEATURE_NONE gives each feature of the library once, which
+ * can be fewer than a later header names.
+ */
+uapi16_feature_t uapi16_feature_next(uapi16_feature_t after);
+
+/**
+ * Whether the feature `feature` is one of the default features: those a
+ * manifest that lists none records, and those of new options and of a new
+ * root, see uapi16_manifest_options_new(). false for a feature this library
+ * doesn't have and for UAPI16_FEATURE_NONE.
+ */
+bool uapi16_feature_is_default(uapi16_feature_t feature);
 
 /**
  * Stores the default features in `ret_features`: those of a manifest that

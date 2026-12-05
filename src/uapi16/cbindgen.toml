@@ -131,7 +131,9 @@ after_includes = '''
  *
  * - After fork(), the child can't use the objects of its parent: a
  *   function that can fail fails with -ECHILD there. Reports and errors
- *   are the exception: the child reads them as the parent does.
+ *   are the exception: the child reads them as the parent does. So are
+ *   the calls that can't fail, which answer there as in the parent, such
+ *   as uapi16_file_object_has_feature().
  *
  * - The library installs no signal handlers and changes no signal masks.
  *   A system call that a signal interrupts is made again. SIGPIPE behaves
@@ -158,7 +160,9 @@ after_includes = '''
  *   feature, a bit past its field, a bit that is none of the field, such
  *   as the DOS bits for the kind of an entry, and a bit for a field that
  *   has a setter of its own. A call that turns a feature off takes one
- *   that this library doesn't have, which is off anyway.
+ *   that this library doesn't have, which is off anyway, and so does
+ *   uapi16_file_object_retain_features(), as an object has no fields of
+ *   it.
  *
  * - A call is checked in this order: what it is given first, which fails
  *   with -EINVAL, -E2BIG or -EBADF, and after those with -EOPNOTSUPP, then
@@ -191,14 +195,9 @@ after_includes = '''
  *   set has no room for. add() and remove() fail with -EINVAL for NONE,
  *   and for a number the set has no room for.
  *
- * - A call that takes a set (retain_features) follows
- *   copy_struct_from_user(). Non-zero words past the library's fail with
- *   -E2BIG, a feature the library doesn't have fails with -EINVAL, and
- *   nothing changes.
- *
- * - Getters (default, known and the object's) follow copy_struct_to_user()
- *   with the set's own size. They copy what fits, clear the rest of the
- *   set, drop what doesn't fit, and return 0.
+ * - The calls that fill a set (default and known) follow
+ *   copy_struct_to_user() with the set's own size. They copy what fits,
+ *   clear the rest of the set, drop what doesn't fit, and return 0.
  *
  * - A struct that only the library fills, uapi16_source_t, carries no size.
  *   The caller passes sizeof() of it to the call, as clone3() and openat2()
@@ -217,10 +216,15 @@ after_includes = '''
  *   uapi16_file_object_dos_attributes() and
  *   uapi16_file_object_gpt_named_flags() store 0 in both `stated` and
  *   `set`, uapi16_file_object_valid_since_usec() stores 0 and
- *   uapi16_file_object_validity() UAPI16_VALIDITY_GOOD,
- *   uapi16_file_object_features() stores the default features for a root
- *   that lists none, and the counts uapi16_file_object_contents() and
- *   uapi16_contents_object_http_headers() store 0.
+ *   uapi16_file_object_validity() UAPI16_VALIDITY_GOOD, and the counts
+ *   uapi16_file_object_contents() and uapi16_contents_object_http_headers()
+ *   store 0. The features are asked for one at a time, by calls that
+ *   can't fail and return a bool: uapi16_file_object_has_feature(),
+ *   uapi16_file_object_has_stated_feature() and
+ *   uapi16_manifest_report_feature_dropped() return false for a feature
+ *   this library doesn't have, for UAPI16_FEATURE_NONE and for NULL.
+ *   uapi16_file_object_has_feature() answers for the default features
+ *   where the root lists none.
  *
  * - Every setter takes its field away, with NULL or with the NONE or
  *   UNSTATED value of its type, such as UAPI16_SIZE_NONE, or, where the
@@ -238,9 +242,7 @@ after_includes = '''
  *
  * - A setter fails with -EINVAL for an argument it can't take, with
  *   -EOPNOTSUPP for a value that only a later library knows, see above,
- *   and with -ECHILD in a child after fork(). It fails in no other way, but
- *   for uapi16_file_object_retain_features(), which takes a set of features
- *   and fails with -E2BIG for one that is too large, see above.
+ *   and with -ECHILD in a child after fork(), and in no other way.
  *
  * - A setter that is called again with the same arguments changes nothing
  *   more, and returns what it returned before. The exception is
