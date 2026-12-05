@@ -44,7 +44,10 @@ fn mkmanifest(tree: &Path, output: &Path) -> Result<ManifestReport, Error> {
         _ => Path::new("."),
     };
     let name = Path::new(output.file_name().unwrap_or_default());
-    ManifestOptions::new()
+    let (dir, top) = (File::open(dir)?, File::open(tree)?);
+    let writer = ManifestOptions::new()
         .features(Features::DEFAULT | Features::MTIME)
-        .generate_at(File::open(dir)?, name, File::open(tree)?, AddFlags::NONE)
+        .create_at(&dir, name)?;
+    let (_, report) = writer.add_tree(&top, AddFlags::NONE)?.finish()?;
+    Ok(report)
 }

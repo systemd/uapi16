@@ -444,13 +444,53 @@ static const void *unreadable(void) {
         return page;
 }
 
-/* The manifest of the tree `top_fd` as uapi16_manifest_generate() writes it. */
-static char *generate(const uapi16_manifest_options *o, int top_fd, uapi16_add_flags_t flags, size_t *ret_size) {
+/*
+ * Writes the manifest of the tree `top_fd` to the descriptor `fd`: a writer
+ * of uapi16_manifest_writer_open(), the walk of
+ * uapi16_manifest_writer_add_tree() with `flags`, and
+ * uapi16_manifest_writer_finish(), which stores the report in `ret_report`.
+ * Returns what the first of them that fails returns, with its error in
+ * `reterr_error`, or 0. The writer is freed before this returns.
+ */
+static int write_manifest(const uapi16_manifest_options *o, int fd, int top_fd, uapi16_add_flags_t flags,
+                          uapi16_manifest_report **ret_report, uapi16_error **reterr_error) {
+        _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
+        int r;
+
+        r = uapi16_manifest_writer_open(o, fd, &w, reterr_error);
+        if (r < 0)
+                return r;
+        r = uapi16_manifest_writer_add_tree(w, top_fd, flags, reterr_error);
+        if (r < 0)
+                return r;
+        return uapi16_manifest_writer_finish(w, ret_report, reterr_error);
+}
+
+/* The same with a writer of uapi16_manifest_writer_create_at(), for a new
+ * file `name` in the directory `dir_fd`. */
+static int create_manifest(const uapi16_manifest_options *o, int dir_fd, const char *name, int top_fd,
+                           uapi16_add_flags_t flags, uapi16_manifest_report **ret_report,
+                           uapi16_error **reterr_error) {
+        _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
+        int r;
+
+        r = uapi16_manifest_writer_create_at(o, dir_fd, name, &w, reterr_error);
+        if (r < 0)
+                return r;
+        r = uapi16_manifest_writer_add_tree(w, top_fd, flags, reterr_error);
+        if (r < 0)
+                return r;
+        return uapi16_manifest_writer_finish(w, ret_report, reterr_error);
+}
+
+/* The manifest of the tree `top_fd` as write_manifest() writes it. */
+static char *manifest_of(const uapi16_manifest_options *o, int top_fd, uapi16_add_flags_t flags,
+                         size_t *ret_size) {
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         _cleanup_(closep) int fd = scratch_file();
 
-        check_eq(uapi16_manifest_generate(o, fd, top_fd, flags, &report, &e), 0);
+        check_eq(write_manifest(o, fd, top_fd, flags, &report, &e), 0);
         check(report && !e);
         return read_all(fd, ret_size);
 }
@@ -981,6 +1021,7 @@ static uapi16_writer *begin_records(const uapi16_manifest_options *o, int fd) {
  * in a new file. */
 static int example(int out_dir_fd, int esp_fd, uint64_t *ret_files) {
         _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         int r;
@@ -989,7 +1030,11 @@ static int example(int out_dir_fd, int esp_fd, uint64_t *ret_files) {
         if (r < 0)
                 return r;
 
-        r = uapi16_manifest_generate_at(o, out_dir_fd, "esp.manifest", esp_fd, UAPI16_ADD_NONE, &report, &e);
+        r = uapi16_manifest_writer_create_at(o, out_dir_fd, "esp.manifest", &w, &e);
+        if (r >= 0)
+                r = uapi16_manifest_writer_add_tree(w, esp_fd, UAPI16_ADD_NONE, &e);
+        if (r >= 0)
+                r = uapi16_manifest_writer_finish(w, &report, &e);
         if (r < 0) {
                 fprintf(stderr, "Failed to write the manifest, at '%s' in the tree: %s\n",
                         uapi16_error_path(e) ? uapi16_error_path(e) : "n/a", strerror(-r));
@@ -1021,9 +1066,9 @@ static void test_example(void) {
         check(o);
         check_eq(set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_MTIME)), 0);
         check_eq(uapi16_manifest_options_set_order(o, UAPI16_ORDER_CODEPOINT), 0);
-        streamed = generate(o, tree, UAPI16_ADD_NONE, &streamed_size);
+        streamed = manifest_of(o, tree, UAPI16_ADD_NONE, &streamed_size);
         check_same(streamed, streamed_size, created, created_size);
-        check_eq(uapi16_manifest_generate_at(o, out, "again", tree, UAPI16_ADD_NONE, &report, NULL), 0);
+        check_eq(create_manifest(o, out, "again", tree, UAPI16_ADD_NONE, &report, NULL), 0);
         check_eq(files_of(report), 3);
         again = read_file(out, "again", &again_size);
         check_same(again, again_size, created, created_size);
@@ -1032,34 +1077,34 @@ static void test_example(void) {
         {
                 _cleanup_(closep) int fd = scratch_file();
                 _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
-                _cleanup_(freep) char *generated = NULL, *generated_at = NULL;
+                _cleanup_(freep) char *written = NULL, *unreported = NULL;
                 size_t size;
 
-                check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, NULL, &e), 0);
-                generated = read_all(fd, &size);
-                check_same(generated, size, created, created_size);
+                check_eq(write_manifest(o, fd, tree, UAPI16_ADD_NONE, NULL, &e), 0);
+                written = read_all(fd, &size);
+                check_same(written, size, created, created_size);
 
-                check_eq(uapi16_manifest_generate_at(o, out, "unreported", tree, UAPI16_ADD_NONE, NULL, NULL), 0);
-                generated_at = read_file(out, "unreported", &size);
-                check_same(generated_at, size, created, created_size);
+                check_eq(create_manifest(o, out, "unreported", tree, UAPI16_ADD_NONE, NULL, NULL), 0);
+                unreported = read_file(out, "unreported", &size);
+                check_same(unreported, size, created, created_size);
                 check(!e);
         }
 
-        /* A new file that is synced holds the same manifest. Only the
-         * calls that make a new file sync: with the options set, a
-         * manifest goes to a descriptor as before. */
+        /* A new file that is synced holds the same manifest. Only a writer
+         * of a new file syncs: with the options set, a manifest goes to a
+         * descriptor as before. */
         {
                 _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
-                _cleanup_(freep) char *generated_at = NULL, *generated = NULL;
+                _cleanup_(freep) char *synced = NULL, *written = NULL;
                 size_t size;
 
                 check_eq(uapi16_manifest_options_set_sync(o, true), 0);
-                check_eq(uapi16_manifest_generate_at(o, out, "synced", tree, UAPI16_ADD_NONE, NULL, &e), 0);
-                generated_at = read_file(out, "synced", &size);
-                check_same(generated_at, size, created, created_size);
+                check_eq(create_manifest(o, out, "synced", tree, UAPI16_ADD_NONE, NULL, &e), 0);
+                synced = read_file(out, "synced", &size);
+                check_same(synced, size, created, created_size);
 
-                generated = generate(o, tree, UAPI16_ADD_NONE, &size);
-                check_same(generated, size, created, created_size);
+                written = manifest_of(o, tree, UAPI16_ADD_NONE, &size);
+                check_same(written, size, created, created_size);
                 check_eq(uapi16_manifest_options_set_sync(o, false), 0);
                 check(!e);
         }
@@ -1086,7 +1131,7 @@ static void test_report(void) {
         struct timespec times[2] = { { .tv_sec = -1 }, { .tv_sec = -1 } };
         uint64_t number = 77;
 
-        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
+        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
         check_eq(files_of(report), 3);
         check_eq(directories_of(report), 2);
         check_eq(others_of(report), 2);
@@ -1102,7 +1147,7 @@ static void test_report(void) {
         check_eq(utimensat(tree, "a/file", times, 0), 0);
         check_eq(set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_MTIME, UAPI16_FEATURE_FAT_SERIAL)), 0);
         empty(fd);
-        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_GRACEFUL, &skipped, &e), 0);
+        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_GRACEFUL, &skipped, &e), 0);
         check_eq(files_of(skipped), 3);
         check_eq(entries_omitted_of(skipped), 1);
         check_eq(fields_omitted_of(skipped), 1);
@@ -1157,7 +1202,7 @@ static void test_options(void) {
                 UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM,
         };
         static const uint64_t no_orders[] = { 2, 3, UINT64_C(1) << 63, UINT64_MAX };
-        _cleanup_(closep) int tree = make_tree("options"), out = make_dir(tmp_fd, "options-out");
+        _cleanup_(closep) int out = make_dir(tmp_fd, "options-out");
         _cleanup_(closep) int fd = scratch_file(), written = scratch_file();
         _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *kept = NULL;
@@ -1196,7 +1241,6 @@ static void test_options(void) {
          * made for them, and the error says which one it is. */
         for (size_t i = 0; i < ELEMENTSOF(for_partitions); i++) {
                 uapi16_manifest_writer *w = NULL;
-                uapi16_manifest_report *report = NULL;
                 uapi16_error *e = NULL;
                 int r;
 
@@ -1215,17 +1259,7 @@ static void test_options(void) {
                 check_eq(uapi16_error_feature(e), for_partitions[i]);
                 e = uapi16_error_free(e);
 
-                r = uapi16_manifest_generate_at(o, out, "m", tree, UAPI16_ADD_NONE, &report, &e);
-                check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_FEATURE);
-                check_eq(uapi16_error_feature(e), for_partitions[i]);
-                e = uapi16_error_free(e);
-
-                r = uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e);
-                check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_FEATURE);
-                check_eq(uapi16_error_feature(e), for_partitions[i]);
-                e = uapi16_error_free(e);
-
-                check(!w && !report);
+                check(!w);
         }
         check_same_features(all, FEATURES_OF_PARTITIONS);
         check_eq(fstatat(out, "m", &st, 0), -1);
@@ -1282,29 +1316,23 @@ static void test_misuse(void) {
         check_misuse(uapi16_manifest_writer_add_object(NULL, file, &e), &e, EINVAL);
         check_misuse(uapi16_manifest_writer_add_object(w, NULL, &e), &e, EINVAL);
         check_misuse(uapi16_manifest_writer_finish(NULL, &report, &e), &e, EINVAL);
-        check_misuse(uapi16_manifest_generate_at(NULL, out, "m", tree, UAPI16_ADD_NONE, &report, &e), &e, EINVAL);
-        check_misuse(uapi16_manifest_generate(NULL, fd, tree, UAPI16_ADD_NONE, &report, &e), &e, EINVAL);
         check_eq(uapi16_manifest_writer_create_at(NULL, out, "m", &none, NULL), -EINVAL);
         check_eq(uapi16_manifest_writer_open(NULL, fd, &none, NULL), -EINVAL);
         check_eq(uapi16_manifest_writer_add_object(NULL, file, NULL), -EINVAL);
         check_eq(uapi16_manifest_writer_add_object(w, NULL, NULL), -EINVAL);
         check_eq(uapi16_manifest_writer_finish(NULL, &report, NULL), -EINVAL);
-        check_eq(uapi16_manifest_generate_at(NULL, out, "m", tree, UAPI16_ADD_NONE, &report, NULL), -EINVAL);
-        check_eq(uapi16_manifest_generate(NULL, fd, tree, UAPI16_ADD_NONE, &report, NULL), -EINVAL);
 
         /* No place for the writer a call makes, and no name. */
         check_misuse(uapi16_manifest_writer_create_at(o, out, "m", NULL, &e), &e, EINVAL);
         check_misuse(uapi16_manifest_writer_open(o, fd, NULL, &e), &e, EINVAL);
         check_misuse(uapi16_manifest_writer_create_at(o, out, NULL, &none, &e), &e, EINVAL);
-        check_misuse(uapi16_manifest_generate_at(o, out, NULL, tree, UAPI16_ADD_NONE, &report, &e), &e, EINVAL);
 
         /* Flags that are none: every bit but the two of the flags, also
          * the one after them. The two can be given together. */
         for (size_t i = 0; i < ELEMENTSOF(no_flags); i++) {
                 uint64_t no = no_flags[i];
 
-                check_misuse(uapi16_manifest_generate_at(o, out, "m", tree, no, &report, &e), &e, EINVAL);
-                check_misuse(uapi16_manifest_generate(o, fd, tree, no, &report, &e), &e, EINVAL);
+                check_misuse(uapi16_manifest_writer_add_tree(w, tree, no, &e), &e, EINVAL);
         }
 
         /* A negative number is no descriptor, AT_FDCWD neither. */
@@ -1313,16 +1341,14 @@ static void test_misuse(void) {
 
                 check_misuse(uapi16_manifest_writer_create_at(o, no, "m", &none, &e), &e, EBADF);
                 check_misuse(uapi16_manifest_writer_open(o, no, &none, &e), &e, EBADF);
-                check_misuse(uapi16_manifest_generate_at(o, no, "m", tree, UAPI16_ADD_NONE, &report, &e), &e, EBADF);
-                check_misuse(uapi16_manifest_generate_at(o, out, "m", no, UAPI16_ADD_NONE, &report, &e), &e, EBADF);
-                check_misuse(uapi16_manifest_generate(o, no, tree, UAPI16_ADD_NONE, &report, &e), &e, EBADF);
-                check_misuse(uapi16_manifest_generate(o, fd, no, UAPI16_ADD_NONE, &report, &e), &e, EBADF);
+                check_misuse(uapi16_manifest_writer_add_tree(w, no, UAPI16_ADD_NONE, &e), &e, EBADF);
         }
         check(!none && !report);
 
         /* None of that made a file or wrote anything, and none of it ended
-         * the writer. Once it is finished, it takes nothing more, and a
-         * finish again writes nothing and gives the same report. */
+         * the writer or walked a tree into it. Once it is finished, it takes
+         * nothing more, and a finish again writes nothing and gives the same
+         * report. */
         struct stat st;
         off_t finished_size;
         check_eq(fstatat(out, "m", &st, 0), -1);
@@ -1350,9 +1376,9 @@ static void test_misuse(void) {
         /* The two flags together, on a manifest that goes to a descriptor
          * and on one that goes to a new file. */
         empty(fd);
-        check_eq(uapi16_manifest_generate(o, fd, tree, both, &report, &e), 0);
+        check_eq(write_manifest(o, fd, tree, both, &report, &e), 0);
         report = uapi16_manifest_report_free(report);
-        check_eq(uapi16_manifest_generate_at(o, out, "both", tree, both, &report, &e), 0);
+        check_eq(create_manifest(o, out, "both", tree, both, &report, &e), 0);
         check(!e);
 
         /* No error says nothing. */
@@ -1374,10 +1400,10 @@ static void test_misuse(void) {
 }
 
 /*
- * What the walk of the generate functions records of a tree: every file
- * below its top in the order of the manifest, a symbolic link with its
- * target and without what it leads to, the names of one file as such, and
- * what the features ask for.
+ * What the walk of uapi16_manifest_writer_add_tree() records of a tree:
+ * every file below its top in the order of the manifest, a symbolic link
+ * with its target and without what it leads to, the names of one file as
+ * such, and what the features ask for.
  */
 static void test_walk(void) {
         static const char *const names[] = { "a", "a/file", "a/linked-too", "fifo", "link", "linked" };
@@ -1398,7 +1424,7 @@ static void test_walk(void) {
         size_t plain_size, flagged_size;
         struct stat st;
 
-        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
+        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
         report = uapi16_manifest_report_free(report);
         reader = open_reader(fd);
         check_recorded(reader, FEATURES(DEFAULT_FEATURES));
@@ -1490,7 +1516,7 @@ static void test_walk(void) {
         /* The two flags change nothing for a tree without mount points and
          * without names a manifest can't hold. */
         plain = read_all(fd, &plain_size);
-        flagged = generate(o, tree, both, &flagged_size);
+        flagged = manifest_of(o, tree, both, &flagged_size);
         check_same(flagged, flagged_size, plain, plain_size);
 
         /* A manifest that records nothing has the names and the types of
@@ -1498,7 +1524,7 @@ static void test_walk(void) {
          * token. */
         check_eq(set_features(o, features_none()), 0);
         empty(fd);
-        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
+        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
         check_eq(bytes_of(report), 15);
         report = uapi16_manifest_report_free(report);
         reader = open_reader(fd);
@@ -1524,7 +1550,7 @@ static void test_walk(void) {
         check_eq(st.st_mtim.tv_sec, times[1].tv_sec);
         check_eq(set_features(o, features), 0);
         empty(fd);
-        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
+        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
         reader = open_reader(fd);
         check_recorded(reader, features);
         {
@@ -1580,7 +1606,7 @@ static void test_walk_xattrs(void) {
 
         r = set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_USER_XATTR));
         check_eq(r, 0);
-        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, NULL, &e), 0);
+        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_NONE, NULL, &e), 0);
         reader = open_reader(fd);
         check_eq(uapi16_file_object_user_xattrs(root_of(reader), &count), 0);
         check_eq(count, 0);
@@ -1653,11 +1679,10 @@ static void test_error_places(void) {
 
         for (size_t i = 0; i < ELEMENTSOF(holds); i++) {
                 e = holds[i];
-                check_eq(uapi16_manifest_generate_at(o, out, "m", tree, UAPI16_ADD_NONE, &report, &e), -EINVAL);
-                check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), -EINVAL);
                 check_eq(uapi16_manifest_writer_create_at(o, out, "m", &none, &e), -EINVAL);
                 check_eq(uapi16_manifest_writer_open(o, fd, &none, &e), -EINVAL);
                 check_eq(uapi16_manifest_writer_add_object(w, file, &e), -EINVAL);
+                check_eq(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e), -EINVAL);
                 check_eq(uapi16_manifest_writer_finish(w, &report, &e), -EINVAL);
                 check_eq(uapi16_reader_open(manifest, NULL, NULL, &no_reader, &e), -EINVAL);
                 check_eq(uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, &e), -EINVAL);
@@ -1974,7 +1999,6 @@ static void test_names(void) {
                 const char *no = no_file_names[i];
 
                 check_misuse(uapi16_manifest_writer_create_at(o, out, no, &none, &e), &e, EINVAL);
-                check_misuse(uapi16_manifest_generate_at(o, out, no, tree, UAPI16_ADD_NONE, &report, &e), &e, EINVAL);
         }
 
         /* The directories on the way are opened one at a time, and none
@@ -1990,9 +2014,6 @@ static void test_names(void) {
                 r = uapi16_manifest_writer_create_at(o, out, not_below[i].name, &none, &e);
                 check_error(r, e, UAPI16_ERROR_IO, not_below[i].error, NULL, 0);
                 e = uapi16_error_free(e);
-                r = uapi16_manifest_generate_at(o, out, not_below[i].name, tree, UAPI16_ADD_NONE, &report, &e);
-                check_error(r, e, UAPI16_ERROR_IO, not_below[i].error, NULL, 0);
-                e = uapi16_error_free(e);
         }
         check(!none && !report);
         check_eq(count_entries(tmp_fd, "names-elsewhere"), 0);
@@ -2001,7 +2022,7 @@ static void test_names(void) {
 
         /* A name with directories on the way names a file in the last of
          * them. */
-        check_eq(uapi16_manifest_generate_at(o, out, "sub/m", tree, UAPI16_ADD_NONE, &report, &e), 0);
+        check_eq(create_manifest(o, out, "sub/m", tree, UAPI16_ADD_NONE, &report, &e), 0);
         check_eq(fstatat(sub, "m", &st, 0), 0);
         check(st.st_size > 0);
         report = uapi16_manifest_report_free(report);
@@ -2018,7 +2039,7 @@ static void test_names(void) {
         check_eq(uapi16_manifest_writer_finish(w, NULL, &e), 0);
         check_eq(fstatat(out, "\xff", &st, AT_SYMLINK_NOFOLLOW), 0);
         check(S_ISREG(st.st_mode) && st.st_size > 0);
-        check_eq(uapi16_manifest_generate_at(o, out, "sub/caf\xe9", tree, UAPI16_ADD_NONE, &report, &e), 0);
+        check_eq(create_manifest(o, out, "sub/caf\xe9", tree, UAPI16_ADD_NONE, &report, &e), 0);
         check_eq(fstatat(sub, "caf\xe9", &st, AT_SYMLINK_NOFOLLOW), 0);
         check(S_ISREG(st.st_mode) && st.st_size > 0);
         check(!e);
@@ -2038,7 +2059,7 @@ static void check_unwritable(int tree, const char *in, const char *raw, int erro
         struct stat st;
         int r;
 
-        r = uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e);
+        r = write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e);
         check_error(r, e, UAPI16_ERROR_UNWRITABLE_NAME, error, in, CHECK_NAME);
         check_eq(uapi16_error_name_problem(e), problem);
         name = uapi16_error_raw_name(e, &size);
@@ -2047,12 +2068,12 @@ static void check_unwritable(int tree, const char *in, const char *raw, int erro
         check_eq(memcmp(name, raw, size), 0);
         check(uapi16_error_raw_name(e, NULL) == name);
         e = uapi16_error_free(e);
-        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, NULL), -error);
-        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_CROSS_MOUNTS, &report, NULL), -error);
+        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, NULL), -error);
+        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_CROSS_MOUNTS, &report, NULL), -error);
 
         /* A new file fails the same way, and is not made. */
         check(out >= 0);
-        r = uapi16_manifest_generate_at(o, out, "unwritable.manifest", tree, UAPI16_ADD_NONE, &report, &e);
+        r = create_manifest(o, out, "unwritable.manifest", tree, UAPI16_ADD_NONE, &report, &e);
         check_error(r, e, UAPI16_ERROR_UNWRITABLE_NAME, error, in, CHECK_NAME);
         check_eq(fstatat(out, "unwritable.manifest", &st, AT_SYMLINK_NOFOLLOW), -1);
         check_eq(errno, ENOENT);
@@ -2061,7 +2082,7 @@ static void check_unwritable(int tree, const char *in, const char *raw, int erro
         check(!report);
         check_eq(size_of(fd), 0);
 
-        r = uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_GRACEFUL, &report, NULL);
+        r = write_manifest(o, fd, tree, UAPI16_ADD_GRACEFUL, &report, NULL);
         check_eq(r, 0);
         check_eq(entries_omitted_of(report), 1);
         check(size_of(fd) > 0);
@@ -2120,7 +2141,7 @@ static void test_graceful_permissions(void) {
                 if (cases[i].feature != UAPI16_FEATURE_NONE)
                         check_eq(set_features(o, FEATURES(DEFAULT_FEATURES, cases[i].feature)), 0);
                 check_eq(fchmodat(tree, "denied", cases[i].mode, 0), 0);
-                r = uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, NULL, &e);
+                r = write_manifest(o, fd, tree, UAPI16_ADD_NONE, NULL, &e);
                 if (r == -EOPNOTSUPP) {
                         fprintf(stderr, "skipping a file a walk may not read: %s\n", uapi16_error_message(e));
                         check_eq(fchmodat(tree, "denied", 0755, 0), 0);
@@ -2129,7 +2150,7 @@ static void test_graceful_permissions(void) {
                 check_error(r, e, UAPI16_ERROR_IO, EACCES, "denied", 0);
                 e = uapi16_error_free(e);
                 check_eq(size_of(fd), 0);
-                check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_GRACEFUL, &report, &e), 0);
+                check_eq(write_manifest(o, fd, tree, UAPI16_ADD_GRACEFUL, &report, &e), 0);
                 check_eq(fchmodat(tree, "denied", 0755, 0), 0);
                 check_eq(entries_omitted_of(report), cases[i].entries);
                 check_eq(fields_omitted_of(report), cases[i].fields);
@@ -2171,11 +2192,11 @@ static void test_graceful_xattr_names(void) {
                 return;
         }
         check_eq(set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_USER_XATTR)), 0);
-        r = uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, NULL, &e);
+        r = write_manifest(o, fd, tree, UAPI16_ADD_NONE, NULL, &e);
         check_error(r, e, UAPI16_ERROR_UNSUPPORTED, EOPNOTSUPP, "odd", CHECK_FEATURE);
         check_eq(uapi16_error_feature(e), UAPI16_FEATURE_USER_XATTR);
         e = uapi16_error_free(e);
-        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_GRACEFUL, &report, &e), 0);
+        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_GRACEFUL, &report, &e), 0);
         check_eq(entries_omitted_of(report), 1);
         check_eq(fields_omitted_of(report), 0);
         check_eq(files_of(report), 1);
@@ -2274,7 +2295,7 @@ static void test_changes(void) {
         check_eq(fcntl(watch, F_SETOWN_EX, &owner), 0);
         check_eq(fcntl(watch, F_SETFL, O_ASYNC | O_NONBLOCK), 0);
 
-        r = uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e);
+        r = write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e);
 
         check_eq(close(watch), 0);
         watch = -1;
@@ -2291,7 +2312,7 @@ static void test_changes(void) {
         e = uapi16_error_free(e);
 
         /* Once it changes no more, it is a file like any other. */
-        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
+        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
         check_eq(bytes_of(report), 10);
         check(!e);
 }
@@ -2338,7 +2359,7 @@ static void test_errors(void) {
         r = uapi16_writer_begin(o, file, NULL, NULL, NULL, &no_records, &e);
         check_error(r, e, UAPI16_ERROR_IO, EBADF, NULL, CHECK_RECORD);
         e = uapi16_error_free(e);
-        r = uapi16_manifest_generate(o, file, tree, UAPI16_ADD_NONE, &report, &e);
+        r = write_manifest(o, file, tree, UAPI16_ADD_NONE, &report, &e);
         check_error(r, e, UAPI16_ERROR_IO, EBADF, NULL, 0);
         e = uapi16_error_free(e);
         check(!no_reader && !no_records && !report);
@@ -2366,20 +2387,20 @@ static void test_errors(void) {
                 else if (ftruncate(large, more) < 0)
                         fprintf(stderr, "skipping a file of more than 1 TiB: %s\n", strerror(errno));
                 else {
-                        r = uapi16_manifest_generate(o, fd, top, UAPI16_ADD_NONE, &report, &e);
+                        r = write_manifest(o, fd, top, UAPI16_ADD_NONE, &report, &e);
                         check_error(r, e, UAPI16_ERROR_IO, EFBIG, "large", 0);
                         e = uapi16_error_free(e);
                         check_eq(size_of(fd), 0);
 
                         check_eq(set_features(o, unhashed), 0);
-                        check_eq(uapi16_manifest_generate(o, fd, top, UAPI16_ADD_NONE, &report, &e), 0);
+                        check_eq(write_manifest(o, fd, top, UAPI16_ADD_NONE, &report, &e), 0);
                         check_eq(files_of(report), 1);
                         check_eq(bytes_of(report), HASHED_MAX + 1);
                         report = uapi16_manifest_report_free(report);
                         empty(fd);
 
                         check_eq(linkat(top, "large", top, "large-too", 0), 0);
-                        r = uapi16_manifest_generate(o, fd, top, UAPI16_ADD_NONE, &report, &e);
+                        r = write_manifest(o, fd, top, UAPI16_ADD_NONE, &report, &e);
                         check_eq(r, -EFBIG);
                         check_eq(uapi16_error_kind(e), UAPI16_ERROR_IO);
                         check_eq(uapi16_error_errno(e), EFBIG);
@@ -2400,10 +2421,10 @@ static void test_errors(void) {
                 _cleanup_(closep) int locked = make_dir(tree, "locked");
 
                 check_eq(fchmodat(tree, "locked", 0, 0), 0);
-                r = uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e);
+                r = write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e);
                 check_error(r, e, UAPI16_ERROR_IO, EACCES, "locked", 0);
                 e = uapi16_error_free(e);
-                r = uapi16_manifest_generate_at(o, out, "locked.manifest", tree, UAPI16_ADD_NONE, &report, &e);
+                r = create_manifest(o, out, "locked.manifest", tree, UAPI16_ADD_NONE, &report, &e);
                 check_error(r, e, UAPI16_ERROR_IO, EACCES, "locked", 0);
                 e = uapi16_error_free(e);
                 check(!report);
@@ -2421,9 +2442,6 @@ static void test_errors(void) {
         check_error(r, e, UAPI16_ERROR_EXISTS, EEXIST, NULL, 0);
         e = uapi16_error_free(e);
         r = uapi16_manifest_writer_create_at(o, out, "dangling", &none, &e);
-        check_error(r, e, UAPI16_ERROR_EXISTS, EEXIST, NULL, 0);
-        e = uapi16_error_free(e);
-        r = uapi16_manifest_generate_at(o, out, "taken", tree, UAPI16_ADD_NONE, &report, &e);
         check_error(r, e, UAPI16_ERROR_EXISTS, EEXIST, NULL, 0);
         e = uapi16_error_free(e);
         check(!none && !report);
@@ -2459,10 +2477,10 @@ static void test_errors(void) {
         /* UAPI16_ERROR_NOT_DIRECTORY: a file that is not a directory is
          * where a directory is needed. The top of a tree is a directory,
          * whatever its descriptor was opened for. */
-        r = uapi16_manifest_generate(o, fd, file, UAPI16_ADD_NONE, &report, &e);
+        r = write_manifest(o, fd, file, UAPI16_ADD_NONE, &report, &e);
         check_error(r, e, UAPI16_ERROR_NOT_DIRECTORY, ENOTDIR, "", 0);
         e = uapi16_error_free(e);
-        r = uapi16_manifest_generate_at(o, out, "of-a-file", path, UAPI16_ADD_NONE, &report, &e);
+        r = create_manifest(o, out, "of-a-file", path, UAPI16_ADD_NONE, &report, &e);
         check_error(r, e, UAPI16_ERROR_NOT_DIRECTORY, ENOTDIR, "", 0);
         e = uapi16_error_free(e);
         check_eq(size_of(fd), 0);
@@ -2483,7 +2501,7 @@ static void test_errors(void) {
          * as a DOS attribute of a file system that is not FAT. */
         r = set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FLAG_HIDDEN));
         check_eq(r, 0);
-        r = uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e);
+        r = write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e);
         if (r == 0) {
                 fprintf(stderr, "skipping UAPI16_ERROR_UNSUPPORTED: the temporary directory is on FAT\n");
                 report = uapi16_manifest_report_free(report);
@@ -2497,7 +2515,7 @@ static void test_errors(void) {
                 /* Where only what the file systems provide is recorded, the
                  * feature is dropped from the manifest instead, which does
                  * not declare it, and the report says so. */
-                r = uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_AVAILABLE_FEATURES, &report, &e);
+                r = write_manifest(o, fd, tree, UAPI16_ADD_AVAILABLE_FEATURES, &report, &e);
                 check_eq(r, 0);
                 {
                         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = open_reader(fd);
@@ -2523,7 +2541,7 @@ static void test_errors(void) {
          * system has both. */
         r = set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FS_UUID, UAPI16_FEATURE_FAT_SERIAL));
         check_eq(r, 0);
-        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
+        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
         {
                 _cleanup_(uapi16_reader_freep) uapi16_reader *reader = open_reader(fd);
                 const uapi16_file_object *root = root_of(reader);
@@ -2550,7 +2568,7 @@ static void test_errors(void) {
                  * nothing counts as left out. That the file system has no
                  * volume serial number is an answer, which keeps its feature
                  * declared. */
-                check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_AVAILABLE_FEATURES, &report, &e), 0);
+                check_eq(write_manifest(o, fd, tree, UAPI16_ADD_AVAILABLE_FEATURES, &report, &e), 0);
                 {
                         _cleanup_(uapi16_reader_freep) uapi16_reader *available = open_reader(fd);
                         uapi16_features_t dropped = UAPI16_FEATURES_EMPTY;
@@ -2728,7 +2746,7 @@ static void test_too_large(void) {
 
         r = set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_USER_XATTR));
         check_eq(r, 0);
-        walk = uapi16_manifest_generate(o, out, tree, UAPI16_ADD_NONE, &report, &walked);
+        walk = write_manifest(o, out, tree, UAPI16_ADD_NONE, &report, &walked);
 
         /* What is in memory goes before anything is checked, so that a
          * check that fails leaves nothing there. */
@@ -2791,7 +2809,7 @@ static int loop_in_namespace(const char *source, const char *target, uid_t uid, 
         check(tree >= 0);
 
         /* Without crossing it, the mount point is an empty directory. */
-        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
+        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
         check_eq(directories_of(report), 3);
         check_eq(files_of(report), 1);
         report = uapi16_manifest_report_free(report);
@@ -2799,7 +2817,7 @@ static int loop_in_namespace(const char *source, const char *target, uid_t uid, 
 
         /* A walk that crosses it comes to a directory that is one of the
          * directories it is in, and no manifest is written. */
-        r = uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_CROSS_MOUNTS, &report, &e);
+        r = write_manifest(o, fd, tree, UAPI16_ADD_CROSS_MOUNTS, &report, &e);
         check_error(r, e, UAPI16_ERROR_LOOP, ELOOP, "x/again", 0);
         check(!report);
         check_eq(size_of(fd), 0);
@@ -2850,9 +2868,10 @@ static void check_open(int fd) {
  * and a directory. The descriptor of the caller is open and works once the
  * object finished and once it is freed, with a finish or without one, and
  * the library makes no duplicate of it: the process has as many
- * descriptors with the object as without. The generate functions have
- * theirs for the call. A call that fails to make its object leaves the
- * descriptor with the caller.
+ * descriptors with the object as without. The walk of
+ * uapi16_manifest_writer_add_tree() has the top of its tree for the call.
+ * A call that fails to make its object leaves the descriptor with the
+ * caller.
  */
 /*
  * What the child of test_no_uuid() does, which returns what it exits with:
@@ -2875,7 +2894,7 @@ static int no_uuid_in_namespace(const char *target, uid_t uid, gid_t gid) {
         make_file(tree, "file", "hello");
 
         check_eq(set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FS_UUID)), 0);
-        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
+        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
         check_eq(files_of(report), 1);
         check_eq(fields_omitted_of(report), 0);
         reader = open_reader(fd);
@@ -2983,7 +3002,7 @@ static void test_fat(void) {
         tree = open(fat, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         check(tree >= 0);
         check_eq(set_features(o, features), 0);
-        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
+        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
         check_eq(fields_omitted_of(report), 0);
         reader = open_reader(fd);
         check_recorded(reader, features);
@@ -3001,7 +3020,7 @@ static void test_fat(void) {
         check_eq(set_features(o, FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_FS_UUID, UAPI16_FEATURE_FAT_SERIAL,
                                           UAPI16_FEATURE_FLAG_HIDDEN, UAPI16_FEATURE_FLAG_ARCHIVE)),
                  0);
-        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_AVAILABLE_FEATURES, &report, &e), 0);
+        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_AVAILABLE_FEATURES, &report, &e), 0);
         {
                 uapi16_features_t dropped = UAPI16_FEATURES_EMPTY;
 
@@ -3044,13 +3063,12 @@ static void test_descriptors(void) {
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *writer = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
-        _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = make_hello("file");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *sized = make_object("");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *only = NULL;
-        _cleanup_(freep) char *expected = NULL, *generated = NULL, *streamed = NULL, *listed = NULL;
+        _cleanup_(freep) char *expected = NULL, *created = NULL, *streamed = NULL, *listed = NULL;
         _cleanup_(freep) char *written = NULL, *recorded = NULL;
-        size_t before, expected_size, generated_size, streamed_size, listed_size, written_size;
+        size_t before, expected_size, created_size, streamed_size, listed_size, written_size;
         size_t recorded_size, entries, begun, unfinished, held, held_below;
         struct stat st;
         char first = 0;
@@ -3061,39 +3079,42 @@ static void test_descriptors(void) {
         check_eq(r, 0);
         check_eq(uapi16_manifest_options_set_order(unordered, UAPI16_ORDER_NONE), 0);
         check_eq(uapi16_file_object_set_size(sized, 1), 0);
-        expected = generate(o, tree, UAPI16_ADD_NONE, &expected_size);
+        expected = manifest_of(o, tree, UAPI16_ADD_NONE, &expected_size);
         before = open_descriptors();
 
-        /* The generate functions have their descriptors for the call: the
-         * directory of the new file, the top of the tree and what the
-         * manifest is written to are open when it returned, and the process
-         * has as many descriptors as it had. The caller goes on with them:
-         * the new file is found through its directory, and the manifest is
+        /* The walk has the top of its tree for the call: the top is open
+         * when uapi16_manifest_writer_add_tree() returned, and the writer
+         * holds as many descriptors as before, whether it writes to a new
+         * file or to a descriptor of the caller. Once each writer finished
+         * and is freed, the directory of the new file, the top of the tree
+         * and what the manifest is written to are open, and the process has
+         * as many descriptors as it had. The caller goes on with them: the
+         * new file is found through its directory, and the manifest is
          * where the descriptor was. */
-        check_eq(uapi16_manifest_generate_at(o, out, "m", tree, UAPI16_ADD_NONE, &report, NULL), 0);
-        report = uapi16_manifest_report_free(report);
-        check_eq(uapi16_manifest_generate(o, stream, tree, UAPI16_ADD_NONE, &report, NULL), 0);
-        report = uapi16_manifest_report_free(report);
+        check_eq(uapi16_manifest_writer_create_at(o, out, "m", &w, NULL), 0);
+        held = open_descriptors() - before;
+        check_eq(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, NULL), 0);
+        check_open(tree);
+        check_eq(open_descriptors() - before, held);
+        check_eq(uapi16_manifest_writer_finish(w, NULL, NULL), 0);
+        w = uapi16_manifest_writer_free(w);
+        check_eq(uapi16_manifest_writer_open(o, stream, &w, NULL), 0);
+        held = open_descriptors() - before;
+        check_eq(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, NULL), 0);
+        check_open(tree);
+        check_eq(open_descriptors() - before, held);
+        check_eq(uapi16_manifest_writer_finish(w, NULL, NULL), 0);
+        w = uapi16_manifest_writer_free(w);
         check_open(out);
         check_open(tree);
         check_open(stream);
         check_eq(open_descriptors(), before);
-        generated = read_file(out, "m", &generated_size);
-        check_same(generated, generated_size, expected, expected_size);
+        created = read_file(out, "m", &created_size);
+        check_same(created, created_size, expected, expected_size);
         check_eq(lseek(stream, 0, SEEK_CUR), (off_t) expected_size);
         streamed = read_all(stream, &streamed_size);
         check_same(streamed, streamed_size, expected, expected_size);
         check_eq(fstatat(tree, "a/file", &st, 0), 0);
-
-        /* One that fails leaves them as well. */
-        check_eq(uapi16_manifest_generate_at(o, out, "m", tree, UAPI16_ADD_NONE, &report, NULL), -EEXIST);
-        check_eq(uapi16_manifest_generate(for_partitions, stream, tree, UAPI16_ADD_NONE, &report, NULL), -EINVAL);
-        check(!report);
-        check_open(out);
-        check_open(tree);
-        check_open(stream);
-        check_eq(open_descriptors(), before);
-        check_eq(size_of(stream), expected_size);
 
         /* A writer of a new file has the directory of the file on loan.
          * Nothing has the name before the writer finishes. Once it
@@ -3277,7 +3298,7 @@ static void test_descriptors(void) {
  * calls takes a descriptor away from the caller.
  */
 static void test_no_descriptors(void) {
-        _cleanup_(closep) int tree = make_tree("limit"), out = make_dir(tmp_fd, "limit-out");
+        _cleanup_(closep) int out = make_dir(tmp_fd, "limit-out");
         _cleanup_(closep) int fd = scratch_file(), manifest = manifest_file(ROOT FILE_OBJECT("a") TRAILER);
         _cleanup_(closep) int written = scratch_file();
         _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
@@ -3350,14 +3371,6 @@ static void test_no_descriptors(void) {
         check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_FEATURE);
         check_eq(uapi16_error_feature(e), UAPI16_FEATURE_GPT_LABEL);
         e = uapi16_error_free(e);
-        r = uapi16_manifest_generate_at(for_partitions, out, "m", tree, UAPI16_ADD_NONE, &report, &e);
-        check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_FEATURE);
-        check_eq(uapi16_error_feature(e), UAPI16_FEATURE_GPT_LABEL);
-        e = uapi16_error_free(e);
-        r = uapi16_manifest_generate(for_partitions, fd, tree, UAPI16_ADD_NONE, &report, &e);
-        check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_FEATURE);
-        check_eq(uapi16_error_feature(e), UAPI16_FEATURE_GPT_LABEL);
-        e = uapi16_error_free(e);
         check(!none && !report);
 
         /* A writer that takes nothing more says that, and a finish again
@@ -3371,7 +3384,6 @@ static void test_no_descriptors(void) {
          * caller. */
         check_eq(dup(fd), -1);
         check_eq(errno, EMFILE);
-        check_open(tree);
         check_open(out);
         check_open(fd);
         check_open(manifest);
@@ -3530,9 +3542,9 @@ static void test_signals(void) {
          * they are: here, and in everything below, where it is looked at
          * while the test has a handler of its own. */
         save_signals(&before);
-        expected = generate(o, tree, UAPI16_ADD_NONE, &expected_size);
+        expected = manifest_of(o, tree, UAPI16_ADD_NONE, &expected_size);
         check(expected_size > 128 * 1024);
-        check_eq(uapi16_manifest_generate_at(o, tmp_fd, "signals.manifest", tree, UAPI16_ADD_NONE, &report, &e), 0);
+        check_eq(create_manifest(o, tmp_fd, "signals.manifest", tree, UAPI16_ADD_NONE, &report, &e), 0);
         report = uapi16_manifest_report_free(report);
         check_signals(&before);
         check_eq(write(manifest, expected, expected_size), (ssize_t) expected_size);
@@ -3556,7 +3568,7 @@ static void test_signals(void) {
                 killed = make_options();
                 /* The signal ends the child in the call, so nothing is made
                  * of what the call returns. */
-                (void) uapi16_manifest_generate(killed, pipe_fds[1], tree, UAPI16_ADD_NONE, &report, NULL);
+                (void) write_manifest(killed, pipe_fds[1], tree, UAPI16_ADD_NONE, &report, NULL);
                 _exit(EXIT_SUCCESS);
         }
         check_eq(waitpid(pid, &status, 0), pid);
@@ -3588,7 +3600,7 @@ static void test_signals(void) {
         check_eq(sigaction(SIGALRM, &count, &old_alarm), 0);
         save_signals(&during);
         check_eq(setitimer(ITIMER_REAL, &often, NULL), 0);
-        r = uapi16_manifest_generate(o, pipe_fds[1], tree, UAPI16_ADD_NONE, &report, &e);
+        r = write_manifest(o, pipe_fds[1], tree, UAPI16_ADD_NONE, &report, &e);
         check_eq(setitimer(ITIMER_REAL, &never, NULL), 0);
         check_signals(&during);
         check_eq(sigaction(SIGALRM, &old_alarm, NULL), 0);
@@ -3676,7 +3688,7 @@ static void test_signals(void) {
         check_eq(close(pipe_fds[0]), 0);
         check_eq(sigaction(SIGPIPE, &ignore, &old_pipe), 0);
         save_signals(&during);
-        r = uapi16_manifest_generate(o, pipe_fds[1], tree, UAPI16_ADD_NONE, &report, &e);
+        r = write_manifest(o, pipe_fds[1], tree, UAPI16_ADD_NONE, &report, &e);
         check_error(r, e, UAPI16_ERROR_IO, EPIPE, NULL, 0);
         e = uapi16_error_free(e);
         r = uapi16_writer_begin(o, pipe_fds[1], NULL, NULL, NULL, &broken, &e);
@@ -3767,10 +3779,8 @@ static void check_child(const struct forked *p) {
         check_misuse(uapi16_manifest_writer_create_at(p->o, p->out, "child", NULL, &e), &e, EINVAL);
         check_misuse(uapi16_manifest_writer_create_at(p->o, -1, "child", &none, &e), &e, EBADF);
         check_misuse(uapi16_manifest_writer_open(p->o, -1, &none, &e), &e, EBADF);
-        r = uapi16_manifest_generate_at(p->o, p->out, "child", -1, UAPI16_ADD_NONE, &no_report, &e);
-        check_misuse(r, &e, EBADF);
-        r = uapi16_manifest_generate(p->o, fd, p->tree, UINT64_C(1) << 40, &no_report, &e);
-        check_misuse(r, &e, EINVAL);
+        check_misuse(uapi16_manifest_writer_add_tree(p->created, -1, UAPI16_ADD_NONE, &e), &e, EBADF);
+        check_misuse(uapi16_manifest_writer_add_tree(p->opened, p->tree, UINT64_C(1) << 40, &e), &e, EINVAL);
         check_eq(set_features(p->o, FEATURES(64 * UAPI16_FEATURES_WORDS)), -EINVAL);
         /* So is a set with a size no set has, in the calls that take one
          * and in those that fill one. */
@@ -3830,7 +3840,8 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_manifest_writer_add_object(p->created, p->hello, &e), -EINVAL);
         check_eq(uapi16_manifest_writer_finish(p->finished, &no_report, &e), -EINVAL);
         check_eq(uapi16_manifest_writer_create_at(p->o, p->out, "child", &none, &e), -EINVAL);
-        check_eq(uapi16_manifest_generate(p->for_partitions, fd, p->tree, UAPI16_ADD_NONE, &no_report, &e), -EINVAL);
+        check_eq(uapi16_manifest_writer_open(p->for_partitions, fd, &none, &e), -EINVAL);
+        check_eq(uapi16_manifest_writer_add_tree(p->created, p->tree, UAPI16_ADD_NONE, &e), -EINVAL);
         check_eq(uapi16_reader_next(p->reader, &no_object, &e), -EINVAL);
         check_eq(uapi16_writer_file(p->records, p->hello, &e), -EINVAL);
         check_eq(uapi16_file_object_set_name(p->file, "other", &e), -EINVAL);
@@ -3853,9 +3864,6 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_manifest_options_set_sync(p->o, true), -ECHILD);
         check_misuse(uapi16_manifest_writer_create_at(p->o, p->out, "child", &none, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_open(p->o, fd, &none, &e), &e, ECHILD);
-        r = uapi16_manifest_generate_at(p->o, p->out, "child", p->tree, UAPI16_ADD_NONE, &no_report, &e);
-        check_misuse(r, &e, ECHILD);
-        check_misuse(uapi16_manifest_generate(p->o, fd, p->tree, UAPI16_ADD_NONE, &no_report, &e), &e, ECHILD);
         check_misuse(uapi16_writer_begin(p->o, fd, NULL, NULL, NULL, &no_records, &e), &e, ECHILD);
 
         /* The features of the options are looked at after the process as
@@ -3864,20 +3872,12 @@ static void check_child(const struct forked *p) {
         r = uapi16_manifest_writer_create_at(p->for_partitions, p->out, "child", &none, &e);
         check_misuse(r, &e, ECHILD);
         check_misuse(uapi16_manifest_writer_open(p->for_partitions, fd, &none, &e), &e, ECHILD);
-        r = uapi16_manifest_generate_at(p->for_partitions, p->out, "child", p->tree, UAPI16_ADD_NONE, &no_report, &e);
-        check_misuse(r, &e, ECHILD);
-        r = uapi16_manifest_generate(p->for_partitions, fd, p->tree, UAPI16_ADD_NONE, &no_report, &e);
-        check_misuse(r, &e, ECHILD);
 
         /* So is their order: options without one, which the functions that
          * sort refuse in the parent, fail for the process here. */
         r = uapi16_manifest_writer_create_at(p->unordered, p->out, "child", &none, &e);
         check_misuse(r, &e, ECHILD);
         check_misuse(uapi16_manifest_writer_open(p->unordered, fd, &none, &e), &e, ECHILD);
-        r = uapi16_manifest_generate_at(p->unordered, p->out, "child", p->tree, UAPI16_ADD_NONE, &no_report, &e);
-        check_misuse(r, &e, ECHILD);
-        r = uapi16_manifest_generate(p->unordered, fd, p->tree, UAPI16_ADD_NONE, &no_report, &e);
-        check_misuse(r, &e, ECHILD);
         check_misuse(uapi16_writer_begin(p->unordered, fd, NULL, NULL, NULL, &no_records, &e), &e, ECHILD);
         check(!none && !no_report && !no_records);
 
@@ -4117,7 +4117,7 @@ static void check_child(const struct forked *p) {
         check_str(uapi16_error_message(p->error), "not the name of a file object: name has an empty component");
 
         /* What the child makes itself is its own, and works. */
-        check_eq(uapi16_manifest_generate_at(mine, p->out, "child", p->tree, UAPI16_ADD_NONE, &no_report, &e), 0);
+        check_eq(create_manifest(mine, p->out, "child", p->tree, UAPI16_ADD_NONE, &no_report, &e), 0);
         check_eq(files_of(no_report), 3);
         check_eq(uapi16_file_object_new("mine", &object, &e), 0);
         check_eq(uapi16_file_object_set_size(object, 2), 0);
@@ -4281,8 +4281,8 @@ static void test_fork(void) {
         pid_t pid;
 
         check(fd >= 0 && written >= 0);
-        expected = generate(o, tree, UAPI16_ADD_NONE, &expected_size);
-        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
+        expected = manifest_of(o, tree, UAPI16_ADD_NONE, &expected_size);
+        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
         empty(fd);
         r = set_features(for_partitions, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_GPT_LABEL));
         check_eq(r, 0);
@@ -4788,15 +4788,16 @@ static void test_scratch_files_of_a_signed_part(void) {
 
 /*
  * A walk that fails leaves nothing in the files it kept on disk: each of
- * them is empty when the generate function returns, as after a walk whose
- * manifest was written. The files of the tree have two names each, nearly
- * as long as a name gets, and there are more of them than a writer keeps
- * the hard links of in memory. The kernel says when the walk reads on in
- * the directory of the files: a watch of it sends a signal for each read
- * to the thread that reads. The handler stops the walk once it has files
- * that hold something, and keeps a descriptor of each, through which the
- * test sees what is left in them. Where there is no such watch, there is
- * nothing to test.
+ * them is empty when uapi16_manifest_writer_add_tree() returns, before its
+ * writer is freed, as after a walk whose manifest was written, and a new
+ * file never gets its name. The files of the tree have two names each,
+ * nearly as long as a name gets, and there are more of them than a writer
+ * keeps the hard links of in memory. The kernel says when the walk reads
+ * on in the directory of the files: a watch of it sends a signal for each
+ * read to the thread that reads. The handler stops the walk once it has
+ * files that hold something, and keeps a descriptor of each, through which
+ * the test sees what is left in them. Where there is no such watch, there
+ * is nothing to test.
  */
 static void test_failed_walks(void) {
         const uapi16_features_t unhashed = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_SIZE,
@@ -4843,28 +4844,26 @@ static void test_failed_walks(void) {
         check_eq(fcntl(watch, F_SETOWN_EX, &owner), 0);
         check_eq(fcntl(watch, F_SETFL, O_ASYNC | O_NONBLOCK), 0);
 
-        /* To a descriptor of the caller first, to a new file then, and last
-         * the walk of uapi16_manifest_writer_add_tree(), whose writer has
-         * nothing left in its files once the call returns, before it is
-         * freed, and takes nothing more. */
-        for (int way = 0; way < 3; way++) {
+        /* To a descriptor of the caller first, and to a new file then,
+         * which is made once the descriptors the process had are noted:
+         * the handler takes a copy of it as well where it has no name. The
+         * writer has nothing left in its files once the walk failed, before
+         * it is freed, and takes nothing more. */
+        for (int way = 0; way < 2; way++) {
                 _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
                 _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
                 _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
                 int r;
 
-                if (way == 2)
+                if (way == 0)
                         check_eq(uapi16_manifest_writer_open(o, fd, &w, NULL), 0);
                 for (int i = 0; i < SCRATCH_DESCRIPTORS; i++)
                         walk.before[i] = fcntl(i, F_GETFD) >= 0;
                 walk.signaled = walk.stopped = 0;
                 walk.count = 0;
                 if (way == 1)
-                        r = uapi16_manifest_generate_at(o, out, "created", tree, UAPI16_ADD_NONE, &report, &e);
-                else if (way == 0)
-                        r = uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e);
-                else
-                        r = uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e);
+                        check_eq(uapi16_manifest_writer_create_at(o, out, "created", &w, NULL), 0);
+                r = uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e);
                 check_eq(setrlimit(RLIMIT_NOFILE, &limit), 0);
                 if (!walk.signaled || (!walk.stopped && r == -ENOSPC)) {
                         fprintf(stderr, "skipping the walks that fail: %s\n",
@@ -4878,7 +4877,6 @@ static void test_failed_walks(void) {
                 check_eq(r, -EMFILE);
                 check_eq(uapi16_error_kind(e), UAPI16_ERROR_IO);
                 check_eq(uapi16_error_errno(e), EMFILE);
-                check(!report);
                 for (size_t i = 0; i < walk.count; i++) {
                         check(walk.held[i] >= 0);
                         check_eq(size_of(walk.held[i]), 0);
@@ -4886,10 +4884,9 @@ static void test_failed_walks(void) {
                 }
                 check_eq(size_of(fd), 0);
                 check_eq(count_entries(tmp_fd, "failed-walks-out"), 0);
-                if (way == 2) {
-                        e = uapi16_error_free(e);
-                        check_ended(uapi16_manifest_writer_finish(w, &report, &e), &e);
-                }
+                e = uapi16_error_free(e);
+                check_ended(uapi16_manifest_writer_finish(w, &report, &e), &e);
+                check(!report);
         }
 
         check_eq(close(watch), 0);
@@ -5616,7 +5613,7 @@ static int unreadable_uuid(int tree, uint64_t left_out) {
                 return EXIT_SKIPPED;
         check(!tells_fs_uuid(tree));
         check_eq(set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FS_UUID, UAPI16_FEATURE_FAT_SERIAL)), 0);
-        check_eq(uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
+        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
         check_eq(fields_omitted_of(report), left_out);
         reader = open_reader(fd);
         check_eq(uapi16_file_object_fs_uuid(root_of(reader), &uuid), -ENODATA);
@@ -9331,7 +9328,7 @@ static void test_copies(void) {
          * files that are not, which the features say. */
         check_eq(fchmodat(tree, "a/file", 0444, 0), 0);
         check_eq(set_features(o, features), 0);
-        check_eq(uapi16_manifest_generate(o, original, tree, UAPI16_ADD_NONE, NULL, &e), 0);
+        check_eq(write_manifest(o, original, tree, UAPI16_ADD_NONE, NULL, &e), 0);
 
         reader = open_reader(original);
         check_recorded(reader, features);
@@ -9464,17 +9461,13 @@ static void test_no_order(void) {
         reader = uapi16_reader_free(reader);
 
         /* The functions that sort take no options without an order: each
-         * of the four fails for them as a call that is not valid does,
+         * of the two fails for them as a call that is not valid does,
          * makes no file, writes nothing and stores no object. */
         check_misuse(uapi16_manifest_writer_create_at(o, out, "m", &none, &e), &e, EINVAL);
         check_misuse(uapi16_manifest_writer_open(o, into, &none, &e), &e, EINVAL);
-        check_misuse(uapi16_manifest_generate_at(o, out, "m", tree, UAPI16_ADD_NONE, &report, &e), &e, EINVAL);
-        check_misuse(uapi16_manifest_generate(o, into, tree, UAPI16_ADD_NONE, &report, &e), &e, EINVAL);
         check_eq(uapi16_manifest_writer_create_at(o, out, "m", &none, NULL), -EINVAL);
         check_eq(uapi16_manifest_writer_open(o, into, &none, NULL), -EINVAL);
-        check_eq(uapi16_manifest_generate_at(o, out, "m", tree, UAPI16_ADD_NONE, NULL, NULL), -EINVAL);
-        check_eq(uapi16_manifest_generate(o, into, tree, UAPI16_ADD_NONE, NULL, NULL), -EINVAL);
-        check(!none && !report);
+        check(!none);
         check_eq(size_of(into), 0);
         check_eq(count_entries(tmp_fd, "no-order-out"), 0);
         check_eq(fstatat(out, "m", &st, 0), -1);
@@ -9511,19 +9504,15 @@ static void test_no_order(void) {
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_END);
         reader = uapi16_reader_free(reader);
 
-        /* And the four that sort work again. */
+        /* And the two that sort work again, for a walk as well. */
         check_eq(uapi16_manifest_writer_create_at(o, out, "m", &listing, &e), 0);
         check_eq(uapi16_manifest_writer_finish(listing, NULL, &e), 0);
         listing = uapi16_manifest_writer_free(listing);
         check_eq(fstatat(out, "m", &st, 0), 0);
         check_eq(uapi16_manifest_writer_open(o, into, &listing, &e), 0);
-        check_eq(uapi16_manifest_writer_finish(listing, NULL, &e), 0);
+        check_eq(uapi16_manifest_writer_add_tree(listing, tree, UAPI16_ADD_NONE, &e), 0);
+        check_eq(uapi16_manifest_writer_finish(listing, &report, &e), 0);
         listing = uapi16_manifest_writer_free(listing);
-        check(size_of(into) > 0);
-        empty(into);
-        check_eq(uapi16_manifest_generate_at(o, out, "generated", tree, UAPI16_ADD_NONE, &report, &e), 0);
-        report = uapi16_manifest_report_free(report);
-        check_eq(uapi16_manifest_generate(o, into, tree, UAPI16_ADD_NONE, &report, &e), 0);
         check_eq(files_of(report), 3);
         check(size_of(into) > 0);
         check(!e);

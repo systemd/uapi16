@@ -15,15 +15,15 @@ yet.
 ## Manifest builder
 
 - A flag that leaves out every mount point a walk doesn't cross. Without
-  `CROSS_MOUNTS`, `generate_at()` and `generate()` record a directory
-  that is a mount point as an empty directory with the attributes of the
-  mounted root, and a file or a device node that is a mount point as the
-  mount shows it. The flag leaves out all of them, directories and files
-  alike. It could be `AddFlags::DROP_LEAF_MOUNTS` and
-  `UAPI16_ADD_DROP_LEAF_MOUNTS`, or have a name such as
-  `ONE_FILE_SYSTEM`. What it means together with `CROSS_MOUNTS` is still
-  open, and so is whether it also leaves out an automount point that
-  isn't triggered, which a walk records as an empty directory.
+  `CROSS_MOUNTS`, `add_tree()` records a directory that is a mount point
+  as an empty directory with the attributes of the mounted root, and a
+  file or a device node that is a mount point as the mount shows it. The
+  flag leaves out all of them, directories and files alike. It could be
+  `AddFlags::DROP_LEAF_MOUNTS` and `UAPI16_ADD_DROP_LEAF_MOUNTS`, or
+  have a name such as `ONE_FILE_SYSTEM`. What it means together with
+  `CROSS_MOUNTS` is still open, and so is whether it also leaves out an
+  automount point that isn't triggered, which a walk records as an empty
+  directory.
 
 - Add and finish in steps, so that a caller can stop an add between
   two of them or keep each call short, as an event loop has to. The
@@ -76,10 +76,10 @@ yet.
 
 - Close the window between the check of a directory for an automount
   point and its open by name. A directory that becomes an automount
-  point in between is triggered, and `generate_at()` or `generate()`
-  fails with `TreeProblem::Changed`. Where the kernel has `O_EMPTYPATH`,
-  the handle can be reopened without a lookup, and since Linux 6.18
-  `openat2()` with `RESOLVE_NO_XDEV` doesn't trigger an automount.
+  point in between is triggered, and `add_tree()` fails with
+  `TreeProblem::Changed`. Where the kernel has `O_EMPTYPATH`, the handle
+  can be reopened without a lookup, and since Linux 6.18 `openat2()`
+  with `RESOLVE_NO_XDEV` doesn't trigger an automount.
 
 - A CI job with privileges for what the FAT job doesn't cover: block
   devices and device nodes made with mknod, the append-only and
@@ -125,6 +125,6 @@ yet.
 
 ## Maybe
 
-- Accepting `AT_FDCWD` as the directory descriptor of `create_at()` and
-  `generate_at()`, in C and as rustix's `CWD` in Rust.
+- Accepting `AT_FDCWD` as the directory descriptor of `create_at()`, in
+  C and as rustix's `CWD` in Rust.
   Today it is refused with `EBADF`, like any other negative descriptor.

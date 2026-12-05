@@ -116,8 +116,8 @@ use crate::{
 ///
 /// The features of partitions, UAPI16_FEATURE_GPT_LABEL to
 /// UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM, don't apply to a tree of
-/// files. No manifest writer is made for options that have one of them, and
-/// the generate functions refuse them. The writer of records takes them.
+/// files. No manifest writer is made for options that have one of them. The
+/// writer of records takes them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 enum uapi16_feature_t {
@@ -150,15 +150,15 @@ enum uapi16_feature_t {
     UAPI16_FEATURE_MTIME = 11,
     /// The extended attributes of the user namespace.
     ///
-    /// The generate functions open no file for its extended attributes.
-    /// Those of a file that is open anyway are read from the open file: a
-    /// directory that is walked into, a regular file whose data is hashed,
-    /// and a regular file or a directory that is opened for its inode
-    /// flags, its DOS attributes or the identity of its file system. Those
-    /// of any other file are read through /proc. Without a /proc they can't
-    /// be read, and it has to be the one of the kernel: whoever can mount
-    /// something else there can have such a file recorded with the
-    /// attributes of another one.
+    /// The walk of uapi16_manifest_writer_add_tree() opens no file for its
+    /// extended attributes. Those of a file that is open anyway are read
+    /// from the open file: a directory that is walked into, a regular file
+    /// whose data is hashed, and a regular file or a directory that is
+    /// opened for its inode flags, its DOS attributes or the identity of
+    /// its file system. Those of any other file are read through /proc.
+    /// Without a /proc they can't be read, and it has to be the one of the
+    /// kernel: whoever can mount something else there can have such a file
+    /// recorded with the attributes of another one.
     UAPI16_FEATURE_USER_XATTR = 12,
     /// The DOS attribute hidden.
     UAPI16_FEATURE_FLAG_HIDDEN = 13,
@@ -223,7 +223,7 @@ enum uapi16_order_t {
     UAPI16_ORDER_CODEPOINT = 1,
 }
 
-/// A flag of the generate functions. A set of them is a
+/// A flag of uapi16_manifest_writer_add_tree(). A set of them is a
 /// uapi16_add_flags_t.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
@@ -2900,10 +2900,9 @@ impl uapi16_manifest_options {
         Ok(())
     }
 
-    /// The options for a writer that sorts: the manifest writer and the
-    /// generate functions list the file objects in the order of the
-    /// options, and declare it. Options without an order are no options
-    /// for them.
+    /// The options for a writer that sorts: the manifest writer lists the
+    /// file objects in the order of the options, and declares it. Options
+    /// without an order are no options for it.
     fn sorted(&self) -> Result<&ManifestOptions, uapi16_error> {
         self.order.map(|_| &self.options).ok_or_else(uapi16_error::misuse)
     }
@@ -2959,43 +2958,6 @@ impl uapi16_manifest_options {
         self.process.check()?;
         let writer = self.sorted()?.open(Output::Descriptor(out))?;
         Ok(uapi16_manifest_writer::new(writer, None))
-    }
-
-    /// What uapi16_manifest_generate_at() does.
-    fn generate_at(
-        &self,
-        dir: Descriptor<'_>,
-        name: Text<'_>,
-        top: Descriptor<'_>,
-        flags: uapi16_add_flags_t,
-    ) -> Result<uapi16_manifest_report, uapi16_error> {
-        let flags = AddFlags::of_bits(flags)?;
-        let name = uapi16_manifest_options::file_name(name)?;
-        // SAFETY: the directory is dropped before this returns, and the
-        // descriptor is open for that long, as whoever made `dir` said.
-        let dir = unsafe { dir.lend(Arc::new) }?;
-        let top = top.borrow()?;
-        self.process.check()?;
-        let generated = self.sorted()?.generate_at_lent(&dir, name, top, flags);
-        let report = generated.map_err(|e| uapi16_error::from(e).of_new_file())?;
-        Ok(uapi16_manifest_report { report })
-    }
-
-    /// What uapi16_manifest_generate() does.
-    fn generate(
-        &self,
-        fd: Descriptor<'_>,
-        top: Descriptor<'_>,
-        flags: uapi16_add_flags_t,
-    ) -> Result<uapi16_manifest_report, uapi16_error> {
-        let flags = AddFlags::of_bits(flags)?;
-        // SAFETY: the file is dropped before this returns, and the
-        // descriptor is open for that long, as whoever made `fd` said.
-        let out = unsafe { fd.lend(File::from) }?;
-        let top = top.borrow()?;
-        self.process.check()?;
-        let (_, report) = self.sorted()?.generate(out, top, flags)?;
-        Ok(uapi16_manifest_report { report })
     }
 }
 
@@ -3329,8 +3291,9 @@ impl Drop for uapi16_manifest_writer {
 }
 
 /// What a manifest lists, counted per file object: a file with three names
-/// counts three times. Made by uapi16_manifest_writer_finish() and the
-/// generate functions, and freed by uapi16_manifest_report_free().
+/// counts three times. Made by uapi16_manifest_writer_end_signed_part() and
+/// uapi16_manifest_writer_finish(), and freed by
+/// uapi16_manifest_report_free().
 #[derive(Debug)]
 struct uapi16_manifest_report {
     report: ManifestReport,
@@ -5415,18 +5378,15 @@ unsafe extern "C" fn uapi16_manifest_options_set_order(
     ErrorPlace::NONE.returned(set)
 }
 
-/// Sets whether the new file of uapi16_manifest_writer_create_at() and
-/// uapi16_manifest_generate_at() is written to disk before
-/// uapi16_manifest_writer_finish() or uapi16_manifest_generate_at()
-/// returns, so that a crash after that does not lose it. It is off unless
-/// set.
+/// Sets whether the new file of uapi16_manifest_writer_create_at() is
+/// written to disk before uapi16_manifest_writer_finish() returns, so that
+/// a crash after that does not lose it. It is off unless set.
 ///
 /// The file is synced before it gets its name, so that the name never
 /// leads to a manifest that is not all on disk, and once more after it got
 /// it, with the directory it is in, so that the name is on disk as well.
-/// Nothing else is synced: uapi16_manifest_writer_open() and
-/// uapi16_manifest_generate() write to a descriptor of the caller, which
-/// the caller syncs.
+/// Nothing else is synced: uapi16_manifest_writer_open() writes to a
+/// descriptor of the caller, which the caller syncs.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_options_set_sync(options: *mut uapi16_manifest_options, sync: bool) -> c_int {
@@ -5450,123 +5410,6 @@ unsafe extern "C" fn uapi16_manifest_options_free(
     // SAFETY: by the rules of the caller `options` is NULL or options that
     // were not freed, and nothing uses them after this call.
     unsafe { uapi16_manifest_options::free(options) }
-}
-
-/// Writes the manifest of the directory `top_fd` and everything below it
-/// to a new file `name` in the directory `dir_fd`, and stores a report of
-/// what it lists in `ret_report`, unless that is NULL. It is
-/// uapi16_manifest_writer_create_at(), uapi16_manifest_writer_add_tree() of
-/// `top_fd` and uapi16_manifest_writer_finish() in one call. `name` is what
-/// uapi16_manifest_writer_create_at() takes, and `flags` is a set of
-/// uapi16_add_flag_t. The manifest is sorted, so options whose order is
-/// UAPI16_ORDER_NONE fail with -EINVAL.
-///
-/// Symbolic links are recorded and never followed. Mount points are not
-/// crossed unless UAPI16_ADD_CROSS_MOUNTS is given: one that is a
-/// directory is written as an empty directory. The walk mounts nothing: an
-/// automount point that nothing is mounted on yet is written as an empty
-/// directory with its own attributes, with any flags. There is one known
-/// limit. The walk looks at a directory before it opens it, and a
-/// directory that becomes an automount point in between has its file
-/// system mounted by that open. The walk fails with UAPI16_ERROR_CHANGED
-/// then. That takes someone who can mount in the mount namespace of the
-/// caller, or an automount unit that is started at that moment.
-///
-/// A file that changes while it is read fails with UAPI16_ERROR_CHANGED,
-/// where its size, its times or its number of links show the change.
-///
-/// Where the features record UAPI16_FEATURE_FLAG_HIDDEN,
-/// UAPI16_FEATURE_FLAG_SYSTEM or UAPI16_FEATURE_FLAG_ARCHIVE, a tree on a
-/// file system without DOS attributes fails before anything is read, unless
-/// `flags` has UAPI16_ADD_AVAILABLE_FEATURES, which drops them.
-///
-/// A regular file whose data is hashed, or that is opened for its inode
-/// flags or its DOS attributes, is opened again through its handle: with
-/// O_EMPTYPATH where the kernel has it, and through the link /proc has for
-/// the handle where it does not, which has to lead to the file. Without
-/// either, the walk fails at the file with UAPI16_ERROR_IO and ENOSYS. A
-/// directory is opened by its name, and `top_fd` as "." in itself, which
-/// takes no /proc.
-///
-/// The data of a regular file of more than 1 TiB is not hashed. Where the
-/// manifest records hashes, or hard links and the file has more than one
-/// name, the walk fails at such a file with UAPI16_ERROR_IO and EFBIG,
-/// before anything is read of it.
-///
-/// A walk of the directory the new file is in passes over what the
-/// manifest keeps there, and over the new file under its temporary name.
-/// On a file system without O_TMPFILE, such as FAT, a manifest that is
-/// created inside the tree it describes can make the walk of a large tree
-/// fail with UAPI16_ERROR_CHANGED, since the room it takes changes its own
-/// directory while the walk reads it.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_manifest_generate_at(
-    options: *const uapi16_manifest_options,
-    dir_fd: c_int,
-    name: *const c_char,
-    top_fd: c_int,
-    flags: uapi16_add_flags_t,
-    ret_report: *mut *mut uapi16_manifest_report,
-    reterr_error: *mut *mut uapi16_error,
-) -> c_int {
-    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
-    // the read and the write of a pointer that nothing else uses during the
-    // call.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
-    // SAFETY: by the rules of the caller `options` is NULL or options that
-    // nothing changes during the call.
-    let options = unsafe { options.as_ref() };
-    // SAFETY: by the rules of the caller `dir_fd` and `top_fd` are open
-    // during the call unless they are negative.
-    let (dir, top) = unsafe { (Descriptor::new(dir_fd), Descriptor::new(top_fd)) };
-    // SAFETY: by the rules of the caller `name` is NULL or a string that
-    // does not change during the call.
-    let name = unsafe { Text::new(name) };
-    let generated = match options {
-        Some(options) if reterr_error.is_clear() => options.generate_at(dir, name, top, flags),
-        _ => Err(uapi16_error::misuse()),
-    };
-    // SAFETY: by the rules of the caller `ret_report` is NULL or valid for the
-    // write of a pointer.
-    unsafe { uapi16_manifest_report::returned(generated, ret_report, reterr_error) }
-}
-
-/// Writes the manifest of the directory `top_fd` and everything below it to
-/// the descriptor `fd`, and stores a report of what it lists in `ret_report`,
-/// unless that is NULL. It is uapi16_manifest_writer_open(),
-/// uapi16_manifest_writer_add_tree() of `top_fd` and
-/// uapi16_manifest_writer_finish() in one call. `flags` is a set of
-/// uapi16_add_flag_t, and the walk is the one of
-/// uapi16_manifest_generate_at(). The manifest is sorted, so options whose
-/// order is UAPI16_ORDER_NONE fail with -EINVAL.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_manifest_generate(
-    options: *const uapi16_manifest_options,
-    fd: c_int,
-    top_fd: c_int,
-    flags: uapi16_add_flags_t,
-    ret_report: *mut *mut uapi16_manifest_report,
-    reterr_error: *mut *mut uapi16_error,
-) -> c_int {
-    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
-    // the read and the write of a pointer that nothing else uses during the
-    // call.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
-    // SAFETY: by the rules of the caller `options` is NULL or options that
-    // nothing changes during the call.
-    let options = unsafe { options.as_ref() };
-    // SAFETY: by the rules of the caller `fd` and `top_fd` are open during
-    // the call unless they are negative.
-    let (fd, top) = unsafe { (Descriptor::new(fd), Descriptor::new(top_fd)) };
-    let generated = match options {
-        Some(options) if reterr_error.is_clear() => options.generate(fd, top, flags),
-        _ => Err(uapi16_error::misuse()),
-    };
-    // SAFETY: by the rules of the caller `ret_report` is NULL or valid for the
-    // write of a pointer.
-    unsafe { uapi16_manifest_report::returned(generated, ret_report, reterr_error) }
 }
 
 /// Makes a writer for a new manifest file `name` in the directory
@@ -5735,12 +5578,51 @@ unsafe extern "C" fn uapi16_manifest_writer_add_object(
     reterr_error.returned(added)
 }
 
-/// Walks the directory `top_fd` and everything below it as the root, as
-/// uapi16_manifest_generate() does, and adds what it finds. `flags` is a set
-/// of uapi16_add_flag_t. uapi16_manifest_writer_add_object() may come before
-/// and after, and a writer takes one walk: a second one fails with -EINVAL,
-/// as does one after uapi16_manifest_writer_end_signed_part(). The writer
-/// reads `top_fd` during the call only.
+/// Walks the directory `top_fd` and everything below it as the root, and
+/// adds what it finds. `flags` is a set of uapi16_add_flag_t.
+/// uapi16_manifest_writer_add_object() may come before and after, and a
+/// writer takes one walk: a second one fails with -EINVAL, as does one after
+/// uapi16_manifest_writer_end_signed_part(). The writer reads `top_fd` during
+/// the call only.
+///
+/// Symbolic links are recorded and never followed. Mount points are not
+/// crossed unless UAPI16_ADD_CROSS_MOUNTS is given: one that is a
+/// directory is written as an empty directory. The walk mounts nothing: an
+/// automount point that nothing is mounted on yet is written as an empty
+/// directory with its own attributes, with any flags. There is one known
+/// limit. The walk looks at a directory before it opens it, and a
+/// directory that becomes an automount point in between has its file
+/// system mounted by that open. The walk fails with UAPI16_ERROR_CHANGED
+/// then. That takes someone who can mount in the mount namespace of the
+/// caller, or an automount unit that is started at that moment.
+///
+/// A file that changes while it is read fails with UAPI16_ERROR_CHANGED,
+/// where its size, its times or its number of links show the change.
+///
+/// Where the features record UAPI16_FEATURE_FLAG_HIDDEN,
+/// UAPI16_FEATURE_FLAG_SYSTEM or UAPI16_FEATURE_FLAG_ARCHIVE, a tree on a
+/// file system without DOS attributes fails before anything is read, unless
+/// `flags` has UAPI16_ADD_AVAILABLE_FEATURES, which drops them.
+///
+/// A regular file whose data is hashed, or that is opened for its inode
+/// flags or its DOS attributes, is opened again through its handle: with
+/// O_EMPTYPATH where the kernel has it, and through the link /proc has for
+/// the handle where it does not, which has to lead to the file. Without
+/// either, the walk fails at the file with UAPI16_ERROR_IO and ENOSYS. A
+/// directory is opened by its name, and `top_fd` as "." in itself, which
+/// takes no /proc.
+///
+/// The data of a regular file of more than 1 TiB is not hashed. Where the
+/// manifest records hashes, or hard links and the file has more than one
+/// name, the walk fails at such a file with UAPI16_ERROR_IO and EFBIG,
+/// before anything is read of it.
+///
+/// A walk of the directory the new file of uapi16_manifest_writer_create_at()
+/// is in passes over what the manifest keeps there, and over the new file
+/// under its temporary name. On a file system without O_TMPFILE, such as
+/// FAT, a manifest that is created inside the tree it describes can make the
+/// walk of a large tree fail with UAPI16_ERROR_CHANGED, since the room it
+/// takes changes its own directory while the walk reads it.
 ///
 /// A `top_fd` that is not a directory fails with UAPI16_ERROR_NOT_DIRECTORY
 /// before the walk, as does one whose status can't be read, and the writer
@@ -9007,6 +8889,44 @@ mod tests {
         }
     }
 
+    impl uapi16_manifest_options {
+        /// The manifest of the tree `top`, written to `fd` with the walk of
+        /// `flags`: what uapi16_manifest_writer_open(),
+        /// uapi16_manifest_writer_add_tree() and
+        /// uapi16_manifest_writer_finish() do.
+        fn write_manifest(
+            &self,
+            fd: Descriptor<'_>,
+            top: Descriptor<'_>,
+            flags: uapi16_add_flags_t,
+        ) -> Result<uapi16_manifest_report, uapi16_error> {
+            // SAFETY: the writer is dropped before this returns, and the
+            // descriptor is open for that long, as whoever made `fd` said.
+            let mut writer = unsafe { self.open(fd) }?;
+            writer.add_tree(top, flags)?;
+            writer.finish()
+        }
+
+        /// The manifest of the tree `top` in a new file `name` in the
+        /// directory `dir`, with the walk of `flags`: what
+        /// uapi16_manifest_writer_create_at(),
+        /// uapi16_manifest_writer_add_tree() and
+        /// uapi16_manifest_writer_finish() do.
+        fn create_manifest(
+            &self,
+            dir: Descriptor<'_>,
+            name: Text<'_>,
+            top: Descriptor<'_>,
+            flags: uapi16_add_flags_t,
+        ) -> Result<uapi16_manifest_report, uapi16_error> {
+            // SAFETY: the writer is dropped before this returns, and the
+            // descriptor is open for that long, as whoever made `dir` said.
+            let mut writer = unsafe { self.create_at(dir, name) }?;
+            writer.add_tree(top, flags)?;
+            writer.finish()
+        }
+    }
+
     /// The descriptor of `file` as a caller in C passes it.
     fn descriptor(file: &File) -> Descriptor<'_> {
         Descriptor(file.as_raw_fd(), PhantomData)
@@ -11128,17 +11048,17 @@ mod tests {
         };
 
         let options = uapi16_manifest_options::new();
-        let report = options.generate_at(descriptor(&dir), text(c"m"), descriptor(&top), 0);
+        let report = options.create_manifest(descriptor(&dir), text(c"m"), descriptor(&top), 0);
         let report = report.unwrap().report;
         assert_eq!((report.files(), report.directories()), (2, 2));
         let generated = fs::read(out.0.join("m")).unwrap();
         let into = tempfile(&out);
-        options.generate(descriptor(&into), descriptor(&top), 0).unwrap();
+        options.write_manifest(descriptor(&into), descriptor(&top), 0).unwrap();
         assert_eq!(read(into), generated);
-        let exists = options.generate_at(descriptor(&dir), text(c"m"), descriptor(&top), 0);
+        let exists = options.create_manifest(descriptor(&dir), text(c"m"), descriptor(&top), 0);
         let exists = exists.unwrap_err();
         assert_eq!(exists.kind, uapi16_error_kind_t::UAPI16_ERROR_EXISTS);
-        let unknown = options.generate(descriptor(&dir), descriptor(&top), 1 << 3);
+        let unknown = options.write_manifest(descriptor(&dir), descriptor(&top), 1 << 3);
         assert_eq!(unknown.unwrap_err().errno, libc::EINVAL);
         // A DOS attribute of a file system that is not FAT fails a walk,
         // unless only what the file systems provide is recorded, which
@@ -11146,12 +11066,14 @@ mod tests {
         let mut hidden = uapi16_manifest_options::new();
         hidden.set_features(Features::DEFAULT | Features::FLAG_HIDDEN).unwrap();
         let into = tempfile(&out);
-        match hidden.generate(descriptor(&into), descriptor(&top), 0) {
+        match hidden.write_manifest(descriptor(&into), descriptor(&top), 0) {
             Ok(_) => eprintln!("skipping the features dropped: the temporary directory is on FAT"),
             Err(e) => {
                 assert_eq!(e.kind, uapi16_error_kind_t::UAPI16_ERROR_UNSUPPORTED);
                 let available = uapi16_add_flag_t::UAPI16_ADD_AVAILABLE_FEATURES as u64;
-                let made = hidden.generate(descriptor(&into), descriptor(&top), available).unwrap();
+                let made = hidden
+                    .write_manifest(descriptor(&into), descriptor(&top), available)
+                    .unwrap();
                 let hidden = uapi16_feature_t::UAPI16_FEATURE_FLAG_HIDDEN as FeatureNumber;
                 let mut set = CallerSet::with_words(&[u64::MAX; UAPI16_FEATURES_WORDS]);
                 // SAFETY: the report is there, and the set is as long as its
@@ -11820,12 +11742,15 @@ mod tests {
             assert!(open(&dir));
         }
 
-        // The functions that make no object borrow for the call.
+        // A walk borrows the top of its tree for the call, and leaves it
+        // open as well.
         let top = File::open(out.0.join("sub")).unwrap();
         options
-            .generate_at(descriptor(&dir), text(c"g"), descriptor(&top), 0)
+            .create_manifest(descriptor(&dir), text(c"g"), descriptor(&top), 0)
             .unwrap();
-        options.generate(descriptor(&listing), descriptor(&top), 0).unwrap();
+        options
+            .write_manifest(descriptor(&listing), descriptor(&top), 0)
+            .unwrap();
         assert!(open(&dir) && open(&listing) && open(&top));
         // What was lent is still what it was: the manifest reads again.
         manifest.rewind().unwrap();
@@ -12602,12 +12527,6 @@ mod tests {
             refused(options.create_at(descriptor(&dir), text(c"m")).err().unwrap());
             refused(options.open(descriptor(&into)).err().unwrap());
         }
-        refused(
-            options
-                .generate_at(descriptor(&dir), text(c"m"), descriptor(&top), 0)
-                .unwrap_err(),
-        );
-        refused(options.generate(descriptor(&into), descriptor(&top), 0).unwrap_err());
         assert_eq!(into.metadata().unwrap().len(), 0);
         assert_eq!(names(), before);
 
@@ -12630,7 +12549,7 @@ mod tests {
                 Some(Problem::OutOfOrder),
             ]
         );
-        options.generate(descriptor(&into), descriptor(&top), 0).unwrap();
+        options.write_manifest(descriptor(&into), descriptor(&top), 0).unwrap();
         assert!(into.metadata().unwrap().len() > 0);
         drop(tmp);
     }

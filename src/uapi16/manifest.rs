@@ -31,11 +31,9 @@ use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD
 /// [`ManifestOptions::open`] to any [`Write`]. Both give a
 /// [`ManifestWriter`], which takes the files the manifest lists, a tree of
 /// them with [`ManifestWriter::add_tree`], and whose
-/// [`ManifestWriter::finish`] writes it. [`ManifestOptions::generate_at`] and
-/// [`ManifestOptions::generate`] do all of that for one directory. A signer
-/// ends the signed part with [`ManifestWriter::end_signed_part`] instead,
-/// and adds its signature objects to the [`SignedManifestWriter`] that
-/// gives.
+/// [`ManifestWriter::finish`] writes it. A signer ends the signed part with
+/// [`ManifestWriter::end_signed_part`] instead, and adds its signature
+/// objects to the [`SignedManifestWriter`] that gives.
 ///
 /// Every feature that systemd-manifest make records can be asked for.
 /// [`Features::USER_XATTR`] reads the extended attributes of every file but
@@ -89,9 +87,8 @@ use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD
 /// Linux 6.9, and the volume serial number of exFAT. A manifest without a
 /// root has neither. The features of partitions, such as
 /// [`Features::GPT_LABEL`], don't apply to a tree of files:
-/// [`ManifestOptions::create_at`], [`ManifestOptions::open`] and the
-/// generate functions fail with [`TreeProblem::FeatureNotForTrees`] for
-/// them.
+/// [`ManifestOptions::create_at`] and [`ManifestOptions::open`] fail with
+/// [`TreeProblem::FeatureNotForTrees`] for them.
 ///
 /// Building a manifest needs Linux 5.10 or newer.
 ///
@@ -103,9 +100,10 @@ use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD
 ///
 /// let esp = File::open("/efi")?;
 /// let out_dir = File::open("/var/lib/manifests")?;
-/// let report = ManifestOptions::new()
+/// let writer = ManifestOptions::new()
 ///     .features(Features::DEFAULT | Features::MTIME)
-///     .generate_at(out_dir.as_fd(), Path::new("esp.manifest"), &esp, AddFlags::NONE)?;
+///     .create_at(out_dir.as_fd(), Path::new("esp.manifest"))?;
+/// let (_, report) = writer.add_tree(&esp, AddFlags::NONE)?.finish()?;
 /// println!("{} files", report.files());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -152,15 +150,14 @@ impl ManifestOptions {
         self
     }
 
-    /// Whether the new file of [`ManifestOptions::create_at`] and
-    /// [`ManifestOptions::generate_at`] is written to disk before
-    /// [`ManifestWriter::finish`] returns, so that a crash after that does
-    /// not lose it. False unless set. The file is synced before it gets its
-    /// name, so that the name never leads to a manifest that is not all on
-    /// disk, and once more after it got it, with the directory it is in, so
-    /// that the name is on disk as well. Nothing else is synced, and
-    /// [`ManifestOptions::open`] and [`ManifestOptions::generate`] write to
-    /// a writer of the caller, which the caller syncs.
+    /// Whether the new file of [`ManifestOptions::create_at`] is written to
+    /// disk before [`ManifestWriter::finish`] returns, so that a crash after
+    /// that does not lose it. False unless set. The file is synced before it
+    /// gets its name, so that the name never leads to a manifest that is not
+    /// all on disk, and once more after it got it, with the directory it is
+    /// in, so that the name is on disk as well. Nothing else is synced, and
+    /// [`ManifestOptions::open`] writes to a writer of the caller, which the
+    /// caller syncs.
     pub fn sync(&mut self, sync: bool) -> &mut Self {
         self.sync = sync;
         self
@@ -183,8 +180,9 @@ impl ManifestOptions {
     /// as `dir`.
     ///
     /// This never replaces a file: where something has the name already,
-    /// this fails with an [`ErrorKind::Io`] error of EEXIST. To write over
-    /// a file, open it and use [`ManifestOptions::open`].
+    /// this fails with an [`ErrorKind::Io`] error of EEXIST. The name is
+    /// checked again when the file gets it. To write over a file, open it
+    /// and use [`ManifestOptions::open`].
     ///
     /// On FAT the new file gets the mode the mount gives every file, and
     /// it can't be larger than 4 GiB, so a manifest there holds about 2e7
@@ -224,138 +222,6 @@ impl ManifestOptions {
             new_file: None,
             tree: PhantomData,
         })
-    }
-
-    /// The manifest of the directory `top` and everything below it, with
-    /// `top` as the root, in a new file `name` in the directory `dir`: what
-    /// [`ManifestOptions::create_at`], [`ManifestWriter::add_tree`] of `top`
-    /// and [`ManifestWriter::finish`] do.
-    ///
-    /// The name is checked now, so that a name that is taken fails before
-    /// the tree is read, and again when the file gets its name.
-    ///
-    /// Where the features record [`Features::FLAG_HIDDEN`],
-    /// [`Features::FLAG_SYSTEM`] or [`Features::FLAG_ARCHIVE`], a tree on a
-    /// file system without DOS attributes fails before anything is read,
-    /// unless `flags` has [`AddFlags::AVAILABLE_FEATURES`], which drops them.
-    ///
-    /// A file below `top` is listed as what it is: a regular file, a
-    /// directory, a symbolic link, a device node, a FIFO or a socket.
-    ///
-    /// The walk does not leave the mount `top` is on unless `flags` has
-    /// [`AddFlags::CROSS_MOUNTS`]. A mount point, a bind mount as well, is
-    /// found by the mount ID statx() gives. A mount point that is a
-    /// directory and is not crossed is an empty directory with the
-    /// attributes of the mounted root. A file that is mounted over another
-    /// one is the file the mount shows, as there is nothing to walk into: a
-    /// regular file with its attributes and the hash of its data, and a
-    /// device node with its attributes and its device numbers. A btrfs
-    /// subvolume is a directory like any other. Where the walk crosses
-    /// mount points, a mount can show a directory again inside itself: a
-    /// directory that is one of the directories it is in is
-    /// [`TreeProblem::Loop`], naming the one below.
-    ///
-    /// The walk mounts nothing. An automount point that nothing is mounted
-    /// on yet, such as the mount point of a systemd automount unit that was
-    /// not used so far, is an empty directory with its own attributes,
-    /// whether mount points are crossed or not. It is not opened, so what
-    /// is read from the open file, such as an inode flag, can't be read of
-    /// it: where the features record that, it is
-    /// [`TreeProblem::FeatureUnavailable`], unless `flags` has
-    /// [`AddFlags::GRACEFUL`], which leaves it out, but for the root of the
-    /// walk, which is never left out. There is one known limit. The walk looks at a directory before it
-    /// opens it, and a directory that becomes an automount point in between
-    /// has its file system mounted by that open. The walk fails with
-    /// [`TreeProblem::Changed`] then. That takes someone who can mount in
-    /// the mount namespace of the caller, or an automount unit that is
-    /// started at that moment.
-    ///
-    /// Symbolic links are listed with their targets and never followed. A
-    /// target that can't be read is an error.
-    ///
-    /// A file with more than one name that is not a directory is identified
-    /// by its mount, its device and its inode, and its subvolume where
-    /// statx() reports one. Its names get one `inodeToken`, numbered in the
-    /// order of the manifest. Every name of it after the first is held
-    /// against the first: its type, mode, owner, device numbers, size,
-    /// modification time and birth time have to be the same, but not its
-    /// change time, and so do the hash of its data and the fields the
-    /// specification wants the names of one inode to share. A name that is
-    /// not the same is [`TreeProblem::HardlinkMismatch`]. A file reached
-    /// through a bind mount is another file than the one reached through
-    /// its source. On a file system that gives two files the same device
-    /// and inode, as NFS can for btrfs snapshots, two files that are the
-    /// same in everything held against each other are taken for one, and
-    /// two that are not are [`TreeProblem::HardlinkMismatch`]. An overlayfs
-    /// over btrfs before Linux 6.10 does that as well: it reports its own
-    /// device with the inode numbers of btrfs, which repeat from one
-    /// subvolume to the next, and no subvolume. Where the walk crosses
-    /// mount points there, a subvolume below another one is
-    /// [`TreeProblem::Loop`], since the roots of all subvolumes have the
-    /// same inode number.
-    ///
-    /// A name a manifest can't hold, one that is not UTF-8, that is too long,
-    /// or that has a control character or a noncharacter, is
-    /// [`TreeProblem::UnwritableName`], unless `flags` has
-    /// [`AddFlags::GRACEFUL`]. The names the specification reserves for the
-    /// manifest at the top of a tree, such as `Uapi16Manifest`, are passed
-    /// over.
-    ///
-    /// A file below `top` that the walk may not open, list or read, which
-    /// fails with EACCES or EPERM, is an [`Io`](ErrorKind::Io) error, unless
-    /// `flags` has [`AddFlags::GRACEFUL`], which says what it leaves out.
-    ///
-    /// A feature the options ask for and that a file system of the walk
-    /// can't provide, such as the DOS attributes of a file system that is
-    /// not FAT, is [`TreeProblem::FeatureUnavailable`], unless `flags` has
-    /// [`AddFlags::AVAILABLE_FEATURES`], which drops it from the manifest.
-    ///
-    /// A file that changes while it is read is [`TreeProblem::Changed`],
-    /// where the change shows: its size, its modification time, its change
-    /// time and how many names it has are compared before and after, and
-    /// the data of a regular file has to end at its size. A directory is
-    /// compared before each of its entries and once more at the end of its
-    /// listing, so a rename in it that moves its times stops the walk
-    /// before the next entry, and then nothing is read twice. A file that
-    /// its directory lists and that is gone when it is opened is
-    /// [`TreeProblem::Changed`] as well. [`Changed`](TreeProblem::Changed)
-    /// is a best effort. A tree that other processes change while it is
-    /// walked can also fail the walk with another error, such as an
-    /// [`Io`](ErrorKind::Io) error of ENOENT or ESTALE.
-    ///
-    /// Not every change shows in these fields. FAT keeps its times in steps
-    /// of two seconds and never updates the times of its root directory.
-    /// FAT also has no change time of its own, so a change that keeps the
-    /// size of a file and sets its modification time back doesn't show
-    /// there. On a file system without fine-grained timestamps, such as
-    /// ramfs, and on every file system before Linux 6.13, two changes
-    /// within one tick of the clock can leave the same times. A write
-    /// through a shared mapping to a page that is already dirty moves no
-    /// time at all. Such a change goes unnoticed: a file can be recorded
-    /// with the hash of data it never held as a whole, and a directory can
-    /// list a renamed file twice or not at all.
-    ///
-    /// A walk of the directory the new file is in passes over what the
-    /// manifest keeps there, and over the new file under its temporary
-    /// name. A manifest that is created inside the tree it describes can
-    /// make a large walk fail with [`TreeProblem::Changed`] there, since
-    /// the room it takes changes its own directory while the walk reads it.
-    pub fn generate_at(
-        &self,
-        dir: impl AsFd,
-        name: &Path,
-        top: impl AsFd,
-        flags: AddFlags,
-    ) -> Result<ManifestReport, Error> {
-        self.generate_at_dir(dir.as_fd(), name, top.as_fd(), flags)
-    }
-
-    /// The manifest of the directory `top` and everything below it, with
-    /// `top` as the root, written to `out`: what [`ManifestOptions::open`],
-    /// [`ManifestWriter::add_tree`] of `top`, the walk of
-    /// [`ManifestOptions::generate_at`], and [`ManifestWriter::finish`] do.
-    pub fn generate<W: Write>(&self, out: W, top: impl AsFd, flags: AddFlags) -> Result<(W, ManifestReport), Error> {
-        self.open(out)?.generate(top.as_fd(), flags)
     }
 
     /// Fails for a feature of partitions, which a tree of files does not
@@ -421,44 +287,6 @@ impl ManifestOptions {
             new_file: Some(new_file),
             tree: PhantomData,
         })
-    }
-
-    /// What [`ManifestOptions::generate_at`] does.
-    fn generate_at_dir(
-        &self,
-        dir: BorrowedFd<'_>,
-        name: &Path,
-        top: BorrowedFd<'_>,
-        flags: AddFlags,
-    ) -> Result<ManifestReport, Error> {
-        self.generate_with(NewFile::create_at, dir, name, top, flags)
-    }
-
-    /// [`ManifestOptions::generate_at`] for a caller of the C API, which
-    /// lends the library its directory `dir` for the call.
-    #[cfg(feature = "capi")]
-    pub(crate) fn generate_at_lent(
-        &self,
-        dir: &Arc<OwnedFd>,
-        name: &Path,
-        top: BorrowedFd<'_>,
-        flags: AddFlags,
-    ) -> Result<ManifestReport, Error> {
-        self.generate_with(NewFile::create_at_lent, dir, name, top, flags)
-    }
-
-    /// What [`ManifestOptions::generate_at`] does, for a directory of any
-    /// kind, as [`ManifestOptions::create_with`] takes one.
-    fn generate_with<D>(
-        &self,
-        create: impl FnOnce(D, &Path, bool) -> io::Result<(File, NewFile)>,
-        dir: D,
-        name: &Path,
-        top: BorrowedFd<'_>,
-        flags: AddFlags,
-    ) -> Result<ManifestReport, Error> {
-        let writer = self.create_with(create, dir, name)?;
-        writer.generate(top, flags).map(|(_, report)| report)
     }
 }
 
@@ -652,10 +480,117 @@ impl<W, Tree> ManifestWriter<W, Tree> {
 
 impl<W: Write> ManifestWriter<W> {
     /// The directory `top` and everything below it, with `top` as the
-    /// root: the walk of [`ManifestOptions::generate_at`], which says what
-    /// it lists and what it fails with. [`ManifestWriter::add_object`] and
-    /// [`ManifestWriter::add_root`] may come before and after, and a writer
-    /// takes one walk: this returns one that has no `add_tree()`.
+    /// root. [`ManifestWriter::add_object`] and [`ManifestWriter::add_root`]
+    /// may come before and after, and a writer takes one walk: this returns
+    /// one that has no `add_tree()`.
+    ///
+    /// Where the features record [`Features::FLAG_HIDDEN`],
+    /// [`Features::FLAG_SYSTEM`] or [`Features::FLAG_ARCHIVE`], a tree on a
+    /// file system without DOS attributes fails before anything is read,
+    /// unless `flags` has [`AddFlags::AVAILABLE_FEATURES`], which drops them.
+    ///
+    /// A file below `top` is listed as what it is: a regular file, a
+    /// directory, a symbolic link, a device node, a FIFO or a socket.
+    ///
+    /// The walk does not leave the mount `top` is on unless `flags` has
+    /// [`AddFlags::CROSS_MOUNTS`]. A mount point, a bind mount as well, is
+    /// found by the mount ID statx() gives. A mount point that is a
+    /// directory and is not crossed is an empty directory with the
+    /// attributes of the mounted root. A file that is mounted over another
+    /// one is the file the mount shows, as there is nothing to walk into: a
+    /// regular file with its attributes and the hash of its data, and a
+    /// device node with its attributes and its device numbers. A btrfs
+    /// subvolume is a directory like any other. Where the walk crosses
+    /// mount points, a mount can show a directory again inside itself: a
+    /// directory that is one of the directories it is in is
+    /// [`TreeProblem::Loop`], naming the one below.
+    ///
+    /// The walk mounts nothing. An automount point that nothing is mounted
+    /// on yet, such as the mount point of a systemd automount unit that was
+    /// not used so far, is an empty directory with its own attributes,
+    /// whether mount points are crossed or not. It is not opened, so what
+    /// is read from the open file, such as an inode flag, can't be read of
+    /// it: where the features record that, it is
+    /// [`TreeProblem::FeatureUnavailable`], unless `flags` has
+    /// [`AddFlags::GRACEFUL`], which leaves it out, but for the root of the
+    /// walk, which is never left out. There is one known limit. The walk
+    /// looks at a directory before it opens it, and a directory that
+    /// becomes an automount point in between has its file system mounted by
+    /// that open. The walk fails with [`TreeProblem::Changed`] then. That
+    /// takes someone who can mount in the mount namespace of the caller, or
+    /// an automount unit that is started at that moment.
+    ///
+    /// Symbolic links are listed with their targets and never followed. A
+    /// target that can't be read is an error.
+    ///
+    /// A file with more than one name that is not a directory is identified
+    /// by its mount, its device and its inode, and its subvolume where
+    /// statx() reports one. Its names get one `inodeToken`, numbered in the
+    /// order of the manifest. Every name of it after the first is held
+    /// against the first: its type, mode, owner, device numbers, size,
+    /// modification time and birth time have to be the same, but not its
+    /// change time, and so do the hash of its data and the fields the
+    /// specification wants the names of one inode to share. A name that is
+    /// not the same is [`TreeProblem::HardlinkMismatch`]. A file reached
+    /// through a bind mount is another file than the one reached through
+    /// its source. On a file system that gives two files the same device
+    /// and inode, as NFS can for btrfs snapshots, two files that are the
+    /// same in everything held against each other are taken for one, and
+    /// two that are not are [`TreeProblem::HardlinkMismatch`]. An overlayfs
+    /// over btrfs before Linux 6.10 does that as well: it reports its own
+    /// device with the inode numbers of btrfs, which repeat from one
+    /// subvolume to the next, and no subvolume. Where the walk crosses
+    /// mount points there, a subvolume below another one is
+    /// [`TreeProblem::Loop`], since the roots of all subvolumes have the
+    /// same inode number.
+    ///
+    /// A name a manifest can't hold, one that is not UTF-8, that is too long,
+    /// or that has a control character or a noncharacter, is
+    /// [`TreeProblem::UnwritableName`], unless `flags` has
+    /// [`AddFlags::GRACEFUL`]. The names the specification reserves for the
+    /// manifest at the top of a tree, such as `Uapi16Manifest`, are passed
+    /// over.
+    ///
+    /// A file below `top` that the walk may not open, list or read, which
+    /// fails with EACCES or EPERM, is an [`Io`](ErrorKind::Io) error, unless
+    /// `flags` has [`AddFlags::GRACEFUL`], which says what it leaves out.
+    ///
+    /// A feature the options ask for and that a file system of the walk
+    /// can't provide, such as the DOS attributes of a file system that is
+    /// not FAT, is [`TreeProblem::FeatureUnavailable`], unless `flags` has
+    /// [`AddFlags::AVAILABLE_FEATURES`], which drops it from the manifest.
+    ///
+    /// A file that changes while it is read is [`TreeProblem::Changed`],
+    /// where the change shows: its size, its modification time, its change
+    /// time and how many names it has are compared before and after, and
+    /// the data of a regular file has to end at its size. A directory is
+    /// compared before each of its entries and once more at the end of its
+    /// listing, so a rename in it that moves its times stops the walk
+    /// before the next entry, and then nothing is read twice. A file that
+    /// its directory lists and that is gone when it is opened is
+    /// [`TreeProblem::Changed`] as well. [`Changed`](TreeProblem::Changed)
+    /// is a best effort. A tree that other processes change while it is
+    /// walked can also fail the walk with another error, such as an
+    /// [`Io`](ErrorKind::Io) error of ENOENT or ESTALE.
+    ///
+    /// Not every change shows in these fields. FAT keeps its times in steps
+    /// of two seconds and never updates the times of its root directory.
+    /// FAT also has no change time of its own, so a change that keeps the
+    /// size of a file and sets its modification time back doesn't show
+    /// there. On a file system without fine-grained timestamps, such as
+    /// ramfs, and on every file system before Linux 6.13, two changes
+    /// within one tick of the clock can leave the same times. A write
+    /// through a shared mapping to a page that is already dirty moves no
+    /// time at all. Such a change goes unnoticed: a file can be recorded
+    /// with the hash of data it never held as a whole, and a directory can
+    /// list a renamed file twice or not at all.
+    ///
+    /// A walk of the directory the new file of [`ManifestOptions::create_at`]
+    /// is in passes over what the manifest keeps there, and over the new
+    /// file under its temporary name. A manifest that is created inside the
+    /// tree it describes can make a large walk fail with
+    /// [`TreeProblem::Changed`] there, since the room it takes changes its
+    /// own directory while the walk reads it.
     ///
     /// A `top` that no walk can start at fails before anything is walked:
     /// one whose status can't be read, and one that is not a directory,
@@ -702,22 +637,6 @@ impl<W: Write> ManifestWriter<W> {
             new_file,
             tree: PhantomData,
         })
-    }
-
-    /// What the generate functions do with their writer: the walk of `top`,
-    /// and [`ManifestWriter::finish`]. A writer that comes back from a walk
-    /// that never began is given up as well: nothing writes its manifest.
-    fn generate(self, top: BorrowedFd<'_>, flags: AddFlags) -> Result<(W, ManifestReport), Error> {
-        match self.add_tree(top, flags) {
-            Ok(writer) => writer.finish(),
-            Err(e) => {
-                let (error, writer) = e.into_parts();
-                if let Some(writer) = writer {
-                    writer.give_up();
-                }
-                Err(error)
-            }
-        }
     }
 }
 
@@ -1194,6 +1113,33 @@ mod tests {
         e.io_error().and_then(io::Error::raw_os_error)
     }
 
+    impl ManifestOptions {
+        /// The manifest of the directory `top`, written to `out` with the
+        /// walk of `flags`: open(), add_tree() and finish().
+        fn write_manifest<W: Write>(
+            &self,
+            out: W,
+            top: impl AsFd,
+            flags: AddFlags,
+        ) -> Result<(W, ManifestReport), Error> {
+            self.open(out)?.add_tree(top, flags)?.finish()
+        }
+
+        /// The manifest of the directory `top` in a new file `name` in the
+        /// directory `dir`, with the walk of `flags`: create_at(),
+        /// add_tree() and finish().
+        fn create_manifest(
+            &self,
+            dir: impl AsFd,
+            name: &Path,
+            top: impl AsFd,
+            flags: AddFlags,
+        ) -> Result<ManifestReport, Error> {
+            let (_, report) = self.create_at(dir, name)?.add_tree(top, flags)?.finish()?;
+            Ok(report)
+        }
+    }
+
     /// A tree with a directory, files, a hard link and a symbolic link.
     fn tree(name: &str) -> TempDir {
         let tmp = TempDir::new(name);
@@ -1232,7 +1178,7 @@ mod tests {
         let (file, report) = writer.finish().unwrap();
         let written = fs::read(out.0.join("m")).unwrap();
         let (streamed, streamed_report) = options
-            .generate(Vec::new(), open_path(&tree.0), AddFlags::NONE)
+            .write_manifest(Vec::new(), open_path(&tree.0), AddFlags::NONE)
             .unwrap();
         assert_eq!((&written, report), (&streamed, streamed_report));
         let meta = fs::metadata(out.0.join("m")).unwrap();
@@ -1242,19 +1188,6 @@ mod tests {
         let created = out.0.join("created");
         File::create(&created).unwrap();
         assert_eq!(meta.mode(), fs::metadata(&created).unwrap().mode());
-        // generate_at() is the same.
-        let report = options
-            .generate_at(
-                File::open(&out.0).unwrap(),
-                Path::new("again"),
-                open_path(&tree.0),
-                AddFlags::NONE,
-            )
-            .unwrap();
-        assert_eq!(
-            (fs::read(out.0.join("again")).unwrap(), report),
-            (written, streamed_report)
-        );
     }
 
     /// A new manifest file never replaces anything: a name that is taken
@@ -1282,19 +1215,6 @@ mod tests {
             );
             assert_eq!(e.to_string(), message);
         }
-        let generated = options.generate_at(
-            File::open(dir).unwrap(),
-            Path::new("file"),
-            open_path(&tree.0),
-            AddFlags::NONE,
-        );
-        let e = generated.unwrap_err();
-        assert_eq!(errno(&e), Some(libc::EEXIST));
-        let message = format!(
-            "the manifest file 'file': {}",
-            io::Error::from_raw_os_error(libc::EEXIST)
-        );
-        assert_eq!(e.to_string(), message);
         let writer = options.create_at(File::open(dir).unwrap(), Path::new("later")).unwrap();
         let writer = writer.add_tree(open_path(&tree.0), AddFlags::NONE).unwrap();
         fs::write(dir.join("later"), b"mine as well").unwrap();
@@ -1383,8 +1303,8 @@ mod tests {
             ("a/../../elsewhere/root.manifest", libc::EINVAL),
             (absolute.to_str().unwrap(), libc::EINVAL),
         ] {
-            let generated = options.generate_at(top(), Path::new(name), top(), AddFlags::NONE);
-            assert_eq!(errno(&generated.unwrap_err()), Some(expected), "{:?}", name);
+            let created = options.create_at(top(), Path::new(name)).map(drop);
+            assert_eq!(errno(&created.unwrap_err()), Some(expected), "{:?}", name);
         }
         assert!(names_in(&elsewhere.0).is_empty());
         assert_eq!(names_in(&tree.0), ["a", "link", "linked", "meta"]);
@@ -1425,41 +1345,36 @@ mod tests {
         let dir = Path::new(&dir);
         assert_eq!(std::env::current_dir().unwrap(), dir);
         fs::create_dir_all(dir.join("sub/deeper")).unwrap();
-        fs::create_dir(dir.join("tree")).unwrap();
-        fs::write(dir.join("tree/file"), b"hello").unwrap();
         let options = ManifestOptions::new();
         for name in ["m", "sub/m", "sub/deeper/m"] {
             let name = Path::new(name);
             let created = options.create_at(rustix::fs::CWD, name).map(drop);
-            let top = open_path(&dir.join("tree"));
-            let generated = options
-                .generate_at(rustix::fs::CWD, name, top, AddFlags::NONE)
-                .map(drop);
-            for e in [created.unwrap_err(), generated.unwrap_err()] {
-                assert_eq!(errno(&e), Some(libc::EBADF), "{:?}", name);
-                let message = format!(
-                    "the manifest file '{}': {}",
-                    name.display(),
-                    io::Error::from_raw_os_error(libc::EBADF)
-                );
-                assert_eq!(e.to_string(), message);
-            }
+            let e = created.unwrap_err();
+            assert_eq!(errno(&e), Some(libc::EBADF), "{:?}", name);
+            let message = format!(
+                "the manifest file '{}': {}",
+                name.display(),
+                io::Error::from_raw_os_error(libc::EBADF)
+            );
+            assert_eq!(e.to_string(), message);
         }
-        // The top of a walk is a descriptor as well.
-        let walked = options.generate(Vec::new(), rustix::fs::CWD, AddFlags::NONE).map(drop);
-        let sub = File::open(dir.join("sub")).unwrap();
-        let generated = options
-            .generate_at(sub, Path::new("m"), rustix::fs::CWD, AddFlags::NONE)
+        // The top of a walk is a descriptor as well, for a writer of
+        // either kind.
+        let walked = options
+            .write_manifest(Vec::new(), rustix::fs::CWD, AddFlags::NONE)
             .map(drop);
-        for e in [walked.unwrap_err(), generated.unwrap_err()] {
+        let sub = File::open(dir.join("sub")).unwrap();
+        let created = options
+            .create_manifest(sub, Path::new("m"), rustix::fs::CWD, AddFlags::NONE)
+            .map(drop);
+        for e in [walked.unwrap_err(), created.unwrap_err()] {
             assert_eq!(errno(&e), Some(libc::EBADF));
             let message = format!("the root of the tree: {}", io::Error::from_raw_os_error(libc::EBADF));
             assert_eq!(e.to_string(), message);
         }
-        assert_eq!(names_in(dir), ["sub", "tree"]);
+        assert_eq!(names_in(dir), ["sub"]);
         assert_eq!(names_in(&dir.join("sub")), ["deeper"]);
         assert!(names_in(&dir.join("sub/deeper")).is_empty());
-        assert_eq!(names_in(&dir.join("tree")), ["file"]);
     }
 
     /// The scratch files of a manifest that is created as a file are made
@@ -1517,18 +1432,20 @@ mod tests {
         let (out, tree) = (dir.join("out"), dir.join("tree"));
         let too_large = io::Error::from_raw_os_error(libc::EFBIG).to_string();
         let options = ManifestOptions::new();
-        let generated = options.generate_at(
+        let created = options.create_manifest(
             File::open(&out).unwrap(),
             Path::new("m"),
             open_path(&tree),
             AddFlags::NONE,
         );
-        let e = generated.unwrap_err();
+        let e = created.unwrap_err();
         assert_eq!(errno(&e), Some(libc::EFBIG));
         assert_eq!(e.to_string(), format!("the manifest file 'm': {}", too_large));
         assert!(names_in(&out).is_empty());
         let file = File::create(out.join("stream")).unwrap();
-        let e = options.generate(file, open_path(&tree), AddFlags::NONE).unwrap_err();
+        let e = options
+            .write_manifest(file, open_path(&tree), AddFlags::NONE)
+            .unwrap_err();
         assert_eq!(errno(&e), Some(libc::EFBIG));
         assert_eq!(e.to_string(), too_large);
     }
@@ -1686,7 +1603,7 @@ mod tests {
             }
         }
         let (out, report) = ManifestOptions::new()
-            .generate(Counted::default(), open_path(&tmp.0), AddFlags::NONE)
+            .write_manifest(Counted::default(), open_path(&tmp.0), AddFlags::NONE)
             .unwrap();
         assert_eq!(report.files(), (DIRECTORIES * FILES) as u64);
         assert!(out.data.len() > STEP_BUDGET as usize, "{}", out.data.len());
@@ -1830,7 +1747,7 @@ mod tests {
         writer.add_object(&FileObject::new(testing::name("zzz"))).unwrap();
         let (out, report) = writer.finish().unwrap();
         let (walked, walked_report) = ManifestOptions::new()
-            .generate(Vec::new(), open_path(&tree.0), AddFlags::NONE)
+            .write_manifest(Vec::new(), open_path(&tree.0), AddFlags::NONE)
             .unwrap();
         let names = |manifest: &[u8]| -> Vec<String> {
             let whole = read_whole(manifest).unwrap();
@@ -1862,24 +1779,14 @@ mod tests {
     /// for them. The error names the first of them.
     #[test]
     fn features_of_partitions() {
-        let tree = tree("manifest-gpt");
         let out = TempDir::new("manifest-gpt-out");
-        let top = || open_path(&tree.0);
         for feature in ManifestOptions::FOR_PARTITIONS {
             let mut options = ManifestOptions::new();
             options.features(Features::DEFAULT | feature);
-            let dir = || File::open(&out.0).unwrap();
+            let dir = File::open(&out.0).unwrap();
             let errors = [
-                options.create_at(dir(), Path::new("m")).map(drop).unwrap_err(),
+                options.create_at(dir, Path::new("m")).map(drop).unwrap_err(),
                 options.open(Vec::new()).map(drop).unwrap_err(),
-                options
-                    .generate_at(dir(), Path::new("m"), top(), AddFlags::NONE)
-                    .map(drop)
-                    .unwrap_err(),
-                options
-                    .generate(Vec::new(), top(), AddFlags::NONE)
-                    .map(drop)
-                    .unwrap_err(),
             ];
             for e in errors {
                 assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureNotForTrees));
@@ -1903,14 +1810,14 @@ mod tests {
         );
         let tree = tree("manifest-options");
         let (out, _) = ManifestOptions::new()
-            .generate(Vec::new(), open_path(&tree.0), AddFlags::NONE)
+            .write_manifest(Vec::new(), open_path(&tree.0), AddFlags::NONE)
             .unwrap();
         let root = read_whole(&out).unwrap().root;
         assert_eq!((root.features(), root.order()), (None, Some(Order::CodePoint)));
         let (out, _) = ManifestOptions::new()
             .features(Features::DEFAULT | Features::MTIME)
             .order(Order::CodePoint)
-            .generate(Vec::new(), open_path(&tree.0), AddFlags::NONE)
+            .write_manifest(Vec::new(), open_path(&tree.0), AddFlags::NONE)
             .unwrap();
         let root: RootObject = read_whole(&out).unwrap().root;
         assert_eq!(root.features(), Some(Features::DEFAULT | Features::MTIME));
@@ -1936,21 +1843,21 @@ mod tests {
         let mut options = ManifestOptions::new();
         options.features(Features::DEFAULT | Features::MTIME | Features::FAT_SERIAL);
         let graceful = AddFlags::GRACEFUL;
-        let (_, report) = options.generate(Vec::new(), open_path(dir), graceful).unwrap();
+        let (_, report) = options.write_manifest(Vec::new(), open_path(dir), graceful).unwrap();
         assert_eq!(
             (report.files(), report.directories(), report.others(), report.bytes()),
             (3, 2, 1, 5 + 5 + 5)
         );
         assert_eq!((report.entries_omitted(), report.fields_omitted()), (1, 1));
         let e = options
-            .generate(Vec::new(), open_path(dir), AddFlags::NONE)
+            .write_manifest(Vec::new(), open_path(dir), AddFlags::NONE)
             .unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::UnwritableName));
-        // generate_at() walks with the flags it is given as well, and a
-        // walk that fails leaves no file.
+        // The walk of a writer of a new file goes by the flags it is given
+        // as well, and a walk that fails leaves no file.
         let out = TempDir::new("manifest-report-out");
         let e = options
-            .generate_at(
+            .create_manifest(
                 File::open(&out.0).unwrap(),
                 Path::new("m"),
                 open_path(dir),
@@ -1960,7 +1867,7 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::UnwritableName));
         assert!(names_in(&out.0).is_empty());
         let in_file = options
-            .generate_at(File::open(&out.0).unwrap(), Path::new("m"), open_path(dir), graceful)
+            .create_manifest(File::open(&out.0).unwrap(), Path::new("m"), open_path(dir), graceful)
             .unwrap();
         assert_eq!(in_file, report);
         assert_eq!(names_in(&out.0), ["m"]);
@@ -2133,7 +2040,7 @@ mod tests {
     /// The checks of [`files_with_the_inode_of_the_manifest`] in `dir`.
     fn check_same_inode(dir: &Path) {
         let report = ManifestOptions::new()
-            .generate_at(File::open(dir).unwrap(), Path::new("m"), open_path(dir), AddFlags::NONE)
+            .create_manifest(File::open(dir).unwrap(), Path::new("m"), open_path(dir), AddFlags::NONE)
             .unwrap();
         // The manifest has the inode it was made with, under its name now.
         let numbers = |name: &str| {
@@ -2229,7 +2136,7 @@ mod tests {
         assert_eq!(unnamed.unwrap_err(), rustix::io::Errno::OPNOTSUPP);
         let report = ManifestOptions::new()
             .sync(true)
-            .generate_at(File::open(dir).unwrap(), Path::new("m"), open_path(dir), AddFlags::NONE)
+            .create_manifest(File::open(dir).unwrap(), Path::new("m"), open_path(dir), AddFlags::NONE)
             .unwrap();
         let names: Vec<String> = read_whole(&fs::read(dir.join("m")).unwrap())
             .unwrap()
@@ -2290,14 +2197,10 @@ mod tests {
         }
         usable.add_object(&FileObject::new(testing::name("given"))).unwrap();
         // The directory a walk starts at is opened for its listing.
-        let no_listing = ManifestOptions::new().generate(Vec::new(), &top, AddFlags::NONE);
+        let no_listing = ManifestOptions::new().write_manifest(Vec::new(), &top, AddFlags::NONE);
         let refused = [
             partitions.open(Vec::new()).map(drop),
-            partitions.generate(Vec::new(), &top, AddFlags::NONE).map(drop),
             partitions.create_at(&top, Path::new("m")).map(drop),
-            partitions
-                .generate_at(&top, Path::new("m"), &top, AddFlags::NONE)
-                .map(drop),
         ];
         drop(taken);
         let e = no_listing.unwrap_err();
@@ -2632,7 +2535,7 @@ mod tests {
             let mut options = ManifestOptions::new();
             options.features(recorded);
             let (out, report) = options
-                .generate(Vec::new(), open_path(&tree.0), AddFlags::NONE)
+                .write_manifest(Vec::new(), open_path(&tree.0), AddFlags::NONE)
                 .unwrap();
             (root_of(&out), report.fields_omitted())
         };
@@ -2693,7 +2596,9 @@ mod tests {
                 + u64::from(kind == FsKind::ExFat && serial.is_none());
             let mut options = ManifestOptions::new();
             options.features(Features::DEFAULT | Features::FS_UUID | Features::FAT_SERIAL);
-            let (out, report) = options.generate(Vec::new(), open_path(tree), AddFlags::NONE).unwrap();
+            let (out, report) = options
+                .write_manifest(Vec::new(), open_path(tree), AddFlags::NONE)
+                .unwrap();
             let root: RootObject = read_whole(&out).unwrap().root;
             assert_eq!(
                 (
@@ -2708,7 +2613,9 @@ mod tests {
             // Of the volume serial number alone nothing is left out but on
             // exFAT.
             options.features(Features::DEFAULT | Features::FAT_SERIAL);
-            let (_, report) = options.generate(Vec::new(), open_path(tree), AddFlags::NONE).unwrap();
+            let (_, report) = options
+                .write_manifest(Vec::new(), open_path(tree), AddFlags::NONE)
+                .unwrap();
             assert_eq!(
                 report.fields_omitted(),
                 u64::from(kind == FsKind::ExFat && serial.is_none()),
@@ -2722,7 +2629,7 @@ mod tests {
             let asked = Features::DEFAULT | Features::FS_UUID | Features::FAT_SERIAL;
             options.features(asked);
             let available = AddFlags::AVAILABLE_FEATURES;
-            let (out, report) = options.generate(Vec::new(), open_path(tree), available).unwrap();
+            let (out, report) = options.write_manifest(Vec::new(), open_path(tree), available).unwrap();
             let root: RootObject = read_whole(&out).unwrap().root;
             let unknown = [
                 (kind.can_have_uuid() && told.is_none(), Features::FS_UUID),
@@ -2783,7 +2690,9 @@ mod tests {
             ] {
                 let mut options = ManifestOptions::new();
                 options.features(features);
-                let (out, report) = options.generate(Vec::new(), open_path(&tree), AddFlags::NONE).unwrap();
+                let (out, report) = options
+                    .write_manifest(Vec::new(), open_path(&tree), AddFlags::NONE)
+                    .unwrap();
                 let root: RootObject = read_whole(&out).unwrap().root;
                 assert_eq!(
                     (root.file_system(), report.fields_omitted(), report.files()),
@@ -2794,7 +2703,7 @@ mod tests {
                 // That it has neither is an answer, which drops nothing
                 // where only what the file system provides is recorded.
                 let available = AddFlags::AVAILABLE_FEATURES;
-                let (out, report) = options.generate(Vec::new(), open_path(&tree), available).unwrap();
+                let (out, report) = options.write_manifest(Vec::new(), open_path(&tree), available).unwrap();
                 let root: RootObject = read_whole(&out).unwrap().root;
                 assert_eq!(
                     (report.features_dropped(), root.recorded_features(), root.file_system()),
@@ -2851,7 +2760,7 @@ mod tests {
     }
 
     /// A manifest file is not synced unless asked for, and one that is
-    /// comes out the same, from create_at() and from generate_at().
+    /// comes out the same as the manifest written to a stream.
     #[test]
     fn synced_files() {
         assert!(!ManifestOptions::new().sync);
@@ -2859,7 +2768,7 @@ mod tests {
         let tree = tree("manifest-sync");
         let out = TempDir::new("manifest-sync-out");
         let (expected, _) = ManifestOptions::new()
-            .generate(Vec::new(), open_path(&tree.0), AddFlags::NONE)
+            .write_manifest(Vec::new(), open_path(&tree.0), AddFlags::NONE)
             .unwrap();
         let mut options = ManifestOptions::new();
         options.sync(true);
@@ -2867,15 +2776,6 @@ mod tests {
         let writer = writer.add_tree(open_path(&tree.0), AddFlags::NONE).unwrap();
         writer.finish().unwrap();
         assert_eq!(fs::read(out.0.join("m")).unwrap(), expected);
-        options
-            .generate_at(
-                File::open(&out.0).unwrap(),
-                Path::new("again"),
-                open_path(&tree.0),
-                AddFlags::NONE,
-            )
-            .unwrap();
-        assert_eq!(fs::read(out.0.join("again")).unwrap(), expected);
     }
 
     /// A finish() that fails after the call that gave the file its name
@@ -2974,7 +2874,9 @@ mod tests {
         ] {
             let mut options = ManifestOptions::new();
             options.features(Features::DEFAULT | features);
-            let (out, report) = options.generate(Vec::new(), open_path(&tree), AddFlags::NONE).unwrap();
+            let (out, report) = options
+                .write_manifest(Vec::new(), open_path(&tree), AddFlags::NONE)
+                .unwrap();
             let root: RootObject = read_whole(&out).unwrap().root;
             let identity = root.file_system();
             assert_eq!(
@@ -3002,7 +2904,7 @@ mod tests {
         let mut options = ManifestOptions::new();
         options.features(features);
         let available = AddFlags::AVAILABLE_FEATURES;
-        let (out, report) = options.generate(Vec::new(), open_path(&tree), available).unwrap();
+        let (out, report) = options.write_manifest(Vec::new(), open_path(&tree), available).unwrap();
         let root: RootObject = read_whole(&out).unwrap().root;
         let dropped = if labelled { Features::NONE } else { Features::FS_LABEL };
         assert_eq!((report.features_dropped(), report.fields_omitted()), (dropped, 0));
@@ -3218,20 +3120,20 @@ mod tests {
     }
 
     /// finish() gives the scratch files of its writer back before it closes
-    /// them, which empties them, also where it fails, and so do a generate
-    /// function and an add_tree() whose walk fails, and end_signed_part(),
-    /// before the signature objects come, and where its tap fails. A finish()
-    /// that fails before the new file has its name empties it as well, and so
-    /// do a walk and a tap that fail. A writer that is dropped closes its
-    /// files as they are. A writer of open(), which has no new file, gives its
+    /// them, which empties them, also where it fails, and so do an
+    /// add_tree() whose walk fails, and end_signed_part(), before the
+    /// signature objects come, and where its tap fails. A finish() that
+    /// fails before the new file has its name empties it as well, and so do
+    /// a walk and a tap that fail. A writer that is dropped closes its files
+    /// as they are. A writer of open(), which has no new file, gives its
     /// scratch files back as one of create_at() does. It keeps them in the
     /// temporary directory, where other tests have theirs. So the test binary
     /// runs this test again in a process of its own, whose temporary directory
     /// is the directory of the test. The test has a handle of its own of each
     /// of the files, which keeps the file, and so sees what they are left
-    /// with. The writer of generate_at() is nobody's but its own, so another
-    /// thread takes the handles of its files while it walks a tree, and fails
-    /// the walk then.
+    /// with. A walk that fills them itself does that within add_tree(), so
+    /// another thread takes the handles of its files while it walks a tree,
+    /// and fails the walk then.
     #[test]
     fn gives_its_scratch_files_back() {
         /// More hard links than take the table of the hard links to disk.
@@ -3377,16 +3279,17 @@ mod tests {
             }
             let _ = fs::remove_file(dir.join("m"));
         }
-        // generate_at() has its writer to itself, so another thread takes
-        // the handles while it walks a tree. The tree has two directories.
-        // The one readdir() gives first has the files with two names, which
-        // take the table to disk, and the other one a sparse file that
-        // takes long to hash. So the scratch files hold something from
-        // then on, and the walk can't be over before the thread looked at
-        // the descriptors once. It takes its handles and only then fails
-        // the walk: with a file it puts into the tree, for a walk that is
-        // still at the files with two names and comes back to the top, and
-        // by cutting the sparse file off, for one that hashes it.
+        // A walk that fills the scratch files itself does that within
+        // add_tree(), so another thread takes the handles while it walks a
+        // tree. The tree has two directories. The one readdir() gives first
+        // has the files with two names, which take the table to disk, and
+        // the other one a sparse file that takes long to hash. So the
+        // scratch files hold something from then on, and the walk can't be
+        // over before the thread looked at the descriptors once. It takes
+        // its handles and only then fails the walk: with a file it puts
+        // into the tree, for a walk that is still at the files with two
+        // names and comes back to the top, and by cutting the sparse file
+        // off, for one that hashes it.
         let top = dir.join("tree/top");
         for half in ["a", "b"] {
             fs::create_dir_all(top.join(half)).unwrap();
@@ -3397,7 +3300,7 @@ mod tests {
         // this is skipped there.
         if let Err(e) = File::create(&brake).unwrap().set_len(BRAKE) {
             eprintln!(
-                "skipping generate_at(): the temporary directory takes no file of that size: {}",
+                "skipping the walk of add_tree(): the temporary directory takes no file of that size: {}",
                 e
             );
             return;
@@ -3423,11 +3326,15 @@ mod tests {
                 None
             });
             let (into, tree) = (File::open(dir).unwrap(), File::open(&top).unwrap());
-            let walked = ManifestOptions::new().generate_at(into, Path::new("m"), tree, AddFlags::NONE);
+            let writer = ManifestOptions::new().create_at(into, Path::new("m")).unwrap();
+            let walked = writer.add_tree(tree, AddFlags::NONE).map(drop);
             over.store(true, std::sync::atomic::Ordering::Relaxed);
             (walked, looking.join().unwrap())
         });
-        assert_eq!(walked.unwrap_err().kind(), ErrorKind::Tree(TreeProblem::Changed));
+        assert_eq!(
+            walked.unwrap_err().error().kind(),
+            ErrorKind::Tree(TreeProblem::Changed)
+        );
         // The new file and the scratch files, each as the walk left it.
         let held = held.expect("the scratch files of the walk never held anything");
         let left: Vec<u64> = held.iter().map(size).collect();
