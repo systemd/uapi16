@@ -334,7 +334,7 @@ impl ValidityWindow {
 /// of the fields of the object: a writer writes nothing of it, `==` leaves
 /// it out, and the setters of the object leave it alone, but for
 /// [`FileObject::set_name`] where the object leaves its directory.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct InheritedWindow {
     since_usec: u64,
     until_usec: Option<u64>,
@@ -874,7 +874,7 @@ macro_rules! flag_set {
 /// it, see [`InodeAttributes::read_only()`]. Only regular files and
 /// directories have DOS attributes, and the root directory has none: the
 /// root directory of FAT has no directory entry to keep them in.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct DosFlags(u8);
 
 impl DosFlags {
@@ -904,7 +904,7 @@ flag_set!(DosFlags);
 ///
 /// Only regular files and directories have them, the root directory among
 /// them.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct InodeFlags(u8);
 
 impl InodeFlags {
@@ -950,7 +950,7 @@ flag_set!(InodeFlags);
 /// which a reader filled in. Nothing is known about the others. The
 /// objects give one getter and one setter for each flag, which go through
 /// [`FlagStates::get`] and [`FlagStates::put`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FlagStates<F> {
     /// The flags the object states.
     pub(crate) stated: F,

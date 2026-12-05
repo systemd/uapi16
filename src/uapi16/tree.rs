@@ -36,7 +36,8 @@ pub(crate) struct DeviceNumber {
 
 /// Which file a status is of. Two statuses of the same identity are of the
 /// same file, reached through the same mount.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Hash))]
 pub(crate) struct Identity {
     /// The mount the file was reached through. A bind mount is a mount of
     /// its own, so a file reached through it is not the file reached

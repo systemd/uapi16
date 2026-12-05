@@ -103,7 +103,8 @@ pub(crate) struct Subject<'a> {
 }
 
 /// The size of some data and its hash, as far as they are known.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(Default, PartialEq, Eq))]
 pub(crate) struct SizeAndHash {
     pub(crate) size: Option<u64>,
     pub(crate) sha256: Option<Sha256>,
@@ -111,7 +112,7 @@ pub(crate) struct SizeAndHash {
 
 /// What a contents object says of its data, as it is stored and as it is
 /// once decoded, with what follows from its fields.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct ContentsData {
     /// The data as it is stored, in its encoding.
     pub(crate) encoded: SizeAndHash,
@@ -121,19 +122,12 @@ pub(crate) struct ContentsData {
 
 impl<'a> Subject<'a> {
     /// The file object `object` of the record with the number
-    /// `record_number`, or of a record whose number is not known, as one
-    /// of a writer behind a signed part that it did not write.
+    /// `record_number`. For None, it is one that is in no manifest yet, or
+    /// one of a record whose number is not known, as one of a writer behind
+    /// a signed part that it did not write.
     pub(crate) fn new(object: &'a FileObject, record_number: impl Into<Option<u64>>) -> Subject<'a> {
         Subject {
             record_number: record_number.into(),
-            name: (!object.name().is_root()).then_some(object.name().as_str()),
-        }
-    }
-
-    /// The file object `object`, which is in no manifest yet.
-    pub(crate) fn unwritten(object: &'a FileObject) -> Subject<'a> {
-        Subject {
-            record_number: None,
             name: (!object.name().is_root()).then_some(object.name().as_str()),
         }
     }
@@ -311,7 +305,7 @@ struct Draft {
 /// entry: missing ones imply a file of its name, and these imply none. A
 /// directory can, where they say what missing ones do. A writer writes
 /// neither, and the objects it is given have none.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Vacant {
     inode_token: bool,
     contents: bool,

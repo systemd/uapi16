@@ -225,7 +225,7 @@ enum uapi16_order_t {
 
 /// A flag of uapi16_manifest_writer_add_tree(). A set of them is a
 /// uapi16_add_flags_t.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 #[repr(u64)]
 enum uapi16_add_flag_t {
     /// No flag.
@@ -415,7 +415,7 @@ enum uapi16_read_only_t {
 /// Where one name comes to another in the code point order, as
 /// uapi16_name_compare() returns it. This is the one signed enum: its
 /// numbers are those a comparison function of qsort() returns.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 #[repr(i64)]
 enum uapi16_name_order_t {
     /// The first name comes before the second.
@@ -452,7 +452,7 @@ enum uapi16_read_t {
 
 /// Where a source has its data, see uapi16_source_t. Enums only grow, so
 /// a switch over one needs a default case.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 #[repr(u64)]
 enum uapi16_source_kind_t {
     /// A file below the directory of the manifest.
@@ -464,7 +464,7 @@ enum uapi16_source_kind_t {
 }
 
 /// A flag of uapi16_source_t.flags.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 #[repr(u64)]
 enum uapi16_source_flag_t {
     /// No contents object: the source a regular file without any has, the
@@ -481,7 +481,7 @@ enum uapi16_source_flag_t {
 
 /// A bit of uapi16_source_t.mask: a field the library filled in. A field
 /// without a bit is always filled in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 #[repr(u64)]
 enum uapi16_source_has_t {
     /// `file`.
@@ -561,7 +561,7 @@ enum uapi16_refused_t {
 // Only C names them: the library passes a set on as Accept, see the
 // assertion below, which rustc 1.85 does not count as a use.
 #[allow(dead_code)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 #[repr(u64)]
 enum uapi16_accept_flag_t {
     /// Sources that are files below the directory of the manifest.
@@ -603,7 +603,7 @@ enum uapi16_accept_flag_t {
 /// A flag of uapi16_gpt_flags_t that a field of a file object stands for,
 /// as the Discoverable Partitions Specification defines it for its
 /// partition types.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 #[repr(u64)]
 enum uapi16_gpt_flag_t {
     /// gptFlagGrowFileSystem.
@@ -3088,10 +3088,10 @@ enum WriterStage {
     /// It took the walk, see uapi16_manifest_writer_add_tree(), and takes
     /// adds.
     Walked(ManifestWriter<Output, WithTree>),
-    /// Its signed part is written, with the report that came with it, see
+    /// Its signed part is written, see
     /// uapi16_manifest_writer_end_signed_part(), and it takes signature
     /// objects.
-    Signed(SignedManifestWriter<Output>, ManifestReport),
+    Signed(SignedManifestWriter<Output>),
 }
 
 impl WriterStage {
@@ -3100,7 +3100,7 @@ impl WriterStage {
         match self {
             WriterStage::Adding(writer) => Ok(writer.add_object(object)?),
             WriterStage::Walked(writer) => Ok(writer.add_object(object)?),
-            WriterStage::Signed(..) => Err(uapi16_error::misuse()),
+            WriterStage::Signed(_) => Err(uapi16_error::misuse()),
         }
     }
 
@@ -3110,19 +3110,18 @@ impl WriterStage {
         let added = match self {
             WriterStage::Adding(writer) => writer.add_root(root),
             WriterStage::Walked(writer) => writer.add_root(root),
-            WriterStage::Signed(..) => return Err(uapi16_error::misuse()),
+            WriterStage::Signed(_) => return Err(uapi16_error::misuse()),
         };
         added.map_err(|e| uapi16_error::from(e).of_root())
     }
 
     /// [`ManifestWriter::end_signed_part`] with the callback `tap`: the
-    /// writer of [`WriterStage::Signed`] and its report. A signed part that
-    /// is written is not written again.
+    /// writer of [`WriterStage::Signed`] and its report.
     fn end_signed_part(self, tap: &mut SignedPartFn) -> Result<(SignedManifestWriter<Output>, ManifestReport), Error> {
         match self {
             WriterStage::Adding(writer) => writer.end_signed_part(tap),
             WriterStage::Walked(writer) => writer.end_signed_part(tap),
-            WriterStage::Signed(writer, report) => Ok((writer, report)),
+            WriterStage::Signed(_) => unreachable!("a writer ends its signed part once"),
         }
     }
 
@@ -3130,7 +3129,7 @@ impl WriterStage {
     /// signed part is written.
     fn add_signature(&mut self, signature: &SignatureObject) -> Result<(), uapi16_error> {
         match self {
-            WriterStage::Signed(writer, _) => Ok(writer.add_signature(signature)?),
+            WriterStage::Signed(writer) => Ok(writer.add_signature(signature)?),
             WriterStage::Adding(_) | WriterStage::Walked(_) => Err(uapi16_error::misuse()),
         }
     }
@@ -3143,7 +3142,7 @@ impl WriterStage {
         let finished = match self {
             WriterStage::Adding(writer) => writer.finish(),
             WriterStage::Walked(writer) => writer.finish(),
-            WriterStage::Signed(writer, _) => writer.finish(),
+            WriterStage::Signed(writer) => writer.finish(),
         };
         Ok(finished?.1)
     }
@@ -3153,7 +3152,7 @@ impl WriterStage {
         match self {
             WriterStage::Adding(writer) => writer.abandon(),
             WriterStage::Walked(writer) => writer.abandon(),
-            WriterStage::Signed(writer, _) => writer.abandon(),
+            WriterStage::Signed(writer) => writer.abandon(),
         }
     }
 }
@@ -3233,7 +3232,7 @@ impl uapi16_manifest_writer {
         }
         match self.writer.take()?.end_signed_part(&mut tap) {
             Ok((writer, report)) => {
-                self.writer = Finishing::Open(WriterStage::Signed(writer, report));
+                self.writer = Finishing::Open(WriterStage::Signed(writer));
                 self.signed_part = Some(Ok(report));
                 Ok(uapi16_manifest_report { report })
             }
@@ -3777,10 +3776,10 @@ impl uapi16_file_object {
     /// says of such a record, which `rule` ends, and names the record and
     /// the object as the errors of a writer of Rust do.
     fn not_permitted(&self, field: Field, record: Option<u64>, rule: &str) -> uapi16_error {
-        let subject = match record {
-            _ if self.is_root() => Subject::root(),
-            Some(record) => Subject::new(&self.object, record),
-            None => Subject::unwritten(&self.object),
+        let subject = if self.is_root() {
+            Subject::root()
+        } else {
+            Subject::new(&self.object, record)
         };
         let message = format!("{}: '{}' {}", subject, field, rule);
         let error = Error::manifest(Problem::FieldNotPermitted, message)
