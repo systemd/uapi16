@@ -74,7 +74,6 @@ global:
         uapi16_file_object_set_fs_uuid;
         uapi16_file_object_fs_uuid;
         uapi16_file_object_fat_serial;
-        uapi16_file_object_has_stated_feature;
         uapi16_file_object_stated_features;
         uapi16_file_object_retain_features;
         uapi16_file_object_check_validity;

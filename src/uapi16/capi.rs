@@ -1489,12 +1489,6 @@ impl uapi16_feature_t {
         (place < uapi16_feature_t::ALL.len()).then_some(place)
     }
 
-    /// The feature Rust has for the number `feature`. None for
-    /// UAPI16_FEATURE_NONE and for a number that is no feature.
-    fn rust_of(feature: FeatureNumber) -> Option<Features> {
-        uapi16_feature_t::place_of(feature).and_then(|place| uapi16_feature_t::ALL[place].rust())
-    }
-
     /// The name the specification has for the feature with the number
     /// `feature`, as C takes it. None for a number that is not one feature.
     fn name_of(feature: FeatureNumber) -> Option<&'static CStr> {
@@ -1549,14 +1543,6 @@ const _: () = {
     assert!(all.contains(Features::ALL) && Features::ALL.contains(all));
     assert!(size_of::<uapi16_feature_t>() == size_of::<FeatureNumber>());
 };
-
-impl Features {
-    /// Whether the set has the feature with the number `feature` of C. It
-    /// has none for a number that is no feature.
-    fn has_number(self, feature: FeatureNumber) -> bool {
-        uapi16_feature_t::rust_of(feature).is_some_and(|rust| self.contains(rust))
-    }
-}
 
 impl uapi16_name_problem_t {
     /// The number C has for `problem`. A name with more than one component
@@ -4627,17 +4613,16 @@ impl uapi16_file_object {
         self.change_validity(|window| window.set_state(state))
     }
 
-    /// What uapi16_file_object_has_stated_feature() says and
-    /// uapi16_file_object_stated_features() stores: the features of the
-    /// fields of a file object, which it keeps as a set, and of those only
-    /// the root has. A root file object knows the features of the
+    /// What uapi16_file_object_stated_features() stores: the features of
+    /// the fields of a file object, which it keeps as a set, and of those
+    /// only the root has. A root file object knows the features of the
     /// second. It gets them without what is in them, and gets no inode
     /// attributes, which the file object counts itself: a field that is
-    /// there states its feature, whatever it holds. So the two getters
-    /// copy neither the extended attributes nor the label of an object,
-    /// however large they are. An object without any field that only the
-    /// root has states no feature of one, and no root is asked: that is
-    /// every file object of a manifest but one.
+    /// there states its feature, whatever it holds. So the getter copies
+    /// neither the extended attributes nor the label of an object, however
+    /// large they are. An object without any field that only the root has
+    /// states no feature of one, and no root is asked: that is every file
+    /// object of a manifest but one.
     fn stated_features(&self) -> Features {
         if self.only_the_root_has().is_none() {
             return self.object.stated_features();
@@ -8009,23 +7994,9 @@ unsafe extern "C" fn uapi16_file_object_order(object: *const uapi16_file_object,
     }
 }
 
-/// Whether the object has the fields of the feature `feature`. A manifest
-/// records every such feature, or the object is not one of its file objects.
-/// What a reader filled in does not count. false for a number that is no
-/// feature, and for NULL.
-#[no_mangle]
-unsafe extern "C" fn uapi16_file_object_has_stated_feature(
-    object: *const uapi16_file_object,
-    feature: FeatureNumber,
-) -> bool {
-    // SAFETY: by the rules of the caller `object` is NULL or an object that
-    // nothing changes during the call.
-    let object = unsafe { object.as_ref() };
-    object.is_some_and(|object| object.stated_features().has_number(feature))
-}
-
-/// Stores the features whose fields the object has in `ret_stated_features`,
-/// as uapi16_file_object_has_stated_feature() counts them.
+/// Stores the features whose fields the object has in `ret_stated_features`.
+/// A manifest records every such feature, or the object is not one of its
+/// file objects. What a reader filled in does not count.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_stated_features(
@@ -9283,6 +9254,23 @@ mod tests {
             // SAFETY: a getter that returns 0 stored a `T`.
             0 => Ok(unsafe { value.assume_init() }),
             r => Err(-r),
+        }
+    }
+
+    /// Whether the object `o` points to has the fields of the feature
+    /// `feature`: what uapi16_file_object_stated_features() stores for it
+    /// has the feature.
+    ///
+    /// # Safety
+    ///
+    /// `o` is an object of the C API that nothing changes during the call.
+    unsafe fn states(o: *const uapi16_file_object, feature: FeatureNumber) -> bool {
+        let mut stated = CallerSet::of(2, &[]);
+        // SAFETY: `o` is as the caller says, and `stated` is a set of a
+        // caller.
+        unsafe {
+            assert_eq!(uapi16_file_object_stated_features(o, stated.as_mut_ptr()), 0);
+            uapi16_features_has(stated.as_ptr(), feature)
         }
     }
 
@@ -12744,7 +12732,6 @@ mod tests {
                 let mut stated = CallerSet::of(3, &[1, 129]);
                 assert_eq!(uapi16_file_object_stated_features(root, stated.as_mut_ptr()), 0);
                 assert_eq!(stated, CallerSet::of(3, &[LABEL]));
-                assert!(uapi16_file_object_has_stated_feature(root, LABEL));
                 let mut recorded = CallerSet::with_words(&[u64::MAX; 3]);
                 assert_eq!(uapi16_file_object_features(root, recorded.as_mut_ptr()), 0);
                 assert_eq!(
@@ -13313,7 +13300,6 @@ mod tests {
             assert_eq!(uapi16_file_object_inode_token(ptr::null(), &mut token), -libc::EINVAL);
             assert_eq!(got(uapi16_file_object_name, ptr::null()), Err(libc::EINVAL));
             assert_eq!(uapi16_file_object_name(o, ptr::null_mut()), -libc::EINVAL);
-            assert!(!uapi16_file_object_has_stated_feature(ptr::null(), 1));
 
             assert!(uapi16_file_object_free(o).is_null());
 
@@ -14040,7 +14026,7 @@ mod tests {
         unsafe {
             let mut o: *mut uapi16_file_object = ptr::null_mut();
             assert_eq!(uapi16_file_object_new(c"esp".as_ptr(), &mut o, ptr::null_mut()), 0);
-            let stated = |o| partitions.map(|feature| uapi16_file_object_has_stated_feature(o, feature));
+            let stated = |o| partitions.map(|feature| states(o, feature));
             let label = |o| got(uapi16_file_object_gpt_label, o).map(|label| CStr::from_ptr(label));
             let uuid_of = |get, o| got(get, o).map(|uuid: uapi16_uuid_t| uuid.bytes);
             let gpt_uuid = |o| uuid_of(uapi16_file_object_gpt_uuid, o);
@@ -14081,7 +14067,7 @@ mod tests {
             assert_eq!(named(o), Ok(flags(no_auto | grow, no_auto)));
             assert_eq!(stated(o), [true; 6]);
             let disk_uuid = UAPI16_FEATURE_GPT_DISK_UUID as FeatureNumber;
-            assert!(!uapi16_file_object_has_stated_feature(o, disk_uuid));
+            assert!(!states(o, disk_uuid));
 
             // The label stays where it is until it is set again, and the
             // setter takes the label of its own object.
@@ -14201,7 +14187,7 @@ mod tests {
             assert_eq!(uapi16_file_object_set_gpt_disk_uuid(o, &uuid(9)), 0);
             assert_eq!(uapi16_file_object_gpt_disk_uuid(o, &mut disk), 0);
             assert_eq!(disk.bytes, [9; UAPI16_UUID_SIZE]);
-            assert!(uapi16_file_object_has_stated_feature(o, disk_uuid));
+            assert!(states(o, disk_uuid));
             assert_eq!(
                 uapi16_file_object_set_gpt_disk_uuid(ptr::null_mut(), &uuid(9)),
                 -libc::EINVAL

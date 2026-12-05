@@ -96,10 +96,8 @@
  *   an object from two threads at once is.
  *
  * - After fork(), the child can't use the objects of its parent: a
- *   function that can fail fails with -ECHILD there, and one that can't,
- *   such as uapi16_file_object_has_stated_feature(), answers as in the
- *   parent. Reports and errors are the exception: the child reads them as
- *   the parent does.
+ *   function that can fail fails with -ECHILD there. Reports and errors
+ *   are the exception: the child reads them as the parent does.
  *
  * - The library installs no signal handlers and changes no signal masks.
  *   A system call that a signal interrupts is made again. SIGPIPE behaves
@@ -3158,17 +3156,9 @@ int uapi16_file_object_order(const uapi16_file_object *object,
                              uapi16_order_t *ret_order);
 
 /**
- * Whether the object has the fields of the feature `feature`. A manifest
- * records every such feature, or the object is not one of its file objects.
- * What a reader filled in does not count. false for a number that is no
- * feature, and for NULL.
- */
-bool uapi16_file_object_has_stated_feature(const uapi16_file_object *object,
-                                           uapi16_feature_t feature);
-
-/**
- * Stores the features whose fields the object has in `ret_stated_features`,
- * as uapi16_file_object_has_stated_feature() counts them.
+ * Stores the features whose fields the object has in `ret_stated_features`.
+ * A manifest records every such feature, or the object is not one of its
+ * file objects. What a reader filled in does not count.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_stated_features(const uapi16_file_object *object,

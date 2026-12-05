@@ -126,10 +126,8 @@ after_includes = '''
  *   an object from two threads at once is.
  *
  * - After fork(), the child can't use the objects of its parent: a
- *   function that can fail fails with -ECHILD there, and one that can't,
- *   such as uapi16_file_object_has_stated_feature(), answers as in the
- *   parent. Reports and errors are the exception: the child reads them as
- *   the parent does.
+ *   function that can fail fails with -ECHILD there. Reports and errors
+ *   are the exception: the child reads them as the parent does.
  *
  * - The library installs no signal handlers and changes no signal masks.
  *   A system call that a signal interrupts is made again. SIGPIPE behaves

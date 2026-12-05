@@ -609,8 +609,6 @@ static void check_recorded(const uapi16_file_object *root, uapi16_features_t exp
 static void check_stated(const uapi16_file_object *o, uapi16_features_t expected) {
         uapi16_features_t got = FEATURES(NO_FEATURE);
 
-        for (uapi16_feature_t feature = UAPI16_FEATURE_NONE; feature < FEATURES_MAX; feature++)
-                check_eq(uapi16_file_object_has_stated_feature(o, feature), uapi16_features_has(&expected, feature));
         if (!o) {
                 check_eq(uapi16_file_object_stated_features(o, &got), -EINVAL);
                 return;
@@ -618,6 +616,17 @@ static void check_stated(const uapi16_file_object *o, uapi16_features_t expected
         check_eq(uapi16_file_object_stated_features(o, &got), 0);
         check_same_features(got, expected);
         check_eq(got.size, sizeof(got));
+        for (uapi16_feature_t feature = UAPI16_FEATURE_NONE; feature < FEATURES_MAX; feature++)
+                check_eq(uapi16_features_has(&got, feature), uapi16_features_has(&expected, feature));
+}
+
+/* Whether the object `o` has the fields of the feature `feature`: what
+ * uapi16_file_object_stated_features() stores for it has the feature. */
+static bool states(const uapi16_file_object *o, uapi16_feature_t feature) {
+        uapi16_features_t stated = UAPI16_FEATURES_EMPTY;
+
+        check_eq(uapi16_file_object_stated_features(o, &stated), 0);
+        return uapi16_features_has(&stated, feature);
 }
 
 /* Checks that the objects `a` and `b` have the fields of the same
@@ -1623,7 +1632,7 @@ static void test_walk_xattrs(void) {
         check_eq(user_xattr_of(with, 2, &name, &value, &size), 0);
         check_str(name, "text");
         check_same(value, size, "a value", 7);
-        check(uapi16_file_object_has_stated_feature(with, UAPI16_FEATURE_USER_XATTR));
+        check(states(with, UAPI16_FEATURE_USER_XATTR));
 
         /* The file without any lists none, which the manifest says by its
          * feature: the object has no field for it. */
@@ -1631,7 +1640,7 @@ static void test_walk_xattrs(void) {
         count = 77;
         check_eq(uapi16_file_object_user_xattrs(without, &count), 0);
         check_eq(count, 0);
-        check(!uapi16_file_object_has_stated_feature(without, UAPI16_FEATURE_USER_XATTR));
+        check(!states(without, UAPI16_FEATURE_USER_XATTR));
         check_ends(reader);
         check(!e);
 }
@@ -4089,8 +4098,7 @@ static void check_child(const struct forked *p) {
         check(!text && small == 77 && read_only == 77);
         check(!value && size == 77 && !root && order == 77);
 
-        /* What can't fail gives what the object has, as in the parent. */
-        check(uapi16_file_object_has_stated_feature(p->file, UAPI16_FEATURE_MODE));
+        /* What needs no object works as in the parent. */
         check_eq(uapi16_name_compare("a/x", "a-b"), UAPI16_NAME_BEFORE);
         check_str(uapi16_feature_name(UAPI16_FEATURE_MODE), "mode");
         check_eq(uapi16_feature_from_name("mode"), UAPI16_FEATURE_MODE);
@@ -6095,7 +6103,7 @@ static void *read_shared(void *argument) {
                 check_eq(read_only_of(shared->file), UAPI16_READ_ONLY_NO);
                 check(first_source(shared->file, SOURCE_KINDS, &source));
                 check_str(source.file, "dir/file");
-                check(uapi16_file_object_has_stated_feature(shared->file, UAPI16_FEATURE_USER_XATTR));
+                check(states(shared->file, UAPI16_FEATURE_USER_XATTR));
                 check_eq(uapi16_file_object_check_validity(shared->file, 0, NULL), 0);
 
                 check_eq(files_of(shared->report), 1);
@@ -6838,7 +6846,7 @@ static void test_file_objects(void) {
         check_eq(uapi16_file_object_set_symlink_target(o, NULL, 1), 0);
         check(!symlink_target_of(o, &size));
         check_eq(source_kind_of(o), NO_SOURCE);
-        check(!uapi16_file_object_has_stated_feature(o, UAPI16_FEATURE_SYMLINK));
+        check(!states(o, UAPI16_FEATURE_SYMLINK));
         check_eq(uapi16_file_object_set_symlink_target(o, NULL, 0), 0);
         check(!symlink_target_of(o, &size));
         check_eq(uapi16_file_object_set_symlink_target(o, unreadable(), 0), 0);
@@ -8533,7 +8541,7 @@ static void test_partitions(void) {
         check_gpt(a, &esp);
         check_eq(uapi16_file_object_set_gpt_label(a, ""), 0);
         check_str(GOT(const char *, uapi16_file_object_gpt_label, a, NULL), "");
-        check(uapi16_file_object_has_stated_feature(a, UAPI16_FEATURE_GPT_LABEL));
+        check(states(a, UAPI16_FEATURE_GPT_LABEL));
         check_eq(uapi16_file_object_set_gpt_label(a, "esp"), 0);
 
         /* A setter changes its own fields and no others: gptFlags and the
@@ -8927,7 +8935,7 @@ static void test_handed_back_partitions(void) {
          * manifest that does not record gptFlagGrowFileSystem refuses it. */
         named.set |= UAPI16_GPT_FLAG_NO_AUTO;
         check_eq(uapi16_file_object_set_gpt_named_flags(a, named), 0);
-        check(uapi16_file_object_has_stated_feature(a, UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM));
+        check(states(a, UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM));
         check_stated(a, FEATURES(UAPI16_FEATURE_GPT_FLAG_NO_AUTO, UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM));
         check_eq(uapi16_writer_begin(refused_to, root, NULL, NULL, &w, &e), 0);
         r = uapi16_writer_file(w, a, &e);
@@ -9700,11 +9708,11 @@ static void test_copies(void) {
                 check_eq(r, UAPI16_READ_FILE);
                 if (strcmp(name_of(file), "a/file") == 0) {
                         check_eq(read_only_of(file), UAPI16_READ_ONLY_YES);
-                        check(uapi16_file_object_has_stated_feature(file, UAPI16_FEATURE_READ_ONLY));
+                        check(states(file, UAPI16_FEATURE_READ_ONLY));
                         read_only = true;
                 } else {
                         check_eq(read_only_of(file), UAPI16_READ_ONLY_NO);
-                        check(!uapi16_file_object_has_stated_feature(file, UAPI16_FEATURE_READ_ONLY));
+                        check(!states(file, UAPI16_FEATURE_READ_ONLY));
                 }
                 check_eq(uapi16_writer_file(w, file, &e), 0);
                 files++;
@@ -11386,7 +11394,7 @@ static void test_refilled_objects(void) {
         bytes = literal_of(full, &size);
         check_same(bytes, size, "target", 6);
         check_eq(uapi16_file_object_sha256(full, &hash), 0);
-        check(uapi16_file_object_has_stated_feature(full, UAPI16_FEATURE_SHA256));
+        check(states(full, UAPI16_FEATURE_SHA256));
         first = full;
         reader = open_reader(bare);
         check_eq(uapi16_reader_next(reader, &full, &e), UAPI16_READ_FILE);
