@@ -861,7 +861,7 @@ mod tests {
         }
         // The root has inode flags as well.
         let mut root = RootObject {
-            features: Some(all),
+            features: all,
             ..RootObject::default()
         };
         let mut opened = None;
@@ -1070,7 +1070,7 @@ mod tests {
         assert_eq!(read_attributes(c"named"), attributes(&[]));
         // A writer takes the object, and writes its attributes.
         let root = RootObject {
-            features: Some(features),
+            features,
             ..RootObject::default()
         };
         let (file, _, _) = read(features, &top, c"file").unwrap();
@@ -1524,7 +1524,7 @@ mod tests {
         }
         let (object, _, _) = read(both, &top, c"file").unwrap();
         let root = RootObject {
-            features: Some(both),
+            features: both,
             ..RootObject::default()
         };
         written(&root, |writer| writer.file(&object).unwrap());

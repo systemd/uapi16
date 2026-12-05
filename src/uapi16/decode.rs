@@ -418,7 +418,7 @@ impl Draft {
             file_system: self.file_system,
             gpt_disk_uuid: self.gpt_disk_uuid,
             order: self.order,
-            features: self.features,
+            features: self.features.unwrap_or(Features::DEFAULT),
             validity: self.object.validity(),
         }
     }
@@ -2245,7 +2245,9 @@ impl SignatureMembers<'_> {
 mod tests {
     use super::*;
     use crate::error::ErrorKind;
-    use crate::testing::{read_whole, sequence, EMPTY, HELLO, MAX_NESTING, ROOT, SIGNATURE, TRAILER, WORLD};
+    use crate::testing::{
+        read_whole, sequence, unordered_root, EMPTY, HELLO, MAX_NESTING, ROOT, SIGNATURE, TRAILER, WORLD,
+    };
     use crate::{FilePathBuf, NameProblem};
 
     /// The file object of `record`, the record after the root file object.
@@ -2364,7 +2366,7 @@ mod tests {
         // Saying that it has no name or that it is a directory says
         // nothing.
         let root = r#"{"mediaType":"application/vnd.uapi.16.manifest","type":"dir","name":null}"#;
-        assert_eq!(RecordDecoder::root(root).unwrap(), RootObject::default());
+        assert_eq!(RecordDecoder::root(root).unwrap(), unordered_root());
     }
 
     /// The root file object has none of the fields only the other file
@@ -2422,7 +2424,7 @@ mod tests {
         }
         // Null is no value.
         let nulls = root(r#""contents":null,"size":null,"inodeToken":null,"flagHidden":null,"gptLabel":null"#);
-        assert_eq!(RecordDecoder::root(&nulls).unwrap(), RootObject::default());
+        assert_eq!(RecordDecoder::root(&nulls).unwrap(), unordered_root());
         // A name and a type that is not a directory have errors of their
         // own, and readOnly has to agree with mode on the root too.
         for (member, problem) in [
@@ -3090,7 +3092,7 @@ mod tests {
         assert_eq!(identity.label.as_deref(), Some("ESP"));
         assert_eq!(root.order, Some(Order::CodePoint));
         // A feature the specification does not have is passed over.
-        assert_eq!(root.features, Some(Features::FLAG_IMMUTABLE | Features::SIZE));
+        assert_eq!(root.features, Features::FLAG_IMMUTABLE | Features::SIZE);
         // An order the specification does not have is none.
         let root = RecordDecoder::root(r#"{"mediaType":"application/vnd.uapi.16.manifest","order":"later"}"#).unwrap();
         assert_eq!(root.order, None);
@@ -4028,16 +4030,10 @@ mod tests {
         }
         // Every problem a manifest can have is among them, but those of
         // bytes that are not UTF-8, that come before the first record
-        // separator or that make a record too large, and the one of an
-        // order a consumer requires, which error.rs's problem_names test
-        // pins. A NUL byte in a record is a NUL character in the string a
-        // vector gives the record in.
-        let elsewhere = [
-            Problem::NotUtf8,
-            Problem::NoRecordSeparator,
-            Problem::RecordTooLarge,
-            Problem::NoOrder,
-        ];
+        // separator or that make a record too large, which error.rs's
+        // problem_names test pins. A NUL byte in a record is a NUL
+        // character in the string a vector gives the record in.
+        let elsewhere = [Problem::NotUtf8, Problem::NoRecordSeparator, Problem::RecordTooLarge];
         for problem in Problem::ALL
             .iter()
             .copied()

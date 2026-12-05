@@ -175,8 +175,7 @@ static int build(uapi16_writer *writer, int dir_fd, const char *name,
 int main(int argc, char *argv[]) {
         static const uapi16_features_t features =
                 UAPI16_FEATURES_SET(UAPI16_FEATURE_MODE, UAPI16_FEATURE_SIZE);
-        _cleanup_(uapi16_manifest_options_freep)
-                uapi16_manifest_options *options = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *writer = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *error = NULL;
         _cleanup_(closep) int source_fd = -1;
@@ -192,15 +191,15 @@ int main(int argc, char *argv[]) {
                 return 1;
         }
 
-        /* The options say what the manifest records. The order is the code
-         * point order unless set. */
-        r = uapi16_manifest_options_new(&options);
+        /* The root says what the manifest records. A new root declares the
+         * code point order, which build() keeps to. */
+        r = uapi16_file_object_new("", &root, &error);
         if (r >= 0)
-                r = uapi16_manifest_options_set_features(options, &features);
-        /* This writes the root, which says nothing here. The writer borrows
-         * standard output until it is freed, and never closes it. */
+                r = uapi16_file_object_set_features(root, &features);
+        /* This writes the root, which says nothing else here. The writer
+         * borrows standard output until it is freed, and never closes it. */
         if (r >= 0)
-                r = uapi16_writer_begin(options, STDOUT_FILENO, NULL, NULL, NULL,
+                r = uapi16_writer_begin(STDOUT_FILENO, root, NULL, NULL,
                                         &writer, &error);
         if (r >= 0) {
                 r = build(writer, source_fd, "", &error);

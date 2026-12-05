@@ -96,9 +96,8 @@
  *   an object from two threads at once is.
  *
  * - After fork(), the child can't use the objects of its parent: a
- *   function that can fail fails with -ECHILD there, and one that can't,
- *   such as uapi16_reader_has_feature(), answers as in the parent. Reports
- *   and errors are the exception: the child reads them as the parent does.
+ *   function that can fail fails with -ECHILD there. Reports and errors
+ *   are the exception: the child reads them as the parent does.
  *
  * - The library installs no signal handlers and changes no signal masks.
  *   A system call that a signal interrupts is made again. SIGPIPE behaves
@@ -123,11 +122,6 @@
  *   more. So a call that is not valid fails for that in a child and on
  *   such a writer as well, and a child gets -ECHILD for options with a
  *   feature of partitions.
- *
- * - Options whose order is UAPI16_ORDER_NONE are for a writer of records.
- *   The functions that sort refuse them with -EINVAL, where options with
- *   a feature of partitions fail too: uapi16_manifest_writer_create_at()
- *   and uapi16_manifest_writer_open().
  *
  * - Bytes go in as a pointer and a size, and are copied during the call,
  *   but for those uapi16_reader_open_memory() borrows, see above. The
@@ -156,9 +150,9 @@
  *   -E2BIG, a feature the library doesn't have fails with -EINVAL, and
  *   nothing changes.
  *
- * - Getters (default, known, the reader's and the object's) follow
- *   copy_struct_to_user() with the set's own size. They copy what fits,
- *   clear the rest of the set, drop what doesn't fit, and return 0.
+ * - Getters (default, known and the object's) follow copy_struct_to_user()
+ *   with the set's own size. They copy what fits, clear the rest of the
+ *   set, drop what doesn't fit, and return 0.
  *
  * - A struct that only the library fills, uapi16_source_t, carries no size.
  *   The caller passes sizeof() of it to the call, as clone3() and openat2()
@@ -177,9 +171,10 @@
  *   uapi16_file_object_dos_attributes() and
  *   uapi16_file_object_gpt_named_flags() store 0 in both `stated` and
  *   `set`, uapi16_file_object_valid_since_usec() stores 0 and
- *   uapi16_file_object_validity() UAPI16_VALIDITY_GOOD, and the counts
- *   uapi16_file_object_contents() and uapi16_contents_object_http_headers()
- *   store 0.
+ *   uapi16_file_object_validity() UAPI16_VALIDITY_GOOD,
+ *   uapi16_file_object_features() stores the default features for a root
+ *   that lists none, and the counts uapi16_file_object_contents() and
+ *   uapi16_contents_object_http_headers() store 0.
  *
  * - Every setter takes its field away, with NULL or with the NONE or
  *   UNSTATED value of its type, such as UAPI16_SIZE_NONE, or, where the
@@ -195,9 +190,8 @@
  *
  * - A setter fails with -EINVAL for an argument it can't take, and with
  *   -ECHILD in a child after fork(). It fails in no other way, but for the
- *   two calls that take a set of features, set_features and
- *   retain_features, which fail with -E2BIG for a set that is too large,
- *   see above.
+ *   calls that take a set of features, set_features and retain_features,
+ *   which fail with -E2BIG for a set that is too large, see above.
  *
  * - A setter that is called again with the same arguments changes nothing
  *   more, and returns what it returned before. The exception is
@@ -490,9 +484,10 @@ enum uapi16_order_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
         /**
-         * No order. With options that have it, uapi16_writer_begin() writes a
-         * manifest that declares none, for which uapi16_reader_order() fails
-         * with -ENODATA. The functions that sort refuse options that have it.
+         * No order. uapi16_file_object_set_order() takes the order of the root
+         * away with it, and uapi16_file_object_order() fails with -ENODATA for
+         * a root without one. With such a root uapi16_writer_begin() writes a
+         * manifest that declares none.
          */
         UAPI16_ORDER_NONE = 0,
         /**
@@ -653,8 +648,7 @@ enum uapi16_error_kind_t
          * or order and a name that is none. EBADF for a negative descriptor.
          * ECHILD in a child of fork(). EINVAL for options with a feature of
          * partitions, which a call that makes a manifest writer checks after
-         * the process, and for options whose order is UAPI16_ORDER_NONE in a
-         * function that sorts, which checks them there too.
+         * the process.
          */
         UAPI16_ERROR_INVALID_ARGUMENT = 9,
         /**
@@ -867,8 +861,7 @@ enum uapi16_read_t
         UAPI16_READ_SIGNATURE = 3,
         /**
          * The root was read and checked. uapi16_reader_next() returns this
-         * first, once, and the root and the calls that answer from it, such as
-         * uapi16_reader_features(), have it from now on.
+         * first, once, and uapi16_reader_root() has the root from now on.
          */
         UAPI16_READ_ROOT = 4,
 };
@@ -1269,7 +1262,8 @@ typedef struct uapi16_error uapi16_error;
  * uapi16_file_object_free().
  *
  * The root is the object with the empty name. It is a directory. Besides
- * its attributes it has the label, the UUID and the FAT serial number of
+ * its attributes it has what the manifest records and the order it lists
+ * its file objects in, the label, the UUID and the FAT serial number of
  * the file system, and the UUID of the disk of a GPT partition table. It
  * has no size, no hash, no target, no device numbers, no token, no DOS
  * attributes and no `gpt` fields of a partition.
@@ -1292,10 +1286,9 @@ typedef struct uapi16_error uapi16_error;
 typedef struct uapi16_file_object uapi16_file_object;
 
 /**
- * How to write a manifest: the features it records, the order of its
- * file objects and whether a new file is synced. Made by
- * uapi16_manifest_options_new(), which gives the default features and
- * the code point order and does not sync, and freed by
+ * How a manifest writer writes a manifest: the features it records and
+ * whether a new file is synced. Made by uapi16_manifest_options_new(),
+ * which gives the default features and does not sync, and freed by
  * uapi16_manifest_options_free().
  */
 typedef struct uapi16_manifest_options uapi16_manifest_options;
@@ -1321,11 +1314,11 @@ typedef struct uapi16_manifest_report uapi16_manifest_report;
  * uapi16_manifest_writer_finish(). A call out of that order fails with
  * -EINVAL, and changes nothing.
  *
- * The manifest lists its file objects in the order of the options,
- * whatever order the adds came in. Two equal file objects under one name
- * are listed once. A directory added twice is listed with what the first
- * add said of it. Two other files under one name, also a directory and a
- * file that is none, are UAPI16_ERROR_DUPLICATE, from
+ * The manifest lists its file objects in the code point order, and
+ * declares it, whatever order the adds came in. Two equal file objects
+ * under one name are listed once. A directory added twice is listed with
+ * what the first add said of it. Two other files under one name, also a
+ * directory and a file that is none, are UAPI16_ERROR_DUPLICATE, from
  * uapi16_manifest_writer_finish().
  *
  * An add that fails leaves the writer as it was, as if the add had not
@@ -1398,7 +1391,7 @@ typedef struct uapi16_signature uapi16_signature;
  * behind a signed part that the caller wrote, and freed by
  * uapi16_writer_free().
  *
- * With options whose order is UAPI16_ORDER_NONE the manifest declares no
+ * With a root whose order is UAPI16_ORDER_NONE the manifest declares no
  * order, and the file objects are written in the order of the caller. Each
  * still comes right after the object of its directory.
  *
@@ -1744,7 +1737,7 @@ extern "C" {
 #endif // __cplusplus
 
 /**
- * Makes options with the default features, the code point order and no
+ * Makes options for a manifest writer with the default features and no
  * syncing, and stores them in `ret_options`. The default features are those
  * of a manifest that lists none: UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID,
  * UAPI16_FEATURE_GID, UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256,
@@ -1762,15 +1755,6 @@ UAPI16_NODISCARD int uapi16_manifest_options_new(uapi16_manifest_options **ret_o
 UAPI16_NODISCARD
 int uapi16_manifest_options_set_features(uapi16_manifest_options *options,
                                          const uapi16_features_t *features);
-
-/**
- * Sets the order of the file objects. UAPI16_ORDER_CODEPOINT is the only
- * one. UAPI16_ORDER_NONE is taken too, for a manifest that declares no
- * order, and any other number fails with -EINVAL.
- */
-UAPI16_NODISCARD
-int uapi16_manifest_options_set_order(uapi16_manifest_options *options,
-                                      uapi16_order_t order);
 
 /**
  * Sets whether the new file of uapi16_manifest_writer_create_at() is
@@ -1798,8 +1782,7 @@ uapi16_manifest_options *uapi16_manifest_options_free(uapi16_manifest_options *o
  * uapi16_manifest_writer_finish() gives it its name, with the whole
  * manifest in it. Until then nothing has the name, and a writer that is
  * freed instead leaves nothing behind. The file holds the signed part from
- * uapi16_manifest_writer_end_signed_part() on, see there. The writer
- * sorts, so options whose order is UAPI16_ORDER_NONE fail with -EINVAL.
+ * uapi16_manifest_writer_end_signed_part() on, see there.
  *
  * The writer borrows `dir_fd` until it is freed: the caller keeps it open
  * until then, and closes it itself.
@@ -1847,8 +1830,7 @@ int uapi16_manifest_writer_create_at(const uapi16_manifest_options *options,
  * what that wrote stays on `fd` whatever comes after. The manifest is
  * complete once uapi16_manifest_writer_finish() returns 0. The writer borrows
  * `fd` until it is freed: the caller keeps it open until then, and closes it
- * itself. The writer sorts, so options whose order is UAPI16_ORDER_NONE fail
- * with -EINVAL.
+ * itself.
  *
  * The manifest of a large tree takes room on disk while it is built, in
  * the directory TMPDIR names, or in /var/tmp where it names none. Where it
@@ -1875,13 +1857,18 @@ int uapi16_manifest_writer_open(const uapi16_manifest_options *options,
  * The objects can come in any order. The object with the empty name is the
  * root, and says what the root directory and its file system are like, and
  * when the manifest may be used: the window of the root is that of the
- * whole manifest. A root with a GPT disk UUID is refused, as a tree has
- * none: uapi16_writer_begin() writes one. The first object of a directory
- * says what the directory is like, but for its window, which comes from
- * the object that has one: the walk of uapi16_manifest_writer_add_tree()
- * reads none, so a root or a directory with a window that is added after
- * the walk keeps what the walk read of it. Two equal objects of one name
- * are listed once, and two that differ and are not both directories are
+ * whole manifest. The manifest records the features of the options and
+ * declares the code point order, whatever order the root declares. A root
+ * with other features than those of the options or the default ones, which
+ * a root that lists none has, is refused with UAPI16_ERROR_MANIFEST, and so
+ * is one with a GPT disk UUID, as a tree has none: uapi16_writer_begin()
+ * writes one. So the root of a reader goes in as it is where the options
+ * record its features. The first object of a directory says what the
+ * directory is like, but for its window, which comes from the object that
+ * has one: the walk of uapi16_manifest_writer_add_tree() reads none, so a
+ * root or a directory with a window that is added after the walk keeps
+ * what the walk read of it. Two equal objects of one name are listed once,
+ * and two that differ and are not both directories are
  * UAPI16_ERROR_DUPLICATE, from uapi16_manifest_writer_finish(), as are two
  * objects of a directory with different windows.
  *
@@ -2273,53 +2260,6 @@ int uapi16_reader_root(const uapi16_reader *reader,
                        const uapi16_file_object **ret_root);
 
 /**
- * Whether the manifest records the feature `feature`. A manifest that lists
- * no features records the default features. false for a number that is no
- * feature, for NULL, and before uapi16_reader_next() returned
- * UAPI16_READ_ROOT.
- */
-bool uapi16_reader_has_feature(const uapi16_reader *reader, uapi16_feature_t feature);
-
-/**
- * Stores the features the manifest records in `ret_features`. -ENODATA
- * before uapi16_reader_next() returned UAPI16_READ_ROOT.
- */
-UAPI16_NODISCARD
-int uapi16_reader_features(const uapi16_reader *reader,
-                           uapi16_features_t *ret_features);
-
-/**
- * Stores the order the manifest declares in `ret_order`. -ENODATA where it
- * declares none, and before uapi16_reader_next() returned UAPI16_READ_ROOT.
- */
-UAPI16_NODISCARD int uapi16_reader_order(const uapi16_reader *reader, uapi16_order_t *ret_order);
-
-/**
- * Requires the manifest to declare the order `order`, as a caller does
- * that relies on it. A manifest that does not fails with
- * UAPI16_ERROR_MANIFEST, even if its file objects are in that order. The
- * reader checks the file objects against the order the manifest declares
- * while it reads them. UAPI16_ORDER_NONE is no order to require, and fails
- * with -EINVAL. -ENODATA before uapi16_reader_next() returned
- * UAPI16_READ_ROOT, which is where a caller requires the order.
- */
-UAPI16_NODISCARD
-int uapi16_reader_require_order(const uapi16_reader *reader,
-                                uapi16_order_t order,
-                                uapi16_error **reterr_error);
-
-/**
- * Checks that the manifest may be used at the time `now_usec`, in
- * microseconds since 1970: that its root is not revoked and that the time
- * is inside its validity window. -ENODATA before uapi16_reader_next()
- * returned UAPI16_READ_ROOT.
- */
-UAPI16_NODISCARD
-int uapi16_reader_check_validity(const uapi16_reader *reader,
-                                 uint64_t now_usec,
-                                 uapi16_error **reterr_error);
-
-/**
  * Reads on, and returns what it read as a uapi16_read_t, or a negative
  * errno:
  *
@@ -2354,9 +2294,10 @@ int uapi16_reader_check_validity(const uapi16_reader *reader,
  * name that comes again later, and hands it out once more. The
  * specification says a consumer should refuse a name that comes twice: a
  * caller that builds a tree from the file objects finds such a name
- * itself, or requires an order with uapi16_reader_require_order(). Where a
- * directory comes again so, its later record gives the window of validity
- * that the entries that follow it inherit.
+ * itself, or refuses a manifest whose root declares no order, see
+ * uapi16_file_object_order(). Where a directory comes again so, its later
+ * record gives the window of validity that the entries that follow it
+ * inherit.
  */
 UAPI16_NODISCARD
 int uapi16_reader_next(uapi16_reader *reader,
@@ -2393,11 +2334,15 @@ uapi16_reader *uapi16_reader_free(uapi16_reader *reader);
 
 /**
  * Starts a manifest on the descriptor `fd` with the root `root`, and stores
- * the writer in `ret_writer`. The features and the order are those of the
- * options `options`, and options with UAPI16_ORDER_NONE make a manifest that
- * declares no order. `root` is an object with the empty name, or NULL for a
- * root that says nothing. The writer borrows `fd` until it is freed: the
- * caller keeps it open until then, and closes it itself.
+ * the writer in `ret_writer`. `root` is an object with the empty name, and
+ * says what the manifest records and the order it lists its file objects
+ * in, see uapi16_file_object_features() and uapi16_file_object_order(). A
+ * root whose order is UAPI16_ORDER_NONE makes a manifest that declares no
+ * order. NULL is a new root, see uapi16_file_object_new(), which says
+ * nothing else: the manifest records the default features and declares the
+ * code point order. So the root of a reader starts a manifest that records
+ * and declares what the one it read does. The writer borrows `fd` until it
+ * is freed: the caller keeps it open until then, and closes it itself.
  *
  * Unless `fn` is NULL, the writer hands what it writes of the signed part
  * to `fn` with `userdata`: the record of the root, which this call writes,
@@ -2418,8 +2363,7 @@ uapi16_reader *uapi16_reader_free(uapi16_reader *reader);
  * the descriptor.
  */
 UAPI16_NODISCARD
-int uapi16_writer_begin(const uapi16_manifest_options *options,
-                        int fd,
+int uapi16_writer_begin(int fd,
                         const uapi16_file_object *root,
                         uapi16_signed_part_fn_t fn,
                         void *userdata,
@@ -2550,7 +2494,12 @@ uapi16_signature *uapi16_signature_free(uapi16_signature *signature);
  * about it, and stores it in `ret_object`. `name` is the path of the file
  * below the root of the tree, as a manifest has it: components separated by
  * single slashes, none of them empty, "." or "..". The empty string makes
- * the root. A name that a manifest can't hold fails with
+ * the root, a directory that says nothing but that the manifest records the
+ * default features and declares the code point order: a writer of records
+ * then refuses a name that comes after one it sorts before, and so one that
+ * comes twice. A caller that writes the file objects in an order of its own
+ * takes the order away with uapi16_file_object_set_order() and
+ * UAPI16_ORDER_NONE. A name that a manifest can't hold fails with
  * UAPI16_ERROR_INVALID_ARGUMENT, and uapi16_error_name_problem() says which
  * rule it breaks.
  */
@@ -3168,17 +3117,48 @@ int uapi16_file_object_gpt_disk_uuid(const uapi16_file_object *object,
                                      uapi16_uuid_t *ret_gpt_disk_uuid);
 
 /**
- * Whether the object has the fields of the feature `feature`. A manifest
- * records every such feature, or the object is not one of its file objects.
- * What a reader filled in does not count. false for a number that is no
- * feature, and for NULL.
+ * Sets features, what the manifest records, to the features of the set
+ * `features`, and no others. NULL takes them away: a manifest that lists
+ * none records the default features. Only the root has them. A writer of
+ * records writes what they are, and a manifest writer takes a root with
+ * the features of its options or the default ones, see
+ * uapi16_manifest_writer_add_object().
  */
-bool uapi16_file_object_has_stated_feature(const uapi16_file_object *object,
-                                           uapi16_feature_t feature);
+UAPI16_NODISCARD
+int uapi16_file_object_set_features(uapi16_file_object *object,
+                                    const uapi16_features_t *features);
 
 /**
- * Stores the features whose fields the object has in `ret_stated_features`,
- * as uapi16_file_object_has_stated_feature() counts them.
+ * Stores the features the manifest records in `ret_features`: those the
+ * root lists, or the default ones where it lists none. Any other object
+ * fails with -ENODATA, unless uapi16_file_object_set_features() gave it
+ * some.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_features(const uapi16_file_object *object,
+                                uapi16_features_t *ret_features);
+
+/**
+ * Sets order, the order the manifest lists its file objects in, to `order`.
+ * UAPI16_ORDER_CODEPOINT is the only one, and UAPI16_ORDER_NONE takes it
+ * away, for a manifest whose file objects come in the order of its writer.
+ * Any other number fails with -EINVAL. Only the root has one, and a new root
+ * declares the code point order, see uapi16_file_object_new().
+ */
+UAPI16_NODISCARD int uapi16_file_object_set_order(uapi16_file_object *object, uapi16_order_t order);
+
+/**
+ * Stores the order the manifest lists its file objects in in `ret_order`.
+ * -ENODATA where it declares none.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_order(const uapi16_file_object *object,
+                             uapi16_order_t *ret_order);
+
+/**
+ * Stores the features whose fields the object has in `ret_stated_features`.
+ * A manifest records every such feature, or the object is not one of its
+ * file objects. What a reader filled in does not count.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_stated_features(const uapi16_file_object *object,
@@ -3696,7 +3676,7 @@ UAPI16_NODISCARD int uapi16_error_record(const uapi16_error *error, uint64_t *re
  * The names are "notJson", "duplicateKey", "invalidString", "notObject",
  * "notUtf8", "nulByte", "recordSeparator", "recordTooLarge", "empty",
  * "noTrailer", "dataAfterTrailer", "fileAfterSignature", "mediaType",
- * "firstHasName", "firstNotDirectory", "noOrder", "noName", "invalidName",
+ * "firstHasName", "firstNotDirectory", "noName", "invalidName",
  * "duplicateName", "misplaced", "outOfOrder", "unlistedFeature",
  * "noTarget", "unknownType", "fieldType", "fieldRange",
  * "fieldNotPermitted", "contradiction", "contents", "signature" and

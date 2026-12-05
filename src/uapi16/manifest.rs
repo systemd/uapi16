@@ -23,9 +23,10 @@ use crate::writer::Encoder;
 use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD_SIZE};
 
 /// How to write the manifest of a tree of files on the host: the features
-/// it records and the order of its file objects.
-/// [`ManifestOptions::new`] gives the default features of the
-/// specification, [`Features::DEFAULT`], and the code point order.
+/// it records and whether a new file is synced. [`ManifestOptions::new`]
+/// gives the default features of the specification, [`Features::DEFAULT`].
+/// The manifest lists its file objects in the code point order, and
+/// declares it.
 ///
 /// [`ManifestOptions::create_at`] writes a manifest to a new file, and
 /// [`ManifestOptions::open`] to any [`Write`]. Both give a
@@ -109,8 +110,7 @@ use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD
 /// ```
 #[derive(Clone, Debug)]
 pub struct ManifestOptions {
-    features: Features,
-    order: Order,
+    pub(crate) features: Features,
     sync: bool,
 }
 
@@ -127,12 +127,10 @@ impl ManifestOptions {
         Features::GPT_UUID,
     ];
 
-    /// Options with the default features of the specification and the code
-    /// point order.
+    /// Options with the default features of the specification.
     pub fn new() -> ManifestOptions {
         ManifestOptions {
             features: Features::DEFAULT,
-            order: Order::CodePoint,
             sync: false,
         }
     }
@@ -140,13 +138,6 @@ impl ManifestOptions {
     /// The features to record, [`Features::DEFAULT`] unless set.
     pub fn features(&mut self, features: Features) -> &mut Self {
         self.features = features;
-        self
-    }
-
-    /// The order of the file objects, [`Order::CodePoint`], the only one,
-    /// unless set.
-    pub fn order(&mut self, order: Order) -> &mut Self {
-        self.order = order;
         self
     }
 
@@ -246,7 +237,7 @@ impl ManifestOptions {
     /// The walker of a manifest that keeps in `scratch` what does not fit
     /// into memory.
     fn walker(&self, scratch: Scratch) -> Walker {
-        let listing = Listing::new(self.features, self.order, scratch);
+        let listing = Listing::new(self.features, Order::CodePoint, scratch);
         Walker::new(self.features, listing)
     }
 
@@ -304,8 +295,8 @@ impl Default for ManifestOptions {
 /// and [`ManifestWriter::add_root`] the root directory, as the caller
 /// describes it.
 ///
-/// The manifest lists its file objects in the order the options ask for,
-/// and declares it in `order`, whatever order the adds came in. No add is
+/// The manifest lists its file objects in the code point order, and
+/// declares it in `order`, whatever order the adds came in. No add is
 /// refused because of its order. The same name can be added more than
 /// once. A file object equal to one added before is listed once. A
 /// directory added more than once is listed with what the first add said
@@ -644,9 +635,13 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// The root directory, as the root file object `root` of a caller
     /// describes it: its inode attributes, the identity of its file system
     /// and its window of validity, which is that of the whole manifest. The
-    /// features and the order of the manifest are those of the options, and
-    /// a tree has no GPT disk UUID: a root that states one of them is
-    /// refused with [`Problem::FieldNotPermitted`]. A root is checked as
+    /// manifest records the features of the options and declares the code
+    /// point order, whatever order the root declares. A root with other
+    /// features than those of the options or the default ones, which a root
+    /// that lists none has, is refused with [`Problem::FieldNotPermitted`],
+    /// and so is one with a GPT disk UUID, which a tree has none of. So the
+    /// root that a [`Reader`](crate::Reader) read goes in as it is where the
+    /// options record its features. A root is checked as
     /// [`ManifestWriter::add_object`] checks a file object: one with a field
     /// of a feature the manifest does not record is refused. A root that is
     /// refused is not added, and the writer is as it was. The first root
@@ -1800,8 +1795,9 @@ mod tests {
         assert!(names_in(&out.0).is_empty());
     }
 
-    /// The options start with the default features and the code point
-    /// order, and say what the root file object says of the manifest.
+    /// The options start with the default features, and say what the root
+    /// file object says of the manifest, which declares the code point
+    /// order.
     #[test]
     fn options() {
         assert_eq!(
@@ -1813,14 +1809,16 @@ mod tests {
             .write_manifest(Vec::new(), open_path(&tree.0), AddFlags::NONE)
             .unwrap();
         let root = read_whole(&out).unwrap().root;
-        assert_eq!((root.features(), root.order()), (None, Some(Order::CodePoint)));
+        assert_eq!(
+            (root.features(), root.order()),
+            (Features::DEFAULT, Some(Order::CodePoint))
+        );
         let (out, _) = ManifestOptions::new()
             .features(Features::DEFAULT | Features::MTIME)
-            .order(Order::CodePoint)
             .write_manifest(Vec::new(), open_path(&tree.0), AddFlags::NONE)
             .unwrap();
         let root: RootObject = read_whole(&out).unwrap().root;
-        assert_eq!(root.features(), Some(Features::DEFAULT | Features::MTIME));
+        assert_eq!(root.features(), Features::DEFAULT | Features::MTIME);
         assert!(root.inode().mtime().is_some());
     }
 
@@ -2281,12 +2279,12 @@ mod tests {
     }
 
     /// The root a caller describes is the root file object of the manifest,
-    /// with the features and the order of the options, and the first root
-    /// that is added says what the root is like. A root with a field of a
-    /// feature the manifest does not record is refused when it is added,
-    /// and so is one with a field or a string no manifest may have, and one
-    /// whose record is too large. The writer is as it was then: what it
-    /// writes is what it writes without the roots it refused.
+    /// with the features of the options and the code point order, and the
+    /// first root that is added says what the root is like. A root with a
+    /// field of a feature the manifest does not record is refused when it
+    /// is added, and so is one with a field or a string no manifest may
+    /// have, and one whose record is too large. The writer is as it was
+    /// then: what it writes is what it writes without the roots it refused.
     #[test]
     fn roots_of_a_caller() {
         let mode = |bits| {
@@ -2315,7 +2313,7 @@ mod tests {
         assert_eq!(whole.root.file_system(), &labeled("ESP"));
         assert_eq!(
             (whole.root.features(), whole.root.order()),
-            (Some(features), Some(Order::CodePoint))
+            (features, Some(Order::CodePoint))
         );
         assert_eq!((whole.objects.len(), report.files(), report.directories()), (1, 1, 1));
         // Roots that are refused: the label is recorded and the
@@ -2361,8 +2359,8 @@ mod tests {
         assert_eq!(read_whole(&out).unwrap().root.inode().mode(), mode(0o711).mode());
         // A root whose record is as large as a record may be is taken, and
         // one byte more is refused when it is added: the record that is
-        // checked is the one the manifest gets, with the features and the
-        // order of the options.
+        // checked is the one the manifest gets, with the features of the
+        // options and the code point order.
         let sized = |value: usize| {
             let mut inode = mode(0o755);
             inode.set_user_xattrs(Some([("large".to_string(), vec![b'a'; value])].into()));
@@ -2385,9 +2383,9 @@ mod tests {
     /// a window that is added after the walk leaves what the walk read of
     /// the root as it is. A directory gets its window the same way. A
     /// directory, the root included, that is added with two different
-    /// windows is two different directories. A root that states what the
-    /// options give, or a GPT disk UUID, is refused when it is added, and so
-    /// is a window no manifest may have.
+    /// windows is two different directories. A root with features the
+    /// options do not give, or with a GPT disk UUID, is refused when it is
+    /// added, and so is a window no manifest may have.
     #[test]
     fn windows_of_roots_and_directories() {
         let tree = tree("manifest-windows");
@@ -2460,14 +2458,13 @@ mod tests {
             (e.kind(), e.name()),
             (ErrorKind::Tree(TreeProblem::Duplicate), Some("a"))
         );
-        // What the options give, a GPT disk UUID and a window no manifest
-        // may have are refused, and the writer is as it was.
-        let mut refused = [RootObject::default(), RootObject::default(), RootObject::default()];
-        refused[0].set_features(Some(Features::DEFAULT));
+        // Features the options do not give, a GPT disk UUID and a window
+        // no manifest may have are refused, and the writer is as it was.
+        let mut refused = [RootObject::default(), RootObject::default()];
+        refused[0].set_features(Features::DEFAULT | Features::MTIME);
         refused[1].set_gpt_disk_uuid(Some(crate::Uuid::new([1; 16])));
-        refused[2].set_order(Some(Order::CodePoint));
         let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
-        let fields = [crate::Field::Features, crate::Field::GptDiskUuid, crate::Field::Order];
+        let fields = [crate::Field::Features, crate::Field::GptDiskUuid];
         for (root, field) in refused.iter().zip(fields) {
             let e = writer.add_root(root).unwrap_err();
             assert_eq!(
@@ -2491,6 +2488,58 @@ mod tests {
         assert_eq!(read_whole(&out).unwrap().root.validity(), ValidityWindow::default());
     }
 
+    /// The manifest records the features of the options and declares the
+    /// code point order. A root that lists those features, or none, which
+    /// is the default ones, is taken whatever order it declares, and so is
+    /// the root a reader read of such a manifest. A root with other
+    /// features is refused, also one with fewer, and the writer is as it
+    /// was.
+    #[test]
+    fn features_and_orders_of_roots() {
+        let features = Features::DEFAULT | Features::MTIME;
+        let mut options = ManifestOptions::new();
+        options.features(features);
+        let mut mtime = InodeAttributes::default();
+        mtime.set_mtime_nsec(Some(1));
+        let written = |root: &RootObject| {
+            let mut writer = options.open(Vec::new()).unwrap();
+            writer.add_root(root).unwrap();
+            writer.finish().unwrap().0
+        };
+        let expected = written(&root_with(&mtime, &FileSystemIdentity::default()));
+        let read = read_whole(&expected).unwrap().root;
+        assert_eq!((read.features(), read.order()), (features, Some(Order::CodePoint)));
+        assert_eq!(read.inode().mtime_nsec(), Some(1));
+        assert_eq!(written(&read), expected);
+        for listed in [Features::DEFAULT, features] {
+            for order in [None, Some(Order::CodePoint)] {
+                let mut root = read.clone();
+                root.set_features(listed);
+                root.set_order(order);
+                assert_eq!(written(&root), expected, "{:?} {:?}", listed, order);
+            }
+        }
+        let mut writer = options.open(Vec::new()).unwrap();
+        for other in [Features::NONE, Features::MTIME, features | Features::FS_LABEL] {
+            let mut root = read.clone();
+            root.set_features(other);
+            let e = writer.add_root(&root).unwrap_err();
+            assert_eq!(
+                (e.kind(), e.field(), e.name(), e.record_number()),
+                (
+                    ErrorKind::Manifest(Problem::FieldNotPermitted),
+                    Some(crate::Field::Features),
+                    None,
+                    None
+                ),
+                "{:?}",
+                other
+            );
+        }
+        writer.add_root(&read).unwrap();
+        assert_eq!(writer.finish().unwrap().0, expected);
+    }
+
     /// A manifest that records the UUID or the volume serial number of its
     /// file system need not have one. Without a root it is written with a
     /// plain one, a root a caller describes without them is taken as it
@@ -2508,7 +2557,7 @@ mod tests {
         let (plain, report) = writer.finish().unwrap();
         assert_eq!(
             (root_of(&plain).features(), root_of(&plain).file_system()),
-            (Some(features), &FileSystemIdentity::default())
+            (features, &FileSystemIdentity::default())
         );
         assert_eq!(report.fields_omitted(), 0);
         let mut writer = options.open(Vec::new()).unwrap();
@@ -2540,7 +2589,7 @@ mod tests {
             (root_of(&out), report.fields_omitted())
         };
         let (root, omitted) = walk(features);
-        assert_eq!((root.features(), root.file_system().label()), (Some(features), None));
+        assert_eq!((root.features(), root.file_system().label()), (features, None));
         let (uuid, serial) = (root.file_system().uuid(), root.file_system().fat_serial());
         assert!(uuid.is_none() || serial.is_none());
         let asked = Entry::of(open_path(&tree.0).as_fd()).unwrap().reopen(None).unwrap();
@@ -2640,11 +2689,7 @@ mod tests {
                 .filter(|&(gone, _)| gone)
                 .fold(Features::NONE, |dropped, (_, feature)| dropped | feature);
             assert_eq!(
-                (
-                    report.features_dropped(),
-                    report.fields_omitted(),
-                    root.recorded_features()
-                ),
+                (report.features_dropped(), report.fields_omitted(), root.features()),
                 (dropped, 0, asked.without(dropped)),
                 "{}",
                 variable
@@ -2706,7 +2751,7 @@ mod tests {
                 let (out, report) = options.write_manifest(Vec::new(), open_path(&tree), available).unwrap();
                 let root: RootObject = read_whole(&out).unwrap().root;
                 assert_eq!(
-                    (report.features_dropped(), root.recorded_features(), root.file_system()),
+                    (report.features_dropped(), root.features(), root.file_system()),
                     (Features::NONE, features, &FileSystemIdentity::default()),
                     "{:?}",
                     features
@@ -2908,7 +2953,7 @@ mod tests {
         let root: RootObject = read_whole(&out).unwrap().root;
         let dropped = if labelled { Features::NONE } else { Features::FS_LABEL };
         assert_eq!((report.features_dropped(), report.fields_omitted()), (dropped, 0));
-        assert_eq!(root.recorded_features(), features.without(dropped));
+        assert_eq!(root.features(), features.without(dropped));
         assert!(root.file_system().fat_serial().is_some());
         assert_eq!(root.file_system().uuid(), None);
         fs::remove_dir_all(&fat).unwrap();

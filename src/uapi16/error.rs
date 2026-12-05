@@ -49,10 +49,6 @@ pub enum Problem {
     RootHasName,
     /// The root file object is not a directory.
     RootNotDirectory,
-    /// The root file object does not declare the order a consumer requires
-    /// in `order`, see
-    /// [`RootObject::require_order`](crate::RootObject::require_order).
-    NoOrder,
     /// An object after the first has no name.
     NoName,
     /// A name is not one a file object can have, for one of the reasons of
@@ -113,7 +109,6 @@ impl Problem {
         Problem::InvalidMediaType,
         Problem::RootHasName,
         Problem::RootNotDirectory,
-        Problem::NoOrder,
         Problem::NoName,
         Problem::InvalidName,
         Problem::DuplicateName,
@@ -152,7 +147,6 @@ impl Problem {
             Problem::InvalidMediaType => "mediaType",
             Problem::RootHasName => "firstHasName",
             Problem::RootNotDirectory => "firstNotDirectory",
-            Problem::NoOrder => "noOrder",
             Problem::NoName => "noName",
             Problem::InvalidName => "invalidName",
             Problem::DuplicateName => "duplicateName",
@@ -942,15 +936,13 @@ mod tests {
 
     /// The names of the problems the vectors of refused.jsonl do not hold:
     /// those of the bytes of a manifest that are not UTF-8, that do not
-    /// start with a record separator or that are too large, and the one of
-    /// the order a consumer requires.
+    /// start with a record separator or that are too large.
     #[test]
     fn problem_names() {
         for (problem, name) in [
             (Problem::NotUtf8, "notUtf8"),
             (Problem::NoRecordSeparator, "recordSeparator"),
             (Problem::RecordTooLarge, "recordTooLarge"),
-            (Problem::NoOrder, "noOrder"),
         ] {
             assert_eq!(problem.as_str(), name);
         }
@@ -991,7 +983,6 @@ mod tests {
             Problem::InvalidMediaType => const { position_in_all(Problem::InvalidMediaType) },
             Problem::RootHasName => const { position_in_all(Problem::RootHasName) },
             Problem::RootNotDirectory => const { position_in_all(Problem::RootNotDirectory) },
-            Problem::NoOrder => const { position_in_all(Problem::NoOrder) },
             Problem::NoName => const { position_in_all(Problem::NoName) },
             Problem::InvalidName => const { position_in_all(Problem::InvalidName) },
             Problem::DuplicateName => const { position_in_all(Problem::DuplicateName) },

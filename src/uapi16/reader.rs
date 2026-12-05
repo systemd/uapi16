@@ -452,7 +452,7 @@ impl Decoder {
             NextRecord::Text(text) => text,
         };
         let mut root = RecordDecoder::root(text)?;
-        let features = root.recorded_features();
+        let features = root.features();
         let sequence_check = SequenceCheck::new(features, root.order);
         sequence_check
             .check_root_fields(&root)
@@ -533,7 +533,7 @@ mod tests {
     use crate::error::{ErrorKind, Field};
     use crate::object::{DosFlags, FlagStates, InodeFlags};
     use crate::testing::{manifest, sequence, ROOT, SIGNATURE, TRAILER};
-    use crate::testing::{read_whole, Whole, HELLO, PIECES};
+    use crate::testing::{read_whole, unordered_root, Whole, HELLO, PIECES};
     use crate::{Features, InodeType, Order, Reader, RootObject, Sha256};
     use std::collections::BTreeMap;
 
@@ -608,7 +608,7 @@ mod tests {
         assert_eq!(m.signatures[0].data.as_deref(), Some(&[0u8, 0, 0][..]));
         // The least a manifest is.
         let least = read_whole(&sequence(&[ROOT, TRAILER])).unwrap();
-        assert_eq!((least.root, least.objects.len()), (RootObject::default(), 0));
+        assert_eq!((least.root, least.objects.len()), (unordered_root(), 0));
     }
 
     #[test]
@@ -669,21 +669,14 @@ mod tests {
     }
 
     #[test]
-    fn requires_the_declared_order() {
-        // A consumer that relies on the order requires the manifest to
-        // declare it. File objects that are in it are not enough.
+    fn the_declared_order() {
+        // A consumer that relies on the order checks that the manifest
+        // declares it. File objects that are in it are not enough, and a
+        // root that declares none has none, unlike a new one.
         let sorted = manifest(&[r#"{"name":"a"}"#, r#"{"name":"b"}"#]);
         let root = read_whole(&sorted).unwrap().root;
-        assert_eq!(root.order, None);
-        let e = root.require_order(Order::CodePoint).unwrap_err();
-        assert_eq!(
-            (e.kind(), e.record_number(), e.field()),
-            (ErrorKind::Manifest(Problem::NoOrder), Some(0), Some(Field::Order))
-        );
-        assert_eq!(
-            e.to_string(),
-            r#"the manifest does not declare "order": "codepoint" in its root file object"#
-        );
+        assert_eq!(root.order(), None);
+        assert_eq!(RootObject::default().order(), Some(Order::CodePoint));
         // An order the specification does not have, or null, declares none.
         for order in [r#""later""#, r#""CodePoint""#, "null"] {
             let root = format!(
@@ -691,9 +684,7 @@ mod tests {
                 order
             );
             let bytes = sequence(&[&root, TRAILER]);
-            let root = read_whole(&bytes).unwrap().root;
-            let e = root.require_order(Order::CodePoint).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Manifest(Problem::NoOrder), "{}", order);
+            assert_eq!(read_whole(&bytes).unwrap().root.order(), None, "{}", order);
         }
         let declared = sequence(&[
             r#"{"mediaType":"application/vnd.uapi.16.manifest","order":"codepoint"}"#,
@@ -701,8 +692,7 @@ mod tests {
             TRAILER,
         ]);
         let root = read_whole(&declared).unwrap().root;
-        assert_eq!(root.order, Some(Order::CodePoint));
-        assert!(root.require_order(Order::CodePoint).is_ok());
+        assert_eq!(root.order(), Some(Order::CodePoint));
     }
 
     #[test]
@@ -809,7 +799,7 @@ mod tests {
         );
         let root = read_whole(&bytes).unwrap().root;
         assert_eq!(
-            root.recorded_features(),
+            root.features(),
             Features::FLAG_HIDDEN
                 | Features::FLAG_NO_COW
                 | Features::GPT_FLAGS
@@ -848,7 +838,7 @@ mod tests {
             (FlagStates::default(), FlagStates::default())
         );
         assert_eq!((a.inode().user_xattr_map(), a.inode().read_only()), (None, None));
-        assert_eq!(m.root, RootObject::default());
+        assert_eq!(m.root, unordered_root());
     }
 
     #[test]

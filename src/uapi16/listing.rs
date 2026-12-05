@@ -121,7 +121,7 @@ impl RootObject {
             file_system,
             gpt_disk_uuid: None,
             order: Some(order),
-            features: Some(features),
+            features,
             validity,
         }
     }
@@ -449,8 +449,9 @@ impl Listing {
 
     /// Adds the root as a caller describes it in `root`: its inode
     /// attributes, the identity of its file system and its window, which is
-    /// that of the manifest. A root that says more is refused, see
-    /// [`RootObject::check_tree_root`].
+    /// that of the manifest. The features and the order are those the
+    /// listing was made with, whatever the root says of them, and a root
+    /// that says more is refused, see [`RootObject::check_tree_root`].
     ///
     /// The root is checked as a writer checks the root file object it
     /// begins a manifest with, see [`RootObject::check_alone`], and one
@@ -458,7 +459,7 @@ impl Listing {
     /// first, as for a file object of a caller, see
     /// [`Listing::add_given`].
     pub(crate) fn add_given_root(&mut self, root: &RootObject) -> Result<(), Error> {
-        root.check_tree_root()?;
+        root.check_tree_root(self.features)?;
         let (inode, file_system, validity) = (root.inode(), root.file_system(), root.validity());
         self.fill(Name::ROOT, ROOT, |record| {
             inode.to_record(record);
@@ -1102,7 +1103,7 @@ mod tests {
         };
         let mut root = (**root).clone();
         root.order = Some(Order::CodePoint);
-        root.features = Some(Features::DEFAULT);
+        root.features = Features::DEFAULT;
         let whole = Whole {
             root,
             objects,
@@ -1202,7 +1203,7 @@ mod tests {
             }
         );
         let whole = read_whole(text.as_bytes()).unwrap();
-        whole.root.require_order(Order::CodePoint).unwrap();
+        assert_eq!(whole.root.order(), Some(Order::CodePoint));
         assert_eq!(whole.objects.len(), 12);
         for seed in 0..300 {
             let order = shuffled(adds.len(), seed);
@@ -1262,7 +1263,7 @@ mod tests {
         // A reader takes it, and the tokens count up in its order: 1 to
         // 400, each on two names.
         let whole = read_whole(sorted.as_bytes()).unwrap();
-        whole.root.require_order(Order::CodePoint).unwrap();
+        assert_eq!(whole.root.order(), Some(Order::CodePoint));
         let tokens: Vec<u64> = whole
             .objects
             .iter()
@@ -1537,7 +1538,7 @@ mod tests {
             let memory = if seed % 2 == 0 { Memory::Little } else { Memory::All };
             let (text, _) = manifest(Features::DEFAULT, &shuffled, memory).unwrap();
             let whole = read_whole(text.as_bytes()).unwrap();
-            whole.root.require_order(Order::CodePoint).unwrap();
+            assert_eq!(whole.root.order(), Some(Order::CodePoint));
             let listed: Vec<&str> = whole.objects.iter().map(|object| object.name().as_str()).collect();
             assert_eq!(listed, names);
         }
@@ -1569,7 +1570,7 @@ mod tests {
         let listing = Listing::new(features, Order::CodePoint, scratch);
         let (text, _, _, _) = write(listing, u64::MAX).unwrap();
         let whole = read_whole(text.as_bytes()).unwrap();
-        assert_eq!(whole.root.features(), Some(features));
+        assert_eq!(whole.root.features(), features);
     }
 
     /// The `inodeToken`s count up in the order of the manifest, over the
@@ -2011,7 +2012,7 @@ mod tests {
                 let root = read_whole(text.as_bytes()).unwrap().root;
                 assert_eq!(
                     (root.features(), root.file_system()),
-                    (Some(features), &FileSystemIdentity::default())
+                    (features, &FileSystemIdentity::default())
                 );
             }
         }
@@ -2197,7 +2198,7 @@ mod tests {
         let (text, totals) = manifest(features, &adds, Memory::Little).unwrap();
         let whole = read_whole(text.as_bytes()).unwrap();
         first.order = Some(Order::CodePoint);
-        first.features = Some(features);
+        first.features = features;
         assert_eq!(whole.root, first);
         assert_eq!((totals.directories, totals.files), (1, 1));
     }

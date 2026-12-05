@@ -1228,7 +1228,7 @@ mod tests {
     fn expected(dir: &Path, root: Option<&Path>, names: &[&str], features: Features) -> Whole {
         let mut whole = Whole {
             root: RootObject {
-                features: Some(features),
+                features,
                 order: Some(Order::CodePoint),
                 ..RootObject::default()
             },
@@ -1561,7 +1561,7 @@ mod tests {
         let (whole, _, omitted) = walked(dir, features, available | AddFlags::GRACEFUL).unwrap();
         assert_eq!(names(&whole), ["plain"]);
         assert_eq!((omitted.entries, omitted.features), (1, Features::NONE));
-        assert_eq!(whole.root.recorded_features(), features);
+        assert_eq!(whole.root.features(), features);
     }
 
     /// What the file system of the temporary directory can't provide fails
@@ -1606,8 +1606,8 @@ mod tests {
             dropped |= Features::FS_LABEL;
         }
         assert_eq!((omitted.features, omitted.fields), (dropped, 0));
-        assert_eq!(whole.root.recorded_features(), features.without(dropped));
-        assert!(whole.root.recorded_features().contains(Features::FAT_SERIAL));
+        assert_eq!(whole.root.features(), features.without(dropped));
+        assert!(whole.root.features().contains(Features::FAT_SERIAL));
         assert_eq!(whole.root.file_system().fat_serial(), None);
         assert_eq!(names(&whole), ["dir", "dir/file", "given"]);
         for object in &whole.objects {
@@ -1617,7 +1617,7 @@ mod tests {
         // Without what it can't provide nothing is dropped.
         let (whole, _, omitted) = walked(dir, Features::DEFAULT, AddFlags::AVAILABLE_FEATURES).unwrap();
         assert_eq!(omitted.features, Features::NONE);
-        assert_eq!(whole.root.recorded_features(), Features::DEFAULT);
+        assert_eq!(whole.root.features(), Features::DEFAULT);
     }
 
     /// The status of a file that a test makes up, with the owner `uid` and
@@ -2625,7 +2625,7 @@ mod tests {
             let (whole, _, omitted) = walked(point, identified, flags).unwrap();
             assert!(whole.root.file_system().is_empty());
             assert_eq!((omitted.fields, omitted.features), (2, Features::NONE));
-            assert_eq!(whole.root.recorded_features(), identified);
+            assert_eq!(whole.root.features(), identified);
         }
         assert!(entry().is_automount(), "something was mounted on {}", point.display());
     }

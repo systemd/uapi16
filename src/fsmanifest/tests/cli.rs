@@ -319,7 +319,7 @@ fn generate_writes_to_standard_output() {
     let manifest = Manifest::read(&written);
     assert_eq!(manifest.root.order(), Some(Order::CodePoint));
     // The default features, which a manifest does not list.
-    assert_eq!(manifest.root.features(), None);
+    assert_eq!(manifest.root.features(), Features::DEFAULT);
     assert_eq!(manifest.names(), ["dir", "dir/hard", "dir/inner", "file", "link"]);
     assert_eq!(manifest.file("dir").inode_type(), InodeType::Directory);
     let link = manifest.file("link");
@@ -406,14 +406,14 @@ fn generate_records_the_features_asked_for() {
     let tree = tmp.tree();
     let written = Run::of(&["generate", "--features=size", &tree]).output();
     let manifest = Manifest::read(&written);
-    assert_eq!(manifest.root.features(), Some(Features::SIZE));
+    assert_eq!(manifest.root.features(), Features::SIZE);
     let file = manifest.file("file");
     assert_eq!((file.size(), file.sha256(), file.inode().mode()), (Some(6), None, None));
     // The list can be an argument of its own.
     assert_eq!(Run::of(&["generate", "--features", "size", &tree]).output(), written);
     // `default` stands for the default features.
     let manifest = Run::of(&["generate", "--features=default,mtime", &tree]).manifest();
-    assert_eq!(manifest.root.features(), Some(Features::DEFAULT | Features::MTIME));
+    assert_eq!(manifest.root.features(), Features::DEFAULT | Features::MTIME);
     let file = manifest.file("file");
     assert!(file.sha256().is_some() && file.inode().mode().is_some());
     assert!(file.inode().mtime_nsec().is_some());
@@ -424,14 +424,14 @@ fn generate_records_the_features_asked_for() {
     let root = std::str::from_utf8(root).unwrap();
     assert!(root.contains(r#""features":[]"#), "{}", root);
     let manifest = Manifest::read(&written);
-    assert_eq!(manifest.root.features(), Some(Features::NONE));
+    assert_eq!(manifest.root.features(), Features::NONE);
     assert_eq!(manifest.names(), ["dir", "dir/hard", "dir/inner", "file", "link"]);
     let file = manifest.file("file");
     assert_eq!((file.size(), file.sha256(), file.inode().mode()), (None, None, None));
     assert_eq!(manifest.file("link").inode_type(), InodeType::Symlink);
     // With names next to it the manifest records those names.
     let manifest = Run::of(&["generate", "--features=none,mtime", &tree]).manifest();
-    assert_eq!(manifest.root.features(), Some(Features::MTIME));
+    assert_eq!(manifest.root.features(), Features::MTIME);
     let file = manifest.file("file");
     assert!(file.inode().mtime_nsec().is_some() && file.size().is_none());
     // A list without a name in it is not `none`.
@@ -525,7 +525,7 @@ fn generate_records_what_the_file_systems_provide() {
     let written = Run::of(&["generate", asked, "--available-features", &tree])
         .output_with("left out the features flag-archive,flag-hidden, which a file system can't provide");
     let manifest = Manifest::read(&written);
-    assert_eq!(manifest.root.recorded_features(), Features::DEFAULT);
+    assert_eq!(manifest.root.features(), Features::DEFAULT);
     assert_eq!(manifest.names(), ["dir", "dir/hard", "dir/inner", "file", "link"]);
     // What the file systems provide leaves nothing out.
     let written = Run::of(&["generate", "--available-features", &tree]).output();

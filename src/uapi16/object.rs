@@ -10,8 +10,8 @@ use std::os::unix::fs::FileTypeExt;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::decode::{SizeAndHash, Vacant, ROOT_RECORD};
-use crate::error::{Error, ErrorKind, Field, Problem, ValidityProblem};
+use crate::decode::{SizeAndHash, Vacant};
+use crate::error::{Error, ErrorKind, Field, ValidityProblem};
 use crate::hex::Hex;
 use crate::wipe::WipedString;
 use crate::{Features, FilePath, FilePathBuf, Name, NameBuf, Order, Sha256, STRING_RULES};
@@ -2945,20 +2945,40 @@ impl FileObject {
 /// of the whole manifest. The other fields only the root file object has:
 /// what the manifest records and the order it lists its file objects in,
 /// and the identity of the file system or of the partition table the file
-/// objects are placed in.
+/// objects are placed in. A new one, [`RootObject::default`], declares the
+/// code point order.
 ///
 /// `==` compares which values a reader filled in as well, see
 /// [`FilledIn`]. [`RootObject::eq_ignore_filled_in`] compares the values
 /// alone.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RootObject {
     pub(crate) inode: InodeAttributes,
     pub(crate) file_system: FileSystemIdentity,
     pub(crate) gpt_disk_uuid: Option<Uuid>,
     pub(crate) order: Option<Order>,
-    pub(crate) features: Option<Features>,
+    pub(crate) features: Features,
     pub(crate) validity: ValidityWindow,
+}
+
+impl Default for RootObject {
+    /// The root file object of a new manifest, which says nothing but that
+    /// it records the default features and lists its file objects in the
+    /// code point order. A writer then refuses a name that comes after one
+    /// it sorts before, and so one that comes twice. A caller that writes
+    /// them in an order of its own takes the order away with
+    /// [`RootObject::set_order`].
+    fn default() -> RootObject {
+        RootObject {
+            inode: InodeAttributes::default(),
+            file_system: FileSystemIdentity::default(),
+            gpt_disk_uuid: None,
+            order: Some(Order::CodePoint),
+            features: Features::DEFAULT,
+            validity: ValidityWindow::default(),
+        }
+    }
 }
 
 impl RootObject {
@@ -3004,24 +3024,29 @@ impl RootObject {
         self.gpt_disk_uuid = uuid;
     }
 
-    /// `order`: the order the manifest lists its file objects in.
+    /// `order`: the order the manifest lists its file objects in. None for
+    /// a manifest that declares none, whose file objects come in the order
+    /// of its writer. A reader checks the file objects against the order
+    /// the manifest declares, so a consumer that relies on an order checks
+    /// here that the manifest declares it.
     pub fn order(&self) -> Option<Order> {
         self.order
     }
 
-    /// Sets `order`.
+    /// Sets `order`. None takes it away, which a new root file object
+    /// declares, see [`RootObject::default`].
     pub fn set_order(&mut self, order: Option<Order>) {
         self.order = order;
     }
 
-    /// `features`: what the manifest records. None is
-    /// [`Features::DEFAULT`].
-    pub fn features(&self) -> Option<Features> {
+    /// `features`: what the manifest records, [`Features::DEFAULT`] where
+    /// the root file object lists none.
+    pub fn features(&self) -> Features {
         self.features
     }
 
     /// Sets `features`.
-    pub fn set_features(&mut self, features: Option<Features>) {
+    pub fn set_features(&mut self, features: Features) {
         self.features = features;
     }
 
@@ -3125,33 +3150,6 @@ impl RootObject {
         self.inode.retain_features(features);
     }
 
-    /// What the manifest records: the features the root file object lists
-    /// in `features`, or [`Features::DEFAULT`] if it lists none.
-    pub fn recorded_features(&self) -> Features {
-        self.features.unwrap_or(Features::DEFAULT)
-    }
-
-    /// Requires the manifest to declare `order` in its root file object, as
-    /// a consumer does that relies on the order: a manifest that does not is
-    /// [`Problem::NoOrder`], even if its file objects are in that order. A
-    /// reader checks the file objects against the order the manifest
-    /// declares while it reads them.
-    pub fn require_order(&self, order: Order) -> Result<(), Error> {
-        if self.order == Some(order) {
-            return Ok(());
-        }
-        Err(Error::manifest(
-            Problem::NoOrder,
-            format!(
-                "the manifest does not declare \"{}\": \"{}\" in its root file object",
-                Field::Order,
-                order
-            ),
-        )
-        .at(Field::Order)
-        .in_record(ROOT_RECORD))
-    }
-
     /// Fills in what `features`, which the manifest records, say about the
     /// fields of the root directory the object does not have, as
     /// [`FileObject::fill_in`] does for a file object, and the empty label
@@ -3232,6 +3230,7 @@ impl SignatureObject {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Problem;
 
     /// Gives an object a field.
     type Give<T> = fn(&mut T);
@@ -3700,7 +3699,7 @@ mod tests {
         // order and features describe the manifest, no feature records
         // them.
         let mut root = RootObject::default();
-        (root.order, root.features) = (Some(Order::CodePoint), Some(Features::ALL));
+        (root.order, root.features) = (Some(Order::CodePoint), Features::ALL);
         assert_eq!(root.stated_features(), Features::NONE);
     }
 
@@ -4461,7 +4460,7 @@ mod tests {
             .chain([Features::NONE, Features::DEFAULT, Features::ALL]);
         for features in sets {
             let mut root = RootObject::default();
-            root.set_features(Some(features));
+            root.set_features(features);
             let mut writer = Writer::begin(Vec::new(), &root).unwrap();
             for object in &objects {
                 if !features.contains(object.stated_features()) {
@@ -4858,7 +4857,7 @@ mod tests {
             file_system: FileSystemIdentity::default(),
             gpt_disk_uuid: None,
             order: None,
-            features: None,
+            features: Features::DEFAULT,
             validity: ValidityWindow::default(),
         };
         each_differs(
@@ -4919,7 +4918,7 @@ mod tests {
                 |r| r.file_system.label = Some("ESP".into()),
                 |r| r.gpt_disk_uuid = Some(Uuid::new([1; Uuid::SIZE])),
                 |r| r.order = Some(Order::CodePoint),
-                |r| r.features = Some(Features::ALL),
+                |r| r.features = Features::ALL,
                 |r| r.validity.until_usec = Some(1),
             ],
             RootObject::eq_ignore_filled_in,

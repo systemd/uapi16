@@ -26,8 +26,8 @@ the size of the manifest. Building a large manifest takes room on disk
 instead of memory.
 
 Two checks are up to the caller: whether a manifest declares the order
-of its file objects (RootObject::require_order) and whether an object
-may be used at a given time (check_validity).
+of its file objects (RootObject::order) and whether an object may be
+used at a given time (check_validity).
 
 Signature objects are read and written, but not verified or made: the
 library hands the bytes they sign to the caller, as it reads or writes

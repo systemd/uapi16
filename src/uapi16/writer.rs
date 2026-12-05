@@ -115,7 +115,7 @@ impl Encoder {
         let mut encoder = Encoder {
             next_record: Some(ROOT_RECORD),
             stage: Stage::Files,
-            sequence_check: SequenceCheck::new(root.recorded_features(), root.order),
+            sequence_check: SequenceCheck::new(root.features, root.order),
             record: Vec::new(),
         };
         // In the order a reader finds what is wrong with the record, see
@@ -384,29 +384,30 @@ impl RootObject {
         Encoder::put_together(&mut Vec::new(), self)
             .and_then(|()| self.check_strings())
             .and_then(|()| self.check())
-            .and_then(|()| SequenceCheck::new(self.recorded_features(), self.order).check_root_fields(self))
+            .and_then(|()| SequenceCheck::new(self.features, self.order).check_root_fields(self))
     }
 
     /// Checks that the root file object says no more than a manifest writer
-    /// lists of the root of a tree: the inode attributes of the directory,
-    /// the identity of its file system and the window of the manifest. The
-    /// options of the writer give the features and the order, and a tree
-    /// has no GPT disk UUID, so a root that states one of them is refused.
-    /// The error names no record, as that of [`RootObject::check_alone`].
-    pub(crate) fn check_tree_root(&self) -> Result<(), Error> {
-        let more = [
-            (Field::Features, self.features.is_some()),
-            (Field::GptDiskUuid, self.gpt_disk_uuid.is_some()),
-            (Field::Order, self.order.is_some()),
-        ];
-        let Some((field, _)) = more.into_iter().find(|(_, has)| *has) else {
+    /// that records `features` lists of the root of a tree: the inode
+    /// attributes of the directory, the identity of its file system and the
+    /// window of the manifest. The manifest records the features of the
+    /// writer and declares the code point order, whatever order the root
+    /// declares. So a root with other features than those of the writer or
+    /// the default ones, which a root that lists none has, is refused, and
+    /// so is one with a GPT disk UUID, which a tree has none of. The error
+    /// names no record, as that of [`RootObject::check_alone`].
+    pub(crate) fn check_tree_root(&self, features: Features) -> Result<(), Error> {
+        let (field, why) = if ![features, Features::DEFAULT].contains(&self.features) {
+            (Field::Features, "lists other features than the manifest writer records")
+        } else if self.gpt_disk_uuid.is_some() {
+            (
+                Field::GptDiskUuid,
+                "is not permitted on the root file object of a manifest writer",
+            )
+        } else {
             return Ok(());
         };
-        let message = format!(
-            "{}: '{}' is not permitted on the root file object of a manifest writer",
-            Subject::root(),
-            field
-        );
+        let message = format!("{}: '{}' {}", Subject::root(), field, why);
         Err(Error::manifest(Problem::FieldNotPermitted, message).at(field))
     }
 
@@ -462,7 +463,7 @@ impl Fields for RootObject {
         let identity = &self.file_system;
         inode.write_xattrs(fields)?;
         fields.display(Field::FatSerial, identity.fat_serial)?;
-        let listed = self.features.filter(|listed| *listed != Features::DEFAULT);
+        let listed = (self.features != Features::DEFAULT).then_some(self.features);
         fields.put(Field::Features, listed.map(FeatureNames).as_ref())?;
         for field in inode.flags().set_fields() {
             fields.bool(field, Some(true))?;
@@ -944,8 +945,8 @@ mod tests {
     use crate::error::ErrorKind;
     use crate::object::{ContentsSource, DosFlags, FatSerial, InodeFlags, Mode, Uuid};
     use crate::testing::{
-        directory, everything, json, name, path, read_whole, record, recording_all, sequence, write_whole, written,
-        Whole, EMPTY, HELLO, ROOT, SIGNATURE, TRAILER, WORLD,
+        directory, everything, json, manifest, name, path, read_whole, record, recording_all, sequence, unordered_root,
+        write_whole, written, Whole, EMPTY, HELLO, ROOT, SIGNATURE, TRAILER, WORLD,
     };
     use crate::{NameBuf, Sha256, Writer};
     use std::collections::BTreeMap;
@@ -959,21 +960,19 @@ mod tests {
         // keys sorted, numbers in decimal. A manifest that records extended
         // attributes needs no empty namespace for a file that has none.
         let mut root = RootObject {
-            features: Some(
-                Features::from_names([
-                    "device",
-                    "gid",
-                    "hardlink",
-                    "mode",
-                    "mtime",
-                    "sha256",
-                    "size",
-                    "symlink",
-                    "uid",
-                    "user-xattr",
-                ])
-                .unwrap(),
-            ),
+            features: Features::from_names([
+                "device",
+                "gid",
+                "hardlink",
+                "mode",
+                "mtime",
+                "sha256",
+                "size",
+                "symlink",
+                "uid",
+                "user-xattr",
+            ])
+            .unwrap(),
             order: Some(Order::CodePoint),
             ..RootObject::default()
         };
@@ -1064,10 +1063,7 @@ mod tests {
         assert_eq!(record(&fifo), r#"{"name":"sub/fifo","type":"fifo"}"#);
         // The least a manifest and an object are.
         assert_eq!(record(&FileObject::new(name("x"))), r#"{"name":"x"}"#);
-        let empty = Writer::begin(Vec::new(), &RootObject::default())
-            .unwrap()
-            .finish()
-            .unwrap();
+        let empty = Writer::begin(Vec::new(), &unordered_root()).unwrap().finish().unwrap();
         assert_eq!(empty, sequence(&[ROOT, TRAILER]));
     }
 
@@ -1327,13 +1323,10 @@ mod tests {
         let m = read_whole(&bytes).unwrap();
         assert_eq!((m.objects.len(), m.signatures.len()), (1, 2));
         // An object comes right after the object of its directory and in
-        // the order the manifest declares. One that does not is not
+        // the order the manifest declares, which a new root file object
+        // declares as the code point order. One that does not is not
         // written, and the next one is checked against the one before it.
-        let root = RootObject {
-            order: Some(Order::CodePoint),
-            ..RootObject::default()
-        };
-        let mut writer = Writer::begin(Vec::new(), &root).unwrap();
+        let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
         writer.file(&FileObject::new(name("b"))).unwrap();
         let e = writer.file(&FileObject::new(name("a"))).unwrap_err();
         assert_eq!(kind(e), (Problem::OutOfOrder, Some(2), None));
@@ -1344,6 +1337,20 @@ mod tests {
         let m = read_whole(&writer.finish().unwrap()).unwrap();
         let names: Vec<&str> = m.objects.iter().map(|object| object.name().as_str()).collect();
         assert_eq!(names, ["b", "c", "c/d"]);
+        // A name that comes again later is refused with the order, and
+        // written without one, where the objects come as they are given.
+        let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
+        writer.file(&FileObject::new(name("b"))).unwrap();
+        writer.file(&directory("c")).unwrap();
+        let e = writer.file(&FileObject::new(name("b"))).unwrap_err();
+        assert_eq!(kind(e), (Problem::OutOfOrder, Some(3), None));
+        let mut writer = Writer::begin(Vec::new(), &unordered_root()).unwrap();
+        for written in ["b", "a", "b"] {
+            writer.file(&FileObject::new(name(written))).unwrap();
+        }
+        let m = read_whole(&writer.finish().unwrap()).unwrap();
+        let names: Vec<&str> = m.objects.iter().map(|object| object.name().as_str()).collect();
+        assert_eq!((m.root.order(), names), (None, vec!["b", "a", "b"]));
         // What a writer leaves that did not finish is no manifest.
         let mut unfinished = Vec::new();
         let mut writer = Writer::begin(&mut unfinished, &RootObject::default()).unwrap();
@@ -1378,7 +1385,7 @@ mod tests {
         );
         // The largest time, which C takes for none.
         let mut root = RootObject {
-            features: Some(Features::DEFAULT | Features::MTIME),
+            features: Features::DEFAULT | Features::MTIME,
             ..RootObject::default()
         };
         root.inode.set_mtime_nsec(Some(u64::MAX));
@@ -1424,7 +1431,7 @@ mod tests {
         );
         // readOnly against mode.
         let mut root = RootObject {
-            features: Some(Features::DEFAULT | Features::READ_ONLY),
+            features: Features::DEFAULT | Features::READ_ONLY,
             ..RootObject::default()
         };
         root.inode.set_read_only(Some(true));
@@ -1530,6 +1537,24 @@ mod tests {
             let bytes = sequence(&[root, TRAILER]);
             assert_eq!(write_whole(&read_whole(&bytes).unwrap()).unwrap(), bytes);
         }
+    }
+
+    /// A root file object that lists exactly the default features says
+    /// what one that lists none says. The writer leaves the list out, and
+    /// a reader reads back the root it read.
+    #[test]
+    fn writes_back_a_list_of_the_default_features() {
+        let names: Vec<String> = Features::DEFAULT.names().map(|name| format!("\"{}\"", name)).collect();
+        let listed = format!(
+            r#"{{"features":[{}],"mediaType":"application/vnd.uapi.16.manifest"}}"#,
+            names.join(",")
+        );
+        let m = read_whole(&sequence(&[&listed, TRAILER])).unwrap();
+        assert_eq!(m.root.features(), Features::DEFAULT);
+        assert_eq!(m.root, read_whole(&manifest(&[])).unwrap().root);
+        let written = write_whole(&m).unwrap();
+        assert_eq!(written, manifest(&[]));
+        assert_eq!(read_whole(&written).unwrap(), m);
     }
 
     /// A readOnly a reader filled in is left out like every field a reader
@@ -1646,7 +1671,7 @@ mod tests {
         let mut read_only = m.objects[0].clone();
         read_only.inode_mut().set_read_only(Some(true));
         let mut other = m.root.clone();
-        other.set_features(Some(Features::READ_ONLY));
+        other.set_features(Features::READ_ONLY);
         Writer::begin(Vec::new(), &other).unwrap().file(&read_only).unwrap();
         // Where the manifest records gptFlags, gptFlags that are not there
         // are 0, which a read-only file contradicts.
@@ -1697,7 +1722,7 @@ mod tests {
         let mut writer = Writer::begin(Vec::new(), &m.root).unwrap();
         writer.file(&fifo).unwrap();
         let mut root = m.root.clone();
-        root.set_features(None);
+        root.set_features(Features::DEFAULT);
         Writer::begin(Vec::new(), &root).unwrap();
         // Set by a caller, the cleared flag is stated and needs its
         // feature, so the manifest says it is cleared.
@@ -1804,7 +1829,7 @@ mod tests {
             char::from_u32(0xfdd0).unwrap()
         }
         let root = RootObject {
-            features: Some(Features::DEFAULT | Features::READ_ONLY | Features::USER_NAME | Features::FS_LABEL),
+            features: Features::DEFAULT | Features::READ_ONLY | Features::USER_NAME | Features::FS_LABEL,
             ..RootObject::default()
         };
         let root_text = concat!(
@@ -2001,7 +2026,7 @@ mod tests {
             (ErrorKind::Manifest(Problem::WrongFieldType), Some(Field::FsLabel))
         );
         let mut root = RootObject {
-            features: Some(Features::FS_LABEL),
+            features: Features::FS_LABEL,
             ..RootObject::default()
         };
         root.file_system.label = Some("a\tb".into());
@@ -2237,7 +2262,7 @@ mod tests {
             ("a\u{1}b", Problem::WrongFieldType),
         ] {
             let mut root = RootObject {
-                features: Some(Features::DEFAULT | Features::FS_LABEL),
+                features: Features::DEFAULT | Features::FS_LABEL,
                 ..RootObject::default()
             };
             root.file_system.label = Some(label.into());

@@ -94,7 +94,7 @@
 //! [`ManifestOptions::open`].
 //!
 //! Two checks are up to the caller: whether a manifest declares the order
-//! of its file objects, [`RootObject::require_order`], and whether an
+//! of its file objects, [`RootObject::order`], and whether an
 //! object may be used at a given time, [`RootObject::check_validity`] and
 //! [`FileObject::check_validity`]. The window of a directory carries over
 //! to everything in it, as the specification has it, and so does a
@@ -384,6 +384,15 @@ pub(crate) mod testing {
 
     /// The root file object that says nothing but that this is a manifest.
     pub(crate) const ROOT: &str = r#"{"mediaType":"application/vnd.uapi.16.manifest"}"#;
+
+    /// The root file object of [`ROOT`], as a reader reads it and a writer
+    /// writes it: one that declares no order, unlike a new one.
+    pub(crate) fn unordered_root() -> RootObject {
+        RootObject {
+            order: None,
+            ..RootObject::default()
+        }
+    }
     /// The trailer object.
     pub(crate) const TRAILER: &str = r#"{"mediaType":"application/vnd.uapi.16.trailer"}"#;
     /// A signature object.
@@ -531,12 +540,12 @@ pub(crate) mod testing {
             .collect()
     }
 
-    /// The root file object of a manifest that records every feature, and
-    /// its record.
+    /// The root file object of a manifest that records every feature and
+    /// declares no order, and its record.
     pub(crate) fn recording_all() -> (RootObject, String) {
         let root = RootObject {
-            features: Some(Features::ALL),
-            ..RootObject::default()
+            features: Features::ALL,
+            ..unordered_root()
         };
         let names: Vec<String> = Features::ALL.names().map(|name| format!("\"{}\"", name)).collect();
         let text = format!(
