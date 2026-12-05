@@ -209,14 +209,14 @@ impl InodeType {
 }
 
 impl ValidityWindow {
-    fn to_record(self, record: &mut RecordWriter<'_>) {
+    pub(crate) fn to_record(self, record: &mut RecordWriter<'_>) {
         record.u64(self.since_usec);
         record.u8(u8::from(self.until_usec.is_some()));
         record.u64(self.until_usec.unwrap_or_default());
         record.u8(u8::from(self.state == Validity::Revoked));
     }
 
-    fn from_record(record: &mut RecordReader<'_>) -> io::Result<ValidityWindow> {
+    pub(crate) fn from_record(record: &mut RecordReader<'_>) -> io::Result<ValidityWindow> {
         let since_usec = record.u64()?;
         let until_usec = match (record.u8()?, record.u64()?) {
             (0, 0) => None,

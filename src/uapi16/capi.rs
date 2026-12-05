@@ -3146,8 +3146,8 @@ impl WriterStage {
     /// The root that is refused is the one of the error.
     fn add_root(&mut self, root: &RootObject) -> Result<(), uapi16_error> {
         let added = match self {
-            WriterStage::Adding(writer) => writer.add_root(root.inode(), root.file_system()),
-            WriterStage::Walked(writer) => writer.add_root(root.inode(), root.file_system()),
+            WriterStage::Adding(writer) => writer.add_root(root),
+            WriterStage::Walked(writer) => writer.add_root(root),
             WriterStage::Signed(..) => return Err(uapi16_error::misuse()),
         };
         added.map_err(|e| uapi16_error::from(e).of_root())
@@ -3224,7 +3224,7 @@ impl uapi16_manifest_writer {
         object.process.check()?;
         let writer = self.writer()?;
         if object.is_root() {
-            writer.add_root(&object.as_tree_root()?)
+            writer.add_root(&object.as_root()?)
         } else {
             writer.add_object(object.as_file(None)?)
         }
@@ -3806,35 +3806,6 @@ impl uapi16_file_object {
         root.set_gpt_disk_uuid(self.gpt_disk_uuid);
         root.set_validity(self.object.validity());
         root
-    }
-
-    /// The root as a manifest writer lists it: the inode attributes of the
-    /// root directory and the identity of its file system, which is all
-    /// the manifest of a tree says of its root. A root that says more is
-    /// refused, as an object with a field it can't have: the UUID of a
-    /// disk, and when the manifest may be used. ManifestWriter::add_root()
-    /// takes neither in Rust. The error is about no record, as one of the
-    /// manifest writer of Rust.
-    fn as_tree_root(&self) -> Result<RootObject, uapi16_error> {
-        let root = self.as_root()?;
-        let validity = root.validity();
-        let more = [
-            (Field::GptDiskUuid, root.gpt_disk_uuid().is_some()),
-            (
-                Field::ValidSinceUSec,
-                validity.since_usec() != ValidityWindow::default().since_usec(),
-            ),
-            (Field::ValidUntilUSec, validity.until_usec().is_some()),
-            (Field::Validity, validity.state() != ValidityWindow::default().state()),
-        ];
-        match more.into_iter().find(|(_, has)| *has) {
-            Some((field, _)) => Err(self.not_permitted(
-                field,
-                None,
-                "is not permitted on the root file object of a manifest writer",
-            )),
-            None => Ok(root),
-        }
     }
 
     /// The error of a writer that is given an object with the field
@@ -5727,14 +5698,17 @@ unsafe extern "C" fn uapi16_manifest_writer_open(
 /// can change the object, add it again under another name, or free it.
 ///
 /// The objects can come in any order. The object with the empty name is the
-/// root, and says what the root directory and its file system are like. A
-/// root with a validity, a validity window or a GPT disk UUID is refused:
-/// this writer writes the root of a tree, of which it takes the inode
-/// attributes and the identity of the file system, as its Rust counterpart
-/// does. uapi16_writer_begin() writes them. The first object of a
-/// directory says what the directory is like. Two equal objects of one name
+/// root, and says what the root directory and its file system are like, and
+/// when the manifest may be used: the window of the root is that of the
+/// whole manifest. A root with a GPT disk UUID is refused, as a tree has
+/// none: uapi16_writer_begin() writes one. The first object of a directory
+/// says what the directory is like, but for its window, which comes from
+/// the object that has one: the walk of uapi16_manifest_writer_add_tree()
+/// reads none, so a root or a directory with a window that is added after
+/// the walk keeps what the walk read of it. Two equal objects of one name
 /// are listed once, and two that differ and are not both directories are
-/// UAPI16_ERROR_DUPLICATE, from uapi16_manifest_writer_finish().
+/// UAPI16_ERROR_DUPLICATE, from uapi16_manifest_writer_finish(), as are two
+/// objects of a directory with different windows.
 ///
 /// Objects with the same token are names of one file, and say the same
 /// about it. One that does not fails the add with
@@ -10581,31 +10555,34 @@ mod tests {
         let mut back = handed_out.as_root().unwrap();
         back.set_features(read.features());
         assert_eq!(back, read);
-        // A manifest writer lists the root directory and its file system,
-        // and no more: it refuses a root with what only a manifest that
-        // was read can say of it.
-        let e = handed_out.as_tree_root().unwrap_err();
+        // A manifest writer takes the root directory, its file system and
+        // the window of the manifest, and no more: it refuses a root with
+        // what only a manifest that was read can say of it, as in Rust.
+        let stage = || {
+            let out = File::options().write(true).open("/dev/null").unwrap();
+            WriterStage::Adding(ManifestOptions::new().open(Output::NewFile(out)).unwrap())
+        };
+        let e = stage().add_root(&handed_out.as_root().unwrap()).unwrap_err();
         assert_eq!(
             e.message.as_ref(),
             c"manifest object 0 (root): 'gptDiskUuid' is not permitted on the root file object of a manifest writer"
         );
-        refused(e, c"gptDiskUuid");
+        assert_eq!(refused(e, c"gptDiskUuid").as_deref(), Some(c""));
         type Window = fn(&mut ValidityWindow);
-        let validity: [(&CStr, Window); 3] = [
-            (c"validSinceUSec", |window| window.set_since_usec(1)),
-            (c"validUntilUSec", |window| window.set_until_usec(Some(2))),
-            (c"validity", |window| window.set_state(Validity::Revoked)),
+        let windows: [Window; 3] = [
+            |window| window.set_since_usec(1),
+            |window| window.set_until_usec(Some(2)),
+            |window| window.set_state(Validity::Revoked),
         ];
-        for (field, set) in validity {
+        for set in windows {
             let mut read = RootObject::default();
             let mut window = read.validity();
             set(&mut window);
             read.set_validity(window);
             let handed_out = uapi16_file_object::of_root(&read);
-            handed_out.as_root().unwrap();
-            refused(handed_out.as_tree_root().unwrap_err(), field);
+            stage().add_root(&handed_out.as_root().unwrap()).unwrap();
         }
-        root.as_tree_root().unwrap();
+        root.as_root().unwrap().check_tree_root().unwrap();
     }
 
     /// An error about the root names it: the empty string. A reader says so

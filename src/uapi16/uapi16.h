@@ -1947,14 +1947,17 @@ int uapi16_manifest_writer_open(const uapi16_manifest_options *options,
  * can change the object, add it again under another name, or free it.
  *
  * The objects can come in any order. The object with the empty name is the
- * root, and says what the root directory and its file system are like. A
- * root with a validity, a validity window or a GPT disk UUID is refused:
- * this writer writes the root of a tree, of which it takes the inode
- * attributes and the identity of the file system, as its Rust counterpart
- * does. uapi16_writer_begin() writes them. The first object of a
- * directory says what the directory is like. Two equal objects of one name
+ * root, and says what the root directory and its file system are like, and
+ * when the manifest may be used: the window of the root is that of the
+ * whole manifest. A root with a GPT disk UUID is refused, as a tree has
+ * none: uapi16_writer_begin() writes one. The first object of a directory
+ * says what the directory is like, but for its window, which comes from
+ * the object that has one: the walk of uapi16_manifest_writer_add_tree()
+ * reads none, so a root or a directory with a window that is added after
+ * the walk keeps what the walk read of it. Two equal objects of one name
  * are listed once, and two that differ and are not both directories are
- * UAPI16_ERROR_DUPLICATE, from uapi16_manifest_writer_finish().
+ * UAPI16_ERROR_DUPLICATE, from uapi16_manifest_writer_finish(), as are two
+ * objects of a directory with different windows.
  *
  * Objects with the same token are names of one file, and say the same
  * about it. One that does not fails the add with

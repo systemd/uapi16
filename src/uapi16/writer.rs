@@ -387,6 +387,29 @@ impl RootObject {
             .and_then(|()| SequenceCheck::new(self.recorded_features(), self.order).check_root_fields(self))
     }
 
+    /// Checks that the root file object says no more than a manifest writer
+    /// lists of the root of a tree: the inode attributes of the directory,
+    /// the identity of its file system and the window of the manifest. The
+    /// options of the writer give the features and the order, and a tree
+    /// has no GPT disk UUID, so a root that states one of them is refused.
+    /// The error names no record, as that of [`RootObject::check_alone`].
+    pub(crate) fn check_tree_root(&self) -> Result<(), Error> {
+        let more = [
+            (Field::Features, self.features.is_some()),
+            (Field::GptDiskUuid, self.gpt_disk_uuid.is_some()),
+            (Field::Order, self.order.is_some()),
+        ];
+        let Some((field, _)) = more.into_iter().find(|(_, has)| *has) else {
+            return Ok(());
+        };
+        let message = format!(
+            "{}: '{}' is not permitted on the root file object of a manifest writer",
+            Subject::root(),
+            field
+        );
+        Err(Error::manifest(Problem::FieldNotPermitted, message).at(field))
+    }
+
     /// Checks every string the record of the root file object has, in the
     /// order of the keys, for what the strings of a manifest may not hold.
     fn check_strings(&self) -> Result<(), Error> {
