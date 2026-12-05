@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lexopt::prelude::*;
-use uapi16::Reader;
+use uapi16::{Object, Reader};
 
 use crate::command::Command;
 use crate::failure::Failure;
@@ -121,11 +121,15 @@ manifest can't be read.
     /// Reads the manifest `input` holds to its end, once, which checks
     /// every object of it, and then checks that it may be used now.
     fn read(input: impl Read) -> Result<(), uapi16::Error> {
-        let mut reader = Reader::open(input)?;
-        for object in &mut reader {
-            object?;
+        let mut root = None;
+        for object in Reader::open(input) {
+            if let Object::Root(read) = object? {
+                root = Some(read);
+            }
         }
-        reader.root().check_validity(Check::now_usec())
+        // A reader returns the root file object first, and ends without an
+        // error only after the trailer object.
+        root.map_or(Ok(()), |root| root.check_validity(Check::now_usec()))
     }
 
     /// The time now in microseconds since the epoch, as the validity of a

@@ -265,6 +265,12 @@ pub enum ErrorKind {
     /// target for a file object that is no symbolic link. The C API fails
     /// such a call with -EINVAL, as an invalid argument.
     InvalidArgument,
+    /// The tap of the caller failed, which took the signed part of a
+    /// manifest from a reader or a writer, see
+    /// [`Reader::open_with_tap`](crate::Reader::open_with_tap).
+    /// [`Error::io_error`] is its error. The C API has it as the error of
+    /// a callback.
+    Callback,
 }
 
 /// A field of an object of a manifest.
@@ -572,6 +578,22 @@ impl Error {
         let kind = error.kind();
         let message = format!("{}: {}", about, error);
         io::Error::new(kind, IoAbout(Error::new(ErrorKind::Io, message).caused_by(error)))
+    }
+
+    /// The error `error` of the tap that takes the signed part of a
+    /// manifest. A reader or a writer whose tap failed is ended: the tap
+    /// missed what it was given. So a tap that would block or was
+    /// interrupted is no exception, unlike an input that would block,
+    /// which lost nothing. Its error becomes one of the kind Other, which
+    /// keeps it as its source, so that no caller takes the error for one
+    /// after which it can go on.
+    pub(crate) fn callback(error: io::Error) -> Error {
+        let error = match error.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => io::Error::other(error),
+            _ => error,
+        };
+        let message = format!("handing over the signed part failed: {}", error);
+        Error::new(ErrorKind::Callback, message).caused_by(error)
     }
 
     /// A record that is not JSON, that has a key twice in an object, or

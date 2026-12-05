@@ -45,7 +45,8 @@ The same goes for capi::tests::through_pointers,
 capi::tests::the_root_of_a_reader, capi::tests::handed_over,
 capi::tests::sources_through_pointers,
 capi::tests::partitions_through_pointers, capi::tests::error_messages,
-capi::tests::readers_of_memory and capi::tests::validity_through_pointers.
+capi::tests::readers_of_memory, capi::tests::signed_part_callbacks and
+capi::tests::validity_through_pointers.
 A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
 ## One behavior
@@ -63,7 +64,9 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 - What a call is given is checked first, and fails with -EINVAL, -E2BIG
   or -EBADF. Then the process, which fails with -ECHILD. Then the state
   of the object and its fields.
-- A call that fails changes nothing and stores nothing.
+- A call that fails changes nothing and stores nothing, but for one that
+  can't be undone: a read or a write that failed and a callback that
+  failed end their object.
 - A call that comes again with the same arguments is idempotent, but for
   one that takes an object over. uapi16_file_object_add_contents()
   leaves NULL where the contents object was, so a second call with the

@@ -64,6 +64,9 @@ after_includes = '''
  *   uapi16_error_free(). A call that succeeds does not write to it. A
  *   call whose `reterr_error` points to anything but NULL fails with
  *   -EINVAL before it does anything, and leaves what is there as it is.
+ *   -EAGAIN of uapi16_reader_next() and uapi16_reader_next_signature() is
+ *   the one failure that stores no error: the reader lost nothing, and a
+ *   caller in an event loop gets it once a record.
  *
  * - Every call that makes an object stores it in its `ret_` argument,
  *   such as `ret_reader`, if it succeeds, and does not write to it if it
@@ -111,6 +114,15 @@ after_includes = '''
  *   locks. Reports and errors can be read from any thread. No thread of
  *   the library runs once a call returned, so a caller can fork() between
  *   calls.
+ *
+ * - A callback of the caller, a uapi16_signed_part_fn_t, runs inside a
+ *   call of the library, on the thread that makes it. It may use the
+ *   library on other objects, such as uapi16_sha256_update() on a hash.
+ *   It uses neither the reader of that call, its free function included,
+ *   nor anything the reader owns, such as its root, and touches no place
+ *   the call stores something in, such as `*ret_object`. The call holds
+ *   all of them while the callback runs, and such a use is undefined, as
+ *   using an object from two threads at once is.
  *
  * - After fork(), the child can't use the objects of its parent: a
  *   function that can fail fails with -ECHILD there, and one that can't,

@@ -91,7 +91,7 @@ change how it is called. libuapi16.sym moves such a function to the node
 of that release, so a program that was built against an earlier release
 fails to find it instead of calling it the old way.
 
-examples/ has six programs that use it:
+examples/ has seven programs that use it:
 
 - generate.c writes the manifest of a directory.
 - listing.c writes the manifest of a store from the records a tool has
@@ -102,7 +102,10 @@ examples/ has six programs that use it:
   which it opens and hashes itself, as the sources of each file say.
 - sorted.c writes a manifest record by record, in the order of the
   manifest.
-- signed.c writes a manifest with a signature object and reads it back.
+- signed.c writes a manifest with a signature object, reads it back, and
+  checks the signature against what the reader hands to its callback.
+- epoll.c reads a manifest in an event loop, from a pipe that does not
+  block, as far as each byte that comes takes it.
 
 tests/capi.sh builds and runs them.
 

@@ -102,8 +102,8 @@
 //! [`FileObject::check_validity`] holds the object against it.
 //!
 //! Signature objects are read and not verified: that takes an OpenPGP or
-//! an X.509 implementation. [`Reader::signed_len`] says how much of the
-//! manifest they sign.
+//! an X.509 implementation. [`Reader::open_with_tap`] hands the bytes they
+//! sign to the caller while the reader reads them.
 //!
 //! The reader takes every field the specification has. A field it does
 //! not know is passed over, as the specification asks, unless it holds a
@@ -436,6 +436,17 @@ pub(crate) mod testing {
         serde_json::from_str(text).ok()
     }
 
+    /// A reader of the manifest that `input` holds, which read its root
+    /// file object, or the error it read instead.
+    pub(crate) fn with_root<R: std::io::Read>(input: R) -> Result<Reader<R>, Error> {
+        let mut reader = Reader::open(input);
+        match reader.next() {
+            Some(Ok(Object::Root(_))) => Ok(reader),
+            Some(Err(e)) => Err(e),
+            other => panic!("the reader did not return the root first, but {:?}", other),
+        }
+    }
+
     /// Reads the manifest `bytes` to its end.
     pub(crate) fn read_whole(bytes: &[u8]) -> Result<Whole, Error> {
         read_whole_from(bytes)
@@ -443,9 +454,9 @@ pub(crate) mod testing {
 
     /// Reads the manifest that `input` holds to its end.
     pub(crate) fn read_whole_from(input: impl std::io::Read) -> Result<Whole, Error> {
-        let mut reader = Reader::open(input)?;
+        let mut reader = with_root(input)?;
         let mut whole = Whole {
-            root: reader.root().clone(),
+            root: reader.root().cloned().unwrap_or_default(),
             objects: Vec::new(),
             signatures: Vec::new(),
         };
@@ -453,6 +464,7 @@ pub(crate) mod testing {
             match object? {
                 Object::File(object) => whole.objects.push(*object),
                 Object::Signature(signature) => whole.signatures.push(signature),
+                Object::Root(_) => panic!("the reader returned the root twice"),
             }
         }
         Ok(whole)

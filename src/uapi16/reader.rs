@@ -2,14 +2,14 @@
 //! Reading a manifest record by record.
 
 use std::fmt;
-use std::io::{self, BufRead};
+use std::io::{self, BufRead, Write};
 
 use crate::decode::{DecodedObject, RecordDecoder, Subject, ROOT_RECORD};
 use crate::error::{Error, Problem};
 use crate::object::{FileObject, InheritedWindow, InodeType, RootObject, SignatureObject, ValidityWindow};
 use crate::sequence::SequenceCheck;
 use crate::strict::is_whitespace;
-use crate::{Sha256, Sha256Context, MAX_RECORD_SIZE, RECORD_END, RECORD_SEPARATOR};
+use crate::{MAX_RECORD_SIZE, RECORD_END, RECORD_SEPARATOR};
 
 /// The most bytes a record has behind its record separator, which counts
 /// as a part of the record.
@@ -42,51 +42,16 @@ enum NextRecord<'a> {
     End,
 }
 
-/// The SHA-256 hash of the signed part of a manifest, see
-/// [`Reader::signed_sha256`], as a [`Decoder`] computes it record by record.
-///
-/// [`Reader::signed_sha256`]: crate::Reader::signed_sha256
-#[derive(Debug)]
-enum SignedHash {
-    /// The records are hashed as they come.
-    Hashing(Sha256Context),
-    /// The signed part ended, and this is its hash.
-    Hashed(Sha256),
-    /// The trailer was read and checked, so the manifest is complete, and
-    /// this is the hash of its signed part.
-    Complete(Sha256),
-    /// Nothing is hashed.
-    Dropped,
-}
-
-impl SignedHash {
-    /// Takes the record `record` into the hash while the records are
-    /// hashed: its record separator, which `record` does not have, and its
-    /// bytes as they are, with the whitespace around its text.
-    fn update(&mut self, record: &[u8]) {
-        if let SignedHash::Hashing(context) = self {
-            context.update(&[RECORD_SEPARATOR]);
-            context.update(record);
-        }
+/// Hands the record `record` of the signed part of a manifest to `tap`: its
+/// record separator, which `record` does not have, and its bytes as they
+/// are, with the whitespace around its text. A record of whitespace alone
+/// is its separator and that whitespace, and an empty one its separator.
+fn sign(tap: &mut impl Write, record: &[u8]) -> Result<(), Error> {
+    tap.write_all(&[RECORD_SEPARATOR]).map_err(Error::callback)?;
+    if !record.is_empty() {
+        tap.write_all(record).map_err(Error::callback)?;
     }
-
-    /// Ends the signed part in front of the record that was read last. That
-    /// changes nothing where it ended before, or where nothing is hashed.
-    fn end(&mut self) {
-        if let SignedHash::Hashing(context) = self {
-            let hash = std::mem::take(context).finalize();
-            *self = SignedHash::Hashed(hash);
-        }
-    }
-
-    /// Notes that the trailer was read and checked. The signed part ends in
-    /// front of it at the latest.
-    fn complete(&mut self) {
-        self.end();
-        if let SignedHash::Hashed(hash) = *self {
-            *self = SignedHash::Complete(hash);
-        }
-    }
+    Ok(())
 }
 
 /// Splits the input into the records of a JSON text sequence as it is
@@ -110,8 +75,6 @@ struct RecordSplitter {
     input_ended: bool,
     /// How many bytes of the input went into the records read so far.
     pos: u64,
-    /// Where in the input the record that was handed out last starts.
-    offset: u64,
 }
 
 impl RecordSplitter {
@@ -196,9 +159,10 @@ impl RecordSplitter {
 
     /// The next record that is more than whitespace, once it was read up to
     /// its end. Its text stays as it is until the next call. The records of
-    /// whitespace it passes over go into `hash`.
+    /// whitespace it passes over go to `tap` where `signing` says that they
+    /// are in the signed part.
     #[inline]
-    fn next_record(&mut self, hash: &mut SignedHash) -> Result<NextRecord<'_>, Error> {
+    fn next_record(&mut self, signing: bool, tap: &mut impl Write) -> Result<NextRecord<'_>, Error> {
         self.advance();
         if self.wants_input() {
             return Ok(NextRecord::Input);
@@ -238,7 +202,6 @@ impl RecordSplitter {
                     "manifest record contains a NUL byte".into(),
                 ));
             }
-            self.offset = start - size_of_val(&RECORD_SEPARATOR) as u64;
             // Empty records are skipped, as RFC 7464 suggests. Only JSON's
             // whitespace counts as empty.
             if !self.record.iter().all(|&b| is_whitespace(b)) {
@@ -249,7 +212,9 @@ impl RecordSplitter {
                 };
             }
             // The bytes of an empty record are signed all the same.
-            hash.update(&self.record);
+            if signing {
+                sign(tap, &self.record)?;
+            }
             self.restart();
         }
     }
@@ -267,18 +232,18 @@ impl fmt::Debug for RecordSplitter {
             .field("handed_out", &self.handed_out)
             .field("input_ended", &self.input_ended)
             .field("pos", &self.pos)
-            .field("offset", &self.offset)
             .finish()
     }
 }
 
-/// An object of a manifest after its root file object, as a [`Reader`]
-/// hands it out.
+/// An object of a manifest, as a [`Reader`] hands it out.
 ///
 /// [`Reader`]: crate::Reader
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Object {
+    /// The root file object. It comes first, once.
+    Root(Box<RootObject>),
     /// A file object.
     File(Box<FileObject>),
     /// A signature object. It comes after the last file object.
@@ -324,6 +289,12 @@ pub(crate) enum Step {
 /// root file object, [`Step::Object`] each object after it, and
 /// [`Step::End`] the end of the manifest.
 ///
+/// [`Decoder::process`] hands the signed part of the manifest to the tap it
+/// is given, see [`Reader::open_with_tap`]: each record of it once it took
+/// the record, with its record separator, the empty ones and the objects of
+/// other media types as well. The tap gets none of it twice, and nothing
+/// after it.
+///
 /// A record ends where the next one starts, so an object comes once the
 /// separator of the record after it was fed, or [`Decoder::end_feed`] was
 /// called. Nothing may follow the trailer object, so [`Step::End`] comes
@@ -338,12 +309,11 @@ pub(crate) enum Step {
 /// [`MAX_RECORD_SIZE`] and at most [`Name::MAX_LEN`](crate::Name::MAX_LEN)
 /// bytes, in whatever pieces the manifest comes. Besides those it keeps a
 /// [`ValidityStack`]: a window and the length of a name for each directory
-/// the last object is in that has a window of its own or is revoked. It
-/// hashes the signed part of the manifest record by record, from the start,
-/// until [`Decoder::drop_hash`] is called.
+/// the last object is in that has a window of its own or is revoked.
 ///
 /// [`Read`]: std::io::Read
 /// [`Reader`]: crate::Reader
+/// [`Reader::open_with_tap`]: crate::Reader::open_with_tap
 #[derive(Debug)]
 pub(crate) struct Decoder {
     splitter: RecordSplitter,
@@ -352,10 +322,9 @@ pub(crate) struct Decoder {
     /// The number of the record the object handed out last came from.
     last_record: u64,
     stage: Stage,
-    /// Where in the input the first signature object starts.
-    signed: Option<u64>,
-    /// The hash of the signed part.
-    hash: SignedHash,
+    /// Whether the signed part goes on: no signature object and no trailer
+    /// object was read yet.
+    signing: bool,
     /// The windows of validity that the file objects inherit.
     validity: ValidityStack,
 }
@@ -420,8 +389,7 @@ impl Decoder {
             next_record: ROOT_RECORD,
             last_record: ROOT_RECORD,
             stage: Stage::Root,
-            signed: None,
-            hash: SignedHash::Hashing(Sha256Context::new()),
+            signing: true,
             validity: ValidityStack::default(),
         }
     }
@@ -442,10 +410,10 @@ impl Decoder {
         self.splitter.end_input();
     }
 
-    /// What comes next. Once it returned an error, it returns
-    /// [`Step::End`].
+    /// What comes next. What it takes of the signed part goes to `tap`.
+    /// Once it returned an error, it returns [`Step::End`].
     #[inline]
-    pub(crate) fn process(&mut self) -> Result<Step, Error> {
+    pub(crate) fn process(&mut self, tap: &mut impl Write) -> Result<Step, Error> {
         if !matches!(self.stage, Stage::Done) {
             // The next record goes on in input that was not fed yet, as it
             // does right after every object that was handed out.
@@ -455,8 +423,8 @@ impl Decoder {
             }
         }
         let step = match self.stage {
-            Stage::Root => self.root(),
-            Stage::Files(_) | Stage::Signatures => self.object(),
+            Stage::Root => self.root(tap),
+            Stage::Files(_) | Stage::Signatures => self.object(tap),
             Stage::Done => return Ok(Step::End),
         };
         if matches!(step, Ok(Step::End) | Err(_)) {
@@ -472,32 +440,6 @@ impl Decoder {
         self.last_record
     }
 
-    /// How many bytes at the start of the manifest its signature objects
-    /// sign, see [`Reader::signed_len`].
-    ///
-    /// [`Reader::signed_len`]: crate::Reader::signed_len
-    pub(crate) fn signed_len(&self) -> Option<u64> {
-        self.signed
-    }
-
-    /// The SHA-256 hash of the signed part of the manifest, see
-    /// [`Reader::signed_sha256`]. None until [`Step::End`] came after the
-    /// trailer object, and after [`Decoder::drop_hash`].
-    ///
-    /// [`Reader::signed_sha256`]: crate::Reader::signed_sha256
-    pub(crate) fn signed_sha256(&self) -> Option<Sha256> {
-        match self.hash {
-            SignedHash::Complete(hash) => Some(hash),
-            _ => None,
-        }
-    }
-
-    /// Stops hashing the signed part of the manifest, and drops what was
-    /// hashed of it.
-    pub(crate) fn drop_hash(&mut self) {
-        self.hash = SignedHash::Dropped;
-    }
-
     /// An error `e` of the input the manifest is read from, as an error
     /// about the record the decoder reads.
     pub(crate) fn input_error(&self, e: io::Error) -> Error {
@@ -505,8 +447,8 @@ impl Decoder {
     }
 
     /// Reads the root file object.
-    fn root(&mut self) -> Result<Step, Error> {
-        let next = self.splitter.next_record(&mut self.hash);
+    fn root(&mut self, tap: &mut impl Write) -> Result<Step, Error> {
+        let next = self.splitter.next_record(self.signing, tap);
         let text = match next.map_err(|e| e.in_record(ROOT_RECORD))? {
             NextRecord::Input => return Ok(Step::Input),
             NextRecord::End => {
@@ -525,17 +467,17 @@ impl Decoder {
             .map_err(|e| e.in_record(ROOT_RECORD))?;
         root.fill_in(features);
         self.validity = ValidityStack::of_root(root.validity());
-        self.hash.update(&self.splitter.record);
+        sign(tap, &self.splitter.record).map_err(|e| e.in_record(ROOT_RECORD))?;
         self.stage = Stage::Files(sequence_check);
         self.next_record = ROOT_RECORD + 1;
         Ok(Step::Root(Box::new(root)))
     }
 
     /// Reads on to the next file or signature object.
-    fn object(&mut self) -> Result<Step, Error> {
+    fn object(&mut self, tap: &mut impl Write) -> Result<Step, Error> {
         loop {
             let number = self.next_record;
-            let next = self.splitter.next_record(&mut self.hash);
+            let next = self.splitter.next_record(self.signing, tap);
             let text = match next.map_err(|e| e.in_record(number))? {
                 NextRecord::Input => return Ok(Step::Input),
                 NextRecord::End => {
@@ -552,15 +494,18 @@ impl Decoder {
                 // Nothing may come behind the trailer, not even an empty
                 // record or whitespace.
                 DecodedObject::Trailer if self.splitter.ends_with_trailer() => {
-                    self.hash.complete();
+                    self.signing = false;
                     return Ok(Step::End);
                 }
                 DecodedObject::Trailer => return Err(Error::data_after_trailer(self.next_record)),
-                DecodedObject::Other => self.hash.update(&self.splitter.record),
+                DecodedObject::Other if self.signing => {
+                    sign(tap, &self.splitter.record).map_err(|e| e.in_record(number))?;
+                }
+                DecodedObject::Other => {}
                 DecodedObject::Signature(signature) => {
+                    // The signed part ends in front of the first one.
                     self.stage = Stage::Signatures;
-                    self.signed.get_or_insert(self.splitter.offset);
-                    self.hash.end();
+                    self.signing = false;
                     self.last_record = number;
                     return Ok(Step::Object(Object::Signature(signature)));
                 }
@@ -580,7 +525,7 @@ impl Decoder {
                     checked.map_err(|e| e.in_record(number).named(object.name().as_str()))?;
                     object.fill_in(sequence_check.features());
                     object.set_inherited_validity(inherited);
-                    self.hash.update(&self.splitter.record);
+                    sign(tap, &self.splitter.record).map_err(|e| e.in_record(number))?;
                     self.last_record = number;
                     return Ok(Step::Object(Object::File(object)));
                 }
@@ -605,8 +550,9 @@ mod tests {
     fn read(bytes: &[u8]) -> Result<(Vec<String>, usize), Error> {
         let mut names = Vec::new();
         let mut signatures = 0;
-        for object in Reader::open(bytes)? {
+        for object in Reader::open(bytes) {
             match object? {
+                Object::Root(_) => {}
                 Object::File(object) => names.push(object.name().to_string()),
                 Object::Signature(_) => signatures += 1,
             }
@@ -735,9 +681,9 @@ mod tests {
         // A consumer that relies on the order requires the manifest to
         // declare it. File objects that are in it are not enough.
         let sorted = manifest(&[r#"{"name":"a"}"#, r#"{"name":"b"}"#]);
-        let reader = Reader::open(&sorted[..]).unwrap();
-        assert_eq!(reader.root().order, None);
-        let e = reader.root().require_order(Order::CodePoint).unwrap_err();
+        let root = read_whole(&sorted).unwrap().root;
+        assert_eq!(root.order, None);
+        let e = root.require_order(Order::CodePoint).unwrap_err();
         assert_eq!(
             (e.kind(), e.record_number(), e.field()),
             (ErrorKind::Manifest(Problem::NoOrder), Some(0), Some(Field::Order))
@@ -753,8 +699,8 @@ mod tests {
                 order
             );
             let bytes = sequence(&[&root, TRAILER]);
-            let reader = Reader::open(&bytes[..]).unwrap();
-            let e = reader.root().require_order(Order::CodePoint).unwrap_err();
+            let root = read_whole(&bytes).unwrap().root;
+            let e = root.require_order(Order::CodePoint).unwrap_err();
             assert_eq!(e.kind(), ErrorKind::Manifest(Problem::NoOrder), "{}", order);
         }
         let declared = sequence(&[
@@ -762,9 +708,9 @@ mod tests {
             r#"{"name":"a"}"#,
             TRAILER,
         ]);
-        let reader = Reader::open(&declared[..]).unwrap();
-        assert_eq!(reader.root().order, Some(Order::CodePoint));
-        assert!(reader.root().require_order(Order::CodePoint).is_ok());
+        let root = read_whole(&declared).unwrap().root;
+        assert_eq!(root.order, Some(Order::CodePoint));
+        assert!(root.require_order(Order::CodePoint).is_ok());
     }
 
     #[test]
@@ -781,12 +727,10 @@ mod tests {
             problem(&with(root, &[r#"{"name":"a","mode":420}"#])),
             (Problem::UnlistedFeature, Some(1))
         );
-        let e = Reader::open(
-            &with(
-                r#"{"mediaType":"application/vnd.uapi.16.manifest","uid":0,"features":[]}"#,
-                &[],
-            )[..],
-        )
+        let e = read_whole(&with(
+            r#"{"mediaType":"application/vnd.uapi.16.manifest","uid":0,"features":[]}"#,
+            &[],
+        ))
         .unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Manifest(Problem::UnlistedFeature));
         // The error names the field and the record.
@@ -871,9 +815,9 @@ mod tests {
                 r#"{"name":"l","type":"lnk"}"#,
             ],
         );
-        let reader = Reader::open(&bytes[..]).unwrap();
+        let root = read_whole(&bytes).unwrap().root;
         assert_eq!(
-            reader.root().recorded_features(),
+            root.recorded_features(),
             Features::FLAG_HIDDEN
                 | Features::FLAG_NO_COW
                 | Features::GPT_FLAGS
@@ -882,7 +826,6 @@ mod tests {
                 | Features::USER_XATTR
         );
         // The root has the inode flags. It has no DOS attributes at all.
-        let root = reader.root();
         assert_eq!(root.inode.flags().get(InodeFlags::NO_COW), Some(false));
         assert_eq!(root.inode.read_only(), Some(false));
         assert_eq!(root.inode.user_xattr_map().map(BTreeMap::len), Some(0));
@@ -1097,9 +1040,26 @@ mod tests {
     }
 
     /// What [`decode`] returns: the manifest, the number of the record of
-    /// every object after the root file object, how much the signature
-    /// objects sign, and the hash of the signed part.
-    type Decoded = (Whole, Vec<u64>, Option<u64>, Option<Sha256>);
+    /// every object after the root file object, and what the tap got of
+    /// the signed part.
+    type Decoded = (Whole, Vec<u64>, Vec<u8>);
+
+    /// A tap that keeps every piece it is given, and holds each to what a
+    /// piece is: not empty, and no larger than a record.
+    #[derive(Debug, Default)]
+    struct Pieces(Vec<Vec<u8>>);
+
+    impl Write for Pieces {
+        fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
+            assert!(!piece.is_empty() && piece.len() <= MAX_RECORD_SIZE, "{}", piece.len());
+            self.0.push(piece.to_vec());
+            Ok(piece.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
 
     /// Reads the manifest `bytes` to its end with a decoder that is fed
     /// `size` bytes at a time.
@@ -1107,10 +1067,11 @@ mod tests {
         let mut pieces = bytes.chunks(size);
         let mut piece: &[u8] = &[];
         let mut decoder = Decoder::new();
+        let mut tap = Pieces::default();
         let mut whole = None;
         let mut numbers = Vec::new();
         loop {
-            match decoder.process()? {
+            match decoder.process(&mut tap)? {
                 Step::Input => {
                     if piece.is_empty() {
                         let Some(next) = pieces.next() else {
@@ -1137,12 +1098,13 @@ mod tests {
                     match object {
                         Object::File(object) => whole.objects.push(*object),
                         Object::Signature(signature) => whole.signatures.push(signature),
+                        Object::Root(_) => panic!("the root file object as an object"),
                     }
                     numbers.push(decoder.record_number());
                 }
                 Step::End => {
                     let whole = whole.expect("the end before the root file object");
-                    return Ok((whole, numbers, decoder.signed_len(), decoder.signed_sha256()));
+                    return Ok((whole, numbers, tap.0.concat()));
                 }
             }
         }
@@ -1167,15 +1129,14 @@ mod tests {
         ]);
         let mut bytes = signed.clone();
         bytes.extend(sequence(&[SIGNATURE, SIGNATURE, TRAILER]));
-        let (whole, numbers, signed_len, signed_sha256) = decode(&bytes, bytes.len()).unwrap();
+        let (whole, numbers, tapped) = decode(&bytes, bytes.len()).unwrap();
         assert_eq!(whole, read_whole(&bytes).unwrap());
         assert_eq!((whole.objects.len(), whole.signatures.len()), (3, 2));
         // Records of whitespace do not count, objects that are passed over
         // do.
         assert_eq!(numbers, [1, 2, 4, 5, 6]);
-        assert_eq!(signed_len, Some(signed.len() as u64));
-        assert_eq!(signed_sha256, Some(Sha256::digest(&signed)));
-        let decoded = (whole, numbers, signed_len, signed_sha256);
+        assert_eq!(tapped, signed);
+        let decoded = (whole, numbers, tapped);
         for size in PIECES {
             assert_eq!(decode(&bytes, size).unwrap(), decoded, "{} at a time", size);
         }
@@ -1202,8 +1163,10 @@ mod tests {
     /// signature object, up to its record separator, or before the record
     /// of the trailer object where there is none: records of whitespace,
     /// also before the root file object, objects that are passed over, and
-    /// the whitespace around the text of a record. Its hash does not depend
-    /// on the pieces the manifest comes in.
+    /// the whitespace around the text of a record. The tap gets all of it,
+    /// each byte once, in whatever pieces the manifest comes, and nothing
+    /// behind it. So its hash is the same in every case, and the same as
+    /// that of the bytes: what a UUID that is derived from it needs.
     #[test]
     fn the_signed_part_in_pieces() {
         let long = format!(r#"{{"name":"long","size":0,"pad":"{}"}}"#, "p".repeat(3 * READ_SIZE));
@@ -1220,34 +1183,111 @@ mod tests {
             "{\"name\":\"\u{e9}\",\"type\":\"dir\"}",
             " ",
         ]));
-        let hash = Some(Sha256::digest(&signed));
-        for (behind, signatures) in [
-            (&[SIGNATURE, " ", other, SIGNATURE, TRAILER][..], true),
-            (&[TRAILER], false),
-        ] {
+        let hash = Sha256::digest(&signed);
+        for behind in [&[SIGNATURE, " ", other, SIGNATURE, TRAILER][..], &[TRAILER]] {
             let bytes = [&signed[..], &sequence(behind)].concat();
             for size in PIECES.into_iter().chain([bytes.len()]) {
-                let (.., signed_len, signed_sha256) = decode(&bytes, size).unwrap();
-                let len = signatures.then_some(signed.len() as u64);
-                assert_eq!((signed_len, signed_sha256), (len, hash), "{} at a time", size);
+                let (.., tapped) = decode(&bytes, size).unwrap();
+                assert_eq!(Sha256::digest(&tapped), hash, "{} at a time", size);
+                assert_eq!(tapped, signed, "{} at a time", size);
             }
         }
-        // A decoder that drops the hash after the root file object hashes
-        // nothing more, and has none at the end.
-        let bytes = [&signed[..], &sequence(&[SIGNATURE, TRAILER])].concat();
+        // A manifest that fails after its signed part had it handed over
+        // whole all the same, and nothing behind it.
+        let bytes = [&signed[..], &sequence(&[SIGNATURE, r#"{"name":"b"}"#])].concat();
         let mut decoder = Decoder::new();
+        let mut tap = Pieces::default();
         let mut taken = 0;
-        loop {
-            match decoder.process().unwrap() {
-                Step::Input if taken == bytes.len() => decoder.end_feed(),
-                Step::Input => taken += decoder.feed(&bytes[taken..]),
-                Step::Root(_) => decoder.drop_hash(),
-                Step::Object(_) => assert!(matches!(decoder.hash, SignedHash::Dropped)),
-                Step::End => break,
+        let e = loop {
+            match decoder.process(&mut tap) {
+                Ok(Step::Input) if taken == bytes.len() => decoder.end_feed(),
+                Ok(Step::Input) => taken += decoder.feed(&bytes[taken..]),
+                Ok(Step::End) => panic!("the manifest was taken"),
+                Ok(_) => {}
+                Err(e) => break e,
+            }
+        };
+        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::FileAfterSignature));
+        assert_eq!(tap.0.concat(), signed);
+    }
+
+    /// Fails its write number `fail_at` with an error of the kind `kind`,
+    /// and takes the others.
+    #[derive(Debug)]
+    struct Failing {
+        writes: usize,
+        fail_at: usize,
+        kind: io::ErrorKind,
+    }
+
+    impl Write for Failing {
+        fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
+            if self.writes == self.fail_at {
+                return Err(self.kind.into());
+            }
+            Ok(piece.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A tap that fails fails the step that handed it over, with an error
+    /// of the kind Callback about the record it was given, and the decoder
+    /// takes nothing more: also where the tap would block, which does not
+    /// say that nothing was lost, as an input that would block does.
+    #[test]
+    fn a_tap_that_fails() {
+        // Each record is its separator and its bytes, two writes, the empty
+        // one's newline as well. The root takes the writes 1 and 2, the
+        // file object "a" 3 and 4, and the empty record and "b", which are
+        // record 2, 5 to 8. The trailer takes none.
+        let bytes = sequence(&[ROOT, r#"{"name":"a"}"#, "", r#"{"name":"b"}"#, TRAILER]);
+        for (fail_at, record) in [(1, 0), (2, 0), (4, 1), (5, 2), (8, 2)] {
+            for kind in [
+                io::ErrorKind::Other,
+                io::ErrorKind::WouldBlock,
+                io::ErrorKind::Interrupted,
+            ] {
+                let mut decoder = Decoder::new();
+                let mut tap = Failing {
+                    writes: 0,
+                    fail_at,
+                    kind,
+                };
+                let mut taken = 0;
+                let decoded = loop {
+                    match decoder.process(&mut tap) {
+                        Ok(Step::Input) if taken == bytes.len() => decoder.end_feed(),
+                        Ok(Step::Input) => taken += decoder.feed(&bytes[taken..]),
+                        Ok(Step::End) => break Ok(()),
+                        Ok(_) => {}
+                        Err(e) => break Err(e),
+                    }
+                };
+                // Interrupted is no failure of a write: write_all() makes
+                // it again, and by the contract of Write nothing was taken
+                // of it before. So the tap gets every piece once.
+                if kind == io::ErrorKind::Interrupted {
+                    assert!(decoded.is_ok(), "{}", fail_at);
+                    assert_eq!(tap.writes, 9, "{}", fail_at);
+                    continue;
+                }
+                let e = decoded.unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::Callback, "{} {:?}", fail_at, kind);
+                assert_eq!(e.record_number(), Some(record), "{} {:?}", fail_at, kind);
+                let cause = e.io_error().unwrap();
+                assert_ne!(cause.kind(), io::ErrorKind::WouldBlock);
+                assert!(
+                    e.to_string().starts_with("handing over the signed part failed: "),
+                    "{}",
+                    e
+                );
+                assert_eq!(decoder.process(&mut tap).unwrap(), Step::End);
             }
         }
-        assert!(matches!(decoder.hash, SignedHash::Dropped));
-        assert_eq!(decoder.signed_sha256(), None);
     }
 
     /// A record as large as a record can be, with the separator of the
@@ -1268,7 +1308,7 @@ mod tests {
             let mut decoder = Decoder::new();
             let mut taken = 0;
             loop {
-                match decoder.process().unwrap() {
+                match decoder.process(&mut io::sink()).unwrap() {
                     Step::Input if taken == bytes.len() => decoder.end_feed(),
                     Step::Input => taken += decoder.feed(&bytes[taken..][..size.min(bytes.len() - taken)]),
                     Step::Object(_) => assert_eq!(decoder.splitter.record.len(), MAX_RECORD_TEXT),
@@ -1356,7 +1396,7 @@ mod tests {
                 let mut decoder = Decoder::new();
                 let mut taken = 0;
                 let e = loop {
-                    match decoder.process() {
+                    match decoder.process(&mut io::sink()) {
                         Ok(Step::Input) if taken == bytes.len() => decoder.end_feed(),
                         Ok(Step::Input) => taken += decoder.feed(&bytes[taken..][..size.min(bytes.len() - taken)]),
                         Ok(Step::Root(_)) => {}
@@ -1375,7 +1415,7 @@ mod tests {
                 // no more than the largest record, and does not print it.
                 assert_eq!(taken, start.len() + READ_LIMIT, "{} at a time", size);
                 assert_eq!(decoder.feed(&bytes[taken..]), 0);
-                assert_eq!(decoder.process().unwrap(), Step::End);
+                assert_eq!(decoder.process(&mut io::sink()).unwrap(), Step::End);
                 assert!(
                     decoder.splitter.record.capacity() <= MAX_RECORD_TEXT,
                     "{} at a time",
