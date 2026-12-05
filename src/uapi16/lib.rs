@@ -104,8 +104,10 @@
 //! Signature objects are read and not verified, and written and not made:
 //! that takes an OpenPGP or an X.509 implementation. The library hands
 //! the bytes they sign to the caller, who verifies or signs them:
-//! [`Reader::open_with_tap`] while the reader reads them, and
-//! [`Writer::begin_with_tap`] while a writer of records writes them.
+//! [`Reader::open_with_tap`] while the reader reads them,
+//! [`Writer::begin_with_tap`] while a writer of records writes them, and
+//! [`ManifestWriter::end_signed_part`] for a manifest of a tree, whose
+//! [`SignedManifestWriter`] takes the signature objects behind them.
 //! [`Writer::begin_signatures`] adds a signature to a manifest that was
 //! signed before.
 //!
@@ -181,7 +183,9 @@ pub use blocking::{Fed, Reader, Writer};
 pub use digest::{InvalidDigest, Sha256, Sha256Context};
 pub use error::{Error, ErrorKind, Field, Problem, TreeProblem, ValidityProblem};
 pub use features::{Features, Order, UnknownFeature};
-pub use manifest::{ManifestOptions, ManifestReport, ManifestWriter};
+pub use manifest::{
+    AddTreeError, ManifestOptions, ManifestReport, ManifestWriter, NoTree, SignedManifestWriter, WithTree,
+};
 pub use name::{FilePath, FilePathBuf, Name, NameBuf, NameError, NameProblem};
 pub use object::{
     ContentsObject, ContentsSource, FatSerial, FileObject, FileSystemIdentity, FilledIn, GptPartition, InodeAttributes,

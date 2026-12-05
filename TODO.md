@@ -81,10 +81,6 @@ yet.
   the handle can be reopened without a lookup, and since Linux 6.18
   `openat2()` with `RESOLVE_NO_XDEV` doesn't trigger an automount.
 
-- Signing the manifest a builder writes. systemd-manifest make feeds the
-  text of every record into its signer as it writes the record, and
-  appends the signature record at the end.
-
 - A CI job with privileges for what the FAT job doesn't cover: block
   devices and device nodes made with mknod, the append-only and
   immutable flags, NOCOW, btrfs subvolumes, an mtime after 2554 on

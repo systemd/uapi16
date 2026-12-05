@@ -670,7 +670,8 @@ static void check_misuse(int r, uapi16_error **e, int error) {
 static void check_ended(int r, uapi16_error **e) {
         check_error(r, *e, UAPI16_ERROR_ENDED, ESTALE, NULL, 0);
         check_str(uapi16_error_message(*e),
-                  "the object takes nothing more: it is finished, or a read, a write or its callback failed");
+                  "the object takes nothing more: it is finished, or a read, a write, a walk or its callback "
+                  "failed");
         *e = uapi16_error_free(*e);
         check(!*e);
 }
@@ -3887,6 +3888,12 @@ static void check_child(const struct forked *p) {
         check_misuse(uapi16_manifest_writer_finish(p->opened, &no_report, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_add_object(p->finished, p->hello, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_finish(p->finished, &no_report, &e), &e, ECHILD);
+        check_misuse(uapi16_manifest_writer_add_tree(p->created, p->tree, UAPI16_ADD_NONE, &e), &e, ECHILD);
+        check_misuse(uapi16_manifest_writer_add_tree(p->finished, p->tree, UAPI16_ADD_NONE, &e), &e, ECHILD);
+        check_misuse(uapi16_manifest_writer_end_signed_part(p->opened, keep_piece, NULL, &no_report, &e), &e,
+                     ECHILD);
+        check_misuse(uapi16_manifest_writer_end_signed_part(p->finished, NULL, NULL, &no_report, &e), &e, ECHILD);
+        check_misuse(uapi16_manifest_writer_add_signature(p->opened, p->signature, &e), &e, ECHILD);
         check_eq(uapi16_manifest_writer_add_object(p->created, p->hello, NULL), -ECHILD);
         check(!no_report);
 
@@ -4737,6 +4744,48 @@ static void stop_walk(int signal) {
 }
 
 /*
+ * uapi16_manifest_writer_end_signed_part() gives back the files a writer
+ * keeps on disk at once: each of them is empty when the call returns,
+ * before the writer is freed, where the call wrote the signed part and
+ * where its callback failed. The test has a copy of each descriptor, as
+ * the writer closes its own.
+ */
+static void test_scratch_files_of_a_signed_part(void) {
+        _cleanup_(closep) int fd = scratch_file();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        bool before[SCRATCH_DESCRIPTORS], scratch[SCRATCH_DESCRIPTORS];
+
+        for (int fails = 0; fails < 2; fails++) {
+                _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
+                _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+                struct pieces failing = { .fail_at = 1, .returns = -EPERM };
+                int held[SCRATCH_DESCRIPTORS];
+                size_t n = 0;
+                int r;
+
+                empty(fd);
+                unnamed_files(before);
+                check_eq(uapi16_manifest_writer_open(o, fd, &w, NULL), 0);
+                if (!add_scratch_files(w, before, scratch))
+                        return;
+                for (int i = 0; i < SCRATCH_DESCRIPTORS; i++)
+                        if (scratch[i])
+                                held[n++] = fcntl(i, F_DUPFD_CLOEXEC, 0);
+                if (fails) {
+                        r = uapi16_manifest_writer_end_signed_part(w, keep_piece, &failing, NULL, &e);
+                        check_error(r, e, UAPI16_ERROR_CALLBACK, EPERM, NULL, 0);
+                } else {
+                        check_eq(uapi16_manifest_writer_end_signed_part(w, NULL, NULL, NULL, &e), 0);
+                }
+                for (size_t i = 0; i < n; i++) {
+                        check(held[i] >= 0);
+                        check_eq(size_of(held[i]), 0);
+                        check_eq(close(held[i]), 0);
+                }
+        }
+}
+
+/*
  * A walk that fails leaves nothing in the files it kept on disk: each of
  * them is empty when the generate function returns, as after a walk whose
  * manifest was written. The files of the tree have two names each, nearly
@@ -4793,20 +4842,28 @@ static void test_failed_walks(void) {
         check_eq(fcntl(watch, F_SETOWN_EX, &owner), 0);
         check_eq(fcntl(watch, F_SETFL, O_ASYNC | O_NONBLOCK), 0);
 
-        /* To a descriptor of the caller first, and to a new file then. */
-        for (int created = 0; created < 2; created++) {
+        /* To a descriptor of the caller first, to a new file then, and last
+         * the walk of uapi16_manifest_writer_add_tree(), whose writer has
+         * nothing left in its files once the call returns, before it is
+         * freed, and takes nothing more. */
+        for (int way = 0; way < 3; way++) {
                 _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
+                _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
                 _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
                 int r;
 
+                if (way == 2)
+                        check_eq(uapi16_manifest_writer_open(o, fd, &w, NULL), 0);
                 for (int i = 0; i < SCRATCH_DESCRIPTORS; i++)
                         walk.before[i] = fcntl(i, F_GETFD) >= 0;
                 walk.signaled = walk.stopped = 0;
                 walk.count = 0;
-                if (created)
+                if (way == 1)
                         r = uapi16_manifest_generate_at(o, out, "created", tree, UAPI16_ADD_NONE, &report, &e);
-                else
+                else if (way == 0)
                         r = uapi16_manifest_generate(o, fd, tree, UAPI16_ADD_NONE, &report, &e);
+                else
+                        r = uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e);
                 check_eq(setrlimit(RLIMIT_NOFILE, &limit), 0);
                 if (!walk.signaled || (!walk.stopped && r == -ENOSPC)) {
                         fprintf(stderr, "skipping the walks that fail: %s\n",
@@ -4828,6 +4885,10 @@ static void test_failed_walks(void) {
                 }
                 check_eq(size_of(fd), 0);
                 check_eq(count_entries(tmp_fd, "failed-walks-out"), 0);
+                if (way == 2) {
+                        e = uapi16_error_free(e);
+                        check_ended(uapi16_manifest_writer_finish(w, &report, &e), &e);
+                }
         }
 
         check_eq(close(watch), 0);
@@ -13399,6 +13460,246 @@ static void test_second_signer(void) {
         check(!w && !e);
 }
 
+/* Checks that the reports `a` and `b` say the same. */
+static void check_same_report(const uapi16_manifest_report *a, const uapi16_manifest_report *b) {
+        check_eq(files_of(a), files_of(b));
+        check_eq(directories_of(a), directories_of(b));
+        check_eq(others_of(a), others_of(b));
+        check_eq(bytes_of(a), bytes_of(b));
+        check_eq(entries_omitted_of(a), entries_omitted_of(b));
+        check_eq(fields_omitted_of(a), fields_omitted_of(b));
+}
+
+/* A sorting writer for the options `o` that writes to `fd`, which took the
+ * object `before`, the tree `tree` and the object `after`. */
+static uapi16_manifest_writer *open_walked(const uapi16_manifest_options *o, int fd, int tree,
+                                           const uapi16_file_object *before, const uapi16_file_object *after) {
+        uapi16_manifest_writer *w = NULL;
+
+        check_eq(uapi16_manifest_writer_open(o, fd, &w, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(w, before, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(w, after, NULL), 0);
+        return w;
+}
+
+/*
+ * A sorting writer that signs. uapi16_manifest_writer_add_tree() walks a
+ * tree once, with adds before and after it, and
+ * uapi16_manifest_writer_end_signed_part() writes the signed part, hands it
+ * to its callback in pieces no larger than a record, and reports what the
+ * manifest lists. The signature objects of
+ * uapi16_manifest_writer_add_signature() come behind it, each once, and
+ * uapi16_manifest_writer_finish() writes them and the trailer, with the same
+ * report. A reader hands its callback the same signed part. The calls come
+ * in their order, and a call out of it fails with -EINVAL and changes
+ * nothing. A second uapi16_manifest_writer_end_signed_part() returns what
+ * the first one did, also where that failed, which finishes the writer with
+ * its error. A walk that fails ends the writer, and a new file never gets
+ * its name then.
+ */
+static void test_signing_writer(void) {
+        _cleanup_(closep) int tree = make_tree("signing"), out = make_dir(tmp_fd, "signing-out");
+        _cleanup_(closep) int fd = scratch_file(), plain = scratch_file();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
+        _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *expected = NULL, *report = NULL,
+                                                                       *again = NULL, *finished = NULL,
+                                                                       *finished_too = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *before = make_hello("before"),
+                                                               *after = make_hello("zzz"), *other = NULL;
+        _cleanup_(uapi16_signature_freep) uapi16_signature *pkcs7 = NULL, *large = NULL;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o_read = NULL;
+        _cleanup_(uapi16_signature_freep) uapi16_signature *s_read = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        _cleanup_(freep) char *whole = NULL, *data = NULL;
+        struct pieces taken = { .size = 0 }, read = { .size = 0 };
+        static uint8_t big[UAPI16_RECORD_SIZE_MAX];
+        size_t whole_size, size, count, signatures = 0;
+        uint64_t record;
+        int r;
+
+        check_eq(uapi16_signature_new("pkcs7", &pkcs7), 0);
+        check_eq(uapi16_signature_new("x", &large), 0);
+        check_eq(uapi16_signature_set_data(large, big, sizeof(big)), 0);
+
+        /* The manifest without signature objects. */
+        w = open_walked(o, plain, tree, before, after);
+        check_eq(uapi16_manifest_writer_finish(w, &expected, NULL), 0);
+        w = uapi16_manifest_writer_free(w);
+        whole = read_all(plain, &whole_size);
+
+        w = open_walked(o, fd, tree, before, after);
+        /* One walk, and no signature object before the signed part. */
+        check_misuse(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e), &e, EINVAL);
+        check_misuse(uapi16_manifest_writer_add_signature(w, pkcs7, &e), &e, EINVAL);
+        check_eq(size_of(fd), 0);
+        check_eq(uapi16_manifest_writer_end_signed_part(w, keep_piece, &taken, &report, &e), 0);
+        check_same_report(report, expected);
+        data = read_all(fd, &size);
+        check_same(data, size, whole, whole_size - strlen(TRAILER));
+        check_same(taken.bytes, taken.size, data, size);
+        /* No add after the signed part, and the second call is the first
+         * one's, without the callback. */
+        check_misuse(uapi16_manifest_writer_add_object(w, before, &e), &e, EINVAL);
+        check_misuse(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e), &e, EINVAL);
+        count = taken.count;
+        check_eq(uapi16_manifest_writer_end_signed_part(w, keep_piece, &taken, &again, &e), 0);
+        check_eq(taken.count, count);
+        check(again && again != report);
+        check_same_report(again, expected);
+        /* Each signature object once, and none whose record is too large,
+         * which names the record it would have been: the one after the
+         * signature object. */
+        check_eq(uapi16_manifest_writer_add_signature(w, pkcs7, &e), 0);
+        check_eq(uapi16_manifest_writer_add_signature(w, pkcs7, &e), 0);
+        r = uapi16_manifest_writer_add_signature(w, large, &e);
+        check_eq(r, -E2BIG);
+        check_eq(uapi16_error_kind(e), UAPI16_ERROR_TOO_LARGE);
+        check_str(uapi16_error_problem(e), "recordTooLarge");
+        check_eq(uapi16_error_record(e, &record), 0);
+        e = uapi16_error_free(e);
+        check_eq(uapi16_manifest_writer_finish(w, &finished, &e), 0);
+        check_same_report(finished, expected);
+        check_ended(uapi16_manifest_writer_add_signature(w, pkcs7, &e), &e);
+        w = uapi16_manifest_writer_free(w);
+
+        check_eq(lseek(fd, 0, SEEK_SET), 0);
+        check_eq(uapi16_reader_open(fd, keep_piece, &read, &reader, NULL), 0);
+        while ((r = uapi16_reader_next(reader, &o_read, NULL)) == UAPI16_READ_ROOT || r == UAPI16_READ_FILE)
+                ;
+        check_eq(r, UAPI16_READ_SIGNATURES);
+        check_same(read.bytes, read.size, taken.bytes, taken.size);
+        /* The signature object is the record after the signed part. */
+        check_eq(record, 1 + files_of(expected) + directories_of(expected) + others_of(expected));
+        while ((r = uapi16_reader_next_signature(reader, &s_read, NULL)) == UAPI16_READ_SIGNATURE) {
+                check_str(mechanism_of(s_read), "pkcs7");
+                signatures++;
+        }
+        check_eq(r, UAPI16_READ_END);
+        check_eq(signatures, 1);
+        reader = uapi16_reader_free(reader);
+
+        /* A manifest of the root alone: the signed part is the root, which
+         * the callback gets, which is on the descriptor, and which the
+         * callback of a reader gets. */
+        {
+                _cleanup_(freep) char *root = NULL;
+                struct pieces written = { .size = 0 }, root_read = { .size = 0 };
+                size_t root_size;
+
+                empty(fd);
+                check_eq(uapi16_manifest_writer_open(o, fd, &w, NULL), 0);
+                check_eq(uapi16_manifest_writer_end_signed_part(w, keep_piece, &written, NULL, &e), 0);
+                root = read_all(fd, &root_size);
+                check_same(root, root_size, ROOT, strlen(ROOT));
+                check_same(written.bytes, written.size, root, root_size);
+                check_eq(uapi16_manifest_writer_finish(w, NULL, &e), 0);
+                w = uapi16_manifest_writer_free(w);
+                check_eq(lseek(fd, 0, SEEK_SET), 0);
+                check_eq(uapi16_reader_open(fd, keep_piece, &root_read, &reader, NULL), 0);
+                read_to_the_end(reader);
+                check_same(root_read.bytes, root_read.size, root, root_size);
+                reader = uapi16_reader_free(reader);
+        }
+
+        /* A callback that fails finishes the writer with its error, which a
+         * second call and the finish return. */
+        {
+                struct pieces failing = { .fail_at = 1, .returns = -EPERM };
+                uapi16_manifest_report *none = NULL;
+
+                empty(fd);
+                check_eq(uapi16_manifest_writer_open(o, fd, &w, NULL), 0);
+                check_eq(uapi16_manifest_writer_add_object(w, before, NULL), 0);
+                for (int i = 0; i < 2; i++) {
+                        r = uapi16_manifest_writer_end_signed_part(w, keep_piece, &failing, &none, &e);
+                        check_error(r, e, UAPI16_ERROR_CALLBACK, EPERM, NULL, 0);
+                        e = uapi16_error_free(e);
+                        check_eq(failing.count, 1);
+                }
+                r = uapi16_manifest_writer_finish(w, &none, &e);
+                check_error(r, e, UAPI16_ERROR_CALLBACK, EPERM, NULL, 0);
+                e = uapi16_error_free(e);
+                check(!none);
+                check_ended(uapi16_manifest_writer_add_object(w, after, &e), &e);
+                check_ended(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e), &e);
+                check_ended(uapi16_manifest_writer_add_signature(w, pkcs7, &e), &e);
+                w = uapi16_manifest_writer_free(w);
+        }
+
+        /* Two files of one name fail at the end of the signed part, as at
+         * the finish. */
+        check_eq(uapi16_file_object_new("before", &other, NULL), 0);
+        check_eq(uapi16_manifest_writer_open(o, fd, &w, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(w, before, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(w, other, NULL), 0);
+        r = uapi16_manifest_writer_end_signed_part(w, NULL, NULL, NULL, &e);
+        check_eq(r, -EEXIST);
+        check_eq(uapi16_error_kind(e), UAPI16_ERROR_DUPLICATE);
+        e = uapi16_error_free(e);
+        check_eq(uapi16_manifest_writer_finish(w, NULL, &e), -EEXIST);
+        check_eq(uapi16_error_kind(e), UAPI16_ERROR_DUPLICATE);
+        e = uapi16_error_free(e);
+        w = uapi16_manifest_writer_free(w);
+
+        /* A top that is not a directory fails before the walk, and the
+         * writer is as it was: it keeps what was added, and walks a tree
+         * after that. */
+        check_eq(uapi16_manifest_writer_create_at(o, out, "m", &w, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(w, before, NULL), 0);
+        r = uapi16_manifest_writer_add_tree(w, null_fd, UAPI16_ADD_NONE, &e);
+        check_error(r, e, UAPI16_ERROR_NOT_DIRECTORY, ENOTDIR, "", 0);
+        e = uapi16_error_free(e);
+        check_eq(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e), 0);
+        check_eq(uapi16_manifest_writer_add_object(w, after, &e), 0);
+        check_eq(uapi16_manifest_writer_finish(w, &finished_too, &e), 0);
+        check_same_report(finished_too, expected);
+        w = uapi16_manifest_writer_free(w);
+        check_eq(faccessat(out, "m", F_OK, AT_SYMLINK_NOFOLLOW), 0);
+
+        /* A walk that fails ends the writer, here at a name that a
+         * manifest can't hold, and its new file never gets its name. */
+        {
+                _cleanup_(closep) int unwritable = make_dir(tmp_fd, "signing-unwritable");
+                _cleanup_(closep) int named = openat(unwritable, "a\001b", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+                                                     0644);
+
+                if (named < 0) {
+                        fprintf(stderr, "skipping a walk that fails at a name: %m\n");
+                } else {
+                        check_eq(uapi16_manifest_writer_create_at(o, out, "failed", &w, NULL), 0);
+                        check_eq(uapi16_manifest_writer_add_object(w, before, NULL), 0);
+                        check(uapi16_manifest_writer_add_tree(w, unwritable, UAPI16_ADD_NONE, &e) < 0);
+                        e = uapi16_error_free(e);
+                        check_ended(uapi16_manifest_writer_add_object(w, after, &e), &e);
+                        check_ended(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e), &e);
+                        check_ended(uapi16_manifest_writer_end_signed_part(w, keep_piece, &taken, NULL, &e), &e);
+                        check_ended(uapi16_manifest_writer_add_signature(w, pkcs7, &e), &e);
+                        check_ended(uapi16_manifest_writer_finish(w, NULL, &e), &e);
+                        w = uapi16_manifest_writer_free(w);
+                        check_eq(faccessat(out, "failed", F_OK, AT_SYMLINK_NOFOLLOW), -1);
+                        check_eq(errno, ENOENT);
+                }
+        }
+
+        /* What is missing or unknown. */
+        check_misuse(uapi16_manifest_writer_add_tree(NULL, tree, UAPI16_ADD_NONE, &e), &e, EINVAL);
+        check_misuse(uapi16_manifest_writer_end_signed_part(NULL, NULL, NULL, NULL, &e), &e, EINVAL);
+        check_misuse(uapi16_manifest_writer_add_signature(NULL, pkcs7, &e), &e, EINVAL);
+        check_eq(uapi16_manifest_writer_add_tree(NULL, tree, UAPI16_ADD_NONE, NULL), -EINVAL);
+        check_eq(uapi16_manifest_writer_end_signed_part(NULL, NULL, NULL, NULL, NULL), -EINVAL);
+        check_eq(uapi16_manifest_writer_add_signature(NULL, pkcs7, NULL), -EINVAL);
+        check_eq(uapi16_manifest_writer_open(o, fd, &w, NULL), 0);
+        check_misuse(uapi16_manifest_writer_add_tree(w, -1, UAPI16_ADD_NONE, &e), &e, EBADF);
+        check_misuse(uapi16_manifest_writer_add_tree(w, tree, UINT64_C(1) << 63, &e), &e, EINVAL);
+        check_misuse(uapi16_manifest_writer_add_signature(w, NULL, &e), &e, EINVAL);
+        /* None of that changed the writer. */
+        check_eq(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e), 0);
+        check(!e);
+}
+
 /* The SHA-256 hash of data that comes in pieces. */
 static void test_sha256(void) {
         _cleanup_(uapi16_sha256_freep) uapi16_sha256 *s = make_sha256();
@@ -14493,6 +14794,8 @@ int main(int argc, char *argv[]) {
                 { "read root", test_read_root },
                 { "written signed part", test_written_signed_part },
                 { "second signer", test_second_signer },
+                { "signing writer", test_signing_writer },
+                { "scratch files of a signed part", test_scratch_files_of_a_signed_part },
                 { "sha256", test_sha256 },
                 { "zeros", test_zeros },
                 { "names and features", test_names_and_features },

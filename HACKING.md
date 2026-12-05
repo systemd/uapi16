@@ -46,8 +46,8 @@ capi::tests::the_root_of_a_reader, capi::tests::handed_over,
 capi::tests::sources_through_pointers,
 capi::tests::partitions_through_pointers, capi::tests::error_messages,
 capi::tests::readers_of_memory, capi::tests::signed_part_callbacks,
-capi::tests::writer_callbacks, capi::tests::fed_readers and
-capi::tests::validity_through_pointers.
+capi::tests::writer_callbacks, capi::tests::writers_through_pointers,
+capi::tests::fed_readers and capi::tests::validity_through_pointers.
 A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
 ## One behavior
@@ -66,8 +66,9 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   or -EBADF. Then the process, which fails with -ECHILD. Then the state
   of the object and its fields.
 - A call that fails changes nothing and stores nothing, but for one that
-  can't be undone: a read or a write that failed and a callback that
-  failed end their object.
+  can't be undone: a read or a write that failed, a callback that failed
+  and a walk that failed end their object, and
+  uapi16_manifest_writer_end_signed_part() that failed finishes it.
 - A call that comes again with the same arguments is idempotent, but for
   one that takes an object over. uapi16_file_object_add_contents()
   leaves NULL where the contents object was, so a second call with the
@@ -76,7 +77,9 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   adds. The other add calls replace what has the same name, and stay
   idempotent: uapi16_contents_object_add_http_header(),
   uapi16_file_object_add_user_xattr(), uapi16_features_add() and
-  uapi16_manifest_writer_add_object().
+  uapi16_manifest_writer_add_object(). uapi16_manifest_writer_add_tree()
+  is the other exception: a writer takes one walk, and a second one fails
+  with -EINVAL. In Rust it does not compile.
 
 ## Objects
 

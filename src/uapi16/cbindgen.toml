@@ -235,10 +235,10 @@ after_includes = '''
  * - A file object that no thread changes can be read from any thread.
  *
  * - A reader that failed to read an object, a writer that failed to write
- *   a record or whose callback failed, and a writer and a computation that
- *   are finished take nothing more: a later call that gives them more fails
- *   with -ESTALE. A finish that comes again returns what the first one
- *   returned, and writes nothing.
+ *   a record or whose callback failed, a manifest writer whose walk failed,
+ *   and a writer and a computation that are finished take nothing more: a
+ *   later call that gives them more fails with -ESTALE. A finish that comes
+ *   again returns what the first one returned, and writes nothing.
  */
 
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || \
