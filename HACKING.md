@@ -31,6 +31,11 @@ The tests on FAT run where UAPI16_TEST_FAT_DIR names a FAT file system
 with a file named file, a read-only file named read-only and a
 directory named dir. .github/workflows/ci.yml makes one.
 
+The tests of the C library sign and verify manifests with OpenSSL where
+libcrypto.so.3 of OpenSSL 3 is installed, which they load with dlopen(),
+and say that they skip that where it is not, which fails CI. Neither the
+library nor the build of the tests depends on OpenSSL.
+
 uapi16.h is what cbindgen 0.29.4 writes from capi.rs and cbindgen.toml,
 and CI checks that. Don't edit it by hand. In src/uapi16:
 

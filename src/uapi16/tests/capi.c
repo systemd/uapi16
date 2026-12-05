@@ -18,6 +18,7 @@
 #define _FILE_OFFSET_BITS 64
 
 #include <dirent.h>
+#include <dlfcn.h>
 #include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -13700,6 +13701,352 @@ static void test_signing_writer(void) {
         check(!e);
 }
 
+/*
+ * What the tests take of libcrypto of OpenSSL 3, which they load where it is
+ * installed and pass over where it is not: neither uapi16 nor the build of
+ * the tests depends on it. The types of OpenSSL are void here.
+ */
+struct crypto {
+        void *(*keygen)(void *libctx, const char *propq, const char *type, ...);
+        void (*key_free)(void *key);
+        void *(*context_new)(void);
+        void (*context_free)(void *context);
+        const void *(*sha256)(void);
+        int (*sign_init)(void *context, void **key_context, const void *md, void *engine, void *key);
+        int (*sign_update)(void *context, const void *data, size_t size);
+        int (*sign_final)(void *context, unsigned char *signature, size_t *size);
+        int (*sign)(void *context, unsigned char *signature, size_t *size, const unsigned char *data,
+                    size_t data_size);
+        int (*verify_init)(void *context, void **key_context, const void *md, void *engine, void *key);
+        int (*verify_update)(void *context, const void *data, size_t size);
+        int (*verify_final)(void *context, const unsigned char *signature, size_t size);
+        int (*verify)(void *context, const unsigned char *signature, size_t size, const unsigned char *data,
+                      size_t data_size);
+};
+
+/* Loads libcrypto of OpenSSL 3 into `c`, unless it is not there or lacks a
+ * function. It stays loaded until the process exits, as OpenSSL wants. */
+static bool load_crypto(struct crypto *c) {
+        static const struct {
+                size_t offset;
+                const char *name;
+        } functions[] = {
+                { offsetof(struct crypto, keygen), "EVP_PKEY_Q_keygen" },
+                { offsetof(struct crypto, key_free), "EVP_PKEY_free" },
+                { offsetof(struct crypto, context_new), "EVP_MD_CTX_new" },
+                { offsetof(struct crypto, context_free), "EVP_MD_CTX_free" },
+                { offsetof(struct crypto, sha256), "EVP_sha256" },
+                { offsetof(struct crypto, sign_init), "EVP_DigestSignInit" },
+                { offsetof(struct crypto, sign_update), "EVP_DigestSignUpdate" },
+                { offsetof(struct crypto, sign_final), "EVP_DigestSignFinal" },
+                { offsetof(struct crypto, sign), "EVP_DigestSign" },
+                { offsetof(struct crypto, verify_init), "EVP_DigestVerifyInit" },
+                { offsetof(struct crypto, verify_update), "EVP_DigestVerifyUpdate" },
+                { offsetof(struct crypto, verify_final), "EVP_DigestVerifyFinal" },
+                { offsetof(struct crypto, verify), "EVP_DigestVerify" },
+        };
+        void *library = dlopen("libcrypto.so.3", RTLD_NOW | RTLD_LOCAL);
+
+        if (!library)
+                return false;
+        for (size_t i = 0; i < ELEMENTSOF(functions); i++) {
+                void *function = dlsym(library, functions[i].name);
+
+                if (!function)
+                        return false;
+                /* dlsym() returns a function as a pointer to an object,
+                 * which POSIX has the same as a pointer to a function. */
+                memcpy((char *) c + functions[i].offset, &function, sizeof(function));
+        }
+        return true;
+}
+
+/* A key of a test, the mechanism its signature objects have, and the digest
+ * its signature takes the signed part into, a piece at a time: none for
+ * Ed25519, which takes the signed part whole. */
+struct test_key {
+        const char *mechanism;
+        void *key;
+        const void *md;
+};
+
+/* What signs or verifies the signed part of a manifest with up to two keys,
+ * as a callback hands it over: a context of OpenSSL for each key, all of
+ * the signed part, for a key that takes it whole, and a descriptor it is
+ * copied to as well, unless that is -1. */
+struct ossl {
+        const struct crypto *c;
+        const struct test_key *keys[2];
+        void *contexts[2];
+        size_t n;
+        bool verify;
+        char *whole;
+        size_t size;
+        int copy_to;
+};
+
+static void ossl_start(struct ossl *s, const struct crypto *c, bool verify, size_t n,
+                       const struct test_key *const keys[]) {
+        check(n <= ELEMENTSOF(s->keys));
+        *s = (struct ossl) { .c = c, .n = n, .verify = verify, .copy_to = -1 };
+        for (size_t i = 0; i < n; i++) {
+                int (*init)(void *, void **, const void *, void *, void *) = verify ? c->verify_init : c->sign_init;
+
+                s->keys[i] = keys[i];
+                s->contexts[i] = c->context_new();
+                check(s->contexts[i]);
+                check_eq(init(s->contexts[i], NULL, keys[i]->md, NULL, keys[i]->key), 1);
+        }
+}
+
+static void ossl_end(struct ossl *s) {
+        for (size_t i = 0; i < s->n; i++)
+                s->c->context_free(s->contexts[i]);
+        free(s->whole);
+}
+
+/* A callback that takes a piece of the signed part into the struct ossl at
+ * `userdata`: into the digest of each key that has one, and into the whole
+ * signed part, and that copies it where the struct says. */
+static int ossl_piece(const void *data, size_t size, void *userdata) {
+        struct ossl *s = userdata;
+        char *whole = realloc(s->whole, s->size + size);
+
+        if (!whole)
+                return -ENOMEM;
+        memcpy(whole + s->size, data, size);
+        s->whole = whole;
+        s->size += size;
+        if (s->copy_to >= 0 && write(s->copy_to, data, size) != (ssize_t) size)
+                return -EIO;
+        for (size_t i = 0; i < s->n; i++) {
+                int (*update)(void *, const void *, size_t) = s->verify ? s->c->verify_update : s->c->sign_update;
+
+                if (s->keys[i]->md && update(s->contexts[i], data, size) != 1)
+                        return -EIO;
+        }
+        return 0;
+}
+
+/* The signature object of key `i` of `s` over what its callback took. */
+static uapi16_signature *ossl_sign(struct ossl *s, size_t i) {
+        uapi16_signature *signature = NULL;
+        unsigned char data[1024];
+        size_t size = sizeof(data);
+
+        if (s->keys[i]->md)
+                check_eq(s->c->sign_final(s->contexts[i], data, &size), 1);
+        else
+                check_eq(s->c->sign(s->contexts[i], data, &size, (const unsigned char *) s->whole, s->size), 1);
+        check_eq(uapi16_signature_new(s->keys[i]->mechanism, &signature), 0);
+        check_eq(uapi16_signature_set_data(signature, data, size), 0);
+        return signature;
+}
+
+/* Whether `signature` is one of key `i` of `s` over what its callback took.
+ * A context of OpenSSL verifies one signature. */
+static bool ossl_verify(struct ossl *s, size_t i, const uapi16_signature *signature) {
+        const void *data;
+        size_t size;
+
+        if (uapi16_signature_data(signature, &data, &size) < 0)
+                return false;
+        if (s->keys[i]->md)
+                return s->c->verify_final(s->contexts[i], data, size) == 1;
+        return s->c->verify(s->contexts[i], data, size, (const unsigned char *) s->whole, s->size) == 1;
+}
+
+/*
+ * Reads the manifest of `size` bytes at `text`, from memory where `piece` is
+ * 0 and fed `piece` bytes at a time where it is not, and verifies its
+ * signature objects with the `n` keys `keys`, which have one each at most,
+ * by their mechanisms. Returns how many are good, once the reader read the
+ * trailer, or what the reader failed with.
+ */
+static int read_verified(const struct crypto *c, size_t n, const struct test_key *const keys[], const char *text,
+                         size_t size, size_t piece) {
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
+        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        bool in_signatures = false, ended = false;
+        size_t at = 0, taken;
+        struct ossl v;
+        int r, good = 0;
+
+        ossl_start(&v, c, true, n, keys);
+        if (piece == 0)
+                check_eq(uapi16_reader_open_memory(text, size, ossl_piece, &v, &reader, NULL), 0);
+        else
+                check_eq(uapi16_reader_new(ossl_piece, &v, &reader), 0);
+        for (;;) {
+                r = in_signatures ? uapi16_reader_next_signature(reader, &signature, NULL)
+                                  : uapi16_reader_next(reader, &o, NULL);
+                if (r == -EAGAIN) {
+                        /* Only a fed reader waits, until its input ended. */
+                        check(piece > 0 && !ended);
+                        if (at == size) {
+                                check_eq(uapi16_reader_feed_end(reader), 0);
+                                ended = true;
+                        } else {
+                                r = uapi16_reader_feed(reader, text + at, size - at < piece ? size - at : piece,
+                                                       &taken);
+                                check_eq(r, 0);
+                                at += taken;
+                        }
+                        continue;
+                }
+                if (r < 0 || r == UAPI16_READ_END)
+                        break;
+                if (r == UAPI16_READ_SIGNATURES)
+                        in_signatures = true;
+                else if (r == UAPI16_READ_SIGNATURE)
+                        for (size_t i = 0; i < n; i++)
+                                if (!strcmp(mechanism_of(signature), keys[i]->mechanism) &&
+                                    ossl_verify(&v, i, signature))
+                                        good++;
+        }
+        reader = uapi16_reader_free(reader);
+        ossl_end(&v);
+        return r < 0 ? r : good;
+}
+
+/* A manifest of two files, which a writer of records writes to `fd`, and
+ * which `key` signs as it is written. */
+static void write_signed_records(const struct crypto *c, const struct test_key *key, int fd) {
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *a = make_hello("a"), *b = make_hello("b");
+        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        uapi16_writer *w = NULL;
+        struct ossl s;
+
+        ossl_start(&s, c, false, 1, &key);
+        check_eq(uapi16_writer_begin(o, fd, NULL, ossl_piece, &s, &w, NULL), 0);
+        check_eq(uapi16_writer_file(w, a, NULL), 0);
+        check_eq(uapi16_writer_file(w, b, NULL), 0);
+        /* The callback had all of the signed part by now. */
+        signature = ossl_sign(&s, 0);
+        check_eq(uapi16_writer_signature(w, signature, NULL), 0);
+        check_eq(uapi16_writer_finish(w, NULL), 0);
+        w = uapi16_writer_free(w);
+        ossl_end(&s);
+}
+
+/* A manifest of the tree `tree` and of the file "zzz", which a sorting
+ * writer writes to `fd`, and which `key` signs at the end of the signed
+ * part. */
+static void write_signed_tree(const struct crypto *c, const struct test_key *key, int tree, int fd) {
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *zzz = make_hello("zzz");
+        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        uapi16_manifest_writer *w = NULL;
+        struct ossl s;
+
+        ossl_start(&s, c, false, 1, &key);
+        check_eq(uapi16_manifest_writer_open(o, fd, &w, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(w, zzz, NULL), 0);
+        check_eq(uapi16_manifest_writer_end_signed_part(w, ossl_piece, &s, NULL, NULL), 0);
+        signature = ossl_sign(&s, 0);
+        check_eq(uapi16_manifest_writer_add_signature(w, signature, NULL), 0);
+        check_eq(uapi16_manifest_writer_finish(w, NULL, NULL), 0);
+        w = uapi16_manifest_writer_free(w);
+        ossl_end(&s);
+}
+
+/* Copies the manifest of `size` bytes at `text` to `fd` as a second signer
+ * does, which adds a signature of `key`: the signed part as the callback of
+ * its reader gets it, and once the reader read the trailer, the signature
+ * objects the reader read and its own. Returns what the reader failed
+ * with. */
+static int sign_again_with(const struct crypto *c, const struct test_key *key, const char *text, size_t size, int fd) {
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
+        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL, *mine = NULL;
+        uapi16_writer *w = NULL;
+        struct ossl s;
+        int r;
+
+        ossl_start(&s, c, false, 1, &key);
+        s.copy_to = fd;
+        check_eq(uapi16_reader_open_memory(text, size, ossl_piece, &s, &reader, NULL), 0);
+        while ((r = uapi16_reader_next(reader, &o, NULL)) == UAPI16_READ_ROOT || r == UAPI16_READ_FILE)
+                ;
+        if (r >= 0)
+                check_eq(uapi16_writer_begin_signatures(fd, &w, NULL), 0);
+        if (r == UAPI16_READ_SIGNATURES)
+                while ((r = uapi16_reader_next_signature(reader, &signature, NULL)) == UAPI16_READ_SIGNATURE)
+                        check_eq(uapi16_writer_signature(w, signature, NULL), 0);
+        if (r == UAPI16_READ_END) {
+                mine = ossl_sign(&s, 0);
+                check_eq(uapi16_writer_signature(w, mine, NULL), 0);
+                check_eq(uapi16_writer_finish(w, NULL), 0);
+        }
+        w = uapi16_writer_free(w);
+        reader = uapi16_reader_free(reader);
+        ossl_end(&s);
+        return r < 0 ? r : 0;
+}
+
+/*
+ * Signatures of OpenSSL over what the callbacks hand over, where libcrypto
+ * of OpenSSL 3 is installed: ECDSA with P-256 and RSA, both with SHA-256,
+ * whose digests take the signed part a piece at a time, as the callbacks
+ * hand it over, and Ed25519, which takes it whole. A writer of records and
+ * a sorting writer sign what they write, and a reader verifies it, from
+ * memory and fed in pieces of every size. A manifest with one digit of a
+ * hash changed is a manifest still, and its signature is bad. A second
+ * signer adds a signature to a signed manifest, and both are good, but it
+ * signs no manifest that is cut.
+ */
+static void test_openssl(void) {
+        _cleanup_(closep) int tree = -1;
+        struct test_key keys[3];
+        struct crypto c;
+
+        if (!load_crypto(&c)) {
+                fprintf(stderr, "skipping signatures of OpenSSL: no libcrypto.so.3 of OpenSSL 3\n");
+                return;
+        }
+        keys[0] = (struct test_key) { "x-test-ecdsa-p256-sha256", c.keygen(NULL, NULL, "EC", "P-256"), c.sha256() };
+        keys[1] = (struct test_key) { "x-test-rsa-sha256", c.keygen(NULL, NULL, "RSA", (size_t) 2048), c.sha256() };
+        keys[2] = (struct test_key) { "x-test-ed25519", c.keygen(NULL, NULL, "ED25519"), NULL };
+        tree = make_tree("openssl");
+        for (size_t i = 0; i < ELEMENTSOF(keys); i++) {
+                const struct test_key *key = &keys[i], *both[] = { key, &keys[(i + 1) % ELEMENTSOF(keys)] };
+                _cleanup_(closep) int records = scratch_file(), sorted = scratch_file(), copy = scratch_file();
+                _cleanup_(freep) char *text = NULL, *tree_text = NULL, *copied = NULL;
+                size_t size, tree_size, copied_size;
+                char *digit;
+
+                check(key->key);
+                write_signed_records(&c, key, records);
+                text = read_all(records, &size);
+                for (size_t piece = 0; piece <= size; piece++)
+                        check_eq(read_verified(&c, 1, &key, text, size, piece), 1);
+                digit = strstr(text, SHA256_OF_HELLO);
+                check(digit);
+                *digit = *digit == '0' ? '1' : '0';
+                check_eq(read_verified(&c, 1, &key, text, size, 0), 0);
+                *digit = SHA256_OF_HELLO[0];
+
+                write_signed_tree(&c, key, tree, sorted);
+                tree_text = read_all(sorted, &tree_size);
+                check_eq(read_verified(&c, 1, &key, tree_text, tree_size, 0), 1);
+                check_eq(read_verified(&c, 1, &key, tree_text, tree_size, 7), 1);
+
+                check_eq(sign_again_with(&c, both[1], tree_text, tree_size, copy), 0);
+                copied = read_all(copy, &copied_size);
+                check_eq(read_verified(&c, 2, both, copied, copied_size, 0), 2);
+                check_eq(read_verified(&c, 2, both, copied, copied_size, 3), 2);
+                /* Cut inside the trailer, the manifest fails before the
+                 * second signer signs. */
+                empty(copy);
+                check_eq(sign_again_with(&c, both[1], tree_text, tree_size - 5, copy), -EBADMSG);
+        }
+        for (size_t i = 0; i < ELEMENTSOF(keys); i++)
+                c.key_free(keys[i].key);
+}
+
 /* The SHA-256 hash of data that comes in pieces. */
 static void test_sha256(void) {
         _cleanup_(uapi16_sha256_freep) uapi16_sha256 *s = make_sha256();
@@ -14796,6 +15143,7 @@ int main(int argc, char *argv[]) {
                 { "second signer", test_second_signer },
                 { "signing writer", test_signing_writer },
                 { "scratch files of a signed part", test_scratch_files_of_a_signed_part },
+                { "openssl", test_openssl },
                 { "sha256", test_sha256 },
                 { "zeros", test_zeros },
                 { "names and features", test_names_and_features },

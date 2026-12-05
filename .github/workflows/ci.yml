@@ -575,11 +575,13 @@ jobs:
           persist-credentials: false
 
       - name: Install dependencies
-        # The test takes what it is built with from uapi16.pc, and
-        # mkfs.vfat makes the FAT file system it looks at.
+        # The test takes what it is built with from uapi16.pc, mkfs.vfat
+        # makes the FAT file system it looks at, and it signs and verifies
+        # manifests with libcrypto of OpenSSL 3, which it loads with
+        # dlopen().
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends pkgconf dosfstools
+          sudo apt-get install -y -q --no-install-recommends pkgconf dosfstools libssl3t64
 
       - name: Install rustc ${{ matrix.rust }}
         env:
@@ -636,9 +638,10 @@ jobs:
         # no FAT directory, so the job fails unless it ran for both
         # libraries. The parts that run under a seccomp filter skip where
         # a process can't have one, and "forks", which has two of them,
-        # skips as a whole where no memory is wiped in a child. The job
-        # fails for a line that starts as one of those skip lines does,
-        # whatever the line says after that.
+        # skips as a whole where no memory is wiped in a child. The test of
+        # signatures skips without libcrypto of OpenSSL 3, which the job
+        # installs. The job fails for a line that starts as one of those
+        # skip lines does, whatever the line says after that.
         run: |
           out=$RUNNER_TEMP/capi.out
           src/uapi16/tests/capi.sh "$RUNNER_TEMP/usr" > "$out" 2>&1 || { cat "$out"; exit 1; }
@@ -654,6 +657,10 @@ jobs:
             -e '^skipping an unreadable UUID' \
             "$out"; then
             echo "::error::a part of the tests under a seccomp filter did not run"
+            exit 1
+          fi
+          if grep -q '^skipping signatures of OpenSSL' "$out"; then
+            echo "::error::the signatures of OpenSSL were not tested"
             exit 1
           fi
 
