@@ -7702,12 +7702,12 @@ static void test_roots(void) {
 /*
  * A writer takes the root as the file object with the empty name, in any
  * order with the other file objects, and the record of the root has what
- * that object says: the attributes of the root directory and the identity
- * of its file system. A root is checked as any file object is: one with a
- * field of a feature the manifest does not record is refused, and so is
- * one with what only another file object has. The first root that is added
- * says what the root is like. Without one, the record of the root says
- * nothing.
+ * that object says: the attributes of the root directory, the identity of
+ * its file system and when the manifest may be used. A root is checked as
+ * any file object is: one with a field of a feature the manifest does not
+ * record is refused, and so is one with what only another file object has.
+ * The first root that is added says what the root is like. Without one,
+ * the record of the root says nothing.
  */
 static void test_root_adds(void) {
         static const char *const only_files_have[] = {
@@ -7716,24 +7716,26 @@ static void test_root_adds(void) {
         };
         /* Roots as only a reader hands them out: with the times the
          * manifest may be used between, revoked, and with the UUID of a
-         * disk. The last one is of a manifest that records that UUID. */
+         * disk. The last one is of a manifest that records that UUID, and
+         * the only one that is of no tree. */
         static const struct {
                 const char *manifest, *field, *written;
+                bool of_a_tree;
                 uapi16_feature_t features[FEATURES_MAX];
         } read_roots[] = {
                 { RS "{\"mediaType\":\"application/vnd.uapi.16.manifest\","
                      "\"validSinceUSec\":1000}\n" TRAILER,
-                  "validSinceUSec", "\"validSinceUSec\":1000", { DEFAULT_FEATURES } },
+                  "validSinceUSec", "\"validSinceUSec\":1000", true, { DEFAULT_FEATURES } },
                 { RS "{\"mediaType\":\"application/vnd.uapi.16.manifest\","
                      "\"validUntilUSec\":2000}\n" TRAILER,
-                  "validUntilUSec", "\"validUntilUSec\":2000", { DEFAULT_FEATURES } },
+                  "validUntilUSec", "\"validUntilUSec\":2000", true, { DEFAULT_FEATURES } },
                 { RS "{\"mediaType\":\"application/vnd.uapi.16.manifest\","
                      "\"validity\":\"revoked\"}\n" TRAILER,
-                  "validity", "\"validity\":\"revoked\"", { DEFAULT_FEATURES } },
+                  "validity", "\"validity\":\"revoked\"", true, { DEFAULT_FEATURES } },
                 { RS "{\"features\":[\"gpt-disk-uuid\"],"
                      "\"gptDiskUuid\":\"6f1d0a42-9c1e-4b7a-8d33-520c7e11a905\","
                      "\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n" TRAILER,
-                  "gptDiskUuid", "\"gptDiskUuid\":\"6f1d0a42-9c1e-4b7a-8d33-520c7e11a905\"",
+                  "gptDiskUuid", "\"gptDiskUuid\":\"6f1d0a42-9c1e-4b7a-8d33-520c7e11a905\"", false,
                   { UAPI16_FEATURE_GPT_DISK_UUID } },
         };
         static const uapi16_feature_t of_the_root[] = { UAPI16_FEATURE_FS_UUID, UAPI16_FEATURE_FAT_SERIAL };
@@ -8007,17 +8009,20 @@ static void test_root_adds(void) {
         }
         check_eq(set_features(o, FEATURES(DEFAULT_FEATURES)), 0);
 
-        /* A root that a reader read can say what no setter sets: when its
-         * manifest may be used, and the UUID of a disk. The manifest of a
-         * tree says neither, so a writer refuses such a root for the
-         * field. A writer of records takes it, and writes the field. */
+        /* A root that a reader read says what it was read with: when its
+         * manifest may be used, which a manifest writer takes as that of
+         * its manifest, and the UUID of a disk, which the manifest of a
+         * tree does not say, so a manifest writer refuses such a root for
+         * the field. A writer of records takes both, and writes the
+         * field. */
         for (size_t i = 0; i < ELEMENTSOF(read_roots); i++) {
-                _cleanup_(closep) int from = manifest_file(read_roots[i].manifest), to = scratch_file();
+                _cleanup_(closep) int from = manifest_file(read_roots[i].manifest), to = scratch_file(),
+                                      listed_to = scratch_file();
                 _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *recording = make_options();
                 _cleanup_(uapi16_reader_freep) uapi16_reader *source = open_reader(from);
                 _cleanup_(uapi16_writer_freep) uapi16_writer *records = NULL;
-                _cleanup_(freep) char *text = NULL;
-                size_t text_size;
+                _cleanup_(freep) char *text = NULL, *listed_text = NULL;
+                size_t text_size, listed_size;
 
                 const uapi16_features_t recorded =
                         features_listed(read_roots[i].features, ELEMENTSOF(read_roots[i].features));
@@ -8025,11 +8030,17 @@ static void test_root_adds(void) {
                 check_eq(set_features(recording, recorded), 0);
                 got = root_of(source);
                 check(got);
-                w = open_writer(o);
+                check_eq(uapi16_manifest_writer_open(o, listed_to, &w, NULL), 0);
                 r = uapi16_manifest_writer_add_object(w, got, &e);
-                check_refused(r, &e, "fieldNotPermitted", "", read_roots[i].field);
+                if (read_roots[i].of_a_tree)
+                        check_eq(r, 0);
+                else
+                        check_refused(r, &e, "fieldNotPermitted", "", read_roots[i].field);
                 check_listed(w, 0, 1, 0);
                 w = uapi16_manifest_writer_free(w);
+                listed_text = read_all(listed_to, &listed_size);
+                check_manifest(listed_text, listed_size);
+                check(!!strstr(listed_text, read_roots[i].written) == read_roots[i].of_a_tree);
 
                 check_eq(uapi16_writer_begin(recording, to, got, NULL, NULL, &records, &e), 0);
                 check_eq(uapi16_writer_finish(records, &e), 0);
@@ -10264,8 +10275,8 @@ static void test_validity(void) {
          * and UAPI16_VALIDITY_GOOD, and validUntilUSec is there where it was
          * set, 0 as well. A getter hands out the object's own field: the
          * window of the root that an object is in is in none of them. A
-         * manifest writer lists the root of a tree, which says none of it,
-         * as it does in Rust. */
+         * manifest writer takes the window of the root as well, as it does
+         * in Rust. */
         {
                 _cleanup_(closep) int written = scratch_file(), listed = scratch_file();
                 _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options(),
@@ -10331,26 +10342,24 @@ static void test_validity(void) {
                 check_ends(reader);
                 reader = uapi16_reader_free(reader);
 
-                /* The root of a tree says none of it. A start of 0,
-                 * UAPI16_TIME_NONE and UAPI16_VALIDITY_GOOD take each away. */
+                /* What a manifest writer writes, a reader reads back. */
                 check_eq(uapi16_manifest_writer_open(sorted, listed, &listing, &e), 0);
-                check_eq(uapi16_manifest_writer_add_object(listing, root, &e), -EBADMSG);
-                check_str(uapi16_error_message(e), "manifest object 0 (root): 'validSinceUSec' is not permitted on the "
-                                                   "root file object of a manifest writer");
-                e = uapi16_error_free(e);
-                check_eq(uapi16_file_object_set_valid_since_usec(root, 0), 0);
-                check_eq(uapi16_manifest_writer_add_object(listing, root, &e), -EBADMSG);
-                check_str(uapi16_error_message(e), "manifest object 0 (root): 'validUntilUSec' is not permitted on the "
-                                                   "root file object of a manifest writer");
-                e = uapi16_error_free(e);
-                check_eq(uapi16_file_object_set_valid_until_usec(root, UAPI16_TIME_NONE), 0);
-                check_eq(uapi16_file_object_set_validity(root, UAPI16_VALIDITY_REVOKED), 0);
-                check_eq(uapi16_manifest_writer_add_object(listing, root, &e), -EBADMSG);
-                check_str(uapi16_error_message(e), "manifest object 0 (root): 'validity' is not permitted on the "
-                                                   "root file object of a manifest writer");
-                e = uapi16_error_free(e);
-                check_eq(uapi16_file_object_set_validity(root, UAPI16_VALIDITY_GOOD), 0);
                 check_eq(uapi16_manifest_writer_add_object(listing, root, &e), 0);
+                check_eq(uapi16_manifest_writer_add_object(listing, a, &e), 0);
+                check_eq(uapi16_manifest_writer_finish(listing, NULL, &e), 0);
+                listing = uapi16_manifest_writer_free(listing);
+                reader = open_reader(listed);
+                check_eq(uapi16_reader_check_validity(reader, 999, NULL), -EKEYEXPIRED);
+                check_eq(uapi16_file_object_valid_since_usec(root_of(reader), &usec), 0);
+                check_eq(usec, 1000);
+                check_eq(uapi16_file_object_valid_until_usec(root_of(reader), &usec), 0);
+                check_eq(usec, 2000);
+                file = next_object(reader, "a");
+                check_eq(uapi16_file_object_validity(file, &state), 0);
+                check_eq(state, UAPI16_VALIDITY_REVOKED);
+                file = uapi16_file_object_free(file);
+                check_ends(reader);
+                reader = uapi16_reader_free(reader);
         }
 
         /* A manifest that is revoked with everything in it, and one that

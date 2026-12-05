@@ -15,12 +15,14 @@
 //! over at the end.
 //!
 //! - A name that was added more than once is one file object. Directories
-//!   merge, and the first one added says what the directory is like. Two
-//!   files of a tree collapse if their file objects are equal, and are a
-//!   file that changed if they are not: a walk comes to a name twice only
-//!   where its directory changed while it was listed. Two file objects of
-//!   a caller collapse if they are equal. Anything else is two different
-//!   files for one name, an error.
+//!   merge, and the first one added says what the directory is like, but
+//!   for its window of validity, which comes from the one that has one: a
+//!   walk reads none. Two different windows are an error. Two files of a
+//!   tree collapse if their file objects are equal, and are a file that
+//!   changed if they are not: a walk comes to a name twice only where its
+//!   directory changed while it was listed. Two file objects of a caller
+//!   collapse if they are equal. Anything else is two different files for
+//!   one name, an error.
 //! - A directory that files were added below but that was not added itself
 //!   is made up as a plain one, which says nothing but that it is a
 //!   directory. Where the features of the manifest give a missing field a
@@ -74,8 +76,8 @@ const LINKED: u8 = 1 << 1;
 /// The size statx() gave of the file is in front of its object, which has
 /// none, as the manifest does not record sizes.
 const SIZED: u8 = 1 << 2;
-/// The record is of the root of a tree: its inode attributes and the
-/// identity of its file system instead of an object.
+/// The record is of the root of a tree: its inode attributes, the identity
+/// of its file system and its window instead of an object.
 const ROOT: u8 = 1 << 3;
 /// Every mark a record can have.
 const MARKS: u8 = WALKED | LINKED | SIZED | ROOT;
@@ -105,15 +107,22 @@ fn damaged() -> io::Error {
 impl RootObject {
     /// The root file object of the manifest of a listing: that of a root
     /// with the inode attributes `inode` in the file system `file_system`,
-    /// in a manifest that records `features` in the order `order`.
-    fn listed(inode: InodeAttributes, file_system: FileSystemIdentity, features: Features, order: Order) -> RootObject {
+    /// with the window `validity`, in a manifest that records `features` in
+    /// the order `order`.
+    fn listed(
+        inode: InodeAttributes,
+        file_system: FileSystemIdentity,
+        validity: ValidityWindow,
+        features: Features,
+        order: Order,
+    ) -> RootObject {
         RootObject {
             inode,
             file_system,
             gpt_disk_uuid: None,
             order: Some(order),
             features: Some(features),
-            validity: ValidityWindow::default(),
+            validity,
         }
     }
 }
@@ -164,8 +173,8 @@ struct Walked {
 /// What was added under one name.
 #[derive(Debug)]
 enum Added {
-    /// The root of a tree.
-    Root(Box<(InodeAttributes, FileSystemIdentity)>),
+    /// The root of a tree, with the window of the manifest.
+    Root(Box<(InodeAttributes, FileSystemIdentity, ValidityWindow)>),
     /// A file object: of a file of a tree that is not a directory, with
     /// what else is known of it, or of a directory of a tree or of a
     /// caller, without.
@@ -193,10 +202,11 @@ impl Added {
         if has(ROOT) {
             let inode = InodeAttributes::from_record(&mut record)?;
             let file_system = FileSystemIdentity::from_record(&mut record)?;
+            let validity = ValidityWindow::from_record(&mut record)?;
             if !record.is_empty() {
                 return Err(damaged());
             }
-            return Ok(Added::Root(Box::new((inode, file_system))));
+            return Ok(Added::Root(Box::new((inode, file_system, validity))));
         }
         let walked = if has(WALKED) {
             let key = if has(LINKED) {
@@ -229,19 +239,43 @@ impl Added {
         }
     }
 
+    /// The window of validity of what was added. A walk reads none.
+    fn window(&self) -> ValidityWindow {
+        match self {
+            Added::Root(root) => root.2,
+            Added::File(object, _) => object.validity(),
+        }
+    }
+
+    /// Gives what was added the window of validity `window`.
+    fn set_window(&mut self, window: ValidityWindow) {
+        match self {
+            Added::Root(root) => root.2 = window,
+            Added::File(object, _) => object.set_validity(window),
+        }
+    }
+
     /// What it comes to that `later` was added under the name this was
-    /// added under before. Two directories are one, as the first one says.
-    /// Two files of a tree are one if their file objects are equal, and a
-    /// file that changed if they are not: a walk comes to a name twice only
-    /// where its directory changed while it was listed. Two file objects of
-    /// a caller are one if they are equal. Everything else is two different
-    /// files.
-    fn or(self, later: Added) -> Result<Added, Error> {
-        let duplicate = |name: &Name| {
-            let message = format!("{}: was added twice, for two different files", Subject(name));
+    /// added under before. Two directories are one, as the first one says,
+    /// but for the window of validity, which comes from the one that has
+    /// one: a walk reads none. Two directories with different windows are
+    /// two different directories. Two files of a tree are one if their file
+    /// objects are equal, and a file that changed if they are not: a walk
+    /// comes to a name twice only where its directory changed while it was
+    /// listed. Two file objects of a caller are one if they are equal.
+    /// Everything else is two different files.
+    fn or(mut self, later: Added) -> Result<Added, Error> {
+        let duplicate = |name: &Name, what: &str| {
+            let message = format!("{}: was added twice, {}", Subject(name), what);
             Error::new(ErrorKind::Tree(TreeProblem::Duplicate), message).named(name.as_str())
         };
         if self.is_directory() && later.is_directory() {
+            let (window, later_window) = (self.window(), later.window());
+            if window == ValidityWindow::default() {
+                self.set_window(later_window);
+            } else if later_window != ValidityWindow::default() && later_window != window {
+                return Err(duplicate(self.name(), "with two different windows of validity"));
+            }
             return Ok(self);
         }
         let same = match (&self, &later) {
@@ -263,7 +297,7 @@ impl Added {
         if same {
             Ok(self)
         } else {
-            Err(duplicate(self.name()))
+            Err(duplicate(self.name(), "for two different files"))
         }
     }
 }
@@ -401,34 +435,37 @@ impl Listing {
     }
 
     /// Adds the root of a tree: `inode` are its inode attributes and
-    /// `file_system` is the identity of its file system. Everything else a
-    /// root file object says is what the listing was made with.
+    /// `file_system` is the identity of its file system. It has no window,
+    /// which a walk does not read, and everything else a root file object
+    /// says is what the listing was made with.
     pub(crate) fn add_root(&mut self, inode: &InodeAttributes, file_system: &FileSystemIdentity) -> Result<(), Error> {
         self.fill(Name::ROOT, ROOT, |record| {
             inode.to_record(record);
             file_system.to_record(record);
+            ValidityWindow::default().to_record(record);
         })?;
         self.push(Name::ROOT)
     }
 
-    /// Adds the root as a caller describes it: `inode` are its inode
-    /// attributes and `file_system` is the identity of its file system.
+    /// Adds the root as a caller describes it in `root`: its inode
+    /// attributes, the identity of its file system and its window, which is
+    /// that of the manifest. A root that says more is refused, see
+    /// [`RootObject::check_tree_root`].
     ///
     /// The root is checked as a writer checks the root file object it
     /// begins a manifest with, see [`RootObject::check_alone`], and one
     /// that is refused is not added. The body of its record is put together
     /// first, as for a file object of a caller, see
     /// [`Listing::add_given`].
-    pub(crate) fn add_given_root(
-        &mut self,
-        inode: &InodeAttributes,
-        file_system: &FileSystemIdentity,
-    ) -> Result<(), Error> {
+    pub(crate) fn add_given_root(&mut self, root: &RootObject) -> Result<(), Error> {
+        root.check_tree_root()?;
+        let (inode, file_system, validity) = (root.inode(), root.file_system(), root.validity());
         self.fill(Name::ROOT, ROOT, |record| {
             inode.to_record(record);
             file_system.to_record(record);
+            validity.to_record(record);
         })?;
-        RootObject::listed(inode.clone(), file_system.clone(), self.features, self.order).check_alone()?;
+        RootObject::listed(inode.clone(), file_system.clone(), validity, self.features, self.order).check_alone()?;
         self.push(Name::ROOT)
     }
 
@@ -698,20 +735,27 @@ impl Writing {
                 // UUID and no volume serial number, which a root need not
                 // have.
                 self.make_up(Name::ROOT, SAID_BY_ABSENCE.union(Features::FS_LABEL))?;
-                self.start(InodeAttributes::default(), FileSystemIdentity::default(), text)
+                self.start(
+                    InodeAttributes::default(),
+                    FileSystemIdentity::default(),
+                    ValidityWindow::default(),
+                    text,
+                )
             }
         }
     }
 
     /// Starts the manifest: appends the root file object, for a root with
-    /// the inode attributes `inode` in the file system `file_system`.
+    /// the inode attributes `inode` in the file system `file_system`, and
+    /// the window `validity` of the manifest.
     fn start(
         &mut self,
         inode: InodeAttributes,
         file_system: FileSystemIdentity,
+        validity: ValidityWindow,
         text: &mut String,
     ) -> Result<&mut Encoder, Error> {
-        let mut root = RootObject::listed(inode, file_system, self.features, self.order);
+        let mut root = RootObject::listed(inode, file_system, validity, self.features, self.order);
         if self.dropped != Features::NONE {
             root.retain_features(Features::ALL.without(self.dropped));
         }
@@ -791,8 +835,8 @@ impl Writing {
                 if self.encoder.is_some() {
                     return Err(damaged().into());
                 }
-                let (inode, file_system) = *root;
-                return self.start(inode, file_system, text).map(drop);
+                let (inode, file_system, validity) = *root;
+                return self.start(inode, file_system, validity, text).map(drop);
             }
             Added::File(object, walked) => (object, walked),
         };

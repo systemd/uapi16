@@ -20,7 +20,7 @@ use crate::sys::NewFile;
 use crate::tree::Failure;
 use crate::walk::{Add, AddFlags, Omitted, Walker, STEP_BUDGET};
 use crate::writer::Encoder;
-use crate::{Features, FileObject, FileSystemIdentity, InodeAttributes, Order, SignatureObject, MAX_RECORD_SIZE};
+use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD_SIZE};
 
 /// How to write the manifest of a tree of files on the host: the features
 /// it records and the order of its file objects.
@@ -481,18 +481,23 @@ impl Default for ManifestOptions {
 /// refused because of its order. The same name can be added more than
 /// once. A file object equal to one added before is listed once. A
 /// directory added more than once is listed with what the first add said
-/// of it, and a directory that was added beats one that is only there
-/// because files were added below it. Two other files with one name are
-/// [`TreeProblem::Duplicate`], from [`ManifestWriter::finish`].
+/// of it, but for its window of validity, which comes from the add that
+/// has one: a walk reads none. So a directory a caller adds with a window
+/// after a walk keeps what the walk read of it, and gets the window. A
+/// directory that was added beats one that is only there because files
+/// were added below it. Two other files with one name, and a directory
+/// added with two different windows, are [`TreeProblem::Duplicate`], from
+/// [`ManifestWriter::finish`].
 ///
 /// The root file object comes from [`ManifestWriter::add_root`], with the
-/// attributes of the root directory and the identity of its file system.
-/// A manifest without one has a root that only says that it is a
-/// directory, as has every directory files were added below that was not
-/// added itself. Where the features give a missing field a meaning, such
-/// as [`Features::READ_ONLY`], [`Features::USER_XATTR`], the flags and,
-/// for the root, [`Features::FS_LABEL`], such a directory would claim what
-/// nobody read, and [`ManifestWriter::finish`] fails with
+/// attributes of the root directory, the identity of its file system and
+/// the window of the manifest. A manifest without one has a root that only
+/// says that it is a directory, as has every directory files were added
+/// below that was not added itself. Where the features give a missing
+/// field a meaning, such as [`Features::READ_ONLY`],
+/// [`Features::USER_XATTR`], the flags and, for the root,
+/// [`Features::FS_LABEL`], such a directory would claim what nobody read,
+/// and [`ManifestWriter::finish`] fails with
 /// [`TreeProblem::MissingParent`] instead.
 ///
 /// An add that fails leaves the writer as it was, as if the add had not
@@ -717,15 +722,23 @@ impl<W: Write> ManifestWriter<W> {
 }
 
 impl<W: Write, Tree> ManifestWriter<W, Tree> {
-    /// The root directory, as a caller describes it: its inode attributes
-    /// and the identity of its file system. The order and the features of
-    /// the root file object are those of the options. A root is checked as
+    /// The root directory, as the root file object `root` of a caller
+    /// describes it: its inode attributes, the identity of its file system
+    /// and its window of validity, which is that of the whole manifest. The
+    /// features and the order of the manifest are those of the options, and
+    /// a tree has no GPT disk UUID: a root that states one of them is
+    /// refused with [`Problem::FieldNotPermitted`]. A root is checked as
     /// [`ManifestWriter::add_object`] checks a file object: one with a field
     /// of a feature the manifest does not record is refused. A root that is
     /// refused is not added, and the writer is as it was. The first root
-    /// that is added says what the root is like, as for every directory.
-    pub fn add_root(&mut self, inode: &InodeAttributes, file_system: &FileSystemIdentity) -> Result<(), Error> {
-        self.run(Add::Root { inode, file_system })
+    /// that is added says what the root is like, as for every directory,
+    /// and the window comes from the root that has one. So a root with a
+    /// window that is added after [`ManifestWriter::add_tree`] keeps what
+    /// the walk read of the root.
+    ///
+    /// [`Problem::FieldNotPermitted`]: crate::Problem::FieldNotPermitted
+    pub fn add_root(&mut self, root: &RootObject) -> Result<(), Error> {
+        self.run(Add::Root(root))
     }
 
     /// The file object `object`, which a caller made. It is held to what
@@ -1149,7 +1162,7 @@ mod tests {
     use crate::sys::{FsKind, FsUuid};
     use crate::testing::{self, read_whole, sequence, OpenFile, TempDir, TRAILER};
     use crate::tree::{Entry, InodeId, Status};
-    use crate::{Object, Reader, RootObject, Sha256};
+    use crate::{FileSystemIdentity, InodeAttributes, InodeType, Object, Reader, Sha256, ValidityWindow};
     use rustix::fs::OFlags;
     use std::fs;
     use std::io;
@@ -1191,6 +1204,15 @@ mod tests {
         fs::hard_link(dir.join("linked"), dir.join("a/linked-too")).unwrap();
         symlink("a", dir.join("link")).unwrap();
         tmp
+    }
+
+    /// The root of a caller with the inode attributes `inode` in the file
+    /// system `file_system`, which says nothing else.
+    fn root_with(inode: &InodeAttributes, file_system: &FileSystemIdentity) -> RootObject {
+        let mut root = RootObject::default();
+        *root.inode_mut() = inode.clone();
+        *root.file_system_mut() = file_system.clone();
+        root
     }
 
     /// A new manifest file appears once it is complete, as what the same
@@ -2382,8 +2404,8 @@ mod tests {
         let file = FileObject::new(testing::name("x"));
         let mut writer = options.open(Vec::new()).unwrap();
         writer.add_object(&file).unwrap();
-        writer.add_root(&inode, &labeled("ESP")).unwrap();
-        writer.add_root(&mode(0o700), &labeled("other")).unwrap();
+        writer.add_root(&root_with(&inode, &labeled("ESP"))).unwrap();
+        writer.add_root(&root_with(&mode(0o700), &labeled("other"))).unwrap();
         let (out, report) = writer.finish().unwrap();
         let whole = read_whole(&out).unwrap();
         assert!(whole.root.inode().eq_ignore_filled_in(&inode));
@@ -2418,7 +2440,7 @@ mod tests {
         ];
         let mut writer = options.open(Vec::new()).unwrap();
         for (inode, file_system, problem, field) in refused {
-            let e = writer.add_root(inode, file_system).unwrap_err();
+            let e = writer.add_root(&root_with(inode, file_system)).unwrap_err();
             assert_eq!(
                 (e.kind(), e.field(), e.name(), e.record_number()),
                 (ErrorKind::Manifest(problem), field, None, None),
@@ -2426,11 +2448,11 @@ mod tests {
                 e
             );
         }
-        writer.add_root(&mode(0o711), &labeled("ESP")).unwrap();
+        writer.add_root(&root_with(&mode(0o711), &labeled("ESP"))).unwrap();
         writer.add_object(&file).unwrap();
         let (out, _) = writer.finish().unwrap();
         let mut clean = options.open(Vec::new()).unwrap();
-        clean.add_root(&mode(0o711), &labeled("ESP")).unwrap();
+        clean.add_root(&root_with(&mode(0o711), &labeled("ESP"))).unwrap();
         clean.add_object(&file).unwrap();
         assert_eq!(out, clean.finish().unwrap().0);
         assert_eq!(read_whole(&out).unwrap().root.inode().mode(), mode(0o711).mode());
@@ -2445,13 +2467,125 @@ mod tests {
         };
         let root_record = |out: &[u8]| out.iter().position(|&byte| byte == crate::RECORD_END).unwrap() + 1;
         let mut writer = options.open(Vec::new()).unwrap();
-        writer.add_root(&sized(1), &unlabeled).unwrap();
+        writer.add_root(&root_with(&sized(1), &unlabeled)).unwrap();
         let fits = MAX_RECORD_SIZE - (root_record(&writer.finish().unwrap().0) - 1);
         let mut writer = options.open(Vec::new()).unwrap();
-        let e = writer.add_root(&sized(fits + 1), &unlabeled).unwrap_err();
+        let e = writer.add_root(&root_with(&sized(fits + 1), &unlabeled)).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Manifest(Problem::RecordTooLarge));
-        writer.add_root(&sized(fits), &unlabeled).unwrap();
+        writer.add_root(&root_with(&sized(fits), &unlabeled)).unwrap();
         assert_eq!(root_record(&writer.finish().unwrap().0), MAX_RECORD_SIZE);
+    }
+
+    /// The window of the root a caller adds is that of the manifest. The
+    /// first root that is added says what the root is like, and the window
+    /// comes from the root that has one, as a walk reads none: a root with
+    /// a window that is added after the walk leaves what the walk read of
+    /// the root as it is. A directory gets its window the same way. A
+    /// directory, the root included, that is added with two different
+    /// windows is two different directories. A root that states what the
+    /// options give, or a GPT disk UUID, is refused when it is added, and so
+    /// is a window no manifest may have.
+    #[test]
+    fn windows_of_roots_and_directories() {
+        let tree = tree("manifest-windows");
+        let until = |usec| {
+            let mut window = ValidityWindow::default();
+            window.set_until_usec(Some(usec));
+            window
+        };
+        let expiring = |usec| {
+            let mut root = RootObject::default();
+            root.set_validity(until(usec));
+            root
+        };
+        let directory = |name, usec| {
+            let mut object = FileObject::new(testing::name(name));
+            object.set_inode_type(InodeType::Directory);
+            object.set_validity(until(usec));
+            object
+        };
+        // The root and the directory "a" of a manifest.
+        let root_and_a = |manifest: &[u8]| {
+            let whole = read_whole(manifest).unwrap();
+            let a = whole.objects.into_iter().find(|object| object.name().as_str() == "a");
+            (whole.root, a.unwrap())
+        };
+        let writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        let writer = writer.add_tree(open_path(&tree.0), AddFlags::NONE).unwrap();
+        let (walked_root, walked_a) = root_and_a(&writer.finish().unwrap().0);
+        let writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        let mut writer = writer.add_tree(open_path(&tree.0), AddFlags::NONE).unwrap();
+        writer.add_root(&expiring(2000)).unwrap();
+        writer.add_object(&directory("a", 1000)).unwrap();
+        let (root, a) = root_and_a(&writer.finish().unwrap().0);
+        assert!(root.inode().eq_ignore_filled_in(walked_root.inode()));
+        assert_eq!(root.validity(), until(2000));
+        let mut expected = walked_a;
+        expected.set_validity(until(1000));
+        assert_eq!(a, expected);
+        // Before the walk, the root of the caller says what the root is
+        // like, with its window.
+        let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        writer.add_root(&expiring(2000)).unwrap();
+        let writer = writer.add_tree(open_path(&tree.0), AddFlags::NONE).unwrap();
+        let (root, _) = root_and_a(&writer.finish().unwrap().0);
+        assert!(root.inode().eq_ignore_filled_in(&InodeAttributes::default()));
+        assert_eq!(root.validity(), until(2000));
+        // One window twice is one, and two different ones are two
+        // different directories.
+        let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        writer.add_root(&expiring(2000)).unwrap();
+        writer.add_root(&expiring(2000)).unwrap();
+        writer.add_root(&RootObject::default()).unwrap();
+        writer.add_object(&directory("a", 1000)).unwrap();
+        writer.add_object(&directory("a", 1000)).unwrap();
+        let (root, a) = root_and_a(&writer.finish().unwrap().0);
+        assert_eq!((root.validity(), a.validity()), (until(2000), until(1000)));
+        let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        writer.add_root(&expiring(2000)).unwrap();
+        writer.add_root(&expiring(3000)).unwrap();
+        let e = writer.finish().unwrap_err();
+        assert_eq!(
+            (e.kind(), e.name()),
+            (ErrorKind::Tree(TreeProblem::Duplicate), Some(""))
+        );
+        let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        writer.add_object(&directory("a", 1000)).unwrap();
+        writer.add_object(&directory("a", 3000)).unwrap();
+        let e = writer.finish().unwrap_err();
+        assert_eq!(
+            (e.kind(), e.name()),
+            (ErrorKind::Tree(TreeProblem::Duplicate), Some("a"))
+        );
+        // What the options give, a GPT disk UUID and a window no manifest
+        // may have are refused, and the writer is as it was.
+        let mut refused = [RootObject::default(), RootObject::default(), RootObject::default()];
+        refused[0].set_features(Some(Features::DEFAULT));
+        refused[1].set_gpt_disk_uuid(Some(crate::Uuid::new([1; 16])));
+        refused[2].set_order(Some(Order::CodePoint));
+        let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        let fields = [crate::Field::Features, crate::Field::GptDiskUuid, crate::Field::Order];
+        for (root, field) in refused.iter().zip(fields) {
+            let e = writer.add_root(root).unwrap_err();
+            assert_eq!(
+                (e.kind(), e.field(), e.name(), e.record_number()),
+                (ErrorKind::Manifest(Problem::FieldNotPermitted), Some(field), None, None),
+                "{}",
+                e
+            );
+        }
+        let e = writer.add_root(&expiring(u64::MAX)).unwrap_err();
+        assert_eq!(
+            (e.kind(), e.field()),
+            (
+                ErrorKind::Manifest(Problem::FieldOutOfRange),
+                Some(crate::Field::ValidUntilUSec)
+            ),
+            "{}",
+            e
+        );
+        let (out, _) = writer.finish().unwrap();
+        assert_eq!(read_whole(&out).unwrap().root.validity(), ValidityWindow::default());
     }
 
     /// A manifest that records the UUID or the volume serial number of its
@@ -2475,9 +2609,7 @@ mod tests {
         );
         assert_eq!(report.fields_omitted(), 0);
         let mut writer = options.open(Vec::new()).unwrap();
-        writer
-            .add_root(&InodeAttributes::default(), &FileSystemIdentity::default())
-            .unwrap();
+        writer.add_root(&RootObject::default()).unwrap();
         writer.add_object(&file).unwrap();
         let (given, report) = writer.finish().unwrap();
         assert_eq!((&given, report.fields_omitted()), (&plain, 0));
@@ -2487,7 +2619,9 @@ mod tests {
             ..FileSystemIdentity::default()
         };
         let mut writer = options.open(Vec::new()).unwrap();
-        writer.add_root(&InodeAttributes::default(), &with_uuid).unwrap();
+        writer
+            .add_root(&root_with(&InodeAttributes::default(), &with_uuid))
+            .unwrap();
         assert_eq!(root_of(&writer.finish().unwrap().0).file_system(), &with_uuid);
         // The walk of a tree records what its file system has of the two,
         // and fails for neither: a file system with a UUID is no FAT, and

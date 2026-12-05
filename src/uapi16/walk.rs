@@ -109,9 +109,7 @@ use rustix::fs::FileType;
 
 use crate::error::{Error, ErrorKind, TreeProblem};
 use crate::listing::{Listing, Writing};
-use crate::object::{
-    ContentsObject, ContentsSource, FileObject, FileSystemIdentity, InodeAttributes, InodeType, RootObject,
-};
+use crate::object::{ContentsObject, ContentsSource, FileObject, InodeAttributes, InodeType, RootObject};
 use crate::optional::FeatureReader;
 use crate::sys::{DataHash, Entries, Listed, Readable, DATA_BUFFER_SIZE};
 use crate::tree::{Entry, Failure, InodeId, MountId, Place, Status, Subject};
@@ -275,12 +273,9 @@ pub(crate) enum Add<'a> {
     /// The directory a descriptor of a caller refers to, as the root, and
     /// everything below it.
     Tree { top: BorrowedFd<'a>, flags: AddFlags },
-    /// The root as a caller describes it: its inode attributes and the
-    /// identity of its file system.
-    Root {
-        inode: &'a InodeAttributes,
-        file_system: &'a FileSystemIdentity,
-    },
+    /// The root as a caller describes it, see
+    /// [`ManifestWriter::add_root`](crate::ManifestWriter::add_root).
+    Root(&'a RootObject),
     /// A file object a caller made.
     Object(&'a FileObject),
 }
@@ -458,7 +453,7 @@ enum Next<'a> {
     /// Takes the next entry of the directory the walk lists.
     List,
     /// Hands the root as a caller describes it to the listing.
-    GivenRoot(&'a InodeAttributes, &'a FileSystemIdentity),
+    GivenRoot(&'a RootObject),
     /// Hands a file object of a caller to the listing.
     Given(&'a FileObject),
     /// Nothing, the add is done.
@@ -543,9 +538,9 @@ impl Walker {
                 next: Next::Start(top),
                 walk: None,
             },
-            Add::Root { inode, file_system } => Task {
+            Add::Root(root) => Task {
                 flags: AddFlags::NONE,
-                next: Next::GivenRoot(inode, file_system),
+                next: Next::GivenRoot(root),
                 walk: None,
             },
             Add::Object(object) => Task {
@@ -621,13 +616,13 @@ impl Walker {
             }
             Next::Read(reading) => self.read(task, reading, left)?,
             Next::List => self.list(task, left)?,
-            Next::GivenRoot(inode, file_system) if !self.listing.make_room(*left)? => {
+            Next::GivenRoot(root) if !self.listing.make_room(*left)? => {
                 *left = 0;
-                Next::GivenRoot(inode, file_system)
+                Next::GivenRoot(root)
             }
-            Next::GivenRoot(inode, file_system) => {
+            Next::GivenRoot(root) => {
                 *left -= TURN;
-                self.listing.add_given_root(inode, file_system)?;
+                self.listing.add_given_root(root)?;
                 Next::Done
             }
             Next::Given(object) if !self.listing.make_room(*left)? => {
@@ -2676,9 +2671,8 @@ mod tests {
         // which finds the listing without room as well.
         let top = open_path(dir);
         let objects = large_objects();
-        let mut inode = InodeAttributes::default();
-        inode.set_mode(Some(Mode::new(0o750).unwrap()));
-        let file_system = FileSystemIdentity::default();
+        let mut given_root = RootObject::default();
+        given_root.inode_mut().set_mode(Some(Mode::new(0o750).unwrap()));
         let mut build = Build::new(Features::DEFAULT);
         let (mut waited, mut root_waited) = (0, 0);
         for object in &objects {
@@ -2694,10 +2688,7 @@ mod tests {
                     assert!(matches!(walk.next, Next::Read(_)));
                 }
                 drop(walk);
-                let mut root = Walker::begin(Add::Root {
-                    inode: &inode,
-                    file_system: &file_system,
-                });
+                let mut root = Walker::begin(Add::Root(&given_root));
                 while build.walker.step(&mut root, 1).unwrap().is_continue() {
                     assert!(matches!(root.next, Next::GivenRoot(..)));
                     root_waited += 1;
@@ -2707,7 +2698,7 @@ mod tests {
         }
         assert!(waited > 0 && root_waited > 0);
         let (whole, _, _) = build.finish().unwrap();
-        assert_eq!(whole.root.inode().mode(), inode.mode());
+        assert_eq!(whole.root.inode().mode(), given_root.inode().mode());
         let listed: Vec<&str> = objects.iter().map(|object| object.name().as_str()).collect();
         assert_eq!(self::names(&whole)[1..], listed);
     }
@@ -2741,14 +2732,9 @@ mod tests {
         // that was refused either: every later step of it does nothing and
         // breaks, whatever its budget.
         let mut build = Build::new(Features::DEFAULT);
-        let file_system = FileSystemIdentity::default();
-        let refused_adds = [
-            Add::Object(&refused),
-            Add::Root {
-                inode: refused.inode(),
-                file_system: &file_system,
-            },
-        ];
+        let mut refused_root = RootObject::default();
+        *refused_root.inode_mut() = refused.inode().clone();
+        let refused_adds = [Add::Object(&refused), Add::Root(&refused_root)];
         for add in refused_adds {
             let mut task = Walker::begin(add);
             let e = build.walker.step(&mut task, STEP_BUDGET).unwrap_err();
