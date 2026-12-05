@@ -243,7 +243,8 @@ none for no features.
             Output::Stdout => {
                 let out = StandardOutput::open().map_err(Failure::Stdout)?;
                 options
-                    .generate(out, &top, self.flags)
+                    .open(out)
+                    .and_then(|writer| writer.add_tree(&top, self.flags)?.finish())
                     .map(|(_, report)| report)
                     .map_err(Failure::Generate)?
             }
@@ -251,10 +252,13 @@ none for no features.
                 let (dir, name) = Output::place(path)?;
                 let dir = Generate::open_dir(dir)?;
                 // The file is on disk before it gets its name. A name that
-                // is taken is the only thing that fails with EEXIST.
+                // is taken is the only thing that fails with EEXIST, when
+                // the writer is made or when the file gets its name.
                 options
                     .sync(true)
-                    .generate_at(&dir, name, &top, self.flags)
+                    .create_at(&dir, name)
+                    .and_then(|writer| writer.add_tree(&top, self.flags)?.finish())
+                    .map(|(_, report)| report)
                     .map_err(|error| match error.io_error() {
                         Some(taken) if taken.kind() == io::ErrorKind::AlreadyExists => Failure::Exists(path.clone()),
                         _ => Failure::Generate(error),

@@ -27,8 +27,6 @@ global:
         uapi16_manifest_options_set_order;
         uapi16_manifest_options_set_sync;
         uapi16_manifest_options_free;
-        uapi16_manifest_generate_at;
-        uapi16_manifest_generate;
         uapi16_manifest_writer_create_at;
         uapi16_manifest_writer_open;
         uapi16_manifest_writer_add_object;

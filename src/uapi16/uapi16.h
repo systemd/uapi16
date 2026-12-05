@@ -63,11 +63,10 @@
  *
  * - Strings that go in are NUL-terminated UTF-8 and are read during the
  *   call. The name of a new manifest file is the exception: `name` of
- *   uapi16_manifest_writer_create_at() and uapi16_manifest_generate_at()
- *   is a path, which is taken as the bytes it is. Strings and bytes that
- *   come out belong to the object they come from. They live until it is
- *   freed, or until a call sets their field again, takes it away or fills
- *   the object again.
+ *   uapi16_manifest_writer_create_at() is a path, which is taken as the
+ *   bytes it is. Strings and bytes that come out belong to the object they
+ *   come from. They live until it is freed, or until a call sets their
+ *   field again, takes it away or fills the object again.
  *
  * - uapi16_feature_t is a plain enum: a feature is a number. Later versions
  *   add numbers after the last one, with no gaps, and a number keeps its
@@ -120,16 +119,15 @@
  *   with -EINVAL, -E2BIG or -EBADF, then the process it is made in, which
  *   fails with -ECHILD, and then its options or its writer. Options with a
  *   feature of partitions fail with -EINVAL in the calls that make a
- *   manifest writer, the generate functions among them, and a writer fails
- *   with -ESTALE once it takes nothing more. So a call that is not valid
- *   fails for that in a child and on such a writer as well, and a child
- *   gets -ECHILD for options with a feature of partitions.
+ *   manifest writer, and a writer fails with -ESTALE once it takes nothing
+ *   more. So a call that is not valid fails for that in a child and on
+ *   such a writer as well, and a child gets -ECHILD for options with a
+ *   feature of partitions.
  *
  * - Options whose order is UAPI16_ORDER_NONE are for a writer of records.
  *   The functions that sort refuse them with -EINVAL, where options with
- *   a feature of partitions fail too: uapi16_manifest_writer_create_at(),
- *   uapi16_manifest_writer_open(), uapi16_manifest_generate_at() and
- *   uapi16_manifest_generate().
+ *   a feature of partitions fail too: uapi16_manifest_writer_create_at()
+ *   and uapi16_manifest_writer_open().
  *
  * - Bytes go in as a pointer and a size, and are copied during the call,
  *   but for those uapi16_reader_open_memory() borrows, see above. The
@@ -321,8 +319,8 @@
  *
  * The features of partitions, UAPI16_FEATURE_GPT_LABEL to
  * UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM, don't apply to a tree of
- * files. No manifest writer is made for options that have one of them, and
- * the generate functions refuse them. The writer of records takes them.
+ * files. No manifest writer is made for options that have one of them. The
+ * writer of records takes them.
  */
 typedef enum {
         /**
@@ -379,15 +377,15 @@ typedef enum {
         /**
          * The extended attributes of the user namespace.
          *
-         * The generate functions open no file for its extended attributes.
-         * Those of a file that is open anyway are read from the open file: a
-         * directory that is walked into, a regular file whose data is hashed,
-         * and a regular file or a directory that is opened for its inode
-         * flags, its DOS attributes or the identity of its file system. Those
-         * of any other file are read through /proc. Without a /proc they can't
-         * be read, and it has to be the one of the kernel: whoever can mount
-         * something else there can have such a file recorded with the
-         * attributes of another one.
+         * The walk of uapi16_manifest_writer_add_tree() opens no file for its
+         * extended attributes. Those of a file that is open anyway are read
+         * from the open file: a directory that is walked into, a regular file
+         * whose data is hashed, and a regular file or a directory that is
+         * opened for its inode flags, its DOS attributes or the identity of
+         * its file system. Those of any other file are read through /proc.
+         * Without a /proc they can't be read, and it has to be the one of the
+         * kernel: whoever can mount something else there can have such a file
+         * recorded with the attributes of another one.
          */
         UAPI16_FEATURE_USER_XATTR = 12,
         /**
@@ -507,7 +505,7 @@ typedef uint64_t uapi16_order_t;
 #endif // __cplusplus
 
 /**
- * A flag of the generate functions. A set of them is a
+ * A flag of uapi16_manifest_writer_add_tree(). A set of them is a
  * uapi16_add_flags_t.
  */
 enum uapi16_add_flag_t
@@ -1299,8 +1297,9 @@ typedef struct uapi16_manifest_options uapi16_manifest_options;
 
 /**
  * What a manifest lists, counted per file object: a file with three names
- * counts three times. Made by uapi16_manifest_writer_finish() and the
- * generate functions, and freed by uapi16_manifest_report_free().
+ * counts three times. Made by uapi16_manifest_writer_end_signed_part() and
+ * uapi16_manifest_writer_finish(), and freed by
+ * uapi16_manifest_report_free().
  */
 typedef struct uapi16_manifest_report uapi16_manifest_report;
 
@@ -1768,18 +1767,15 @@ int uapi16_manifest_options_set_order(uapi16_manifest_options *options,
                                       uapi16_order_t order);
 
 /**
- * Sets whether the new file of uapi16_manifest_writer_create_at() and
- * uapi16_manifest_generate_at() is written to disk before
- * uapi16_manifest_writer_finish() or uapi16_manifest_generate_at()
- * returns, so that a crash after that does not lose it. It is off unless
- * set.
+ * Sets whether the new file of uapi16_manifest_writer_create_at() is
+ * written to disk before uapi16_manifest_writer_finish() returns, so that
+ * a crash after that does not lose it. It is off unless set.
  *
  * The file is synced before it gets its name, so that the name never
  * leads to a manifest that is not all on disk, and once more after it got
  * it, with the directory it is in, so that the name is on disk as well.
- * Nothing else is synced: uapi16_manifest_writer_open() and
- * uapi16_manifest_generate() write to a descriptor of the caller, which
- * the caller syncs.
+ * Nothing else is synced: uapi16_manifest_writer_open() writes to a
+ * descriptor of the caller, which the caller syncs.
  */
 UAPI16_NODISCARD int uapi16_manifest_options_set_sync(uapi16_manifest_options *options, bool sync);
 
@@ -1789,82 +1785,6 @@ UAPI16_NODISCARD int uapi16_manifest_options_set_sync(uapi16_manifest_options *o
  * writer that was made with them does not need them any more.
  */
 uapi16_manifest_options *uapi16_manifest_options_free(uapi16_manifest_options *options);
-
-/**
- * Writes the manifest of the directory `top_fd` and everything below it
- * to a new file `name` in the directory `dir_fd`, and stores a report of
- * what it lists in `ret_report`, unless that is NULL. It is
- * uapi16_manifest_writer_create_at(), uapi16_manifest_writer_add_tree() of
- * `top_fd` and uapi16_manifest_writer_finish() in one call. `name` is what
- * uapi16_manifest_writer_create_at() takes, and `flags` is a set of
- * uapi16_add_flag_t. The manifest is sorted, so options whose order is
- * UAPI16_ORDER_NONE fail with -EINVAL.
- *
- * Symbolic links are recorded and never followed. Mount points are not
- * crossed unless UAPI16_ADD_CROSS_MOUNTS is given: one that is a
- * directory is written as an empty directory. The walk mounts nothing: an
- * automount point that nothing is mounted on yet is written as an empty
- * directory with its own attributes, with any flags. There is one known
- * limit. The walk looks at a directory before it opens it, and a
- * directory that becomes an automount point in between has its file
- * system mounted by that open. The walk fails with UAPI16_ERROR_CHANGED
- * then. That takes someone who can mount in the mount namespace of the
- * caller, or an automount unit that is started at that moment.
- *
- * A file that changes while it is read fails with UAPI16_ERROR_CHANGED,
- * where its size, its times or its number of links show the change.
- *
- * Where the features record UAPI16_FEATURE_FLAG_HIDDEN,
- * UAPI16_FEATURE_FLAG_SYSTEM or UAPI16_FEATURE_FLAG_ARCHIVE, a tree on a
- * file system without DOS attributes fails before anything is read, unless
- * `flags` has UAPI16_ADD_AVAILABLE_FEATURES, which drops them.
- *
- * A regular file whose data is hashed, or that is opened for its inode
- * flags or its DOS attributes, is opened again through its handle: with
- * O_EMPTYPATH where the kernel has it, and through the link /proc has for
- * the handle where it does not, which has to lead to the file. Without
- * either, the walk fails at the file with UAPI16_ERROR_IO and ENOSYS. A
- * directory is opened by its name, and `top_fd` as "." in itself, which
- * takes no /proc.
- *
- * The data of a regular file of more than 1 TiB is not hashed. Where the
- * manifest records hashes, or hard links and the file has more than one
- * name, the walk fails at such a file with UAPI16_ERROR_IO and EFBIG,
- * before anything is read of it.
- *
- * A walk of the directory the new file is in passes over what the
- * manifest keeps there, and over the new file under its temporary name.
- * On a file system without O_TMPFILE, such as FAT, a manifest that is
- * created inside the tree it describes can make the walk of a large tree
- * fail with UAPI16_ERROR_CHANGED, since the room it takes changes its own
- * directory while the walk reads it.
- */
-UAPI16_NODISCARD
-int uapi16_manifest_generate_at(const uapi16_manifest_options *options,
-                                int dir_fd,
-                                const char *name,
-                                int top_fd,
-                                uapi16_add_flags_t flags,
-                                uapi16_manifest_report **ret_report,
-                                uapi16_error **reterr_error);
-
-/**
- * Writes the manifest of the directory `top_fd` and everything below it to
- * the descriptor `fd`, and stores a report of what it lists in `ret_report`,
- * unless that is NULL. It is uapi16_manifest_writer_open(),
- * uapi16_manifest_writer_add_tree() of `top_fd` and
- * uapi16_manifest_writer_finish() in one call. `flags` is a set of
- * uapi16_add_flag_t, and the walk is the one of
- * uapi16_manifest_generate_at(). The manifest is sorted, so options whose
- * order is UAPI16_ORDER_NONE fail with -EINVAL.
- */
-UAPI16_NODISCARD
-int uapi16_manifest_generate(const uapi16_manifest_options *options,
-                             int fd,
-                             int top_fd,
-                             uapi16_add_flags_t flags,
-                             uapi16_manifest_report **ret_report,
-                             uapi16_error **reterr_error);
 
 /**
  * Makes a writer for a new manifest file `name` in the directory
@@ -1970,12 +1890,51 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
                                       uapi16_error **reterr_error);
 
 /**
- * Walks the directory `top_fd` and everything below it as the root, as
- * uapi16_manifest_generate() does, and adds what it finds. `flags` is a set
- * of uapi16_add_flag_t. uapi16_manifest_writer_add_object() may come before
- * and after, and a writer takes one walk: a second one fails with -EINVAL,
- * as does one after uapi16_manifest_writer_end_signed_part(). The writer
- * reads `top_fd` during the call only.
+ * Walks the directory `top_fd` and everything below it as the root, and
+ * adds what it finds. `flags` is a set of uapi16_add_flag_t.
+ * uapi16_manifest_writer_add_object() may come before and after, and a
+ * writer takes one walk: a second one fails with -EINVAL, as does one after
+ * uapi16_manifest_writer_end_signed_part(). The writer reads `top_fd` during
+ * the call only.
+ *
+ * Symbolic links are recorded and never followed. Mount points are not
+ * crossed unless UAPI16_ADD_CROSS_MOUNTS is given: one that is a
+ * directory is written as an empty directory. The walk mounts nothing: an
+ * automount point that nothing is mounted on yet is written as an empty
+ * directory with its own attributes, with any flags. There is one known
+ * limit. The walk looks at a directory before it opens it, and a
+ * directory that becomes an automount point in between has its file
+ * system mounted by that open. The walk fails with UAPI16_ERROR_CHANGED
+ * then. That takes someone who can mount in the mount namespace of the
+ * caller, or an automount unit that is started at that moment.
+ *
+ * A file that changes while it is read fails with UAPI16_ERROR_CHANGED,
+ * where its size, its times or its number of links show the change.
+ *
+ * Where the features record UAPI16_FEATURE_FLAG_HIDDEN,
+ * UAPI16_FEATURE_FLAG_SYSTEM or UAPI16_FEATURE_FLAG_ARCHIVE, a tree on a
+ * file system without DOS attributes fails before anything is read, unless
+ * `flags` has UAPI16_ADD_AVAILABLE_FEATURES, which drops them.
+ *
+ * A regular file whose data is hashed, or that is opened for its inode
+ * flags or its DOS attributes, is opened again through its handle: with
+ * O_EMPTYPATH where the kernel has it, and through the link /proc has for
+ * the handle where it does not, which has to lead to the file. Without
+ * either, the walk fails at the file with UAPI16_ERROR_IO and ENOSYS. A
+ * directory is opened by its name, and `top_fd` as "." in itself, which
+ * takes no /proc.
+ *
+ * The data of a regular file of more than 1 TiB is not hashed. Where the
+ * manifest records hashes, or hard links and the file has more than one
+ * name, the walk fails at such a file with UAPI16_ERROR_IO and EFBIG,
+ * before anything is read of it.
+ *
+ * A walk of the directory the new file of uapi16_manifest_writer_create_at()
+ * is in passes over what the manifest keeps there, and over the new file
+ * under its temporary name. On a file system without O_TMPFILE, such as
+ * FAT, a manifest that is created inside the tree it describes can make the
+ * walk of a large tree fail with UAPI16_ERROR_CHANGED, since the room it
+ * takes changes its own directory while the walk reads it.
  *
  * A `top_fd` that is not a directory fails with UAPI16_ERROR_NOT_DIRECTORY
  * before the walk, as does one whose status can't be read, and the writer

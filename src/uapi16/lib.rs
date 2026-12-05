@@ -52,9 +52,9 @@
 //! the writer: [`ManifestOptions::create_at`] for a new file, and
 //! [`ManifestOptions::open`] for a [`Write`]. The writer takes the file
 //! objects of a caller in any order, with [`ManifestWriter::add_root`] and
-//! [`ManifestWriter::add_object`], and [`ManifestWriter::finish`] writes the
-//! manifest. [`ManifestOptions::generate_at`] does all of that for a
-//! directory and everything below it:
+//! [`ManifestWriter::add_object`], and walks a directory and everything
+//! below it with [`ManifestWriter::add_tree`]. [`ManifestWriter::finish`]
+//! writes the manifest:
 //!
 //! ```no_run
 //! use std::fs::File;
@@ -63,9 +63,10 @@
 //!
 //! let esp = File::open("/efi")?;
 //! let out_dir = File::open("/var/lib/manifests")?;
-//! let report = ManifestOptions::new()
+//! let writer = ManifestOptions::new()
 //!     .features(Features::DEFAULT | Features::MTIME)
-//!     .generate_at(&out_dir, Path::new("esp.manifest"), &esp, AddFlags::NONE)?;
+//!     .create_at(&out_dir, Path::new("esp.manifest"))?;
+//! let (_, report) = writer.add_tree(&esp, AddFlags::NONE)?.finish()?;
 //! println!("{} files, {} bytes", report.files(), report.bytes());
 //! # Ok::<(), uapi16::Error>(())
 //! ```

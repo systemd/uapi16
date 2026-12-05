@@ -54,8 +54,9 @@ also one within a minor version, such as 0.1.1 after 0.1.0.
 ## Building a manifest
 
 ManifestOptions says what a manifest records, and makes the
-ManifestWriter that takes the file objects it lists. generate_at() writes
-the manifest of a directory and everything below it to a new file:
+ManifestWriter that takes the file objects it lists. create_at() makes
+one that writes to a new file, add_tree() walks a directory and
+everything below it, and finish() writes the manifest:
 
 ```rust
 use std::fs::File;
@@ -64,9 +65,10 @@ use uapi16::{AddFlags, Features, ManifestOptions};
 
 let esp = File::open("/efi")?;
 let out_dir = File::open("/var/lib/manifests")?;
-let report = ManifestOptions::new()
+let writer = ManifestOptions::new()
     .features(Features::DEFAULT | Features::MTIME)
-    .generate_at(&out_dir, Path::new("esp.manifest"), &esp, AddFlags::NONE)?;
+    .create_at(&out_dir, Path::new("esp.manifest"))?;
+let (_, report) = writer.add_tree(&esp, AddFlags::NONE)?.finish()?;
 println!("{} files, {} bytes", report.files(), report.bytes());
 ```
 

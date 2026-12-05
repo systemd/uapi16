@@ -36,6 +36,11 @@ int main(int argc, char *argv[]) {
         _cleanup_(uapi16_error_freep) uapi16_error *error = NULL;
         _cleanup_(closep) int top_fd = -1;
         _cleanup_(closep) int out_fd = -1;
+        /* The writer borrows the descriptor of the directory until it is
+         * freed. So it is declared after the descriptor, and is freed
+         * first. */
+        _cleanup_(uapi16_manifest_writer_freep)
+                uapi16_manifest_writer *writer = NULL;
         uint64_t files, directories, others, bytes, omitted;
         int r;
 
@@ -70,8 +75,14 @@ int main(int argc, char *argv[]) {
         }
 
         /* Nothing has the name until the whole manifest is in the file. */
-        r = uapi16_manifest_generate_at(options, out_fd, argv[3], top_fd,
-                                        UAPI16_ADD_GRACEFUL, &report, &error);
+        r = uapi16_manifest_writer_create_at(options, out_fd, argv[3],
+                                             &writer, &error);
+        if (r >= 0)
+                r = uapi16_manifest_writer_add_tree(writer, top_fd,
+                                                    UAPI16_ADD_GRACEFUL,
+                                                    &error);
+        if (r >= 0)
+                r = uapi16_manifest_writer_finish(writer, &report, &error);
         if (r < 0) {
                 /* The library has no messages. The return value is the
                  * errno, and the error has the kind and the file. */

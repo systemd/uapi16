@@ -89,9 +89,9 @@
 //!   again under its new name, a whole directory or a file whose data was
 //!   read. So where statx() shows every rename, a walk reads only the
 //!   entries a directory had when it was opened, each once. Where it
-//!   doesn't, see ManifestOptions::generate_at, an entry can come twice or
-//!   not at all. A file that is gone between the listing of its directory
-//!   and its open changed as well.
+//!   doesn't, see ManifestWriter::add_tree, an entry can come twice or not
+//!   at all. A file that is gone between the listing of its directory and
+//!   its open changed as well.
 //!
 //! [`OwnFiles`]: crate::sys::OwnFiles
 
@@ -130,10 +130,9 @@ const TURN: u64 = 1;
 /// data of a large one.
 const OPEN: u64 = 4096;
 
-/// How [`ManifestOptions::generate_at`] and [`ManifestOptions::generate`]
-/// walk: whether they cross mount points, what they do with a file whose
-/// name a manifest can't hold or that they may not read, and with a
-/// feature that a file system can't provide.
+/// How [`ManifestWriter::add_tree`] walks: whether it crosses mount points,
+/// what it does with a file whose name a manifest can't hold or that it may
+/// not read, and with a feature that a file system can't provide.
 /// The flags combine with `|`.
 ///
 /// ```
@@ -144,8 +143,7 @@ const OPEN: u64 = 4096;
 /// assert!(!AddFlags::NONE.contains(AddFlags::CROSS_MOUNTS));
 /// ```
 ///
-/// [`ManifestOptions::generate_at`]: crate::ManifestOptions::generate_at
-/// [`ManifestOptions::generate`]: crate::ManifestOptions::generate
+/// [`ManifestWriter::add_tree`]: crate::ManifestWriter::add_tree
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct AddFlags(u8);
 
@@ -167,8 +165,8 @@ impl AddFlags {
     /// - an automount point, where the manifest records what is read from
     ///   the open file: its inode flags or its DOS attributes. The walk
     ///   never opens one, see
-    ///   [`ManifestOptions::generate_at`](crate::ManifestOptions::generate_at),
-    ///   and lists it as an empty directory otherwise;
+    ///   [`ManifestWriter::add_tree`](crate::ManifestWriter::add_tree), and
+    ///   lists it as an empty directory otherwise;
     /// - a file the walk may not open or take the status of, which fails
     ///   with EACCES or EPERM, and a directory it may not list, such as
     ///   `lost+found` of ext4 for anybody but root: a directory is never
