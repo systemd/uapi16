@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 /*
- * Writes a manifest with a signature object, then reads it back and checks
- * the signature against what the reader handed to its callback: signed
- * MANIFEST
+ * Writes a manifest with a signature object over what the writer handed to
+ * its callback, then reads it back and checks the signature against what
+ * the reader handed to its callback: signed MANIFEST
  *
  * The library reads and writes signature objects, and hands over the bytes
  * they sign. It neither makes nor verifies a signature: sign() stands in
@@ -18,7 +18,6 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #include <uapi16.h>
@@ -37,35 +36,10 @@ static void sign(const uapi16_sha256_digest_t *digest,
                 ret[i] = digest->bytes[UAPI16_SHA256_SIZE - 1 - i];
 }
 
-/* Hashes the first `size` bytes of the file `fd`. */
-static int hash_start(int fd, uint64_t size,
-                      uapi16_sha256_digest_t *ret_digest) {
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = NULL;
-        static char buffer[1 << 16];
-        uint64_t at = 0;
-        int r;
-
-        r = uapi16_sha256_new(&sha);
-        if (r < 0)
-                return r;
-        while (at < size) {
-                size_t want = size - at < sizeof(buffer)
-                              ? (size_t) (size - at)
-                              : sizeof(buffer);
-                ssize_t n = pread(fd, buffer, want, (off_t) at);
-
-                if (n < 0 && errno == EINTR)
-                        continue;
-                if (n < 0)
-                        return -errno;
-                if (n == 0)
-                        return -EIO; /* the file is shorter than that */
-                r = uapi16_sha256_update(sha, buffer, (size_t) n);
-                if (r < 0)
-                        return r;
-                at += (uint64_t) n;
-        }
-        return uapi16_sha256_finish(sha, ret_digest);
+/* Takes a piece of the signed part of the manifest into the hash that
+ * `userdata` is. */
+static int hash_piece(const void *data, size_t size, void *userdata) {
+        return uapi16_sha256_update(userdata, data, size);
 }
 
 static int write_signed(const char *path, uapi16_error **reterr_error) {
@@ -75,9 +49,11 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
                 0x1b, 0x16, 0x1e, 0x5c, 0x1f, 0xa7, 0x42, 0x5e,
                 0x73, 0x04, 0x33, 0x62, 0x93, 0x8b, 0x98, 0x24
         } };
-        /* The writer borrows the descriptor until it is freed. So the
-         * descriptor is declared first, and is closed last. */
+        /* The writer borrows the descriptor until it is freed, and its
+         * callback takes the hash until then. So both are declared first,
+         * and go last. */
         _cleanup_(closep) int fd = -1;
+        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = NULL;
         _cleanup_(uapi16_manifest_options_freep)
                 uapi16_manifest_options *options = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *writer = NULL;
@@ -85,18 +61,22 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
         _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
         uapi16_sha256_digest_t digest;
         uint8_t signed_digest[UAPI16_SHA256_SIZE];
-        struct stat st;
         int r;
 
-        fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+        fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
         if (fd < 0)
                 return -errno;
 
         /* The default features record sizes and hashes. */
         r = uapi16_manifest_options_new(&options);
+        if (r >= 0)
+                r = uapi16_sha256_new(&sha);
         if (r < 0)
                 return r;
-        r = uapi16_writer_begin(options, fd, NULL, &writer, reterr_error);
+        /* The writer hands the bytes the signature objects sign to
+         * hash_piece() as it writes them, the root here. */
+        r = uapi16_writer_begin(options, fd, NULL, hash_piece, sha, &writer,
+                                reterr_error);
         if (r < 0)
                 return r;
         r = uapi16_file_object_new("hello.txt", &file, reterr_error);
@@ -110,12 +90,10 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
         if (r < 0)
                 return r;
 
-        /* Every record is written before its call returns. So the file
-         * holds the manifest up to here, and that is what the signature
-         * objects sign. */
-        if (fstat(fd, &st) < 0)
-                return -errno;
-        r = hash_start(fd, (uint64_t) st.st_size, &digest);
+        /* The callback had every record up to here, which is what the
+         * signature objects sign: no signature object and no trailer is
+         * any part of it. */
+        r = uapi16_sha256_finish(sha, &digest);
         if (r < 0)
                 return r;
         sign(&digest, signed_digest);
@@ -134,12 +112,6 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
         if (r >= 0)
                 r = uapi16_writer_finish(writer, reterr_error);
         return r;
-}
-
-/* Takes a piece of the signed part of the manifest into the hash that
- * `userdata` is. */
-static int hash_piece(const void *data, size_t size, void *userdata) {
-        return uapi16_sha256_update(userdata, data, size);
 }
 
 static int read_signed(const char *path, uapi16_error **reterr_error) {

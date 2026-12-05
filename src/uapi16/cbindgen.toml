@@ -118,11 +118,13 @@ after_includes = '''
  * - A callback of the caller, a uapi16_signed_part_fn_t, runs inside a
  *   call of the library, on the thread that makes it. It may use the
  *   library on other objects, such as uapi16_sha256_update() on a hash.
- *   It uses neither the reader of that call, its free function included,
- *   nor anything the reader owns, such as its root, and touches no place
- *   the call stores something in, such as `*ret_object`. The call holds
- *   all of them while the callback runs, and such a use is undefined, as
- *   using an object from two threads at once is.
+ *   It uses neither the object of that call, a reader or a writer, its
+ *   free function included, nor anything that object owns, such as the
+ *   root of a reader. It changes nothing the call was given, such as the
+ *   file object of uapi16_writer_file(), and touches no place the call
+ *   stores something in, such as `*ret_object`. The call holds all of
+ *   them while the callback runs, and such a use is undefined, as using
+ *   an object from two threads at once is.
  *
  * - After fork(), the child can't use the objects of its parent: a
  *   function that can fail fails with -ECHILD there, and one that can't,
@@ -232,11 +234,11 @@ after_includes = '''
  *
  * - A file object that no thread changes can be read from any thread.
  *
- * - A reader that failed to read an object or a writer that failed to
- *   write a record, and a writer and a computation that are finished, take
- *   nothing more: a later call that gives them more fails with -ESTALE. A
- *   finish that comes again returns what the first one returned, and
- *   writes nothing.
+ * - A reader that failed to read an object, a writer that failed to write
+ *   a record or whose callback failed, and a writer and a computation that
+ *   are finished take nothing more: a later call that gives them more fails
+ *   with -ESTALE. A finish that comes again returns what the first one
+ *   returned, and writes nothing.
  */
 
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || \

@@ -458,8 +458,8 @@ impl<R: Read, T: Write> Iterator for Reader<R, T> {
 
 impl<R: Read, T: Write> FusedIterator for Reader<R, T> {}
 
-/// A write of a [`Writer`] that failed: the number of its record and what
-/// its error said.
+/// A write of a [`Writer`] that failed, or the handing over of what it
+/// wrote to its tap: the number of its record and what it says of that.
 #[derive(Debug)]
 struct FailedWrite {
     record_number: u64,
@@ -475,7 +475,19 @@ impl FailedWrite {
     fn new(record_number: u64, error: &io::Error) -> FailedWrite {
         FailedWrite {
             record_number,
-            said: error.to_string(),
+            said: format!("the write of record {} failed earlier: {}", record_number, error),
+        }
+    }
+
+    /// The record with the number `record_number`, which went out, and
+    /// which the tap failed to take with `error`.
+    fn tap(record_number: u64, error: &io::Error) -> FailedWrite {
+        FailedWrite {
+            record_number,
+            said: format!(
+                "record {} went out, and handing it over failed earlier: {}",
+                record_number, error
+            ),
         }
     }
 
@@ -483,11 +495,7 @@ impl FailedWrite {
     /// [`FailedWrite::ERRNO`] about the record of the write, which says
     /// what the write failed with.
     fn error(&self) -> Error {
-        let message = format!(
-            "the write of record {} failed earlier: {}",
-            self.record_number, self.said
-        );
-        Error::new(ErrorKind::Io, message)
+        Error::new(ErrorKind::Io, self.said.clone())
             .caused_by(io::Error::from(FailedWrite::ERRNO))
             .in_record(self.record_number)
     }
@@ -523,7 +531,8 @@ impl FailedWrite {
 /// has more than [`MAX_CONTENTS`] contents objects. An object the writer
 /// refuses is not written, and the writer goes on as if it had not been
 /// given it. A write that fails ends the writer: every later call fails
-/// with an [`ErrorKind::Io`] error that names the write that failed.
+/// with an [`ErrorKind::Io`] error that names the write that failed. So
+/// does a tap that fails, see [`Writer::begin_with_tap`].
 ///
 /// The writer leaves out what the manifest says without it: where the
 /// manifest records them, a flag that is cleared, `readOnly` of false,
@@ -598,44 +607,104 @@ impl FailedWrite {
 /// [`MAX_CONTENTS`]: crate::MAX_CONTENTS
 /// [`MAX_RECORD_SIZE`]: crate::MAX_RECORD_SIZE
 #[derive(Debug)]
-pub struct Writer<W> {
+pub struct Writer<W, T = io::Sink> {
     out: W,
     encoder: Encoder,
     /// The write that failed, which ended the writer.
     failed: Option<FailedWrite>,
+    /// What the signed part goes to, see [`Writer::begin_with_tap`].
+    tap: T,
 }
 
 impl<W: Write> Writer<W> {
     /// Starts a manifest in `out` with the root file object `root`.
     pub fn begin(out: W, root: &RootObject) -> Result<Writer<W>, Error> {
+        Writer::begin_with_tap(out, root, io::sink())
+    }
+}
+
+impl<W: Write, T: Write> Writer<W, T> {
+    /// Starts a manifest in `out` with the root file object `root`, as
+    /// [`Writer::begin`] does, and hands what it writes of the signed part
+    /// to `tap`: the record of the root here, and that of each file object
+    /// as [`Writer::file`] writes it. The tap gets each record once it went
+    /// out, whole, so it has all of the signed part before the first call
+    /// of [`Writer::signature`]: a signer finishes its digest then, and
+    /// makes the signature that it passes to that call. A record of a
+    /// signature object or of the trailer is no part of the signed part, and
+    /// the tap gets none of them.
+    ///
+    /// A tap that fails ends the writer as a write that fails does: the
+    /// record went out all the same, and the tap missed it. The call that
+    /// handed it the record fails with an error of the kind
+    /// [`ErrorKind::Callback`], every later call with one of the kind
+    /// [`ErrorKind::Io`] that says so. A tap that fails here fails this
+    /// call: the root went out, and there is no writer.
+    ///
+    /// A digest that the tap computes is finished through
+    /// [`Writer::tap_mut`] before the call of [`Writer::signature`]. One that
+    /// has to be taken to be finished is taken out with [`std::mem::take`]
+    /// where its type has a [`Default`]:
+    ///
+    /// ```
+    /// use uapi16::{FileObject, NameBuf, RootObject, Sha256, Sha256Context, SignatureObject, Writer};
+    ///
+    /// let mut writer = Writer::begin_with_tap(Vec::new(), &RootObject::default(), Sha256Context::new())?;
+    /// writer.file(&FileObject::new(NameBuf::new("a")?))?;
+    /// let signed = writer.get_ref().clone();
+    /// let digest = std::mem::take(writer.tap_mut()).finalize();
+    /// assert_eq!(digest, Sha256::digest(&signed));
+    /// let mut signature = SignatureObject::new("pkcs7");
+    /// // A signer makes the data of the signature from the digest.
+    /// signature.set_data(Some(digest.as_bytes().to_vec()));
+    /// writer.signature(&signature)?;
+    /// writer.finish()?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn begin_with_tap(out: W, root: &RootObject, tap: T) -> Result<Writer<W, T>, Error> {
         let encoder = Encoder::start(root)?;
         let mut writer = Writer {
             out,
             encoder,
             failed: None,
+            tap,
         };
-        writer.write_out(ROOT_RECORD)?;
+        writer.write_out(ROOT_RECORD, true)?;
         Ok(writer)
     }
 
     /// Writes the file object `file`.
     pub fn file(&mut self, file: &FileObject) -> Result<(), Error> {
-        self.send_record(|encoder| encoder.encode_file(file))
+        self.send_record(|encoder| encoder.encode_file(file), true)
     }
 
     /// Writes a signature object. No file object can follow it: it would
     /// be one the signature does not cover.
     pub fn signature(&mut self, signature: &SignatureObject) -> Result<(), Error> {
-        self.send_record(|encoder| encoder.encode_signature(signature))
+        self.send_record(|encoder| encoder.encode_signature(signature), false)
     }
 
     /// Ends the manifest with the trailer object, flushes what it was
     /// written to and returns it.
     pub fn finish(mut self) -> Result<W, Error> {
         let record_number = self.encoder.next_record;
-        self.send_record(Encoder::encode_trailer)?;
+        self.send_record(Encoder::encode_trailer, false)?;
         self.out.flush().map_err(|e| Error::from(e).in_record(record_number))?;
         Ok(self.out)
+    }
+
+    /// The tap of the writer, see [`Writer::begin_with_tap`], such as to
+    /// finish a digest of the signed part before the first signature
+    /// object.
+    pub fn tap_mut(&mut self) -> &mut T {
+        &mut self.tap
+    }
+
+    /// Whether a write that failed ended the writer, or the tap that failed
+    /// to take what it wrote.
+    #[cfg(feature = "capi")]
+    pub(crate) fn has_failed(&self) -> bool {
+        self.failed.is_some()
     }
 
     /// The number of the record that is written next, counting from 0 for
@@ -663,28 +732,41 @@ impl<W: Write> Writer<W> {
         &mut self.out
     }
 
-    /// Writes out the record that `encode` has the encoder put together.
-    /// After a write that failed the encoder is given nothing more.
-    fn send_record(&mut self, encode: impl FnOnce(&mut Encoder) -> Result<(), Error>) -> Result<(), Error> {
+    /// Writes out the record that `encode` has the encoder put together,
+    /// which is one of the signed part where `signed` says so. After a write
+    /// that failed the encoder is given nothing more.
+    fn send_record(
+        &mut self,
+        encode: impl FnOnce(&mut Encoder) -> Result<(), Error>,
+        signed: bool,
+    ) -> Result<(), Error> {
         if let Some(failed) = &self.failed {
             return Err(failed.error());
         }
         let record_number = self.encoder.next_record;
         encode(&mut self.encoder)?;
-        self.write_out(record_number)
+        self.write_out(record_number, signed)
     }
 
     /// Writes out the record the encoder put together, the one with the
-    /// number `record_number`, in one write. A write that fails is the last
-    /// one: the encoder has taken the record by then, and a part of it may
-    /// be written.
-    fn write_out(&mut self, record_number: u64) -> Result<(), Error> {
-        let written = self.out.write_all(&self.encoder.record);
-        self.encoder.clear_record();
-        written.map_err(|e| {
+    /// number `record_number`, in one write, and hands it to the tap where
+    /// `signed` says that it is one of the signed part. A write that fails
+    /// is the last one: the encoder has taken the record by then, and a
+    /// part of it may be written. So is one that the tap fails to take.
+    fn write_out(&mut self, record_number: u64, signed: bool) -> Result<(), Error> {
+        let written = self.out.write_all(&self.encoder.record).map_err(|e| {
             self.failed = Some(FailedWrite::new(record_number, &e));
             Error::from(e).in_record(record_number)
-        })
+        });
+        let tapped = match written {
+            Ok(()) if signed => self.tap.write_all(&self.encoder.record).map_err(|e| {
+                self.failed = Some(FailedWrite::tap(record_number, &e));
+                Error::callback(e).in_record(record_number)
+            }),
+            written => written,
+        };
+        self.encoder.clear_record();
+        tapped
     }
 }
 
@@ -1221,6 +1303,60 @@ mod tests {
         assert_eq!(writer.get_mut(), &root);
         writer.get_mut().flush().unwrap();
         assert_eq!(writer.finish().unwrap(), sequence(&[ROOT, TRAILER]));
+    }
+
+    /// The tap of a writer gets the records of the signed part as they go
+    /// out, whole: the root and the file objects, and no signature object
+    /// and no trailer. So it has all of the signed part before the first
+    /// signature object, in a manifest of the root alone as well, and a
+    /// reader hands its tap the same bytes.
+    #[test]
+    fn the_tap_of_a_writer() {
+        for files in [0, 2] {
+            let mut writer = Writer::begin_with_tap(Vec::new(), &RootObject::default(), Vec::new()).unwrap();
+            for i in 0..files {
+                writer.file(&FileObject::new(name(&format!("f{}", i)))).unwrap();
+            }
+            let signed = writer.get_ref().clone();
+            assert_eq!(*writer.tap_mut(), signed);
+            writer.signature(&SignatureObject::new("pkcs7")).unwrap();
+            assert_eq!(*writer.tap_mut(), signed);
+            let bytes = writer.finish().unwrap();
+            let mut reader = Reader::open_with_tap(&bytes[..], Vec::new());
+            assert!(reader.by_ref().all(|object| object.is_ok()));
+            assert_eq!(reader.into_parts().1, signed);
+        }
+    }
+
+    /// A tap that fails ends the writer as a write that fails does: at the
+    /// root, which leaves no writer, and at a file object, whose record went
+    /// out all the same. Every later call fails, and says why.
+    #[test]
+    fn a_tap_that_fails_ends_the_writer() {
+        let root = sequence(&[ROOT]);
+        for kind in [io::ErrorKind::Other, io::ErrorKind::WouldBlock] {
+            let tap = FullTap { room: 0, kind };
+            let e = Writer::begin_with_tap(Vec::new(), &RootObject::default(), tap).unwrap_err();
+            assert_eq!((e.kind(), e.record_number()), (ErrorKind::Callback, Some(0)));
+            let tap = FullTap { room: root.len(), kind };
+            let mut writer = Writer::begin_with_tap(Vec::new(), &RootObject::default(), tap).unwrap();
+            let e = writer.file(&FileObject::new(name("a"))).unwrap_err();
+            assert_eq!((e.kind(), e.record_number()), (ErrorKind::Callback, Some(1)));
+            assert_eq!(e.io_error().map(io::Error::kind), Some(io::ErrorKind::Other));
+            assert_eq!(*writer.get_ref(), sequence(&[ROOT, r#"{"name":"a"}"#]));
+            let later = [
+                writer.file(&FileObject::new(name("b"))).unwrap_err(),
+                writer.signature(&SignatureObject::new("pkcs7")).unwrap_err(),
+                writer.finish().map(drop).unwrap_err(),
+            ];
+            for e in later {
+                assert_eq!((e.kind(), e.record_number()), (ErrorKind::Io, Some(1)));
+                assert_eq!(e.io_error().and_then(io::Error::raw_os_error), Some(libc::ESTALE));
+                assert!(e
+                    .to_string()
+                    .starts_with("record 1 went out, and handing it over failed earlier: "));
+            }
+        }
     }
 
     /// Notes every write and every flush, and fails the write `fail_at`.

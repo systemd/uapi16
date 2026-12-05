@@ -88,11 +88,13 @@
  * - A callback of the caller, a uapi16_signed_part_fn_t, runs inside a
  *   call of the library, on the thread that makes it. It may use the
  *   library on other objects, such as uapi16_sha256_update() on a hash.
- *   It uses neither the reader of that call, its free function included,
- *   nor anything the reader owns, such as its root, and touches no place
- *   the call stores something in, such as `*ret_object`. The call holds
- *   all of them while the callback runs, and such a use is undefined, as
- *   using an object from two threads at once is.
+ *   It uses neither the object of that call, a reader or a writer, its
+ *   free function included, nor anything that object owns, such as the
+ *   root of a reader. It changes nothing the call was given, such as the
+ *   file object of uapi16_writer_file(), and touches no place the call
+ *   stores something in, such as `*ret_object`. The call holds all of
+ *   them while the callback runs, and such a use is undefined, as using
+ *   an object from two threads at once is.
  *
  * - After fork(), the child can't use the objects of its parent: a
  *   function that can fail fails with -ECHILD there, and one that can't,
@@ -202,11 +204,11 @@
  *
  * - A file object that no thread changes can be read from any thread.
  *
- * - A reader that failed to read an object or a writer that failed to
- *   write a record, and a writer and a computation that are finished, take
- *   nothing more: a later call that gives them more fails with -ESTALE. A
- *   finish that comes again returns what the first one returned, and
- *   writes nothing.
+ * - A reader that failed to read an object, a writer that failed to write
+ *   a record or whose callback failed, and a writer and a computation that
+ *   are finished take nothing more: a later call that gives them more fails
+ *   with -ESTALE. A finish that comes again returns what the first one
+ *   returned, and writes nothing.
  */
 
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || \
@@ -669,12 +671,12 @@ enum uapi16_error_kind_t
         UAPI16_ERROR_TOO_LARGE = 12,
         /**
          * The object takes nothing more: a writer or a computation that is
-         * finished, a writer that failed to write a record, or a reader that
-         * failed to read an object or whose callback failed. ESTALE. A finish
-         * that comes again is no such call: it returns what the first one
-         * returned. A call is checked for what it is given first and for its
-         * process next, so one that is UAPI16_ERROR_INVALID_ARGUMENT is that
-         * on such an object as well.
+         * finished, a writer that failed to write a record or whose callback
+         * failed, or a reader that failed to read an object or whose callback
+         * failed. ESTALE. A finish that comes again is no such call: it
+         * returns what the first one returned. A call is checked for what it
+         * is given first and for its process next, so one that is
+         * UAPI16_ERROR_INVALID_ARGUMENT is that on such an object as well.
          */
         UAPI16_ERROR_ENDED = 13,
         /**
@@ -1389,7 +1391,8 @@ typedef struct uapi16_signature uapi16_signature;
  * Every call writes its record before it returns, and nothing is kept on
  * disk. A manifest without its trailer is one a reader takes as
  * incomplete, so a writer that is freed before it finished leaves nothing
- * that passes for a manifest. A write that fails ends the writer.
+ * that passes for a manifest. A write that fails ends the writer, and so
+ * does a callback that fails to take what the writer wrote.
  */
 typedef struct uapi16_writer uapi16_writer;
 
@@ -2322,11 +2325,31 @@ uapi16_reader *uapi16_reader_free(uapi16_reader *reader);
  * declares no order. `root` is an object with the empty name, or NULL for a
  * root that says nothing. The writer borrows `fd` until it is freed: the
  * caller keeps it open until then, and closes it itself.
+ *
+ * Unless `fn` is NULL, the writer hands what it writes of the signed part
+ * to `fn` with `userdata`: the record of the root, which this call writes,
+ * and the record of each file object, which uapi16_writer_file() writes.
+ * `fn` gets each record once it went out, whole, and no signature object
+ * and no trailer, which are no part of the signed part. So `fn` has all of
+ * the signed part before the first uapi16_writer_signature(): a signer
+ * finishes its digest then, and passes the signature it made to that
+ * call. `fn` returns and has `userdata` live as uapi16_reader_open()
+ * says, here until the writer is freed or ended. It may use the library
+ * on other objects, but not on the writer, its free function included,
+ * and it does not change the root or the file object of the call that
+ * runs it, as the rules at the top say. A negative errno fails the call that
+ * handed the record over with UAPI16_ERROR_CALLBACK, and ends the writer as a
+ * write that fails does: the record is on the descriptor all the same, and
+ * every later call fails with UAPI16_ERROR_ENDED, uapi16_writer_finish()
+ * included. A callback that fails here fails this call, and the root stays on
+ * the descriptor.
  */
 UAPI16_NODISCARD
 int uapi16_writer_begin(const uapi16_manifest_options *options,
                         int fd,
                         const uapi16_file_object *root,
+                        uapi16_signed_part_fn_t fn,
+                        void *userdata,
                         uapi16_writer **ret_writer,
                         uapi16_error **reterr_error);
 

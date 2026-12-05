@@ -101,9 +101,11 @@
 //! reader notes in each object it hands out what the object inherits, and
 //! [`FileObject::check_validity`] holds the object against it.
 //!
-//! Signature objects are read and not verified: that takes an OpenPGP or
-//! an X.509 implementation. [`Reader::open_with_tap`] hands the bytes they
-//! sign to the caller while the reader reads them.
+//! Signature objects are read and not verified, and written and not made:
+//! that takes an OpenPGP or an X.509 implementation. The library hands
+//! the bytes they sign to the caller, who verifies or signs them:
+//! [`Reader::open_with_tap`] while the reader reads them, and
+//! [`Writer::begin_with_tap`] while a writer of records writes them.
 //!
 //! The reader takes every field the specification has. A field it does
 //! not know is passed over, as the specification asks, unless it holds a
