@@ -219,9 +219,10 @@ enum uapi16_feature_t {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 enum uapi16_order_t {
-    /// No order. With options that have it, uapi16_writer_begin() writes a
-    /// manifest that declares none, for which uapi16_reader_order() fails
-    /// with -ENODATA. The functions that sort refuse options that have it.
+    /// No order. uapi16_file_object_set_order() takes the order of the root
+    /// away with it, and uapi16_file_object_order() fails with -ENODATA for
+    /// a root without one. With such a root uapi16_writer_begin() writes a
+    /// manifest that declares none.
     UAPI16_ORDER_NONE = 0,
     /// The order of the code points of the names, component by component:
     /// codepoint in the specification.
@@ -334,8 +335,7 @@ enum uapi16_error_kind_t {
     /// or order and a name that is none. EBADF for a negative descriptor.
     /// ECHILD in a child of fork(). EINVAL for options with a feature of
     /// partitions, which a call that makes a manifest writer checks after
-    /// the process, and for options whose order is UAPI16_ORDER_NONE in a
-    /// function that sorts, which checks them there too.
+    /// the process.
     UAPI16_ERROR_INVALID_ARGUMENT = 9,
     /// A directory is one of the directories it is in, because a mount
     /// shows it again. ELOOP.
@@ -3027,19 +3027,13 @@ impl InodeType {
     }
 }
 
-/// How to write a manifest: the features it records, the order of its
-/// file objects and whether a new file is synced. Made by
-/// uapi16_manifest_options_new(), which gives the default features and
-/// the code point order and does not sync, and freed by
+/// How a manifest writer writes a manifest: the features it records and
+/// whether a new file is synced. Made by uapi16_manifest_options_new(),
+/// which gives the default features and does not sync, and freed by
 /// uapi16_manifest_options_free().
 #[derive(Debug)]
 struct uapi16_manifest_options {
     options: ManifestOptions,
-    /// The features and the order of the options, which a writer of records
-    /// gives its root file object. Options of C can have no order, which
-    /// `options` can't: only a writer of records takes those.
-    features: Features,
-    order: Option<Order>,
     process: Process,
 }
 
@@ -3050,15 +3044,8 @@ impl uapi16_manifest_options {
     fn new() -> uapi16_manifest_options {
         uapi16_manifest_options {
             options: ManifestOptions::new(),
-            features: Features::DEFAULT,
-            order: Some(Order::CodePoint),
             process: Process::current(),
         }
-    }
-
-    /// The features the options record.
-    fn features(&self) -> Features {
-        self.features
     }
 
     /// What uapi16_manifest_options_set_features() does, for the features
@@ -3066,26 +3053,7 @@ impl uapi16_manifest_options {
     fn set_features(&mut self, features: Features) -> Result<(), uapi16_error> {
         self.process.check()?;
         self.options.features(features);
-        self.features = features;
         Ok(())
-    }
-
-    /// What uapi16_manifest_options_set_order() does.
-    fn set_order(&mut self, order: OrderNumber) -> Result<(), uapi16_error> {
-        let order = Order::of_number(order)?;
-        self.process.check()?;
-        if let Some(order) = order {
-            self.options.order(order);
-        }
-        self.order = order;
-        Ok(())
-    }
-
-    /// The options for a writer that sorts: the manifest writer lists the
-    /// file objects in the order of the options, and declares it. Options
-    /// without an order are no options for it.
-    fn sorted(&self) -> Result<&ManifestOptions, uapi16_error> {
-        self.order.map(|_| &self.options).ok_or_else(uapi16_error::misuse)
     }
 
     /// What uapi16_manifest_options_set_sync() does.
@@ -3121,7 +3089,7 @@ impl uapi16_manifest_options {
         // descriptor stays open for that long, as the caller says.
         let dir = unsafe { dir.lend::<Arc<OwnedFd>>() }?;
         self.process.check()?;
-        let created = self.sorted()?.create_at_lent(&dir, name);
+        let created = self.options.create_at_lent(&dir, name);
         let writer = created.map_err(|e| uapi16_error::from(e).of_new_file())?;
         Ok(uapi16_manifest_writer::new(writer.map_out(Output::NewFile), Some(dir)))
     }
@@ -3137,7 +3105,7 @@ impl uapi16_manifest_options {
         // descriptor stays open for that long, as the caller says.
         let out = unsafe { fd.lend::<File>() }?;
         self.process.check()?;
-        let writer = self.sorted()?.open(Output::Descriptor(out))?;
+        let writer = self.options.open(Output::Descriptor(out))?;
         Ok(uapi16_manifest_writer::new(writer, None))
     }
 }
@@ -3205,11 +3173,11 @@ impl<W, T: Clone> Finishing<W, T> {
 /// uapi16_manifest_writer_finish(). A call out of that order fails with
 /// -EINVAL, and changes nothing.
 ///
-/// The manifest lists its file objects in the order of the options,
-/// whatever order the adds came in. Two equal file objects under one name
-/// are listed once. A directory added twice is listed with what the first
-/// add said of it. Two other files under one name, also a directory and a
-/// file that is none, are UAPI16_ERROR_DUPLICATE, from
+/// The manifest lists its file objects in the code point order, and
+/// declares it, whatever order the adds came in. Two equal file objects
+/// under one name are listed once. A directory added twice is listed with
+/// what the first add said of it. Two other files under one name, also a
+/// directory and a file that is none, are UAPI16_ERROR_DUPLICATE, from
 /// uapi16_manifest_writer_finish().
 ///
 /// An add that fails leaves the writer as it was, as if the add had not
@@ -3795,7 +3763,8 @@ impl Texts {
 /// uapi16_file_object_free().
 ///
 /// The root is the object with the empty name. It is a directory. Besides
-/// its attributes it has the label, the UUID and the FAT serial number of
+/// its attributes it has what the manifest records and the order it lists
+/// its file objects in, the label, the UUID and the FAT serial number of
 /// the file system, and the UUID of the disk of a GPT partition table. It
 /// has no size, no hash, no target, no device numbers, no token, no DOS
 /// attributes and no `gpt` fields of a partition.
@@ -3827,6 +3796,11 @@ struct uapi16_file_object {
     /// `gptDiskUuid`, which only the root says. A writer refuses any other
     /// object that has it, and a manifest writer the root as well.
     gpt_disk_uuid: Option<Uuid>,
+    /// `features` and `order`, which only the root says. The root records
+    /// the default features where it lists none. A writer refuses any other
+    /// object that has either.
+    features: Option<Features>,
+    order: Option<Order>,
     texts: Texts,
     process: Process,
 }
@@ -3897,42 +3871,44 @@ impl uapi16_file_object {
         ),
     ];
 
-    /// The object of this process for the file object `object` and the
-    /// identity `file_system` of a file system.
-    fn of(object: FileObject, file_system: FileSystemIdentity, gpt_disk_uuid: Option<Uuid>) -> uapi16_file_object {
+    /// The object of this process for the file object `object`, which says
+    /// nothing of what only the root says.
+    fn of_file(object: FileObject) -> uapi16_file_object {
         uapi16_file_object {
             object,
-            file_system,
-            gpt_disk_uuid,
+            file_system: FileSystemIdentity::default(),
+            gpt_disk_uuid: None,
+            features: None,
+            order: None,
             texts: Texts::default(),
             process: Process::current(),
         }
     }
 
-    /// What uapi16_file_object_new() does.
+    /// What uapi16_file_object_new() does. A new root is that of a new root
+    /// file object, which declares the code point order.
     fn new(name: Text<'_>) -> Result<uapi16_file_object, uapi16_error> {
         let name = Name::of_text(name)?;
-        let mut object = FileObject::new(name.to_owned());
         if name.is_root() {
-            object.set_inode_type(InodeType::Directory);
+            return Ok(uapi16_file_object::of_root(&RootObject::default()));
         }
-        Ok(uapi16_file_object::of(object, FileSystemIdentity::default(), None))
+        Ok(uapi16_file_object::of_file(FileObject::new(name.to_owned())))
     }
 
-    /// The object for a file object that a reader read.
-    fn of_file(object: FileObject) -> uapi16_file_object {
-        uapi16_file_object::of(object, FileSystemIdentity::default(), None)
-    }
-
-    /// The object for the root file object `root` that a reader read. What
-    /// the root says of the manifest as a whole stays with the reader: the
-    /// features and the order.
+    /// The object of this process for the root file object `root`, such as
+    /// one that a reader read, with all it says.
     fn of_root(root: &RootObject) -> uapi16_file_object {
         let mut object = FileObject::new(Name::ROOT.to_owned());
         object.set_inode_type(InodeType::Directory);
         *object.inode_mut() = root.inode().clone();
         object.set_validity(root.validity());
-        uapi16_file_object::of(object, root.file_system().clone(), root.gpt_disk_uuid())
+        uapi16_file_object {
+            file_system: root.file_system().clone(),
+            gpt_disk_uuid: root.gpt_disk_uuid(),
+            features: Some(root.features()),
+            order: root.order(),
+            ..uapi16_file_object::of_file(object)
+        }
     }
 
     /// Whether the object is the root: the one with the empty name.
@@ -3940,13 +3916,16 @@ impl uapi16_file_object {
         self.object.name().is_root()
     }
 
-    /// The root file object of what the object says, whatever its name is,
-    /// without what a manifest says as a whole: its features and its order.
+    /// The root file object of what the object says, whatever its name is.
+    /// Its order is that of the object, also where that is none, and not
+    /// the one a new root file object declares.
     fn root(&self) -> RootObject {
         let mut root = RootObject::default();
         *root.inode_mut() = self.object.inode().clone();
         *root.file_system_mut() = self.file_system.clone();
         root.set_gpt_disk_uuid(self.gpt_disk_uuid);
+        root.set_features(self.features.unwrap_or(Features::DEFAULT));
+        root.set_order(self.order);
         root.set_validity(self.object.validity());
         root
     }
@@ -4006,10 +3985,11 @@ impl uapi16_file_object {
     }
 
     /// The object as a file object a writer takes, as the record `record`,
-    /// or as one in no record yet for None. Only the root has the identity
-    /// of a file system, so any other object that has a part of one is
-    /// refused, as a reader refuses it. The root is passed on as it is: the
-    /// writer says what it makes of a file object without a name.
+    /// or as one in no record yet for None. Only the root has features, an
+    /// order and the identity of a file system, so any other object that
+    /// has one of them or a part of one is refused, as a reader refuses it.
+    /// The root is passed on as it is: the writer says what it makes of a
+    /// file object without a name.
     fn as_file(&self, record: Option<u64>) -> Result<&FileObject, uapi16_error> {
         match self.only_the_root_has() {
             Some(field) if !self.is_root() => {
@@ -4024,9 +4004,11 @@ impl uapi16_file_object {
     fn only_the_root_has(&self) -> Option<Field> {
         let only_the_root_has = [
             (Field::FatSerial, self.file_system.fat_serial().is_some()),
+            (Field::Features, self.features.is_some()),
             (Field::FsLabel, self.file_system.label().is_some()),
             (Field::FsUuid, self.file_system.uuid().is_some()),
             (Field::GptDiskUuid, self.gpt_disk_uuid.is_some()),
+            (Field::Order, self.order.is_some()),
         ];
         let mut fields = only_the_root_has.into_iter();
         fields.find(|(_, has)| *has).map(|(field, _)| field)
@@ -4589,6 +4571,41 @@ impl uapi16_file_object {
         self.process.check()?;
         let uuid = self.gpt_disk_uuid.ok_or_else(uapi16_error::absent)?;
         Ok(*uuid.as_bytes())
+    }
+
+    /// What uapi16_file_object_set_features() does with the features of its
+    /// set, or with None for NULL.
+    fn set_features(&mut self, features: Option<Features>) -> Result<(), uapi16_error> {
+        self.process.check()?;
+        self.features = features;
+        Ok(())
+    }
+
+    /// What uapi16_file_object_features() stores: the features the root
+    /// lists, or the default ones where it lists none. Any other object has
+    /// none unless a setter gave it some.
+    fn features(&self) -> Result<Features, uapi16_error> {
+        self.process.check()?;
+        match self.features {
+            Some(features) => Ok(features),
+            None if self.is_root() => Ok(Features::DEFAULT),
+            None => Err(uapi16_error::absent()),
+        }
+    }
+
+    /// What uapi16_file_object_set_order() does.
+    fn set_order(&mut self, order: OrderNumber) -> Result<(), uapi16_error> {
+        let order = Order::of_number(order)?;
+        self.process.check()?;
+        self.order = order;
+        Ok(())
+    }
+
+    /// What uapi16_file_object_order() stores.
+    fn order(&self) -> Result<uapi16_order_t, uapi16_error> {
+        self.process.check()?;
+        let order = self.order.ok_or_else(uapi16_error::absent)?;
+        Ok(Order::number(Some(order)))
     }
 
     /// Changes when the object may be used with `change`, in the process
@@ -5337,7 +5354,7 @@ impl From<uapi16_error> for Unread {
 /// behind a signed part that the caller wrote, and freed by
 /// uapi16_writer_free().
 ///
-/// With options whose order is UAPI16_ORDER_NONE the manifest declares no
+/// With a root whose order is UAPI16_ORDER_NONE the manifest declares no
 /// order, and the file objects are written in the order of the caller. Each
 /// still comes right after the object of its directory.
 ///
@@ -5360,16 +5377,15 @@ impl Object for uapi16_writer {}
 
 impl uapi16_writer {
     /// What uapi16_writer_begin() does. The root says what the root
-    /// directory and its file system are like, and the options what the
-    /// manifest records and in which order. The writer has `fd` on loan,
-    /// and writes the manifest to it. It hands the signed part to
-    /// `callback`.
+    /// directory and its file system are like, what the manifest records
+    /// and in which order. No root is a new one, which declares the code
+    /// point order. The writer has `fd` on loan, and writes the manifest to
+    /// it. It hands the signed part to `callback`.
     ///
     /// # Safety
     ///
     /// `fd` stays open until the writer this returns is dropped.
     unsafe fn begin(
-        options: &uapi16_manifest_options,
         fd: Descriptor<'_>,
         root: Option<&uapi16_file_object>,
         callback: SignedPartFn,
@@ -5380,14 +5396,11 @@ impl uapi16_writer {
         // SAFETY: the writer keeps the `Lent` until it is dropped, and the
         // descriptor stays open for that long, as the caller says.
         let out = unsafe { fd.lend::<File>() }?;
-        options.process.check()?;
         root.map_or(Ok(()), |root| root.process.check())?;
         // A root that is refused here would have been the first record, as
         // one that the writer refuses.
         let root = root.map_or_else(|| Ok(RootObject::default()), uapi16_file_object::as_root);
-        let mut root = root.map_err(|e| e.in_record(ROOT_RECORD))?;
-        root.set_features(options.features());
-        root.set_order(options.order);
+        let root = root.map_err(|e| e.in_record(ROOT_RECORD))?;
         let writer = Writer::begin_with_tap(out, &root, callback).map_err(|e| uapi16_error::from(e).of_root())?;
         Ok(uapi16_writer {
             writer: Finishing::Open(writer),
@@ -5521,7 +5534,7 @@ impl uapi16_sha256 {
     }
 }
 
-/// Makes options with the default features, the code point order and no
+/// Makes options for a manifest writer with the default features and no
 /// syncing, and stores them in `ret_options`. The default features are those
 /// of a manifest that lists none: UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID,
 /// UAPI16_FEATURE_GID, UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256,
@@ -5559,25 +5572,6 @@ unsafe extern "C" fn uapi16_manifest_options_set_features(
     let set = options
         .ok_or_else(uapi16_error::misuse)
         .and_then(|options| options.set_features(features?));
-    ErrorPlace::NONE.returned(set)
-}
-
-/// Sets the order of the file objects. UAPI16_ORDER_CODEPOINT is the only
-/// one. UAPI16_ORDER_NONE is taken too, for a manifest that declares no
-/// order, and any other number fails with -EINVAL.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_manifest_options_set_order(
-    options: *mut uapi16_manifest_options,
-    order: OrderNumber,
-) -> c_int {
-    // SAFETY: by the rules of the caller `options` is NULL or options that
-    // nothing else uses during the call.
-    let options = unsafe { options.as_mut() };
-    let set = match options {
-        Some(options) => options.set_order(order),
-        None => Err(uapi16_error::misuse()),
-    };
     ErrorPlace::NONE.returned(set)
 }
 
@@ -5620,8 +5614,7 @@ unsafe extern "C" fn uapi16_manifest_options_free(
 /// uapi16_manifest_writer_finish() gives it its name, with the whole
 /// manifest in it. Until then nothing has the name, and a writer that is
 /// freed instead leaves nothing behind. The file holds the signed part from
-/// uapi16_manifest_writer_end_signed_part() on, see there. The writer
-/// sorts, so options whose order is UAPI16_ORDER_NONE fail with -EINVAL.
+/// uapi16_manifest_writer_end_signed_part() on, see there.
 ///
 /// The writer borrows `dir_fd` until it is freed: the caller keeps it open
 /// until then, and closes it itself.
@@ -5695,8 +5688,7 @@ unsafe extern "C" fn uapi16_manifest_writer_create_at(
 /// what that wrote stays on `fd` whatever comes after. The manifest is
 /// complete once uapi16_manifest_writer_finish() returns 0. The writer borrows
 /// `fd` until it is freed: the caller keeps it open until then, and closes it
-/// itself. The writer sorts, so options whose order is UAPI16_ORDER_NONE fail
-/// with -EINVAL.
+/// itself.
 ///
 /// The manifest of a large tree takes room on disk while it is built, in
 /// the directory TMPDIR names, or in /var/tmp where it names none. Where it
@@ -5746,13 +5738,18 @@ unsafe extern "C" fn uapi16_manifest_writer_open(
 /// The objects can come in any order. The object with the empty name is the
 /// root, and says what the root directory and its file system are like, and
 /// when the manifest may be used: the window of the root is that of the
-/// whole manifest. A root with a GPT disk UUID is refused, as a tree has
-/// none: uapi16_writer_begin() writes one. The first object of a directory
-/// says what the directory is like, but for its window, which comes from
-/// the object that has one: the walk of uapi16_manifest_writer_add_tree()
-/// reads none, so a root or a directory with a window that is added after
-/// the walk keeps what the walk read of it. Two equal objects of one name
-/// are listed once, and two that differ and are not both directories are
+/// whole manifest. The manifest records the features of the options and
+/// declares the code point order, whatever order the root declares. A root
+/// with other features than those of the options or the default ones, which
+/// a root that lists none has, is refused with UAPI16_ERROR_MANIFEST, and so
+/// is one with a GPT disk UUID, as a tree has none: uapi16_writer_begin()
+/// writes one. So the root of a reader goes in as it is where the options
+/// record its features. The first object of a directory says what the
+/// directory is like, but for its window, which comes from the object that
+/// has one: the walk of uapi16_manifest_writer_add_tree() reads none, so a
+/// root or a directory with a window that is added after the walk keeps
+/// what the walk read of it. Two equal objects of one name are listed once,
+/// and two that differ and are not both directories are
 /// UAPI16_ERROR_DUPLICATE, from uapi16_manifest_writer_finish(), as are two
 /// objects of a directory with different windows.
 ///
@@ -6595,11 +6592,15 @@ unsafe extern "C" fn uapi16_reader_free(reader: *mut uapi16_reader) -> *mut uapi
 }
 
 /// Starts a manifest on the descriptor `fd` with the root `root`, and stores
-/// the writer in `ret_writer`. The features and the order are those of the
-/// options `options`, and options with UAPI16_ORDER_NONE make a manifest that
-/// declares no order. `root` is an object with the empty name, or NULL for a
-/// root that says nothing. The writer borrows `fd` until it is freed: the
-/// caller keeps it open until then, and closes it itself.
+/// the writer in `ret_writer`. `root` is an object with the empty name, and
+/// says what the manifest records and the order it lists its file objects
+/// in, see uapi16_file_object_features() and uapi16_file_object_order(). A
+/// root whose order is UAPI16_ORDER_NONE makes a manifest that declares no
+/// order. NULL is a new root, see uapi16_file_object_new(), which says
+/// nothing else: the manifest records the default features and declares the
+/// code point order. So the root of a reader starts a manifest that records
+/// and declares what the one it read does. The writer borrows `fd` until it
+/// is freed: the caller keeps it open until then, and closes it itself.
 ///
 /// Unless `fn` is NULL, the writer hands what it writes of the signed part
 /// to `fn` with `userdata`: the record of the root, which this call writes,
@@ -6621,7 +6622,6 @@ unsafe extern "C" fn uapi16_reader_free(reader: *mut uapi16_reader) -> *mut uapi
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_writer_begin(
-    options: *const uapi16_manifest_options,
     fd: c_int,
     root: *const uapi16_file_object,
     r#fn: uapi16_signed_part_fn_t,
@@ -6632,9 +6632,9 @@ unsafe extern "C" fn uapi16_writer_begin(
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
     let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
-    // SAFETY: by the rules of the caller `options` and `root` are NULL or
-    // objects that nothing changes during the call.
-    let (options, root) = unsafe { (options.as_ref(), root.as_ref()) };
+    // SAFETY: by the rules of the caller `root` is NULL or an object that
+    // nothing changes during the call.
+    let root = unsafe { root.as_ref() };
     // SAFETY: by the rules of the caller `fd` is one of its descriptors
     // unless it is negative.
     let fd = unsafe { Descriptor::new(fd) };
@@ -6642,13 +6642,12 @@ unsafe extern "C" fn uapi16_writer_begin(
     // uapi16_signed_part_fn_t says, which takes `userdata` until the writer
     // is freed or ended.
     let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
-    let made = match options {
+    let made = if !ret_writer.is_null() && reterr_error.is_clear() {
         // SAFETY: by the rules of the caller `fd` stays open until the
         // writer is freed, which is when it is dropped.
-        Some(options) if !ret_writer.is_null() && reterr_error.is_clear() => unsafe {
-            uapi16_writer::begin(options, fd, root, callback)
-        },
-        _ => Err(uapi16_error::misuse()),
+        unsafe { uapi16_writer::begin(fd, root, callback) }
+    } else {
+        Err(uapi16_error::misuse())
     };
     // SAFETY: by the rules of the caller `ret_writer` is NULL or valid for the
     // write of a pointer.
@@ -6909,7 +6908,12 @@ unsafe extern "C" fn uapi16_signature_free(signature: *mut uapi16_signature) -> 
 /// about it, and stores it in `ret_object`. `name` is the path of the file
 /// below the root of the tree, as a manifest has it: components separated by
 /// single slashes, none of them empty, "." or "..". The empty string makes
-/// the root. A name that a manifest can't hold fails with
+/// the root, a directory that says nothing but that the manifest records the
+/// default features and declares the code point order: a writer of records
+/// then refuses a name that comes after one it sorts before, and so one that
+/// comes twice. A caller that writes the file objects in an order of its own
+/// takes the order away with uapi16_file_object_set_order() and
+/// UAPI16_ORDER_NONE. A name that a manifest can't hold fails with
 /// UAPI16_ERROR_INVALID_ARGUMENT, and uapi16_error_name_problem() says which
 /// rule it breaks.
 #[no_mangle]
@@ -8067,6 +8071,84 @@ unsafe extern "C" fn uapi16_file_object_gpt_disk_uuid(
     }
 }
 
+/// Sets features, what the manifest records, to the features of the set
+/// `features`, and no others. NULL takes them away: a manifest that lists
+/// none records the default features. Only the root has them. A writer of
+/// records writes what they are, and a manifest writer takes a root with
+/// the features of its options or the default ones, see
+/// uapi16_manifest_writer_add_object().
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_features(
+    object: *mut uapi16_file_object,
+    features: *const uapi16_features_t,
+) -> c_int {
+    let features = if features.is_null() {
+        Ok(None)
+    } else {
+        // SAFETY: by the rules of the caller `features` is a set that does
+        // not change during the call.
+        unsafe { SetWords::new(features) }
+            .and_then(SetWords::features)
+            .map(Some)
+    };
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_features(features?)) }
+}
+
+/// Stores the features the manifest records in `ret_features`: those the
+/// root lists, or the default ones where it lists none. Any other object
+/// fails with -ENODATA, unless uapi16_file_object_set_features() gave it
+/// some.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_features(
+    object: *const uapi16_file_object,
+    ret_features: *mut uapi16_features_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call.
+    let object = unsafe { object.as_ref() };
+    // SAFETY: by the rules of the caller `ret_features` is NULL or a set that
+    // nothing else uses during the call.
+    let ret_features = unsafe { SetWordsMut::new(ret_features) };
+    let stored = object.ok_or_else(uapi16_error::misuse).and_then(|object| {
+        let mut ret_features = ret_features?;
+        ret_features.fill(object.features()?);
+        Ok(())
+    });
+    ErrorPlace::NONE.returned(stored)
+}
+
+/// Sets order, the order the manifest lists its file objects in, to `order`.
+/// UAPI16_ORDER_CODEPOINT is the only one, and UAPI16_ORDER_NONE takes it
+/// away, for a manifest whose file objects come in the order of its writer.
+/// Any other number fails with -EINVAL. Only the root has one, and a new root
+/// declares the code point order, see uapi16_file_object_new().
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_set_order(object: *mut uapi16_file_object, order: OrderNumber) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_order(order)) }
+}
+
+/// Stores the order the manifest lists its file objects in in `ret_order`.
+/// -ENODATA where it declares none.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_order(object: *const uapi16_file_object, ret_order: *mut OrderNumber) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_order` is NULL or valid for
+    // the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_order, |object| {
+            object.order().map(|order| order as OrderNumber)
+        })
+    }
+}
+
 /// Whether the object has the fields of the feature `feature`. A manifest
 /// records every such feature, or the object is not one of its file objects.
 /// What a reader filled in does not count. false for a number that is no
@@ -9130,6 +9212,11 @@ mod tests {
     }
 
     impl uapi16_manifest_options {
+        /// The features the options record.
+        fn features(&self) -> Features {
+            self.options.features
+        }
+
         /// The manifest of the tree `top`, written to `fd` with the walk of
         /// `flags`: what uapi16_manifest_writer_open(),
         /// uapi16_manifest_writer_add_tree() and
@@ -9381,6 +9468,13 @@ mod tests {
     /// A file object of the C API with the name `name`.
     fn object(name: &CStr) -> uapi16_file_object {
         uapi16_file_object::new(text(name)).unwrap()
+    }
+
+    /// A new root of the C API that records `features`.
+    fn root_recording(features: Features) -> uapi16_file_object {
+        let mut root = object(c"");
+        root.set_features(Some(features)).unwrap();
+        root
     }
 
     /// A contents object of the C API that names the file `file`.
@@ -10822,23 +10916,32 @@ mod tests {
             .set_uuid(Some(Uuid::new([1; Uuid::SIZE])));
         refused(file.as_file(None).unwrap_err(), c"fsUUID");
 
-        // A root that a reader read keeps what no setter sets.
+        // A root that a reader read keeps all it says, its features and its
+        // order too, also where it declares no order.
         let mut read = RootObject::default();
         read.inode_mut().set_uid(Some(1));
         read.set_gpt_disk_uuid(Some(Uuid::new([2; Uuid::SIZE])));
         read.set_features(Features::UID);
-        let handed_out = uapi16_file_object::of_root(&read);
+        let mut handed_out = uapi16_file_object::of_root(&read);
         assert!(handed_out.is_root());
-        let mut back = handed_out.as_root().unwrap();
-        back.set_features(read.features());
-        assert_eq!(back, read);
+        assert_eq!(handed_out.as_root().unwrap(), read);
+        read.set_order(None);
+        assert_eq!(uapi16_file_object::of_root(&read).as_root().unwrap(), read);
         // A manifest writer takes the root directory, its file system and
-        // the window of the manifest, and no more: it refuses a root with
-        // what only a manifest that was read can say of it, as in Rust.
+        // the window of the manifest, with the features of the options or
+        // the default ones and any order, and no more: it refuses a root
+        // with what only a manifest that was read can say of it, as in Rust.
         let stage = || {
             let out = File::options().write(true).open("/dev/null").unwrap();
             WriterStage::Adding(ManifestOptions::new().open(Output::NewFile(out)).unwrap())
         };
+        let e = stage().add_root(&handed_out.as_root().unwrap()).unwrap_err();
+        assert_eq!(
+            e.message.as_ref(),
+            c"manifest object 0 (root): 'features' lists other features than the manifest writer records"
+        );
+        assert_eq!(refused(e, c"features").as_deref(), Some(c""));
+        handed_out.set_features(None).unwrap();
         let e = stage().add_root(&handed_out.as_root().unwrap()).unwrap_err();
         assert_eq!(
             e.message.as_ref(),
@@ -10917,6 +11020,7 @@ mod tests {
             // SAFETY: `into` is open until the writer was dropped.
             let mut writer = unsafe { options.open(descriptor(&into)) }.unwrap();
             let mut refused = object(c"");
+            refused.set_features(Some(features)).unwrap();
             refused.set_mode(0o700).unwrap();
             refused
                 .file_system_mut()
@@ -10933,8 +11037,7 @@ mod tests {
             // A writer of records refuses the root as the record it would
             // have been, the first one, whoever finds what is wrong with it.
             // SAFETY: no writer is made, so nothing keeps `into`.
-            let begun =
-                unsafe { uapi16_writer::begin(&options, descriptor(&into), Some(&refused), SignedPartFn::none()) };
+            let begun = unsafe { uapi16_writer::begin(descriptor(&into), Some(&refused), SignedPartFn::none()) };
             let begun = begun.unwrap_err();
             assert_eq!(begun.problem, Some(Problem::UnlistedFeature));
             assert_eq!(begun.path.as_deref(), Some(c""));
@@ -10942,8 +11045,7 @@ mod tests {
             let mut with_size = object(c"");
             with_size.file_mut().unwrap().set_size(Some(1));
             // SAFETY: as above.
-            let begun =
-                unsafe { uapi16_writer::begin(&options, descriptor(&into), Some(&with_size), SignedPartFn::none()) };
+            let begun = unsafe { uapi16_writer::begin(descriptor(&into), Some(&with_size), SignedPartFn::none()) };
             let begun = begun.unwrap_err();
             assert_eq!(begun.problem, Some(Problem::FieldNotPermitted));
             assert_eq!(begun.record, Some(ROOT_RECORD));
@@ -11244,8 +11346,9 @@ mod tests {
         let mut contents = in_file(c"blobs/1");
         let mut sha256 = uapi16_sha256::new();
         // SAFETY: as above.
-        let records = unsafe { uapi16_writer::begin(&options, descriptor(&nowhere), None, SignedPartFn::none()) };
+        let records = unsafe { uapi16_writer::begin(descriptor(&nowhere), None, SignedPartFn::none()) };
         let mut records = records.unwrap();
+        let mut root = object(c"");
         // A reader at the end of its manifest, which has its root.
         let scratch = TempDir::new("capi-process-reader");
         let mut manifest = tempfile(&scratch);
@@ -11271,15 +11374,15 @@ mod tests {
         sha256.process = elsewhere;
         records.process = elsewhere;
         reader.process = elsewhere;
+        root.process = elsewhere;
 
         child(options.set_features(Features::NONE).unwrap_err());
-        child(options.set_order(1).unwrap_err());
         child(options.set_sync(true).unwrap_err());
         // SAFETY: as above.
         unsafe {
             child(options.create_at(descriptor(&dir), text(c"n")).err().unwrap());
             child(options.open(descriptor(&nowhere)).err().unwrap());
-            child(uapi16_writer::begin(&options, descriptor(&nowhere), None, SignedPartFn::none()).unwrap_err());
+            child(uapi16_writer::begin(descriptor(&nowhere), Some(&root), SignedPartFn::none()).unwrap_err());
         }
         child(created.add_object(&object(c"x")).unwrap_err());
         child(created.finish().unwrap_err());
@@ -11293,6 +11396,13 @@ mod tests {
         let no_places = unsafe { Handovers::new(ptr::null_mut(), 0) }.unwrap();
         child(file.set_contents(no_places).unwrap_err());
         child(file.check_validity(0).unwrap_err());
+        child(root.set_features(None).unwrap_err());
+        child(root.features().unwrap_err());
+        child(
+            root.set_order(uapi16_order_t::UAPI16_ORDER_NONE as OrderNumber)
+                .unwrap_err(),
+        );
+        child(root.order().unwrap_err());
         // A target goes to a symbolic link alone, which a call checks for
         // after the process: the type is a field, which set_type() changes.
         child(link.set_symlink_target(Some(bytes(b"to"))).unwrap_err());
@@ -11360,7 +11470,7 @@ mod tests {
             // SAFETY: as above.
             let mut to_descriptor = unsafe { here.open(descriptor(&nowhere)) }.unwrap();
             // SAFETY: as above.
-            let of_records = unsafe { uapi16_writer::begin(&here, descriptor(&nowhere), None, SignedPartFn::none()) };
+            let of_records = unsafe { uapi16_writer::begin(descriptor(&nowhere), None, SignedPartFn::none()) };
             let mut of_records = of_records.unwrap();
             let mut foreign = object(c"");
             foreign.process = elsewhere;
@@ -11368,8 +11478,7 @@ mod tests {
             child(to_descriptor.add_object(&foreign).unwrap_err());
             child(of_records.file(&file).unwrap_err());
             // SAFETY: as above.
-            let refused =
-                unsafe { uapi16_writer::begin(&here, descriptor(&nowhere), Some(&foreign), SignedPartFn::none()) };
+            let refused = unsafe { uapi16_writer::begin(descriptor(&nowhere), Some(&foreign), SignedPartFn::none()) };
             child(refused.unwrap_err());
             let mut signature = uapi16_signature::new(text(c"openpgp")).unwrap();
             signature.process = elsewhere;
@@ -11387,7 +11496,17 @@ mod tests {
             )
         };
         assert_eq!(set, (-libc::EINVAL, -libc::E2BIG, -libc::ECHILD));
-        assert_eq!(options.set_order(9).unwrap_err().errno, libc::EINVAL);
+        // SAFETY: the root is this one, which nothing else uses.
+        let set = unsafe {
+            (
+                uapi16_file_object_set_features(&mut root, CallerSet::with_words(&[1 << 31, 0]).as_ptr()),
+                uapi16_file_object_set_features(&mut root, CallerSet::with_words(&[1, 0, 1]).as_ptr()),
+                uapi16_file_object_set_features(&mut root, CallerSet::of(2, &[1]).as_ptr()),
+                uapi16_file_object_set_features(&mut root, ptr::null()),
+            )
+        };
+        assert_eq!(set, (-libc::EINVAL, -libc::E2BIG, -libc::ECHILD, -libc::ECHILD));
+        assert_eq!(root.set_order(9).unwrap_err().errno, libc::EINVAL);
         assert_eq!(file.set_type(0).unwrap_err().errno, libc::EINVAL);
         assert_eq!(file.set_name(text(c"a//b")).unwrap_err().errno, libc::EINVAL);
         assert_eq!(sha256.update(Bytes(None, PhantomData)).unwrap_err().errno, libc::EINVAL);
@@ -11511,8 +11630,9 @@ mod tests {
 
         // The record writer takes them in the order of the manifest.
         let records = tempfile(&out);
+        let root = root_recording(features);
         // SAFETY: `records` is open until the writer was dropped.
-        let record_writer = unsafe { uapi16_writer::begin(&options, descriptor(&records), None, SignedPartFn::none()) };
+        let record_writer = unsafe { uapi16_writer::begin(descriptor(&records), Some(&root), SignedPartFn::none()) };
         let mut record_writer = record_writer.unwrap();
         // An object that is refused is not written, and the writer goes
         // on as if it had not been given it.
@@ -11897,12 +12017,11 @@ mod tests {
         full.set_inode_flags(flags(0x20 | 0x10, 0x20)).unwrap();
         full.set_dos_attributes(flags(0x02 | 0x20, 0x20)).unwrap();
         hand_over(&mut full, in_file(c"blobs/1")).unwrap();
-        let mut options = uapi16_manifest_options::new();
-        options.set_features(full.stated_features()).unwrap();
+        let root = root_recording(full.stated_features());
         let manifest = tempfile(&out);
         {
             // SAFETY: `manifest` is open until the writer was dropped.
-            let writer = unsafe { uapi16_writer::begin(&options, descriptor(&manifest), None, SignedPartFn::none()) };
+            let writer = unsafe { uapi16_writer::begin(descriptor(&manifest), Some(&root), SignedPartFn::none()) };
             let mut writer = writer.unwrap();
             writer.file(&full).unwrap();
             writer.file(&object(c"plain")).unwrap();
@@ -12008,12 +12127,11 @@ mod tests {
             o.add_user_xattr(text(attribute), bytes(b"1")).unwrap();
             o
         };
-        let mut options = uapi16_manifest_options::new();
-        options.set_features(Features::USER_XATTR).unwrap();
+        let root = root_recording(Features::USER_XATTR);
         let attributes = tempfile(&out);
         {
             // SAFETY: `attributes` is open until the writer was dropped.
-            let writer = unsafe { uapi16_writer::begin(&options, descriptor(&attributes), None, SignedPartFn::none()) };
+            let writer = unsafe { uapi16_writer::begin(descriptor(&attributes), Some(&root), SignedPartFn::none()) };
             let mut writer = writer.unwrap();
             writer.file(&named(c"a", c"one")).unwrap();
             writer.file(&named(c"b", c"two")).unwrap();
@@ -12067,7 +12185,7 @@ mod tests {
             drop(no_manifest);
             assert!(open(&empty));
 
-            let mut writer = uapi16_writer::begin(&options, descriptor(&records), None, SignedPartFn::none()).unwrap();
+            let mut writer = uapi16_writer::begin(descriptor(&records), None, SignedPartFn::none()).unwrap();
             let lent = writer.writer.open().unwrap().get_ref().as_raw_fd();
             assert_eq!(lent, records.as_raw_fd());
             writer.finish().unwrap();
@@ -12150,10 +12268,9 @@ mod tests {
         // SAFETY: the two are new descriptors, which nothing else has.
         let (from, into) = unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) };
         let open = |file: &File| rustix::io::fcntl_getfd(file).is_ok();
-        let options = uapi16_manifest_options::new();
         {
             // SAFETY: `into` is open until the writer was dropped.
-            let writer = unsafe { uapi16_writer::begin(&options, descriptor(&into), None, SignedPartFn::none()) };
+            let writer = unsafe { uapi16_writer::begin(descriptor(&into), None, SignedPartFn::none()) };
             let mut writer = writer.unwrap();
             let lent = writer.writer.open().unwrap().get_ref().as_raw_fd();
             assert_eq!(lent, into.as_raw_fd());
@@ -12491,6 +12608,7 @@ mod tests {
         // the writers are freed.
         unsafe {
             let (mut options, mut object, mut pkcs7) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+            assert_eq!(uapi16_manifest_options_new(ptr::null_mut()), -libc::EINVAL);
             assert_eq!(uapi16_manifest_options_new(&mut options), 0);
             assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut object, ptr::null_mut()), 0);
             assert_eq!(uapi16_signature_new(c"pkcs7".as_ptr(), &mut pkcs7), 0);
@@ -12498,15 +12616,7 @@ mod tests {
 
             let taken = Box::into_raw(Box::<Taken>::default());
             let mut writer = ptr::null_mut();
-            let begun = uapi16_writer_begin(
-                options,
-                fd,
-                ptr::null(),
-                Some(take),
-                taken.cast(),
-                &mut writer,
-                ptr::null_mut(),
-            );
+            let begun = uapi16_writer_begin(fd, ptr::null(), Some(take), taken.cast(), &mut writer, ptr::null_mut());
             assert_eq!(begun, 0);
             assert_eq!(uapi16_writer_file(writer, object, ptr::null_mut()), 0);
             assert_eq!(uapi16_writer_signature(writer, pkcs7, ptr::null_mut()), 0);
@@ -12703,19 +12813,29 @@ mod tests {
         // and not used after that. The ends of the pipe are open for as
         // long as the writer and the reader are there.
         unsafe {
-            assert_eq!(uapi16_manifest_options_new(ptr::null_mut()), -libc::EINVAL);
-            let mut options: *mut uapi16_manifest_options = ptr::null_mut();
-            assert_eq!(uapi16_manifest_options_new(&mut options), 0);
             let mut features = CallerSet::of(2, &[]);
             assert_eq!(uapi16_features_default(features.as_mut_ptr()), 0);
             assert_eq!(uapi16_features_add(features.as_mut_ptr(), LABEL), 0);
-            assert_eq!(uapi16_manifest_options_set_features(options, features.as_ptr()), 0);
             let mut root: *mut uapi16_file_object = ptr::null_mut();
             assert_eq!(uapi16_file_object_new(c"".as_ptr(), &mut root, ptr::null_mut()), 0);
+            // A new root records the default features and declares the code
+            // point order, which a setter takes away and gives back.
+            let none = uapi16_order_t::UAPI16_ORDER_NONE as OrderNumber;
+            let codepoint = uapi16_order_t::UAPI16_ORDER_CODEPOINT as OrderNumber;
+            assert_eq!(uapi16_file_object_set_order(root, none), 0);
+            assert_eq!(uapi16_file_object_order(root, &mut 7), -libc::ENODATA);
+            assert_eq!(uapi16_file_object_set_order(root, 2), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_set_order(root, codepoint), 0);
+            assert_eq!(uapi16_file_object_set_order(ptr::null_mut(), none), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_set_features(root, features.as_ptr()), 0);
+            assert_eq!(uapi16_file_object_set_features(root, ptr::null()), 0);
+            let mut defaults = CallerSet::of(2, &[]);
+            assert_eq!(uapi16_file_object_features(root, defaults.as_mut_ptr()), 0);
+            assert_eq!(defaults, CallerSet::of(2, &numbers_of(Features::DEFAULT)));
+            assert_eq!(uapi16_file_object_set_features(root, features.as_ptr()), 0);
             assert_eq!(uapi16_file_object_set_fs_label(root, c"label".as_ptr()), 0);
             let mut writer: *mut uapi16_writer = ptr::null_mut();
             let begun = uapi16_writer_begin(
-                options,
                 into.as_raw_fd(),
                 root,
                 None,
@@ -12733,7 +12853,6 @@ mod tests {
             assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
             uapi16_writer_free(writer);
             uapi16_file_object_free(root);
-            uapi16_manifest_options_free(options);
             drop(into);
 
             let mut reader: *mut uapi16_reader = ptr::null_mut();
@@ -12767,6 +12886,14 @@ mod tests {
                 assert_eq!(uapi16_file_object_stated_features(root, stated.as_mut_ptr()), 0);
                 assert_eq!(stated, CallerSet::of(3, &[LABEL]));
                 assert!(uapi16_file_object_has_stated_feature(root, LABEL));
+                let mut recorded = CallerSet::with_words(&[u64::MAX; 3]);
+                assert_eq!(uapi16_file_object_features(root, recorded.as_mut_ptr()), 0);
+                assert_eq!(
+                    recorded,
+                    CallerSet::of(3, &numbers_of(Features::DEFAULT | Features::FS_LABEL))
+                );
+                let codepoint = uapi16_order_t::UAPI16_ORDER_CODEPOINT as OrderNumber;
+                assert_eq!(got(uapi16_file_object_order, root), Ok(codepoint));
             };
             check_root();
             for name in [c"a", c"b"] {
@@ -12803,24 +12930,22 @@ mod tests {
         }
     }
 
-    /// Options of C can have no order. A writer of records takes them: it
+    /// A root of C can have no order. A writer of records takes it: it
     /// writes the file objects in the order they come in and declares
     /// none. It still wants every object right after its directory, and
     /// finds a name that comes again right after the objects of the
     /// directory it names, but not every name that comes twice, as it does
-    /// with an order. The writers that sort take no such options, and
-    /// write nothing.
+    /// with an order. A new root declares the code point order, and so does
+    /// no root. A writer that sorts declares it whatever its root declares.
     #[test]
     fn no_order() {
         let (tmp, top) = tree("capi-no-order");
         let out = TempDir::new("capi-no-order-out");
-        let dir = File::open(&out.0).unwrap();
-        let mut options = uapi16_manifest_options::new();
         // File objects as a caller that does not sort has them, and what
         // the writer says to each.
-        let write = |options: &uapi16_manifest_options, into: &File| {
+        let write = |root: Option<&uapi16_file_object>, into: &File| {
             // SAFETY: `into` is open until the writer was dropped.
-            let writer = unsafe { uapi16_writer::begin(options, descriptor(into), None, SignedPartFn::none()) };
+            let writer = unsafe { uapi16_writer::begin(descriptor(into), root, SignedPartFn::none()) };
             let mut writer = writer.unwrap();
             let mut said = Vec::new();
             for (name, st_mode) in [
@@ -12841,10 +12966,13 @@ mod tests {
             said
         };
 
-        options.set_order(uapi16_order_t::UAPI16_ORDER_NONE as u64).unwrap();
+        let mut unordered = object(c"");
+        let none = uapi16_order_t::UAPI16_ORDER_NONE as OrderNumber;
+        unordered.set_order(none).unwrap();
+        assert_eq!(unordered.order().unwrap_err().errno, libc::ENODATA);
         let unsorted = tempfile(&out);
         assert_eq!(
-            write(&options, &unsorted),
+            write(Some(&unordered), &unsorted),
             [
                 None,
                 None,
@@ -12862,6 +12990,7 @@ mod tests {
             ]
         );
         // The manifest declares no order, and a reader takes it as it is.
+        // The root it hands out has none either.
         (&unsorted).rewind().unwrap();
         {
             // SAFETY: the reader is dropped before `unsorted`.
@@ -12873,6 +13002,7 @@ mod tests {
             // The field is one of the record of the root, which the error
             // names.
             assert_eq!(required.path.as_deref(), Some(c""));
+            assert_eq!(reader.root.order().unwrap_err().errno, libc::ENODATA);
             let mut kept = Kept::new();
             let mut names = Vec::new();
             while reader.next(kept.place()).unwrap() == uapi16_read_t::UAPI16_READ_FILE {
@@ -12881,52 +13011,48 @@ mod tests {
             assert_eq!(names, ["b", "b/z", "b/y", "b/z", "a"]);
         }
 
-        // The writers that sort take no options without an order.
-        let refused = |e: uapi16_error| {
+        // With the code point order of a new root, and of no root, the
+        // names have to be in it, and every name that comes twice is found.
+        for root in [Some(&object(c"")), None] {
+            let sorted = tempfile(&out);
             assert_eq!(
-                (e.kind, e.errno),
-                (uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, libc::EINVAL)
-            )
-        };
-        let into = tempfile(&out);
-        let names = || {
-            let mut names: Vec<_> = fs::read_dir(&out.0)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name())
-                .collect();
-            names.sort();
-            names
-        };
-        let before = names();
-        // SAFETY: no writer is made, so nothing keeps `dir` or `into`.
-        unsafe {
-            refused(options.create_at(descriptor(&dir), text(c"m")).err().unwrap());
-            refused(options.open(descriptor(&into)).err().unwrap());
+                write(root, &sorted),
+                [
+                    None,
+                    None,
+                    Some(Problem::OutOfOrder),
+                    Some(Problem::DuplicateName),
+                    Some(Problem::DuplicateName),
+                    Some(Problem::OutOfOrder),
+                    Some(Problem::OutOfOrder),
+                    Some(Problem::OutOfOrder),
+                ]
+            );
         }
-        assert_eq!(into.metadata().unwrap().len(), 0);
-        assert_eq!(names(), before);
-
-        // With the code point order the names have to be in it, every name
-        // that comes twice is found, and the writers that sort work again.
-        options
-            .set_order(uapi16_order_t::UAPI16_ORDER_CODEPOINT as u64)
+        // With it set again, too.
+        unordered
+            .set_order(uapi16_order_t::UAPI16_ORDER_CODEPOINT as OrderNumber)
             .unwrap();
         let sorted = tempfile(&out);
-        assert_eq!(
-            write(&options, &sorted),
-            [
-                None,
-                None,
-                Some(Problem::OutOfOrder),
-                Some(Problem::DuplicateName),
-                Some(Problem::DuplicateName),
-                Some(Problem::OutOfOrder),
-                Some(Problem::OutOfOrder),
-                Some(Problem::OutOfOrder),
-            ]
-        );
-        options.write_manifest(descriptor(&into), descriptor(&top), 0).unwrap();
-        assert!(into.metadata().unwrap().len() > 0);
+        assert_eq!(write(Some(&unordered), &sorted)[2], Some(Problem::OutOfOrder));
+
+        // A writer that sorts takes a root without an order, and declares
+        // the code point order all the same.
+        unordered.set_order(none).unwrap();
+        let options = uapi16_manifest_options::new();
+        let into = tempfile(&out);
+        {
+            // SAFETY: `into` is open until the writer was dropped.
+            let mut writer = unsafe { options.open(descriptor(&into)) }.unwrap();
+            writer.add_object(&unordered).unwrap();
+            writer.add_tree(descriptor(&top), 0).unwrap();
+            writer.finish().unwrap();
+        }
+        (&into).rewind().unwrap();
+        // SAFETY: the reader is dropped before `into`.
+        let reader = unsafe { reader_of(&into) };
+        assert_eq!(reader.root.order().unwrap(), uapi16_order_t::UAPI16_ORDER_CODEPOINT);
+        drop(reader);
         drop(tmp);
     }
 
@@ -14475,30 +14601,20 @@ mod tests {
                 b"gptFlagNoAuto" => uapi16_file_object_set_gpt_named_flags(o, flags(no_auto, no_auto)),
                 _ => uapi16_file_object_set_gpt_named_flags(o, flags(grow, grow)),
             };
-            let mut options: *mut uapi16_manifest_options = ptr::null_mut();
-            assert_eq!(uapi16_manifest_options_new(&mut options), 0);
             let mut features = CallerSet::of(2, &[]);
             assert_eq!(uapi16_features_default(features.as_mut_ptr()), 0);
             for feature in partitions {
                 assert_eq!(uapi16_features_add(features.as_mut_ptr(), feature as FeatureNumber), 0);
             }
-            assert_eq!(uapi16_manifest_options_set_features(options, features.as_ptr()), 0);
             let mut writer: *mut uapi16_writer = ptr::null_mut();
             let mut e: *mut uapi16_error = ptr::null_mut();
             // The root takes each field, and is no partition.
             for field in fields {
                 let mut root: *mut uapi16_file_object = ptr::null_mut();
                 assert_eq!(uapi16_file_object_new(c"".as_ptr(), &mut root, ptr::null_mut()), 0);
+                assert_eq!(uapi16_file_object_set_features(root, features.as_ptr()), 0);
                 assert_eq!(set(root, field), 0);
-                let begun = uapi16_writer_begin(
-                    options,
-                    into.as_raw_fd(),
-                    root,
-                    None,
-                    ptr::null_mut(),
-                    &mut writer,
-                    &mut e,
-                );
+                let begun = uapi16_writer_begin(into.as_raw_fd(), root, None, ptr::null_mut(), &mut writer, &mut e);
                 assert_eq!(begun, -libc::EBADMSG);
                 assert_eq!(CStr::from_ptr(uapi16_error_field(e)), field);
                 e = uapi16_error_free(e);
@@ -14506,9 +14622,9 @@ mod tests {
             }
             let mut root: *mut uapi16_file_object = ptr::null_mut();
             assert_eq!(uapi16_file_object_new(c"".as_ptr(), &mut root, ptr::null_mut()), 0);
+            assert_eq!(uapi16_file_object_set_features(root, features.as_ptr()), 0);
             assert_eq!(uapi16_file_object_set_gpt_disk_uuid(root, &uuid(9)), 0);
             let begun = uapi16_writer_begin(
-                options,
                 into.as_raw_fd(),
                 root,
                 None,
@@ -14559,7 +14675,6 @@ mod tests {
             assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
             uapi16_writer_free(writer);
             uapi16_file_object_free(root);
-            uapi16_manifest_options_free(options);
             drop(into);
 
             let mut reader: *mut uapi16_reader = ptr::null_mut();

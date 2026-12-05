@@ -945,8 +945,8 @@ mod tests {
     use crate::error::ErrorKind;
     use crate::object::{ContentsSource, DosFlags, FatSerial, InodeFlags, Mode, Uuid};
     use crate::testing::{
-        directory, everything, json, manifest, name, path, read_whole, record, recording_all, sequence, write_whole,
-        written, Whole, EMPTY, HELLO, ROOT, SIGNATURE, TRAILER, WORLD,
+        directory, everything, json, manifest, name, path, read_whole, record, recording_all, sequence, unordered_root,
+        write_whole, written, Whole, EMPTY, HELLO, ROOT, SIGNATURE, TRAILER, WORLD,
     };
     use crate::{NameBuf, Sha256, Writer};
     use std::collections::BTreeMap;
@@ -1063,10 +1063,7 @@ mod tests {
         assert_eq!(record(&fifo), r#"{"name":"sub/fifo","type":"fifo"}"#);
         // The least a manifest and an object are.
         assert_eq!(record(&FileObject::new(name("x"))), r#"{"name":"x"}"#);
-        let empty = Writer::begin(Vec::new(), &RootObject::default())
-            .unwrap()
-            .finish()
-            .unwrap();
+        let empty = Writer::begin(Vec::new(), &unordered_root()).unwrap().finish().unwrap();
         assert_eq!(empty, sequence(&[ROOT, TRAILER]));
     }
 
@@ -1326,13 +1323,10 @@ mod tests {
         let m = read_whole(&bytes).unwrap();
         assert_eq!((m.objects.len(), m.signatures.len()), (1, 2));
         // An object comes right after the object of its directory and in
-        // the order the manifest declares. One that does not is not
+        // the order the manifest declares, which a new root file object
+        // declares as the code point order. One that does not is not
         // written, and the next one is checked against the one before it.
-        let root = RootObject {
-            order: Some(Order::CodePoint),
-            ..RootObject::default()
-        };
-        let mut writer = Writer::begin(Vec::new(), &root).unwrap();
+        let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
         writer.file(&FileObject::new(name("b"))).unwrap();
         let e = writer.file(&FileObject::new(name("a"))).unwrap_err();
         assert_eq!(kind(e), (Problem::OutOfOrder, Some(2), None));
@@ -1343,6 +1337,20 @@ mod tests {
         let m = read_whole(&writer.finish().unwrap()).unwrap();
         let names: Vec<&str> = m.objects.iter().map(|object| object.name().as_str()).collect();
         assert_eq!(names, ["b", "c", "c/d"]);
+        // A name that comes again later is refused with the order, and
+        // written without one, where the objects come as they are given.
+        let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
+        writer.file(&FileObject::new(name("b"))).unwrap();
+        writer.file(&directory("c")).unwrap();
+        let e = writer.file(&FileObject::new(name("b"))).unwrap_err();
+        assert_eq!(kind(e), (Problem::OutOfOrder, Some(3), None));
+        let mut writer = Writer::begin(Vec::new(), &unordered_root()).unwrap();
+        for written in ["b", "a", "b"] {
+            writer.file(&FileObject::new(name(written))).unwrap();
+        }
+        let m = read_whole(&writer.finish().unwrap()).unwrap();
+        let names: Vec<&str> = m.objects.iter().map(|object| object.name().as_str()).collect();
+        assert_eq!((m.root.order(), names), (None, vec!["b", "a", "b"]));
         // What a writer leaves that did not finish is no manifest.
         let mut unfinished = Vec::new();
         let mut writer = Writer::begin(&mut unfinished, &RootObject::default()).unwrap();

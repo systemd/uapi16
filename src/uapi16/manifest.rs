@@ -23,9 +23,10 @@ use crate::writer::Encoder;
 use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD_SIZE};
 
 /// How to write the manifest of a tree of files on the host: the features
-/// it records and the order of its file objects.
-/// [`ManifestOptions::new`] gives the default features of the
-/// specification, [`Features::DEFAULT`], and the code point order.
+/// it records and whether a new file is synced. [`ManifestOptions::new`]
+/// gives the default features of the specification, [`Features::DEFAULT`].
+/// The manifest lists its file objects in the code point order, and
+/// declares it.
 ///
 /// [`ManifestOptions::create_at`] writes a manifest to a new file, and
 /// [`ManifestOptions::open`] to any [`Write`]. Both give a
@@ -109,8 +110,7 @@ use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD
 /// ```
 #[derive(Clone, Debug)]
 pub struct ManifestOptions {
-    features: Features,
-    order: Order,
+    pub(crate) features: Features,
     sync: bool,
 }
 
@@ -127,12 +127,10 @@ impl ManifestOptions {
         Features::GPT_UUID,
     ];
 
-    /// Options with the default features of the specification and the code
-    /// point order.
+    /// Options with the default features of the specification.
     pub fn new() -> ManifestOptions {
         ManifestOptions {
             features: Features::DEFAULT,
-            order: Order::CodePoint,
             sync: false,
         }
     }
@@ -140,13 +138,6 @@ impl ManifestOptions {
     /// The features to record, [`Features::DEFAULT`] unless set.
     pub fn features(&mut self, features: Features) -> &mut Self {
         self.features = features;
-        self
-    }
-
-    /// The order of the file objects, [`Order::CodePoint`], the only one,
-    /// unless set.
-    pub fn order(&mut self, order: Order) -> &mut Self {
-        self.order = order;
         self
     }
 
@@ -246,7 +237,7 @@ impl ManifestOptions {
     /// The walker of a manifest that keeps in `scratch` what does not fit
     /// into memory.
     fn walker(&self, scratch: Scratch) -> Walker {
-        let listing = Listing::new(self.features, self.order, scratch);
+        let listing = Listing::new(self.features, Order::CodePoint, scratch);
         Walker::new(self.features, listing)
     }
 
@@ -304,8 +295,8 @@ impl Default for ManifestOptions {
 /// and [`ManifestWriter::add_root`] the root directory, as the caller
 /// describes it.
 ///
-/// The manifest lists its file objects in the order the options ask for,
-/// and declares it in `order`, whatever order the adds came in. No add is
+/// The manifest lists its file objects in the code point order, and
+/// declares it in `order`, whatever order the adds came in. No add is
 /// refused because of its order. The same name can be added more than
 /// once. A file object equal to one added before is listed once. A
 /// directory added more than once is listed with what the first add said
@@ -1804,8 +1795,9 @@ mod tests {
         assert!(names_in(&out.0).is_empty());
     }
 
-    /// The options start with the default features and the code point
-    /// order, and say what the root file object says of the manifest.
+    /// The options start with the default features, and say what the root
+    /// file object says of the manifest, which declares the code point
+    /// order.
     #[test]
     fn options() {
         assert_eq!(
@@ -1823,7 +1815,6 @@ mod tests {
         );
         let (out, _) = ManifestOptions::new()
             .features(Features::DEFAULT | Features::MTIME)
-            .order(Order::CodePoint)
             .write_manifest(Vec::new(), open_path(&tree.0), AddFlags::NONE)
             .unwrap();
         let root: RootObject = read_whole(&out).unwrap().root;
@@ -2288,12 +2279,12 @@ mod tests {
     }
 
     /// The root a caller describes is the root file object of the manifest,
-    /// with the features and the order of the options, and the first root
-    /// that is added says what the root is like. A root with a field of a
-    /// feature the manifest does not record is refused when it is added,
-    /// and so is one with a field or a string no manifest may have, and one
-    /// whose record is too large. The writer is as it was then: what it
-    /// writes is what it writes without the roots it refused.
+    /// with the features of the options and the code point order, and the
+    /// first root that is added says what the root is like. A root with a
+    /// field of a feature the manifest does not record is refused when it
+    /// is added, and so is one with a field or a string no manifest may
+    /// have, and one whose record is too large. The writer is as it was
+    /// then: what it writes is what it writes without the roots it refused.
     #[test]
     fn roots_of_a_caller() {
         let mode = |bits| {
@@ -2368,8 +2359,8 @@ mod tests {
         assert_eq!(read_whole(&out).unwrap().root.inode().mode(), mode(0o711).mode());
         // A root whose record is as large as a record may be is taken, and
         // one byte more is refused when it is added: the record that is
-        // checked is the one the manifest gets, with the features and the
-        // order of the options.
+        // checked is the one the manifest gets, with the features of the
+        // options and the code point order.
         let sized = |value: usize| {
             let mut inode = mode(0o755);
             inode.set_user_xattrs(Some([("large".to_string(), vec![b'a'; value])].into()));

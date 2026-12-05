@@ -154,11 +154,6 @@ after_includes = '''
  *   such a writer as well, and a child gets -ECHILD for options with a
  *   feature of partitions.
  *
- * - Options whose order is UAPI16_ORDER_NONE are for a writer of records.
- *   The functions that sort refuse them with -EINVAL, where options with
- *   a feature of partitions fail too: uapi16_manifest_writer_create_at()
- *   and uapi16_manifest_writer_open().
- *
  * - Bytes go in as a pointer and a size, and are copied during the call,
  *   but for those uapi16_reader_open_memory() borrows, see above. The
  *   pointer is not read where the size is 0. Bytes that are there and
@@ -207,9 +202,10 @@ after_includes = '''
  *   uapi16_file_object_dos_attributes() and
  *   uapi16_file_object_gpt_named_flags() store 0 in both `stated` and
  *   `set`, uapi16_file_object_valid_since_usec() stores 0 and
- *   uapi16_file_object_validity() UAPI16_VALIDITY_GOOD, and the counts
- *   uapi16_file_object_contents() and uapi16_contents_object_http_headers()
- *   store 0.
+ *   uapi16_file_object_validity() UAPI16_VALIDITY_GOOD,
+ *   uapi16_file_object_features() stores the default features for a root
+ *   that lists none, and the counts uapi16_file_object_contents() and
+ *   uapi16_contents_object_http_headers() store 0.
  *
  * - Every setter takes its field away, with NULL or with the NONE or
  *   UNSTATED value of its type, such as UAPI16_SIZE_NONE, or, where the
@@ -225,9 +221,8 @@ after_includes = '''
  *
  * - A setter fails with -EINVAL for an argument it can't take, and with
  *   -ECHILD in a child after fork(). It fails in no other way, but for the
- *   two calls that take a set of features, set_features and
- *   retain_features, which fail with -E2BIG for a set that is too large,
- *   see above.
+ *   calls that take a set of features, set_features and retain_features,
+ *   which fail with -E2BIG for a set that is too large, see above.
  *
  * - A setter that is called again with the same arguments changes nothing
  *   more, and returns what it returned before. The exception is

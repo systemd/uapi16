@@ -2945,12 +2945,13 @@ impl FileObject {
 /// of the whole manifest. The other fields only the root file object has:
 /// what the manifest records and the order it lists its file objects in,
 /// and the identity of the file system or of the partition table the file
-/// objects are placed in.
+/// objects are placed in. A new one, [`RootObject::default`], declares the
+/// code point order.
 ///
 /// `==` compares which values a reader filled in as well, see
 /// [`FilledIn`]. [`RootObject::eq_ignore_filled_in`] compares the values
 /// alone.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RootObject {
     pub(crate) inode: InodeAttributes,
@@ -2959,6 +2960,25 @@ pub struct RootObject {
     pub(crate) order: Option<Order>,
     pub(crate) features: Features,
     pub(crate) validity: ValidityWindow,
+}
+
+impl Default for RootObject {
+    /// The root file object of a new manifest, which says nothing but that
+    /// it records the default features and lists its file objects in the
+    /// code point order. A writer then refuses a name that comes after one
+    /// it sorts before, and so one that comes twice. A caller that writes
+    /// them in an order of its own takes the order away with
+    /// [`RootObject::set_order`].
+    fn default() -> RootObject {
+        RootObject {
+            inode: InodeAttributes::default(),
+            file_system: FileSystemIdentity::default(),
+            gpt_disk_uuid: None,
+            order: Some(Order::CodePoint),
+            features: Features::DEFAULT,
+            validity: ValidityWindow::default(),
+        }
+    }
 }
 
 impl RootObject {
@@ -3004,12 +3024,15 @@ impl RootObject {
         self.gpt_disk_uuid = uuid;
     }
 
-    /// `order`: the order the manifest lists its file objects in.
+    /// `order`: the order the manifest lists its file objects in. None for
+    /// a manifest that declares none, whose file objects come in the order
+    /// of its writer.
     pub fn order(&self) -> Option<Order> {
         self.order
     }
 
-    /// Sets `order`.
+    /// Sets `order`. None takes it away, which a new root file object
+    /// declares, see [`RootObject::default`].
     pub fn set_order(&mut self, order: Option<Order>) {
         self.order = order;
     }

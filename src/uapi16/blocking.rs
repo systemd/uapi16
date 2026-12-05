@@ -538,6 +538,11 @@ impl FailedWrite {
 /// with an [`ErrorKind::Io`] error that names the write that failed. So
 /// does a tap that fails, see [`Writer::begin_with_tap`].
 ///
+/// A new root file object, [`RootObject::default`], records the default
+/// features and declares the code point order. One without an order makes
+/// a manifest that declares none, whose file objects come in the order the
+/// writer is given them.
+///
 /// The writer leaves out what the manifest says without it: where the
 /// manifest records them, a flag that is cleared, `readOnly` of false,
 /// `gptFlags` of 0 and extended attributes there are none of, and
@@ -556,10 +561,9 @@ impl FailedWrite {
 /// text where it can. The writer refuses such a record.
 ///
 /// ```
-/// use uapi16::{FileObject, NameBuf, Object, Order, Reader, RootObject, Writer};
+/// use uapi16::{FileObject, NameBuf, Object, Reader, RootObject, Writer};
 ///
-/// let mut root = RootObject::default();
-/// root.set_order(Some(Order::CodePoint));
+/// let root = RootObject::default();
 /// let mut file = FileObject::new(NameBuf::new("a")?);
 /// file.set_size(Some(3));
 /// let mut writer = Writer::begin(Vec::new(), &root)?;
@@ -832,8 +836,8 @@ mod tests {
     use super::*;
     use crate::error::Problem;
     use crate::testing::{
-        directory, everything, manifest, name, read_whole, read_whole_from, record, recording_all, sequence, with_root,
-        write_whole, Whole, EMPTY, PIECES, ROOT, SIGNATURE, TRAILER,
+        directory, everything, manifest, name, read_whole, read_whole_from, record, recording_all, sequence,
+        unordered_root, with_root, write_whole, Whole, EMPTY, PIECES, ROOT, SIGNATURE, TRAILER,
     };
     use crate::writer::RECORD_CAPACITY;
     use crate::{InodeType, Name, Sha256, Sha256Context, MAX_RECORD_SIZE, RECORD_SEPARATOR};
@@ -857,8 +861,8 @@ mod tests {
         // Nothing is read before the first call, which returns the root.
         assert_eq!(reader.root(), None);
         assert!(reader.tap_mut().is_empty());
-        assert!(matches!(reader.next(), Some(Ok(Object::Root(root))) if *root == RootObject::default()));
-        assert_eq!(reader.root(), Some(&RootObject::default()));
+        assert!(matches!(reader.next(), Some(Ok(Object::Root(root))) if *root == unordered_root()));
+        assert_eq!(reader.root(), Some(&unordered_root()));
         assert_eq!(reader.record_number(), 0);
         assert_eq!(*reader.tap_mut(), sequence(&[ROOT]));
         // Records of whitespace do not count, objects that are passed over
@@ -1355,7 +1359,7 @@ mod tests {
     /// written so far in it.
     #[test]
     fn lends_out_what_it_writes_to() {
-        let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
+        let mut writer = Writer::begin(Vec::new(), &unordered_root()).unwrap();
         let root = sequence(&[ROOT]);
         assert_eq!(writer.get_mut(), &root);
         writer.get_mut().flush().unwrap();
@@ -1488,10 +1492,10 @@ mod tests {
         let root = sequence(&[ROOT]);
         for kind in [io::ErrorKind::Other, io::ErrorKind::WouldBlock] {
             let tap = FullTap { room: 0, kind };
-            let e = Writer::begin_with_tap(Vec::new(), &RootObject::default(), tap).unwrap_err();
+            let e = Writer::begin_with_tap(Vec::new(), &unordered_root(), tap).unwrap_err();
             assert_eq!((e.kind(), e.record_number()), (ErrorKind::Callback, Some(0)));
             let tap = FullTap { room: root.len(), kind };
-            let mut writer = Writer::begin_with_tap(Vec::new(), &RootObject::default(), tap).unwrap();
+            let mut writer = Writer::begin_with_tap(Vec::new(), &unordered_root(), tap).unwrap();
             let e = writer.file(&FileObject::new(name("a"))).unwrap_err();
             assert_eq!((e.kind(), e.record_number()), (ErrorKind::Callback, Some(1)));
             assert_eq!(e.io_error().map(io::Error::kind), Some(io::ErrorKind::Other));
@@ -1744,7 +1748,7 @@ mod tests {
             room: before.len() + half.len(),
             taken: Vec::new(),
         };
-        let mut writer = Writer::begin(&mut full, &RootObject::default()).unwrap();
+        let mut writer = Writer::begin(&mut full, &unordered_root()).unwrap();
         writer.file(&FileObject::new(name("a"))).unwrap();
         let b = FileObject::new(name("b"));
         let enospc = io::Error::from_raw_os_error(libc::ENOSPC);

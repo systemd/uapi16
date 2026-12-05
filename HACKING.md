@@ -111,7 +111,8 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   stores nothing. A few getters store the value of an object without the
   field instead: uapi16_file_object_inode_flags(), dos_attributes() and
   gpt_named_flags() store 0 in both `stated` and `set`,
-  valid_since_usec() stores 0 and validity() UAPI16_VALIDITY_GOOD, and
+  valid_since_usec() stores 0 and validity() UAPI16_VALIDITY_GOOD,
+  features() stores the default features for a root that lists none, and
   the counts uapi16_file_object_contents() and
   uapi16_contents_object_http_headers() store 0. A string of an error is
   the other exception: its getter can't fail and returns it, or NULL
@@ -137,10 +138,14 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   tests/layout.h and capi.rs pin its size and every offset on x86-64 and
   on i386, so a change of the layout fails CI.
 - A setter stores what it is given and checks the call alone. A writer
-  checks the whole object.
+  checks the whole object. So a setter of a field that only the root has,
+  such as uapi16_file_object_set_fs_label() or
+  uapi16_file_object_set_order(), stores it on any object, and a writer
+  refuses it on any other.
 - A setter fails with -EINVAL for an argument it can't take, and with
   -ECHILD in a child after fork(), and in no other way.
-  uapi16_manifest_options_set_features() and
+  uapi16_manifest_options_set_features(),
+  uapi16_file_object_set_features() and
   uapi16_file_object_retain_features() fail with -E2BIG as well, for a set
   of features that is too large.
 - Every setter takes its field away, with NULL or with the NONE or
@@ -149,7 +154,7 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   value. Bytes and lists that are NULL are none, whatever their size.
   What every object has is the exception: the name and the type of a
   file object, and the features of options. NULL fails with -EINVAL for
-  a name and for features, and a type has no NONE.
+  a name and for the features of options, and a type has no NONE.
 - A NONE value is never the value of a field: a reader refuses a
   manifest that has it, and a writer an object that has it, with
   fieldRange, as for the user ID 4294967295. So whatever a getter stores

@@ -24,7 +24,6 @@
 LIBUAPI16_0.1.0 {
 global:
         uapi16_manifest_options_set_features;
-        uapi16_manifest_options_set_order;
         uapi16_manifest_options_set_sync;
         uapi16_manifest_options_free;
         uapi16_manifest_writer_create_at;
@@ -188,6 +187,10 @@ global:
         uapi16_file_object_gpt_named_flags;
         uapi16_file_object_set_gpt_disk_uuid;
         uapi16_file_object_gpt_disk_uuid;
+        uapi16_file_object_set_features;
+        uapi16_file_object_features;
+        uapi16_file_object_set_order;
+        uapi16_file_object_order;
         uapi16_error_message;
         uapi16_reader_open_memory;
         uapi16_file_object_set_valid_since_usec;

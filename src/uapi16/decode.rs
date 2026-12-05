@@ -2245,7 +2245,9 @@ impl SignatureMembers<'_> {
 mod tests {
     use super::*;
     use crate::error::ErrorKind;
-    use crate::testing::{read_whole, sequence, EMPTY, HELLO, MAX_NESTING, ROOT, SIGNATURE, TRAILER, WORLD};
+    use crate::testing::{
+        read_whole, sequence, unordered_root, EMPTY, HELLO, MAX_NESTING, ROOT, SIGNATURE, TRAILER, WORLD,
+    };
     use crate::{FilePathBuf, NameProblem};
 
     /// The file object of `record`, the record after the root file object.
@@ -2364,7 +2366,7 @@ mod tests {
         // Saying that it has no name or that it is a directory says
         // nothing.
         let root = r#"{"mediaType":"application/vnd.uapi.16.manifest","type":"dir","name":null}"#;
-        assert_eq!(RecordDecoder::root(root).unwrap(), RootObject::default());
+        assert_eq!(RecordDecoder::root(root).unwrap(), unordered_root());
     }
 
     /// The root file object has none of the fields only the other file
@@ -2422,7 +2424,7 @@ mod tests {
         }
         // Null is no value.
         let nulls = root(r#""contents":null,"size":null,"inodeToken":null,"flagHidden":null,"gptLabel":null"#);
-        assert_eq!(RecordDecoder::root(&nulls).unwrap(), RootObject::default());
+        assert_eq!(RecordDecoder::root(&nulls).unwrap(), unordered_root());
         // A name and a type that is not a directory have errors of their
         // own, and readOnly has to agree with mode on the root too.
         for (member, problem) in [

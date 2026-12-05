@@ -533,8 +533,8 @@ mod tests {
     use crate::error::{ErrorKind, Field};
     use crate::object::{DosFlags, FlagStates, InodeFlags};
     use crate::testing::{manifest, sequence, ROOT, SIGNATURE, TRAILER};
-    use crate::testing::{read_whole, Whole, HELLO, PIECES};
-    use crate::{Features, InodeType, Order, Reader, RootObject, Sha256};
+    use crate::testing::{read_whole, unordered_root, Whole, HELLO, PIECES};
+    use crate::{Features, InodeType, Order, Reader, Sha256};
     use std::collections::BTreeMap;
 
     /// Reads `bytes` to the end and returns the names of the file objects
@@ -608,7 +608,7 @@ mod tests {
         assert_eq!(m.signatures[0].data.as_deref(), Some(&[0u8, 0, 0][..]));
         // The least a manifest is.
         let least = read_whole(&sequence(&[ROOT, TRAILER])).unwrap();
-        assert_eq!((least.root, least.objects.len()), (RootObject::default(), 0));
+        assert_eq!((least.root, least.objects.len()), (unordered_root(), 0));
     }
 
     #[test]
@@ -848,7 +848,7 @@ mod tests {
             (FlagStates::default(), FlagStates::default())
         );
         assert_eq!((a.inode().user_xattr_map(), a.inode().read_only()), (None, None));
-        assert_eq!(m.root, RootObject::default());
+        assert_eq!(m.root, unordered_root());
     }
 
     #[test]

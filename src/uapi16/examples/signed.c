@@ -54,8 +54,6 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
          * and go last. */
         _cleanup_(closep) int fd = -1;
         _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = NULL;
-        _cleanup_(uapi16_manifest_options_freep)
-                uapi16_manifest_options *options = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *writer = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
         _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
@@ -67,15 +65,14 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
         if (fd < 0)
                 return -errno;
 
-        /* The default features record sizes and hashes. */
-        r = uapi16_manifest_options_new(&options);
-        if (r >= 0)
-                r = uapi16_sha256_new(&sha);
+        r = uapi16_sha256_new(&sha);
         if (r < 0)
                 return r;
-        /* The writer hands the bytes the signature objects sign to
-         * hash_piece() as it writes them, the root here. */
-        r = uapi16_writer_begin(options, fd, NULL, hash_piece, sha, &writer,
+        /* The root NULL is a new one: the manifest records the default
+         * features, which record sizes and hashes, and declares the code
+         * point order. The writer hands the bytes the signature objects sign
+         * to hash_piece() as it writes them, the root here. */
+        r = uapi16_writer_begin(fd, NULL, hash_piece, sha, &writer,
                                 reterr_error);
         if (r < 0)
                 return r;
