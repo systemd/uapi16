@@ -5172,7 +5172,7 @@ impl uapi16_reader {
     /// records.
     fn features(&self) -> Result<Features, uapi16_error> {
         self.process.check()?;
-        Ok(self.root()?.recorded_features())
+        Ok(self.root()?.features())
     }
 
     /// What uapi16_reader_order() stores: the order the manifest
@@ -5386,7 +5386,7 @@ impl uapi16_writer {
         // one that the writer refuses.
         let root = root.map_or_else(|| Ok(RootObject::default()), uapi16_file_object::as_root);
         let mut root = root.map_err(|e| e.in_record(ROOT_RECORD))?;
-        root.set_features(Some(options.features()));
+        root.set_features(options.features());
         root.set_order(options.order);
         let writer = Writer::begin_with_tap(out, &root, callback).map_err(|e| uapi16_error::from(e).of_root())?;
         Ok(uapi16_writer {
@@ -6394,7 +6394,7 @@ unsafe extern "C" fn uapi16_reader_has_feature(reader: *const uapi16_reader, fea
     // nothing changes during the call.
     let reader = unsafe { reader.as_ref() };
     let root = reader.and_then(|reader| reader.reader.root());
-    root.is_some_and(|root| root.recorded_features().has_number(feature))
+    root.is_some_and(|root| root.features().has_number(feature))
 }
 
 /// Stores the features the manifest records in `ret_features`. -ENODATA
@@ -10826,7 +10826,7 @@ mod tests {
         let mut read = RootObject::default();
         read.inode_mut().set_uid(Some(1));
         read.set_gpt_disk_uuid(Some(Uuid::new([2; Uuid::SIZE])));
-        read.set_features(Some(Features::UID));
+        read.set_features(Features::UID);
         let handed_out = uapi16_file_object::of_root(&read);
         assert!(handed_out.is_root());
         let mut back = handed_out.as_root().unwrap();
@@ -10974,7 +10974,7 @@ mod tests {
         assert_eq!(read.file_system().label(), Some("label"));
         assert_eq!(read.file_system().uuid(), Some(Uuid::new([3; Uuid::SIZE])));
         assert_eq!(read.file_system().fat_serial(), None);
-        assert_eq!(read.features(), Some(features));
+        assert_eq!(read.features(), features);
     }
 
     /// The features an object states are those of its file object and of

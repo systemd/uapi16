@@ -121,7 +121,7 @@ impl RootObject {
             file_system,
             gpt_disk_uuid: None,
             order: Some(order),
-            features: Some(features),
+            features,
             validity,
         }
     }
@@ -1102,7 +1102,7 @@ mod tests {
         };
         let mut root = (**root).clone();
         root.order = Some(Order::CodePoint);
-        root.features = Some(Features::DEFAULT);
+        root.features = Features::DEFAULT;
         let whole = Whole {
             root,
             objects,
@@ -1569,7 +1569,7 @@ mod tests {
         let listing = Listing::new(features, Order::CodePoint, scratch);
         let (text, _, _, _) = write(listing, u64::MAX).unwrap();
         let whole = read_whole(text.as_bytes()).unwrap();
-        assert_eq!(whole.root.features(), Some(features));
+        assert_eq!(whole.root.features(), features);
     }
 
     /// The `inodeToken`s count up in the order of the manifest, over the
@@ -2011,7 +2011,7 @@ mod tests {
                 let root = read_whole(text.as_bytes()).unwrap().root;
                 assert_eq!(
                     (root.features(), root.file_system()),
-                    (Some(features), &FileSystemIdentity::default())
+                    (features, &FileSystemIdentity::default())
                 );
             }
         }
@@ -2197,7 +2197,7 @@ mod tests {
         let (text, totals) = manifest(features, &adds, Memory::Little).unwrap();
         let whole = read_whole(text.as_bytes()).unwrap();
         first.order = Some(Order::CodePoint);
-        first.features = Some(features);
+        first.features = features;
         assert_eq!(whole.root, first);
         assert_eq!((totals.directories, totals.files), (1, 1));
     }

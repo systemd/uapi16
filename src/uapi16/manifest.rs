@@ -1813,14 +1813,17 @@ mod tests {
             .write_manifest(Vec::new(), open_path(&tree.0), AddFlags::NONE)
             .unwrap();
         let root = read_whole(&out).unwrap().root;
-        assert_eq!((root.features(), root.order()), (None, Some(Order::CodePoint)));
+        assert_eq!(
+            (root.features(), root.order()),
+            (Features::DEFAULT, Some(Order::CodePoint))
+        );
         let (out, _) = ManifestOptions::new()
             .features(Features::DEFAULT | Features::MTIME)
             .order(Order::CodePoint)
             .write_manifest(Vec::new(), open_path(&tree.0), AddFlags::NONE)
             .unwrap();
         let root: RootObject = read_whole(&out).unwrap().root;
-        assert_eq!(root.features(), Some(Features::DEFAULT | Features::MTIME));
+        assert_eq!(root.features(), Features::DEFAULT | Features::MTIME);
         assert!(root.inode().mtime().is_some());
     }
 
@@ -2315,7 +2318,7 @@ mod tests {
         assert_eq!(whole.root.file_system(), &labeled("ESP"));
         assert_eq!(
             (whole.root.features(), whole.root.order()),
-            (Some(features), Some(Order::CodePoint))
+            (features, Some(Order::CodePoint))
         );
         assert_eq!((whole.objects.len(), report.files(), report.directories()), (1, 1, 1));
         // Roots that are refused: the label is recorded and the
@@ -2463,7 +2466,7 @@ mod tests {
         // What the options give, a GPT disk UUID and a window no manifest
         // may have are refused, and the writer is as it was.
         let mut refused = [RootObject::default(), RootObject::default(), RootObject::default()];
-        refused[0].set_features(Some(Features::DEFAULT));
+        refused[0].set_features(Features::DEFAULT | Features::MTIME);
         refused[1].set_gpt_disk_uuid(Some(crate::Uuid::new([1; 16])));
         refused[2].set_order(Some(Order::CodePoint));
         let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
@@ -2508,7 +2511,7 @@ mod tests {
         let (plain, report) = writer.finish().unwrap();
         assert_eq!(
             (root_of(&plain).features(), root_of(&plain).file_system()),
-            (Some(features), &FileSystemIdentity::default())
+            (features, &FileSystemIdentity::default())
         );
         assert_eq!(report.fields_omitted(), 0);
         let mut writer = options.open(Vec::new()).unwrap();
@@ -2540,7 +2543,7 @@ mod tests {
             (root_of(&out), report.fields_omitted())
         };
         let (root, omitted) = walk(features);
-        assert_eq!((root.features(), root.file_system().label()), (Some(features), None));
+        assert_eq!((root.features(), root.file_system().label()), (features, None));
         let (uuid, serial) = (root.file_system().uuid(), root.file_system().fat_serial());
         assert!(uuid.is_none() || serial.is_none());
         let asked = Entry::of(open_path(&tree.0).as_fd()).unwrap().reopen(None).unwrap();
@@ -2640,11 +2643,7 @@ mod tests {
                 .filter(|&(gone, _)| gone)
                 .fold(Features::NONE, |dropped, (_, feature)| dropped | feature);
             assert_eq!(
-                (
-                    report.features_dropped(),
-                    report.fields_omitted(),
-                    root.recorded_features()
-                ),
+                (report.features_dropped(), report.fields_omitted(), root.features()),
                 (dropped, 0, asked.without(dropped)),
                 "{}",
                 variable
@@ -2706,7 +2705,7 @@ mod tests {
                 let (out, report) = options.write_manifest(Vec::new(), open_path(&tree), available).unwrap();
                 let root: RootObject = read_whole(&out).unwrap().root;
                 assert_eq!(
-                    (report.features_dropped(), root.recorded_features(), root.file_system()),
+                    (report.features_dropped(), root.features(), root.file_system()),
                     (Features::NONE, features, &FileSystemIdentity::default()),
                     "{:?}",
                     features
@@ -2908,7 +2907,7 @@ mod tests {
         let root: RootObject = read_whole(&out).unwrap().root;
         let dropped = if labelled { Features::NONE } else { Features::FS_LABEL };
         assert_eq!((report.features_dropped(), report.fields_omitted()), (dropped, 0));
-        assert_eq!(root.recorded_features(), features.without(dropped));
+        assert_eq!(root.features(), features.without(dropped));
         assert!(root.file_system().fat_serial().is_some());
         assert_eq!(root.file_system().uuid(), None);
         fs::remove_dir_all(&fat).unwrap();

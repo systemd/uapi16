@@ -418,7 +418,7 @@ impl Draft {
             file_system: self.file_system,
             gpt_disk_uuid: self.gpt_disk_uuid,
             order: self.order,
-            features: self.features,
+            features: self.features.unwrap_or(Features::DEFAULT),
             validity: self.object.validity(),
         }
     }
@@ -3090,7 +3090,7 @@ mod tests {
         assert_eq!(identity.label.as_deref(), Some("ESP"));
         assert_eq!(root.order, Some(Order::CodePoint));
         // A feature the specification does not have is passed over.
-        assert_eq!(root.features, Some(Features::FLAG_IMMUTABLE | Features::SIZE));
+        assert_eq!(root.features, Features::FLAG_IMMUTABLE | Features::SIZE);
         // An order the specification does not have is none.
         let root = RecordDecoder::root(r#"{"mediaType":"application/vnd.uapi.16.manifest","order":"later"}"#).unwrap();
         assert_eq!(root.order, None);

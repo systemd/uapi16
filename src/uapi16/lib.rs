@@ -535,7 +535,7 @@ pub(crate) mod testing {
     /// its record.
     pub(crate) fn recording_all() -> (RootObject, String) {
         let root = RootObject {
-            features: Some(Features::ALL),
+            features: Features::ALL,
             ..RootObject::default()
         };
         let names: Vec<String> = Features::ALL.names().map(|name| format!("\"{}\"", name)).collect();

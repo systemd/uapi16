@@ -2957,7 +2957,7 @@ pub struct RootObject {
     pub(crate) file_system: FileSystemIdentity,
     pub(crate) gpt_disk_uuid: Option<Uuid>,
     pub(crate) order: Option<Order>,
-    pub(crate) features: Option<Features>,
+    pub(crate) features: Features,
     pub(crate) validity: ValidityWindow,
 }
 
@@ -3014,14 +3014,14 @@ impl RootObject {
         self.order = order;
     }
 
-    /// `features`: what the manifest records. None is
-    /// [`Features::DEFAULT`].
-    pub fn features(&self) -> Option<Features> {
+    /// `features`: what the manifest records, [`Features::DEFAULT`] where
+    /// the root file object lists none.
+    pub fn features(&self) -> Features {
         self.features
     }
 
     /// Sets `features`.
-    pub fn set_features(&mut self, features: Option<Features>) {
+    pub fn set_features(&mut self, features: Features) {
         self.features = features;
     }
 
@@ -3123,12 +3123,6 @@ impl RootObject {
             }
         }
         self.inode.retain_features(features);
-    }
-
-    /// What the manifest records: the features the root file object lists
-    /// in `features`, or [`Features::DEFAULT`] if it lists none.
-    pub fn recorded_features(&self) -> Features {
-        self.features.unwrap_or(Features::DEFAULT)
     }
 
     /// Requires the manifest to declare `order` in its root file object, as
@@ -3700,7 +3694,7 @@ mod tests {
         // order and features describe the manifest, no feature records
         // them.
         let mut root = RootObject::default();
-        (root.order, root.features) = (Some(Order::CodePoint), Some(Features::ALL));
+        (root.order, root.features) = (Some(Order::CodePoint), Features::ALL);
         assert_eq!(root.stated_features(), Features::NONE);
     }
 
@@ -4461,7 +4455,7 @@ mod tests {
             .chain([Features::NONE, Features::DEFAULT, Features::ALL]);
         for features in sets {
             let mut root = RootObject::default();
-            root.set_features(Some(features));
+            root.set_features(features);
             let mut writer = Writer::begin(Vec::new(), &root).unwrap();
             for object in &objects {
                 if !features.contains(object.stated_features()) {
@@ -4858,7 +4852,7 @@ mod tests {
             file_system: FileSystemIdentity::default(),
             gpt_disk_uuid: None,
             order: None,
-            features: None,
+            features: Features::DEFAULT,
             validity: ValidityWindow::default(),
         };
         each_differs(
@@ -4919,7 +4913,7 @@ mod tests {
                 |r| r.file_system.label = Some("ESP".into()),
                 |r| r.gpt_disk_uuid = Some(Uuid::new([1; Uuid::SIZE])),
                 |r| r.order = Some(Order::CodePoint),
-                |r| r.features = Some(Features::ALL),
+                |r| r.features = Features::ALL,
                 |r| r.validity.until_usec = Some(1),
             ],
             RootObject::eq_ignore_filled_in,

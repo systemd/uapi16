@@ -10,13 +10,13 @@ use crate::{Features, NameBuf};
 impl FileObject {
     /// A file object for the file `name`, whose metadata is `meta`, with
     /// the fields that `features` records, such as the features
-    /// [`RootObject::recorded_features`] gives. So a writer refuses none of
-    /// them for a manifest that records those features. The object has the
-    /// type of the file, and where `features` records them the access mode,
-    /// except on a symbolic link, the user and the group ID of the owner
-    /// where a manifest can record them, the modification time where
-    /// `mTimeNSec` can express it, the size of a regular file and the
-    /// device numbers of a device node.
+    /// [`RootObject::features`] gives. So a writer refuses none of them for
+    /// a manifest that records those features. The object has the type of
+    /// the file, and where `features` records them the access mode, except
+    /// on a symbolic link, the user and the group ID of the owner where a
+    /// manifest can record them, the modification time where `mTimeNSec`
+    /// can express it, the size of a regular file and the device numbers of
+    /// a device node.
     ///
     /// It has no hash, no target of a symbolic link and no inode token, and
     /// the caller gives it those a manifest needs. One that records
@@ -27,7 +27,7 @@ impl FileObject {
     ///
     /// It fails for a file whose type is not an inode type.
     ///
-    /// [`RootObject::recorded_features`]: crate::RootObject::recorded_features
+    /// [`RootObject::features`]: crate::RootObject::features
     pub fn from_metadata(name: NameBuf, meta: &Metadata, features: Features) -> Result<FileObject, UnknownInodeType> {
         let inode_type = InodeType::try_from(meta.file_type())?;
         let mut object = FileObject::new(name);
@@ -99,7 +99,7 @@ mod tests {
         ];
         for features in [Features::NONE, Features::DEFAULT, Features::ALL] {
             let mut root = RootObject::default();
-            root.set_features(Some(features));
+            root.set_features(features);
             let mut writer = Writer::begin(Vec::new(), &root).unwrap();
             for (name, path, inode_type) in &files {
                 let meta = fs::symlink_metadata(path).unwrap();
@@ -231,7 +231,7 @@ mod tests {
             assert_eq!(object.inode().mode().is_some(), all);
             assert_eq!(object.size(), all.then_some(5));
             let mut root = RootObject::default();
-            root.set_features(Some(features));
+            root.set_features(features);
             let mut writer = Writer::begin(Vec::new(), &root).unwrap();
             writer.file(&object).unwrap();
             // With the ID that was left out, the writer refuses the object.

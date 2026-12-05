@@ -452,7 +452,7 @@ impl Decoder {
             NextRecord::Text(text) => text,
         };
         let mut root = RecordDecoder::root(text)?;
-        let features = root.recorded_features();
+        let features = root.features();
         let sequence_check = SequenceCheck::new(features, root.order);
         sequence_check
             .check_root_fields(&root)
@@ -809,7 +809,7 @@ mod tests {
         );
         let root = read_whole(&bytes).unwrap().root;
         assert_eq!(
-            root.recorded_features(),
+            root.features(),
             Features::FLAG_HIDDEN
                 | Features::FLAG_NO_COW
                 | Features::GPT_FLAGS
