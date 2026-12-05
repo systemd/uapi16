@@ -4,6 +4,7 @@
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Write};
+use std::marker::PhantomData;
 use std::ops::ControlFlow;
 #[cfg(feature = "capi")]
 use std::os::fd::OwnedFd;
@@ -18,7 +19,8 @@ use crate::scratch::Scratch;
 use crate::sys::NewFile;
 use crate::tree::Failure;
 use crate::walk::{Add, AddFlags, Omitted, Walker, STEP_BUDGET};
-use crate::{Features, FileObject, FileSystemIdentity, InodeAttributes, Order};
+use crate::writer::Encoder;
+use crate::{Features, FileObject, FileSystemIdentity, InodeAttributes, Order, SignatureObject, MAX_RECORD_SIZE};
 
 /// How to write the manifest of a tree of files on the host: the features
 /// it records and the order of its file objects.
@@ -27,9 +29,13 @@ use crate::{Features, FileObject, FileSystemIdentity, InodeAttributes, Order};
 ///
 /// [`ManifestOptions::create_at`] writes a manifest to a new file, and
 /// [`ManifestOptions::open`] to any [`Write`]. Both give a
-/// [`ManifestWriter`], which takes the files the manifest lists, and whose
+/// [`ManifestWriter`], which takes the files the manifest lists, a tree of
+/// them with [`ManifestWriter::add_tree`], and whose
 /// [`ManifestWriter::finish`] writes it. [`ManifestOptions::generate_at`] and
-/// [`ManifestOptions::generate`] do all of that for one directory.
+/// [`ManifestOptions::generate`] do all of that for one directory. A signer
+/// ends the signed part with [`ManifestWriter::end_signed_part`] instead,
+/// and adds its signature objects to the [`SignedManifestWriter`] that
+/// gives.
 ///
 /// Every feature that systemd-manifest make records can be asked for.
 /// [`Features::USER_XATTR`] reads the extended attributes of every file but
@@ -161,9 +167,11 @@ impl ManifestOptions {
     }
 
     /// A new manifest file `name` in the directory `dir`. It appears at
-    /// [`ManifestWriter::finish`], with the whole manifest in it. Until then
-    /// nothing has the name, and a writer that is dropped instead leaves
-    /// nothing behind.
+    /// [`ManifestWriter::finish`] or [`SignedManifestWriter::finish`], with
+    /// the whole manifest in it. Until then nothing has the name, and a
+    /// writer that is dropped instead leaves nothing behind. The file holds
+    /// the signed part from [`ManifestWriter::end_signed_part`] on, see
+    /// there.
     ///
     /// A name with more than one component names a file in a directory
     /// below `dir`. The components on the way are opened one at a time,
@@ -193,10 +201,12 @@ impl ManifestOptions {
     }
 
     /// A manifest that is written to `out`. Nothing is written to `out`
-    /// before [`ManifestWriter::finish`], and the manifest is complete once
-    /// that returns. A manifest that `finish()` fails to write is
-    /// incomplete, and readers refuse it, unless all it lacks is the
-    /// newline at its end.
+    /// before [`ManifestWriter::finish`], or before
+    /// [`ManifestWriter::end_signed_part`], which writes the signed part,
+    /// and what that wrote stays there, whatever comes after. The manifest
+    /// is complete once `finish()` returns. A manifest that `finish()` fails
+    /// to write is incomplete, and readers refuse it, unless all it lacks is
+    /// the newline at its end.
     ///
     /// A manifest of a large tree takes room on disk while it is built, in
     /// the directory `TMPDIR` names, or in /var/tmp where it names none.
@@ -212,13 +222,14 @@ impl ManifestOptions {
             walker,
             out,
             new_file: None,
+            tree: PhantomData,
         })
     }
 
     /// The manifest of the directory `top` and everything below it, with
     /// `top` as the root, in a new file `name` in the directory `dir`: what
-    /// [`ManifestOptions::create_at`], a walk of `top` and
-    /// [`ManifestWriter::finish`] do.
+    /// [`ManifestOptions::create_at`], [`ManifestWriter::add_tree`] of `top`
+    /// and [`ManifestWriter::finish`] do.
     ///
     /// The name is checked now, so that a name that is taken fails before
     /// the tree is read, and again when the file gets its name.
@@ -341,8 +352,8 @@ impl ManifestOptions {
 
     /// The manifest of the directory `top` and everything below it, with
     /// `top` as the root, written to `out`: what [`ManifestOptions::open`],
-    /// the walk of [`ManifestOptions::generate_at`] and
-    /// [`ManifestWriter::finish`] do.
+    /// [`ManifestWriter::add_tree`] of `top`, the walk of
+    /// [`ManifestOptions::generate_at`], and [`ManifestWriter::finish`] do.
     pub fn generate<W: Write>(&self, out: W, top: impl AsFd, flags: AddFlags) -> Result<(W, ManifestReport), Error> {
         self.open(out)?.generate(top.as_fd(), flags)
     }
@@ -408,6 +419,7 @@ impl ManifestOptions {
             walker,
             out,
             new_file: Some(new_file),
+            tree: PhantomData,
         })
     }
 
@@ -484,17 +496,125 @@ impl Default for ManifestOptions {
 /// [`TreeProblem::MissingParent`] instead.
 ///
 /// An add that fails leaves the writer as it was, as if the add had not
-/// been. A writer that is dropped before [`ManifestWriter::finish`] writes
+/// been. A walk that fails is the one exception, see
+/// [`ManifestWriter::add_tree`]. A writer that is dropped before
+/// [`ManifestWriter::finish`] or [`ManifestWriter::end_signed_part`] writes
 /// nothing.
-pub struct ManifestWriter<W> {
+///
+/// `Tree` says whether a tree was walked into the writer: [`NoTree`] for
+/// one that [`ManifestOptions::create_at`] or [`ManifestOptions::open`]
+/// made, and [`WithTree`] for one that [`ManifestWriter::add_tree`] gave,
+/// which has no `add_tree()` of its own. A second walk does not compile:
+///
+/// ```compile_fail
+/// # use uapi16::{AddFlags, ManifestOptions};
+/// # let top = std::fs::File::open(".")?;
+/// let writer = ManifestOptions::new().open(Vec::new())?;
+/// let writer = writer.add_tree(&top, AddFlags::NONE)?;
+/// let writer = writer.add_tree(&top, AddFlags::NONE)?;
+/// # Ok::<(), uapi16::Error>(())
+/// ```
+pub struct ManifestWriter<W, Tree = NoTree> {
     walker: Walker,
     out: W,
     /// The file of [`ManifestOptions::create_at`], which gets its name once
     /// the manifest is complete.
     new_file: Option<NewFile>,
+    tree: PhantomData<Tree>,
 }
 
-impl<W: fmt::Debug> fmt::Debug for ManifestWriter<W> {
+/// A [`ManifestWriter`] that no tree was walked into: it takes one walk,
+/// [`ManifestWriter::add_tree`].
+#[derive(Debug)]
+pub enum NoTree {}
+
+/// A [`ManifestWriter`] that [`ManifestWriter::add_tree`] walked a tree
+/// into: it takes no other walk.
+#[derive(Debug)]
+pub enum WithTree {}
+
+/// The error of [`ManifestWriter::add_tree`], which took the writer: what
+/// the call failed with, and the writer, where the call gives it back. As
+/// [`IntoInnerError`](std::io::IntoInnerError) hands back the
+/// [`BufWriter`](std::io::BufWriter) whose flush failed, this hands back
+/// the writer where nothing was walked: for a `top` that no walk can start
+/// at. A walk that began and failed ended the writer, and then there is
+/// none.
+///
+/// It converts into the [`Error`] it holds, so `?` takes it where the
+/// writer is not needed.
+///
+/// ```no_run
+/// use std::os::fd::AsFd;
+/// use uapi16::{AddFlags, ErrorKind, ManifestOptions, TreeProblem};
+///
+/// let not_a_directory = std::fs::File::open("/dev/null")?;
+/// let esp = std::fs::File::open("/efi")?;
+/// let writer = ManifestOptions::new().open(Vec::new())?;
+/// let e = writer.add_tree(not_a_directory.as_fd(), AddFlags::NONE).unwrap_err();
+/// assert_eq!(e.error().kind(), ErrorKind::Tree(TreeProblem::NotDirectory));
+/// // Nothing was walked, and the writer comes back as it was.
+/// let writer = e.into_inner().expect("a writer that walked nothing");
+/// let (manifest, _) = writer.add_tree(&esp, AddFlags::NONE)?.finish()?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub struct AddTreeError<W> {
+    error: Error,
+    /// The writer, in a box of its own, so that the error stays small:
+    /// a writer has a kilobyte and more.
+    writer: Option<Box<ManifestWriter<W>>>,
+}
+
+impl<W> AddTreeError<W> {
+    /// What the call failed with.
+    pub fn error(&self) -> &Error {
+        &self.error
+    }
+
+    /// The writer the call took, as it was, where nothing was walked: None
+    /// for a walk that began and failed, which ended the writer.
+    pub fn into_inner(self) -> Option<ManifestWriter<W>> {
+        self.writer.map(|writer| *writer)
+    }
+
+    /// What the call failed with, without the writer.
+    pub fn into_error(self) -> Error {
+        self.error
+    }
+
+    /// What the call failed with, and the writer of
+    /// [`AddTreeError::into_inner`].
+    pub fn into_parts(self) -> (Error, Option<ManifestWriter<W>>) {
+        (self.error, self.writer.map(|writer| *writer))
+    }
+}
+
+impl<W: fmt::Debug> fmt::Debug for AddTreeError<W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AddTreeError")
+            .field("error", &self.error)
+            .field("writer", &self.writer)
+            .finish()
+    }
+}
+
+impl<W> fmt::Display for AddTreeError<W> {
+    /// What the error the call failed with says.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl<W: fmt::Debug> std::error::Error for AddTreeError<W> {}
+
+impl<W> From<AddTreeError<W>> for Error {
+    /// What the call failed with. The writer goes.
+    fn from(e: AddTreeError<W>) -> Error {
+        e.error
+    }
+}
+
+impl<W: fmt::Debug, Tree> fmt::Debug for ManifestWriter<W, Tree> {
     /// The writer the manifest goes to, but not what the writer keeps of
     /// the files until the manifest is written.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -504,26 +624,99 @@ impl<W: fmt::Debug> fmt::Debug for ManifestWriter<W> {
     }
 }
 
+impl<W, Tree> ManifestWriter<W, Tree> {
+    /// The same writer, writing to what `wrap` makes of what it writes to:
+    /// the C API has one type for the new file and for the descriptor of
+    /// its caller that its writers write to.
+    #[cfg(feature = "capi")]
+    pub(crate) fn map_out<O>(self, wrap: impl FnOnce(W) -> O) -> ManifestWriter<O, Tree> {
+        let ManifestWriter {
+            walker,
+            out,
+            new_file,
+            tree,
+        } = self;
+        ManifestWriter {
+            walker,
+            out: wrap(out),
+            new_file,
+            tree,
+        }
+    }
+}
+
 impl<W: Write> ManifestWriter<W> {
-    /// The directory `top` as the root, and everything below it: the walk
-    /// of [`ManifestOptions::generate_at`] and [`ManifestOptions::generate`].
-    fn add_all(&mut self, top: BorrowedFd<'_>, flags: AddFlags) -> Result<(), Error> {
-        self.run(Add::Tree { top, flags })
+    /// The directory `top` and everything below it, with `top` as the
+    /// root: the walk of [`ManifestOptions::generate_at`], which says what
+    /// it lists and what it fails with. [`ManifestWriter::add_object`] and
+    /// [`ManifestWriter::add_root`] may come before and after, and a writer
+    /// takes one walk: this returns one that has no `add_tree()`.
+    ///
+    /// A `top` that no walk can start at fails before anything is walked:
+    /// one whose status can't be read, and one that is not a directory,
+    /// which is [`TreeProblem::NotDirectory`]. The error hands the writer
+    /// back as it was then, see [`AddTreeError::into_inner`], as
+    /// [`BufWriter::into_inner`](std::io::BufWriter::into_inner) hands back
+    /// its writer.
+    ///
+    /// A walk that fails ends the writer, the one add that does not leave
+    /// it as it was: a walk can't be undone. It gives back the scratch
+    /// files of what it kept of the tree, which empties them, and gives up
+    /// the file of [`ManifestOptions::create_at`], at once, so that nothing
+    /// of a manifest of half a tree is written or signed. Its error hands
+    /// back no writer.
+    ///
+    /// ```no_run
+    /// use uapi16::{AddFlags, FileObject, ManifestOptions, NameBuf};
+    ///
+    /// let esp = std::fs::File::open("/efi")?;
+    /// let mut writer = ManifestOptions::new().open(Vec::new())?;
+    /// writer.add_object(&FileObject::new(NameBuf::new("loader.conf")?))?;
+    /// let writer = writer.add_tree(&esp, AddFlags::NONE)?;
+    /// let (manifest, report) = writer.finish()?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn add_tree(mut self, top: impl AsFd, flags: AddFlags) -> Result<ManifestWriter<W, WithTree>, AddTreeError<W>> {
+        let top = top.as_fd();
+        if let Err(error) = Walker::top_entry(top) {
+            return Err(AddTreeError {
+                error,
+                writer: Some(Box::new(self)),
+            });
+        }
+        if let Err(error) = self.run(Add::Tree { top, flags }) {
+            self.give_up();
+            return Err(AddTreeError { error, writer: None });
+        }
+        let ManifestWriter {
+            walker, out, new_file, ..
+        } = self;
+        Ok(ManifestWriter {
+            walker,
+            out,
+            new_file,
+            tree: PhantomData,
+        })
     }
 
     /// What the generate functions do with their writer: the walk of `top`,
-    /// and [`ManifestWriter::finish`]. A walk that fails ends the writer.
-    /// What would have written its manifest gives the scratch files back
-    /// first, see [`Writing::give_back`].
-    fn generate(mut self, top: BorrowedFd<'_>, flags: AddFlags) -> Result<(W, ManifestReport), Error> {
-        if let Err(e) = self.add_all(top, flags) {
-            let (writing, _) = self.walker.finish();
-            writing.give_back();
-            return Err(e);
+    /// and [`ManifestWriter::finish`]. A writer that comes back from a walk
+    /// that never began is given up as well: nothing writes its manifest.
+    fn generate(self, top: BorrowedFd<'_>, flags: AddFlags) -> Result<(W, ManifestReport), Error> {
+        match self.add_tree(top, flags) {
+            Ok(writer) => writer.finish(),
+            Err(e) => {
+                let (error, writer) = e.into_parts();
+                if let Some(writer) = writer {
+                    writer.give_up();
+                }
+                Err(error)
+            }
         }
-        self.finish()
     }
+}
 
+impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// The root directory, as a caller describes it: its inode attributes
     /// and the identity of its file system. The order and the features of
     /// the root file object are those of the options. A root is checked as
@@ -560,11 +753,13 @@ impl<W: Write> ManifestWriter<W> {
     }
 
     /// Writes the manifest and returns what it was written to and what it
-    /// lists. With [`ManifestOptions::create_at`] the file gets its name
-    /// now, unless something else took it since, which is an
-    /// [`ErrorKind::Io`] error of EEXIST. Where something fails once the
-    /// file has its name, such as the sync of its directory, the file keeps
-    /// the name, and this fails all the same.
+    /// lists: [`ManifestWriter::end_signed_part`] without a tap, and
+    /// [`SignedManifestWriter::finish`] without signature objects. With
+    /// [`ManifestOptions::create_at`] the file gets its name now, unless
+    /// something else took it since, which is an [`ErrorKind::Io`] error of
+    /// EEXIST. Where something fails once the file has its name, such as
+    /// the sync of its directory, the file keeps the name, and this fails
+    /// all the same.
     ///
     /// What the adds left open fails here: two files with one name, a
     /// directory that is missing, see [`ManifestWriter`], a file that is
@@ -575,54 +770,133 @@ impl<W: Write> ManifestWriter<W> {
     /// what [`Writer::file`](crate::Writer::file) refuses of a file object
     /// of a caller where it comes.
     pub fn finish(self) -> Result<(W, ManifestReport), Error> {
+        let (signed, _) = self.end_signed_part(&mut io::sink())?;
+        signed.finish()
+    }
+
+    /// Writes the signed part of the manifest, the root and the file
+    /// objects, and hands it to `tap` as it goes, in pieces of at most
+    /// [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE) bytes. Returns a writer
+    /// that takes the signature objects of the manifest, and the report of
+    /// what the manifest lists, which is the one
+    /// [`SignedManifestWriter::finish`] returns: a caller can refuse an
+    /// incomplete manifest by its counts before it signs it, such as one
+    /// that [`ManifestReport::entries_omitted`] says a graceful walk left
+    /// something out of.
+    ///
+    /// A signer takes the digest of the signed part in `tap`, makes its
+    /// signatures over it, and adds their signature objects with
+    /// [`SignedManifestWriter::add_signature`].
+    /// [`SignedManifestWriter::finish`] writes them and the trailer.
+    ///
+    /// What fails here is what [`ManifestWriter::finish`] fails with but for
+    /// the name of a new file, and a tap that fails, with an error of the
+    /// kind [`ErrorKind::Callback`]. Either ends the writer, and gives up
+    /// the file of [`ManifestOptions::create_at`]. The writer gives its
+    /// scratch files back here, and keeps no more than it needs for the
+    /// records behind the signed part.
+    ///
+    /// The signed part is in the file of [`ManifestOptions::create_at`]
+    /// now, which still has no name until [`SignedManifestWriter::finish`]:
+    /// where the file system has O_TMPFILE, the file goes away if the
+    /// process dies in between. Where it has not, as on FAT, the file has a
+    /// temporary name until then, which stays behind if the process dies.
+    /// The signer, and any prompt for a PIN it shows, run in between. The
+    /// signed part is written to the writer of [`ManifestOptions::open`]
+    /// now as well, and stays there whatever comes after.
+    ///
+    /// ```
+    /// use uapi16::{FileObject, ManifestOptions, NameBuf, Sha256Context, SignatureObject};
+    ///
+    /// let mut writer = ManifestOptions::new().open(Vec::new())?;
+    /// writer.add_object(&FileObject::new(NameBuf::new("a")?))?;
+    /// let mut digest = Sha256Context::new();
+    /// let (mut writer, report) = writer.end_signed_part(&mut digest)?;
+    /// assert_eq!(report.files(), 1);
+    /// let digest = digest.finalize();
+    /// let mut signature = SignatureObject::new("pkcs7");
+    /// // A signer makes the data of the signature from the digest.
+    /// signature.set_data(Some(digest.as_bytes().to_vec()));
+    /// writer.add_signature(&signature)?;
+    /// let (manifest, _) = writer.finish()?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn end_signed_part(self, tap: &mut impl Write) -> Result<(SignedManifestWriter<W>, ManifestReport), Error> {
         let ManifestWriter {
             walker,
             mut out,
-            mut new_file,
+            new_file,
+            ..
         } = self;
         // No add comes any more. The walker goes here, and nothing is
         // closed with it: the scratch files the adds were done with stay
-        // open until the manifest is written.
+        // open until the signed part is written.
         let (mut writing, omitted) = walker.finish();
-        let written = Self::write(&mut writing, &mut out, &mut new_file);
-        // The manifest is written, or it failed. Either way the scratch
+        let written = Self::write_signed_part(&mut writing, &mut out, &new_file, tap);
+        let encoder = writing.take_encoder();
+        // The signed part is written, or it failed. Either way the scratch
         // files go back before they are closed, which empties them: a file
         // system can keep an unlinked file in its directory until it is
         // released, with what it holds.
         writing.give_back();
-        // A new file that is still here was never to get its name: the
-        // manifest failed first. What was written of it goes as well.
-        if let Some(new_file) = &new_file {
-            new_file.give_up();
-        }
-        Ok((out, ManifestReport::new(written?, omitted)))
-    }
-
-    /// What [`ManifestWriter::finish`] does with what writes the manifest,
-    /// `writing`: writes the manifest to `out`, a step at a time, and gives
-    /// the file of `new_file` its name, which takes it from there. Returns
-    /// what the manifest lists.
-    fn write(writing: &mut Writing, out: &mut W, new_file: &mut Option<NewFile>) -> Result<Totals, Error> {
-        // A write that fails says which file it is of, where the writer
-        // knows the file.
-        let failed = |error| match &new_file {
-            Some(new_file) => new_file.failed(error),
-            None => error,
-        };
-        let mut text = String::new();
-        let totals = loop {
-            let step = writing.step(STEP_BUDGET, &mut text)?;
-            out.write_all(text.as_bytes()).map_err(failed)?;
-            text.clear();
-            if let ControlFlow::Break(totals) = step {
-                break totals;
+        let totals = match written {
+            Ok(totals) => totals,
+            Err(e) => {
+                // The new file never gets its name. What was written of
+                // it goes as well.
+                if let Some(new_file) = &new_file {
+                    new_file.give_up();
+                }
+                return Err(e);
             }
         };
-        out.flush().map_err(failed)?;
-        if let Some(new_file) = new_file.take() {
-            new_file.link()?;
+        let report = ManifestReport::new(totals, omitted);
+        let signed = SignedManifestWriter {
+            out,
+            new_file,
+            encoder: encoder.expect("the signed part ends behind the root"),
+            report,
+            signatures: Vec::new(),
+            records: Vec::new(),
+        };
+        Ok((signed, report))
+    }
+
+    /// What [`ManifestWriter::end_signed_part`] does with what writes the
+    /// manifest, `writing`: writes the signed part to `out`, a step at a
+    /// time, and hands it to `tap`. Returns what the manifest lists.
+    fn write_signed_part(
+        writing: &mut Writing,
+        out: &mut W,
+        new_file: &Option<NewFile>,
+        tap: &mut impl Write,
+    ) -> Result<Totals, Error> {
+        let mut text = String::new();
+        loop {
+            let step = writing.step(STEP_BUDGET, &mut text)?;
+            out.write_all(text.as_bytes()).map_err(|e| failed(new_file, e))?;
+            // A step appends records until its budget is spent, so it can
+            // have more than one record holds.
+            for piece in text.as_bytes().chunks(MAX_RECORD_SIZE) {
+                tap.write_all(piece).map_err(Error::callback)?;
+            }
+            text.clear();
+            if let ControlFlow::Break(totals) = step {
+                return Ok(totals);
+            }
         }
-        Ok(totals)
+    }
+
+    /// Ends a writer that failed for good: gives its scratch files back,
+    /// which empties them, and gives up the file of
+    /// [`ManifestOptions::create_at`], so that nothing is left of a
+    /// manifest that is never written.
+    fn give_up(self) {
+        let (writing, _) = self.walker.finish();
+        writing.give_back();
+        if let Some(new_file) = &self.new_file {
+            new_file.give_up();
+        }
     }
 
     /// Drops the writer in a process that did not make it, such as the child
@@ -633,6 +907,139 @@ impl<W: Write> ManifestWriter<W> {
     /// own. The files the writer keeps on disk are closed and not emptied,
     /// as with every writer that is dropped, so that process reads them
     /// still.
+    #[cfg(feature = "capi")]
+    pub(crate) fn abandon(mut self) {
+        if let Some(new_file) = self.new_file.take() {
+            new_file.abandon();
+        }
+    }
+}
+
+/// The error `error` of a write of a manifest, which says which file it is
+/// of, where the writer knows the file: the new file `new_file` of
+/// [`ManifestOptions::create_at`].
+fn failed(new_file: &Option<NewFile>, error: io::Error) -> io::Error {
+    match new_file {
+        Some(new_file) => new_file.failed(error),
+        None => error,
+    }
+}
+
+/// A [`ManifestWriter`] that wrote the signed part of its manifest, see
+/// [`ManifestWriter::end_signed_part`]: it takes the signature objects,
+/// and [`SignedManifestWriter::finish`] writes them and the trailer object
+/// behind the signed part.
+///
+/// A writer that is dropped before [`SignedManifestWriter::finish`] leaves
+/// what [`ManifestWriter::end_signed_part`] wrote to the writer of
+/// [`ManifestOptions::open`], which is no manifest: it has no trailer. The
+/// file of [`ManifestOptions::create_at`] goes away with it, as it never
+/// got its name.
+///
+/// The order of the calls is in the types: no signature object comes
+/// before the signed part is written, and no file object after.
+///
+/// ```compile_fail
+/// # use uapi16::{ManifestOptions, SignatureObject};
+/// let mut writer = ManifestOptions::new().open(Vec::new())?;
+/// writer.add_signature(&SignatureObject::new("pkcs7"))?;
+/// # Ok::<(), uapi16::Error>(())
+/// ```
+///
+/// ```compile_fail
+/// # use uapi16::{FileObject, ManifestOptions, NameBuf};
+/// let writer = ManifestOptions::new().open(Vec::new())?;
+/// let (mut writer, _) = writer.end_signed_part(&mut std::io::sink())?;
+/// writer.add_object(&FileObject::new(NameBuf::new("a")?))?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub struct SignedManifestWriter<W> {
+    out: W,
+    /// The file of [`ManifestOptions::create_at`], which gets its name once
+    /// the manifest is complete.
+    new_file: Option<NewFile>,
+    /// What puts together the records behind the signed part. It counts
+    /// them on from the last file object.
+    encoder: Encoder,
+    report: ManifestReport,
+    /// The signature objects that were added, and their records, in the
+    /// order they were added in, which [`SignedManifestWriter::finish`]
+    /// writes.
+    signatures: Vec<SignatureObject>,
+    records: Vec<u8>,
+}
+
+impl<W: fmt::Debug> fmt::Debug for SignedManifestWriter<W> {
+    /// The writer the manifest goes to, what the manifest lists and the
+    /// signature objects that were added.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignedManifestWriter")
+            .field("out", &self.out)
+            .field("report", &self.report)
+            .field("signatures", &self.signatures)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<W: Write> SignedManifestWriter<W> {
+    /// Adds the signature object `signature`, which
+    /// [`SignedManifestWriter::finish`] writes behind the signed part. It is
+    /// put together now, so one that makes a record larger than
+    /// [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE) fails here with
+    /// [`Problem::RecordTooLarge`](crate::Problem::RecordTooLarge), and one
+    /// whose mechanism has a NUL or a noncharacter with
+    /// [`Problem::InvalidString`](crate::Problem::InvalidString), naming the
+    /// record it would have been. One that is refused is not added, and the
+    /// writer is as it was. One that is the same as one added before is not
+    /// added again.
+    pub fn add_signature(&mut self, signature: &SignatureObject) -> Result<(), Error> {
+        if self.signatures.contains(signature) {
+            return Ok(());
+        }
+        self.encoder.encode_signature(signature)?;
+        self.records.extend_from_slice(&self.encoder.record);
+        self.encoder.clear_record();
+        self.signatures.push(signature.clone());
+        Ok(())
+    }
+
+    /// Writes the signature objects that were added and the trailer object
+    /// behind the signed part, flushes what the manifest was written to,
+    /// and returns it with the report of
+    /// [`ManifestWriter::end_signed_part`]. With
+    /// [`ManifestOptions::create_at`] the file gets its name now, as
+    /// [`ManifestWriter::finish`] says, and a write that fails gives the
+    /// file up.
+    pub fn finish(mut self) -> Result<(W, ManifestReport), Error> {
+        let written = self.write_end();
+        // A new file that is still here was never to get its name: the
+        // manifest failed first. What was written of it goes as well.
+        if let Some(new_file) = &self.new_file {
+            new_file.give_up();
+        }
+        written?;
+        Ok((self.out, self.report))
+    }
+
+    /// What [`SignedManifestWriter::finish`] does: writes the records of
+    /// the signature objects and the trailer object, and gives the file of
+    /// [`ManifestOptions::create_at`] its name, which takes it from here.
+    fn write_end(&mut self) -> Result<(), Error> {
+        let mut trailer = String::new();
+        self.encoder.finish(&mut trailer)?;
+        let new_file = &self.new_file;
+        self.out.write_all(&self.records).map_err(|e| failed(new_file, e))?;
+        self.out
+            .write_all(trailer.as_bytes())
+            .map_err(|e| failed(new_file, e))?;
+        self.out.flush().map_err(|e| failed(new_file, e))?;
+        if let Some(new_file) = self.new_file.take() {
+            new_file.link()?;
+        }
+        Ok(())
+    }
+
+    /// [`ManifestWriter::abandon`].
     #[cfg(feature = "capi")]
     pub(crate) fn abandon(mut self) {
         if let Some(new_file) = self.new_file.take() {
@@ -738,10 +1145,11 @@ impl ManifestReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Problem;
     use crate::sys::{FsKind, FsUuid};
-    use crate::testing::{self, read_whole, OpenFile, TempDir};
+    use crate::testing::{self, read_whole, sequence, OpenFile, TempDir, TRAILER};
     use crate::tree::{Entry, InodeId, Status};
-    use crate::RootObject;
+    use crate::{Object, Reader, RootObject, Sha256};
     use rustix::fs::OFlags;
     use std::fs;
     use std::io;
@@ -795,9 +1203,9 @@ mod tests {
         let out = TempDir::new("manifest-create-out");
         let options = ManifestOptions::new();
         let dir = File::open(&out.0).unwrap();
-        let mut writer = options.create_at(&dir, Path::new("m")).unwrap();
+        let writer = options.create_at(&dir, Path::new("m")).unwrap();
         drop(dir);
-        writer.add_all(open_path(&tree.0).as_fd(), AddFlags::NONE).unwrap();
+        let writer = writer.add_tree(open_path(&tree.0), AddFlags::NONE).unwrap();
         assert!(!out.0.join("m").exists());
         let (file, report) = writer.finish().unwrap();
         let written = fs::read(out.0.join("m")).unwrap();
@@ -865,8 +1273,8 @@ mod tests {
             io::Error::from_raw_os_error(libc::EEXIST)
         );
         assert_eq!(e.to_string(), message);
-        let mut writer = options.create_at(File::open(dir).unwrap(), Path::new("later")).unwrap();
-        writer.add_all(open_path(&tree.0).as_fd(), AddFlags::NONE).unwrap();
+        let writer = options.create_at(File::open(dir).unwrap(), Path::new("later")).unwrap();
+        let writer = writer.add_tree(open_path(&tree.0), AddFlags::NONE).unwrap();
         fs::write(dir.join("later"), b"mine as well").unwrap();
         let e = writer.finish().unwrap_err();
         assert_eq!(errno(&e), Some(libc::EEXIST));
@@ -876,10 +1284,10 @@ mod tests {
         );
         assert_eq!(e.to_string(), message);
         assert_eq!(fs::read(dir.join("later")).unwrap(), b"mine as well");
-        let mut writer = options
+        let writer = options
             .create_at(File::open(dir).unwrap(), Path::new("dropped"))
             .unwrap();
-        writer.add_all(open_path(&tree.0).as_fd(), AddFlags::NONE).unwrap();
+        let writer = writer.add_tree(open_path(&tree.0), AddFlags::NONE).unwrap();
         drop(writer);
         assert_eq!(names_in(dir), ["dangling", "directory", "file", "later"]);
     }
@@ -1269,6 +1677,165 @@ mod tests {
         assert_eq!(out.flushes, 1);
     }
 
+    /// The signed part of a sorting writer is the manifest up to its last
+    /// file object. end_signed_part() writes it, and hands it to the tap in
+    /// pieces no larger than a record, and the report it gives is the one
+    /// of the manifest. The writer it gives takes signature objects, each
+    /// once, and refuses one whose record would be too large, naming the
+    /// record it would have been. Its finish() writes them and the trailer
+    /// behind the signed part, which a reader hands its tap the same bytes
+    /// of. Without signature objects the manifest is what finish() writes
+    /// alone. A tap that fails ends the writer, and one that would block is
+    /// no error that says to come again. One that is interrupted is asked
+    /// again, as write_all() does.
+    #[test]
+    fn signs_the_signed_part() {
+        let objects: Vec<FileObject> = large_objects()
+            .into_iter()
+            .chain(["a", "b/c"].map(|name| FileObject::new(testing::name(name))))
+            .collect();
+        let writer = || {
+            let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
+            for object in &objects {
+                writer.add_object(object).unwrap();
+            }
+            writer
+        };
+        let (plain, plain_report) = writer().finish().unwrap();
+        let trailer = sequence(&[TRAILER]);
+        let signed_part = &plain[..plain.len() - trailer.len()];
+        let records = 1 + read_whole(&plain).unwrap().objects.len() as u64;
+
+        let mut tap = Counted::default();
+        let (mut signed, report) = writer().end_signed_part(&mut tap).unwrap();
+        assert_eq!(report, plain_report);
+        assert!(tap.data == signed_part);
+        assert!(tap.largest <= MAX_RECORD_SIZE, "{}", tap.largest);
+        let mut first = SignatureObject::new("pkcs7");
+        first.set_data(Some(Sha256::digest(signed_part).as_bytes().to_vec()));
+        let second = SignatureObject::new("openpgp");
+        let mut large = SignatureObject::new("x");
+        large.set_data(Some(vec![0; MAX_RECORD_SIZE]));
+        signed.add_signature(&first).unwrap();
+        signed.add_signature(&first).unwrap();
+        let e = signed.add_signature(&large).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::RecordTooLarge));
+        assert_eq!(e.record_number(), Some(records + 1));
+        signed.add_signature(&second).unwrap();
+        let (out, finished) = signed.finish().unwrap();
+        assert_eq!(finished, report);
+        let mut reader = Reader::open_with_tap(&out[..], Vec::new());
+        let signatures: Vec<SignatureObject> = reader
+            .by_ref()
+            .filter_map(|object| match object.unwrap() {
+                Object::Signature(signature) => Some(signature),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(signatures, [first, second]);
+        assert!(reader.into_parts().1 == signed_part);
+
+        let (signed, _) = writer().end_signed_part(&mut io::sink()).unwrap();
+        assert!(signed.finish().unwrap().0 == plain);
+
+        for kind in [io::ErrorKind::Other, io::ErrorKind::WouldBlock] {
+            let e = writer().end_signed_part(&mut Refusing(kind)).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Callback);
+            assert_eq!(e.io_error().map(io::Error::kind), Some(io::ErrorKind::Other));
+        }
+    }
+
+    /// A step of the signed part that is larger than a record goes to the
+    /// tap in pieces no larger than one: a record a few bytes short of
+    /// MAX_RECORD_SIZE goes out in the same step as a small one, which the
+    /// writer writes in one write. What the tap gets is the signed part all
+    /// the same.
+    #[test]
+    fn hands_over_a_large_step_in_pieces() {
+        let large = |size: usize| {
+            let mut object = FileObject::new(testing::name("b"));
+            object.set_size(Some(size as u64));
+            let contents = crate::ContentsObject::new(crate::ContentsSource::Literal(vec![7; size]));
+            object.put_contents(vec![contents]);
+            object
+        };
+        let record = |object: &FileObject| {
+            let mut writer = crate::Writer::begin(Vec::new(), &RootObject::default()).unwrap();
+            let before = writer.get_ref().len();
+            writer.file(object).map(|()| writer.get_ref().len() - before)
+        };
+        let mut size = MAX_RECORD_SIZE / 4 * 3;
+        while record(&large(size)).is_err() {
+            size -= 3;
+        }
+        let b = large(size);
+        assert!(record(&b).unwrap() > MAX_RECORD_SIZE - 16);
+        let mut writer = ManifestOptions::new().open(Counted::default()).unwrap();
+        for object in [
+            FileObject::new(testing::name("a")),
+            b,
+            FileObject::new(testing::name("c")),
+        ] {
+            writer.add_object(&object).unwrap();
+        }
+        let mut tap = Counted::default();
+        let (signed, _) = writer.end_signed_part(&mut tap).unwrap();
+        let (out, _) = signed.finish().unwrap();
+        assert!(out.largest > MAX_RECORD_SIZE, "{}", out.largest);
+        assert!(tap.largest <= MAX_RECORD_SIZE, "{}", tap.largest);
+        let trailer = sequence(&[TRAILER]);
+        assert!(tap.data == out.data[..out.data.len() - trailer.len()]);
+    }
+
+    /// A writer takes one walk, with adds before and after it, and lists
+    /// them all. The walk that fails is the one add that ends the writer,
+    /// see gives_its_scratch_files_back().
+    #[test]
+    fn walks_one_tree() {
+        let tree = tree("manifest-one-tree");
+        let not_a_directory = File::open("/dev/null").unwrap();
+        let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        writer.add_object(&FileObject::new(testing::name("before"))).unwrap();
+        // A top that is not a directory fails before the walk, and the
+        // error hands the writer back as it was, with what was added.
+        let e = writer.add_tree(not_a_directory.as_fd(), AddFlags::NONE).unwrap_err();
+        assert_eq!(e.error().kind(), ErrorKind::Tree(TreeProblem::NotDirectory));
+        assert_eq!(e.to_string(), e.error().to_string());
+        let (error, writer) = e.into_parts();
+        assert_eq!(error.name(), Some(""));
+        let writer = writer.unwrap();
+        let mut writer = writer.add_tree(open_path(&tree.0), AddFlags::NONE).unwrap();
+        writer.add_object(&FileObject::new(testing::name("zzz"))).unwrap();
+        let (out, report) = writer.finish().unwrap();
+        let (walked, walked_report) = ManifestOptions::new()
+            .generate(Vec::new(), open_path(&tree.0), AddFlags::NONE)
+            .unwrap();
+        let names = |manifest: &[u8]| -> Vec<String> {
+            let whole = read_whole(manifest).unwrap();
+            whole
+                .objects
+                .iter()
+                .map(|object| object.name().as_str().to_owned())
+                .collect()
+        };
+        let mut expected = names(&walked);
+        expected.push("before".into());
+        expected.push("zzz".into());
+        expected.sort();
+        assert_eq!(names(&out), expected);
+        assert_eq!(report.files(), walked_report.files() + 2);
+        // Into an Error, which `?` makes of it, the writer goes.
+        let writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        let error = Error::from(writer.add_tree(not_a_directory.as_fd(), AddFlags::NONE).unwrap_err());
+        assert_eq!(error.kind(), ErrorKind::Tree(TreeProblem::NotDirectory));
+        let writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        let error = writer
+            .add_tree(not_a_directory.as_fd(), AddFlags::NONE)
+            .unwrap_err()
+            .into_error();
+        assert_eq!(error.kind(), ErrorKind::Tree(TreeProblem::NotDirectory));
+    }
+
     /// The features of partitions don't apply to a tree, and nothing is made
     /// for them. The error names the first of them.
     #[test]
@@ -1618,7 +2185,7 @@ mod tests {
         let same = files.remove(same);
         let other = Arc::new(File::open(dir.join(&same)).unwrap());
         writer.walker.pass_over(inode, Arc::clone(&other));
-        writer.add_all(open_path(dir).as_fd(), AddFlags::NONE).unwrap();
+        let writer = writer.add_tree(open_path(dir), AddFlags::NONE).unwrap();
         // What the writer has of that file, next to the test.
         let held = Arc::strong_count(&other) - 1;
         let (_, report) = writer.finish().unwrap();
@@ -1741,13 +2308,13 @@ mod tests {
         let e = writer.add_object(&refused).unwrap_err();
         assert_eq!(
             (e.kind(), e.name()),
-            (ErrorKind::Manifest(crate::Problem::FieldOutOfRange), Some("x"))
+            (ErrorKind::Manifest(Problem::FieldOutOfRange), Some("x"))
         );
         let literal = crate::ContentsObject {
-            original_sha256: Some(crate::Sha256::digest(b"abc")),
+            original_sha256: Some(Sha256::digest(b"abc")),
             ..crate::ContentsObject::new(crate::ContentsSource::Literal(b"xyz".to_vec()))
         };
-        let contents = [(literal, crate::Problem::Contradiction, crate::Field::Literal)];
+        let contents = [(literal, Problem::Contradiction, crate::Field::Literal)];
         for (contents, problem, field) in contents {
             let mut refused = FileObject::new(testing::name("x"));
             refused.set_size(Some(3));
@@ -1832,27 +2399,22 @@ mod tests {
         let mut owned = mode(0o755);
         owned.set_uid(Some(65535));
         let mut large = mode(0o755);
-        large.set_user_xattrs(Some([("large".to_string(), vec![0; crate::MAX_RECORD_SIZE])].into()));
+        large.set_user_xattrs(Some([("large".to_string(), vec![0; MAX_RECORD_SIZE])].into()));
         let refused = [
             (
                 &inode,
                 &unlabeled,
-                crate::Problem::UnlistedFeature,
+                Problem::UnlistedFeature,
                 Some(crate::Field::MTimeNSec),
             ),
-            (
-                &owned,
-                &unlabeled,
-                crate::Problem::FieldOutOfRange,
-                Some(crate::Field::Uid),
-            ),
+            (&owned, &unlabeled, Problem::FieldOutOfRange, Some(crate::Field::Uid)),
             (
                 &mode(0o755),
                 &labeled("a\0b"),
-                crate::Problem::InvalidString,
+                Problem::InvalidString,
                 Some(crate::Field::FsLabel),
             ),
-            (&large, &unlabeled, crate::Problem::RecordTooLarge, None),
+            (&large, &unlabeled, Problem::RecordTooLarge, None),
         ];
         let mut writer = options.open(Vec::new()).unwrap();
         for (inode, file_system, problem, field) in refused {
@@ -1884,12 +2446,12 @@ mod tests {
         let root_record = |out: &[u8]| out.iter().position(|&byte| byte == crate::RECORD_END).unwrap() + 1;
         let mut writer = options.open(Vec::new()).unwrap();
         writer.add_root(&sized(1), &unlabeled).unwrap();
-        let fits = crate::MAX_RECORD_SIZE - (root_record(&writer.finish().unwrap().0) - 1);
+        let fits = MAX_RECORD_SIZE - (root_record(&writer.finish().unwrap().0) - 1);
         let mut writer = options.open(Vec::new()).unwrap();
         let e = writer.add_root(&sized(fits + 1), &unlabeled).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(crate::Problem::RecordTooLarge));
+        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::RecordTooLarge));
         writer.add_root(&sized(fits), &unlabeled).unwrap();
-        assert_eq!(root_record(&writer.finish().unwrap().0), crate::MAX_RECORD_SIZE);
+        assert_eq!(root_record(&writer.finish().unwrap().0), MAX_RECORD_SIZE);
     }
 
     /// A manifest that records the UUID or the volume serial number of its
@@ -2167,8 +2729,8 @@ mod tests {
             .unwrap();
         let mut options = ManifestOptions::new();
         options.sync(true);
-        let mut writer = options.create_at(File::open(&out.0).unwrap(), Path::new("m")).unwrap();
-        writer.add_all(open_path(&tree.0).as_fd(), AddFlags::NONE).unwrap();
+        let writer = options.create_at(File::open(&out.0).unwrap(), Path::new("m")).unwrap();
+        let writer = writer.add_tree(open_path(&tree.0), AddFlags::NONE).unwrap();
         writer.finish().unwrap();
         assert_eq!(fs::read(out.0.join("m")).unwrap(), expected);
         options
@@ -2242,11 +2804,16 @@ mod tests {
             eprintln!("skipping: {} names no directory of a FAT file system", FAT_DIR);
             return;
         };
-        fn fill<W: Write>(writer: &mut ManifestWriter<W>, tree: &Path, large: &[FileObject]) {
-            writer.add_all(open_path(tree).as_fd(), AddFlags::NONE).unwrap();
+        fn fill<W: Write + fmt::Debug>(
+            writer: ManifestWriter<W>,
+            tree: &Path,
+            large: &[FileObject],
+        ) -> ManifestWriter<W, WithTree> {
+            let mut writer = writer.add_tree(open_path(tree), AddFlags::NONE).unwrap();
             for object in large {
                 writer.add_object(object).unwrap();
             }
+            writer
         }
         let fat = Path::new(&dir).join("manifest-on-fat");
         let _ = fs::remove_dir_all(&fat);
@@ -2257,12 +2824,10 @@ mod tests {
         let large = large_objects();
         let mut options = ManifestOptions::new();
         options.sync(true);
-        let mut writer = options.create_at(File::open(&fat).unwrap(), Path::new("m")).unwrap();
-        fill(&mut writer, &tree, &large);
-        writer.finish().unwrap();
-        let mut writer = options.open(Vec::new()).unwrap();
-        fill(&mut writer, &tree, &large);
-        let (streamed, report) = writer.finish().unwrap();
+        let writer = options.create_at(File::open(&fat).unwrap(), Path::new("m")).unwrap();
+        fill(writer, &tree, &large).finish().unwrap();
+        let writer = options.open(Vec::new()).unwrap();
+        let (streamed, report) = fill(writer, &tree, &large).finish().unwrap();
         assert_eq!((report.files(), report.directories()), (42, 3));
         assert_eq!(fs::read(fat.join("m")).unwrap(), streamed);
         assert_eq!(names_in(&fat), ["m", "tree"]);
@@ -2377,7 +2942,7 @@ mod tests {
         // the manifest where that has a name of its own.
         let kept = names_in(&out);
         assert!(kept.iter().any(|name| !name.starts_with(".#uapi16-")), "{:?}", kept);
-        writer.add_all(open_path(&top).as_fd(), AddFlags::NONE).unwrap();
+        let writer = writer.add_tree(open_path(&top), AddFlags::NONE).unwrap();
         let (_, report) = writer.finish().unwrap();
         let whole = read_whole(&fs::read(out.join("m")).unwrap()).unwrap();
         let listed: Vec<&str> = whole
@@ -2499,21 +3064,40 @@ mod tests {
         NameTaken,
         WalkFailed,
         Dropped,
+        /// end_signed_part(), and then finish().
+        Signed,
+        /// end_signed_part() with a tap that fails.
+        TapFailed,
+    }
+
+    /// A tap that takes nothing, and fails with an error of the kind `0`.
+    struct Refusing(io::ErrorKind);
+
+    impl Write for Refusing {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(self.0.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
 
     /// finish() gives the scratch files of its writer back before it closes
-    /// them, which empties them, also where it fails, and so does a
-    /// generate function whose walk fails. A finish() that fails before the
-    /// new file has its name empties it as well. A writer that is dropped
-    /// closes its files as they are. A writer of open(), which has no new
-    /// file, gives its scratch files back as one of create_at() does. It
-    /// keeps them in the temporary directory, where other tests have
-    /// theirs. So the test binary runs this test again in a process of its
-    /// own, whose temporary directory is the directory of the test. The
-    /// test has a handle of its own of each of the files, which keeps the
-    /// file, and so sees what they are left with. The writer of
-    /// generate_at() is nobody's but its own, so another thread takes the
-    /// handles of its files while it walks a tree, and fails the walk then.
+    /// them, which empties them, also where it fails, and so do a generate
+    /// function and an add_tree() whose walk fails, and end_signed_part(),
+    /// before the signature objects come, and where its tap fails. A finish()
+    /// that fails before the new file has its name empties it as well, and so
+    /// do a walk and a tap that fail. A writer that is dropped closes its
+    /// files as they are. A writer of open(), which has no new file, gives its
+    /// scratch files back as one of create_at() does. It keeps them in the
+    /// temporary directory, where other tests have theirs. So the test binary
+    /// runs this test again in a process of its own, whose temporary directory
+    /// is the directory of the test. The test has a handle of its own of each
+    /// of the files, which keeps the file, and so sees what they are left
+    /// with. The writer of generate_at() is nobody's but its own, so another
+    /// thread takes the handles of its files while it walks a tree, and fails
+    /// the walk then.
     #[test]
     fn gives_its_scratch_files_back() {
         /// More hard links than take the table of the hard links to disk.
@@ -2561,8 +3145,11 @@ mod tests {
             (true, End::NameTaken),
             (true, End::WalkFailed),
             (true, End::Dropped),
+            (true, End::Signed),
+            (true, End::TapFailed),
             (false, End::Finished),
             (false, End::WalkFailed),
+            (false, End::Signed),
         ] {
             let options = ManifestOptions::new();
             let mut writer = if created {
@@ -2615,12 +3202,39 @@ mod tests {
                     assert_eq!(manifest.as_ref().map(size), Some(0));
                 }
                 End::WalkFailed => {
-                    // What is no directory is no tree to walk.
+                    // What is no directory is no tree to walk: nothing is
+                    // walked, and the writer comes back with its files as
+                    // they are.
                     let top = File::open("/dev/null").unwrap();
-                    let e = writer.generate(top.as_fd(), AddFlags::NONE).unwrap_err();
-                    assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::NotDirectory));
+                    let e = writer.add_tree(top.as_fd(), AddFlags::NONE).unwrap_err();
+                    assert_eq!(e.error().kind(), ErrorKind::Tree(TreeProblem::NotDirectory));
+                    let writer = e.into_inner().unwrap();
+                    assert_eq!(sizes(), before);
+                    // A walk that begins and fails, at a name that a
+                    // manifest can't hold, ends the writer.
+                    let unwritable = dir.join("unwritable");
+                    fs::create_dir_all(&unwritable).unwrap();
+                    File::create(unwritable.join("a\u{1}b")).unwrap();
+                    let top = File::open(&unwritable).unwrap();
+                    let e = writer.add_tree(top.as_fd(), AddFlags::NONE).unwrap_err();
+                    assert_eq!(e.error().kind(), ErrorKind::Tree(TreeProblem::UnwritableName));
+                    assert!(e.into_inner().is_none());
+                    assert!(manifest.as_ref().is_none_or(|manifest| size(manifest) == 0));
                 }
                 End::Dropped => drop(writer),
+                End::Signed => {
+                    let (signed, _) = writer.end_signed_part(&mut io::sink()).unwrap();
+                    assert!(sizes().iter().all(|&size| size == 0), "{:?}: {:?}", case, sizes());
+                    // The new file has the signed part, and gets the rest.
+                    assert!(manifest.as_ref().is_none_or(|manifest| size(manifest) > 0));
+                    drop(signed.finish().unwrap());
+                    assert!(manifest.as_ref().is_none_or(|manifest| size(manifest) > 0));
+                }
+                End::TapFailed => {
+                    let e = writer.end_signed_part(&mut Refusing(io::ErrorKind::Other)).unwrap_err();
+                    assert_eq!(e.kind(), ErrorKind::Callback);
+                    assert_eq!(manifest.as_ref().map(size), Some(0));
+                }
             }
             if end == End::Dropped {
                 assert_eq!(sizes(), before);
@@ -2695,6 +3309,9 @@ mod tests {
         fn send_sync_static<T: Send + Sync + 'static>() {}
         send::<ManifestWriter<File>>();
         send::<ManifestWriter<Vec<u8>>>();
+        send::<ManifestWriter<File, WithTree>>();
+        send::<SignedManifestWriter<File>>();
+        send::<AddTreeError<File>>();
         send_sync::<ManifestOptions>();
         send_sync::<ManifestReport>();
         send_sync::<AddFlags>();

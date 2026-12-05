@@ -644,13 +644,22 @@ impl Walker {
         Ok(())
     }
 
-    /// Begins `task` with the directory of the descriptor it was given,
-    /// `top`, which is the root.
-    fn start<'a>(&mut self, task: &mut Task<'a>, top: BorrowedFd<'a>) -> Result<Next<'a>, Error> {
+    /// The entry of `top`, which a walk starts at: a directory. Reading it
+    /// reads nothing else of the tree. ManifestWriter::add_tree() asks this
+    /// before the walk, which ends its writer where it fails, so that a
+    /// `top` no walk can start at gives the writer back as it was.
+    pub(crate) fn top_entry(top: BorrowedFd<'_>) -> Result<Entry<'_>, Error> {
         let entry = Entry::of(top).map_err(|failure| failure.into_error(Name::ROOT))?;
         if entry.status().file_type != FileType::Directory {
             return Err(Walker::not_directory());
         }
+        Ok(entry)
+    }
+
+    /// Begins `task` with the directory of the descriptor it was given,
+    /// `top`, which is the root.
+    fn start<'a>(&mut self, task: &mut Task<'a>, top: BorrowedFd<'a>) -> Result<Next<'a>, Error> {
+        let entry = Walker::top_entry(top)?;
         let then = task.walk_into(&entry);
         let reading = self.reading(entry, None, NameBuf::default(), then, task.flags)?;
         Ok(Next::Read(reading.expect("a walk leaves out no root")))
@@ -1194,6 +1203,7 @@ mod tests {
             let mut text = String::new();
             loop {
                 if let ControlFlow::Break(totals) = writing.step(u64::MAX, &mut text)? {
+                    writing.take_encoder().unwrap().finish(&mut text)?;
                     return Ok((read_whole(text.as_bytes()).unwrap(), totals, omitted));
                 }
             }

@@ -426,8 +426,15 @@ int main(int argc, char *argv[]) {
 
         /* The reader reads its descriptor once, so the manifest can come
          * through a pipe. It borrows the descriptor and never closes it.
-         * This reads and checks the root. */
-        r = uapi16_reader_open(STDIN_FILENO, &reader, &error);
+         * Making it reads nothing: the first read reads and checks the
+         * root. */
+        r = uapi16_reader_open(STDIN_FILENO, NULL, NULL, &reader, &error);
+        if (r >= 0)
+                r = uapi16_reader_next(reader, &o, &error);
+        if (r >= 0 && r != UAPI16_READ_ROOT) {
+                fprintf(stderr, "the manifest does not start with its root\n");
+                return 1;
+        }
         /* Two checks are the caller's. The loop below relies on the order,
          * so the manifest has to declare it. And the manifest may be used
          * now. */

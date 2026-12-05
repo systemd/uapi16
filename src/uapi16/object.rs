@@ -2636,7 +2636,11 @@ impl FileObject {
     ///     "\x1e{\"name\":\"e\",\"size\":0}\n",
     ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
     /// );
-    /// let mut reader = Reader::open(manifest.as_bytes())?;
+    /// let mut reader = Reader::open(manifest.as_bytes());
+    /// // The root file object comes first.
+    /// let Some(Object::Root(_)) = reader.next().transpose()? else {
+    ///     panic!("no root file object");
+    /// };
     /// let Some(Object::File(read)) = reader.next().transpose()? else {
     ///     panic!("no file object");
     /// };

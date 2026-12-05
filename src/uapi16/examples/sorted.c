@@ -200,7 +200,7 @@ int main(int argc, char *argv[]) {
         /* This writes the root, which says nothing here. The writer borrows
          * standard output until it is freed, and never closes it. */
         if (r >= 0)
-                r = uapi16_writer_begin(options, STDOUT_FILENO, NULL,
+                r = uapi16_writer_begin(options, STDOUT_FILENO, NULL, NULL, NULL,
                                         &writer, &error);
         if (r >= 0) {
                 r = build(writer, source_fd, "", &error);

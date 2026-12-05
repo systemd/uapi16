@@ -121,10 +121,11 @@ pub(crate) struct ContentsData {
 
 impl<'a> Subject<'a> {
     /// The file object `object` of the record with the number
-    /// `record_number`.
-    pub(crate) fn new(object: &'a FileObject, record_number: u64) -> Subject<'a> {
+    /// `record_number`, or of a record whose number is not known, as one
+    /// of a writer behind a signed part that it did not write.
+    pub(crate) fn new(object: &'a FileObject, record_number: impl Into<Option<u64>>) -> Subject<'a> {
         Subject {
-            record_number: Some(record_number),
+            record_number: record_number.into(),
             name: (!object.name().is_root()).then_some(object.name().as_str()),
         }
     }

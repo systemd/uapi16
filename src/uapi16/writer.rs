@@ -62,8 +62,11 @@ enum Stage {
 /// [`Writer`]: crate::Writer
 #[derive(Debug)]
 pub(crate) struct Encoder {
-    /// The number of the record that is appended next.
-    pub(crate) next_record: u64,
+    /// The number of the record that is appended next, or None for an
+    /// encoder that starts behind a signed part it did not put together,
+    /// see [`Encoder::behind_signed_part`]: it does not know how many
+    /// records that has, and its errors name no record.
+    pub(crate) next_record: Option<u64>,
     stage: Stage,
     /// The check of the file objects so far, which the next one is checked
     /// against.
@@ -110,7 +113,7 @@ impl Encoder {
     /// `root` first.
     pub(crate) fn start(root: &RootObject) -> Result<Encoder, Error> {
         let mut encoder = Encoder {
-            next_record: ROOT_RECORD,
+            next_record: Some(ROOT_RECORD),
             stage: Stage::Files,
             sequence_check: SequenceCheck::new(root.recorded_features(), root.order),
             record: Vec::new(),
@@ -123,8 +126,30 @@ impl Encoder {
             .and_then(|()| root.check())
             .and_then(|()| encoder.sequence_check.check_root_fields(root))
             .map_err(|e| e.in_record(ROOT_RECORD))?;
-        encoder.next_record += 1;
+        encoder.advance();
         Ok(encoder)
+    }
+
+    /// An encoder that starts behind the signed part of a manifest that it
+    /// did not put together, which ends with the last file object: it puts
+    /// together signature objects and the trailer object, and refuses a
+    /// file object as one after a signature object. It knows neither the
+    /// features nor the order of the manifest, which no object it puts
+    /// together depends on.
+    pub(crate) fn behind_signed_part() -> Encoder {
+        Encoder {
+            next_record: None,
+            stage: Stage::Signatures,
+            sequence_check: SequenceCheck::new(Features::DEFAULT, None),
+            record: Vec::new(),
+        }
+    }
+
+    /// Counts the record that was put together, where the encoder counts.
+    fn advance(&mut self) {
+        if let Some(next_record) = &mut self.next_record {
+            *next_record += 1;
+        }
     }
 
     /// Puts together the record of the file object `file`.
@@ -165,7 +190,7 @@ impl Encoder {
                 e.named(file.name().as_str())
             });
         }
-        self.next_record += 1;
+        self.advance();
         Ok(())
     }
 
@@ -176,18 +201,19 @@ impl Encoder {
             return Err(Error::data_after_trailer(record_number));
         }
         self.write_record(signature)
-            .and_then(|()| {
-                Field::Mechanism.check_string(
+            .and_then(|()| match record_number {
+                Some(record_number) => Field::Mechanism.check_string(
                     &signature.mechanism,
                     format_args!("manifest signature object {}", record_number),
-                )
+                ),
+                None => Field::Mechanism.check_string(&signature.mechanism, "signature object"),
             })
             .map_err(|e| {
                 self.clear_record();
                 e.in_record(record_number)
             })?;
         self.stage = Stage::Signatures;
-        self.next_record += 1;
+        self.advance();
         Ok(())
     }
 
@@ -199,7 +225,7 @@ impl Encoder {
         }
         self.write_record(&Trailer).map_err(|e| e.in_record(record_number))?;
         self.stage = Stage::Done;
-        self.next_record += 1;
+        self.advance();
         Ok(())
     }
 

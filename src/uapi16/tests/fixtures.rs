@@ -21,14 +21,14 @@ struct Manifest {
 impl Manifest {
     /// Reads the manifest `bytes` to its end.
     fn read(bytes: &[u8]) -> Result<Manifest, Error> {
-        let mut reader = Reader::open(bytes)?;
         let mut manifest = Manifest {
-            root: reader.root().clone(),
+            root: RootObject::default(),
             files: Vec::new(),
             signatures: Vec::new(),
         };
-        for object in &mut reader {
+        for object in Reader::open(bytes) {
             match object? {
+                Object::Root(root) => manifest.root = *root,
                 Object::File(file) => manifest.files.push(*file),
                 Object::Signature(signature) => manifest.signatures.push(signature),
                 other => panic!("{:?} is neither a file object nor a signature", other),
