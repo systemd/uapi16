@@ -28,11 +28,6 @@
 //!   hands over `n_contents` objects at once, is the same with `n_contents`
 //!   pointers in a row, unless that count is 0 or more than anything in
 //!   memory holds. The caller uses an object no more once a call took it.
-//! - A set of features is NULL, or aligned as a uint64_t and valid for the
-//!   read of its size, which is its first 8 bytes. Where that is a size a
-//!   set can have, the set is valid for the read of as many bytes, and for
-//!   the write of them where the call changes or fills it. Nothing else
-//!   changes them during the call.
 //! - A list of features, the `features` of
 //!   uapi16_manifest_options_set_features() and of the calls like it, is
 //!   NULL, or aligned as a uapi16_feature_t and valid for the read of
@@ -52,28 +47,24 @@
 //! - A descriptor that is not negative is open and stays open during the
 //!   call. One that an object keeps stays open until the object is freed.
 //!
-//! Everything else is checked before it is used: an object, a set, a
-//! string, bytes, an object handed over or a `ret_` argument that is NULL,
+//! Everything else is checked before it is used: an object, a string,
+//! bytes, a list, an object handed over or a `ret_` argument that is NULL,
 //! a `reterr_error` that points to anything but NULL, a descriptor that is
-//! negative, the size of a set or of a source, a flag, a bit or a number
+//! negative, the size of a source, a feature, a flag, a bit or a number
 //! that nothing here knows, a name of a file object that is not UTF-8 or
 //! that is none for another reason, a name of a new file that names none,
-//! and an object that is handed over twice at once. One number is not held
-//! to what the library knows: uapi16_features_add() and
-//! uapi16_features_remove() take any number that the set of the caller has
-//! room for, and a call that takes the set checks its features. The
-//! pointers are turned into references, borrowed descriptors, strings and
-//! slices where a function begins, a string, bytes and a list of features
-//! where a call reads them, in [`Descriptor`], [`Text`], [`Bytes`],
-//! [`FeatureList`], [`Place`], [`Refill`], [`Handover`], [`Handovers`],
-//! [`ErrorPlace`] and [`Object`], and
-//! everything after that is safe code. The exceptions are [`Lent`], which
-//! holds a descriptor that a caller lends to an object, [`SetWords`],
-//! [`SetWordsMut`] and [`SourcePlace`], which read and write a set of
-//! features and a source of a caller a part at a time, since either can be
-//! shorter or longer than the library's, and two types that have nothing
-//! of a caller: [`ForkCheck`], which maps the page that tells a child of a
-//! fork(), and [`OnceBox`], which keeps what is made once.
+//! and an object that is handed over twice at once. The pointers are
+//! turned into references, borrowed descriptors, strings and slices where
+//! a function begins, a string, bytes and a list of features where a call
+//! reads them, in [`Descriptor`], [`Text`], [`Bytes`], [`FeatureList`],
+//! [`Place`], [`Refill`], [`Handover`], [`Handovers`], [`ErrorPlace`] and
+//! [`Object`], and everything after that is safe code. The exceptions are
+//! [`Lent`], which holds a descriptor that a caller lends to an object,
+//! [`SourcePlace`], which writes a source of a caller a part at a time,
+//! since it can be shorter or longer than the library's, and two types
+//! that have nothing of a caller: [`ForkCheck`], which maps the page that
+//! tells a child of a fork(), and [`OnceBox`], which keeps what is made
+//! once.
 //!
 //! A panic does not unwind into C: a function with the C ABI aborts the
 //! process instead. So does an allocation that fails.
@@ -121,9 +112,10 @@ use lend::{Descriptor, Lent};
 
 /// A feature of a manifest: what its file objects record. The features
 /// are those of the specification, which spells them in lower case with
-/// dashes: UAPI16_FEATURE_USER_XATTR is user-xattr. A feature is a number,
-/// and a set of features is a uapi16_features_t. Later versions add
-/// features after the last one.
+/// dashes: UAPI16_FEATURE_USER_XATTR is user-xattr. A feature is a number.
+/// Later versions add features after the last one, with the next numbers,
+/// and never renumber one: a number keeps its feature. A call takes one
+/// feature, or a list of them, and says whether an object has one.
 ///
 /// The features of partitions, UAPI16_FEATURE_GPT_LABEL to
 /// UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM, don't apply to a tree of
@@ -336,13 +328,13 @@ enum uapi16_error_kind_t {
     UAPI16_ERROR_NOT_DIRECTORY = 7,
     /// A feature that was asked for can't be read here. EOPNOTSUPP.
     UAPI16_ERROR_UNSUPPORTED = 8,
-    /// The call is not a valid one. EINVAL for a NULL object, set or
-    /// string, no place for an object other than a report and a name that
-    /// is none. EBADF for a negative descriptor. EOPNOTSUPP for a flag that
-    /// this library doesn't know and a later one may, which is checked
-    /// after those. ECHILD in a child of fork(). EINVAL for options with a
-    /// feature of partitions, which a call that makes a manifest writer
-    /// checks after the process.
+    /// The call is not a valid one. EINVAL for a NULL object or string, no
+    /// place for an object other than a report and a name that is none.
+    /// EBADF for a negative descriptor. EOPNOTSUPP for a flag that this
+    /// library doesn't know and a later one may, which is checked after
+    /// those. ECHILD in a child of fork(). EINVAL for options with a feature
+    /// of partitions, which a call that makes a manifest writer checks after
+    /// the process.
     UAPI16_ERROR_INVALID_ARGUMENT = 9,
     /// A directory is one of the directories it is in, because a mount
     /// shows it again. ELOOP.
@@ -1033,44 +1025,6 @@ struct uapi16_source_t {
     data_sha256: uapi16_sha256_digest_t,
 }
 
-// A word more is a line more in UAPI16_FEATURES_SET(), which is written by
-// hand in cbindgen.toml. A test holds the two together.
-/// The number of 64-bit words of a uapi16_features_t, each with room for 64
-/// features.
-#[allow(unreachable_pub)]
-pub const UAPI16_FEATURES_WORDS: usize = 2;
-/// The first size of a uapi16_features_t in bytes, which every library
-/// takes.
-#[allow(unreachable_pub)]
-pub const UAPI16_FEATURES_SIZE_VER0: usize = 24;
-/// The largest size of a uapi16_features_t in bytes.
-#[allow(unreachable_pub)]
-pub const UAPI16_FEATURES_SIZE_MAX: usize = 4096;
-
-/// A set of features that a program owns. UAPI16_FEATURES_EMPTY and
-/// UAPI16_FEATURES_SET() make one.
-#[repr(C)]
-struct uapi16_features_t {
-    /// sizeof(uapi16_features_t), in bytes.
-    size: u64,
-    /// The features: feature f is bit (f - 1) % 64 of word (f - 1) / 64.
-    words: [u64; UAPI16_FEATURES_WORDS],
-}
-
-// A set is its size and its words, each a uint64_t, with nothing between
-// them, which is how capi.rs reads the set of a caller. The first size is
-// that of the set this library has, and the largest one is a size a set
-// can have.
-const _: () = {
-    assert!(mem::offset_of!(uapi16_features_t, size) == 0);
-    assert!(mem::offset_of!(uapi16_features_t, words) == size_of::<u64>());
-    assert!(size_of::<uapi16_features_t>() == size_of::<u64>() * (1 + UAPI16_FEATURES_WORDS));
-    assert!(size_of::<uapi16_features_t>() == UAPI16_FEATURES_SIZE_VER0);
-    assert!(align_of::<uapi16_features_t>() == align_of::<u64>());
-    assert!(UAPI16_FEATURES_SIZE_MAX >= UAPI16_FEATURES_SIZE_VER0);
-    assert!(UAPI16_FEATURES_SIZE_MAX % size_of::<u64>() == 0);
-};
-
 // This is for C, and Rust has it in GptPartition, which the assertion
 // below holds it to. rustc 1.85 doesn't count that as a use.
 /// The longest label of a partition, in UTF-16 units.
@@ -1548,16 +1502,13 @@ impl uapi16_feature_t {
 // - The match of uapi16_feature_t::rust() gives an enumerator the feature
 //   of Rust of its name. It has every enumerator, so one that is added
 //   does not build until it is there.
-// - Entry i of the table has the number i + 1, and the feature the match
-//   gives it is the bit i and no other. All of them together are every
-//   feature of Rust.
-// So the numbers of the table have no gap, each of its enumerators has
-// the number of the feature of its name, and C has every feature Rust
-// has. A set of C has the bit of a feature where the set of Rust has it,
-// and room for every feature. The plain enum C has for a feature is as
-// wide as the number capi.rs takes for one. None of that builds otherwise.
+// - Entry i of the table has the number i + 1, and no two entries have
+//   the same feature of Rust. All of them together are every feature of
+//   Rust.
+// So the numbers of the table have no gap, and C has every feature Rust
+// has, each once. The plain enum C has for a feature is as wide as the
+// number capi.rs takes for one. None of that builds otherwise.
 const _: () = {
-    assert!(uapi16_feature_t::ALL.len() <= UAPI16_FEATURES_WORDS * u64::BITS as usize);
     assert!(uapi16_feature_t::UAPI16_FEATURE_NONE as u64 == 0);
     assert!(uapi16_feature_t::UAPI16_FEATURE_NONE.rust().is_none());
     let mut all = Features::NONE;
@@ -1569,16 +1520,7 @@ const _: () = {
             Some(rust) => rust,
             None => panic!("an enumerator of the table is no feature"),
         };
-        let mut word = 0;
-        while word < UAPI16_FEATURES_WORDS {
-            let bit = if word == next / u64::BITS as usize {
-                1 << (next % u64::BITS as usize)
-            } else {
-                0
-            };
-            assert!(rust.word(word) == bit);
-            word += 1;
-        }
+        assert!(!all.contains(rust), "two enumerators of the table are one feature");
         all = all.union(rust);
         next += 1;
     }
@@ -2700,205 +2642,6 @@ impl<'a> FeatureList<'a> {
     }
 }
 
-/// Where the bit of a feature is in a set: the feature with the number f
-/// has bit (f - 1) % 64 of word (f - 1) / 64.
-#[derive(Clone, Copy, Debug)]
-struct FeatureBit {
-    /// The word the bit is in, counted from 0.
-    word: usize,
-    /// The bit, in that word.
-    mask: u64,
-}
-
-impl FeatureBit {
-    /// The bit of the feature with the number `feature`. None for
-    /// UAPI16_FEATURE_NONE, which has none.
-    fn of(feature: FeatureNumber) -> Option<FeatureBit> {
-        let bit = feature.checked_sub(1)?;
-        Some(FeatureBit {
-            word: (bit / u64::BITS) as usize,
-            mask: 1 << (bit % u64::BITS),
-        })
-    }
-}
-
-/// The words of a set of features of a caller, to read: where they are and
-/// how many the set has by its size. A set of a caller is as long as its
-/// header says, which can be shorter or longer than the uapi16_features_t
-/// of this library. So no reference to one is ever made: its size and its
-/// words are read through the pointer of the caller, one at a time.
-#[derive(Clone, Copy, Debug)]
-struct SetWords<'a> {
-    first: *const u64,
-    count: usize,
-    set: PhantomData<&'a u64>,
-}
-
-impl<'a> SetWords<'a> {
-    /// The bytes of a word of a set, and of its size.
-    const WORD_SIZE: u64 = size_of::<u64>() as u64;
-
-    /// How many words a set of `size` bytes has. A size above the largest
-    /// one is too large, and a size below the first one or that is no
-    /// multiple of a word is none, in the order clone3() checks its size.
-    fn count_of(size: u64) -> Result<usize, uapi16_error> {
-        if size > UAPI16_FEATURES_SIZE_MAX as u64 {
-            return Err(uapi16_error::too_large());
-        }
-        if size < UAPI16_FEATURES_SIZE_VER0 as u64 || size % SetWords::WORD_SIZE != 0 {
-            return Err(uapi16_error::misuse());
-        }
-        // The size itself is the first word of these.
-        Ok((size / SetWords::WORD_SIZE) as usize - 1)
-    }
-
-    /// The set `features` of a caller, with the words its size says. NULL is
-    /// no set, and neither is one with a size no set has.
-    ///
-    /// # Safety
-    ///
-    /// `features` is NULL, or aligned as a `u64` and valid for the read of the
-    /// size of a set. Where that is a size a set can have, `features` is valid
-    /// for the read of as many bytes. Nothing writes them for `'a` but a call
-    /// that changes this very set through a [`SetWordsMut`].
-    unsafe fn new(features: *const uapi16_features_t) -> Result<SetWords<'a>, uapi16_error> {
-        if features.is_null() {
-            return Err(uapi16_error::misuse());
-        }
-        let size = features.cast::<u64>();
-        // SAFETY: `features` is not NULL, so its size can be read, as the
-        // caller says.
-        let count = SetWords::count_of(unsafe { size.read() })?;
-        Ok(SetWords {
-            // SAFETY: the size is one a set can have, so the set has words
-            // after it, as the caller says.
-            first: unsafe { size.add(1) },
-            count,
-            set: PhantomData,
-        })
-    }
-
-    /// Word `index` of the set. A word the set does not have counts as 0.
-    fn word(self, index: usize) -> u64 {
-        if index >= self.count {
-            return 0;
-        }
-        // SAFETY: the set has the word, so it can be read, as whoever made
-        // this said.
-        unsafe { self.first.add(index).read() }
-    }
-
-    /// Whether the set has the feature with the number `feature`.
-    fn has(self, feature: FeatureNumber) -> bool {
-        FeatureBit::of(feature).is_some_and(|bit| self.word(bit.word) & bit.mask != 0)
-    }
-
-    /// The lowest feature of the set above `after`, or UAPI16_FEATURE_NONE
-    /// where it has none. It starts at the word of that feature and reads
-    /// every word after it once at most, so a walk over a set with this
-    /// reads each of its words about once.
-    fn next(self, after: FeatureNumber) -> FeatureNumber {
-        // The feature after `after` has the bit with the number `after`.
-        let mut index = (after / u64::BITS) as usize;
-        let mut word = self.word(index) & (u64::MAX << (after % u64::BITS));
-        while index < self.count {
-            if word != 0 {
-                return index as FeatureNumber * u64::BITS + word.trailing_zeros() + 1;
-            }
-            index += 1;
-            word = self.word(index);
-        }
-        uapi16_feature_t::UAPI16_FEATURE_NONE as FeatureNumber
-    }
-
-    /// Whether the set and `other` have the same features, whatever their
-    /// sizes are.
-    fn equals(self, other: SetWords<'_>) -> bool {
-        (0..self.count.max(other.count)).all(|index| self.word(index) == other.word(index))
-    }
-}
-
-/// The words of a set of features of a caller that a call changes or
-/// fills. The size of the set is read and never written.
-#[derive(Debug)]
-struct SetWordsMut<'a> {
-    first: *mut u64,
-    count: usize,
-    set: PhantomData<&'a mut u64>,
-}
-
-impl<'a> SetWordsMut<'a> {
-    /// The set `features` of a caller, as [`SetWords::new`] takes one.
-    ///
-    /// # Safety
-    ///
-    /// What [`SetWords::new`] asks, and `features` is valid for the write of
-    /// the bytes it is valid for the read of. Nothing else reads or writes
-    /// them for `'a` but a [`SetWords`] of this very set that this one is
-    /// combined with.
-    unsafe fn new(features: *mut uapi16_features_t) -> Result<SetWordsMut<'a>, uapi16_error> {
-        // SAFETY: `features` is what SetWords::new() takes, as the caller
-        // says.
-        let words = unsafe { SetWords::new(features) }?;
-        Ok(SetWordsMut {
-            // SAFETY: the set has words after its size, as above. The
-            // pointer comes from `features`, which can be written through.
-            first: unsafe { features.cast::<u64>().add(1) },
-            count: words.count,
-            set: PhantomData,
-        })
-    }
-
-    /// The words, to read.
-    fn words(&self) -> SetWords<'_> {
-        SetWords {
-            first: self.first,
-            count: self.count,
-            set: PhantomData,
-        }
-    }
-
-    /// Makes word `index` of the set `word`. The set has that word.
-    fn put(&mut self, index: usize, word: u64) {
-        assert!(index < self.count);
-        // SAFETY: the set has the word, so it can be written, as whoever
-        // made this said.
-        unsafe { self.first.add(index).write(word) };
-    }
-
-    /// Adds the feature with the number `feature` to the set where `has`
-    /// says so, and takes it out where not. UAPI16_FEATURE_NONE is no
-    /// feature, and neither is a number the set has no room for.
-    fn change(&mut self, feature: FeatureNumber, has: bool) -> Result<(), uapi16_error> {
-        let bit = FeatureBit::of(feature).filter(|bit| bit.word < self.count);
-        let bit = bit.ok_or_else(uapi16_error::misuse)?;
-        let word = self.words().word(bit.word);
-        self.put(bit.word, if has { word | bit.mask } else { word & !bit.mask });
-        Ok(())
-    }
-
-    /// Makes every word of the set what `combine` makes of it and of the
-    /// same word of `other`. The set keeps its size: a word `other` does
-    /// not have counts as 0, and what `other` has past the words of this
-    /// set is dropped. `other` can be this set itself.
-    fn combine(&mut self, other: SetWords<'_>, combine: impl Fn(u64, u64) -> u64) {
-        for index in 0..self.count {
-            let word = combine(self.words().word(index), other.word(index));
-            self.put(index, word);
-        }
-    }
-
-    /// Fills the set with `features`, as copy_struct_to_user() fills a
-    /// struct of its caller: the words both have are copied, the words the
-    /// set has past them are cleared, and what the set has no room for is
-    /// dropped.
-    fn fill(&mut self, features: Features) {
-        for index in 0..self.count {
-            self.put(index, features.word(index));
-        }
-    }
-}
-
 /// Where a call stores a value, as a caller passes it in one of its `ret_`
 /// arguments: NULL, or a place for the value.
 #[derive(Debug)]
@@ -3590,9 +3333,6 @@ impl uapi16_error {
     /// The errno of a getter of what its object does not have: a field of
     /// a file object, and the record of an error that is about none.
     const NO_DATA: c_int = libc::ENODATA;
-    /// The errno of a set of features that is larger than a set can be, or
-    /// that has features in words this library does not have.
-    const TOO_LARGE: c_int = libc::E2BIG;
 }
 
 impl uapi16_error {
@@ -3644,17 +3384,6 @@ impl uapi16_error {
         uapi16_error::refused(
             libc::EOPNOTSUPP,
             c"the call has a feature, an order, a validity state, a flag or a bit that this library does not know, and a later one may",
-        )
-    }
-
-    /// The error of a call with a set of features that is larger than a
-    /// set can be, or that has features in words this library does not
-    /// have. Such a call takes no `reterr_error`, so only its errno gets to a
-    /// caller.
-    fn too_large() -> uapi16_error {
-        uapi16_error::refused(
-            uapi16_error::TOO_LARGE,
-            c"a set of features is larger than this library takes, and has more than zeros past that",
         )
     }
 
@@ -9012,93 +8741,6 @@ unsafe extern "C" fn uapi16_name_compare(name: *const c_char, other: *const c_ch
     uapi16_name_order_t::of(NamePair::new(&name, &other).ordering()) as c_int
 }
 
-/// Adds the feature `feature` to the set `features`.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_features_add(features: *mut uapi16_features_t, feature: FeatureNumber) -> c_int {
-    // SAFETY: by the rules of the caller `features` is NULL or a set that
-    // nothing else uses during the call.
-    let set = unsafe { SetWordsMut::new(features) };
-    ErrorPlace::NONE.returned(set.and_then(|mut set| set.change(feature, true)))
-}
-
-/// Takes the feature `feature` out of the set `features`.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_features_remove(features: *mut uapi16_features_t, feature: FeatureNumber) -> c_int {
-    // SAFETY: by the rules of the caller `features` is NULL or a set that
-    // nothing else uses during the call.
-    let set = unsafe { SetWordsMut::new(features) };
-    ErrorPlace::NONE.returned(set.and_then(|mut set| set.change(feature, false)))
-}
-
-/// Whether the feature `feature` is in the set `features`. false for NULL.
-#[no_mangle]
-unsafe extern "C" fn uapi16_features_has(features: *const uapi16_features_t, feature: FeatureNumber) -> bool {
-    // SAFETY: by the rules of the caller `features` is NULL or a set that does
-    // not change during the call.
-    let set = unsafe { SetWords::new(features) };
-    set.is_ok_and(|set| set.has(feature))
-}
-
-/// The lowest feature of the set `features` above `after`. UAPI16_FEATURE_NONE
-/// as `after` gives the first one, and UAPI16_FEATURE_NONE comes back after
-/// the last one, and for NULL.
-#[no_mangle]
-unsafe extern "C" fn uapi16_features_next(features: *const uapi16_features_t, after: FeatureNumber) -> FeatureNumber {
-    // SAFETY: by the rules of the caller `features` is NULL or a set that does
-    // not change during the call.
-    let set = unsafe { SetWords::new(features) };
-    set.map_or(uapi16_feature_t::UAPI16_FEATURE_NONE as FeatureNumber, |set| {
-        set.next(after)
-    })
-}
-
-/// Adds the features of the set `other` to the set `features`.
-#[no_mangle]
-unsafe extern "C" fn uapi16_features_union(features: *mut uapi16_features_t, other: *const uapi16_features_t) {
-    // SAFETY: by the rules of the caller each of the two is NULL or a set,
-    // `features` is one that nothing else uses during the call and `other`
-    // does not change during it but through `features`, which it can be.
-    let (set, other) = unsafe { (SetWordsMut::new(features), SetWords::new(other)) };
-    if let (Ok(mut set), Ok(other)) = (set, other) {
-        set.combine(other, |own, theirs| own | theirs);
-    }
-}
-
-/// Keeps the features of the set `features` that the set `other` has as well.
-#[no_mangle]
-unsafe extern "C" fn uapi16_features_intersect(features: *mut uapi16_features_t, other: *const uapi16_features_t) {
-    // SAFETY: as in uapi16_features_union().
-    let (set, other) = unsafe { (SetWordsMut::new(features), SetWords::new(other)) };
-    if let (Ok(mut set), Ok(other)) = (set, other) {
-        set.combine(other, |own, theirs| own & theirs);
-    }
-}
-
-/// Takes the features of the set `other` out of the set `features`.
-#[no_mangle]
-unsafe extern "C" fn uapi16_features_subtract(features: *mut uapi16_features_t, other: *const uapi16_features_t) {
-    // SAFETY: as in uapi16_features_union().
-    let (set, other) = unsafe { (SetWordsMut::new(features), SetWords::new(other)) };
-    if let (Ok(mut set), Ok(other)) = (set, other) {
-        set.combine(other, |own, theirs| own & !theirs);
-    }
-}
-
-/// Whether the sets `features` and `other` have the same features. false for
-/// NULL.
-#[no_mangle]
-unsafe extern "C" fn uapi16_features_equal(
-    features: *const uapi16_features_t,
-    other: *const uapi16_features_t,
-) -> bool {
-    // SAFETY: by the rules of the caller each of the two is NULL or a set
-    // that does not change during the call.
-    let (features, other) = unsafe { (SetWords::new(features), SetWords::new(other)) };
-    matches!((features, other), (Ok(features), Ok(other)) if features.equals(other))
-}
-
 /// The name the specification has for the feature `feature`, such as
 /// "user-xattr" for UAPI16_FEATURE_USER_XATTR. NULL for a number that is not
 /// one feature of this library. The string is a constant of the library.
@@ -9145,27 +8787,6 @@ extern "C" fn uapi16_feature_next(after: FeatureNumber) -> FeatureNumber {
 #[no_mangle]
 extern "C" fn uapi16_feature_is_default(feature: FeatureNumber) -> bool {
     uapi16_feature_t::rust_of(feature).is_some_and(|feature| Features::DEFAULT.contains(feature))
-}
-
-/// Stores the default features in `ret_features`: those of a manifest that
-/// lists none, and those of new options.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_features_default(ret_features: *mut uapi16_features_t) -> c_int {
-    // SAFETY: by the rules of the caller `ret_features` is NULL or a set that
-    // nothing else uses during the call.
-    let ret_features = unsafe { SetWordsMut::new(ret_features) };
-    ErrorPlace::NONE.returned(ret_features.map(|mut ret_features| ret_features.fill(Features::DEFAULT)))
-}
-
-/// Stores every feature this library has in `ret_features`.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_features_known(ret_features: *mut uapi16_features_t) -> c_int {
-    // SAFETY: by the rules of the caller `ret_features` is NULL or a set that
-    // nothing else uses during the call.
-    let ret_features = unsafe { SetWordsMut::new(ret_features) };
-    ErrorPlace::NONE.returned(ret_features.map(|mut ret_features| ret_features.fill(Features::ALL)))
 }
 
 /// What kind of error this is. 0 for NULL.
@@ -9411,90 +9032,6 @@ mod tests {
             .into_iter()
             .filter(|c| c.rust().is_some_and(|rust| features.contains(rust)));
         held.map(|c| c as FeatureNumber).collect()
-    }
-
-    /// A set of features as a program in C has one: its size, and after it
-    /// its words. It is as long as the test makes it and no longer, so that
-    /// Miri finds a call that reads or writes past it.
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    struct CallerSet(Vec<u64>);
-
-    impl CallerSet {
-        /// How many bits a word has.
-        const BITS: usize = u64::BITS as usize;
-        /// How many words the largest set has.
-        const WORDS_MAX: usize = UAPI16_FEATURES_SIZE_MAX / size_of::<u64>() - 1;
-
-        /// A set of `words` words with the features `features`, with the
-        /// size a header with as many words gives it.
-        fn of(words: usize, features: &[FeatureNumber]) -> CallerSet {
-            let mut set = vec![0; 1 + words];
-            set[0] = (size_of::<u64>() * (1 + words)) as u64;
-            for feature in features {
-                let bit = *feature as usize - 1;
-                set[1 + bit / CallerSet::BITS] |= 1 << (bit % CallerSet::BITS);
-            }
-            CallerSet(set)
-        }
-
-        /// A set with the size `size`, which no set has, and nothing after
-        /// it: nothing of such a set is looked at but its size.
-        fn sized(size: u64) -> CallerSet {
-            CallerSet(vec![size])
-        }
-
-        /// A set with the words `words`, and the size that goes with them.
-        fn with_words(words: &[u64]) -> CallerSet {
-            let mut set = CallerSet::of(words.len(), &[]);
-            set.0[1..].copy_from_slice(words);
-            set
-        }
-
-        fn as_ptr(&self) -> *const uapi16_features_t {
-            self.0.as_ptr().cast()
-        }
-
-        fn as_mut_ptr(&mut self) -> *mut uapi16_features_t {
-            self.0.as_mut_ptr().cast()
-        }
-
-        fn size(&self) -> u64 {
-            self.0[0]
-        }
-
-        fn words(&self) -> &[u64] {
-            &self.0[1..]
-        }
-
-        /// The features of the set, lowest first, as its words have them.
-        fn features(&self) -> Vec<FeatureNumber> {
-            let mut features = Vec::new();
-            for (index, word) in self.words().iter().enumerate() {
-                let first = (index * CallerSet::BITS) as FeatureNumber + 1;
-                let mut bits = *word;
-                while bits != 0 {
-                    features.push(first + bits.trailing_zeros());
-                    bits &= bits - 1;
-                }
-            }
-            features
-        }
-
-        /// The features of the set as a walk with uapi16_features_next()
-        /// gives them.
-        fn walked(&self) -> Vec<FeatureNumber> {
-            let mut features = Vec::new();
-            // SAFETY: the set is one of a caller, as long as its size says.
-            let mut next = unsafe { uapi16_features_next(self.as_ptr(), 0) };
-            while next != 0 {
-                // A walk gives no feature twice.
-                assert!(features.len() < self.words().len() * CallerSet::BITS);
-                features.push(next);
-                // SAFETY: as above.
-                next = unsafe { uapi16_features_next(self.as_ptr(), next) };
-            }
-            features
-        }
     }
 
     /// The flags `stated`, of which those in `set` are set.
@@ -9988,24 +9525,6 @@ mod tests {
         assert_eq!(listed, rules);
     }
 
-    /// UAPI16_FEATURES_SET() is written by hand. It has a line for each
-    /// word of a uapi16_features_t, in their order, and no other.
-    #[test]
-    fn the_macro_fills_every_word() {
-        let header = include_str!("uapi16.h");
-        let (_, set) = header.split_once("#define UAPI16_FEATURES_SET(...) \\\n").unwrap();
-        let (set, _) = set.split_once("        } }\n").unwrap();
-        let mut lines = set.lines();
-        assert_eq!(lines.next(), Some("        { sizeof(uapi16_features_t), { \\"));
-        let words: Vec<&str> = lines
-            .map(|line| line.trim_end_matches(" \\").trim_end_matches(',').trim())
-            .collect();
-        let expected: Vec<String> = (0..UAPI16_FEATURES_WORDS)
-            .map(|word| format!("UAPI16_FEATURES_OR_({}, __VA_ARGS__)", word))
-            .collect();
-        assert_eq!(words, expected);
-    }
-
     /// An error says in C what it says in Rust: the names, the feature, the
     /// name as its directory has it with the rule it breaks, the field, the
     /// record and the rule. The names of fields, rules and features are
@@ -10097,346 +9616,6 @@ mod tests {
         ] {
             assert_eq!(uapi16_feature_t::name_of(none), None, "{:#x}", none);
         }
-    }
-
-    /// The size of a set: one above the largest size is too large, one
-    /// below the first size or that is no multiple of 8 is none. Nothing of
-    /// a set with such a size is read but the size, and nothing of it is
-    /// written. The calls without a result take it for a set without
-    /// features and change nothing. No set is none either.
-    #[test]
-    fn sizes_of_sets() {
-        const FIRST: u64 = UAPI16_FEATURES_SIZE_VER0 as u64;
-        const MAX: u64 = UAPI16_FEATURES_SIZE_MAX as u64;
-        const WORD: u64 = SetWords::WORD_SIZE;
-        let words = |size: u64| SetWords::count_of(size).map_err(|e| e.errno);
-        assert_eq!(UAPI16_FEATURES_SIZE_VER0, 24);
-        for (size, expected) in [
-            (FIRST, 2),
-            (FIRST + WORD, 3),
-            (FIRST + 2 * WORD, 4),
-            (MAX - WORD, CallerSet::WORDS_MAX - 1),
-            (MAX, CallerSet::WORDS_MAX),
-        ] {
-            assert_eq!(words(size), Ok(expected), "{}", size);
-        }
-        let no_sizes = [
-            0,
-            1,
-            WORD,
-            FIRST - WORD,
-            FIRST - 1,
-            FIRST + 1,
-            FIRST + WORD / 2,
-            FIRST + WORD - 1,
-            FIRST + WORD + 1,
-            MAX - 1,
-        ];
-        let too_large = [MAX + 1, MAX + WORD, 1 << 32, (1 << 32) + FIRST, u64::MAX - 7, u64::MAX];
-        for size in no_sizes {
-            assert_eq!(words(size), Err(libc::EINVAL), "{}", size);
-        }
-        for size in too_large {
-            assert_eq!(words(size), Err(libc::E2BIG), "{}", size);
-        }
-
-        for (sizes, errno) in [(&no_sizes[..], libc::EINVAL), (&too_large[..], libc::E2BIG)] {
-            for &size in sizes {
-                let mut none = CallerSet::sized(size);
-                let mut some = CallerSet::of(2, &[1, 65]);
-                // SAFETY: each set is as long as it says where its size is
-                // one a set has, and its size can be read where it is not.
-                unsafe {
-                    assert_eq!(uapi16_features_add(none.as_mut_ptr(), 1), -errno);
-                    assert_eq!(uapi16_features_remove(none.as_mut_ptr(), 1), -errno);
-                    assert!(!uapi16_features_has(none.as_ptr(), 1));
-                    assert_eq!(uapi16_features_next(none.as_ptr(), 0), 0);
-                    assert!(!uapi16_features_equal(none.as_ptr(), none.as_ptr()));
-                    assert!(!uapi16_features_equal(none.as_ptr(), some.as_ptr()));
-                    assert!(!uapi16_features_equal(some.as_ptr(), none.as_ptr()));
-                    uapi16_features_union(some.as_mut_ptr(), none.as_ptr());
-                    uapi16_features_intersect(some.as_mut_ptr(), none.as_ptr());
-                    uapi16_features_subtract(some.as_mut_ptr(), none.as_ptr());
-                    assert_eq!(some, CallerSet::of(2, &[1, 65]));
-                    uapi16_features_union(none.as_mut_ptr(), some.as_ptr());
-                    uapi16_features_intersect(none.as_mut_ptr(), some.as_ptr());
-                    uapi16_features_subtract(none.as_mut_ptr(), some.as_ptr());
-                    assert_eq!(uapi16_features_default(none.as_mut_ptr()), -errno);
-                    assert_eq!(uapi16_features_known(none.as_mut_ptr()), -errno);
-                }
-                assert_eq!(none, CallerSet::sized(size));
-            }
-        }
-
-        let mut some = CallerSet::of(2, &[1, 65]);
-        // SAFETY: NULL is no set, and the others are sets of a caller.
-        unsafe {
-            assert_eq!(uapi16_features_add(ptr::null_mut(), 1), -libc::EINVAL);
-            assert_eq!(uapi16_features_remove(ptr::null_mut(), 1), -libc::EINVAL);
-            assert!(!uapi16_features_has(ptr::null(), 1));
-            assert_eq!(uapi16_features_next(ptr::null(), 0), 0);
-            assert!(!uapi16_features_equal(ptr::null(), ptr::null()));
-            assert!(!uapi16_features_equal(some.as_ptr(), ptr::null()));
-            assert!(!uapi16_features_equal(ptr::null(), some.as_ptr()));
-            uapi16_features_union(some.as_mut_ptr(), ptr::null());
-            uapi16_features_intersect(some.as_mut_ptr(), ptr::null());
-            uapi16_features_subtract(some.as_mut_ptr(), ptr::null());
-            uapi16_features_union(ptr::null_mut(), some.as_ptr());
-            uapi16_features_intersect(ptr::null_mut(), some.as_ptr());
-            uapi16_features_subtract(ptr::null_mut(), some.as_ptr());
-            assert_eq!(uapi16_features_default(ptr::null_mut()), -libc::EINVAL);
-            assert_eq!(uapi16_features_known(ptr::null_mut()), -libc::EINVAL);
-        }
-        assert_eq!(some, CallerSet::of(2, &[1, 65]));
-    }
-
-    /// The bits of a set: a feature is added, asked for and taken out by
-    /// its number, in sets of the first size, of the next one and of the
-    /// largest. UAPI16_FEATURE_NONE is no feature, and neither is a number
-    /// the set has no room for. A walk gives the features in the order of
-    /// their numbers, from any number on, and goes from every word into the
-    /// next one. The size is never written.
-    #[test]
-    fn bits_of_sets() {
-        for words in [2, 3, CallerSet::WORDS_MAX] {
-            let last = (words * CallerSet::BITS) as FeatureNumber;
-            let mut set = CallerSet::of(words, &[]);
-            let size = set.size();
-            let numbers = [1, 2, 31, 32, 63, 64, 65, 100, 128, last - 64, last - 1, last];
-            let mut expected = Vec::new();
-            for feature in numbers {
-                // SAFETY: the set is as long as its size says.
-                unsafe {
-                    assert!(!uapi16_features_has(set.as_ptr(), feature) || expected.contains(&feature));
-                    assert_eq!(uapi16_features_add(set.as_mut_ptr(), feature), 0);
-                    assert_eq!(uapi16_features_add(set.as_mut_ptr(), feature), 0);
-                    assert!(uapi16_features_has(set.as_ptr(), feature));
-                }
-                if !expected.contains(&feature) {
-                    expected.push(feature);
-                }
-                expected.sort_unstable();
-                assert_eq!(set.features(), expected, "{} words, {}", words, feature);
-                assert_eq!(set.walked(), expected);
-            }
-            for none in [0, last + 1, last + 64, 1 << 31, FeatureNumber::MAX] {
-                // SAFETY: as above.
-                unsafe {
-                    assert_eq!(uapi16_features_add(set.as_mut_ptr(), none), -libc::EINVAL);
-                    assert_eq!(uapi16_features_remove(set.as_mut_ptr(), none), -libc::EINVAL);
-                    assert!(!uapi16_features_has(set.as_ptr(), none));
-                }
-            }
-            // A walk goes on from any number, whether the set has it or
-            // not, and ends past the last feature. Miri takes minutes for
-            // every number of the largest set, so there the walk goes on
-            // from the numbers next to every feature and at the two ends
-            // of the set.
-            let every: Vec<FeatureNumber> = if cfg!(miri) {
-                let near = [0, last].into_iter().chain(numbers);
-                near.flat_map(|number| [number.saturating_sub(1), number, number + 1])
-                    .collect()
-            } else {
-                (0..=last + 1).collect()
-            };
-            for after in every {
-                let next = expected.iter().copied().find(|feature| *feature > after);
-                // SAFETY: as above.
-                let walked = unsafe { uapi16_features_next(set.as_ptr(), after) };
-                assert_eq!(walked, next.unwrap_or(0), "{} words, after {}", words, after);
-            }
-            for after in [last + 64, 1 << 31, FeatureNumber::MAX] {
-                // SAFETY: as above.
-                assert_eq!(unsafe { uapi16_features_next(set.as_ptr(), after) }, 0);
-            }
-            for feature in numbers {
-                // SAFETY: as above.
-                unsafe {
-                    assert_eq!(uapi16_features_remove(set.as_mut_ptr(), feature), 0);
-                    assert_eq!(uapi16_features_remove(set.as_mut_ptr(), feature), 0);
-                    assert!(!uapi16_features_has(set.as_ptr(), feature));
-                }
-                expected.retain(|kept| *kept != feature);
-                assert_eq!(set.walked(), expected);
-            }
-            assert_eq!(set, CallerSet::of(words, &[]));
-            assert_eq!(set.size(), size);
-
-            // A walk goes from every word into the next one: over a set
-            // with the first and the last feature of each word it gives
-            // every one of them, each after the one before it.
-            let ends: Vec<FeatureNumber> = (0..words as FeatureNumber)
-                .flat_map(|word| [word * u64::BITS + 1, (word + 1) * u64::BITS])
-                .collect();
-            assert_eq!(CallerSet::of(words, &ends).walked(), ends);
-        }
-    }
-
-    /// Two sets are combined by the sizes they carry: a word a set does not
-    /// have counts as 0, the first set keeps its size, and a union drops
-    /// what the first set has no room for. Two sets are equal that have the
-    /// same features, whatever their sizes are. A set is combined with
-    /// itself as with another.
-    #[test]
-    fn sets_combined() {
-        type Combine = unsafe extern "C" fn(*mut uapi16_features_t, *const uapi16_features_t);
-        // What a call makes of a word of the first set and one of the other.
-        type Words = fn(u64, u64) -> u64;
-        let calls: [(Combine, Words); 3] = [
-            (uapi16_features_union, |own, theirs| own | theirs),
-            (uapi16_features_intersect, |own, theirs| own & theirs),
-            (uapi16_features_subtract, |own, theirs| own & !theirs),
-        ];
-        let patterns: [&[u64]; 6] = [
-            &[0, 0],
-            &[0x8000_0000_4000_0003, 1],
-            &[0x0000_0001_4000_0002, 0x8000_0000_0000_0001],
-            &[1, 0, 0x10],
-            &[0x8000_0000_4000_0003, 1, 0, 0x8000_0000_0000_0000],
-            &[u64::MAX, u64::MAX, u64::MAX],
-        ];
-        let word = |words: &[u64], index: usize| words.get(index).copied().unwrap_or(0);
-        for own in patterns {
-            for theirs in patterns {
-                for (call, combined) in calls {
-                    let mut set = CallerSet::with_words(own);
-                    let other = CallerSet::with_words(theirs);
-                    // SAFETY: both are sets of a caller, as long as their
-                    // sizes say.
-                    unsafe { call(set.as_mut_ptr(), other.as_ptr()) };
-                    let expected: Vec<u64> = (0..own.len())
-                        .map(|index| combined(own[index], word(theirs, index)))
-                        .collect();
-                    assert_eq!(set, CallerSet::with_words(&expected), "{:x?} {:x?}", own, theirs);
-                    assert_eq!(other, CallerSet::with_words(theirs));
-                }
-                let same = (0..own.len().max(theirs.len())).all(|index| word(own, index) == word(theirs, index));
-                let (a, b) = (CallerSet::with_words(own), CallerSet::with_words(theirs));
-                // SAFETY: as above.
-                assert_eq!(unsafe { uapi16_features_equal(a.as_ptr(), b.as_ptr()) }, same);
-            }
-            // With itself: the same set is read and written.
-            for (call, combined) in calls {
-                let mut set = CallerSet::with_words(own);
-                let itself = set.as_mut_ptr();
-                // SAFETY: the set is one of a caller, and both arguments
-                // are this one set.
-                unsafe {
-                    call(itself, itself);
-                    assert!(uapi16_features_equal(itself, itself));
-                }
-                let expected: Vec<u64> = own.iter().map(|word| combined(*word, *word)).collect();
-                assert_eq!(set, CallerSet::with_words(&expected));
-            }
-        }
-        // A set without a feature in its words past the first size is
-        // equal to the shorter one, and the largest set there is to one of
-        // the first size.
-        let largest = CallerSet::of(CallerSet::WORDS_MAX, &[1, 128]);
-        let first = CallerSet::of(2, &[1, 128]);
-        // SAFETY: as above.
-        unsafe {
-            assert!(uapi16_features_equal(largest.as_ptr(), first.as_ptr()));
-            assert!(uapi16_features_equal(first.as_ptr(), largest.as_ptr()));
-            let last = (CallerSet::WORDS_MAX * CallerSet::BITS) as FeatureNumber;
-            let more = CallerSet::of(CallerSet::WORDS_MAX, &[1, 128, last]);
-            assert!(!uapi16_features_equal(more.as_ptr(), first.as_ptr()));
-            assert!(!uapi16_features_equal(first.as_ptr(), more.as_ptr()));
-            let mut union = CallerSet::of(2, &[2]);
-            uapi16_features_union(union.as_mut_ptr(), more.as_ptr());
-            assert_eq!(union, CallerSet::of(2, &[1, 2, 128]));
-        }
-    }
-
-    /// The calls that fill a set, with sets that are shorter than the set
-    /// of the library, as long and longer. A set is filled by its own size:
-    /// the words both have are copied, the rest of the set is cleared, and
-    /// its size is never written.
-    #[test]
-    fn sets_filled() {
-        let known = Features::ALL.word(0);
-        let default = Features::DEFAULT.word(0);
-        assert_eq!(known, (1 << uapi16_feature_t::ALL.len()) - 1);
-        assert_eq!((Features::ALL.word(1), Features::ALL.word(usize::MAX)), (0, 0));
-
-        // Filled: every word of the set is written, and no other.
-        for words in [2, 3, 4, CallerSet::WORDS_MAX] {
-            let ones = vec![u64::MAX; words];
-            let mut expected = vec![0; words];
-            for (stored, fill) in [
-                (default, uapi16_features_default as unsafe extern "C" fn(_) -> _),
-                (known, uapi16_features_known),
-            ] {
-                let mut set = CallerSet::with_words(&ones);
-                // SAFETY: the set is as long as its size says.
-                assert_eq!(unsafe { fill(set.as_mut_ptr()) }, 0);
-                expected[0] = stored;
-                assert_eq!(set, CallerSet::with_words(&expected));
-            }
-        }
-        // A set that is shorter than the set of the library gets the words
-        // it has room for. No header gives a set that short, so this one
-        // is made by hand.
-        let mut short = [u64::MAX];
-        let mut filled = SetWordsMut {
-            first: short.as_mut_ptr(),
-            count: short.len(),
-            set: PhantomData,
-        };
-        filled.fill(Features::ALL);
-        assert_eq!(short, [known]);
-
-        // A set that is shorter than the set of the library has no feature
-        // in the words it lacks.
-        let short = [default];
-        let read = SetWords {
-            first: short.as_ptr(),
-            count: short.len(),
-            set: PhantomData,
-        };
-        assert_eq!((read.word(0), read.word(1), read.word(usize::MAX)), (default, 0, 0));
-        assert!(read.has(1) && !read.has(65) && !read.has(FeatureNumber::MAX));
-        assert_eq!((read.next(0), read.next(64), read.next(FeatureNumber::MAX)), (1, 0, 0));
-        // It is compared and combined with a longer one as any other: the
-        // longer set loses what the shorter one lacks in an intersection,
-        // and keeps it in a union.
-        let equal = CallerSet::with_words(&[default, 0, 0]);
-        let mut longer = CallerSet::with_words(&[default | (1 << 63), 1, 1]);
-        // SAFETY: the sets are as long as their sizes say.
-        unsafe {
-            let equal = SetWords::new(equal.as_ptr()).unwrap();
-            assert!(read.equals(equal) && equal.equals(read) && read.equals(read));
-            let mut own = SetWordsMut::new(longer.as_mut_ptr()).unwrap();
-            assert!(!read.equals(own.words()) && !own.words().equals(read));
-            own.combine(read, |own, theirs| own | theirs);
-            assert!(!read.equals(own.words()));
-            own.combine(read, |own, theirs| own & theirs);
-            assert!(read.equals(own.words()) && own.words().equals(read));
-        }
-        assert_eq!(longer, CallerSet::with_words(&[default, 0, 0]));
-        // And it is changed by its one word: it has room for 64 features,
-        // and takes of a longer set what it has room for.
-        let longer = CallerSet::with_words(&[2, 1, 1]);
-        let mut short = [0];
-        let mut changed = SetWordsMut {
-            first: short.as_mut_ptr(),
-            count: short.len(),
-            set: PhantomData,
-        };
-        assert!(changed.change(64, true).is_ok() && changed.change(1, true).is_ok());
-        assert!(changed.change(1, false).is_ok() && changed.words().has(64));
-        for none in [0, 65, FeatureNumber::MAX] {
-            assert_eq!(changed.change(none, true).unwrap_err().errno, libc::EINVAL);
-            assert_eq!(changed.change(none, false).unwrap_err().errno, libc::EINVAL);
-        }
-        // SAFETY: the set is as long as its size says.
-        let other = unsafe { SetWords::new(longer.as_ptr()) }.unwrap();
-        changed.combine(other, |own, theirs| own | theirs);
-        assert!(!changed.words().equals(other) && !other.equals(changed.words()));
-        assert_eq!((changed.words().next(0), changed.words().next(2)), (2, 64));
-        assert_eq!(changed.words().next(64), 0);
-        changed.combine(other, |own, theirs| own & !theirs);
-        assert_eq!(short, [1 << 63]);
     }
 
     /// What a caller passes is checked before it is used: names, flags,
@@ -14749,7 +13928,7 @@ mod tests {
                 c"not the name of a file object: name has an empty component"
             );
             assert!(uapi16_error_free(error).is_null());
-            for error in [uapi16_error::misuse(), uapi16_error::too_large(), uapi16_error::ended()] {
+            for error in [uapi16_error::misuse(), uapi16_error::unknown(), uapi16_error::ended()] {
                 let error = error.into_raw();
                 assert!(!CStr::from_ptr(uapi16_error_message(error)).is_empty());
                 assert!(uapi16_error_free(error).is_null());

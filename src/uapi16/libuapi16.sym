@@ -80,18 +80,8 @@ global:
         uapi16_sha256_finish;
         uapi16_sha256_free;
         uapi16_name_compare;
-        uapi16_features_add;
-        uapi16_features_remove;
-        uapi16_features_has;
-        uapi16_features_next;
-        uapi16_features_union;
-        uapi16_features_intersect;
-        uapi16_features_subtract;
-        uapi16_features_equal;
         uapi16_feature_name;
         uapi16_feature_from_name;
-        uapi16_features_default;
-        uapi16_features_known;
         uapi16_error_kind;
         uapi16_error_errno;
         uapi16_error_path;

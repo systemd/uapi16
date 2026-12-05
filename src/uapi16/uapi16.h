@@ -109,8 +109,8 @@
  *   A system call that a signal interrupts is made again. SIGPIPE behaves
  *   as with write(2).
  *
- * - A call that is not valid fails with -EINVAL: one with an object, a set
- *   or a string that is NULL, with no place for what it stores, with a
+ * - A call that is not valid fails with -EINVAL: one with an object or a
+ *   string that is NULL, with no place for what it stores, with a
  *   `reterr_error` that points to anything but NULL, with a flag, a bit or
  *   a number that is never valid there, or with the size of a struct below
  *   that of its first version. A string, bytes, a list or a value that is
@@ -135,9 +135,9 @@
  *   it.
  *
  * - A call is checked in this order: what it is given first, which fails
- *   with -EINVAL, -E2BIG or -EBADF, and after those with -EOPNOTSUPP, then
- *   the process it is made in, which fails with -ECHILD, and then its
- *   options or its writer. Options with a feature of partitions fail with
+ *   with -EINVAL or -EBADF, and after those with -EOPNOTSUPP, then the
+ *   process it is made in, which fails with -ECHILD, and then its options
+ *   or its writer. Options with a feature of partitions fail with
  *   -EINVAL in the calls that make a manifest writer, and a writer fails
  *   with -ESTALE once it takes nothing more. So a call that is not valid
  *   fails for that in a child and on such a writer as well, and a child
@@ -150,24 +150,6 @@
  *   list, such as the extended attributes that
  *   uapi16_file_object_set_user_xattrs() takes, goes in the same way: as
  *   a pointer to its first element and how many there are.
- *
- * - A set's size is what the program's header says. UAPI16_FEATURES_EMPTY
- *   or UAPI16_FEATURES_SET() writes it, and the library reads it but never
- *   writes it. A size above UAPI16_FEATURES_SIZE_MAX fails with -E2BIG and
- *   one below UAPI16_FEATURES_SIZE_VER0 with -EINVAL, as in clone3. A size
- *   that is not a multiple of 8 fails with -EINVAL. Calls without a result
- *   treat such a set as empty and change nothing: has() is false, next()
- *   is NONE, and equal() is false.
- *
- * - Set calls work on the bits, by the sizes the sets carry. A word a set
- *   doesn't have counts as zero. union(), intersect() and subtract()
- *   change the first set and keep its size. A union drops bits the first
- *   set has no room for. add() and remove() fail with -EINVAL for NONE,
- *   and for a number the set has no room for.
- *
- * - The calls that fill a set (default and known) follow
- *   copy_struct_to_user() with the set's own size. They copy what fits,
- *   clear the rest of the set, drop what doesn't fit, and return 0.
  *
  * - A struct that only the library fills, uapi16_source_t, carries no size.
  *   The caller passes sizeof() of it to the call, as clone3() and openat2()
@@ -309,23 +291,6 @@
 #define UAPI16_SHA256_QWORDS 4
 
 /**
- * The number of 64-bit words of a uapi16_features_t, each with room for 64
- * features.
- */
-#define UAPI16_FEATURES_WORDS 2
-
-/**
- * The first size of a uapi16_features_t in bytes, which every library
- * takes.
- */
-#define UAPI16_FEATURES_SIZE_VER0 24
-
-/**
- * The largest size of a uapi16_features_t in bytes.
- */
-#define UAPI16_FEATURES_SIZE_MAX 4096
-
-/**
  * The longest label of a partition, in UTF-16 units.
  */
 #define UAPI16_GPT_LABEL_MAX 36
@@ -333,9 +298,10 @@
 /**
  * A feature of a manifest: what its file objects record. The features
  * are those of the specification, which spells them in lower case with
- * dashes: UAPI16_FEATURE_USER_XATTR is user-xattr. A feature is a number,
- * and a set of features is a uapi16_features_t. Later versions add
- * features after the last one.
+ * dashes: UAPI16_FEATURE_USER_XATTR is user-xattr. A feature is a number.
+ * Later versions add features after the last one, with the next numbers,
+ * and never renumber one: a number keeps its feature. A call takes one
+ * feature, or a list of them, and says whether an object has one.
  *
  * The features of partitions, UAPI16_FEATURE_GPT_LABEL to
  * UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM, don't apply to a tree of
@@ -675,13 +641,13 @@ enum uapi16_error_kind_t
          */
         UAPI16_ERROR_UNSUPPORTED = 8,
         /**
-         * The call is not a valid one. EINVAL for a NULL object, set or
-         * string, no place for an object other than a report and a name that
-         * is none. EBADF for a negative descriptor. EOPNOTSUPP for a flag that
-         * this library doesn't know and a later one may, which is checked
-         * after those. ECHILD in a child of fork(). EINVAL for options with a
-         * feature of partitions, which a call that makes a manifest writer
-         * checks after the process.
+         * The call is not a valid one. EINVAL for a NULL object or string, no
+         * place for an object other than a report and a name that is none.
+         * EBADF for a negative descriptor. EOPNOTSUPP for a flag that this
+         * library doesn't know and a later one may, which is checked after
+         * those. ECHILD in a child of fork(). EINVAL for options with a feature
+         * of partitions, which a call that makes a manifest writer checks after
+         * the process.
          */
         UAPI16_ERROR_INVALID_ARGUMENT = 9,
         /**
@@ -1744,21 +1710,6 @@ typedef union {
  * three of the latter that a field of a file object stands for.
  */
 typedef uint64_t uapi16_gpt_flags_t;
-
-/**
- * A set of features that a program owns. UAPI16_FEATURES_EMPTY and
- * UAPI16_FEATURES_SET() make one.
- */
-typedef struct {
-        /**
-         * sizeof(uapi16_features_t), in bytes.
-         */
-        uint64_t size;
-        /**
-         * The features: feature f is bit (f - 1) % 64 of word (f - 1) / 64.
-         */
-        uint64_t words[UAPI16_FEATURES_WORDS];
-} uapi16_features_t;
 
 /**
  * The number that is no token, see uapi16_file_object_set_inode_token().
@@ -3656,49 +3607,6 @@ uapi16_sha256 *uapi16_sha256_free(uapi16_sha256 *sha256);
 UAPI16_NODISCARD int uapi16_name_compare(const char *name, const char *other);
 
 /**
- * Adds the feature `feature` to the set `features`.
- */
-UAPI16_NODISCARD int uapi16_features_add(uapi16_features_t *features, uapi16_feature_t feature);
-
-/**
- * Takes the feature `feature` out of the set `features`.
- */
-UAPI16_NODISCARD int uapi16_features_remove(uapi16_features_t *features, uapi16_feature_t feature);
-
-/**
- * Whether the feature `feature` is in the set `features`. false for NULL.
- */
-bool uapi16_features_has(const uapi16_features_t *features, uapi16_feature_t feature);
-
-/**
- * The lowest feature of the set `features` above `after`. UAPI16_FEATURE_NONE
- * as `after` gives the first one, and UAPI16_FEATURE_NONE comes back after
- * the last one, and for NULL.
- */
-uapi16_feature_t uapi16_features_next(const uapi16_features_t *features, uapi16_feature_t after);
-
-/**
- * Adds the features of the set `other` to the set `features`.
- */
-void uapi16_features_union(uapi16_features_t *features, const uapi16_features_t *other);
-
-/**
- * Keeps the features of the set `features` that the set `other` has as well.
- */
-void uapi16_features_intersect(uapi16_features_t *features, const uapi16_features_t *other);
-
-/**
- * Takes the features of the set `other` out of the set `features`.
- */
-void uapi16_features_subtract(uapi16_features_t *features, const uapi16_features_t *other);
-
-/**
- * Whether the sets `features` and `other` have the same features. false for
- * NULL.
- */
-bool uapi16_features_equal(const uapi16_features_t *features, const uapi16_features_t *other);
-
-/**
  * The name the specification has for the feature `feature`, such as
  * "user-xattr" for UAPI16_FEATURE_USER_XATTR. NULL for a number that is not
  * one feature of this library. The string is a constant of the library.
@@ -3732,17 +3640,6 @@ uapi16_feature_t uapi16_feature_next(uapi16_feature_t after);
  * doesn't have and for UAPI16_FEATURE_NONE.
  */
 bool uapi16_feature_is_default(uapi16_feature_t feature);
-
-/**
- * Stores the default features in `ret_features`: those of a manifest that
- * lists none, and those of new options.
- */
-UAPI16_NODISCARD int uapi16_features_default(uapi16_features_t *ret_features);
-
-/**
- * Stores every feature this library has in `ret_features`.
- */
-UAPI16_NODISCARD int uapi16_features_known(uapi16_features_t *ret_features);
 
 /**
  * What kind of error this is. 0 for NULL.
@@ -3846,105 +3743,6 @@ uapi16_error *uapi16_error_free(uapi16_error *error);
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus
-
-/*
- * What UAPI16_FEATURES_SET() is made of.
- */
-#ifdef __cplusplus
-#  define UAPI16_FEATURES_U64_(value) static_cast<uint64_t>(value)
-#else
-#  define UAPI16_FEATURES_U64_(value) ((uint64_t) (value))
-#endif
-#define UAPI16_FEATURES_BIT_(word, feature) \
-        (UAPI16_FEATURES_U64_((feature) != 0 && ((UAPI16_FEATURES_U64_(feature) - 1) >> 6) == (word)) \
-         << ((UAPI16_FEATURES_U64_(feature) - 1) & 63))
-#define UAPI16_FEATURES_OR_1(word, feature) UAPI16_FEATURES_BIT_(word, feature)
-#define UAPI16_FEATURES_OR_2(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_1(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_3(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_2(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_4(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_3(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_5(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_4(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_6(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_5(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_7(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_6(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_8(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_7(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_9(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_8(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_10(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_9(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_11(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_10(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_12(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_11(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_13(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_12(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_14(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_13(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_15(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_14(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_16(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_15(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_17(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_16(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_18(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_17(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_19(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_18(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_20(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_19(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_21(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_20(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_22(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_21(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_23(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_22(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_24(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_23(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_25(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_24(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_26(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_25(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_27(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_26(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_28(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_27(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_29(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_28(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_30(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_29(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_31(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_30(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_32(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_31(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_33(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_32(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_34(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_33(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_35(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_34(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_36(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_35(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_37(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_36(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_38(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_37(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_39(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_38(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_40(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_39(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_41(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_40(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_42(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_41(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_43(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_42(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_44(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_43(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_45(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_44(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_46(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_45(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_47(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_46(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_48(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_47(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_49(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_48(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_50(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_49(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_51(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_50(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_52(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_51(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_53(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_52(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_54(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_53(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_55(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_54(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_56(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_55(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_57(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_56(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_58(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_57(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_59(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_58(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_60(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_59(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_61(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_60(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_62(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_61(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_63(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_62(word, __VA_ARGS__)
-#define UAPI16_FEATURES_OR_64(word, feature, ...) UAPI16_FEATURES_BIT_(word, feature) | UAPI16_FEATURES_OR_63(word, __VA_ARGS__)
-#define UAPI16_FEATURES_COUNT_N_(_1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15, _16, _17, _18, _19, _20, _21, _22, _23, _24, _25, _26, _27, _28, _29, _30, _31, _32, _33, _34, _35, _36, _37, _38, _39, _40, _41, _42, _43, _44, _45, _46, _47, _48, _49, _50, _51, _52, _53, _54, _55, _56, _57, _58, _59, _60, _61, _62, _63, _64, count, ...) count
-#define UAPI16_FEATURES_COUNT_(...) UAPI16_FEATURES_COUNT_N_(__VA_ARGS__, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
-#define UAPI16_FEATURES_CAT2_(prefix, suffix) prefix##suffix
-#define UAPI16_FEATURES_CAT_(prefix, suffix) UAPI16_FEATURES_CAT2_(prefix, suffix)
-#define UAPI16_FEATURES_OR_(word, ...) \
-        UAPI16_FEATURES_CAT_(UAPI16_FEATURES_OR_, UAPI16_FEATURES_COUNT_(__VA_ARGS__))(word, __VA_ARGS__)
-
-/**
- * A set of the features given, up to 64 of them:
- * `uapi16_features_t features = UAPI16_FEATURES_SET(UAPI16_FEATURE_MTIME, UAPI16_FEATURE_SIZE);`.
- * UAPI16_FEATURE_NONE among them is passed over, and so is a number the set
- * has no room for.
- */
-#define UAPI16_FEATURES_SET(...) \
-        { sizeof(uapi16_features_t), { \
-                UAPI16_FEATURES_OR_(0, __VA_ARGS__), \
-                UAPI16_FEATURES_OR_(1, __VA_ARGS__) \
-        } }
-
-/**
- * A set without features: `uapi16_features_t features = UAPI16_FEATURES_EMPTY;`.
- */
-#define UAPI16_FEATURES_EMPTY { sizeof(uapi16_features_t), { 0 } }
 
 /*
  * For __attribute__((cleanup(...))): each frees the object that its

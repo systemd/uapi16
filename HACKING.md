@@ -68,10 +68,9 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 - A call that can fail returns an int: 0, or a negative errno.
   uapi16_reader_next(), uapi16_reader_next_signature() and
   uapi16_file_object_next_source() return what they read instead.
-- What a call is given is checked first, and fails with -EINVAL, -E2BIG
-  or -EBADF, and after those with -EOPNOTSUPP, see below. Then the
-  process, which fails with -ECHILD. Then the state of the object and its
-  fields.
+- What a call is given is checked first, and fails with -EINVAL or
+  -EBADF, and after those with -EOPNOTSUPP, see below. Then the process,
+  which fails with -ECHILD. Then the state of the object and its fields.
 - A call that fails changes nothing and stores nothing, but for one that
   can't be undone: a read or a write that failed, a callback that failed
   and a walk that failed end their object, and
@@ -85,7 +84,7 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   nothing. FileObject::add_contents() can come again only with a clone,
   which it adds. The other add calls replace what has the same name, and
   stay idempotent: uapi16_contents_object_add_http_header(),
-  uapi16_file_object_add_user_xattr(), uapi16_features_add(),
+  uapi16_file_object_add_user_xattr(),
   uapi16_manifest_options_add_feature(),
   uapi16_file_object_add_feature() and
   uapi16_manifest_writer_add_object(). uapi16_manifest_writer_add_tree()
@@ -135,11 +134,14 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   as a pointer to its first element and how many there are, such as the
   extended attributes of uapi16_file_object_set_user_xattrs().
 - Values that belong together come as one fixed struct, such as
-  uapi16_flags_t. A struct that can grow carries its size and follows
-  copy_struct_from_user() and copy_struct_to_user(), as
-  uapi16_features_t does. A struct that only the library fills takes its
-  size as an argument of the call instead, as uapi16_source_t does, so a
-  caller needs no initializer.
+  uapi16_flags_t. A struct that can grow is one that only the library
+  fills. It takes its size as an argument of the call, as uapi16_source_t
+  does, so a caller needs no initializer, and the call fills it as
+  copy_struct_to_user() does.
+- Features go in one at a time, or as a list of uapi16_feature_t as
+  uapi16_manifest_options_set_features() takes it, and come out one at a
+  time, as a bool, as uapi16_file_object_has_feature() gives them. C has
+  no type for a set of them.
 - A struct that the library fills ends at its last field on every ABI,
   with no padding after it. Its pointers and sizes have their natural
   types, as in the options of libbpf and not as the u64 of the kernel's

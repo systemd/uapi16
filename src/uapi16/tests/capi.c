@@ -543,18 +543,44 @@ static void check_hash(const uapi16_sha256_digest_t *hash, const char *hex) {
         check_eq(memcmp(hash, &expected, sizeof(expected)), 0);
 }
 
+/* A set of features of a test, which C has no type for: feature f is
+ * bit f of `bits`. It has room for every feature, and for numbers past the
+ * last one that a test asks an object for, up to FEATURES_MAX. */
+typedef struct {
+        uint64_t bits;
+} features_t;
+
+/* The bit of the feature `feature` in a set of a test. */
+static uint64_t feature_bit(uapi16_feature_t feature) {
+        check(feature < FEATURES_MAX);
+        return UINT64_C(1) << feature;
+}
+
+/* The `n` features at `list` as a set of a test. A place that holds
+ * UAPI16_FEATURE_NONE is no feature of it. */
+static features_t features_listed(const uapi16_feature_t *list, size_t n) {
+        features_t features = { 0 };
+
+        for (size_t i = 0; i < n; i++)
+                if (list[i] != UAPI16_FEATURE_NONE)
+                        features.bits |= feature_bit(list[i]);
+        return features;
+}
+
 /* The features that follow as a set of a test: what it expects of an
  * object, or passes to one. UAPI16_FEATURE_NONE among them is no feature. */
-#define FEATURES(...) ((uapi16_features_t) UAPI16_FEATURES_SET(__VA_ARGS__))
+#define FEATURES(...)                                                                              \
+        features_listed((const uapi16_feature_t[]) { __VA_ARGS__ },                                \
+                        sizeof((const uapi16_feature_t[]) { __VA_ARGS__ }) / sizeof(uapi16_feature_t))
 
 /* No features as a set of a test. */
-static uapi16_features_t features_none(void) {
-        return (uapi16_features_t) UAPI16_FEATURES_EMPTY;
+static features_t features_none(void) {
+        return (features_t) { 0 };
 }
 
 /* The set `features` with the features of `more` as well. */
-static uapi16_features_t features_with(uapi16_features_t features, uapi16_features_t more) {
-        uapi16_features_union(&features, &more);
+static features_t features_with(features_t features, features_t more) {
+        features.bits |= more.bits;
         return features;
 }
 
@@ -565,29 +591,24 @@ static uapi16_features_t features_with(uapi16_features_t features, uapi16_featur
 #define FLAGS(stated_, set_) ((uapi16_flags_t) { .stated = (stated_), .set = (set_) })
 
 /* The set `features` without the feature `feature`. */
-static uapi16_features_t features_without(uapi16_features_t features, uapi16_feature_t feature) {
-        check_eq(uapi16_features_remove(&features, feature), 0);
+static features_t features_without(features_t features, uapi16_feature_t feature) {
+        features.bits &= ~feature_bit(feature);
         return features;
+}
+
+/* Whether the set `features` has the feature `feature`. No set has a
+ * number it has no room for. */
+static bool features_has(features_t features, uapi16_feature_t feature) {
+        return feature < FEATURES_MAX && (features.bits & feature_bit(feature));
 }
 
 /* The features from `first` to `last`. */
-static uapi16_features_t features_from(uapi16_feature_t first, uapi16_feature_t last) {
-        uapi16_features_t features = UAPI16_FEATURES_EMPTY;
+static features_t features_from(uapi16_feature_t first, uapi16_feature_t last) {
+        features_t features = { 0 };
 
         check(first != UAPI16_FEATURE_NONE && first <= last);
         for (uapi16_feature_t feature = first; feature <= last; feature++)
-                check_eq(uapi16_features_add(&features, feature), 0);
-        return features;
-}
-
-/* The `n` features at `list` as a set of a test. A place that holds
- * UAPI16_FEATURE_NONE is no feature of it. */
-static uapi16_features_t features_listed(const uapi16_feature_t *list, size_t n) {
-        uapi16_features_t features = UAPI16_FEATURES_EMPTY;
-
-        for (size_t i = 0; i < n; i++)
-                if (list[i] != UAPI16_FEATURE_NONE)
-                        check_eq(uapi16_features_add(&features, list[i]), 0);
+                features.bits |= feature_bit(feature);
         return features;
 }
 
@@ -597,57 +618,45 @@ static uapi16_features_t features_listed(const uapi16_feature_t *list, size_t n)
 #define EVERY_FEATURE features_from(FIRST_FEATURE_OF_TREES, LAST_FEATURE_OF_PARTITIONS)
 
 /* Checks that the sets `a` and `b` have the same features. */
-static void check_same_features(uapi16_features_t a, uapi16_features_t b) {
-        check(uapi16_features_equal(&a, &b));
+static void check_same_features(features_t a, features_t b) {
+        check_eq(a.bits, b.bits);
 }
 
 /* Checks that the root `root` records the features of `expected` and no
  * other, asked for one by one: every number up to more than there are
  * features, so a number that is no feature as well, which no root records.
  * NULL records none. */
-static void check_recorded(const uapi16_file_object *root, uapi16_features_t expected) {
+static void check_recorded(const uapi16_file_object *root, features_t expected) {
         for (uapi16_feature_t feature = UAPI16_FEATURE_NONE; feature < FEATURES_MAX; feature++)
-                check_eq(uapi16_file_object_has_feature(root, feature), uapi16_features_has(&expected, feature));
+                check_eq(uapi16_file_object_has_feature(root, feature), features_has(expected, feature));
         check(!uapi16_file_object_has_feature(root, (uapi16_feature_t) UINT_MAX));
 }
 
 /* The same for the features whose fields the object `o` has. */
-static void check_stated(const uapi16_file_object *o, uapi16_features_t expected) {
+static void check_stated(const uapi16_file_object *o, features_t expected) {
         for (uapi16_feature_t feature = UAPI16_FEATURE_NONE; feature < FEATURES_MAX; feature++)
-                check_eq(uapi16_file_object_has_stated_feature(o, feature), uapi16_features_has(&expected, feature));
+                check_eq(uapi16_file_object_has_stated_feature(o, feature), features_has(expected, feature));
         check(!uapi16_file_object_has_stated_feature(o, (uapi16_feature_t) UINT_MAX));
 }
 
 /* Checks that the report `report` says that the walk dropped the features
  * of `expected` and no other, asked for one by one. NULL says that it
  * dropped none. */
-static void check_dropped(const uapi16_manifest_report *report, uapi16_features_t expected) {
+static void check_dropped(const uapi16_manifest_report *report, features_t expected) {
         for (uapi16_feature_t feature = UAPI16_FEATURE_NONE; feature < FEATURES_MAX; feature++)
-                check_eq(uapi16_manifest_report_feature_dropped(report, feature),
-                         uapi16_features_has(&expected, feature));
+                check_eq(uapi16_manifest_report_feature_dropped(report, feature), features_has(expected, feature));
         check(!uapi16_manifest_report_feature_dropped(report, (uapi16_feature_t) UINT_MAX));
 }
 
 /* The features the root `root` records, asked for one by one, as a set
  * of a test. */
-static uapi16_features_t recorded_by(const uapi16_file_object *root) {
-        uapi16_features_t features = UAPI16_FEATURES_EMPTY;
+static features_t recorded_by(const uapi16_file_object *root) {
+        features_t features = { 0 };
 
         for (uapi16_feature_t f = uapi16_feature_next(UAPI16_FEATURE_NONE); f != UAPI16_FEATURE_NONE;
              f = uapi16_feature_next(f))
                 if (uapi16_file_object_has_feature(root, f))
-                        check_eq(uapi16_features_add(&features, f), 0);
-        return features;
-}
-
-/* The same for the features whose fields the object `o` has. */
-static uapi16_features_t stated_by(const uapi16_file_object *o) {
-        uapi16_features_t features = UAPI16_FEATURES_EMPTY;
-
-        for (uapi16_feature_t f = uapi16_feature_next(UAPI16_FEATURE_NONE); f != UAPI16_FEATURE_NONE;
-             f = uapi16_feature_next(f))
-                if (uapi16_file_object_has_stated_feature(o, f))
-                        check_eq(uapi16_features_add(&features, f), 0);
+                        features.bits |= feature_bit(f);
         return features;
 }
 
@@ -663,40 +672,36 @@ static void check_same_stated(const uapi16_file_object *a, const uapi16_file_obj
                 check_eq(states(a, feature), states(b, feature));
 }
 
-/* How many features a set of a test has room for, and so the longest list
- * of them. */
-#define LISTED_MAX (64 * UAPI16_FEATURES_WORDS)
-
 /* The features of the set `features` as a list in `list`, lowest first.
  * Returns how many there are. */
-static size_t list_of(uapi16_features_t features, uapi16_feature_t list[static LISTED_MAX]) {
+static size_t list_of(features_t features, uapi16_feature_t list[static FEATURES_MAX]) {
         size_t n = 0;
 
-        for (uapi16_feature_t f = uapi16_features_next(&features, UAPI16_FEATURE_NONE); f != UAPI16_FEATURE_NONE;
-             f = uapi16_features_next(&features, f))
-                list[n++] = f;
+        for (uapi16_feature_t f = 1; f < FEATURES_MAX; f++)
+                if (features_has(features, f))
+                        list[n++] = f;
         return n;
 }
 
 /* uapi16_manifest_options_set_features() for the features of a set of a
  * test. */
-static int set_features(uapi16_manifest_options *o, uapi16_features_t features) {
-        uapi16_feature_t list[LISTED_MAX];
+static int set_features(uapi16_manifest_options *o, features_t features) {
+        uapi16_feature_t list[FEATURES_MAX];
 
         return uapi16_manifest_options_set_features(o, list, list_of(features, list));
 }
 
 /* uapi16_file_object_set_features() for the features of a set of a test. */
-static int set_root_features(uapi16_file_object *o, uapi16_features_t features) {
-        uapi16_feature_t list[LISTED_MAX];
+static int set_root_features(uapi16_file_object *o, features_t features) {
+        uapi16_feature_t list[FEATURES_MAX];
 
         return uapi16_file_object_set_features(o, list, list_of(features, list));
 }
 
 /* uapi16_file_object_retain_features() for the features of a set of a
  * test. */
-static int retain_features(uapi16_file_object *o, uapi16_features_t features) {
-        uapi16_feature_t list[LISTED_MAX];
+static int retain_features(uapi16_file_object *o, features_t features) {
+        uapi16_feature_t list[FEATURES_MAX];
 
         return uapi16_file_object_retain_features(o, list, list_of(features, list));
 }
@@ -883,7 +888,7 @@ static uapi16_file_object *make_object(const char *name) {
 
 /* A new root that records `features`, and declares the code point order,
  * as every new root does. */
-static uapi16_file_object *make_root(uapi16_features_t features) {
+static uapi16_file_object *make_root(features_t features) {
         uapi16_file_object *o = make_object("");
 
         check_eq(set_root_features(o, features), 0);
@@ -1005,7 +1010,7 @@ static uapi16_reader *open_reader(int fd) {
 /* Checks that the options `o` record the features of `expected` and no
  * other: a manifest that a manifest writer writes for them records
  * them. */
-static void check_options(const uapi16_manifest_options *o, uapi16_features_t expected) {
+static void check_options(const uapi16_manifest_options *o, features_t expected) {
         _cleanup_(closep) int fd = scratch_file();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
@@ -1293,9 +1298,9 @@ static void test_options(void) {
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         /* Features that a manifest records without a root, which says
          * nothing of the rest of them. */
-        const uapi16_features_t recorded =
+        const features_t recorded =
                 FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_MTIME, UAPI16_FEATURE_USER_NAME, UAPI16_FEATURE_FS_UUID);
-        uapi16_features_t all = features_none();
+        features_t all = features_none();
         struct stat st;
 
         check(o);
@@ -1561,7 +1566,7 @@ static void test_walk(void) {
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         _cleanup_(freep) char *plain = NULL, *flagged = NULL;
         const uapi16_file_object *root;
-        uapi16_features_t features;
+        features_t features;
         uapi16_inode_token_t linked = UAPI16_INODE_TOKEN_NONE;
         size_t plain_size, flagged_size;
         struct stat st;
@@ -2511,7 +2516,7 @@ static void test_errors(void) {
          * file system that has no room for one this sparse, leaves nothing
          * to test. */
         {
-                const uapi16_features_t unhashed = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_SIZE,
+                const features_t unhashed = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_SIZE,
                                                           UAPI16_FEATURE_HARDLINK);
                 _cleanup_(closep) int top = make_dir(tmp_fd, "errors-large"), large = -1;
                 const off_t more = (off_t) (HASHED_MAX + 1);
@@ -2708,14 +2713,14 @@ static void test_errors(void) {
                 check_eq(write_manifest(o, fd, tree, UAPI16_ADD_AVAILABLE_FEATURES, &report, &e), 0);
                 {
                         _cleanup_(uapi16_reader_freep) uapi16_reader *available = open_reader(fd);
-                        uapi16_features_t kept = FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FAT_SERIAL);
+                        features_t kept = FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FAT_SERIAL);
                         bool unknown_uuid = !tells_fs_uuid(tree);
 
                         check_eq(uapi16_manifest_report_feature_dropped(report, UAPI16_FEATURE_FS_UUID), unknown_uuid);
                         check(!uapi16_manifest_report_feature_dropped(report, UAPI16_FEATURE_FAT_SERIAL));
                         check_eq(fields_omitted_of(report), 0);
                         if (!unknown_uuid)
-                                check_eq(uapi16_features_add(&kept, UAPI16_FEATURE_FS_UUID), 0);
+                                kept = WITH(kept, UAPI16_FEATURE_FS_UUID);
                         check_recorded(root_of(available), kept);
                 }
         }
@@ -3122,7 +3127,7 @@ static void test_fat(void) {
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
-        const uapi16_features_t features = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_FS_UUID,
+        const features_t features = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_FS_UUID,
                                                   UAPI16_FEATURE_FAT_SERIAL);
         static const char freed[] = "uapi16-capi-freed";
         _cleanup_(closep) int out = -1;
@@ -3876,7 +3881,7 @@ static void check_child(const struct forked *p) {
         _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = NULL;
         uapi16_sha256_digest_t hash = { .bytes = { 0 } };
         uapi16_uuid_t read_uuid = { .bytes = { 0 } };
-        uapi16_features_t features = FEATURES(UAPI16_FEATURE_MTIME);
+        features_t features = FEATURES(UAPI16_FEATURE_MTIME);
         uint64_t number = 77;
         uapi16_inode_token_t token = 77;
         uint32_t small = 77;
@@ -3911,8 +3916,8 @@ static void check_child(const struct forked *p) {
                      EOPNOTSUPP);
         /* So is a feature of a later library, which fails after a number
          * that is no feature at all. */
-        check_eq(set_features(p->o, FEATURES(64 * UAPI16_FEATURES_WORDS)), -EOPNOTSUPP);
-        check_eq(set_root_features(p->root, FEATURES(64 * UAPI16_FEATURES_WORDS)), -EOPNOTSUPP);
+        check_eq(uapi16_manifest_options_set_features(p->o, (uapi16_feature_t[]) { 128 }, 1), -EOPNOTSUPP);
+        check_eq(uapi16_file_object_set_features(p->root, (uapi16_feature_t[]) { 128 }, 1), -EOPNOTSUPP);
         check_eq(uapi16_manifest_options_add_feature(p->o, NO_FEATURE), -EOPNOTSUPP);
         check_eq(uapi16_file_object_add_feature(p->root, NO_FEATURE), -EOPNOTSUPP);
         check_eq(uapi16_manifest_options_set_features(p->o, (uapi16_feature_t[]) { NO_FEATURE, 0 }, 2), -EINVAL);
@@ -4243,17 +4248,9 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_name_compare("a/x", "a-b"), UAPI16_NAME_BEFORE);
         check_str(uapi16_feature_name(UAPI16_FEATURE_MODE), "mode");
         check_eq(uapi16_feature_from_name("mode"), UAPI16_FEATURE_MODE);
-        /* A set of features is the program's own and no object of the
-         * library: its calls and the two that fill one from the library
-         * work as in the parent. */
-        check_eq(uapi16_features_default(&features), 0);
-        check_same_features(features, FEATURES(DEFAULT_FEATURES));
-        check_eq(uapi16_features_add(&features, UAPI16_FEATURE_MTIME), 0);
-        check_eq(uapi16_features_remove(&features, UAPI16_FEATURE_MODE), 0);
-        check(uapi16_features_has(&features, UAPI16_FEATURE_MTIME));
-        check_eq(uapi16_features_next(&features, UAPI16_FEATURE_NONE), UAPI16_FEATURE_UID);
-        check_eq(uapi16_features_known(&features), 0);
-        check_same_features(features, EVERY_FEATURE);
+        check_eq(uapi16_feature_next(UAPI16_FEATURE_NONE), UAPI16_FEATURE_MODE);
+        check(uapi16_feature_is_default(UAPI16_FEATURE_MODE));
+        check(!uapi16_feature_is_default(UAPI16_FEATURE_MTIME));
 
         /* Reports and errors are read as in the parent. */
         check_eq(files_of(p->report), 3);
@@ -4963,7 +4960,7 @@ static void test_scratch_files_of_a_signed_part(void) {
  * is nothing to test.
  */
 static void test_failed_walks(void) {
-        const uapi16_features_t unhashed = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_SIZE,
+        const features_t unhashed = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_SIZE,
                                                   UAPI16_FEATURE_HARDLINK);
         _cleanup_(closep) int tree = make_dir(tmp_fd, "failed-walks");
         _cleanup_(closep) int out = make_dir(tmp_fd, "failed-walks-out");
@@ -6365,7 +6362,7 @@ static void test_file_objects(void) {
         char text[] = "copied", bytes[] = { 'b', 0, 'c' };
         const char *name, *user, *group, *label, *xattr_name = NULL;
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents = NULL, *first = NULL, *second = NULL;
-        uapi16_features_t features = features_none();
+        features_t features = features_none();
         uint64_t number = 77, offset = 77;
         uapi16_inode_token_t token = 77;
         uint32_t small = 77;
@@ -7466,7 +7463,7 @@ static void test_largest_numbers(void) {
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         _cleanup_(freep) char *written = NULL;
-        uapi16_features_t features = UAPI16_FEATURES_EMPTY;
+        features_t features = { 0 };
         uint64_t number;
         size_t size;
         int r;
@@ -7568,9 +7565,9 @@ static void test_largest_numbers(void) {
  * where it was as long as its field is there.
  */
 static void test_retained_features(void) {
-        static const uapi16_feature_t later_features[] = { NO_FEATURE, 64, 65, 64 * UAPI16_FEATURES_WORDS };
-        const uapi16_features_t every = EVERY_FEATURE;
-        const uapi16_features_t kept = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_USER_NAME,
+        static const uapi16_feature_t later_features[] = { NO_FEATURE, 64, 65, 128 };
+        const features_t every = EVERY_FEATURE;
+        const features_t kept = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_USER_NAME,
                                               UAPI16_FEATURE_SIZE, UAPI16_FEATURE_FLAG_NO_DUMP);
         static const uapi16_uuid_t uuid = { .bytes = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 } };
         _cleanup_(closep) int written = scratch_file();
@@ -7586,7 +7583,7 @@ static void test_retained_features(void) {
         uapi16_uuid_t read_uuid = { .bytes = { 0 } };
         uint32_t small = 77;
         uapi16_flags_t flags = FLAGS(77, 77);
-        uapi16_features_t all;
+        features_t all;
         uint64_t number = 77;
         uapi16_inode_token_t token = 77;
         size_t count = 77, size = 77, text_size;
@@ -7650,8 +7647,11 @@ static void test_retained_features(void) {
          * object. None of them changes anything. */
         for (size_t i = 0; i < ELEMENTSOF(later_features); i++) {
                 uapi16_feature_t list[] = { UAPI16_FEATURE_MODE, later_features[i], UAPI16_FEATURE_NONE };
+                uapi16_feature_t kept_too[FEATURES_MAX + 1];
+                size_t n = list_of(all, kept_too);
 
-                check_eq(retain_features(o, WITH(all, later_features[i])), 0);
+                kept_too[n++] = later_features[i];
+                check_eq(uapi16_file_object_retain_features(o, kept_too, n), 0);
                 check_eq(uapi16_file_object_retain_features(o, list, ELEMENTSOF(list)), -EINVAL);
         }
         for (size_t i = 0; i < ELEMENTSOF(too_many_features); i++)
@@ -7797,8 +7797,11 @@ static void test_retained_features(void) {
         /* It is the root still. */
         check_str(name_of(root), "");
         check_eq(type_of(root), S_IFDIR);
-        for (size_t i = 0; i < ELEMENTSOF(later_features); i++)
-                check_eq(retain_features(root, WITH(FEATURES(UAPI16_FEATURE_FS_UUID), later_features[i])), 0);
+        for (size_t i = 0; i < ELEMENTSOF(later_features); i++) {
+                uapi16_feature_t list[] = { UAPI16_FEATURE_FS_UUID, later_features[i] };
+
+                check_eq(uapi16_file_object_retain_features(root, list, ELEMENTSOF(list)), 0);
+        }
         check_stated(root, FEATURES(UAPI16_FEATURE_FS_UUID));
         /* The UUID goes like the label and the serial. */
         check_eq(retain_features(root, FEATURES(UAPI16_FEATURE_FS_LABEL)), 0);
@@ -7846,7 +7849,7 @@ static void test_roots(void) {
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         uapi16_sha256_digest_t hash;
         uapi16_uuid_t read_uuid;
-        uapi16_features_t features;
+        features_t features;
         uint64_t number = 77;
         uapi16_inode_token_t token = 77;
         uint32_t small = 77;
@@ -7883,8 +7886,8 @@ static void test_roots(void) {
         check_eq(set_root_features(root, FEATURES(UAPI16_FEATURE_MTIME)), 0);
         check_recorded(root, FEATURES(UAPI16_FEATURE_MTIME));
         check_eq(set_root_features(root, FEATURES(NO_FEATURE)), -EOPNOTSUPP);
-        check_eq(set_root_features(root, FEATURES(64)), -EOPNOTSUPP);
-        check_eq(set_root_features(root, FEATURES(64 * UAPI16_FEATURES_WORDS)), -EOPNOTSUPP);
+        check_eq(uapi16_file_object_set_features(root, (uapi16_feature_t[]) { 64 }, 1), -EOPNOTSUPP);
+        check_eq(uapi16_file_object_set_features(root, (uapi16_feature_t[]) { 128 }, 1), -EOPNOTSUPP);
         check_eq(uapi16_file_object_set_features(root, (uapi16_feature_t[]) { UAPI16_FEATURE_NONE }, 1), -EINVAL);
         for (size_t i = 0; i < ELEMENTSOF(too_many_features); i++)
                 check_eq(uapi16_file_object_set_features(root, (uapi16_feature_t[]) { UAPI16_FEATURE_MODE },
@@ -8236,7 +8239,7 @@ static void test_root_adds(void) {
         uapi16_uuid_t read_uuid;
         uint32_t small = 77;
         uapi16_flags_t flags = FLAGS(77, 77);
-        uapi16_features_t features;
+        features_t features;
         uint64_t number = 77;
         size_t count = 77, size = 77;
         const uapi16_file_object *got;
@@ -8502,7 +8505,7 @@ static void test_root_adds(void) {
                 _cleanup_(freep) char *text = NULL, *listed_text = NULL;
                 size_t text_size, listed_size;
 
-                const uapi16_features_t recorded =
+                const features_t recorded =
                         features_listed(read_roots[i].features, ELEMENTSOF(read_roots[i].features));
 
                 got = root_of(source);
@@ -8547,9 +8550,9 @@ static void test_root_adds(void) {
  * them, also one with fewer, and the writer is as it was.
  */
 static void test_sorted_roots(void) {
-        const uapi16_features_t of_the_writer = FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_MTIME);
-        const uapi16_features_t others[] = {
-                UAPI16_FEATURES_EMPTY,
+        const features_t of_the_writer = FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_MTIME);
+        const features_t others[] = {
+                { 0 },
                 FEATURES(UAPI16_FEATURE_MTIME),
                 FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_MTIME, UAPI16_FEATURE_FS_LABEL),
         };
@@ -8713,7 +8716,7 @@ static void test_partitions(void) {
                 .named = FLAGS(named, named),
         };
         const struct gpt none = { .named = FLAGS(0, 0) };
-        const uapi16_features_t partitions = FEATURES(
+        const features_t partitions = FEATURES(
                 UAPI16_FEATURE_GPT_LABEL, UAPI16_FEATURE_GPT_UUID, UAPI16_FEATURE_GPT_TYPE_UUID,
                 UAPI16_FEATURE_GPT_DISK_UUID, UAPI16_FEATURE_GPT_FLAGS, UAPI16_FEATURE_GPT_FLAG_NO_AUTO,
                 UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM, UAPI16_FEATURE_READ_ONLY);
@@ -9031,7 +9034,7 @@ static void test_filled_in_partitions(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *read_only = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         _cleanup_(freep) char *copied = NULL, *written = NULL;
-        uapi16_features_t features = UAPI16_FEATURES_EMPTY;
+        features_t features = { 0 };
         uapi16_gpt_flags_t flags = 77;
         uapi16_flags_t named = FLAGS(77, 77);
         size_t size;
@@ -9176,12 +9179,12 @@ static void test_handed_back_partitions(void) {
  * back is what the objects said, field by field.
  */
 static void test_added_objects(void) {
-        const uapi16_features_t features = FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_MTIME,
+        const features_t features = FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_MTIME,
                                                   UAPI16_FEATURE_USER_NAME,
                                                   UAPI16_FEATURE_GROUP_NAME);
         /* Those of them that a regular file has fields of: all but the
          * targets of symbolic links and the numbers of device nodes. */
-        const uapi16_features_t of_a_regular_file = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID,
+        const features_t of_a_regular_file = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID,
                                                            UAPI16_FEATURE_GID, UAPI16_FEATURE_SIZE,
                                                            UAPI16_FEATURE_SHA256,
                                                            UAPI16_FEATURE_HARDLINK,
@@ -9446,7 +9449,7 @@ static void test_added_objects(void) {
  * writes then is what a writer writes that was never given the object.
  */
 static void test_refused_objects(void) {
-        const uapi16_features_t without_modes = FEATURES(UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256,
+        const features_t without_modes = FEATURES(UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256,
                                                        UAPI16_FEATURE_HARDLINK,
                                                        UAPI16_FEATURE_SYMLINK);
         _cleanup_(closep) int fd = scratch_file(), clean = scratch_file();
@@ -9776,7 +9779,7 @@ static void test_record_fields(void) {
         uapi16_sha256_digest_t hash;
         uint32_t mode = 0;
         uapi16_flags_t flags = FLAGS(77, 77);
-        uapi16_features_t features;
+        features_t features;
         uint64_t size = 0;
         size_t count = 77, value_size = 77;
         const char *name = NULL;
@@ -9890,7 +9893,7 @@ static void test_record_fields(void) {
  * reader filled in for the features of the manifest is left out again.
  */
 static void test_copies(void) {
-        const uapi16_features_t features = FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_MTIME,
+        const features_t features = FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_MTIME,
                                                   UAPI16_FEATURE_READ_ONLY,
                                                   UAPI16_FEATURE_USER_NAME,
                                                   UAPI16_FEATURE_GROUP_NAME);
@@ -14719,453 +14722,6 @@ static int compare_names(const void *a, const void *b) {
         return uapi16_name_compare(*(const char *const *) a, *(const char *const *) b);
 }
 
-/* A set that UAPI16_FEATURES_SET() makes outside a function, and one
- * without features: each is a constant of the compiler. */
-static const uapi16_features_t sizes_and_times =
-        UAPI16_FEATURES_SET(UAPI16_FEATURE_MTIME, UAPI16_FEATURE_SIZE, UAPI16_FEATURE_NONE,
-                            UAPI16_FEATURE_MTIME, UAPI16_FEATURE_SIZE);
-static const uapi16_features_t no_features_at_all = UAPI16_FEATURES_EMPTY;
-
-/* How many words the largest set has. */
-#define SET_WORDS_MAX (UAPI16_FEATURES_SIZE_MAX / sizeof(uint64_t) - 1)
-
-/* A set of features in pages of its own, which are laid out so that a
- * call that does what it must not dies. A guarded set has a page behind
- * it that can be neither read nor written, so that a call that goes past
- * the set dies: its size and its words end where the page before that one
- * ends. */
-struct guarded {
-        void *map;
-        size_t length;
-        /* The size of the set, and after it its words. */
-        uint64_t *set;
-        size_t words;
-};
-
-/* A guarded set of `words` words without features, with the size a header
- * with as many words gives it. */
-static struct guarded guarded_set(size_t words) {
-        size_t page = (size_t) sysconf(_SC_PAGESIZE);
-        size_t size = sizeof(uint64_t) * (1 + words);
-        size_t before = (size + page - 1) / page * page;
-        struct guarded g = { .length = before + page, .words = words };
-
-        g.map = mmap(NULL, g.length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        check(g.map != MAP_FAILED);
-        check_eq(mprotect((char *) g.map + before, page, PROT_NONE), 0);
-        g.set = (uint64_t *) (void *) ((char *) g.map + before - size);
-        g.set[0] = size;
-        return g;
-}
-
-/* A set of `words` words without features whose size can't be written:
- * the size ends a page that is read only from here on, and the words are
- * on the page after it. So a call that writes the size of the set dies,
- * also one that writes the size the set has. */
-static struct guarded set_with_fixed_size(size_t words) {
-        size_t page = (size_t) sysconf(_SC_PAGESIZE);
-        struct guarded g = { .length = 2 * page, .words = words };
-
-        check(sizeof(uint64_t) * words <= page);
-        g.map = mmap(NULL, g.length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        check(g.map != MAP_FAILED);
-        g.set = (uint64_t *) (void *) ((char *) g.map + page - sizeof(uint64_t));
-        g.set[0] = sizeof(uint64_t) * (1 + words);
-        check_eq(mprotect(g.map, page, PROT_READ), 0);
-        return g;
-}
-
-static void unguard(struct guarded *g) {
-        if (g->map)
-                check_eq(munmap(g->map, g->length), 0);
-}
-
-/* The guarded set as a call takes one. */
-static uapi16_features_t *guarded_features(const struct guarded *g) {
-        return (uapi16_features_t *) (void *) g->set;
-}
-
-/* Makes the first two words of the guarded set `first` and `second`, and
- * every word after them `rest`. */
-static void guarded_fill(const struct guarded *g, uint64_t first, uint64_t second, uint64_t rest) {
-        check(g->words >= 2);
-        g->set[1] = first;
-        g->set[2] = second;
-        for (size_t i = 2; i < g->words; i++)
-                g->set[1 + i] = rest;
-}
-
-/* Checks that the guarded set has the size it was made with, `first` and
- * `second` as its first two words, and `rest` in every word after them. */
-static void check_guarded(const struct guarded *g, uint64_t first, uint64_t second, uint64_t rest) {
-        check(g->words >= 2);
-        check_eq(g->set[0], sizeof(uint64_t) * (1 + g->words));
-        check_eq(g->set[1], first);
-        check_eq(g->set[2], second);
-        for (size_t i = 2; i < g->words; i++)
-                check_eq(g->set[1 + i], rest);
-}
-
-/* Checks what the calls make of the set `none`, which is NULL or has a
- * size no set has: those that return an int fail with `error`, the others
- * take it for a set without features, and none changes anything. */
-static void check_no_set(uapi16_features_t *none, int error) {
-        const uapi16_features_t some = FEATURES(UAPI16_FEATURE_MODE, 65);
-        uapi16_features_t set = some;
-
-        check_eq(uapi16_features_add(none, UAPI16_FEATURE_MODE), -error);
-        check_eq(uapi16_features_remove(none, UAPI16_FEATURE_MODE), -error);
-        check(!uapi16_features_has(none, UAPI16_FEATURE_MODE));
-        check_eq(uapi16_features_next(none, UAPI16_FEATURE_NONE), UAPI16_FEATURE_NONE);
-        check(!uapi16_features_equal(none, none));
-        check(!uapi16_features_equal(none, &set));
-        check(!uapi16_features_equal(&set, none));
-        uapi16_features_union(&set, none);
-        uapi16_features_intersect(&set, none);
-        uapi16_features_subtract(&set, none);
-        check_same_features(set, some);
-        check_eq(set.size, sizeof(set));
-        uapi16_features_union(none, &set);
-        uapi16_features_intersect(none, &set);
-        uapi16_features_subtract(none, &set);
-        check_eq(uapi16_features_default(none), -error);
-        check_eq(uapi16_features_known(none), -error);
-}
-
-/*
- * A set of features is a uapi16_features_t of the program: its size, and
- * its words with a bit for each feature. The two macros make one. The
- * calls for a set work on its bits by the size it carries, which the
- * library never writes: a size above the largest one is too large, one
- * below the first size or that is no multiple of 8 is none, and nothing
- * of such a set is touched but its size. Two sets of different sizes are
- * combined and compared word by word, and a word a set does not have
- * counts as 0. A call that fills a set copies what fits and clears the
- * rest of it. A call that takes one refuses a word past those of the
- * library that is not 0, and a feature the library does not have, and
- * changes nothing then. The sets with a page behind them show that no
- * call goes past one, and the sets whose size is on a page that can't be
- * written that no call writes a size.
- */
-static void test_feature_sets(void) {
-        static const uint64_t no_sizes[] = {
-                0,
-                1,
-                sizeof(uint64_t),
-                UAPI16_FEATURES_SIZE_VER0 - sizeof(uint64_t),
-                UAPI16_FEATURES_SIZE_VER0 - 1,
-                UAPI16_FEATURES_SIZE_VER0 + 1,
-                UAPI16_FEATURES_SIZE_VER0 + sizeof(uint64_t) - 1,
-                UAPI16_FEATURES_SIZE_MAX - 1,
-        };
-        static const uint64_t too_large[] = {
-                UAPI16_FEATURES_SIZE_MAX + 1,
-                UAPI16_FEATURES_SIZE_MAX + sizeof(uint64_t),
-                UINT64_C(1) << 32,
-                UINT64_MAX - 7,
-                UINT64_MAX,
-        };
-        static const uapi16_feature_t numbers[] = { 1, 31, 32, 64, 65, 64 * UAPI16_FEATURES_WORDS };
-        static const uapi16_feature_t unknown[] = { NO_FEATURE, 64, 65, 64 * UAPI16_FEATURES_WORDS };
-        const uapi16_feature_t last = 64 * UAPI16_FEATURES_WORDS;
-        const uint64_t mode = UINT64_C(1) << (UAPI16_FEATURE_MODE - 1);
-        const uint64_t size = UINT64_C(1) << (UAPI16_FEATURE_SIZE - 1);
-        const uint64_t sha256 = UINT64_C(1) << (UAPI16_FEATURE_SHA256 - 1);
-        const uint64_t mtime = UINT64_C(1) << (UAPI16_FEATURE_MTIME - 1);
-        const uint64_t top = UINT64_C(1) << 63;
-        _cleanup_(closep) int fd = scratch_file();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
-        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *other = make_options();
-        _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = make_hello("file");
-        _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = make_object("");
-        _cleanup_(uapi16_writer_freep) uapi16_writer *records = NULL;
-        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
-        /* A set of this header, one of a header with a word more, the
-         * largest set there is, and a size with nothing after it. */
-        _cleanup_(unguard) struct guarded first = guarded_set(UAPI16_FEATURES_WORDS);
-        _cleanup_(unguard) struct guarded longer = guarded_set(UAPI16_FEATURES_WORDS + 1);
-        _cleanup_(unguard) struct guarded largest = guarded_set(SET_WORDS_MAX);
-        _cleanup_(unguard) struct guarded sized = guarded_set(0);
-        const struct guarded *const guards[] = { &first, &longer, &largest };
-        /* A set of this header and a longer one, each with a size that
-         * can't be written. */
-        _cleanup_(unguard) struct guarded fixed_first = set_with_fixed_size(UAPI16_FEATURES_WORDS);
-        _cleanup_(unguard) struct guarded fixed_longer = set_with_fixed_size(UAPI16_FEATURES_WORDS + 1);
-        const struct guarded *const fixed[] = { &fixed_first, &fixed_longer };
-        uapi16_features_t defaults = FEATURES(NO_FEATURE), known = FEATURES(NO_FEATURE);
-        uapi16_features_t set, taken, kept;
-        uapi16_feature_t f;
-        size_t n;
-
-        /* The type and the two macros. A feature that is given twice is in
-         * the set once, and UAPI16_FEATURE_NONE is passed over. */
-        check_eq(sizeof(uapi16_features_t), UAPI16_FEATURES_SIZE_VER0);
-        check_eq(sizeof(uapi16_features_t), sizeof(uint64_t) * (1 + UAPI16_FEATURES_WORDS));
-        check_eq(sizes_and_times.size, sizeof(uapi16_features_t));
-        check_eq(sizes_and_times.words[0], size | mtime);
-        check_eq(sizes_and_times.words[1], 0);
-        check_eq(no_features_at_all.size, sizeof(uapi16_features_t));
-        check_eq(no_features_at_all.words[0] | no_features_at_all.words[1], 0);
-        set = FEATURES(UAPI16_FEATURE_NONE);
-        check_same_features(set, no_features_at_all);
-        check_eq(set.size, sizeof(set));
-        /* Feature f is bit (f - 1) % 64 of word (f - 1) / 64, also for a
-         * number that no feature has yet. A number this header has no word
-         * for is left out. */
-        set = FEATURES(UAPI16_FEATURE_MODE, 64, 65, last, last + 1, UINT32_MAX);
-        check_eq(set.words[0], mode | top);
-        check_eq(set.words[1], mode | top);
-
-        /* A set by its bits. UAPI16_FEATURE_NONE is no feature, and neither
-         * is a number the set has no room for. */
-        set = features_none();
-        check_eq(uapi16_features_add(&set, UAPI16_FEATURE_NONE), -EINVAL);
-        check_eq(uapi16_features_remove(&set, UAPI16_FEATURE_NONE), -EINVAL);
-        check_eq(uapi16_features_add(&set, last + 1), -EINVAL);
-        check_eq(uapi16_features_remove(&set, last + 1), -EINVAL);
-        check_eq(uapi16_features_add(&set, UINT32_MAX), -EINVAL);
-        check_eq(uapi16_features_remove(&set, UINT32_MAX), -EINVAL);
-        check_same_features(set, no_features_at_all);
-        for (size_t i = 0; i < ELEMENTSOF(numbers); i++) {
-                check(!uapi16_features_has(&set, numbers[i]));
-                check_eq(uapi16_features_add(&set, numbers[i]), 0);
-                check_eq(uapi16_features_add(&set, numbers[i]), 0);
-                check(uapi16_features_has(&set, numbers[i]));
-        }
-        check_eq(set.words[0], mode | (UINT64_C(1) << 30) | (UINT64_C(1) << 31) | top);
-        check_eq(set.words[1], mode | top);
-        check_eq(set.size, sizeof(set));
-        check(!uapi16_features_has(&set, UAPI16_FEATURE_NONE));
-        check(!uapi16_features_has(&set, last + 1));
-        check(!uapi16_features_has(&set, UINT32_MAX));
-        /* A walk gives the features in the order of their numbers, goes on
-         * from any number, whether the set has it or not, and ends past
-         * the last one. */
-        n = 0;
-        for (f = uapi16_features_next(&set, UAPI16_FEATURE_NONE); f != UAPI16_FEATURE_NONE;
-             f = uapi16_features_next(&set, f)) {
-                check(n < ELEMENTSOF(numbers));
-                check_eq(f, numbers[n++]);
-        }
-        check_eq(n, ELEMENTSOF(numbers));
-        check_eq(uapi16_features_next(&set, 30), 31);
-        check_eq(uapi16_features_next(&set, 33), 64);
-        check_eq(uapi16_features_next(&set, 66), last);
-        check_eq(uapi16_features_next(&set, last), UAPI16_FEATURE_NONE);
-        check_eq(uapi16_features_next(&set, last + 1), UAPI16_FEATURE_NONE);
-        check_eq(uapi16_features_next(&set, UINT32_MAX), UAPI16_FEATURE_NONE);
-        check_eq(uapi16_features_next(&no_features_at_all, UAPI16_FEATURE_NONE), UAPI16_FEATURE_NONE);
-        for (size_t i = 0; i < ELEMENTSOF(numbers); i++) {
-                check_eq(uapi16_features_remove(&set, numbers[i]), 0);
-                check_eq(uapi16_features_remove(&set, numbers[i]), 0);
-                check(!uapi16_features_has(&set, numbers[i]));
-        }
-        check_same_features(set, no_features_at_all);
-
-        /* What the library has: the default features and every feature,
-         * each of which has a name. */
-        check_eq(uapi16_features_default(&defaults), 0);
-        check_same_features(defaults, FEATURES(DEFAULT_FEATURES));
-        check_eq(uapi16_features_known(&known), 0);
-        check_same_features(known, EVERY_FEATURE);
-        check_eq(defaults.size, sizeof(defaults));
-        check_eq(known.size, sizeof(known));
-        check_eq(known.words[0], (UINT64_C(1) << LAST_FEATURE_OF_PARTITIONS) - 1);
-        check_eq(defaults.words[1] | known.words[1], 0);
-        n = 0;
-        for (f = uapi16_features_next(&known, UAPI16_FEATURE_NONE); f != UAPI16_FEATURE_NONE;
-             f = uapi16_features_next(&known, f)) {
-                check_eq(f, ++n);
-                check(uapi16_feature_name(f));
-                check_eq(uapi16_feature_from_name(uapi16_feature_name(f)), f);
-        }
-        check_eq(n, LAST_FEATURE_OF_PARTITIONS);
-
-        /* No set, and a size no set has: only the size is read, which is
-         * the last thing before a page that can't be. Nothing changes. */
-        check_no_set(NULL, EINVAL);
-        for (size_t i = 0; i < ELEMENTSOF(no_sizes); i++) {
-                sized.set[0] = no_sizes[i];
-                check_no_set(guarded_features(&sized), EINVAL);
-                check_eq(sized.set[0], no_sizes[i]);
-        }
-        for (size_t i = 0; i < ELEMENTSOF(too_large); i++) {
-                sized.set[0] = too_large[i];
-                check_no_set(guarded_features(&sized), E2BIG);
-                check_eq(sized.set[0], too_large[i]);
-        }
-        check_options(o, defaults);
-        check_stated(file, FEATURES(UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256));
-
-        /* Two sets of different sizes. A union drops what the first set
-         * has no room for, and no call writes the size of a set. */
-        guarded_fill(&first, size, 0, 0);
-        guarded_fill(&longer, mode, mode | top, mode);
-        uapi16_features_union(guarded_features(&first), guarded_features(&longer));
-        check_guarded(&first, mode | size, mode | top, 0);
-        check_guarded(&longer, mode, mode | top, mode);
-        check(!uapi16_features_equal(guarded_features(&first), guarded_features(&longer)));
-        check(!uapi16_features_equal(guarded_features(&longer), guarded_features(&first)));
-        /* The other way round the longer set keeps what only it has. */
-        uapi16_features_union(guarded_features(&longer), guarded_features(&first));
-        check_guarded(&longer, mode | size, mode | top, mode);
-        /* A word the shorter set does not have counts as 0: it takes
-         * nothing out of the longer one, and leaves nothing of it. */
-        uapi16_features_subtract(guarded_features(&longer), guarded_features(&first));
-        check_guarded(&longer, 0, 0, mode);
-        guarded_fill(&longer, mode | mtime, top, mode);
-        uapi16_features_intersect(guarded_features(&longer), guarded_features(&first));
-        check_guarded(&longer, mode, top, 0);
-        uapi16_features_subtract(guarded_features(&first), guarded_features(&longer));
-        check_guarded(&first, size, mode, 0);
-        uapi16_features_intersect(guarded_features(&first), guarded_features(&longer));
-        check_guarded(&first, 0, 0, 0);
-        /* Two sets are equal that have the same features, whatever their
-         * sizes are. */
-        guarded_fill(&first, mode | size, top, 0);
-        guarded_fill(&longer, mode | size, top, 0);
-        guarded_fill(&largest, mode | size, top, 0);
-        set = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_SIZE, last);
-        for (size_t i = 0; i < ELEMENTSOF(guards); i++) {
-                check(uapi16_features_equal(guarded_features(guards[i]), &set));
-                check(uapi16_features_equal(&set, guarded_features(guards[i])));
-                for (size_t j = 0; j < ELEMENTSOF(guards); j++)
-                        check(uapi16_features_equal(guarded_features(guards[i]), guarded_features(guards[j])));
-        }
-        largest.set[largest.words] = top;
-        check(!uapi16_features_equal(guarded_features(&largest), &set));
-        check(!uapi16_features_equal(&set, guarded_features(&largest)));
-        check(!uapi16_features_equal(guarded_features(&first), guarded_features(&largest)));
-        /* The largest set has room for 64 features in each of its words,
-         * and a walk over it ends at its last word. */
-        f = 64 * SET_WORDS_MAX;
-        check(uapi16_features_has(guarded_features(&largest), f));
-        check_eq(uapi16_features_next(guarded_features(&largest), last), f);
-        check_eq(uapi16_features_next(guarded_features(&largest), f - 1), f);
-        check_eq(uapi16_features_next(guarded_features(&largest), f), UAPI16_FEATURE_NONE);
-        check_eq(uapi16_features_add(guarded_features(&largest), f + 1), -EINVAL);
-        check_eq(uapi16_features_remove(guarded_features(&largest), f), 0);
-        check_eq(uapi16_features_add(guarded_features(&largest), f - 63), 0);
-        check_eq(largest.set[largest.words], 1);
-        uapi16_features_union(&set, guarded_features(&largest));
-        check_same_features(set, FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_SIZE, last));
-        /* A set with itself. */
-        uapi16_features_union(guarded_features(&first), guarded_features(&first));
-        uapi16_features_intersect(guarded_features(&first), guarded_features(&first));
-        check_guarded(&first, mode | size, top, 0);
-        check(uapi16_features_equal(guarded_features(&first), guarded_features(&first)));
-        uapi16_features_subtract(guarded_features(&first), guarded_features(&first));
-        check_guarded(&first, 0, 0, 0);
-
-        /* A set is filled by its own size: what fits is copied, the rest
-         * of the set is cleared, and its size is not written. */
-        for (size_t i = 0; i < ELEMENTSOF(guards); i++) {
-                guarded_fill(guards[i], UINT64_MAX, UINT64_MAX, UINT64_MAX);
-                check_eq(uapi16_features_default(guarded_features(guards[i])), 0);
-                check_guarded(guards[i], defaults.words[0], 0, 0);
-                guarded_fill(guards[i], UINT64_MAX, UINT64_MAX, UINT64_MAX);
-                check_eq(uapi16_features_known(guarded_features(guards[i])), 0);
-                check_guarded(guards[i], known.words[0], 0, 0);
-        }
-
-        /* The options take the features of a set, as a list, and no
-         * others. */
-        set = defaults;
-        check_eq(uapi16_features_add(&set, UAPI16_FEATURE_MTIME), 0);
-        check_eq(set_features(o, set), 0);
-        kept = FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_MTIME);
-        check_options(o, kept);
-        check_eq(uapi16_file_object_set_mtime_nsec(file, 1), 0);
-        check_eq(uapi16_file_object_set_mode(file, 0644), 0);
-        /* A feature the library does not have, in the words it has: the
-         * options and an object stay as they are. As a list it is one of a
-         * later library, which the options and the root refuse, and which
-         * the object keeps, as it has no fields of it. */
-        for (size_t i = 0; i < ELEMENTSOF(unknown); i++) {
-                taken = set;
-                check_eq(uapi16_features_add(&taken, unknown[i]), 0);
-                check_eq(set_features(o, taken), -EOPNOTSUPP);
-                check_eq(retain_features(file, taken), 0);
-                check_eq(set_root_features(root, taken), -EOPNOTSUPP);
-                taken = FEATURES(unknown[i]);
-                check_eq(set_features(o, taken), -EOPNOTSUPP);
-                check_eq(set_root_features(root, taken), -EOPNOTSUPP);
-        }
-        check_recorded(root, defaults);
-        check_options(o, kept);
-        kept = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256, UAPI16_FEATURE_MTIME);
-        check_stated(file, kept);
-        /* The features of partitions are taken here, and no features at
-         * all are. */
-        check_eq(set_features(other, known), 0);
-        check_eq(set_features(other, no_features_at_all), 0);
-        check_options(other, features_none());
-        check_eq(set_features(other, sizes_and_times), 0);
-        check_options(other, FEATURES(UAPI16_FEATURE_SIZE, UAPI16_FEATURE_MTIME));
-        check_eq(set_features(other, (uapi16_features_t) UAPI16_FEATURES_SET(UAPI16_FEATURE_MODE, UAPI16_FEATURE_MODE)),
-                 0);
-        check_options(other, FEATURES(UAPI16_FEATURE_MODE));
-
-        /* The object keeps the fields of the features of a set, as a list.
-         * What it states goes back into it, and so does every feature there
-         * is. */
-        taken = stated_by(file);
-        check_same_features(taken, kept);
-        check_eq(retain_features(file, taken), 0);
-        check_stated(file, kept);
-        check_eq(retain_features(file, known), 0);
-        check_stated(file, kept);
-        check_eq(retain_features(file, FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256,
-                                                UAPI16_FEATURE_UID)),
-                 0);
-        check_stated(file, FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256));
-        check_eq(retain_features(file, sizes_and_times), 0);
-        check_stated(file, FEATURES(UAPI16_FEATURE_SIZE));
-        check_eq(retain_features(file, no_features_at_all), 0);
-        check_stated(file, features_none());
-
-        /* The features of a manifest go into a set of any size, and from
-         * there into options and into an object. */
-        check_eq(set_root_features(root, FEATURES(UAPI16_FEATURE_MTIME, UAPI16_FEATURE_MODE, UAPI16_FEATURE_SIZE)), 0);
-        records = begin_records(root, fd);
-        check_eq(uapi16_writer_finish(records, NULL), 0);
-        reader = open_reader(fd);
-        check_recorded(root_of(reader), FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_SIZE, UAPI16_FEATURE_MTIME));
-        check_ends(reader);
-        taken = recorded_by(root_of(reader));
-        check_eq(set_features(other, taken), 0);
-        check_options(other, FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_SIZE, UAPI16_FEATURE_MTIME));
-        check_eq(uapi16_file_object_set_mode(file, 0644), 0);
-        check_eq(uapi16_file_object_set_uid(file, 1), 0);
-        check_eq(retain_features(file, taken), 0);
-        check_stated(file, FEATURES(UAPI16_FEATURE_MODE));
-
-        /* The library reads the size of a set and never writes it, not
-         * even the size it read: every call that writes to a set leaves
-         * one alone that is on a page it can't write to. */
-        for (size_t i = 0; i < ELEMENTSOF(fixed); i++) {
-                uapi16_features_t *s = guarded_features(fixed[i]);
-
-                check_eq(uapi16_features_default(s), 0);
-                check_guarded(fixed[i], defaults.words[0], 0, 0);
-                check_eq(uapi16_features_known(s), 0);
-                check_guarded(fixed[i], known.words[0], 0, 0);
-                guarded_fill(fixed[i], mode | size | mtime, 0, 0);
-                check_eq(uapi16_features_add(s, UAPI16_FEATURE_SHA256), 0);
-                check_eq(uapi16_features_remove(s, UAPI16_FEATURE_MODE), 0);
-                check_guarded(fixed[i], size | sha256 | mtime, 0, 0);
-                uapi16_features_union(s, &defaults);
-                uapi16_features_intersect(s, &sizes_and_times);
-                uapi16_features_subtract(s, &taken);
-                check_guarded(fixed[i], 0, 0, 0);
-        }
-
-        /* No object records no features, and has the fields of none. */
-        check_recorded(NULL, features_none());
-        check_stated(NULL, features_none());
-        for (size_t i = 0; i < ELEMENTSOF(unknown); i++)
-                check(!uapi16_file_object_has_feature(root_of(reader), unknown[i]));
-}
 
 /*
  * The order of names, which is that of a manifest, and the names of the
@@ -15341,7 +14897,7 @@ static void test_names_and_features(void) {
         {
                 _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *fresh = make_options();
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = make_object("");
-                uapi16_features_t defaults = features_none();
+                features_t defaults = features_none();
 
                 for (uapi16_feature_t f = uapi16_feature_next(UAPI16_FEATURE_NONE); f != UAPI16_FEATURE_NONE;
                      f = uapi16_feature_next(f)) {
@@ -15690,7 +15246,6 @@ int main(int argc, char *argv[]) {
                 { "contents object lists", test_contents_lists },
                 { "largest numbers", test_largest_numbers },
                 { "retained features", test_retained_features },
-                { "feature sets", test_feature_sets },
                 { "roots", test_roots },
                 { "root adds", test_root_adds },
                 { "sorted roots", test_sorted_roots },
