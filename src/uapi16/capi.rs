@@ -85,10 +85,9 @@ use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::marker::PhantomData;
-use std::mem::{self, ManuallyDrop};
+use std::mem;
 use std::num::{NonZeroU64, NonZeroUsize};
-use std::ops::{Deref, DerefMut};
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::{self, NonNull};
@@ -111,6 +110,8 @@ use crate::{
     Mode, Name, NameProblem, Order, Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject,
     SignedManifestWriter, Source, SourceLocation, Uuid, Validity, ValidityWindow, WithTree, Writer,
 };
+
+use lend::{Descriptor, Lent};
 
 /// A feature of a manifest: what its file objects record. The features
 /// are those of the specification, which spells them in lower case with
@@ -1798,129 +1799,172 @@ impl ForkCheck {
     }
 }
 
-/// A descriptor as a caller passes it: a number, which is one of its open
-/// descriptors unless it is negative.
-#[derive(Clone, Copy, Debug)]
-struct Descriptor<'fd>(c_int, PhantomData<BorrowedFd<'fd>>);
+/// The descriptors of callers, and what the library makes of one that a
+/// caller lends it. Fields are private to a module and not to a type, so
+/// these have a module of their own, and the rest of the module capi can't
+/// reach into a [`Descriptor`] or a [`Lent`]. It makes a descriptor only
+/// with the unsafe [`Descriptor::new`], but for its tests, which make one
+/// of a `BorrowedFd`. It lends one only with the unsafe
+/// [`Descriptor::lend`], and gets what a `Lent` holds as a shared
+/// reference only, through which nothing can take it out and drop it,
+/// which would close the descriptor.
+mod lend {
+    use std::ffi::c_int;
+    use std::fs::File;
+    use std::io::{self, Read, Write};
+    use std::marker::PhantomData;
+    use std::mem::{self, ManuallyDrop};
+    use std::ops::Deref;
+    use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
+    use std::sync::Arc;
 
-impl<'fd> Descriptor<'fd> {
-    /// The descriptor `fd` of a caller.
+    use super::uapi16_error;
+
+    /// A descriptor as a caller passes it: a number, which is one of its
+    /// open descriptors unless it is negative.
+    #[derive(Clone, Copy, Debug)]
+    pub(super) struct Descriptor<'fd>(c_int, PhantomData<BorrowedFd<'fd>>);
+
+    impl<'fd> Descriptor<'fd> {
+        /// The descriptor `fd` of a caller.
+        ///
+        /// # Safety
+        ///
+        /// Unless `fd` is negative, it is an open descriptor, and stays open
+        /// for `'fd`.
+        pub(super) unsafe fn new(fd: c_int) -> Descriptor<'fd> {
+            Descriptor(fd, PhantomData)
+        }
+
+        /// Borrows the descriptor. A negative number is none, also
+        /// AT_FDCWD, which stands for a directory only where a path is
+        /// looked up.
+        pub(super) fn borrow(self) -> Result<BorrowedFd<'fd>, uapi16_error> {
+            if self.0 < 0 {
+                return Err(uapi16_error::refused(
+                    uapi16_error::NO_DESCRIPTOR,
+                    c"a descriptor is negative, which is no descriptor",
+                ));
+            }
+            // SAFETY: the number is not negative, so it is not -1, and
+            // whoever made this said that it is an open descriptor then,
+            // which stays open for `'fd`.
+            Ok(unsafe { BorrowedFd::borrow_raw(self.0) })
+        }
+
+        /// Lends the descriptor to a `T` made of it, which holds it as if
+        /// it owned it. Nothing closes the descriptor all the same, and no
+        /// duplicate is made of it: the [`Lent`] this returns gives it back
+        /// when it is dropped.
+        ///
+        /// # Safety
+        ///
+        /// The descriptor stays open until the `Lent` this returns is
+        /// dropped.
+        pub(super) unsafe fn lend<T: Borrower>(self) -> Result<Lent<T>, uapi16_error> {
+            let fd = self.borrow()?;
+            // SAFETY: the descriptor is open, and stays open for as long as
+            // the `Lent` lives, as the caller says. It is owned in name
+            // only: `T` keeps it, as its impl of Borrower vouches, and
+            // `Lent` takes it out of `T` again instead of closing it.
+            let owned = unsafe { OwnedFd::from_raw_fd(fd.as_raw_fd()) };
+            Ok(Lent(ManuallyDrop::new(T::from(owned))))
+        }
+    }
+
+    /// The descriptor `fd`, which is open for `'fd`.
+    #[cfg(test)]
+    impl<'fd> From<BorrowedFd<'fd>> for Descriptor<'fd> {
+        fn from(fd: BorrowedFd<'fd>) -> Descriptor<'fd> {
+            Descriptor(fd.as_raw_fd(), PhantomData)
+        }
+    }
+
+    /// What the library makes of a descriptor that a caller lends it, and
+    /// that can be taken apart for the descriptor again.
     ///
     /// # Safety
     ///
-    /// Unless `fd` is negative, it is an open descriptor, and stays open
-    /// for `'fd`.
-    unsafe fn new(fd: c_int) -> Descriptor<'fd> {
-        Descriptor(fd, PhantomData)
+    /// from() keeps the descriptor it is given and makes no duplicate of
+    /// it. into_descriptor() returns that same descriptor, or None while
+    /// something still shares it, and nothing ever closes it.
+    pub(super) unsafe trait Borrower: From<OwnedFd> {
+        /// The descriptor this was made of. None where something shares it
+        /// still: nothing closes it then either.
+        fn into_descriptor(self) -> Option<OwnedFd>;
     }
 
-    /// Borrows the descriptor. A negative number is none, also AT_FDCWD,
-    /// which stands for a directory only where a path is looked up.
-    fn borrow(self) -> Result<BorrowedFd<'fd>, uapi16_error> {
-        if self.0 < 0 {
-            return Err(uapi16_error::refused(
-                uapi16_error::NO_DESCRIPTOR,
-                c"a descriptor is negative, which is no descriptor",
-            ));
-        }
-        // SAFETY: the number is not negative, so it is not -1, and whoever
-        // made this said that it is an open descriptor then, which stays
-        // open for `'fd`.
-        Ok(unsafe { BorrowedFd::borrow_raw(self.0) })
-    }
-
-    /// Lends the descriptor to what `make` makes of it, which holds it as
-    /// if it owned it. Nothing closes the descriptor all the same, and no
-    /// duplicate is made of it: the [`Lent`] this returns gives it back
-    /// when it is dropped.
-    ///
-    /// # Safety
-    ///
-    /// The descriptor stays open until what this returns is dropped.
-    /// `make` returns the descriptor inside what it makes of it.
-    unsafe fn lend<T: Borrower>(self, make: impl FnOnce(OwnedFd) -> T) -> Result<Lent<T>, uapi16_error> {
-        let fd = self.borrow()?;
-        // SAFETY: the descriptor is open, and stays open for as long as
-        // what is made of it lives, as the caller says. It is owned in name
-        // only: `make` keeps it inside what it makes, and `Lent` takes it
-        // out of that again instead of closing it.
-        let owned = unsafe { OwnedFd::from_raw_fd(fd.as_raw_fd()) };
-        Ok(Lent(ManuallyDrop::new(make(owned))))
-    }
-}
-
-/// What the library makes of a descriptor that a caller lends it, and that
-/// can be taken apart for the descriptor again.
-trait Borrower {
-    /// The descriptor this was made of. None where something shares it
-    /// still: nothing closes it then either.
-    fn into_descriptor(self) -> Option<OwnedFd>;
-}
-
-/// The file a manifest is read from or written to.
-impl Borrower for File {
-    fn into_descriptor(self) -> Option<OwnedFd> {
-        Some(self.into())
-    }
-}
-
-/// The directory of a new manifest file, which the file shares with what
-/// else the writer keeps there while the manifest is built.
-impl Borrower for Arc<OwnedFd> {
-    /// A directory that something shares still is forgotten and not
-    /// dropped, so that whatever drops it last does not close it.
-    fn into_descriptor(self) -> Option<OwnedFd> {
-        Arc::try_unwrap(self).map_err(mem::forget).ok()
-    }
-}
-
-/// What the library holds of a descriptor that a caller lends it: `T` is
-/// made of the descriptor as if it owned it. The descriptor stays the
-/// caller's, which keeps it open for as long as this lives. When this is
-/// dropped, `T` is taken apart and the descriptor is left open: nothing
-/// here closes it, and no duplicate is made of it.
-#[derive(Debug)]
-struct Lent<T: Borrower>(ManuallyDrop<T>);
-
-impl<T: Borrower> Deref for Lent<T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        &self.0
-    }
-}
-
-impl<T: Borrower> DerefMut for Lent<T> {
-    fn deref_mut(&mut self) -> &mut T {
-        &mut self.0
-    }
-}
-
-impl<T: Borrower> Drop for Lent<T> {
-    fn drop(&mut self) {
-        // SAFETY: the value is taken out once, here, and nothing uses this
-        // after it was dropped.
-        let made = unsafe { ManuallyDrop::take(&mut self.0) };
-        if let Some(descriptor) = made.into_descriptor() {
-            // The descriptor is the caller's, which closes it.
-            let _ = descriptor.into_raw_fd();
+    /// The file a manifest is read from or written to.
+    // SAFETY: from() makes a file of the descriptor itself, not of a
+    // duplicate, and into() hands that same descriptor back. A file closes
+    // its descriptor only where it is dropped, and into_descriptor() takes
+    // it apart instead.
+    unsafe impl Borrower for File {
+        fn into_descriptor(self) -> Option<OwnedFd> {
+            Some(self.into())
         }
     }
-}
 
-impl Read for Lent<File> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.read(buf)
+    /// The directory of a new manifest file, which the file shares with
+    /// what else the writer keeps there while the manifest is built.
+    // SAFETY: from() moves the descriptor into a new Arc, and try_unwrap()
+    // hands that same one back where nothing else shares the Arc. Where
+    // something does, this Arc is forgotten. Its count then never gets to
+    // 0, so nothing drops the descriptor, which would close it.
+    unsafe impl Borrower for Arc<OwnedFd> {
+        /// A directory that something shares still is forgotten and not
+        /// dropped, so that whatever drops it last does not close it.
+        fn into_descriptor(self) -> Option<OwnedFd> {
+            Arc::try_unwrap(self).map_err(mem::forget).ok()
+        }
     }
-}
 
-impl Write for Lent<File> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.write(buf)
+    /// What the library holds of a descriptor that a caller lends it: `T`
+    /// is made of the descriptor as if it owned it. The descriptor stays
+    /// the caller's, which keeps it open for as long as this lives. When
+    /// this is dropped, `T` is taken apart and the descriptor is left open:
+    /// nothing here closes it, and no duplicate is made of it. Until then
+    /// `T` stays in here, since nothing but a shared reference to it comes
+    /// out.
+    #[derive(Debug)]
+    pub(super) struct Lent<T: Borrower>(ManuallyDrop<T>);
+
+    impl<T: Borrower> Deref for Lent<T> {
+        type Target = T;
+
+        fn deref(&self) -> &T {
+            &self.0
+        }
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
+    impl<T: Borrower> Drop for Lent<T> {
+        fn drop(&mut self) {
+            // SAFETY: the value is taken out once, here, and nothing uses
+            // this after it was dropped.
+            let made = unsafe { ManuallyDrop::take(&mut self.0) };
+            if let Some(descriptor) = made.into_descriptor() {
+                // The descriptor is the caller's, which closes it.
+                let _ = descriptor.into_raw_fd();
+            }
+        }
+    }
+
+    /// Reads through a `&File`, which reads as a `File` does.
+    impl Read for Lent<File> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            (&**self).read(buf)
+        }
+    }
+
+    /// Writes through a `&File`, which writes as a `File` does.
+    impl Write for Lent<File> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            (&**self).write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            (&**self).flush()
+        }
     }
 }
 
@@ -3073,9 +3117,9 @@ impl uapi16_manifest_options {
     /// `dir` stays open until the writer this returns is dropped.
     unsafe fn create_at(&self, dir: Descriptor<'_>, name: Text<'_>) -> Result<uapi16_manifest_writer, uapi16_error> {
         let name = uapi16_manifest_options::file_name(name)?;
-        // SAFETY: the writer keeps the directory until it is dropped, and
-        // the descriptor stays open for that long, as the caller says.
-        let dir = unsafe { dir.lend(Arc::new) }?;
+        // SAFETY: the writer keeps the `Lent` until it is dropped, and the
+        // descriptor stays open for that long, as the caller says.
+        let dir = unsafe { dir.lend::<Arc<OwnedFd>>() }?;
         self.process.check()?;
         let created = self.sorted()?.create_at_lent(&dir, name);
         let writer = created.map_err(|e| uapi16_error::from(e).of_new_file())?;
@@ -3089,9 +3133,9 @@ impl uapi16_manifest_options {
     ///
     /// `fd` stays open until the writer this returns is dropped.
     unsafe fn open(&self, fd: Descriptor<'_>) -> Result<uapi16_manifest_writer, uapi16_error> {
-        // SAFETY: the writer keeps the file until it is dropped, and the
+        // SAFETY: the writer keeps the `Lent` until it is dropped, and the
         // descriptor stays open for that long, as the caller says.
-        let out = unsafe { fd.lend(File::from) }?;
+        let out = unsafe { fd.lend::<File>() }?;
         self.process.check()?;
         let writer = self.sorted()?.open(Output::Descriptor(out))?;
         Ok(uapi16_manifest_writer::new(writer, None))
@@ -3197,8 +3241,8 @@ enum Output {
 }
 
 impl Output {
-    /// The file the manifest goes to.
-    fn file(&mut self) -> &mut File {
+    /// The file the manifest goes to. A `&File` writes as a `File` does.
+    fn file(&self) -> &File {
         match self {
             Output::NewFile(file) => file,
             Output::Descriptor(file) => file,
@@ -5048,9 +5092,9 @@ impl uapi16_reader {
     ///
     /// `fd` stays open until the reader this returns is dropped.
     unsafe fn open(fd: Descriptor<'_>, callback: SignedPartFn) -> Result<uapi16_reader, uapi16_error> {
-        // SAFETY: the reader keeps the file until it is dropped, and the
+        // SAFETY: the reader keeps the `Lent` until it is dropped, and the
         // descriptor stays open for that long, as the caller says.
-        let file = unsafe { fd.lend(File::from) }?;
+        let file = unsafe { fd.lend::<File>() }?;
         Ok(uapi16_reader::of(Input::Lent(file), callback))
     }
 
@@ -5333,9 +5377,9 @@ impl uapi16_writer {
         if root.is_some_and(|root| !root.is_root()) {
             return Err(uapi16_error::misuse());
         }
-        // SAFETY: the writer keeps the file until it is dropped, and the
+        // SAFETY: the writer keeps the `Lent` until it is dropped, and the
         // descriptor stays open for that long, as the caller says.
-        let out = unsafe { fd.lend(File::from) }?;
+        let out = unsafe { fd.lend::<File>() }?;
         options.process.check()?;
         root.map_or(Ok(()), |root| root.process.check())?;
         // A root that is refused here would have been the first record, as
@@ -5359,9 +5403,9 @@ impl uapi16_writer {
     ///
     /// `fd` stays open until the writer this returns is dropped.
     unsafe fn begin_signatures(fd: Descriptor<'_>) -> Result<uapi16_writer, uapi16_error> {
-        // SAFETY: the writer keeps the file until it is dropped, and the
+        // SAFETY: the writer keeps the `Lent` until it is dropped, and the
         // descriptor stays open for that long, as the caller says.
-        let out = unsafe { fd.lend(File::from) }?;
+        let out = unsafe { fd.lend::<File>() }?;
         let callback = SignedPartFn::none();
         Ok(uapi16_writer {
             writer: Finishing::Open(Writer::behind_signed_part(out, callback)),
@@ -9071,7 +9115,7 @@ mod tests {
     use std::fs;
     use std::io::Seek;
     use std::mem::MaybeUninit;
-    use std::os::fd::AsRawFd;
+    use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 
     impl Process {
         /// A process that is not the one that is running. None where
@@ -9125,7 +9169,7 @@ mod tests {
 
     /// The descriptor of `file` as a caller in C passes it.
     fn descriptor(file: &File) -> Descriptor<'_> {
-        Descriptor(file.as_raw_fd(), PhantomData)
+        Descriptor::from(file.as_fd())
     }
 
     /// The string `text` as a caller in C passes it.
@@ -10315,7 +10359,9 @@ mod tests {
         }
 
         for none in [-1, libc::AT_FDCWD, c_int::MIN] {
-            let e = Descriptor(none, PhantomData).borrow().unwrap_err();
+            // SAFETY: the number is negative, and only one that is not has to
+            // be open.
+            let e = unsafe { Descriptor::new(none) }.borrow().unwrap_err();
             assert_eq!(
                 (e.kind, e.errno),
                 (uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, libc::EBADF)
@@ -11345,7 +11391,9 @@ mod tests {
         assert_eq!(file.set_type(0).unwrap_err().errno, libc::EINVAL);
         assert_eq!(file.set_name(text(c"a//b")).unwrap_err().errno, libc::EINVAL);
         assert_eq!(sha256.update(Bytes(None, PhantomData)).unwrap_err().errno, libc::EINVAL);
-        let nowhere_to = Descriptor(-1, PhantomData);
+        // SAFETY: -1 is negative, and only a number that is not has to be
+        // open.
+        let nowhere_to = unsafe { Descriptor::new(-1) };
         // SAFETY: it is no descriptor, so nothing borrows it.
         let no_descriptor = unsafe { options.open(nowhere_to) }.err().unwrap();
         assert_eq!(no_descriptor.errno, libc::EBADF);
@@ -12154,7 +12202,7 @@ mod tests {
 
         // SAFETY: what borrows `from` is dropped before it.
         unsafe {
-            let lent = descriptor(&from).lend(Arc::new).unwrap();
+            let lent = descriptor(&from).lend::<Arc<OwnedFd>>().unwrap();
             let shared = Arc::clone(&lent);
             assert_eq!(shared.as_raw_fd(), from.as_raw_fd());
             drop(shared);
