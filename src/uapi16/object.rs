@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! The objects of a manifest.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::num::NonZeroU64;
@@ -1530,13 +1530,30 @@ impl ContentsObject {
             .map(|(name, value)| (name.as_str(), value.as_str()))
     }
 
-    /// Sets `httpHeaders`. The values the object had are overwritten with
-    /// zeroes.
-    pub fn set_http_headers(&mut self, headers: Vec<(String, String)>) {
-        self.http_headers = headers
+    /// Sets `httpHeaders`. A name that comes twice, whatever its case, as
+    /// [`ContentsObject::add_http_header`] finds a field of a name, fails
+    /// with [`ErrorKind::InvalidArgument`], and the object stays as it is.
+    /// The values the object had are overwritten with zeroes, and so are
+    /// those of a call that fails.
+    pub fn set_http_headers(&mut self, headers: Vec<(String, String)>) -> Result<(), Error> {
+        let headers: Vec<_> = headers
             .into_iter()
             .map(|(name, value)| (name, WipedString::from(value)))
             .collect();
+        let names = headers.iter().map(|(name, _)| name.as_str());
+        if let Some(name) = ContentsObject::name_given_twice(names) {
+            let message = format!("HTTP header field '{}' is given twice", name.escape_debug());
+            return Err(Error::new(ErrorKind::InvalidArgument, message).at(Field::HttpHeaders));
+        }
+        self.http_headers = headers;
+        Ok(())
+    }
+
+    /// The first of the names `names` that comes again, whatever its case,
+    /// as [`ContentsObject::add_http_header`] finds a field of a name.
+    pub(crate) fn name_given_twice<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+        let mut seen = BTreeSet::new();
+        names.into_iter().find(|name| !seen.insert(name.to_ascii_lowercase()))
     }
 
     /// Adds the header field `name` with the value `value` to
@@ -4502,7 +4519,19 @@ mod tests {
         inode.set_user_xattrs(Some(BTreeMap::new()));
         assert_eq!(inode.user_xattrs().map(|xattrs| xattrs.len()), Some(0));
         let mut contents = ContentsObject::new(ContentsSource::Url("https://example.com/x".to_string()));
-        contents.set_http_headers(vec![("X-B".into(), "2".into()), ("X-A".into(), "1".into())]);
+        contents
+            .set_http_headers(vec![("X-B".into(), "2".into()), ("X-A".into(), "1".into())])
+            .unwrap();
+        let headers: Vec<(&str, &str)> = contents.http_headers().collect();
+        assert_eq!(headers, [("X-B", "2"), ("X-A", "1")]);
+        // A name that comes twice, whatever its case, is refused, as it is
+        // in C, and the object stays as it is.
+        let twice = vec![("X-C".into(), "3".into()), ("x-c".into(), "4".into())];
+        let e = contents.set_http_headers(twice).unwrap_err();
+        assert_eq!(
+            (e.kind(), e.field()),
+            (ErrorKind::InvalidArgument, Some(Field::HttpHeaders))
+        );
         let headers: Vec<(&str, &str)> = contents.http_headers().collect();
         assert_eq!(headers, [("X-B", "2"), ("X-A", "1")]);
         // A field is added after those there are, or takes the place of
@@ -4514,7 +4543,7 @@ mod tests {
             let headers: Vec<(&str, &str)> = contents.http_headers().collect();
             assert_eq!(headers, [("x-b", "4"), ("X-A", "1"), ("X-C", "3")]);
         }
-        contents.set_http_headers(Vec::new());
+        contents.set_http_headers(Vec::new()).unwrap();
         assert_eq!(contents.http_headers().len(), 0);
         contents.add_http_header("X-A".into(), String::new());
         let headers: Vec<(&str, &str)> = contents.http_headers().collect();

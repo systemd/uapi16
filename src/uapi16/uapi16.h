@@ -177,7 +177,9 @@
  *   uapi16_file_object_dos_attributes() and
  *   uapi16_file_object_gpt_named_flags() store 0 in both `stated` and
  *   `set`, uapi16_file_object_valid_since_usec() stores 0 and
- *   uapi16_file_object_validity() UAPI16_VALIDITY_GOOD.
+ *   uapi16_file_object_validity() UAPI16_VALIDITY_GOOD, and the counts
+ *   uapi16_file_object_contents() and uapi16_contents_object_http_headers()
+ *   store 0.
  *
  * - Every setter takes its field away, with NULL or with the NONE or
  *   UNSTATED value of its type, such as UAPI16_SIZE_NONE, or, where the
@@ -198,7 +200,10 @@
  *   see above.
  *
  * - A setter that is called again with the same arguments changes nothing
- *   more, and returns what it returned before.
+ *   more, and returns what it returned before. The exception is
+ *   uapi16_file_object_set_contents(), which takes the contents objects it
+ *   is given and leaves NULL in their places, so a second call with them
+ *   fails with -EINVAL.
  *
  * - A file object that no thread changes can be read from any thread.
  *
@@ -1692,8 +1697,9 @@ typedef struct {
 
 /**
  * A header field of the HTTP requests for the data at the URL of a
- * contents object, as uapi16_contents_object_http_header() hands it out.
- * The strings belong to the contents object. A value can carry a
+ * contents object, as uapi16_contents_object_http_header() hands it out
+ * and uapi16_contents_object_set_http_headers() takes it. The strings that
+ * a contents object hands out belong to it. A value can carry a
  * credential, so the library overwrites the copies an object keeps with
  * zeroes before it frees them. Copies elsewhere are not overwritten:
  * those of the caller, those in the buffers a reader reads a manifest
@@ -2950,14 +2956,25 @@ UAPI16_NODISCARD int uapi16_accept_encoding(const char *name, uapi16_accept_flag
 const char *uapi16_refused_name(uapi16_refused_t refused);
 
 /**
- * Takes all the contents objects of `object` away, as
- * uapi16_contents_object_set_http_headers() takes all header fields away.
- * A regular file then has its data in the file of its own name next to
- * the manifest again, as the specification implies. What a reader filled
- * in from them goes with them. uapi16_file_object_add_contents() adds
- * contents objects, one at a time.
+ * Sets the contents objects of `object` to the `n_contents` at `contents`,
+ * in their order, in place of those it has, and takes them: the file
+ * object frees them, and each pointer at `contents` is NULL after the
+ * call, as the set_contents() of the Rust API moves what it is given. NULL
+ * takes all contents objects away, whatever `n_contents` is, and so does
+ * an `n_contents` of 0: a regular file then has its data in the file of its
+ * own name next to the manifest again, as the specification implies. NULL
+ * in place of a contents object and a contents object that comes twice
+ * fail with -EINVAL, and a contents object of another process with
+ * -ECHILD. Where the call fails, nothing changes, and the caller keeps
+ * every contents object. What a reader filled in from the contents objects
+ * the object had goes with them, and what follows from the new ones is
+ * filled in as uapi16_file_object_add_contents() fills it in. A writer
+ * takes UAPI16_CONTENTS_MAX of them at most.
  */
-UAPI16_NODISCARD int uapi16_file_object_set_contents(uapi16_file_object *object);
+UAPI16_NODISCARD
+int uapi16_file_object_set_contents(uapi16_file_object *object,
+                                    uapi16_contents_object **contents,
+                                    size_t n_contents);
 
 /**
  * Adds the contents object `*contents` after the contents objects of
@@ -3443,11 +3460,21 @@ int uapi16_contents_object_offset(const uapi16_contents_object *contents,
                                   uint64_t *ret_offset);
 
 /**
- * Takes the header fields of the HTTP requests for the data away: the
- * requests have none, until uapi16_contents_object_add_http_header() adds
- * one.
+ * Sets the header fields of the HTTP requests for the data to the
+ * `n_headers` at `headers`, in their order, in place of those the object
+ * has. NULL takes them all away, whatever `n_headers` is, and so does an
+ * `n_headers` of 0: the requests have none then. Each field is checked as
+ * uapi16_contents_object_add_http_header() checks its arguments, and a
+ * name that comes twice, whatever its case, fails with -EINVAL. A call
+ * that fails changes nothing. The object keeps a copy of every name and
+ * value, and they can be those it handed out. A value can carry a
+ * credential, so the object overwrites the values it replaces with
+ * zeroes, and so it does with every value it frees.
  */
-UAPI16_NODISCARD int uapi16_contents_object_set_http_headers(uapi16_contents_object *contents);
+UAPI16_NODISCARD
+int uapi16_contents_object_set_http_headers(uapi16_contents_object *contents,
+                                            const uapi16_http_header_t *headers,
+                                            size_t n_headers);
 
 /**
  * Adds the header field `name` with the value `value` to the HTTP requests

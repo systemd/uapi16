@@ -212,10 +212,19 @@ mod tests {
         assert!(freed > 0 && marked == 0);
         let headers: Vec<(&str, &str)> = contents.http_headers().collect();
         assert_eq!(headers, [("authorization", "Bearer x")]);
-        contents.set_http_headers(vec![("Authorization".into(), value())]);
-        let (freed, marked) = watched::freed_with(SECRET, || contents.set_http_headers(Vec::new()));
+        contents
+            .set_http_headers(vec![("Authorization".into(), value())])
+            .unwrap();
+        let (freed, marked) = watched::freed_with(SECRET, || contents.set_http_headers(Vec::new()).unwrap());
         assert!(freed > 0 && marked == 0);
-        contents.set_http_headers(vec![("Authorization".into(), value())]);
+        // A call that is refused wipes the values it was given as well.
+        let twice = vec![("Authorization".into(), value()), ("AUTHORIZATION".into(), value())];
+        let refused = || drop(contents.set_http_headers(twice).unwrap_err());
+        let (freed, marked) = watched::freed_with(SECRET, refused);
+        assert!(freed > 0 && marked == 0);
+        contents
+            .set_http_headers(vec![("Authorization".into(), value())])
+            .unwrap();
         let copy = contents.clone();
         let (freed, marked) = watched::freed_with(SECRET, || drop(contents));
         assert!(freed > 0 && marked == 0);
