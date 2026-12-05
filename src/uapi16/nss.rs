@@ -34,6 +34,8 @@ const MAX_BUFFER_SIZE: usize = 16 * 1024 * 1024;
 trait Record: Sized {
     /// What sysconf() is asked for the size a buffer for an entry needs.
     const BUFFER_SIZE: c_int;
+    /// The entry of all zeroes, which a lookup writes into.
+    const ZERO: Self;
 
     /// Looks up the entry of the ID `id`, as getpwuid_r() and getgrgid_r()
     /// do: writes it into `record` and its strings into `buffer`, and
@@ -52,6 +54,9 @@ trait Record: Sized {
 
 impl Record for libc::passwd {
     const BUFFER_SIZE: c_int = libc::_SC_GETPW_R_SIZE_MAX;
+    // SAFETY: `struct passwd` is pointers and IDs, for which all zeroes are
+    // a value: the null pointer and 0.
+    const ZERO: Self = unsafe { mem::zeroed() };
 
     unsafe fn look_up(id: u32, record: *mut Self, buffer: *mut c_char, size: usize, found: *mut *mut Self) -> c_int {
         // SAFETY: getpwuid_r() writes one `struct passwd` through `record`,
@@ -68,6 +73,9 @@ impl Record for libc::passwd {
 
 impl Record for libc::group {
     const BUFFER_SIZE: c_int = libc::_SC_GETGR_R_SIZE_MAX;
+    // SAFETY: `struct group` is pointers and an ID, for which all zeroes
+    // are a value: the null pointer and 0.
+    const ZERO: Self = unsafe { mem::zeroed() };
 
     unsafe fn look_up(id: u32, record: *mut Self, buffer: *mut c_char, size: usize, found: *mut *mut Self) -> c_int {
         // SAFETY: getgrgid_r() writes one `struct group` through `record`,
@@ -137,10 +145,7 @@ impl UserDatabase {
                 .resize(UserDatabase::first_buffer_size::<R>().min(max_size), 0);
         }
         loop {
-            // SAFETY: `struct passwd` and `struct group` are integers and
-            // pointers, for which all zeroes are a value: 0 and the null
-            // pointer.
-            let mut record: R = unsafe { mem::zeroed() };
+            let mut record = R::ZERO;
             let mut found: *mut R = ptr::null_mut();
             // SAFETY: `record` and `found` are locals, valid for writes
             // through the call, and the buffer is valid for writes of the
@@ -148,10 +153,10 @@ impl UserDatabase {
             let error = unsafe {
                 R::look_up(
                     id,
-                    &mut record,
+                    &raw mut record,
                     self.buffer.as_mut_ptr().cast(),
                     self.buffer.len(),
-                    &mut found,
+                    &raw mut found,
                 )
             };
             match error {
