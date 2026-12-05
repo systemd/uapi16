@@ -116,6 +116,127 @@ impl<R: Read> Reader<R> {
     }
 }
 
+/// The input of a reader that has none of its own, which its caller feeds
+/// with [`Reader::feed`], see [`Reader::new`]. As a [`Read`] it has nothing
+/// yet, an error of the kind [`WouldBlock`](io::ErrorKind::WouldBlock),
+/// until [`Reader::feed_end`] says that the input ended, and it is at its
+/// end after that.
+#[derive(Debug, Default)]
+pub struct Fed {
+    /// Whether the input ended.
+    ended: bool,
+}
+
+impl Fed {
+    /// Whether the input ended.
+    #[cfg(feature = "capi")]
+    pub(crate) fn has_ended(&self) -> bool {
+        self.ended
+    }
+
+    /// Says that the input ended.
+    #[cfg(feature = "capi")]
+    pub(crate) fn end(&mut self) {
+        self.ended = true;
+    }
+}
+
+impl Read for Fed {
+    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+        if self.ended {
+            return Ok(0);
+        }
+        Err(io::ErrorKind::WouldBlock.into())
+    }
+}
+
+impl<T: Write> Reader<Fed, T> {
+    /// A reader of a manifest that its caller feeds, such as one whose
+    /// bytes come in the callbacks of a download, which hands the signed
+    /// part to `tap`, see [`Reader::open_with_tap`]. [`Reader::feed`] gives
+    /// it the bytes and [`Reader::feed_end`] says that they ended. Where it
+    /// needs more of them, [`Reader::next`] returns an error of the kind
+    /// [`WouldBlock`](io::ErrorKind::WouldBlock), after which it reads on
+    /// as any reader does. It returns the end of the manifest only after
+    /// [`Reader::feed_end`]: nothing may follow the trailer object, so the
+    /// trailer is the last record only once the input ended.
+    ///
+    /// ```
+    /// use std::io::{self, ErrorKind};
+    /// use uapi16::{Object, Reader};
+    ///
+    /// let manifest = concat!(
+    ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
+    ///     "\x1e{\"name\":\"a\",\"size\":3}\n",
+    ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
+    /// );
+    /// let mut reader = Reader::new(io::sink());
+    /// let mut names = Vec::new();
+    /// // The bytes come in pieces of 5, as a download might hand them over.
+    /// for mut piece in manifest.as_bytes().chunks(5) {
+    ///     while !piece.is_empty() {
+    ///         let taken = reader.feed(piece)?;
+    ///         piece = &piece[taken..];
+    ///         // Read what was fed, up to the next record that needs more.
+    ///         for object in &mut reader {
+    ///             match object {
+    ///                 Ok(Object::File(file)) => names.push(file.into_name()),
+    ///                 Ok(_) => {}
+    ///                 Err(e) if e.io_error().map(io::Error::kind) == Some(ErrorKind::WouldBlock) => break,
+    ///                 Err(e) => return Err(e),
+    ///             }
+    ///         }
+    ///     }
+    /// }
+    /// reader.feed_end();
+    /// for object in &mut reader {
+    ///     object?;
+    /// }
+    /// assert_eq!(names, ["a"]);
+    /// # Ok::<(), uapi16::Error>(())
+    /// ```
+    pub fn new(tap: T) -> Reader<Fed, T> {
+        // The reader feeds the decoder what it is fed itself, so a buffer
+        // would hold nothing.
+        Reader::unbuffered(Fed::default(), tap)
+    }
+
+    /// Gives the reader the bytes `bytes`, or as many of them as it takes
+    /// now, and returns how many it took. It takes them up to the end of
+    /// the record it reads, so it never keeps more than one record, of at
+    /// most [`MAX_RECORD_SIZE`] bytes: the caller keeps the rest. Once it
+    /// took the end of a record it takes none until [`Reader::next`]
+    /// returned an error of the kind
+    /// [`WouldBlock`](io::ErrorKind::WouldBlock): then the reader has done
+    /// all it could with what it has. The bytes are copied. Nothing is read
+    /// here, so nothing about the manifest fails this: what is wrong with
+    /// it comes from the next call of [`Reader::next`].
+    ///
+    /// Fails with an error of the kind [`ErrorKind::InvalidArgument`] after
+    /// [`Reader::feed_end`], and with one of the kind [`ErrorKind::Io`] of
+    /// ESTALE where an error ended the reading.
+    ///
+    /// [`MAX_RECORD_SIZE`]: crate::MAX_RECORD_SIZE
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<usize, Error> {
+        if self.input.get_ref().ended {
+            let message = "the input of the reader ended, and it takes nothing more".to_string();
+            return Err(Error::new(ErrorKind::InvalidArgument, message));
+        }
+        if self.failed {
+            let message = "an error ended the reading, and the reader takes nothing more".to_string();
+            return Err(Error::new(ErrorKind::Io, message).caused_by(io::Error::from(Errno::STALE)));
+        }
+        Ok(self.feed_decoder(bytes))
+    }
+
+    /// Says that the input ended: the reader reads what it has to its end,
+    /// and takes nothing more. A record that is cut there is one of a
+    /// manifest that is not complete.
+    pub fn feed_end(&mut self) {
+        self.input.get_mut().ended = true;
+    }
+}
+
 impl<R: Read, T: Write> Reader<R, T> {
     /// A reader of the manifest that `input` holds, as [`Reader::open`]
     /// makes one, that hands the signed part of the manifest to `tap` as it
@@ -185,6 +306,25 @@ impl<R: Read, T: Write> Reader<R, T> {
         }
     }
 
+    /// A reader of `input` without a buffer, for an input that is fed:
+    /// [`Fed`], and the input of the C API, which is fed for its fed
+    /// reader, as [`Reader::new`] has it.
+    pub(crate) fn unbuffered(input: R, tap: T) -> Reader<R, T> {
+        Reader {
+            input: BufReader::with_capacity(0, input),
+            decoder: Decoder::new(),
+            root: None,
+            failed: false,
+            tap,
+        }
+    }
+
+    /// How many bytes the reader buffers of its input.
+    #[cfg(test)]
+    pub(crate) fn buffer_capacity(&self) -> usize {
+        self.input.capacity()
+    }
+
     /// The root file object of the manifest, once [`Reader::next`]
     /// returned it as [`Object::Root`].
     pub fn root(&self) -> Option<&RootObject> {
@@ -233,6 +373,22 @@ impl<R: Read, T: Write> Reader<R, T> {
     #[cfg(feature = "capi")]
     pub(crate) fn has_failed(&self) -> bool {
         self.failed
+    }
+
+    /// Feeds the decoder `bytes` past the input, as [`Reader::feed`] does,
+    /// and returns how many it took. Its input holds nothing for the decoder
+    /// meanwhile, which a [`Fed`] does.
+    fn feed_decoder(&mut self, bytes: &[u8]) -> usize {
+        debug_assert!(self.input.buffer().is_empty());
+        self.decoder.feed(bytes)
+    }
+
+    /// What [`Reader::feed`] does for a reader of the C API, whose input is
+    /// one of several kinds: that of a [`Fed`] among them, which the C API
+    /// makes sure of.
+    #[cfg(feature = "capi")]
+    pub(crate) fn feed_input(&mut self, bytes: &[u8]) -> usize {
+        self.feed_decoder(bytes)
     }
 
     /// Feeds the decoder until it takes a step other than [`Step::Input`].
@@ -794,6 +950,124 @@ mod tests {
             assert!(reader.next().is_none());
             let signed = bytes.len() - sequence(&[SIGNATURE, TRAILER]).len();
             assert_eq!(reader.into_parts().1, bytes[..signed], "{} at a time", step);
+        }
+    }
+
+    /// Feeds `reader` the bytes `bytes`, `size` at a time, and reads what it
+    /// was fed after each piece, up to where it needs more. Returns what it
+    /// read, until the reader returned None or an error other than
+    /// WouldBlock, which ends the reading.
+    fn feed_in_pieces<T: Write>(
+        reader: &mut Reader<Fed, T>,
+        bytes: &[u8],
+        size: usize,
+    ) -> (Vec<Object>, Option<Error>) {
+        let would_block = |e: &Error| e.io_error().map(io::Error::kind) == Some(io::ErrorKind::WouldBlock);
+        let mut objects = Vec::new();
+        for mut piece in bytes.chunks(size) {
+            while !piece.is_empty() {
+                let taken = reader.feed(piece).unwrap();
+                // A piece goes up to the end of a record at most.
+                assert!(taken <= piece.len());
+                piece = &piece[taken..];
+                loop {
+                    match reader.next() {
+                        Some(Ok(object)) => objects.push(object),
+                        Some(Err(e)) if would_block(&e) => break,
+                        Some(Err(e)) => return (objects, Some(e)),
+                        None => return (objects, None),
+                    }
+                }
+                // Now that the reader needs more, it takes some again, also
+                // where what it took ended a record.
+                if !piece.is_empty() {
+                    assert_ne!(reader.feed(&piece[..1]).unwrap(), 0, "{} at a time", size);
+                    piece = &piece[1..];
+                }
+            }
+        }
+        reader.feed_end();
+        for object in reader.by_ref() {
+            match object {
+                Ok(object) => objects.push(object),
+                Err(e) => return (objects, Some(e)),
+            }
+        }
+        (objects, None)
+    }
+
+    /// A reader that its caller feeds reads what it is fed as any reader
+    /// does, in pieces of any size, and hands the signed part to its tap.
+    /// It takes bytes up to the end of the record it reads, and none after
+    /// that until it needs more. It ends the manifest only after its input
+    /// ended, and takes nothing after that. A manifest whose input ends
+    /// inside a record is not complete, and nothing may follow its trailer.
+    #[test]
+    fn fed_readers() {
+        assert_eq!(Reader::new(io::sink()).buffer_capacity(), 0);
+        assert_eq!(Reader::open(&b""[..]).buffer_capacity(), READ_SIZE);
+        let long = format!(r#"{{"name":"long","size":0,"pad":"{}"}}"#, "p".repeat(3 * READ_SIZE));
+        let signed = sequence(&[
+            ROOT,
+            " ",
+            r#"{"name":"a","size":0}"#,
+            &long,
+            r#"{"name":"b","type":"dir"}"#,
+        ]);
+        let bytes = [&signed[..], &sequence(&[SIGNATURE, TRAILER])].concat();
+        let whole = read_whole(&bytes).unwrap();
+        for size in PIECES.into_iter().chain([bytes.len()]) {
+            let mut reader = Reader::new(Vec::new());
+            let (objects, e) = feed_in_pieces(&mut reader, &bytes, size);
+            assert!(e.is_none(), "{} at a time: {:?}", size, e);
+            assert!(matches!(&objects[0], Object::Root(root) if **root == whole.root));
+            assert_eq!(objects.len(), 1 + whole.objects.len() + whole.signatures.len());
+            assert_eq!(*reader.tap_mut(), signed, "{} at a time", size);
+            // It takes nothing more.
+            let e = reader.feed(b"\x1e").unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::InvalidArgument);
+        }
+
+        // What it takes of a record ends with the record, and it takes none
+        // until it needs more.
+        let mut reader = Reader::new(io::sink());
+        let root = sequence(&[ROOT]);
+        assert_eq!(reader.feed(&bytes).unwrap(), 1);
+        assert_eq!(reader.feed(&bytes[1..]).unwrap(), 0);
+        let e = reader.next().unwrap().unwrap_err();
+        assert_eq!(e.io_error().map(io::Error::kind), Some(io::ErrorKind::WouldBlock));
+        assert_eq!(reader.feed(&bytes[1..]).unwrap(), root.len());
+        assert!(matches!(reader.next(), Some(Ok(Object::Root(_)))));
+        // The end of the manifest comes once the input ended.
+        let mut reader = Reader::new(io::sink());
+        let manifest = manifest(&[]);
+        let (objects, e) = feed_in_pieces(&mut reader, &manifest, manifest.len());
+        assert!(e.is_none() && objects.len() == 1);
+
+        // An input that ends inside a record, one that ends before the
+        // trailer, which the reader finds once the input ended, and one with
+        // more behind the trailer, which it finds while it is fed.
+        for (bytes, problem, ended) in [
+            (&bytes[..bytes.len() - 3], Problem::NotJson, true),
+            (&bytes[..signed.len()], Problem::NoTrailer, true),
+            (
+                &[&bytes[..], &b"\x1e"[..]].concat()[..],
+                Problem::DataAfterTrailer,
+                false,
+            ),
+        ] {
+            let mut reader = Reader::new(io::sink());
+            let (_, e) = feed_in_pieces(&mut reader, bytes, 7);
+            assert_eq!(e.unwrap().kind(), ErrorKind::Manifest(problem));
+            assert!(reader.next().is_none());
+            // It takes nothing more, for the end of its input or else for
+            // the error.
+            let e = reader.feed(b"x").unwrap_err();
+            if ended {
+                assert_eq!(e.kind(), ErrorKind::InvalidArgument);
+            } else {
+                assert_eq!(e.io_error().and_then(io::Error::raw_os_error), Some(libc::ESTALE));
+            }
         }
     }
 

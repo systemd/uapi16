@@ -112,8 +112,8 @@ done
 # The programs of examples/, built as tests/capi.c is, with the shared
 # library. Each runs under COMMAND on files that are made below $work, and
 # what it printed and wrote is checked. assemble takes what build made, so
-# build comes first, and epoll reads what signed wrote.
-examples="generate listing build assemble sorted signed epoll"
+# build comes first, and epoll and fed read what signed wrote.
+examples="generate listing build assemble sorted signed epoll fed"
 
 # Fails unless the file $1 has the lines $2, $3 and so on.
 has_lines() {
@@ -329,6 +329,21 @@ check_epoll() {
 	timeout 120 "$@" "$work/epoll" "$work/broken.manifest" > "$work/epoll.out" 2> "$work/epoll.err" || rc=$?
 	[ "$rc" = 1 ] || fail "epoll exited with $rc for a manifest that fails"
 	has_lines "$work/epoll.err" "$work/broken.manifest: Bad message, notJson"
+}
+
+# fed feeds the manifest of signed to a reader in pieces of every size, as
+# the write callback of a download would, and checks its signature each
+# time.
+check_fed() {
+	"$@" "$work/fed" "$work/signed.manifest" > "$work/fed.out" || fail "fed exited with $?"
+	size=$(($(wc -c < "$work/signed.manifest")))
+	has_lines "$work/fed.out" "fed in pieces of 1 to $size bytes: the signature checked out" "file objects: 1"
+	# An empty file is no manifest.
+	: > "$work/empty.manifest"
+	rc=0
+	"$@" "$work/fed" "$work/empty.manifest" > "$work/fed.out" 2> "$work/fed.err" || rc=$?
+	[ "$rc" = 1 ] || fail "fed exited with $rc for an empty file"
+	[ ! -s "$work/fed.out" ] || fail "fed printed for an empty file:" "$(cat "$work/fed.out")"
 }
 
 echo "# the examples"

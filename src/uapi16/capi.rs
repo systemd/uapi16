@@ -102,10 +102,10 @@ use crate::reader::Object as Record;
 use crate::sys::NewFile;
 use crate::wipe::WipedCString;
 use crate::{
-    Accept, AddFlags, ContentsObject, ContentsSource, FatSerial, Features, FileObject, FilePath, FileSystemIdentity,
-    GptPartition, InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter, Mode, Name, NameProblem,
-    Order, Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject, Source, SourceLocation, Uuid, Validity,
-    ValidityWindow, Writer,
+    Accept, AddFlags, ContentsObject, ContentsSource, FatSerial, Features, Fed, FileObject, FilePath,
+    FileSystemIdentity, GptPartition, InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter,
+    Mode, Name, NameProblem, Order, Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject, Source,
+    SourceLocation, Uuid, Validity, ValidityWindow, Writer,
 };
 
 /// A feature of a manifest: what its file objects record. The features
@@ -4647,8 +4647,8 @@ impl uapi16_signature {
 }
 
 /// Reads a manifest record by record, and checks it. Made by
-/// uapi16_reader_open() and uapi16_reader_open_memory(), and freed by
-/// uapi16_reader_free().
+/// uapi16_reader_open(), uapi16_reader_open_memory() and
+/// uapi16_reader_new(), and freed by uapi16_reader_free().
 ///
 /// The reader checks every object against the rules of the specification,
 /// and where it comes: right after the object of its directory, and in the
@@ -4660,7 +4660,9 @@ impl uapi16_signature {
 /// uapi16_file_object_check_validity(). It reads its descriptor once, so a
 /// manifest can come through a pipe. A reader of memory reads the bytes it
 /// borrows the same way, into that buffer a piece at a time, and never
-/// keeps a copy of all of them.
+/// keeps a copy of all of them. A fed reader has no buffer: it takes what
+/// its caller feeds it up to the end of the record it reads, see
+/// uapi16_reader_feed().
 ///
 /// Making a reader reads nothing. uapi16_reader_next() reads, and says what
 /// it read with a uapi16_read_t: UAPI16_READ_ROOT first, once it has read
@@ -4677,8 +4679,8 @@ impl uapi16_signature {
 ///
 /// Once one of the two failed to read an object, every later call of them
 /// fails with UAPI16_ERROR_ENDED. EAGAIN of a descriptor that does not
-/// block is the exception: the reader lost nothing, also of the root, and
-/// reads on with the next call.
+/// block, and of a fed reader that needs to be fed, is the exception: the
+/// reader lost nothing, also of the root, and reads on with the next call.
 #[derive(Debug)]
 struct uapi16_reader {
     /// The reader, of what the reader was opened on, with the callback of
@@ -4701,6 +4703,9 @@ enum Input {
     Lent(Lent<File>),
     /// The bytes that the caller lent to uapi16_reader_open_memory().
     Memory(LentBytes),
+    /// The bytes the caller feeds a reader of uapi16_reader_new() with,
+    /// which go to the decoder past the input.
+    Fed(Fed),
 }
 
 impl Read for Input {
@@ -4708,6 +4713,7 @@ impl Read for Input {
         match self {
             Input::Lent(file) => file.read(buf),
             Input::Memory(bytes) => bytes.read(buf),
+            Input::Fed(fed) => fed.read(buf),
         }
     }
 }
@@ -4806,11 +4812,48 @@ impl uapi16_reader {
         uapi16_reader::of(Input::Memory(unsafe { LentBytes::new(bytes) }), callback)
     }
 
+    /// What uapi16_reader_new() does: a reader that its caller feeds.
+    fn fed(callback: SignedPartFn) -> uapi16_reader {
+        uapi16_reader::of(Input::Fed(Fed::default()), callback)
+    }
+
+    /// What uapi16_reader_feed() does: the number of the bytes it took, or
+    /// a negative errno. It takes no error object, as it parses nothing.
+    fn feed(&mut self, bytes: &[u8]) -> Result<usize, uapi16_error> {
+        self.process.check()?;
+        let fed = match self.reader.get_ref() {
+            Input::Fed(fed) => fed,
+            Input::Lent(_) | Input::Memory(_) => return Err(uapi16_error::misuse()),
+        };
+        if fed.has_ended() {
+            return Err(uapi16_error::misuse());
+        }
+        if matches!(self.stage, Stage::Failed) {
+            return Err(uapi16_error::ended());
+        }
+        Ok(self.reader.feed_input(bytes))
+    }
+
+    /// What uapi16_reader_feed_end() does.
+    fn feed_end(&mut self) -> Result<(), uapi16_error> {
+        self.process.check()?;
+        match self.reader.get_mut() {
+            Input::Fed(fed) => fed.end(),
+            Input::Lent(_) | Input::Memory(_) => return Err(uapi16_error::misuse()),
+        }
+        Ok(())
+    }
+
     /// The reader of the manifest that `input` has, which hands its signed
     /// part to `callback`. It reads nothing yet.
     fn of(input: Input, callback: SignedPartFn) -> uapi16_reader {
+        // A fed reader has what it reads fed to it, and needs no buffer.
+        let reader = match input {
+            Input::Fed(_) => Reader::unbuffered(input, callback),
+            Input::Lent(_) | Input::Memory(_) => Reader::open_with_tap(input, callback),
+        };
         uapi16_reader {
-            reader: Reader::open_with_tap(input, callback),
+            reader,
             root: uapi16_file_object::of_root(&RootObject::default()),
             has_root: false,
             stage: Stage::Root,
@@ -5828,6 +5871,93 @@ unsafe extern "C" fn uapi16_reader_open_memory(
     unsafe { uapi16_reader::returned(made, ret_reader, reterr_error) }
 }
 
+/// Makes a reader that has no input of its own, and stores it in
+/// `ret_reader`: its caller feeds it the manifest with uapi16_reader_feed(),
+/// and says that it ended with uapi16_reader_feed_end(). It is for bytes
+/// that come in callbacks of the caller, such as those of a download. Where
+/// the reader needs more of them, uapi16_reader_next() returns -EAGAIN, as
+/// for a descriptor that does not block, and reads on once it was fed. It
+/// returns UAPI16_READ_END only after uapi16_reader_feed_end(): nothing may
+/// follow the trailer, so the trailer is the last record only once the
+/// input ended. Unless `fn` is NULL, the reader hands the signed part to
+/// `fn` with `userdata`, as uapi16_reader_open() says.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_reader_new(
+    r#fn: uapi16_signed_part_fn_t,
+    userdata: *mut c_void,
+    ret_reader: *mut *mut uapi16_reader,
+) -> c_int {
+    // SAFETY: by the rules of the caller `fn` is NULL or a callback as
+    // uapi16_signed_part_fn_t says, which takes `userdata` until the reader
+    // is freed or ended.
+    let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
+    let made = if ret_reader.is_null() {
+        Err(uapi16_error::misuse())
+    } else {
+        Ok(uapi16_reader::fed(callback))
+    };
+    // SAFETY: by the rules of the caller `ret_reader` is NULL or valid for the
+    // write of a pointer.
+    unsafe { uapi16_reader::returned(made, ret_reader, ErrorPlace::NONE) }
+}
+
+/// Gives a reader of uapi16_reader_new() the `size` bytes at `data`, or as
+/// many of them as it takes now, and stores how many it took in
+/// `ret_taken`. It takes them up to the end of the record it reads, so it
+/// never keeps more than one record: the caller keeps the rest. Once it
+/// took the end of a record it takes none until uapi16_reader_next() or
+/// uapi16_reader_next_signature() returned -EAGAIN: then the reader has done
+/// all it could with what it has, and the caller gives it the rest. The
+/// bytes are copied, and the call reads nothing, so nothing about the
+/// manifest fails it: what is wrong with it comes from the next read. It
+/// never runs the callback of the reader.
+///
+/// Fails with -EINVAL where `reader` or `ret_taken` is NULL, where `data`
+/// is NULL and `size` is not 0, for a reader that has an input of its own,
+/// and after uapi16_reader_feed_end(), and with -ESTALE, the errno of
+/// UAPI16_ERROR_ENDED, where a read failed and ended the reader. It stores
+/// no error.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_reader_feed(
+    reader: *mut uapi16_reader,
+    data: *const c_void,
+    size: usize,
+    ret_taken: *mut usize,
+) -> c_int {
+    // SAFETY: by the rules of the caller `reader` is NULL or an object that
+    // nothing else uses during the call.
+    let reader = unsafe { reader.as_mut() };
+    // SAFETY: by the rules of the caller `data` is NULL or valid for the read
+    // of `size` bytes during the call.
+    let bytes = unsafe { Bytes::new(data, size) };
+    // SAFETY: by the rules of the caller `ret_taken` is NULL or valid for the
+    // write of a size.
+    let ret_taken = unsafe { Place::new(ret_taken) };
+    let fed = match (reader, ret_taken.needed()) {
+        (Some(reader), Ok(ret_taken)) => bytes
+            .get()
+            .and_then(|bytes| reader.feed(bytes))
+            .map(|taken| ret_taken.store(taken)),
+        _ => Err(uapi16_error::misuse()),
+    };
+    ErrorPlace::NONE.returned(fed)
+}
+
+/// Says that the input of a reader of uapi16_reader_new() ended: the reader
+/// reads what it was fed to its end, and takes nothing more. A record that
+/// is cut there is one of a manifest that is not complete. A second call
+/// changes nothing. Fails with -EINVAL for NULL and for a reader that has
+/// an input of its own.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_reader_feed_end(reader: *mut uapi16_reader) -> c_int {
+    // SAFETY: by the rules of the caller `reader` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_reader::change(reader, uapi16_reader::feed_end) }
+}
+
 /// Stores the root of the manifest in `ret_root`: an object with the empty
 /// name. It belongs to the reader and lives until the reader is freed.
 /// -ENODATA before uapi16_reader_next() returned UAPI16_READ_ROOT.
@@ -5967,11 +6097,12 @@ unsafe extern "C" fn uapi16_reader_check_validity(
 ///   objects follow. The next call passes over them, and checks them.
 /// - UAPI16_READ_END: the trailer was read and checked, and the manifest is
 ///   complete. Every later call returns this again.
-/// - -EAGAIN: the descriptor does not block and has nothing right now. The
-///   reader lost nothing, and reads on with the next call. This is the one
-///   failure that stores no error in `reterr_error`: a loop that waits for
-///   the descriptor gets it once a record, and passes the same pointer to
-///   NULL again.
+/// - -EAGAIN: the descriptor does not block and has nothing right now, or
+///   a fed reader needs to be fed, see uapi16_reader_feed(). The reader
+///   lost nothing, and reads on with the next call. This is the one failure
+///   that stores no error in `reterr_error`: a loop that waits for the
+///   descriptor or the bytes gets it once a record, and passes the same
+///   pointer to NULL again.
 ///
 /// `ret_object` points to NULL or to a file object of the caller. Where it
 /// points to NULL, a file object that is read is stored there as a new object.
@@ -10804,7 +10935,7 @@ mod tests {
     fn lent_fd(reader: &uapi16_reader) -> c_int {
         match reader.reader.get_ref() {
             Input::Lent(file) => file.as_raw_fd(),
-            Input::Memory(_) => panic!("the reader reads from memory"),
+            Input::Memory(_) | Input::Fed(_) => panic!("the reader reads from no descriptor"),
         }
     }
 
@@ -10838,7 +10969,7 @@ mod tests {
             );
             match (*reader).reader.get_ref() {
                 Input::Memory(bytes) => assert_eq!((bytes.at, bytes.size), (lent.as_ptr(), lent.len())),
-                Input::Lent(_) => panic!("the reader reads from a descriptor"),
+                Input::Lent(_) | Input::Fed(_) => panic!("the reader reads from no memory"),
             }
             // It has no root before it read it.
             assert_eq!(got(uapi16_reader_root, reader), Err(libc::ENODATA));
@@ -11595,6 +11726,109 @@ mod tests {
                     drop(Box::from_raw(taken));
                 }
             }
+        }
+    }
+
+    /// A fed reader keeps no buffer of what it is fed: it takes it up to the
+    /// end of the record it reads, and the decoder holds that.
+    #[test]
+    fn fed_readers_have_no_buffer() {
+        let fed = uapi16_reader::fed(SignedPartFn::none());
+        assert_eq!(fed.reader.buffer_capacity(), 0);
+    }
+
+    /// A reader of uapi16_reader_new() as C feeds it: in pieces of every
+    /// size, with -EAGAIN and no error where it needs more, and the signed
+    /// part to its callback. It ends the manifest only once its input ended.
+    /// It takes nothing once its input ended or a read failed, and no reader
+    /// with an input of its own is fed. This test needs no file system, so
+    /// it runs under Miri as well.
+    #[test]
+    fn fed_readers() {
+        use uapi16_read_t::*;
+        let signed = concat!(
+            "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
+            "\x1e \n",
+            "\x1e{\"name\":\"a\"}\n",
+        );
+        let manifest = format!("{}\x1e{{\"mediaType\":\"application/vnd.uapi.16.trailer\"}}\n", signed);
+        let x: *const c_void = c"x\x1e".as_ptr().cast();
+        // SAFETY: each object is made once, freed once, and not used after
+        // that. The Taken of a callback is there until its reader is freed,
+        // and only the callback uses it meanwhile. The bytes that are fed
+        // are there during each call.
+        unsafe {
+            for size in 1..=manifest.len() {
+                let taken = Box::into_raw(Box::<Taken>::default());
+                let mut reader = ptr::null_mut();
+                assert_eq!(uapi16_reader_new(Some(take), taken.cast(), &mut reader), 0);
+                let (mut object, mut error) = (ptr::null_mut(), ptr::null_mut());
+                let mut reads = Vec::new();
+                for mut piece in manifest.as_bytes().chunks(size) {
+                    while !piece.is_empty() {
+                        let mut fed = usize::MAX;
+                        let r = uapi16_reader_feed(reader, piece.as_ptr().cast(), piece.len(), &mut fed);
+                        assert_eq!(r, 0);
+                        assert!(fed <= piece.len());
+                        piece = &piece[fed..];
+                        loop {
+                            let read = uapi16_reader_next(reader, &mut object, &mut error);
+                            if read == -libc::EAGAIN {
+                                break;
+                            }
+                            assert!(read > 0, "{} at a time: {}", size, read);
+                            reads.push(read);
+                        }
+                        assert!(error.is_null());
+                    }
+                }
+                assert_eq!(reads, [UAPI16_READ_ROOT as c_int, UAPI16_READ_FILE as c_int]);
+                assert_eq!(uapi16_reader_feed_end(reader), 0);
+                assert_eq!(uapi16_reader_feed_end(reader), 0);
+                assert_eq!(
+                    uapi16_reader_next(reader, &mut object, &mut error),
+                    UAPI16_READ_END as c_int
+                );
+                assert_eq!((*taken).bytes, signed.as_bytes());
+                let mut fed = usize::MAX;
+                assert_eq!(uapi16_reader_feed(reader, x, 1, &mut fed), -libc::EINVAL);
+                assert_eq!(fed, usize::MAX);
+                uapi16_file_object_free(object);
+                uapi16_reader_free(reader);
+                drop(Box::from_raw(taken));
+            }
+
+            // What is not valid.
+            let mut reader = ptr::null_mut();
+            let mut fed = usize::MAX;
+            assert_eq!(uapi16_reader_new(None, ptr::null_mut(), ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_reader_new(None, ptr::null_mut(), &mut reader), 0);
+            assert_eq!(uapi16_reader_feed(ptr::null_mut(), x, 1, &mut fed), -libc::EINVAL);
+            assert_eq!(uapi16_reader_feed(reader, x, 1, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_reader_feed(reader, ptr::null(), 1, &mut fed), -libc::EINVAL);
+            assert_eq!(fed, usize::MAX);
+            assert_eq!(uapi16_reader_feed(reader, ptr::null(), 0, &mut fed), 0);
+            assert_eq!(fed, 0);
+            assert_eq!(uapi16_reader_feed_end(ptr::null_mut()), -libc::EINVAL);
+            // A reader whose read failed takes nothing more: what comes
+            // before the first record separator is no manifest.
+            assert_eq!(uapi16_reader_feed(reader, x, 2, &mut fed), 0);
+            assert_eq!(fed, 2);
+            let mut object = ptr::null_mut();
+            assert_eq!(uapi16_reader_next(reader, &mut object, ptr::null_mut()), -libc::EBADMSG);
+            assert_eq!(uapi16_reader_feed(reader, x, 1, &mut fed), -libc::ESTALE);
+            assert_eq!(uapi16_reader_next(reader, &mut object, ptr::null_mut()), -libc::ESTALE);
+            assert!(object.is_null());
+            uapi16_reader_free(reader);
+            // A reader with an input of its own is not fed.
+            let (data, size) = (manifest.as_ptr().cast(), manifest.len());
+            assert_eq!(
+                uapi16_reader_open_memory(data, size, None, ptr::null_mut(), &mut reader, ptr::null_mut()),
+                0
+            );
+            assert_eq!(uapi16_reader_feed(reader, x, 1, &mut fed), -libc::EINVAL);
+            assert_eq!(uapi16_reader_feed_end(reader), -libc::EINVAL);
+            uapi16_reader_free(reader);
         }
     }
 

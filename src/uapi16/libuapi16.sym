@@ -202,4 +202,7 @@ global:
         uapi16_file_object_set_user_xattrs;
         uapi16_file_object_set_fat_serial;
         uapi16_reader_open;
+        uapi16_reader_new;
+        uapi16_reader_feed;
+        uapi16_reader_feed_end;
 } LIBUAPI16_0.1.0;

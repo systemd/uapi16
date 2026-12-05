@@ -12953,6 +12953,175 @@ static void test_read_root(void) {
         check(mine == kept);
 }
 
+/* Reads what the fed reader `reader` has, from where it stopped: the root
+ * and the file objects, then the signature objects, where `in_signatures`
+ * says that those come now. Counts the objects in `count`. Returns 1 at the
+ * end of the manifest, 0 where the reader needs more, which stores no
+ * error, or a negative errno. */
+static int read_fed(uapi16_reader *reader, bool *in_signatures, size_t *count) {
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
+        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        int r;
+
+        while (!*in_signatures) {
+                r = uapi16_reader_next(reader, &o, &e);
+                if (r == -EAGAIN) {
+                        check(!e);
+                        return 0;
+                }
+                if (r < 0)
+                        return r;
+                if (r == UAPI16_READ_END)
+                        return 1;
+                if (r == UAPI16_READ_SIGNATURES)
+                        *in_signatures = true;
+                else
+                        (*count)++;
+        }
+        for (;;) {
+                r = uapi16_reader_next_signature(reader, &signature, &e);
+                if (r == -EAGAIN) {
+                        check(!e);
+                        return 0;
+                }
+                if (r < 0)
+                        return r;
+                if (r == UAPI16_READ_END)
+                        return 1;
+                (*count)++;
+        }
+}
+
+/* Feeds the fed reader `reader` the bytes `text`, `size` at a time, and
+ * reads what it has after each piece. Then it says that the input ended.
+ * Returns what read_fed() returned last, and the count of the objects in
+ * `count`. */
+static int feed_in_pieces(uapi16_reader *reader, const char *text, size_t size, size_t *count) {
+        bool in_signatures = false;
+        size_t taken;
+        int r = 0;
+
+        for (size_t at = 0; at < strlen(text);) {
+                size_t left = strlen(text) - at;
+
+                check_eq(uapi16_reader_feed(reader, text + at, left < size ? left : size, &taken), 0);
+                check(taken > 0 && taken <= size);
+                at += taken;
+                r = read_fed(reader, &in_signatures, count);
+                if (r != 0)
+                        return r;
+        }
+        check_eq(uapi16_reader_feed_end(reader), 0);
+        return read_fed(reader, &in_signatures, count);
+}
+
+/*
+ * A reader of uapi16_reader_new(), which its caller feeds as the callbacks
+ * of a download would: in pieces of every size, with -EAGAIN and no error
+ * where it needs more, and the signed part to its callback. It ends the
+ * manifest only after uapi16_reader_feed_end(). It takes no bytes once that
+ * came or a read failed, and a reader with an input of its own takes none.
+ * A manifest whose input ends inside a record is not complete, and nothing
+ * may follow the trailer.
+ */
+static void test_fed(void) {
+        static const char text[] = HASHED SIGNATURE_OBJECT("pkcs7") TRAILER;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        size_t taken = 77, count;
+
+        for (size_t size = 1; size <= strlen(text); size++) {
+                struct pieces got = { .size = 0 };
+
+                count = 0;
+                check_eq(uapi16_reader_new(keep_piece, &got, &reader), 0);
+                check_eq(feed_in_pieces(reader, text, size, &count), 1);
+                /* The root, "a" and the signature object. */
+                check_eq(count, 3);
+                check_same(got.bytes, got.size, HASHED, strlen(HASHED));
+                check_eq(uapi16_reader_feed(reader, RS, 1, &taken), -EINVAL);
+                check_eq(uapi16_reader_feed_end(reader), 0);
+                reader = uapi16_reader_free(reader);
+        }
+
+        /* What it takes ends with the record it reads, and it takes none
+         * after that until it needs more. */
+        check_eq(uapi16_reader_new(NULL, NULL, &reader), 0);
+        check_eq(uapi16_reader_feed(reader, text, strlen(text), &taken), 0);
+        check_eq(taken, 1);
+        check_eq(uapi16_reader_feed(reader, text + 1, strlen(text) - 1, &taken), 0);
+        check_eq(taken, 0);
+        check_eq(uapi16_reader_next(reader, &(uapi16_file_object *) { NULL }, NULL), -EAGAIN);
+        check_eq(uapi16_reader_feed(reader, text + 1, strlen(text) - 1, &taken), 0);
+        check_eq(taken, 1);
+        reader = uapi16_reader_free(reader);
+
+        /* An input that ends inside a record, one that ends before the
+         * trailer, and one with a record behind the trailer. */
+        {
+                /* The first two fail once the input ended, which a feed
+                 * after them fails for first, and the third one while it is
+                 * fed. */
+                static const struct {
+                        const char *text;
+                        int fed;
+                } broken[] = {
+                        { HASHED "\x1e{\"mediaType\":\"application/vnd.uapi.16.trail", -EINVAL },
+                        { HASHED, -EINVAL },
+                        { HASHED TRAILER RS, -ESTALE },
+                };
+
+                for (size_t i = 0; i < ELEMENTSOF(broken); i++) {
+                        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
+                        uapi16_error *e = NULL;
+
+                        count = 0;
+                        check_eq(uapi16_reader_new(NULL, NULL, &reader), 0);
+                        check_eq(feed_in_pieces(reader, broken[i].text, 7, &count), -EBADMSG);
+                        check_ended(uapi16_reader_next(reader, &o, &e), &e);
+                        /* A reader whose read failed takes nothing more. */
+                        check_eq(uapi16_reader_feed(reader, RS, 1, &taken), broken[i].fed);
+                        reader = uapi16_reader_free(reader);
+                }
+        }
+
+        /* What is not valid. */
+        check_eq(uapi16_reader_new(NULL, NULL, NULL), -EINVAL);
+        check_eq(uapi16_reader_new(NULL, NULL, &reader), 0);
+        taken = 77;
+        check_eq(uapi16_reader_feed(NULL, RS, 1, &taken), -EINVAL);
+        check_eq(uapi16_reader_feed(reader, RS, 1, NULL), -EINVAL);
+        check_eq(uapi16_reader_feed(reader, NULL, 1, &taken), -EINVAL);
+        check_eq(taken, 77);
+        check_eq(uapi16_reader_feed(reader, NULL, 0, &taken), 0);
+        check_eq(taken, 0);
+        check_eq(uapi16_reader_feed_end(NULL), -EINVAL);
+        reader = uapi16_reader_free(reader);
+        check_eq(uapi16_reader_open_memory(text, strlen(text), NULL, NULL, &reader, NULL), 0);
+        check_eq(uapi16_reader_feed(reader, RS, 1, &taken), -EINVAL);
+        check_eq(uapi16_reader_feed_end(reader), -EINVAL);
+        reader = uapi16_reader_free(reader);
+
+        /* Records of another media type behind the signed part go to no
+         * callback, also where they come in pieces. */
+        {
+                static const char other[] = HASHED SIGNATURE_OBJECT("pkcs7") OTHER_RECORD
+                        SIGNATURE_OBJECT("openpgp") OTHER_RECORD TRAILER;
+
+                for (size_t size = 1; size <= strlen(other); size++) {
+                        struct pieces got = { .size = 0 };
+
+                        count = 0;
+                        check_eq(uapi16_reader_new(keep_piece, &got, &reader), 0);
+                        check_eq(feed_in_pieces(reader, other, size, &count), 1);
+                        /* The root, "a" and the signature objects. */
+                        check_eq(count, 4);
+                        check_same(got.bytes, got.size, HASHED, strlen(HASHED));
+                        reader = uapi16_reader_free(reader);
+                }
+        }
+}
+
 /* The SHA-256 hash of data that comes in pieces. */
 static void test_sha256(void) {
         _cleanup_(uapi16_sha256_freep) uapi16_sha256 *s = make_sha256();
@@ -14043,6 +14212,7 @@ int main(int argc, char *argv[]) {
                 { "wiped values", test_wiped_values },
                 { "sources", test_sources },
                 { "signed part", test_signed_part },
+                { "fed", test_fed },
                 { "read root", test_read_root },
                 { "sha256", test_sha256 },
                 { "zeros", test_zeros },

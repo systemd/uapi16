@@ -1321,8 +1321,8 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
 
 /**
  * Reads a manifest record by record, and checks it. Made by
- * uapi16_reader_open() and uapi16_reader_open_memory(), and freed by
- * uapi16_reader_free().
+ * uapi16_reader_open(), uapi16_reader_open_memory() and
+ * uapi16_reader_new(), and freed by uapi16_reader_free().
  *
  * The reader checks every object against the rules of the specification,
  * and where it comes: right after the object of its directory, and in the
@@ -1334,7 +1334,9 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  * uapi16_file_object_check_validity(). It reads its descriptor once, so a
  * manifest can come through a pipe. A reader of memory reads the bytes it
  * borrows the same way, into that buffer a piece at a time, and never
- * keeps a copy of all of them.
+ * keeps a copy of all of them. A fed reader has no buffer: it takes what
+ * its caller feeds it up to the end of the record it reads, see
+ * uapi16_reader_feed().
  *
  * Making a reader reads nothing. uapi16_reader_next() reads, and says what
  * it read with a uapi16_read_t: UAPI16_READ_ROOT first, once it has read
@@ -1351,8 +1353,8 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  *
  * Once one of the two failed to read an object, every later call of them
  * fails with UAPI16_ERROR_ENDED. EAGAIN of a descriptor that does not
- * block is the exception: the reader lost nothing, also of the root, and
- * reads on with the next call.
+ * block, and of a fed reader that needs to be fed, is the exception: the
+ * reader lost nothing, also of the root, and reads on with the next call.
  */
 typedef struct uapi16_reader uapi16_reader;
 
@@ -2136,6 +2138,56 @@ int uapi16_reader_open_memory(const void *data,
                               uapi16_error **reterr_error);
 
 /**
+ * Makes a reader that has no input of its own, and stores it in
+ * `ret_reader`: its caller feeds it the manifest with uapi16_reader_feed(),
+ * and says that it ended with uapi16_reader_feed_end(). It is for bytes
+ * that come in callbacks of the caller, such as those of a download. Where
+ * the reader needs more of them, uapi16_reader_next() returns -EAGAIN, as
+ * for a descriptor that does not block, and reads on once it was fed. It
+ * returns UAPI16_READ_END only after uapi16_reader_feed_end(): nothing may
+ * follow the trailer, so the trailer is the last record only once the
+ * input ended. Unless `fn` is NULL, the reader hands the signed part to
+ * `fn` with `userdata`, as uapi16_reader_open() says.
+ */
+UAPI16_NODISCARD
+int uapi16_reader_new(uapi16_signed_part_fn_t fn,
+                      void *userdata,
+                      uapi16_reader **ret_reader);
+
+/**
+ * Gives a reader of uapi16_reader_new() the `size` bytes at `data`, or as
+ * many of them as it takes now, and stores how many it took in
+ * `ret_taken`. It takes them up to the end of the record it reads, so it
+ * never keeps more than one record: the caller keeps the rest. Once it
+ * took the end of a record it takes none until uapi16_reader_next() or
+ * uapi16_reader_next_signature() returned -EAGAIN: then the reader has done
+ * all it could with what it has, and the caller gives it the rest. The
+ * bytes are copied, and the call reads nothing, so nothing about the
+ * manifest fails it: what is wrong with it comes from the next read. It
+ * never runs the callback of the reader.
+ *
+ * Fails with -EINVAL where `reader` or `ret_taken` is NULL, where `data`
+ * is NULL and `size` is not 0, for a reader that has an input of its own,
+ * and after uapi16_reader_feed_end(), and with -ESTALE, the errno of
+ * UAPI16_ERROR_ENDED, where a read failed and ended the reader. It stores
+ * no error.
+ */
+UAPI16_NODISCARD
+int uapi16_reader_feed(uapi16_reader *reader,
+                       const void *data,
+                       size_t size,
+                       size_t *ret_taken);
+
+/**
+ * Says that the input of a reader of uapi16_reader_new() ended: the reader
+ * reads what it was fed to its end, and takes nothing more. A record that
+ * is cut there is one of a manifest that is not complete. A second call
+ * changes nothing. Fails with -EINVAL for NULL and for a reader that has
+ * an input of its own.
+ */
+UAPI16_NODISCARD int uapi16_reader_feed_end(uapi16_reader *reader);
+
+/**
  * Stores the root of the manifest in `ret_root`: an object with the empty
  * name. It belongs to the reader and lives until the reader is freed.
  * -ENODATA before uapi16_reader_next() returned UAPI16_READ_ROOT.
@@ -2202,11 +2254,12 @@ int uapi16_reader_check_validity(const uapi16_reader *reader,
  *   objects follow. The next call passes over them, and checks them.
  * - UAPI16_READ_END: the trailer was read and checked, and the manifest is
  *   complete. Every later call returns this again.
- * - -EAGAIN: the descriptor does not block and has nothing right now. The
- *   reader lost nothing, and reads on with the next call. This is the one
- *   failure that stores no error in `reterr_error`: a loop that waits for
- *   the descriptor gets it once a record, and passes the same pointer to
- *   NULL again.
+ * - -EAGAIN: the descriptor does not block and has nothing right now, or
+ *   a fed reader needs to be fed, see uapi16_reader_feed(). The reader
+ *   lost nothing, and reads on with the next call. This is the one failure
+ *   that stores no error in `reterr_error`: a loop that waits for the
+ *   descriptor or the bytes gets it once a record, and passes the same
+ *   pointer to NULL again.
  *
  * `ret_object` points to NULL or to a file object of the caller. Where it
  * points to NULL, a file object that is read is stored there as a new object.

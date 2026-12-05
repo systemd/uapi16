@@ -45,8 +45,8 @@ The same goes for capi::tests::through_pointers,
 capi::tests::the_root_of_a_reader, capi::tests::handed_over,
 capi::tests::sources_through_pointers,
 capi::tests::partitions_through_pointers, capi::tests::error_messages,
-capi::tests::readers_of_memory, capi::tests::signed_part_callbacks and
-capi::tests::validity_through_pointers.
+capi::tests::readers_of_memory, capi::tests::signed_part_callbacks,
+capi::tests::fed_readers and capi::tests::validity_through_pointers.
 A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
 ## One behavior

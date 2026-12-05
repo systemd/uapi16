@@ -173,7 +173,7 @@ mod walk;
 mod wipe;
 mod writer;
 
-pub use blocking::{Reader, Writer};
+pub use blocking::{Fed, Reader, Writer};
 pub use digest::{InvalidDigest, Sha256, Sha256Context};
 pub use error::{Error, ErrorKind, Field, Problem, TreeProblem, ValidityProblem};
 pub use features::{Features, Order, UnknownFeature};

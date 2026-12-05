@@ -91,7 +91,7 @@ change how it is called. libuapi16.sym moves such a function to the node
 of that release, so a program that was built against an earlier release
 fails to find it instead of calling it the old way.
 
-examples/ has seven programs that use it:
+examples/ has eight programs that use it:
 
 - generate.c writes the manifest of a directory.
 - listing.c writes the manifest of a store from the records a tool has
@@ -106,6 +106,8 @@ examples/ has seven programs that use it:
   checks the signature against what the reader hands to its callback.
 - epoll.c reads a manifest in an event loop, from a pipe that does not
   block, as far as each byte that comes takes it.
+- fed.c feeds a reader a manifest in pieces, as the write callback of a
+  download hands it over.
 
 tests/capi.sh builds and runs them.
 
