@@ -331,11 +331,12 @@ enum uapi16_error_kind_t {
     /// A feature that was asked for can't be read here. EOPNOTSUPP.
     UAPI16_ERROR_UNSUPPORTED = 8,
     /// The call is not a valid one. EINVAL for a NULL object, set or
-    /// string, no place for an object other than a report, an unknown flag
-    /// or order and a name that is none. EBADF for a negative descriptor.
-    /// ECHILD in a child of fork(). EINVAL for options with a feature of
-    /// partitions, which a call that makes a manifest writer checks after
-    /// the process.
+    /// string, no place for an object other than a report and a name that
+    /// is none. EBADF for a negative descriptor. EOPNOTSUPP for a flag that
+    /// this library doesn't know and a later one may, which is checked
+    /// after those. ECHILD in a child of fork(). EINVAL for options with a
+    /// feature of partitions, which a call that makes a manifest writer
+    /// checks after the process.
     UAPI16_ERROR_INVALID_ARGUMENT = 9,
     /// A directory is one of the directories it is in, because a mount
     /// shows it again. ELOOP.
@@ -613,9 +614,6 @@ enum uapi16_gpt_flag_t {
     /// gptFlagGrowFileSystem.
     UAPI16_GPT_FLAG_GROW_FILE_SYSTEM = 1u64 << 59,
     /// readOnly, see uapi16_file_object_set_read_only().
-    // C has it for readOnly, and Rust in GptPartition, which the assertion
-    // below holds it to. rustc 1.85 doesn't count that as a use.
-    #[allow(dead_code)]
     UAPI16_GPT_FLAG_READ_ONLY = 1u64 << 60,
     /// gptFlagNoAuto.
     UAPI16_GPT_FLAG_NO_AUTO = 1u64 << 63,
@@ -1102,11 +1100,12 @@ impl uapi16_validity_t {
     }
 
     /// The state a caller in C passes as `validity`, a number of
-    /// uapi16_validity_t. One that is none is no valid argument.
+    /// uapi16_validity_t. One that this library doesn't have can be a state
+    /// of a later one.
     fn rust_of(validity: ValidityNumber) -> Result<Validity, uapi16_error> {
         let mut all = uapi16_validity_t::ALL.into_iter();
         let found = all.find(|(c, _)| *c as ValidityNumber == validity);
-        found.map(|(_, rust)| rust).ok_or_else(uapi16_error::misuse)
+        found.map(|(_, rust)| rust).ok_or_else(uapi16_error::unknown)
     }
 }
 
@@ -2011,12 +2010,12 @@ impl Order {
 
     /// The order a caller in C passes as `order`: a number of
     /// uapi16_order_t, of which UAPI16_ORDER_NONE is no order. Any other
-    /// number fails.
+    /// number fails, as an order of a later library.
     fn of_number(order: OrderNumber) -> Result<Option<Order>, uapi16_error> {
         let mut all = Order::ALL.into_iter();
         all.find(|(c, _)| *c as OrderNumber == order)
             .map(|(_, rust)| rust)
-            .ok_or_else(uapi16_error::misuse)
+            .ok_or_else(uapi16_error::unknown)
     }
 
     /// The number C has for the order `order`, or for none.
@@ -2065,7 +2064,8 @@ impl uapi16_add_flag_t {
 
 impl AddFlags {
     /// The flags a caller in C passes as `bits`: a set of
-    /// uapi16_add_flag_t. A bit that is no flag fails.
+    /// uapi16_add_flag_t. A bit that is no flag of this library fails, as
+    /// one of a later library.
     fn of_bits(bits: uapi16_add_flags_t) -> Result<AddFlags, uapi16_error> {
         let mut flags = AddFlags::NONE;
         let mut known = 0;
@@ -2077,7 +2077,7 @@ impl AddFlags {
             }
         }
         if bits & !known != 0 {
-            return Err(uapi16_error::misuse());
+            return Err(uapi16_error::unknown());
         }
         Ok(flags)
     }
@@ -3329,10 +3329,11 @@ impl uapi16_manifest_writer {
     /// walk or wrote its signed part takes none. A `top` that no walk can
     /// start at, such as one that is not a directory, fails before the
     /// walk, and the writer comes back as it was. A walk that fails ends
-    /// the writer.
+    /// the writer. A flag of a later library comes after a descriptor that
+    /// is none, which no library takes.
     fn add_tree(&mut self, top: Descriptor<'_>, flags: uapi16_add_flags_t) -> Result<(), uapi16_error> {
-        let flags = AddFlags::of_bits(flags)?;
         let top = top.borrow()?;
+        let flags = AddFlags::of_bits(flags)?;
         self.process.check()?;
         let writer = match self.writer.take()? {
             WriterStage::Adding(writer) => writer,
@@ -3510,11 +3511,23 @@ impl uapi16_error {
     }
 
     /// The error of a call with an object, a string or a `ret_` argument that
-    /// is NULL, or with a flag, a bit or a number nothing knows.
+    /// is NULL, or with a flag, a bit or a number that is never valid there.
     fn misuse() -> uapi16_error {
         uapi16_error::refused(
             libc::EINVAL,
-            c"the call is not valid: an object, a string or a place for a result is NULL, or a flag, a bit, a number or a size is none this library takes",
+            c"the call is not valid: an object, a string or a place for a result is NULL, or a flag, a bit, a number or a size is none the call takes",
+        )
+    }
+
+    /// The error of a call with a value that this library doesn't know and
+    /// a later one may: an order, a state of validity, a flag or a bit of
+    /// flags that a later header names. A call is checked for it after what
+    /// fails with EINVAL and EBADF, so it fails with it only where
+    /// everything else the call is given is valid, and before its process.
+    fn unknown() -> uapi16_error {
+        uapi16_error::refused(
+            libc::EOPNOTSUPP,
+            c"the call has an order, a validity state, a flag or a bit that this library does not know, and a later one may",
         )
     }
 
@@ -4188,8 +4201,21 @@ impl uapi16_file_object {
         Ok(())
     }
 
-    /// What uapi16_file_object_set_inode_flags() does.
+    /// What uapi16_file_object_set_inode_flags() does. A bit of `stated`
+    /// past the int that FS_IOC_GETFLAGS gives is no flag of any library,
+    /// and fails as one that is never valid. Any other bit that is none of
+    /// the flags a manifest has fails as a flag a later library can have a
+    /// field for. So no flag is dropped without a word.
     fn set_inode_flags(&mut self, flags: uapi16_flags_t) -> Result<(), uapi16_error> {
+        if flags.stated > u64::from(u32::MAX) {
+            return Err(uapi16_error::misuse());
+        }
+        let known = uapi16_file_object::INODE_FLAGS
+            .into_iter()
+            .fold(0, |known, (flag, _, _)| known | u64::from(flag.bits()));
+        if flags.stated & !known != 0 {
+            return Err(uapi16_error::unknown());
+        }
         let inode = self.inode_mut()?;
         for (flag, _, put) in uapi16_file_object::INODE_FLAGS {
             let flag = u64::from(flag.bits());
@@ -4213,8 +4239,28 @@ impl uapi16_file_object {
         Ok(flags)
     }
 
-    /// What uapi16_file_object_set_dos_attributes() does.
+    /// What uapi16_file_object_set_dos_attributes() does. A bit of `stated`
+    /// that the call never takes fails as one that is never valid: the
+    /// read-only attribute, which has a setter of its own, the bits that
+    /// say what kind of entry a directory entry of FAT is, and those past
+    /// its byte of attributes. Any other bit that is none of the attributes
+    /// with a field fails as one a later library can have a field for. So
+    /// no attribute is dropped without a word.
     fn set_dos_attributes(&mut self, attributes: uapi16_flags_t) -> Result<(), uapi16_error> {
+        // ATTR_VOLUME and ATTR_DIR, include/uapi/linux/msdos_fs.h: the
+        // entry is the label of the volume, or a directory.
+        const VOLUME: u64 = 0x08;
+        const DIRECTORY: u64 = 0x10;
+        let never = u64::from(DosAttributes::READ_ONLY) | VOLUME | DIRECTORY | !0xff;
+        if attributes.stated & never != 0 {
+            return Err(uapi16_error::misuse());
+        }
+        let known = uapi16_file_object::DOS_ATTRIBUTES
+            .into_iter()
+            .fold(0, |known, (attribute, _, _)| known | u64::from(attribute));
+        if attributes.stated & !known != 0 {
+            return Err(uapi16_error::unknown());
+        }
         let object = self.file_mut()?;
         for (attribute, _, put) in uapi16_file_object::DOS_ATTRIBUTES {
             let attribute = u64::from(attribute);
@@ -4511,13 +4557,18 @@ impl uapi16_file_object {
 
     /// What uapi16_file_object_set_gpt_named_flags() does. A bit of
     /// `stated` that is no flag with a field of its own fails, so a flag
-    /// that is not one of them is never dropped without a word.
+    /// that is not one of them is never dropped without a word: the flag
+    /// readOnly as a bit the call never takes, since it has a setter of
+    /// its own, and any other as one a later library can have a field for.
     fn set_gpt_named_flags(&mut self, flags: uapi16_flags_t) -> Result<(), uapi16_error> {
+        if flags.stated & uapi16_gpt_flag_t::UAPI16_GPT_FLAG_READ_ONLY as u64 != 0 {
+            return Err(uapi16_error::misuse());
+        }
         let named = uapi16_file_object::GPT_FLAGS
             .into_iter()
             .fold(0, |named, (flag, _, _)| named | flag as u64);
         if flags.stated & !named != 0 {
-            return Err(uapi16_error::misuse());
+            return Err(uapi16_error::unknown());
         }
         self.change_gpt(|gpt| {
             for (flag, _, put) in uapi16_file_object::GPT_FLAGS {
@@ -5724,7 +5775,9 @@ unsafe extern "C" fn uapi16_manifest_writer_add_object(
 }
 
 /// Walks the directory `top_fd` and everything below it as the root, and
-/// adds what it finds. `flags` is a set of uapi16_add_flag_t.
+/// adds what it finds. `flags` is a set of uapi16_add_flag_t, and a bit that
+/// is no flag of this library fails with -EOPNOTSUPP, as a flag of a later
+/// one, after a `top_fd` that is negative fails with -EBADF.
 /// uapi16_manifest_writer_add_object() may come before and after, and a
 /// writer takes one walk: a second one fails with -EINVAL, as does one after
 /// uapi16_manifest_writer_end_signed_part(). The writer reads `top_fd` during
@@ -7254,8 +7307,9 @@ unsafe extern "C" fn uapi16_file_object_user_xattr(
 
 /// Sets whether the file is read-only: UAPI16_READ_ONLY_YES or
 /// UAPI16_READ_ONLY_NO. UAPI16_READ_ONLY_UNSTATED takes the field away. Any
-/// other number fails with -EINVAL. The field stands for the read-only
-/// attribute of DOS too.
+/// other number fails with -EINVAL, and not with -EOPNOTSUPP: readOnly is
+/// true or false, so no later library has another state for it. The field
+/// stands for the read-only attribute of DOS too.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_read_only(
@@ -7291,8 +7345,12 @@ unsafe extern "C" fn uapi16_file_object_read_only(
 /// `stated` of `flags` are the flags the object says something about, and
 /// those in `set` the ones of them that are set. A manifest has
 /// FS_APPEND_FL, FS_IMMUTABLE_FL, FS_NOATIME_FL, FS_NOCOW_FL and
-/// FS_NODUMP_FL. Other bits are not read. A flag that is not in `stated` is
-/// taken away from the object.
+/// FS_NODUMP_FL. A bit of `stated` from bit 32 on fails with -EINVAL, since
+/// FS_IOC_GETFLAGS gives an int. Any other bit of `stated` fails with
+/// -EOPNOTSUPP, as a flag that a later library can have a field for, so
+/// `stated` holds only the flags the caller means to state. The bits of
+/// `set` that are not in `stated` are not read. A flag that is not in
+/// `stated` is taken away from the object.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_inode_flags(
@@ -7322,9 +7380,15 @@ unsafe extern "C" fn uapi16_file_object_inode_flags(
 /// Sets the DOS attributes hidden, system and archive, as the bits a
 /// directory entry of FAT has: 0x02, 0x04 and 0x20. Those in `stated` of
 /// `attributes` are the attributes the object says something about, and
-/// those in `set` the ones of them that are set. Other bits are not read.
-/// An attribute that is not in `stated` is taken away from the object. The
-/// read-only attribute is uapi16_file_object_set_read_only().
+/// those in `set` the ones of them that are set. A bit of `stated` that is
+/// never valid fails with -EINVAL: the read-only attribute, 0x01, which is
+/// uapi16_file_object_set_read_only(), 0x08 and 0x10, which say that an
+/// entry is the label of the volume or a directory and are no attributes,
+/// and a bit from 0x100 on, past the byte of attributes of an entry. Any
+/// other bit of `stated` fails with -EOPNOTSUPP, as an attribute that a
+/// later library can have a field for. The bits of `set` that are not in
+/// `stated` are not read. An attribute that is not in `stated` is taken
+/// away from the object.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_dos_attributes(
@@ -7404,7 +7468,8 @@ unsafe extern "C" fn uapi16_file_object_symlink_target(
 /// then. A caller starts with a cursor of 0. The cursor is no number of a
 /// source: uapi16_source_t.index has that. Sources of other kinds are
 /// passed over without a word, and a bit of `accept` that is no
-/// uapi16_accept_flag_t fails with -EINVAL.
+/// uapi16_accept_flag_t of this library fails with -EOPNOTSUPP, as one a
+/// later library can have.
 ///
 /// `size` is sizeof(*ret_source) as the caller has it, as clone3() and
 /// openat2() take the size of their struct, so the struct needs no
@@ -7436,8 +7501,11 @@ unsafe extern "C" fn uapi16_file_object_next_source(
     // the write of `size` bytes, which nothing else reads or writes during
     // the call: not even through `cursor`, which is none of them.
     let place = unsafe { SourcePlace::new(ret_source, size) };
-    let found = match (object, cursor, place, Accept::from_bits(accept)) {
-        (Some(object), Some(cursor), Ok(place), Some(accept)) => object.next_source(accept, cursor, place),
+    let found = match (object, cursor, place) {
+        (Some(object), Some(cursor), Ok(place)) => match Accept::from_bits(accept) {
+            Some(accept) => object.next_source(accept, cursor, place),
+            None => Err(uapi16_error::unknown()),
+        },
         _ => Err(uapi16_error::misuse()),
     };
     match found {
@@ -7845,10 +7913,11 @@ unsafe extern "C" fn uapi16_file_object_gpt_flags(
 /// UAPI16_GPT_FLAG_NO_AUTO and UAPI16_GPT_FLAG_GROW_FILE_SYSTEM: those in
 /// `stated` of `flags` are the fields the object has, and those in `set`
 /// the ones that are true. A flag that is not in `stated` is taken away.
-/// Any other bit of `stated` fails with -EINVAL, UAPI16_GPT_FLAG_READ_ONLY
-/// as well: readOnly is uapi16_file_object_set_read_only(). The bits of
-/// `set` that are not in `stated` are not read, so `set` can be the whole
-/// attribute field, as gptFlags has it. A flag in `stated` counts as
+/// UAPI16_GPT_FLAG_READ_ONLY in `stated` fails with -EINVAL: readOnly is
+/// uapi16_file_object_set_read_only(). Any other bit of `stated` fails with
+/// -EOPNOTSUPP, as a flag that a later library can have a field for. The
+/// bits of `set` that are not in `stated` are not read, so `set` can be the
+/// whole attribute field, as gptFlags has it. A flag in `stated` counts as
 /// stated, also one that a reader filled in and that the caller hands back
 /// as it got it, so `stated` holds only the flags the caller means to
 /// state. Only a regular file has them.
@@ -7969,8 +8038,9 @@ unsafe extern "C" fn uapi16_file_object_features(
 /// Sets order, the order the manifest lists its file objects in, to `order`.
 /// UAPI16_ORDER_CODEPOINT is the only one, and UAPI16_ORDER_NONE takes it
 /// away, for a manifest whose file objects come in the order of its writer.
-/// Any other number fails with -EINVAL. Only the root has one, and a new root
-/// declares the code point order, see uapi16_file_object_new().
+/// Any other number fails with -EOPNOTSUPP, as an order of a later library.
+/// Only the root has one, and a new root declares the code point order, see
+/// uapi16_file_object_new().
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_order(object: *mut uapi16_file_object, order: OrderNumber) -> c_int {
@@ -8115,7 +8185,8 @@ unsafe extern "C" fn uapi16_file_object_valid_until_usec(
 }
 
 /// Sets validity: UAPI16_VALIDITY_REVOKED, or UAPI16_VALIDITY_GOOD, which
-/// takes it away. Any other number fails with -EINVAL.
+/// takes it away. Any other number fails with -EOPNOTSUPP, as a state of a
+/// later library.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_validity(
@@ -9504,7 +9575,10 @@ mod tests {
             assert_eq!(uapi16_validity_t::of(rust), c);
             assert_eq!(uapi16_validity_t::rust_of(c as u64).ok(), Some(rust));
         }
-        assert_eq!(uapi16_validity_t::rust_of(2).unwrap_err().errno, libc::EINVAL);
+        // A state of a later library is none of this one.
+        for number in [2, u64::MAX] {
+            assert_eq!(uapi16_validity_t::rust_of(number).unwrap_err().errno, libc::EOPNOTSUPP);
+        }
         // The flags of a partition, at the bits the Discoverable Partitions
         // Specification has for them.
         for (flag, bit) in [
@@ -9640,6 +9714,12 @@ mod tests {
         assert_eq!(uapi16_error::ended().errno, libc::ESTALE);
         assert_eq!(uapi16_error::absent().errno, libc::ENODATA);
         assert_eq!(uapi16_error::misuse().errno, libc::EINVAL);
+        // A value of a later library is an argument this one does not take.
+        let unknown = uapi16_error::unknown();
+        assert_eq!(
+            (unknown.kind, unknown.errno),
+            (UAPI16_ERROR_INVALID_ARGUMENT, libc::EOPNOTSUPP)
+        );
     }
 
     /// The header lists the names of the rules: every one of
@@ -10268,6 +10348,13 @@ mod tests {
             );
             e.name_problem
         };
+        // A flag or an order that a later library can have.
+        let unknown = |e: uapi16_error| {
+            assert_eq!(
+                (e.kind, e.errno),
+                (uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, libc::EOPNOTSUPP)
+            );
+        };
         assert_eq!(Name::of_text(text(c"")).unwrap(), Name::ROOT);
         assert_eq!(Name::of_text(text(c"a/b")).unwrap().as_str(), "a/b");
         assert_eq!(misuse(Name::of_text(Text(ptr::null(), PhantomData)).unwrap_err()), None);
@@ -10296,12 +10383,12 @@ mod tests {
             AddFlags::CROSS_MOUNTS | AddFlags::GRACEFUL | AddFlags::AVAILABLE_FEATURES
         );
         for bits in [1 << 3, 1 << 63, u64::MAX] {
-            misuse(AddFlags::of_bits(bits).unwrap_err());
+            unknown(AddFlags::of_bits(bits).unwrap_err());
         }
         assert_eq!(Order::of_number(1).unwrap(), Some(Order::CodePoint));
         assert_eq!(Order::of_number(0).unwrap(), None);
         for number in [2, u64::MAX] {
-            misuse(Order::of_number(number).unwrap_err());
+            unknown(Order::of_number(number).unwrap_err());
         }
         for (c, rust) in Order::ALL {
             assert_eq!(Order::number(rust), c);
@@ -10534,15 +10621,48 @@ mod tests {
         assert_eq!(o.object.inode().read_only(), Some(true));
 
         // The flags of the two kinds: what is stated, and what of it is
-        // set. A flag that is not stated is taken away.
+        // set. A flag that is not stated is taken away, and a bit of `set`
+        // that is not stated is not read. A stated bit that is no flag of a
+        // manifest can be one of a later library. A bit past the field, the
+        // bits of DOS for the kind of an entry and the read-only attribute
+        // of DOS, which has a setter of its own, are no valid ones. Either
+        // fails and changes nothing.
         assert_eq!(o.inode_flags().unwrap(), flags(0, 0));
-        o.set_inode_flags(flags(0x20 | 0x10 | 0x1, 0x20 | 0x40)).unwrap();
+        o.set_inode_flags(flags(0x20 | 0x10, 0x20 | 0x40)).unwrap();
         assert_eq!(o.inode_flags().unwrap(), flags(0x20 | 0x10, 0x20));
+        for (unknown, errno) in [
+            (0x1, libc::EOPNOTSUPP),
+            (0x8, libc::EOPNOTSUPP),
+            (1 << 31, libc::EOPNOTSUPP),
+            (1 << 32, libc::EINVAL),
+            (0x8 | (1 << 32), libc::EINVAL),
+            (u64::MAX, libc::EINVAL),
+        ] {
+            let e = o.set_inode_flags(flags(0x0080_0000 | unknown, 0)).unwrap_err();
+            assert_eq!(e.errno, errno, "{:x}", unknown);
+            assert_eq!(o.inode_flags().unwrap(), flags(0x20 | 0x10, 0x20));
+        }
         o.set_inode_flags(flags(0x0080_0000, 0)).unwrap();
         assert_eq!(o.inode_flags().unwrap(), flags(0x0080_0000, 0));
         assert_eq!(o.dos_attributes().unwrap(), flags(0, 0));
-        o.set_dos_attributes(flags(0x02 | 0x20 | 0x01, 0x20 | 0x04)).unwrap();
+        o.set_dos_attributes(flags(0x02 | 0x20, 0x20 | 0x04 | 0x01)).unwrap();
         assert_eq!(o.dos_attributes().unwrap(), flags(0x02 | 0x20, 0x20));
+        for (unknown, errno) in [
+            (0x40, libc::EOPNOTSUPP),
+            (0x80, libc::EOPNOTSUPP),
+            (0x01, libc::EINVAL),
+            (0x08, libc::EINVAL),
+            (0x10, libc::EINVAL),
+            (0x40 | 0x10, libc::EINVAL),
+            (0x100, libc::EINVAL),
+            (1 << 63, libc::EINVAL),
+            (u64::MAX, libc::EINVAL),
+        ] {
+            let e = o.set_dos_attributes(flags(0x04 | unknown, 0)).unwrap_err();
+            assert_eq!(e.errno, errno, "{:x}", unknown);
+            assert_eq!(o.dos_attributes().unwrap(), flags(0x02 | 0x20, 0x20));
+        }
+        assert_eq!(o.object.inode().read_only(), Some(true));
 
         // Where the data can be taken from. A regular file without contents
         // objects has it in the file of its own name. The object takes the
@@ -11363,7 +11483,61 @@ mod tests {
             )
         };
         assert_eq!(set, (-libc::EINVAL, -libc::E2BIG, -libc::ECHILD, -libc::ECHILD));
-        assert_eq!(root.set_order(9).unwrap_err().errno, libc::EINVAL);
+        // A value of a later library is one of what a call is given, and
+        // so is one that is never valid, which comes before it.
+        assert_eq!(root.set_order(9).unwrap_err().errno, libc::EOPNOTSUPP);
+        assert_eq!(file.set_validity(2).unwrap_err().errno, libc::EOPNOTSUPP);
+        assert_eq!(file.set_inode_flags(flags(0x8, 0)).unwrap_err().errno, libc::EOPNOTSUPP);
+        assert_eq!(file.set_inode_flags(flags(1 << 32, 0)).unwrap_err().errno, libc::EINVAL);
+        assert_eq!(
+            file.set_dos_attributes(flags(0x40, 0)).unwrap_err().errno,
+            libc::EOPNOTSUPP
+        );
+        assert_eq!(file.set_dos_attributes(flags(0x10, 0)).unwrap_err().errno, libc::EINVAL);
+        assert_eq!(file.set_dos_attributes(flags(0x11, 0)).unwrap_err().errno, libc::EINVAL);
+        let read_only = uapi16_gpt_flag_t::UAPI16_GPT_FLAG_READ_ONLY as u64;
+        assert_eq!(
+            file.set_gpt_named_flags(flags(1, 0)).unwrap_err().errno,
+            libc::EOPNOTSUPP
+        );
+        assert_eq!(
+            file.set_gpt_named_flags(flags(read_only | 1, 0)).unwrap_err().errno,
+            libc::EINVAL
+        );
+        child(file.set_inode_flags(flags(0, 0)).unwrap_err());
+        // SAFETY: as above.
+        let (unknown_flag, no_descriptor) = unsafe {
+            (
+                created.add_tree(descriptor(&dir), 1 << 5).unwrap_err(),
+                created.add_tree(Descriptor::new(-1), 1 << 5).unwrap_err(),
+            )
+        };
+        assert_eq!(
+            (unknown_flag.errno, no_descriptor.errno),
+            (libc::EOPNOTSUPP, libc::EBADF)
+        );
+        let mut cursor = 0;
+        // SAFETY: the object is this one, which nothing changes, and `source`
+        // is a local, as large as a source.
+        let found = unsafe {
+            (
+                uapi16_file_object_next_source(
+                    &fetched,
+                    1 << 63,
+                    &mut cursor,
+                    source.as_mut_ptr(),
+                    size_of::<uapi16_source_t>(),
+                ),
+                uapi16_file_object_next_source(
+                    &fetched,
+                    0,
+                    &mut cursor,
+                    source.as_mut_ptr(),
+                    size_of::<uapi16_source_t>(),
+                ),
+            )
+        };
+        assert_eq!(found, (-libc::EOPNOTSUPP, -libc::ECHILD));
         assert_eq!(file.set_type(0).unwrap_err().errno, libc::EINVAL);
         assert_eq!(file.set_name(text(c"a//b")).unwrap_err().errno, libc::EINVAL);
         assert_eq!(sha256.update(Bytes(None, PhantomData)).unwrap_err().errno, libc::EINVAL);
@@ -11410,8 +11584,9 @@ mod tests {
         let exists = options.create_manifest(descriptor(&dir), text(c"m"), descriptor(&top), 0);
         let exists = exists.unwrap_err();
         assert_eq!(exists.kind, uapi16_error_kind_t::UAPI16_ERROR_EXISTS);
+        // A flag that only a later library can have.
         let unknown = options.write_manifest(descriptor(&dir), descriptor(&top), 1 << 3);
-        assert_eq!(unknown.unwrap_err().errno, libc::EINVAL);
+        assert_eq!(unknown.unwrap_err().errno, libc::EOPNOTSUPP);
         // A DOS attribute of a file system that is not FAT fails a walk,
         // unless only what the file systems provide is recorded, which
         // drops it, as the report says.
@@ -12678,9 +12853,14 @@ mod tests {
             let codepoint = uapi16_order_t::UAPI16_ORDER_CODEPOINT as OrderNumber;
             assert_eq!(uapi16_file_object_set_order(root, none), 0);
             assert_eq!(uapi16_file_object_order(root, &mut 7), -libc::ENODATA);
-            assert_eq!(uapi16_file_object_set_order(root, 2), -libc::EINVAL);
+            // An order of a later library changes nothing.
+            assert_eq!(uapi16_file_object_set_order(root, 2), -libc::EOPNOTSUPP);
+            assert_eq!(uapi16_file_object_order(root, &mut 7), -libc::ENODATA);
             assert_eq!(uapi16_file_object_set_order(root, codepoint), 0);
+            assert_eq!(uapi16_file_object_set_order(root, u64::MAX), -libc::EOPNOTSUPP);
+            assert_eq!(got(uapi16_file_object_order, root), Ok(codepoint));
             assert_eq!(uapi16_file_object_set_order(ptr::null_mut(), none), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_set_order(ptr::null_mut(), 2), -libc::EINVAL);
             assert_eq!(uapi16_file_object_set_features(root, features.as_ptr()), 0);
             assert_eq!(uapi16_file_object_set_features(root, ptr::null()), 0);
             let mut defaults = CallerSet::of(2, &[]);
@@ -13749,8 +13929,22 @@ mod tests {
                 uapi16_file_object_next_source(ptr::null(), kinds, &mut cursor, pattern.as_mut_ptr(), SIZE),
                 -libc::EINVAL
             );
+            // A bit that a later library can have fails after what is not
+            // valid, and stores nothing either.
+            for accept in [1 << 8, 1 << 23, 1 << 63, u64::MAX] {
+                assert_eq!(
+                    uapi16_file_object_next_source(o, accept, &mut cursor, pattern.as_mut_ptr(), SIZE),
+                    -libc::EOPNOTSUPP,
+                    "{:x}",
+                    accept
+                );
+            }
             assert_eq!(
-                uapi16_file_object_next_source(o, 1 << 63, &mut cursor, pattern.as_mut_ptr(), SIZE),
+                uapi16_file_object_next_source(o, 1 << 63, &mut cursor, pattern.as_mut_ptr(), 1),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_next_source(o, 1 << 63, ptr::null_mut(), pattern.as_mut_ptr(), SIZE),
                 -libc::EINVAL
             );
             assert_eq!(cursor, 0);
@@ -14106,11 +14300,19 @@ mod tests {
             );
             assert_eq!(named(o), Ok(flags(grow, 0)));
             assert_eq!(stated(o)[4..], [false, true]);
-            // Any other bit of `stated` fails, that of readOnly as well, and
-            // changes nothing.
-            for other in [read_only, 1, 1 << 48] {
+            // Any other bit of `stated` fails, and changes nothing: that of
+            // readOnly as no valid one, which no library takes here, and any
+            // other as one a later library can have a field for. A call
+            // with both is not valid.
+            for (other, errno) in [
+                (read_only, libc::EINVAL),
+                (read_only | 1, libc::EINVAL),
+                (1, libc::EOPNOTSUPP),
+                (1 << 48, libc::EOPNOTSUPP),
+                (1 << 62, libc::EOPNOTSUPP),
+            ] {
                 let set = uapi16_file_object_set_gpt_named_flags(o, flags(no_auto | other, all));
-                assert_eq!(set, -libc::EINVAL, "{:#x}", other);
+                assert_eq!(set, -errno, "{:#x}", other);
             }
             assert_eq!(named(o), Ok(flags(grow, 0)));
 
@@ -14203,6 +14405,8 @@ mod tests {
                 let made_here = mem::replace(&mut (*o).process, elsewhere);
                 let other = flags(read_only, 0);
                 assert_eq!(uapi16_file_object_set_gpt_named_flags(o, other), -libc::EINVAL);
+                let later = flags(1, 0);
+                assert_eq!(uapi16_file_object_set_gpt_named_flags(o, later), -libc::EOPNOTSUPP);
                 assert_eq!(uapi16_file_object_set_gpt_label(o, c"\xff".as_ptr()), -libc::EINVAL);
                 assert_eq!(uapi16_file_object_gpt_flags(o, ptr::null_mut()), -libc::EINVAL);
                 assert_eq!(uapi16_file_object_set_gpt_label(o, c"esp".as_ptr()), -libc::ECHILD);
@@ -14303,11 +14507,13 @@ mod tests {
                 assert_eq!(since(o), Ok(0));
                 assert_eq!((*o).object.validity(), ValidityWindow::default());
 
-                // A state that is none fails, and changes nothing. So does a
-                // call that is not valid, which stores nothing.
+                // A state that this library doesn't have can be one of a
+                // later library. It fails, and changes nothing. So does a call
+                // that is not valid, which stores nothing.
                 assert_eq!(uapi16_file_object_set_validity(o, revoked), 0);
-                assert_eq!(uapi16_file_object_set_validity(o, 2), -libc::EINVAL);
+                assert_eq!(uapi16_file_object_set_validity(o, 2), -libc::EOPNOTSUPP);
                 assert_eq!(state(o), Ok(revoked));
+                assert_eq!(uapi16_file_object_set_validity(ptr::null_mut(), 2), -libc::EINVAL);
                 assert_eq!(
                     uapi16_file_object_set_valid_since_usec(ptr::null_mut(), 1),
                     -libc::EINVAL
@@ -14329,7 +14535,7 @@ mod tests {
                 // that first.
                 if let Some(elsewhere) = Process::elsewhere() {
                     let made_here = mem::replace(&mut (*o).process, elsewhere);
-                    assert_eq!(uapi16_file_object_set_validity(o, 2), -libc::EINVAL);
+                    assert_eq!(uapi16_file_object_set_validity(o, 2), -libc::EOPNOTSUPP);
                     assert_eq!(uapi16_file_object_validity(o, ptr::null_mut()), -libc::EINVAL);
                     assert_eq!(uapi16_file_object_set_valid_since_usec(o, 1), -libc::ECHILD);
                     assert_eq!(uapi16_file_object_set_valid_until_usec(o, 1), -libc::ECHILD);

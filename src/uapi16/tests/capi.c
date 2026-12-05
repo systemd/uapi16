@@ -140,13 +140,17 @@ struct fs_uuid {
 #define GET_FS_UUID _IOR(0x15, 0, struct fs_uuid)
 
 /* The DOS attributes a manifest has a field for, with the bits a directory
- * entry of FAT has for them: hidden, system and archive. Read-only and
- * directory are two it has no such field for. */
+ * entry of FAT has for them: hidden, system and archive. Read-only is one
+ * it has no such field for, and directory and the label of the volume say
+ * what kind of entry it is. The bits that FAT leaves unused can be
+ * attributes of a later library. */
 #define DOS_HIDDEN UINT32_C(0x02)
 #define DOS_SYSTEM UINT32_C(0x04)
 #define DOS_ARCHIVE UINT32_C(0x20)
 #define DOS_READ_ONLY UINT32_C(0x01)
 #define DOS_DIRECTORY UINT32_C(0x10)
+#define DOS_VOLUME UINT32_C(0x08)
+#define DOS_UNUSED UINT32_C(0xc0)
 #define DOS_ATTRIBUTES (DOS_HIDDEN | DOS_SYSTEM | DOS_ARCHIVE)
 
 /* The SHA-256 hashes of no data, of "abc", of the 56 bytes of FIPS 180-2
@@ -1336,21 +1340,26 @@ static void test_misuse(void) {
         check_misuse(uapi16_manifest_writer_open(o, fd, NULL, &e), &e, EINVAL);
         check_misuse(uapi16_manifest_writer_create_at(o, out, NULL, &none, &e), &e, EINVAL);
 
-        /* Flags that are none: every bit but the two of the flags, also
-         * the one after them. The two can be given together. */
+        /* Flags that this library doesn't have: every bit but the three of
+         * the flags, also the one after them, which a later library can
+         * have. The three can be given together. */
         for (size_t i = 0; i < ELEMENTSOF(no_flags); i++) {
                 uint64_t no = no_flags[i];
 
-                check_misuse(uapi16_manifest_writer_add_tree(w, tree, no, &e), &e, EINVAL);
+                check_misuse(uapi16_manifest_writer_add_tree(w, tree, no, &e), &e, EOPNOTSUPP);
+                check_eq(uapi16_manifest_writer_add_tree(w, tree, no, NULL), -EOPNOTSUPP);
         }
 
-        /* A negative number is no descriptor, AT_FDCWD neither. */
+        /* A negative number is no descriptor, AT_FDCWD neither, and the
+         * walk fails for that before it fails for a flag of a later
+         * library. */
         for (size_t i = 0; i < ELEMENTSOF(no_descriptors); i++) {
                 int no = no_descriptors[i];
 
                 check_misuse(uapi16_manifest_writer_create_at(o, no, "m", &none, &e), &e, EBADF);
                 check_misuse(uapi16_manifest_writer_open(o, no, &none, &e), &e, EBADF);
                 check_misuse(uapi16_manifest_writer_add_tree(w, no, UAPI16_ADD_NONE, &e), &e, EBADF);
+                check_misuse(uapi16_manifest_writer_add_tree(w, no, no_flags[0], &e), &e, EBADF);
         }
         check(!none && !report);
 
@@ -3783,7 +3792,9 @@ static void check_child(const struct forked *p) {
         check_misuse(uapi16_manifest_writer_create_at(p->o, -1, "child", &none, &e), &e, EBADF);
         check_misuse(uapi16_manifest_writer_open(p->o, -1, &none, &e), &e, EBADF);
         check_misuse(uapi16_manifest_writer_add_tree(p->created, -1, UAPI16_ADD_NONE, &e), &e, EBADF);
-        check_misuse(uapi16_manifest_writer_add_tree(p->opened, p->tree, UINT64_C(1) << 40, &e), &e, EINVAL);
+        /* A flag of a later library is what the call is given as well. */
+        check_misuse(uapi16_manifest_writer_add_tree(p->opened, p->tree, UINT64_C(1) << 40, &e), &e,
+                     EOPNOTSUPP);
         check_eq(set_features(p->o, FEATURES(64 * UAPI16_FEATURES_WORDS)), -EINVAL);
         /* So is a set with a size no set has, in the calls that take one
          * and in those that fill one. */
@@ -3802,7 +3813,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_features(p->root, &features), -E2BIG);
         check_eq(uapi16_file_object_features(p->reader_root, &features), -E2BIG);
         features.size = sizeof(features);
-        check_eq(uapi16_file_object_set_order(p->root, 2), -EINVAL);
+        check_eq(uapi16_file_object_set_order(p->root, 2), -EOPNOTSUPP);
         check_eq(uapi16_file_object_order(p->root, NULL), -EINVAL);
         check_eq(uapi16_manifest_options_set_sync(NULL, true), -EINVAL);
         check_misuse(uapi16_reader_open(-1, NULL, NULL, &no_reader, &e), &e, EBADF);
@@ -3959,8 +3970,15 @@ static void check_child(const struct forked *p) {
         check_eq(user_xattr_of(p->file, 0, &name, &value, &size), -ECHILD);
         check_eq(uapi16_file_object_set_read_only(p->file, UAPI16_READ_ONLY_YES), -ECHILD);
         check_eq(uapi16_file_object_set_inode_flags(p->file, FLAGS(0, 0)), -ECHILD);
+        /* A flag of a later library fails for that first, and a bit that
+         * is never valid as well. */
+        check_eq(uapi16_file_object_set_inode_flags(p->file, FLAGS(SYNC_FL, 0)), -EOPNOTSUPP);
+        check_eq(uapi16_file_object_set_inode_flags(p->file, FLAGS(UINT64_C(1) << 32, 0)), -EINVAL);
         check_eq(uapi16_file_object_inode_flags(p->file, &flags), -ECHILD);
         check_eq(uapi16_file_object_set_dos_attributes(p->file, FLAGS(0, 0)), -ECHILD);
+        check_eq(uapi16_file_object_set_dos_attributes(p->file, FLAGS(DOS_UNUSED, 0)), -EOPNOTSUPP);
+        check_eq(uapi16_file_object_set_dos_attributes(p->file, FLAGS(DOS_DIRECTORY, 0)), -EINVAL);
+        check_eq(uapi16_file_object_set_dos_attributes(p->file, FLAGS(DOS_READ_ONLY, 0)), -EINVAL);
         check_eq(uapi16_file_object_dos_attributes(p->file, &flags), -ECHILD);
         /* A regular file takes no target, and fails for that after it
          * fails for the process: its type is a field, which set_type()
@@ -3976,6 +3994,8 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_next_source(p->fetched, UAPI16_ACCEPT_URL, &cursor, &source, sizeof(source)),
                  -ECHILD);
         check_eq(uapi16_file_object_next_source(p->fetched, UAPI16_ACCEPT_URL, &cursor, &source, 1), -EINVAL);
+        check_eq(uapi16_file_object_next_source(p->fetched, UINT64_C(1) << 63, &cursor, &source, sizeof(source)),
+                 -EOPNOTSUPP);
         check_eq(uapi16_file_object_source_http_header(p->fetched, 0, 0, &field), -ECHILD);
         check_eq(uapi16_file_object_source_http_header(p->fetched, 0, 1, &field), -EINVAL);
         check_eq(cursor, 0);
@@ -3999,6 +4019,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_gpt_flags(p->file, &number), -ECHILD);
         check_eq(uapi16_file_object_set_gpt_named_flags(p->file, FLAGS(UAPI16_GPT_FLAG_NO_AUTO, 0)), -ECHILD);
         check_eq(uapi16_file_object_set_gpt_named_flags(p->file, FLAGS(UAPI16_GPT_FLAG_READ_ONLY, 0)), -EINVAL);
+        check_eq(uapi16_file_object_set_gpt_named_flags(p->file, FLAGS(1, 0)), -EOPNOTSUPP);
         check_eq(uapi16_file_object_gpt_named_flags(p->file, &flags), -ECHILD);
         check_eq(uapi16_file_object_set_gpt_disk_uuid(p->file, &uuid), -ECHILD);
         check_eq(uapi16_file_object_gpt_disk_uuid(p->file, &read_uuid), -ECHILD);
@@ -4009,7 +4030,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_set_valid_until_usec(p->file, UAPI16_TIME_NONE), -ECHILD);
         check_eq(uapi16_file_object_valid_until_usec(p->file, &number), -ECHILD);
         check_eq(uapi16_file_object_set_validity(p->file, UAPI16_VALIDITY_GOOD), -ECHILD);
-        check_eq(uapi16_file_object_set_validity(p->file, 2), -EINVAL);
+        check_eq(uapi16_file_object_set_validity(p->file, 2), -EOPNOTSUPP);
         check_eq(uapi16_file_object_validity(p->file, &validity), -ECHILD);
         check_eq(uapi16_file_object_stated_features(p->file, &features), -ECHILD);
         check_eq(uapi16_file_object_retain_features(p->file, &features), -ECHILD);
@@ -6624,19 +6645,25 @@ static void test_file_objects(void) {
 
         /* The Linux inode flags, with the bits of the kernel: the flags the
          * object says something about, and those of them that are set. A
-         * flag that is not stated is taken away, and other bits are not
-         * read. */
+         * flag that is not stated is taken away, and the bits of `set` that
+         * are not stated are not read. A bit of `stated` that is no flag of
+         * a manifest can be one of a later library: it fails, and changes
+         * nothing. */
         check_eq(uapi16_file_object_inode_flags(o, &flags), 0);
         check_eq(flags.stated, 0);
         check_eq(flags.set, 0);
         for (size_t i = 0; i < ELEMENTSOF(inode_flags); i++) {
                 uint32_t flag = inode_flags[i].flag;
 
-                check_eq(uapi16_file_object_set_inode_flags(o, FLAGS(flag | SYNC_FL, UINT64_MAX)), 0);
+                check_eq(uapi16_file_object_set_inode_flags(o, FLAGS(flag, UINT64_MAX)), 0);
                 check_eq(uapi16_file_object_inode_flags(o, &flags), 0);
                 check_eq(flags.stated, flag);
                 check_eq(flags.set, flag);
                 check_stated(o, WITH(features, inode_flags[i].feature));
+                check_eq(uapi16_file_object_set_inode_flags(o, FLAGS(flag | SYNC_FL, 0)), -EOPNOTSUPP);
+                check_eq(uapi16_file_object_inode_flags(o, &flags), 0);
+                check_eq(flags.stated, flag);
+                check_eq(flags.set, flag);
                 /* A flag that is stated and not set is a field as well. */
                 check_eq(uapi16_file_object_set_inode_flags(o, FLAGS(flag, 0)), 0);
                 check_eq(uapi16_file_object_inode_flags(o, &flags), 0);
@@ -6649,7 +6676,16 @@ static void test_file_objects(void) {
         check_eq(flags.stated, 0);
         check_eq(flags.set, 0);
         check_stated(o, features);
-        check_eq(uapi16_file_object_set_inode_flags(o, FLAGS(UINT64_MAX, APPEND_FL | NOCOW_FL | SYNC_FL)), 0);
+        /* A flag past the int of FS_IOC_GETFLAGS is no flag of any library,
+         * and fails for that before a flag of a later library does. */
+        check_eq(uapi16_file_object_set_inode_flags(o, FLAGS(UINT32_MAX, APPEND_FL | NOCOW_FL | SYNC_FL)),
+                 -EOPNOTSUPP);
+        check_eq(uapi16_file_object_set_inode_flags(o, FLAGS(UINT64_MAX, APPEND_FL | NOCOW_FL | SYNC_FL)), -EINVAL);
+        check_eq(uapi16_file_object_set_inode_flags(o, FLAGS(UINT64_C(1) << 32, 0)), -EINVAL);
+        check_eq(uapi16_file_object_inode_flags(o, &flags), 0);
+        check_eq(flags.stated, 0);
+        check_eq(flags.set, 0);
+        check_eq(uapi16_file_object_set_inode_flags(o, FLAGS(INODE_FLAGS, APPEND_FL | NOCOW_FL | SYNC_FL)), 0);
         check_eq(uapi16_file_object_inode_flags(o, &flags), 0);
         check_eq(flags.stated, INODE_FLAGS);
         check_eq(flags.set, APPEND_FL | NOCOW_FL);
@@ -6666,18 +6702,30 @@ static void test_file_objects(void) {
         check_stated(o, features);
 
         /* The DOS attributes hidden, system and archive, with the bits of
-         * a directory entry of FAT, the same way. */
+         * a directory entry of FAT, the same way. The read-only attribute
+         * in `stated` is no valid one, since it has a setter of its own,
+         * and neither are the bits for the kind of an entry and those past
+         * its byte. Each fails for that before a bit of a later library
+         * does. */
         check_eq(uapi16_file_object_dos_attributes(o, &flags), 0);
         check_eq(flags.stated, 0);
         check_eq(flags.set, 0);
         for (size_t i = 0; i < ELEMENTSOF(dos_attributes); i++) {
                 uint32_t attribute = dos_attributes[i].flag;
 
-                check_eq(uapi16_file_object_set_dos_attributes(o, FLAGS(attribute | DOS_READ_ONLY, UINT64_MAX)), 0);
+                check_eq(uapi16_file_object_set_dos_attributes(o, FLAGS(attribute, UINT64_MAX)), 0);
                 check_eq(uapi16_file_object_dos_attributes(o, &flags), 0);
                 check_eq(flags.stated, attribute);
                 check_eq(flags.set, attribute);
                 check_stated(o, WITH(features, dos_attributes[i].feature));
+                check_eq(uapi16_file_object_set_dos_attributes(o, FLAGS(attribute | DOS_READ_ONLY, 0)), -EINVAL);
+                check_eq(uapi16_file_object_set_dos_attributes(o, FLAGS(attribute | DOS_UNUSED, 0)), -EOPNOTSUPP);
+                check_eq(uapi16_file_object_set_dos_attributes(o, FLAGS(attribute | DOS_UNUSED | DOS_DIRECTORY, 0)),
+                         -EINVAL);
+                check_eq(uapi16_file_object_set_dos_attributes(o, FLAGS(attribute | DOS_VOLUME, 0)), -EINVAL);
+                check_eq(uapi16_file_object_dos_attributes(o, &flags), 0);
+                check_eq(flags.stated, attribute);
+                check_eq(flags.set, attribute);
                 check_eq(uapi16_file_object_set_dos_attributes(o, FLAGS(attribute, 0)), 0);
                 check_eq(uapi16_file_object_dos_attributes(o, &flags), 0);
                 check_eq(flags.stated, attribute);
@@ -6689,7 +6737,14 @@ static void test_file_objects(void) {
         check_eq(flags.stated, 0);
         check_eq(flags.set, 0);
         check_stated(o, features);
-        check_eq(uapi16_file_object_set_dos_attributes(o, FLAGS(UINT64_MAX, DOS_ARCHIVE | DOS_DIRECTORY)), 0);
+        check_eq(uapi16_file_object_set_dos_attributes(o, FLAGS(UINT64_MAX, DOS_ARCHIVE | DOS_DIRECTORY)), -EINVAL);
+        check_eq(uapi16_file_object_set_dos_attributes(o, FLAGS(~(uint64_t) DOS_READ_ONLY, 0)), -EINVAL);
+        check_eq(uapi16_file_object_set_dos_attributes(o, FLAGS(UINT64_C(0x100), 0)), -EINVAL);
+        check_eq(uapi16_file_object_set_dos_attributes(o, FLAGS(DOS_ATTRIBUTES | DOS_UNUSED, 0)), -EOPNOTSUPP);
+        check_eq(uapi16_file_object_dos_attributes(o, &flags), 0);
+        check_eq(flags.stated, 0);
+        check_eq(flags.set, 0);
+        check_eq(uapi16_file_object_set_dos_attributes(o, FLAGS(DOS_ATTRIBUTES, DOS_ARCHIVE | DOS_DIRECTORY)), 0);
         check_eq(uapi16_file_object_dos_attributes(o, &flags), 0);
         check_eq(flags.stated, DOS_ATTRIBUTES);
         check_eq(flags.set, DOS_ARCHIVE);
@@ -7707,17 +7762,21 @@ static void test_roots(void) {
 
         /* UAPI16_ORDER_NONE takes the order away, and the root has none
          * then. The code point order is the only one, and any other number
-         * is refused, and changes nothing. */
+         * is refused as an order of a later library, and changes nothing. */
         check_eq(uapi16_file_object_set_order(root, UAPI16_ORDER_NONE), 0);
         check_eq(uapi16_file_object_set_order(root, UAPI16_ORDER_NONE), 0);
         check_eq(uapi16_file_object_order(root, &order), -ENODATA);
         check_eq(order, 77);
         for (size_t i = 0; i < ELEMENTSOF(no_orders); i++)
-                check_eq(uapi16_file_object_set_order(root, no_orders[i]), -EINVAL);
+                check_eq(uapi16_file_object_set_order(root, no_orders[i]), -EOPNOTSUPP);
         check_eq(uapi16_file_object_order(root, &order), -ENODATA);
         check_eq(uapi16_file_object_set_order(root, UAPI16_ORDER_CODEPOINT), 0);
         check_eq(order_of(root), UAPI16_ORDER_CODEPOINT);
+        for (size_t i = 0; i < ELEMENTSOF(no_orders); i++)
+                check_eq(uapi16_file_object_set_order(root, no_orders[i]), -EOPNOTSUPP);
+        check_eq(order_of(root), UAPI16_ORDER_CODEPOINT);
         check_eq(uapi16_file_object_set_order(NULL, UAPI16_ORDER_CODEPOINT), -EINVAL);
+        check_eq(uapi16_file_object_set_order(NULL, no_orders[0]), -EINVAL);
         check_eq(uapi16_file_object_order(NULL, &order), -EINVAL);
         check_eq(uapi16_file_object_order(root, NULL), -EINVAL);
 
@@ -8556,8 +8615,9 @@ static void test_partitions(void) {
 
         /* A flag that is not in `stated` is taken away, and the bits of `set`
          * that are not are not read, so `set` can be all of gptFlags. Any
-         * other bit of `stated` fails, that of readOnly as well, and changes
-         * nothing. */
+         * other bit of `stated` fails, and changes nothing: that of readOnly
+         * as no valid one, since readOnly has a setter of its own, and any
+         * other as one a later library can have a field for. */
         check_eq(uapi16_file_object_set_gpt_named_flags(b, FLAGS(UAPI16_GPT_FLAG_NO_AUTO, UINT64_MAX)), 0);
         gpt = none;
         gpt.named = FLAGS(UAPI16_GPT_FLAG_NO_AUTO, UAPI16_GPT_FLAG_NO_AUTO);
@@ -8568,8 +8628,9 @@ static void test_partitions(void) {
         check_gpt(b, &gpt);
         check_stated(b, FEATURES(UAPI16_FEATURE_GPT_FLAG_NO_AUTO, UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM));
         check_eq(uapi16_file_object_set_gpt_named_flags(b, FLAGS(named | UAPI16_GPT_FLAG_READ_ONLY, named)), -EINVAL);
-        check_eq(uapi16_file_object_set_gpt_named_flags(b, FLAGS(UAPI16_GPT_FLAG_NO_AUTO | 1, 0)), -EINVAL);
-        check_eq(uapi16_file_object_set_gpt_named_flags(b, FLAGS(UINT64_C(1) << 48, 0)), -EINVAL);
+        check_eq(uapi16_file_object_set_gpt_named_flags(b, FLAGS(UAPI16_GPT_FLAG_READ_ONLY | 1, 0)), -EINVAL);
+        check_eq(uapi16_file_object_set_gpt_named_flags(b, FLAGS(UAPI16_GPT_FLAG_NO_AUTO | 1, 0)), -EOPNOTSUPP);
+        check_eq(uapi16_file_object_set_gpt_named_flags(b, FLAGS(UINT64_C(1) << 48, 0)), -EOPNOTSUPP);
         check_gpt(b, &gpt);
 
         /* NULL takes each field away, and so does a flag that is not in
@@ -10636,8 +10697,11 @@ static void test_validity(void) {
                 check_eq(uapi16_file_object_validity(a, &state), 0);
                 check_eq(state, UAPI16_VALIDITY_REVOKED);
                 check_eq(uapi16_file_object_check_validity(a, 1500, NULL), -EKEYREVOKED);
-                /* A state that is none is refused, and changes nothing. */
-                check_eq(uapi16_file_object_set_validity(a, 2), -EINVAL);
+                /* A state this library doesn't have can be one of a later
+                 * library. It is refused, and changes nothing. */
+                check_eq(uapi16_file_object_set_validity(a, 2), -EOPNOTSUPP);
+                check_eq(uapi16_file_object_set_validity(a, UINT64_MAX), -EOPNOTSUPP);
+                check_eq(uapi16_file_object_set_validity(NULL, 2), -EINVAL);
                 check_eq(uapi16_file_object_check_validity(a, 1500, NULL), -EKEYREVOKED);
                 /* An end of 0 is an end, and UAPI16_TIME_NONE takes the end
                  * away. */
@@ -12853,15 +12917,20 @@ static void test_sources(void) {
                 check_eq(uapi16_file_object_next_source(o, SOURCE_KINDS, &cursor, (uapi16_source_t *) pattern,
                                                         size),
                          -EINVAL);
-        /* A call that is not valid stores nothing and moves nothing. */
+        /* A call that is not valid stores nothing and moves nothing, and
+         * neither does one with a bit that a later library can have, which
+         * fails for that after what is not valid. */
         check_eq(uapi16_file_object_next_source(NULL, SOURCE_KINDS, &cursor, &s, sizeof(s)), -EINVAL);
         check_eq(uapi16_file_object_next_source(o, SOURCE_KINDS, NULL, &s, sizeof(s)), -EINVAL);
         check_eq(uapi16_file_object_next_source(o, SOURCE_KINDS, &cursor, NULL, sizeof(s)), -EINVAL);
         check_eq(uapi16_file_object_next_source(o, UAPI16_ACCEPT_FILE | (1 << 8), &cursor,
                                                 (uapi16_source_t *) pattern, sizeof(s)),
-                 -EINVAL);
+                 -EOPNOTSUPP);
         check_eq(uapi16_file_object_next_source(o, UINT64_C(1) << 63, &cursor, (uapi16_source_t *) pattern,
                                                 sizeof(s)),
+                 -EOPNOTSUPP);
+        check_eq(uapi16_file_object_next_source(NULL, UINT64_C(1) << 63, &cursor, &s, sizeof(s)), -EINVAL);
+        check_eq(uapi16_file_object_next_source(o, UINT64_C(1) << 63, &cursor, (uapi16_source_t *) pattern, 1),
                  -EINVAL);
         check_eq(cursor, 0);
         for (size_t i = 0; i < sizeof(pattern); i++)
@@ -14070,7 +14139,7 @@ static void test_signing_writer(void) {
         check_eq(uapi16_manifest_writer_add_signature(NULL, pkcs7, NULL), -EINVAL);
         check_eq(uapi16_manifest_writer_open(o, fd, &w, NULL), 0);
         check_misuse(uapi16_manifest_writer_add_tree(w, -1, UAPI16_ADD_NONE, &e), &e, EBADF);
-        check_misuse(uapi16_manifest_writer_add_tree(w, tree, UINT64_C(1) << 63, &e), &e, EINVAL);
+        check_misuse(uapi16_manifest_writer_add_tree(w, tree, UINT64_C(1) << 63, &e), &e, EOPNOTSUPP);
         check_misuse(uapi16_manifest_writer_add_signature(w, NULL, &e), &e, EINVAL);
         /* None of that changed the writer. */
         check_eq(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e), 0);

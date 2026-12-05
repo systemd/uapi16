@@ -105,23 +105,33 @@
  *
  * - A call that is not valid fails with -EINVAL: one with an object, a set
  *   or a string that is NULL, with no place for what it stores, with a
- *   `reterr_error` that points to anything but NULL, with a flag or an
- *   order that is unknown, or with the size of a struct below that of its
- *   first version. A string, bytes, a list or a value that is NULL is
- *   valid for a setter, which takes its field away with it, and where a
- *   call says what NULL does. The name of a file object, which every
- *   object has, and the features of options are the exception. A place
- *   that is NULL is valid for a report, which the caller does not want
- *   then. If memory runs out or the library panics, the process aborts.
+ *   `reterr_error` that points to anything but NULL, with a flag, a bit or
+ *   a number that is never valid there, or with the size of a struct below
+ *   that of its first version. A string, bytes, a list or a value that is
+ *   NULL is valid for a setter, which takes its field away with it, and
+ *   where a call says what NULL does. The name of a file object, which
+ *   every object has, and the features of options are the exception. A
+ *   place that is NULL is valid for a report, which the caller does not
+ *   want then. If memory runs out or the library panics, the process
+ *   aborts.
+ *
+ * - A value that this library doesn't know and a later one may, which a
+ *   later version of this header names, fails with -EOPNOTSUPP: an order,
+ *   a state of validity, a flag or a bit of flags. So a program that was
+ *   built against a later header tells a library that is too old for it
+ *   from a call that is wrong. A value that no library takes fails with
+ *   -EINVAL: a bit past its field, a bit that is none of the field, such
+ *   as the DOS bits for the kind of an entry, and a bit for a field that
+ *   has a setter of its own.
  *
  * - A call is checked in this order: what it is given first, which fails
- *   with -EINVAL, -E2BIG or -EBADF, then the process it is made in, which
- *   fails with -ECHILD, and then its options or its writer. Options with a
- *   feature of partitions fail with -EINVAL in the calls that make a
- *   manifest writer, and a writer fails with -ESTALE once it takes nothing
- *   more. So a call that is not valid fails for that in a child and on
- *   such a writer as well, and a child gets -ECHILD for options with a
- *   feature of partitions.
+ *   with -EINVAL, -E2BIG or -EBADF, and after those with -EOPNOTSUPP, then
+ *   the process it is made in, which fails with -ECHILD, and then its
+ *   options or its writer. Options with a feature of partitions fail with
+ *   -EINVAL in the calls that make a manifest writer, and a writer fails
+ *   with -ESTALE once it takes nothing more. So a call that is not valid
+ *   fails for that in a child and on such a writer as well, and a child
+ *   gets -ECHILD for options with a feature of partitions.
  *
  * - Bytes go in as a pointer and a size, and are copied during the call,
  *   but for those uapi16_reader_open_memory() borrows, see above. The
@@ -188,10 +198,12 @@
  *   "fieldRange". inodeToken 0 reads as no token, as the specification
  *   has it.
  *
- * - A setter fails with -EINVAL for an argument it can't take, and with
- *   -ECHILD in a child after fork(). It fails in no other way, but for the
- *   calls that take a set of features, set_features and retain_features,
- *   which fail with -E2BIG for a set that is too large, see above.
+ * - A setter fails with -EINVAL for an argument it can't take, with
+ *   -EOPNOTSUPP for a value that only a later library knows, see above,
+ *   and with -ECHILD in a child after fork(). It fails in no other way, but
+ *   for the calls that take a set of features, set_features and
+ *   retain_features, which fail with -E2BIG for a set that is too large,
+ *   see above.
  *
  * - A setter that is called again with the same arguments changes nothing
  *   more, and returns what it returned before. The exception is
@@ -644,11 +656,12 @@ enum uapi16_error_kind_t
         UAPI16_ERROR_UNSUPPORTED = 8,
         /**
          * The call is not a valid one. EINVAL for a NULL object, set or
-         * string, no place for an object other than a report, an unknown flag
-         * or order and a name that is none. EBADF for a negative descriptor.
-         * ECHILD in a child of fork(). EINVAL for options with a feature of
-         * partitions, which a call that makes a manifest writer checks after
-         * the process.
+         * string, no place for an object other than a report and a name that
+         * is none. EBADF for a negative descriptor. EOPNOTSUPP for a flag that
+         * this library doesn't know and a later one may, which is checked
+         * after those. ECHILD in a child of fork(). EINVAL for options with a
+         * feature of partitions, which a call that makes a manifest writer
+         * checks after the process.
          */
         UAPI16_ERROR_INVALID_ARGUMENT = 9,
         /**
@@ -1884,7 +1897,9 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
 
 /**
  * Walks the directory `top_fd` and everything below it as the root, and
- * adds what it finds. `flags` is a set of uapi16_add_flag_t.
+ * adds what it finds. `flags` is a set of uapi16_add_flag_t, and a bit that
+ * is no flag of this library fails with -EOPNOTSUPP, as a flag of a later
+ * one, after a `top_fd` that is negative fails with -EBADF.
  * uapi16_manifest_writer_add_object() may come before and after, and a
  * writer takes one walk: a second one fails with -EINVAL, as does one after
  * uapi16_manifest_writer_end_signed_part(). The writer reads `top_fd` during
@@ -2757,8 +2772,9 @@ int uapi16_file_object_user_xattr(const uapi16_file_object *object,
 /**
  * Sets whether the file is read-only: UAPI16_READ_ONLY_YES or
  * UAPI16_READ_ONLY_NO. UAPI16_READ_ONLY_UNSTATED takes the field away. Any
- * other number fails with -EINVAL. The field stands for the read-only
- * attribute of DOS too.
+ * other number fails with -EINVAL, and not with -EOPNOTSUPP: readOnly is
+ * true or false, so no later library has another state for it. The field
+ * stands for the read-only attribute of DOS too.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_read_only(uapi16_file_object *object,
@@ -2778,8 +2794,12 @@ int uapi16_file_object_read_only(const uapi16_file_object *object,
  * `stated` of `flags` are the flags the object says something about, and
  * those in `set` the ones of them that are set. A manifest has
  * FS_APPEND_FL, FS_IMMUTABLE_FL, FS_NOATIME_FL, FS_NOCOW_FL and
- * FS_NODUMP_FL. Other bits are not read. A flag that is not in `stated` is
- * taken away from the object.
+ * FS_NODUMP_FL. A bit of `stated` from bit 32 on fails with -EINVAL, since
+ * FS_IOC_GETFLAGS gives an int. Any other bit of `stated` fails with
+ * -EOPNOTSUPP, as a flag that a later library can have a field for, so
+ * `stated` holds only the flags the caller means to state. The bits of
+ * `set` that are not in `stated` are not read. A flag that is not in
+ * `stated` is taken away from the object.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_inode_flags(uapi16_file_object *object,
@@ -2798,9 +2818,15 @@ int uapi16_file_object_inode_flags(const uapi16_file_object *object,
  * Sets the DOS attributes hidden, system and archive, as the bits a
  * directory entry of FAT has: 0x02, 0x04 and 0x20. Those in `stated` of
  * `attributes` are the attributes the object says something about, and
- * those in `set` the ones of them that are set. Other bits are not read.
- * An attribute that is not in `stated` is taken away from the object. The
- * read-only attribute is uapi16_file_object_set_read_only().
+ * those in `set` the ones of them that are set. A bit of `stated` that is
+ * never valid fails with -EINVAL: the read-only attribute, 0x01, which is
+ * uapi16_file_object_set_read_only(), 0x08 and 0x10, which say that an
+ * entry is the label of the volume or a directory and are no attributes,
+ * and a bit from 0x100 on, past the byte of attributes of an entry. Any
+ * other bit of `stated` fails with -EOPNOTSUPP, as an attribute that a
+ * later library can have a field for. The bits of `set` that are not in
+ * `stated` are not read. An attribute that is not in `stated` is taken
+ * away from the object.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_dos_attributes(uapi16_file_object *object,
@@ -2855,7 +2881,8 @@ int uapi16_file_object_symlink_target(const uapi16_file_object *object,
  * then. A caller starts with a cursor of 0. The cursor is no number of a
  * source: uapi16_source_t.index has that. Sources of other kinds are
  * passed over without a word, and a bit of `accept` that is no
- * uapi16_accept_flag_t fails with -EINVAL.
+ * uapi16_accept_flag_t of this library fails with -EOPNOTSUPP, as one a
+ * later library can have.
  *
  * `size` is sizeof(*ret_source) as the caller has it, as clone3() and
  * openat2() take the size of their struct, so the struct needs no
@@ -3078,10 +3105,11 @@ int uapi16_file_object_gpt_flags(const uapi16_file_object *object,
  * UAPI16_GPT_FLAG_NO_AUTO and UAPI16_GPT_FLAG_GROW_FILE_SYSTEM: those in
  * `stated` of `flags` are the fields the object has, and those in `set`
  * the ones that are true. A flag that is not in `stated` is taken away.
- * Any other bit of `stated` fails with -EINVAL, UAPI16_GPT_FLAG_READ_ONLY
- * as well: readOnly is uapi16_file_object_set_read_only(). The bits of
- * `set` that are not in `stated` are not read, so `set` can be the whole
- * attribute field, as gptFlags has it. A flag in `stated` counts as
+ * UAPI16_GPT_FLAG_READ_ONLY in `stated` fails with -EINVAL: readOnly is
+ * uapi16_file_object_set_read_only(). Any other bit of `stated` fails with
+ * -EOPNOTSUPP, as a flag that a later library can have a field for. The
+ * bits of `set` that are not in `stated` are not read, so `set` can be the
+ * whole attribute field, as gptFlags has it. A flag in `stated` counts as
  * stated, also one that a reader filled in and that the caller hands back
  * as it got it, so `stated` holds only the flags the caller means to
  * state. Only a regular file has them.
@@ -3142,8 +3170,9 @@ int uapi16_file_object_features(const uapi16_file_object *object,
  * Sets order, the order the manifest lists its file objects in, to `order`.
  * UAPI16_ORDER_CODEPOINT is the only one, and UAPI16_ORDER_NONE takes it
  * away, for a manifest whose file objects come in the order of its writer.
- * Any other number fails with -EINVAL. Only the root has one, and a new root
- * declares the code point order, see uapi16_file_object_new().
+ * Any other number fails with -EOPNOTSUPP, as an order of a later library.
+ * Only the root has one, and a new root declares the code point order, see
+ * uapi16_file_object_new().
  */
 UAPI16_NODISCARD int uapi16_file_object_set_order(uapi16_file_object *object, uapi16_order_t order);
 
@@ -3221,7 +3250,8 @@ int uapi16_file_object_valid_until_usec(const uapi16_file_object *object,
 
 /**
  * Sets validity: UAPI16_VALIDITY_REVOKED, or UAPI16_VALIDITY_GOOD, which
- * takes it away. Any other number fails with -EINVAL.
+ * takes it away. Any other number fails with -EOPNOTSUPP, as a state of a
+ * later library.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_validity(uapi16_file_object *object,

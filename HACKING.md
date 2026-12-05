@@ -68,8 +68,9 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   uapi16_reader_next(), uapi16_reader_next_signature() and
   uapi16_file_object_next_source() return what they read instead.
 - What a call is given is checked first, and fails with -EINVAL, -E2BIG
-  or -EBADF. Then the process, which fails with -ECHILD. Then the state
-  of the object and its fields.
+  or -EBADF, and after those with -EOPNOTSUPP, see below. Then the
+  process, which fails with -ECHILD. Then the state of the object and its
+  fields.
 - A call that fails changes nothing and stores nothing, but for one that
   can't be undone: a read or a write that failed, a callback that failed
   and a walk that failed end their object, and
@@ -148,6 +149,19 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   uapi16_file_object_set_features() and
   uapi16_file_object_retain_features() fail with -E2BIG as well, for a set
   of features that is too large.
+- A value that a later header can name and this library doesn't know is
+  the exception: an order, a state of validity, a flag or a bit of flags
+  of a later library fails with -EOPNOTSUPP instead, so that a program
+  built against a later header can tell a library that is too old from a
+  call that is wrong. That goes for the setters, for the flags of
+  uapi16_manifest_writer_add_tree() and for those of
+  uapi16_file_object_next_source() alike. -EINVAL stays for a value that
+  is never valid: a bit past its field, such as an inode flag from bit 32
+  on, a bit that is none of the field, such as the DOS bits 0x08 and 0x10
+  for the kind of a directory entry, and a bit whose field has a setter
+  of its own, such as UAPI16_GPT_FLAG_READ_ONLY in
+  uapi16_file_object_set_gpt_named_flags(). A call that has both fails
+  with -EINVAL.
 - Every setter takes its field away, with NULL or with the NONE or
   UNSTATED value of its type, such as UAPI16_SIZE_NONE, or, where the
   getter stores a value for an object without the field, with that
