@@ -31,6 +31,11 @@ The tests on FAT run where UAPI16_TEST_FAT_DIR names a FAT file system
 with a file named file, a read-only file named read-only and a
 directory named dir. .github/workflows/ci.yml makes one.
 
+The tests of the C library sign and verify manifests with OpenSSL where
+libcrypto.so.3 of OpenSSL 3 is installed, which they load with dlopen(),
+and say that they skip that where it is not, which fails CI. Neither the
+library nor the build of the tests depends on OpenSSL.
+
 uapi16.h is what cbindgen 0.29.4 writes from capi.rs and cbindgen.toml,
 and CI checks that. Don't edit it by hand. In src/uapi16:
 
@@ -45,7 +50,9 @@ The same goes for capi::tests::through_pointers,
 capi::tests::the_root_of_a_reader, capi::tests::handed_over,
 capi::tests::sources_through_pointers,
 capi::tests::partitions_through_pointers, capi::tests::error_messages,
-capi::tests::readers_of_memory and capi::tests::validity_through_pointers.
+capi::tests::readers_of_memory, capi::tests::signed_part_callbacks,
+capi::tests::writer_callbacks, capi::tests::writers_through_pointers,
+capi::tests::fed_readers and capi::tests::validity_through_pointers.
 A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
 ## One behavior
@@ -63,7 +70,10 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 - What a call is given is checked first, and fails with -EINVAL, -E2BIG
   or -EBADF. Then the process, which fails with -ECHILD. Then the state
   of the object and its fields.
-- A call that fails changes nothing and stores nothing.
+- A call that fails changes nothing and stores nothing, but for one that
+  can't be undone: a read or a write that failed, a callback that failed
+  and a walk that failed end their object, and
+  uapi16_manifest_writer_end_signed_part() that failed finishes it.
 - A call that comes again with the same arguments is idempotent, but for
   one that takes an object over. uapi16_file_object_add_contents()
   leaves NULL where the contents object was, so a second call with the
@@ -72,7 +82,9 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   adds. The other add calls replace what has the same name, and stay
   idempotent: uapi16_contents_object_add_http_header(),
   uapi16_file_object_add_user_xattr(), uapi16_features_add() and
-  uapi16_manifest_writer_add_object().
+  uapi16_manifest_writer_add_object(). uapi16_manifest_writer_add_tree()
+  is the other exception: a writer takes one walk, and a second one fails
+  with -EINVAL. In Rust it does not compile.
 
 ## Objects
 

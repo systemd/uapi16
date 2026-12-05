@@ -1,0 +1,245 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
+
+/*
+ * Reads a manifest that comes in callbacks, as the write callback of a
+ * download hands it over: a reader of uapi16_reader_new() is fed MANIFEST
+ * in pieces of every size, from one byte to the whole manifest, and reads
+ * as far as each piece takes it. Each time it checks the signature of the
+ * manifest against the hash of what the reader handed to its callback, as
+ * signed.c does: fed MANIFEST
+ *
+ * sign() stands in for an OpenPGP or an X.509 implementation, which checks
+ * a signature over the hash.
+ */
+#define _GNU_SOURCE
+/* Inode numbers and sizes of 64 bits, also where long has 32. */
+#define _FILE_OFFSET_BITS 64
+#include <errno.h>
+#include <fcntl.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <uapi16.h>
+
+#define _cleanup_(f) __attribute__((cleanup(f)))
+
+static void closep(int *fd) {
+        if (*fd >= 0)
+                close(*fd);
+}
+
+static void freep(void *p) {
+        free(*(void **) p);
+}
+
+/* Stands in for a signer: what it stores is no signature. */
+static void sign(const uapi16_sha256_digest_t *digest,
+                 uint8_t ret[UAPI16_SHA256_SIZE]) {
+        for (size_t i = 0; i < UAPI16_SHA256_SIZE; i++)
+                ret[i] = digest->bytes[UAPI16_SHA256_SIZE - 1 - i];
+}
+
+/* Takes a piece of the signed part of the manifest into the hash that
+ * `userdata` is. */
+static int hash_piece(const void *data, size_t size, void *userdata) {
+        return uapi16_sha256_update(userdata, data, size);
+}
+
+/* What the callbacks keep from one call of drive() to the next. */
+struct verify {
+        uapi16_reader *reader;
+        uapi16_sha256 *sha;
+        uapi16_file_object *object;
+        uapi16_signature *signature;
+        uint8_t expected[UAPI16_SHA256_SIZE];
+        bool in_signatures;
+        bool verified;
+        /* How many file objects came, which count only once the manifest
+         * is complete and its signature checked out. */
+        size_t files;
+};
+
+/*
+ * Reads as far as the bytes the reader was fed go, and goes on where it
+ * stopped with the next call: the root and the file objects, then the
+ * signature objects. Returns 0 where it needs more, 1 once the manifest is
+ * complete, or a negative errno.
+ */
+static int drive(struct verify *v, uapi16_error **reterr_error) {
+        uapi16_sha256_digest_t digest;
+        const void *data;
+        size_t size;
+        int r;
+
+        while (!v->in_signatures) {
+                r = uapi16_reader_next(v->reader, &v->object, reterr_error);
+                switch (r) {
+                case -EAGAIN:
+                        /* The reader needs to be fed. That stores no
+                         * error, so the next call takes the same place
+                         * again. */
+                        return 0;
+                case UAPI16_READ_ROOT:
+                        break;
+                case UAPI16_READ_FILE:
+                        v->files++;
+                        break;
+                case UAPI16_READ_SIGNATURES:
+                        /* The callback had all that the signature objects
+                         * sign. */
+                        r = uapi16_sha256_finish(v->sha, &digest);
+                        if (r < 0)
+                                return r;
+                        sign(&digest, v->expected);
+                        v->in_signatures = true;
+                        break;
+                case UAPI16_READ_END:
+                        /* The manifest is complete, and it is not signed. */
+                        return 1;
+                default:
+                        /* A negative errno, or a number that this program
+                         * does not know. */
+                        return r < 0 ? r : -EOPNOTSUPP;
+                }
+        }
+        for (;;) {
+                r = uapi16_reader_next_signature(v->reader, &v->signature,
+                                                 reterr_error);
+                if (r == -EAGAIN)
+                        return 0;
+                if (r < 0)
+                        return r;
+                if (r == UAPI16_READ_END)
+                        /* The trailer was read and checked. */
+                        return 1;
+                if (r != UAPI16_READ_SIGNATURE)
+                        return -EOPNOTSUPP;
+                /* -ENODATA says that the object carries no signature, which
+                 * is a bad one. */
+                r = uapi16_signature_data(v->signature, &data, &size);
+                if (r < 0 && r != -ENODATA)
+                        return r;
+                if (r >= 0 && size == sizeof(v->expected) &&
+                    !memcmp(data, v->expected, size))
+                        v->verified = true;
+        }
+}
+
+/*
+ * What the write callback of a download does with the `size` bytes at
+ * `data`: it feeds them to the reader, which takes them up to the end of
+ * the record it reads, and reads what it took. Once a read needs more, the
+ * reader takes more again, so the loop always moves on.
+ */
+static int on_data(struct verify *v, const char *data, size_t size,
+                   uapi16_error **reterr_error) {
+        size_t taken;
+        int r;
+
+        while (size > 0) {
+                r = uapi16_reader_feed(v->reader, data, size, &taken);
+                if (r < 0)
+                        return r;
+                data += taken;
+                size -= taken;
+                r = drive(v, reterr_error);
+                if (r < 0)
+                        return r;
+                /* The end of the manifest comes only once the input
+                 * ended. */
+                if (r > 0)
+                        return -EBADMSG;
+        }
+        return 0;
+}
+
+/* Reads the manifest `text` of `size` bytes, fed `piece` bytes at a time.
+ * Returns 1 where its signature checked out, 0 where it did not, or a
+ * negative errno, and how many file objects it has in `ret_files`. */
+static int read_fed(const char *text, size_t size, size_t piece,
+                    size_t *ret_files, uapi16_error **reterr_error) {
+        /* The callback of the reader takes the hash until the reader is
+         * freed. */
+        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = NULL;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *object = NULL;
+        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        struct verify v = { .reader = NULL };
+        int r;
+
+        r = uapi16_sha256_new(&sha);
+        if (r < 0)
+                return r;
+        r = uapi16_reader_new(hash_piece, sha, &reader);
+        if (r < 0)
+                return r;
+        v.reader = reader;
+        v.sha = sha;
+        for (size_t at = 0; r >= 0 && at < size; at += piece)
+                r = on_data(&v, text + at, size - at < piece ? size - at : piece,
+                            reterr_error);
+        /* Once the download is done. */
+        if (r >= 0)
+                r = uapi16_reader_feed_end(reader);
+        if (r >= 0)
+                r = drive(&v, reterr_error);
+        object = v.object;
+        signature = v.signature;
+        if (r < 0)
+                return r;
+        /* drive() returns 1 at the end, and 0 for a reader that waits for
+         * more, which none does once its input ended. */
+        if (r == 0)
+                return -EIO;
+        *ret_files = v.files;
+        return v.verified;
+}
+
+int main(int argc, char *argv[]) {
+        _cleanup_(closep) int fd = -1;
+        _cleanup_(freep) char *text = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *error = NULL;
+        size_t files = 0, size, most;
+        struct stat st;
+        int r = 0;
+
+        if (argc != 2) {
+                fprintf(stderr, "usage: %s MANIFEST\n", argv[0]);
+                return 2;
+        }
+        fd = open(argv[1], O_RDONLY | O_CLOEXEC);
+        if (fd < 0 || fstat(fd, &st) < 0) {
+                perror(argv[1]);
+                return 1;
+        }
+        size = (size_t) st.st_size;
+        text = malloc(size ? size : 1);
+        if (!text || read(fd, text, size) != (ssize_t) size) {
+                fprintf(stderr, "%s: can't read it\n", argv[1]);
+                return 1;
+        }
+        /* An empty file is read once as well, and is no manifest. */
+        most = size > 0 ? size : 1;
+        for (size_t piece = 1; r >= 0 && piece <= most; piece++) {
+                r = read_fed(text, size, piece, &files, &error);
+                if (r == 0) {
+                        fprintf(stderr, "fed %zu bytes at a time: no signature checked out\n", piece);
+                        return 1;
+                }
+        }
+        if (r < 0) {
+                fprintf(stderr, "%s: %s", argv[1], strerror(-r));
+                if (error && uapi16_error_problem(error))
+                        fprintf(stderr, ", %s", uapi16_error_problem(error));
+                fputc('\n', stderr);
+                return 1;
+        }
+        printf("fed in pieces of 1 to %zu bytes: the signature checked out\n", size);
+        printf("file objects: %zu\n", files);
+        return 0;
+}

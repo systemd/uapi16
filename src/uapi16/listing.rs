@@ -7,9 +7,12 @@
 //! memory while they fit and through a scratch file once they do not, see
 //! the module sort, and notes the hard links among them, see the module
 //! hardlink. Once nothing more is added it becomes a [`Writing`], which
-//! puts the manifest together a part at a time: it merges what was sorted
-//! and decides what the adds left open, since only now every object is next
-//! to the others of its name and behind those of its directory.
+//! puts the signed part of the manifest together a part at a time, the
+//! root and the file objects: it merges what was sorted and decides what
+//! the adds left open, since only now every object is next to the others
+//! of its name and behind those of its directory. The signature objects
+//! and the trailer object come behind that, from the encoder it hands
+//! over at the end.
 //!
 //! - A name that was added more than once is one file object. Directories
 //!   merge, and the first one added says what the directory is like. Two
@@ -583,8 +586,11 @@ pub(crate) struct Writing {
 }
 
 impl Writing {
-    /// Appends the next part of the manifest to `text` and returns whether
-    /// that was the end of it. Then it breaks with what the manifest lists.
+    /// Appends the next part of the signed part of the manifest to `text`
+    /// and returns whether that was the end of it: the last file object, or
+    /// the root of a manifest without any. Then it breaks with what the
+    /// manifest lists, and [`Writing::take_encoder`] gives what puts
+    /// together the records behind it.
     ///
     /// `budget` is about how many bytes it takes from the sort and appends
     /// before it returns. It does one thing at a time, takes a record from
@@ -647,20 +653,21 @@ impl Writing {
     }
 
     /// Does one thing: takes a record from the sort, appends a file object
-    /// to `text`, or ends the manifest. Returns how many bytes it took from
-    /// the sort, and breaks at the end of the manifest.
+    /// to `text`, or ends the signed part. Returns how many bytes it took
+    /// from the sort, and breaks at the end of the signed part.
     fn turn(&mut self, text: &mut String) -> Result<ControlFlow<(), usize>, Error> {
         if let Some(next) = self.next.take() {
             self.write(next, text)?;
             return Ok(ControlFlow::Continue(0));
         }
         let Some((key, body)) = self.merge.next()? else {
-            // What the last name was added as, and then the end.
+            // What the last name was added as, and then the end, behind the
+            // root at least.
             if self.held.is_some() {
                 self.next = self.held.take();
                 return Ok(ControlFlow::Continue(0));
             }
-            self.encoder(text)?.finish(text)?;
+            self.encoder(text)?;
             return Ok(ControlFlow::Break(()));
         };
         let taken = key.len() + body.len();
@@ -814,6 +821,16 @@ impl Writing {
         self.put(*object, text)
     }
 
+    /// What puts together the records behind the signed part, the signature
+    /// objects and the trailer object, once [`Writing::step`] broke at its
+    /// end. It counts the records on from there. There is none before.
+    pub(crate) fn take_encoder(&mut self) -> Option<Encoder> {
+        if !self.over {
+            return None;
+        }
+        self.encoder.take()
+    }
+
     /// Gives the scratch files of the manifest back to the scratch space,
     /// which empties them: those of the table of the hard links and that
     /// of the sort. They are closed with this then. Whoever writes the
@@ -908,9 +925,16 @@ mod tests {
             let step = writing.step(budget, &mut text)?;
             most = most.max(text[before..].matches(char::from(RECORD_SEPARATOR)).count());
             if let ControlFlow::Break(totals) = step {
+                end(&mut writing, &mut text);
                 return Ok((text, totals, steps, most));
             }
         }
+    }
+
+    /// Ends the manifest of `writing`, which `text` has the signed part
+    /// of, with the trailer object.
+    fn end(writing: &mut Writing, text: &mut String) {
+        writing.take_encoder().unwrap().finish(text).unwrap();
     }
 
     /// The manifest of `adds` for `features`, and what it lists.
@@ -1273,11 +1297,17 @@ mod tests {
         let mut text = String::new();
         assert_eq!(writing.step(0, &mut text).unwrap(), ControlFlow::Continue(()));
         assert!(text.is_empty());
+        assert!(writing.take_encoder().is_none());
         assert!(matches!(
             writing.step(u64::MAX, &mut text).unwrap(),
             ControlFlow::Break(_)
         ));
         let written = text.clone();
+        // The signed part ends with the last file object.
+        assert_eq!(
+            read_whole(text.as_bytes()).unwrap_err().kind(),
+            ErrorKind::Manifest(Problem::NoTrailer)
+        );
         for budget in [0, 1, u64::MAX] {
             let after = writing.step(budget, &mut text).unwrap_err();
             assert_eq!(after.kind(), ErrorKind::Io);
@@ -1317,6 +1347,7 @@ mod tests {
         // table has dozens of pages.
         assert!(steps > 3 + 16, "{}", steps);
         while writing.step(u64::MAX, &mut text).unwrap().is_continue() {}
+        end(&mut writing, &mut text);
         let (expected, _) = manifest(features, &adds, Memory::All).unwrap();
         assert!(text == expected);
     }
@@ -1374,6 +1405,7 @@ mod tests {
                 paid += tokens;
                 assert!(tokens <= BUDGET + OVER, "{} at step {}", tokens, steps);
                 if step.is_break() {
+                    end(&mut writing, &mut text);
                     break;
                 }
                 // The first step sorts, and appends nothing yet.
@@ -2208,9 +2240,9 @@ mod tests {
                 break totals;
             }
         };
-        // The root, "usr" and "usr/share" are made up, and a trailer ends
-        // the manifest.
-        assert_eq!(records, count + directories + 4);
+        // The root, "usr" and "usr/share" are made up, and the signed part
+        // ends with the last file object.
+        assert_eq!(records, count + directories + 3);
         assert_eq!(
             totals,
             Totals {

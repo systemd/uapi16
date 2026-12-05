@@ -29,7 +29,9 @@ Two checks are up to the caller: whether a manifest declares the order
 of its file objects (RootObject::require_order) and whether an object
 may be used at a given time (check_validity).
 
-Signature objects are read and not verified. The data of the files is
+Signature objects are read and written, but not verified or made: the
+library hands the bytes they sign to the caller, as it reads or writes
+them, and the caller verifies or signs them. The data of the files is
 read by the caller: uapi16 opens no file a manifest points to, fetches
 no URL and decodes nothing. A reader checks the literals a manifest
 carries as far as that takes no decoding.
@@ -91,7 +93,7 @@ change how it is called. libuapi16.sym moves such a function to the node
 of that release, so a program that was built against an earlier release
 fails to find it instead of calling it the old way.
 
-examples/ has six programs that use it:
+examples/ has eight programs that use it:
 
 - generate.c writes the manifest of a directory.
 - listing.c writes the manifest of a store from the records a tool has
@@ -102,7 +104,13 @@ examples/ has six programs that use it:
   which it opens and hashes itself, as the sources of each file say.
 - sorted.c writes a manifest record by record, in the order of the
   manifest.
-- signed.c writes a manifest with a signature object and reads it back.
+- signed.c writes a manifest with a signature object over what the
+  writer hands to its callback, reads it back, and checks the signature
+  against what the reader hands to its callback.
+- epoll.c reads a manifest in an event loop, from a pipe that does not
+  block, as far as each byte that comes takes it.
+- fed.c feeds a reader a manifest in pieces, as the write callback of a
+  download hands it over.
 
 tests/capi.sh builds and runs them.
 

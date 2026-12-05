@@ -34,6 +34,9 @@
  *   uapi16_error_free(). A call that succeeds does not write to it. A
  *   call whose `reterr_error` points to anything but NULL fails with
  *   -EINVAL before it does anything, and leaves what is there as it is.
+ *   -EAGAIN of uapi16_reader_next() and uapi16_reader_next_signature() is
+ *   the one failure that stores no error: the reader lost nothing, and a
+ *   caller in an event loop gets it once a record.
  *
  * - Every call that makes an object stores it in its `ret_` argument,
  *   such as `ret_reader`, if it succeeds, and does not write to it if it
@@ -81,6 +84,17 @@
  *   locks. Reports and errors can be read from any thread. No thread of
  *   the library runs once a call returned, so a caller can fork() between
  *   calls.
+ *
+ * - A callback of the caller, a uapi16_signed_part_fn_t, runs inside a
+ *   call of the library, on the thread that makes it. It may use the
+ *   library on other objects, such as uapi16_sha256_update() on a hash.
+ *   It uses neither the object of that call, a reader or a writer, its
+ *   free function included, nor anything that object owns, such as the
+ *   root of a reader. It changes nothing the call was given, such as the
+ *   file object of uapi16_writer_file(), and touches no place the call
+ *   stores something in, such as `*ret_object`. The call holds all of
+ *   them while the callback runs, and such a use is undefined, as using
+ *   an object from two threads at once is.
  *
  * - After fork(), the child can't use the objects of its parent: a
  *   function that can fail fails with -ECHILD there, and one that can't,
@@ -190,11 +204,11 @@
  *
  * - A file object that no thread changes can be read from any thread.
  *
- * - A reader that failed to read an object or a writer that failed to
- *   write a record, and a writer and a computation that are finished, take
- *   nothing more: a later call that gives them more fails with -ESTALE. A
- *   finish that comes again returns what the first one returned, and
- *   writes nothing.
+ * - A reader that failed to read an object, a writer that failed to write
+ *   a record or whose callback failed, a manifest writer whose walk failed,
+ *   and a writer and a computation that are finished take nothing more: a
+ *   later call that gives them more fails with -ESTALE. A finish that comes
+ *   again returns what the first one returned, and writes nothing.
  */
 
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || \
@@ -245,6 +259,13 @@
  * uapi16_file_object_add_contents().
  */
 #define UAPI16_CONTENTS_MAX 256
+
+/**
+ * The largest record a reader takes and a writer writes, from its record
+ * separator up to the next one, 4 MiB. No piece of the signed part that a
+ * callback gets is larger, see uapi16_reader_open().
+ */
+#define UAPI16_RECORD_SIZE_MAX ((4 * 1024) * 1024)
 
 /**
  * The size of a UUID in bytes: the length of uapi16_uuid_t's bytes.
@@ -650,11 +671,13 @@ enum uapi16_error_kind_t
         UAPI16_ERROR_TOO_LARGE = 12,
         /**
          * The object takes nothing more: a writer or a computation that is
-         * finished, a writer that failed to write a record, or a reader that
-         * failed to read an object. ESTALE. A finish that comes again is no
-         * such call: it returns what the first one returned. A call is checked
-         * for what it is given first and for its process next, so one that is
-         * UAPI16_ERROR_INVALID_ARGUMENT is that on such an object as well.
+         * finished, a writer that failed to write a record or whose callback
+         * failed, a manifest writer whose walk failed, or a reader that failed
+         * to read an object or whose callback failed. ESTALE. A finish that
+         * comes again is no such call: it returns what the first one returned.
+         * A call is checked for what it is given first and for its process
+         * next, so one that is UAPI16_ERROR_INVALID_ARGUMENT is that on such an
+         * object as well.
          */
         UAPI16_ERROR_ENDED = 13,
         /**
@@ -678,6 +701,13 @@ enum uapi16_error_kind_t
          * used until. EKEYEXPIRED.
          */
         UAPI16_ERROR_EXPIRED = 21,
+        /**
+         * The callback of the caller failed, which took the signed part of a
+         * manifest, see uapi16_reader_open(). The errno is the one it returned,
+         * or EIO for one that says that nothing was lost and for a number that
+         * is no errno.
+         */
+        UAPI16_ERROR_CALLBACK = 22,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -812,9 +842,9 @@ enum uapi16_read_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
         /**
-         * The trailer was read and checked. The manifest is complete. From now
-         * on uapi16_reader_signed_sha256() has the hash of its signed part,
-         * where uapi16_reader_hash_signed_sha256() asked for it.
+         * The trailer was read and checked, and the input ended. The manifest
+         * is complete, and the callback of the reader has had all of its
+         * signed part, see uapi16_reader_open().
          */
         UAPI16_READ_END = 0,
         /**
@@ -822,8 +852,9 @@ enum uapi16_read_t
          */
         UAPI16_READ_FILE = 1,
         /**
-         * The file objects have ended, and signature objects follow. From now
-         * on uapi16_reader_signed_len() has what they sign.
+         * The file objects have ended, and signature objects follow. The
+         * callback of the reader has had all that they sign, see
+         * uapi16_reader_open().
          */
         UAPI16_READ_SIGNATURES = 2,
         /**
@@ -831,6 +862,12 @@ enum uapi16_read_t
          * uapi16_reader_next_signature() returns this.
          */
         UAPI16_READ_SIGNATURE = 3,
+        /**
+         * The root was read and checked. uapi16_reader_next() returns this
+         * first, once, and the root and the calls that answer from it, such as
+         * uapi16_reader_features(), have it from now on.
+         */
+        UAPI16_READ_ROOT = 4,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -1273,6 +1310,13 @@ typedef struct uapi16_manifest_report uapi16_manifest_report;
  * uapi16_manifest_writer_open(), and freed by
  * uapi16_manifest_writer_free().
  *
+ * The calls come in an order: the adds, of which the walk of
+ * uapi16_manifest_writer_add_tree() comes once, then
+ * uapi16_manifest_writer_end_signed_part() where the manifest is signed,
+ * and uapi16_manifest_writer_add_signature() any number of times, then
+ * uapi16_manifest_writer_finish(). A call out of that order fails with
+ * -EINVAL, and changes nothing.
+ *
  * The manifest lists its file objects in the order of the options,
  * whatever order the adds came in. Two equal file objects under one name
  * are listed once. A directory added twice is listed with what the first
@@ -1287,8 +1331,8 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
 
 /**
  * Reads a manifest record by record, and checks it. Made by
- * uapi16_reader_open() and uapi16_reader_open_memory(), and freed by
- * uapi16_reader_free().
+ * uapi16_reader_open(), uapi16_reader_open_memory() and
+ * uapi16_reader_new(), and freed by uapi16_reader_free().
  *
  * The reader checks every object against the rules of the specification,
  * and where it comes: right after the object of its directory, and in the
@@ -1300,26 +1344,27 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  * uapi16_file_object_check_validity(). It reads its descriptor once, so a
  * manifest can come through a pipe. A reader of memory reads the bytes it
  * borrows the same way, into that buffer a piece at a time, and never
- * keeps a copy of all of them.
+ * keeps a copy of all of them. A fed reader has no buffer: it takes what
+ * its caller feeds it up to the end of the record it reads, see
+ * uapi16_reader_feed().
  *
- * uapi16_reader_next() reads the file objects, and says what it read with
- * a uapi16_read_t. It returns UAPI16_READ_END once it has read and checked
- * the trailer: then the manifest is complete. Where signature objects
- * follow the file objects, it returns UAPI16_READ_SIGNATURES first. A
- * caller that wants them reads them with uapi16_reader_next_signature()
- * then. A caller that does not goes on with uapi16_reader_next(), which
- * passes over them. The signature objects are checked and not verified.
+ * Making a reader reads nothing. uapi16_reader_next() reads, and says what
+ * it read with a uapi16_read_t: UAPI16_READ_ROOT first, once it has read
+ * the root, then the file objects. It returns UAPI16_READ_END once it has
+ * read and checked the trailer: then the manifest is complete. Where
+ * signature objects follow the file objects, it returns
+ * UAPI16_READ_SIGNATURES first. A caller that wants them reads them with
+ * uapi16_reader_next_signature() then. A caller that does not goes on with
+ * uapi16_reader_next(), which passes over them. The signature objects are
+ * checked and not verified.
  *
- * The reader computes the SHA-256 hash of the signed part of the manifest
- * as it reads it, for a caller that asks for it with
- * uapi16_reader_hash_signed_sha256() before the first
- * uapi16_reader_next(). uapi16_reader_signed_sha256() has it once the
- * manifest is complete.
+ * The reader hands the signed part of the manifest to the callback of its
+ * caller as it reads it, see uapi16_reader_open().
  *
  * Once one of the two failed to read an object, every later call of them
  * fails with UAPI16_ERROR_ENDED. EAGAIN of a descriptor that does not
- * block is the exception: the reader lost nothing, and reads on with the
- * next call.
+ * block, and of a fed reader that needs to be fed, is the exception: the
+ * reader lost nothing, also of the root, and reads on with the next call.
  */
 typedef struct uapi16_reader uapi16_reader;
 
@@ -1345,7 +1390,9 @@ typedef struct uapi16_signature uapi16_signature;
  * Writes a manifest record by record, for a caller that has its file
  * objects in the order of the manifest already: every directory before
  * what is in it, and the names of a directory in the order of their bytes.
- * Made by uapi16_writer_begin(), and freed by uapi16_writer_free().
+ * Made by uapi16_writer_begin(), or by uapi16_writer_begin_signatures()
+ * behind a signed part that the caller wrote, and freed by
+ * uapi16_writer_free().
  *
  * With options whose order is UAPI16_ORDER_NONE the manifest declares no
  * order, and the file objects are written in the order of the caller. Each
@@ -1354,7 +1401,8 @@ typedef struct uapi16_signature uapi16_signature;
  * Every call writes its record before it returns, and nothing is kept on
  * disk. A manifest without its trailer is one a reader takes as
  * incomplete, so a writer that is freed before it finished leaves nothing
- * that passes for a manifest. A write that fails ends the writer.
+ * that passes for a manifest. A write that fails ends the writer, and so
+ * does a callback that fails to take what the writer wrote.
  */
 typedef struct uapi16_writer uapi16_writer;
 
@@ -1377,6 +1425,14 @@ typedef struct {
  * A set of uapi16_add_flag_t: their bitwise OR.
  */
 typedef uint64_t uapi16_add_flags_t;
+
+/**
+ * Takes a piece of the signed part of a manifest: the `size` bytes at
+ * `data`, which are there during the call only, with the `userdata` its
+ * caller passed with it. Returns 0, or a negative errno, see
+ * uapi16_reader_open().
+ */
+typedef int (*uapi16_signed_part_fn_t)(const void *data, size_t size, void *userdata);
 
 /**
  * A SHA-256 hash.
@@ -1738,8 +1794,8 @@ uapi16_manifest_options *uapi16_manifest_options_free(uapi16_manifest_options *o
  * Writes the manifest of the directory `top_fd` and everything below it
  * to a new file `name` in the directory `dir_fd`, and stores a report of
  * what it lists in `ret_report`, unless that is NULL. It is
- * uapi16_manifest_writer_create_at(), a walk of `top_fd` as the root, and
- * uapi16_manifest_writer_finish() in one call. `name` is what
+ * uapi16_manifest_writer_create_at(), uapi16_manifest_writer_add_tree() of
+ * `top_fd` and uapi16_manifest_writer_finish() in one call. `name` is what
  * uapi16_manifest_writer_create_at() takes, and `flags` is a set of
  * uapi16_add_flag_t. The manifest is sorted, so options whose order is
  * UAPI16_ORDER_NONE fail with -EINVAL.
@@ -1793,11 +1849,12 @@ int uapi16_manifest_generate_at(const uapi16_manifest_options *options,
                                 uapi16_error **reterr_error);
 
 /**
- * Writes the manifest of the directory `top_fd` and everything below it
- * to the descriptor `fd`, and stores a report of what it lists in
- * `ret_report`, unless that is NULL. It is uapi16_manifest_writer_open(), a
- * walk of `top_fd` as the root, and uapi16_manifest_writer_finish() in one
- * call. `flags` is a set of uapi16_add_flag_t, and the walk is the one of
+ * Writes the manifest of the directory `top_fd` and everything below it to
+ * the descriptor `fd`, and stores a report of what it lists in `ret_report`,
+ * unless that is NULL. It is uapi16_manifest_writer_open(),
+ * uapi16_manifest_writer_add_tree() of `top_fd` and
+ * uapi16_manifest_writer_finish() in one call. `flags` is a set of
+ * uapi16_add_flag_t, and the walk is the one of
  * uapi16_manifest_generate_at(). The manifest is sorted, so options whose
  * order is UAPI16_ORDER_NONE fail with -EINVAL.
  */
@@ -1814,8 +1871,9 @@ int uapi16_manifest_generate(const uapi16_manifest_options *options,
  * `dir_fd`, and stores it in `ret_writer`. The file appears when
  * uapi16_manifest_writer_finish() gives it its name, with the whole
  * manifest in it. Until then nothing has the name, and a writer that is
- * freed instead leaves nothing behind. The writer sorts, so options whose
- * order is UAPI16_ORDER_NONE fail with -EINVAL.
+ * freed instead leaves nothing behind. The file holds the signed part from
+ * uapi16_manifest_writer_end_signed_part() on, see there. The writer
+ * sorts, so options whose order is UAPI16_ORDER_NONE fail with -EINVAL.
  *
  * The writer borrows `dir_fd` until it is freed: the caller keeps it open
  * until then, and closes it itself.
@@ -1856,12 +1914,15 @@ int uapi16_manifest_writer_create_at(const uapi16_manifest_options *options,
                                      uapi16_error **reterr_error);
 
 /**
- * Makes a writer for a manifest that is written to the descriptor `fd`,
- * and stores it in `ret_writer`. Nothing is written before
- * uapi16_manifest_writer_finish(), and the manifest is complete once that
- * returns 0. The writer borrows `fd` until it is freed: the caller keeps it
- * open until then, and closes it itself. The writer sorts, so options whose
- * order is UAPI16_ORDER_NONE fail with -EINVAL.
+ * Makes a writer for a manifest that is written to the descriptor `fd`, and
+ * stores it in `ret_writer`. Nothing is written before
+ * uapi16_manifest_writer_finish(), or before
+ * uapi16_manifest_writer_end_signed_part(), which writes the signed part, and
+ * what that wrote stays on `fd` whatever comes after. The manifest is
+ * complete once uapi16_manifest_writer_finish() returns 0. The writer borrows
+ * `fd` until it is freed: the caller keeps it open until then, and closes it
+ * itself. The writer sorts, so options whose order is UAPI16_ORDER_NONE fail
+ * with -EINVAL.
  *
  * The manifest of a large tree takes room on disk while it is built, in
  * the directory TMPDIR names, or in /var/tmp where it names none. Where it
@@ -1906,9 +1967,95 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
                                       uapi16_error **reterr_error);
 
 /**
+ * Walks the directory `top_fd` and everything below it as the root, as
+ * uapi16_manifest_generate() does, and adds what it finds. `flags` is a set
+ * of uapi16_add_flag_t. uapi16_manifest_writer_add_object() may come before
+ * and after, and a writer takes one walk: a second one fails with -EINVAL,
+ * as does one after uapi16_manifest_writer_end_signed_part(). The writer
+ * reads `top_fd` during the call only.
+ *
+ * A `top_fd` that is not a directory fails with UAPI16_ERROR_NOT_DIRECTORY
+ * before the walk, as does one whose status can't be read, and the writer
+ * is as it was: nothing was walked. A walk that fails ends the writer, the
+ * one add that does not leave it as it was: a walk can't be undone. It gives
+ * back the scratch files of what it kept of the tree, which empties them, and
+ * gives up the new file of uapi16_manifest_writer_create_at(), at once, so
+ * that nothing of a manifest of half a tree is written or signed. Every later
+ * call but uapi16_manifest_writer_free() fails with UAPI16_ERROR_ENDED,
+ * uapi16_manifest_writer_finish() included.
+ */
+UAPI16_NODISCARD
+int uapi16_manifest_writer_add_tree(uapi16_manifest_writer *writer,
+                                    int top_fd,
+                                    uapi16_add_flags_t flags,
+                                    uapi16_error **reterr_error);
+
+/**
+ * Writes the signed part of the manifest, the root and the file objects,
+ * after the checks of uapi16_manifest_writer_finish(), and stores a report
+ * of what the manifest lists in `ret_report`, unless that is NULL. A caller
+ * can refuse an incomplete manifest by its counts before it signs it, such
+ * as one that uapi16_manifest_report_entries_omitted() says a graceful
+ * walk left something out of. The report is the one
+ * uapi16_manifest_writer_finish() gives.
+ *
+ * Unless `fn` is NULL, the writer hands the signed part to `fn` with
+ * `userdata` as it writes it: in order, each byte once, in pieces that are
+ * never empty and never larger than UAPI16_RECORD_SIZE_MAX. A signer takes
+ * the digest of the signed part in `fn`, makes its signatures over it, and
+ * adds their signature objects with uapi16_manifest_writer_add_signature().
+ * uapi16_manifest_writer_finish() writes them and the trailer. `fn` runs
+ * inside this call only, and returns and fails as uapi16_reader_open()
+ * says: a negative errno fails this call with UAPI16_ERROR_CALLBACK. It
+ * may use the library on other objects, but not on the writer, its free
+ * function included, as the rules at the top say.
+ *
+ * Adds fail with -EINVAL after this. A second call does nothing, never
+ * calls `fn`, and returns what the first one returned: 0 with a report of
+ * its own, or the error of the first one. A call that fails finishes the
+ * writer: uapi16_manifest_writer_finish() returns its error too, and
+ * anything else fails with UAPI16_ERROR_ENDED. It gives back the scratch
+ * files, as a successful call does, and gives up the new file of
+ * uapi16_manifest_writer_create_at().
+ *
+ * The signed part is in the new file of uapi16_manifest_writer_create_at()
+ * now, which still has no name until uapi16_manifest_writer_finish():
+ * where the file system has O_TMPFILE, the file goes away if the process
+ * dies in between. Where it has not, as on FAT, the file has a temporary
+ * name until then, which stays behind if the process dies. The signer, and
+ * any prompt for a PIN it shows, run in between. The signed part is on the
+ * descriptor of uapi16_manifest_writer_open() now as well, and stays there
+ * whatever comes after.
+ */
+UAPI16_NODISCARD
+int uapi16_manifest_writer_end_signed_part(uapi16_manifest_writer *writer,
+                                           uapi16_signed_part_fn_t fn,
+                                           void *userdata,
+                                           uapi16_manifest_report **ret_report,
+                                           uapi16_error **reterr_error);
+
+/**
+ * Adds the signature object `signature`, which
+ * uapi16_manifest_writer_finish() writes behind the signed part. It is
+ * encoded now, so one that makes a record too large fails here with
+ * UAPI16_ERROR_TOO_LARGE, naming the record it would have been, and one that
+ * is refused is not added. One that is the same as one added before is not
+ * added again. The writer keeps a copy: the caller can change the signature
+ * object, or free it. Fails with -EINVAL before
+ * uapi16_manifest_writer_end_signed_part().
+ */
+UAPI16_NODISCARD
+int uapi16_manifest_writer_add_signature(uapi16_manifest_writer *writer,
+                                         const uapi16_signature *signature,
+                                         uapi16_error **reterr_error);
+
+/**
  * Writes the manifest, and stores a report of what it lists in `ret_report`,
- * unless that is NULL. With uapi16_manifest_writer_create_at() the file
- * gets its name now, unless something took the name since, which is
+ * unless that is NULL: the signed part, where
+ * uapi16_manifest_writer_end_signed_part() did not write it, then the
+ * signature objects of uapi16_manifest_writer_add_signature() and the
+ * trailer. With uapi16_manifest_writer_create_at() the file gets its name
+ * now, unless something took the name since, which is
  * UAPI16_ERROR_EXISTS. Where something fails once the file has its name,
  * such as the sync of its directory, the file keeps the name, and the
  * call fails all the same.
@@ -1921,7 +2068,9 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
  * The writer is finished after this, whether it succeeded or failed. A
  * later finish writes nothing and returns what this one returned, with a
  * report of its own in `ret_report`. Every later add fails with
- * UAPI16_ERROR_ENDED, and uapi16_manifest_writer_free() frees it.
+ * UAPI16_ERROR_ENDED, and uapi16_manifest_writer_free() frees it. After
+ * uapi16_manifest_writer_end_signed_part() that failed, this returns its
+ * error, and after a walk that failed, UAPI16_ERROR_ENDED.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_finish(uapi16_manifest_writer *writer,
@@ -1929,9 +2078,11 @@ int uapi16_manifest_writer_finish(uapi16_manifest_writer *writer,
                                   uapi16_error **reterr_error);
 
 /**
- * Frees a writer. One that was not finished writes nothing and leaves no
- * file behind. NULL is fine. Returns NULL. The descriptor of the caller
- * stays open.
+ * Frees a writer. One that was not finished writes nothing more and leaves
+ * no file behind. What uapi16_manifest_writer_end_signed_part() wrote to
+ * the descriptor of uapi16_manifest_writer_open() stays there, and is no
+ * manifest: it has no trailer. NULL is fine. Returns NULL. The descriptor
+ * of the caller stays open.
  */
 uapi16_manifest_writer *uapi16_manifest_writer_free(uapi16_manifest_writer *writer);
 
@@ -2010,38 +2161,144 @@ int uapi16_manifest_report_features_dropped(const uapi16_manifest_report *report
 uapi16_manifest_report *uapi16_manifest_report_free(uapi16_manifest_report *report);
 
 /**
- * Starts to read a manifest from the descriptor `fd`, reads its root, and
- * stores the reader in `ret_reader`. The reader borrows `fd` until it is
- * freed: the caller keeps it open until then, and closes it itself. On a
- * descriptor that does not block, EAGAIN fails the open and loses what it
- * read, so the descriptor has to block, or already hold the root and the
- * start of the next record.
+ * Makes a reader of the manifest that the descriptor `fd` holds, and stores
+ * it in `ret_reader`. It reads nothing: uapi16_reader_next() reads the root
+ * first, and whatever is wrong with the manifest comes from there, as it
+ * does where the descriptor holds nothing at all. The reader borrows `fd`
+ * until it is freed: the caller keeps it open until then, and closes it
+ * itself. A descriptor that does not block, such as a pipe that an event
+ * loop waits on, works as well: where it has nothing right now,
+ * uapi16_reader_next() returns -EAGAIN, and reads on with the next call.
+ *
+ * Unless `fn` is NULL, the reader hands the signed part of the manifest to
+ * `fn` with `userdata` as it reads it. The signed part is what the
+ * signature objects sign: all that comes before the record separator of
+ * the first of them, or in a manifest without one all that comes before
+ * the record separator of the trailer. Those are the bytes as they are,
+ * from the first one on: the record separators, empty records and
+ * whitespace, and the objects of other media types that the reader passes
+ * over. A caller verifies a signature with a hash of what `fn` gets. A
+ * tool that derives the UUID or the volume serial number of a file system
+ * from the manifest, as mkfs.erofs does, takes the SHA-256 hash of the same
+ * bytes, so that the identifier stays when the manifest is signed.
+ *
+ * `fn` gets them in order, each byte once, in pieces that are never empty
+ * and never larger than UAPI16_RECORD_SIZE_MAX, so that an int holds the
+ * size of each, as BIO_write() wants. It gets a piece once the reader took
+ * what the piece belongs to, a record or what is between records, and
+ * never anything past the signed part. The pieces are in a buffer of the
+ * reader, never in memory of the caller. Once uapi16_reader_next() returned
+ * UAPI16_READ_SIGNATURES or UAPI16_READ_END, `fn` has had all of the
+ * signed part.
+ *
+ * `fn` runs inside uapi16_reader_next(), on the thread that calls it, and
+ * in no other call. It returns 0, or any other number that is not
+ * negative, where it took the piece. A negative errno fails that
+ * uapi16_reader_next() with UAPI16_ERROR_CALLBACK and that errno, and ends
+ * the reader as a read that fails does: every later read fails with
+ * UAPI16_ERROR_ENDED. -EAGAIN, -EWOULDBLOCK and -EINTR, which say that
+ * nothing was lost, and a number below -4095 become -EIO, and the error
+ * says what `fn` returned. So `userdata` lives until the reader is freed
+ * or ended. `fn` may use the library on other objects, such as
+ * uapi16_sha256_update() on its hash, but not on the reader, its free
+ * function included, nor on anything the reader owns, such as the root
+ * that uapi16_reader_root() returns, and it does not touch `*ret_object`
+ * of the uapi16_reader_next() that runs it, as the rules at the top say.
+ * It returns as functions do: no longjmp() out of it, and no C++
+ * exception through it, which ends the process.
+ *
+ * Nothing the reader hands out is checked against a signature. What the
+ * objects say counts once a signature checked out over what `fn` got and
+ * uapi16_reader_next() returned UAPI16_READ_END: the reader can still
+ * refuse the manifest after UAPI16_READ_SIGNATURES, such as for a trailer
+ * that is none. A manifest that comes to UAPI16_READ_END without
+ * UAPI16_READ_SIGNATURES is not signed.
  */
 UAPI16_NODISCARD
 int uapi16_reader_open(int fd,
+                       uapi16_signed_part_fn_t fn,
+                       void *userdata,
                        uapi16_reader **ret_reader,
                        uapi16_error **reterr_error);
 
 /**
- * Starts to read the manifest of the `size` bytes at `data`, reads its
- * root, and stores the reader in `ret_reader`. The reader borrows the
- * bytes and reads them a piece at a time, as it reads a descriptor, and
- * never copies all of them: the caller keeps them alive and
+ * Makes a reader of the manifest of the `size` bytes at `data`, and stores
+ * it in `ret_reader`. It reads nothing, as uapi16_reader_open() does. The
+ * reader borrows the bytes and reads them a piece at a time, as it reads a
+ * descriptor, and never copies all of them: the caller keeps them alive and
  * unchanged until uapi16_reader_free() returns, and it is the caller's
  * bug to free them or change them earlier. Nothing the reader hands out
  * points into them, so the file objects it read and the errors stay once
  * the bytes are gone. The reader is a reader as any other, and never
  * waits for more. A call that fails leaves the bytes with the caller.
+ *
+ * Unless `fn` is NULL, the reader hands the signed part of the manifest to
+ * `fn` with `userdata` as uapi16_reader_open() says. The pieces are in the
+ * buffer of the reader, not in the bytes of the caller, so the bytes that
+ * `fn` gets are the bytes the reader read.
  */
 UAPI16_NODISCARD
 int uapi16_reader_open_memory(const void *data,
                               size_t size,
+                              uapi16_signed_part_fn_t fn,
+                              void *userdata,
                               uapi16_reader **ret_reader,
                               uapi16_error **reterr_error);
 
 /**
+ * Makes a reader that has no input of its own, and stores it in
+ * `ret_reader`: its caller feeds it the manifest with uapi16_reader_feed(),
+ * and says that it ended with uapi16_reader_feed_end(). It is for bytes
+ * that come in callbacks of the caller, such as those of a download. Where
+ * the reader needs more of them, uapi16_reader_next() returns -EAGAIN, as
+ * for a descriptor that does not block, and reads on once it was fed. It
+ * returns UAPI16_READ_END only after uapi16_reader_feed_end(): nothing may
+ * follow the trailer, so the trailer is the last record only once the
+ * input ended. Unless `fn` is NULL, the reader hands the signed part to
+ * `fn` with `userdata`, as uapi16_reader_open() says.
+ */
+UAPI16_NODISCARD
+int uapi16_reader_new(uapi16_signed_part_fn_t fn,
+                      void *userdata,
+                      uapi16_reader **ret_reader);
+
+/**
+ * Gives a reader of uapi16_reader_new() the `size` bytes at `data`, or as
+ * many of them as it takes now, and stores how many it took in
+ * `ret_taken`. It takes them up to the end of the record it reads, so it
+ * never keeps more than one record: the caller keeps the rest. Once it
+ * took the end of a record it takes none until uapi16_reader_next() or
+ * uapi16_reader_next_signature() returned -EAGAIN: then the reader has done
+ * all it could with what it has, and the caller gives it the rest. The
+ * bytes are copied, and the call reads nothing, so nothing about the
+ * manifest fails it: what is wrong with it comes from the next read. It
+ * never runs the callback of the reader.
+ *
+ * Fails with -EINVAL where `reader` or `ret_taken` is NULL, where `data`
+ * is NULL and `size` is not 0, for a reader that has an input of its own,
+ * and after uapi16_reader_feed_end(), and with -ESTALE, the errno of
+ * UAPI16_ERROR_ENDED, where a read failed and ended the reader. It stores
+ * no error.
+ */
+UAPI16_NODISCARD
+int uapi16_reader_feed(uapi16_reader *reader,
+                       const void *data,
+                       size_t size,
+                       size_t *ret_taken);
+
+/**
+ * Says that the input of a reader of uapi16_reader_new() ended: the reader
+ * reads what it was fed to its end, and takes nothing more. A record that
+ * is cut there is one of a manifest that is not complete. A second call
+ * changes nothing. Fails with -EINVAL for NULL and for a reader that has
+ * an input of its own.
+ */
+UAPI16_NODISCARD int uapi16_reader_feed_end(uapi16_reader *reader);
+
+/**
  * Stores the root of the manifest in `ret_root`: an object with the empty
  * name. It belongs to the reader and lives until the reader is freed.
+ * -ENODATA before uapi16_reader_next() returned UAPI16_READ_ROOT.
  */
 UAPI16_NODISCARD
 int uapi16_reader_root(const uapi16_reader *reader,
@@ -2050,12 +2307,14 @@ int uapi16_reader_root(const uapi16_reader *reader,
 /**
  * Whether the manifest records the feature `feature`. A manifest that lists
  * no features records the default features. false for a number that is no
- * feature, and for NULL.
+ * feature, for NULL, and before uapi16_reader_next() returned
+ * UAPI16_READ_ROOT.
  */
 bool uapi16_reader_has_feature(const uapi16_reader *reader, uapi16_feature_t feature);
 
 /**
- * Stores the features the manifest records in `ret_features`.
+ * Stores the features the manifest records in `ret_features`. -ENODATA
+ * before uapi16_reader_next() returned UAPI16_READ_ROOT.
  */
 UAPI16_NODISCARD
 int uapi16_reader_features(const uapi16_reader *reader,
@@ -2063,7 +2322,7 @@ int uapi16_reader_features(const uapi16_reader *reader,
 
 /**
  * Stores the order the manifest declares in `ret_order`. -ENODATA where it
- * declares none.
+ * declares none, and before uapi16_reader_next() returned UAPI16_READ_ROOT.
  */
 UAPI16_NODISCARD int uapi16_reader_order(const uapi16_reader *reader, uapi16_order_t *ret_order);
 
@@ -2073,7 +2332,8 @@ UAPI16_NODISCARD int uapi16_reader_order(const uapi16_reader *reader, uapi16_ord
  * UAPI16_ERROR_MANIFEST, even if its file objects are in that order. The
  * reader checks the file objects against the order the manifest declares
  * while it reads them. UAPI16_ORDER_NONE is no order to require, and fails
- * with -EINVAL.
+ * with -EINVAL. -ENODATA before uapi16_reader_next() returned
+ * UAPI16_READ_ROOT, which is where a caller requires the order.
  */
 UAPI16_NODISCARD
 int uapi16_reader_require_order(const uapi16_reader *reader,
@@ -2083,7 +2343,8 @@ int uapi16_reader_require_order(const uapi16_reader *reader,
 /**
  * Checks that the manifest may be used at the time `now_usec`, in
  * microseconds since 1970: that its root is not revoked and that the time
- * is inside its validity window.
+ * is inside its validity window. -ENODATA before uapi16_reader_next()
+ * returned UAPI16_READ_ROOT.
  */
 UAPI16_NODISCARD
 int uapi16_reader_check_validity(const uapi16_reader *reader,
@@ -2094,11 +2355,19 @@ int uapi16_reader_check_validity(const uapi16_reader *reader,
  * Reads on, and returns what it read as a uapi16_read_t, or a negative
  * errno:
  *
+ * - UAPI16_READ_ROOT: the root was read and checked. This comes first,
+ *   once, and uapi16_reader_root() has the root from now on.
  * - UAPI16_READ_FILE: one file object, which is in `*ret_object`.
  * - UAPI16_READ_SIGNATURES: the file objects have ended, and signature
  *   objects follow. The next call passes over them, and checks them.
  * - UAPI16_READ_END: the trailer was read and checked, and the manifest is
  *   complete. Every later call returns this again.
+ * - -EAGAIN: the descriptor does not block and has nothing right now, or
+ *   a fed reader needs to be fed, see uapi16_reader_feed(). The reader
+ *   lost nothing, and reads on with the next call. This is the one failure
+ *   that stores no error in `reterr_error`: a loop that waits for the
+ *   descriptor or the bytes gets it once a record, and passes the same
+ *   pointer to NULL again.
  *
  * `ret_object` points to NULL or to a file object of the caller. Where it
  * points to NULL, a file object that is read is stored there as a new object.
@@ -2106,8 +2375,9 @@ int uapi16_reader_check_validity(const uapi16_reader *reader,
  * and nothing of what it held before is left: the strings and bytes its
  * getters returned before are gone with it. So one object serves a whole
  * loop, as the buffer of getline() does. A call that reads no file object
- * leaves `*ret_object` as it is. The object stays the caller's, to free with
- * uapi16_file_object_free(), also after a call that failed.
+ * leaves `*ret_object` as it is, one that returns UAPI16_READ_ROOT as well:
+ * the root is no object of the caller. The object stays the caller's, to
+ * free with uapi16_file_object_free(), also after a call that failed.
  *
  * A name that comes again right after itself, or right after the entries
  * of the directory it names, fails the read with UAPI16_ERROR_MANIFEST,
@@ -2133,6 +2403,8 @@ int uapi16_reader_next(uapi16_reader *reader,
  *   `*ret_signature`.
  * - UAPI16_READ_END: the trailer was read and checked, and the manifest is
  *   complete. Every later call returns this again.
+ * - -EAGAIN, without an error in `reterr_error`, as of
+ *   uapi16_reader_next().
  *
  * The signature objects come after the file objects: a call before
  * uapi16_reader_next() returned UAPI16_READ_SIGNATURES or UAPI16_READ_END
@@ -2144,46 +2416,6 @@ UAPI16_NODISCARD
 int uapi16_reader_next_signature(uapi16_reader *reader,
                                  uapi16_signature **ret_signature,
                                  uapi16_error **reterr_error);
-
-/**
- * Stores in `ret_signed_len` how many bytes at the start of the manifest its
- * signature objects sign: all that comes before the record of the first of
- * them, up to its record separator. -ENODATA before uapi16_reader_next()
- * returned UAPI16_READ_SIGNATURES, and so for a manifest without signature
- * objects.
- *
- * The library does not verify signatures. With this number and the
- * signature objects a caller can.
- */
-UAPI16_NODISCARD
-int uapi16_reader_signed_len(const uapi16_reader *reader,
-                             uint64_t *ret_signed_len);
-
-/**
- * Asks for the SHA-256 hash of the signed part of the manifest, which
- * uapi16_reader_signed_sha256() stores. The reader hashes the records as
- * it reads them, so it is asked before the first uapi16_reader_next(). A
- * manifest can be large and most callers don't need the hash, so a reader
- * that was not asked by then stops hashing there. Asking again is fine,
- * also after that: a call returns 0 where the reader hashes, and fails
- * with -EINVAL and changes nothing where it stopped.
- */
-UAPI16_NODISCARD int uapi16_reader_hash_signed_sha256(uapi16_reader *reader);
-
-/**
- * Stores in `ret_signed_sha256` the SHA-256 hash of the signed part of the
- * manifest: of the bytes uapi16_reader_signed_len() counts, or in a manifest
- * without signature objects of all that comes before the record of the
- * trailer, up to its record separator. So the hash stays the same when the
- * manifest is signed, or signed again, and so does a UUID or a serial number
- * of a file system that is derived from it. -ENODATA unless
- * uapi16_reader_hash_signed_sha256() asked for it, and until
- * uapi16_reader_next() or uapi16_reader_next_signature() returned
- * UAPI16_READ_END.
- */
-UAPI16_NODISCARD
-int uapi16_reader_signed_sha256(const uapi16_reader *reader,
-                                uapi16_sha256_digest_t *ret_signed_sha256);
 
 /**
  * Frees a reader, and its root with it. NULL is fine. Returns NULL. The
@@ -2198,13 +2430,52 @@ uapi16_reader *uapi16_reader_free(uapi16_reader *reader);
  * declares no order. `root` is an object with the empty name, or NULL for a
  * root that says nothing. The writer borrows `fd` until it is freed: the
  * caller keeps it open until then, and closes it itself.
+ *
+ * Unless `fn` is NULL, the writer hands what it writes of the signed part
+ * to `fn` with `userdata`: the record of the root, which this call writes,
+ * and the record of each file object, which uapi16_writer_file() writes.
+ * `fn` gets each record once it went out, whole, and no signature object
+ * and no trailer, which are no part of the signed part. So `fn` has all of
+ * the signed part before the first uapi16_writer_signature(): a signer
+ * finishes its digest then, and passes the signature it made to that
+ * call. `fn` returns and has `userdata` live as uapi16_reader_open()
+ * says, here until the writer is freed or ended. It may use the library
+ * on other objects, but not on the writer, its free function included,
+ * and it does not change the root or the file object of the call that
+ * runs it, as the rules at the top say. A negative errno fails the call that
+ * handed the record over with UAPI16_ERROR_CALLBACK, and ends the writer as a
+ * write that fails does: the record is on the descriptor all the same, and
+ * every later call fails with UAPI16_ERROR_ENDED, uapi16_writer_finish()
+ * included. A callback that fails here fails this call, and the root stays on
+ * the descriptor.
  */
 UAPI16_NODISCARD
 int uapi16_writer_begin(const uapi16_manifest_options *options,
                         int fd,
                         const uapi16_file_object *root,
+                        uapi16_signed_part_fn_t fn,
+                        void *userdata,
                         uapi16_writer **ret_writer,
                         uapi16_error **reterr_error);
+
+/**
+ * Starts a writer of records on the descriptor `fd` behind a signed part
+ * that the caller wrote there itself, byte for byte as the callback of a
+ * reader got it, and stores the writer in `ret_writer`. It is for a signer
+ * that adds a signature to a manifest that another program wrote, or that
+ * was signed before: the callback of its reader writes the signed part to
+ * `fd`, and once the reader read the trailer, which says that the manifest
+ * is whole, the writer writes the signature objects that the reader read
+ * and the one of the signer, then the trailer. It writes signature objects
+ * and the trailer only: uapi16_writer_file() fails on it as after a
+ * signature object. This call writes nothing. The writer does not know
+ * how many records the signed part has, so its errors name no record. It
+ * borrows `fd` as uapi16_writer_begin() does.
+ */
+UAPI16_NODISCARD
+int uapi16_writer_begin_signatures(int fd,
+                                   uapi16_writer **ret_writer,
+                                   uapi16_error **reterr_error);
 
 /**
  * Writes the file object `object`. The writer checks it as a reader does: it

@@ -101,9 +101,15 @@
 //! reader notes in each object it hands out what the object inherits, and
 //! [`FileObject::check_validity`] holds the object against it.
 //!
-//! Signature objects are read and not verified: that takes an OpenPGP or
-//! an X.509 implementation. [`Reader::signed_len`] says how much of the
-//! manifest they sign.
+//! Signature objects are read and not verified, and written and not made:
+//! that takes an OpenPGP or an X.509 implementation. The library hands
+//! the bytes they sign to the caller, who verifies or signs them:
+//! [`Reader::open_with_tap`] while the reader reads them,
+//! [`Writer::begin_with_tap`] while a writer of records writes them, and
+//! [`ManifestWriter::end_signed_part`] for a manifest of a tree, whose
+//! [`SignedManifestWriter`] takes the signature objects behind them.
+//! [`Writer::begin_signatures`] adds a signature to a manifest that was
+//! signed before.
 //!
 //! The reader takes every field the specification has. A field it does
 //! not know is passed over, as the specification asks, unless it holds a
@@ -173,11 +179,13 @@ mod walk;
 mod wipe;
 mod writer;
 
-pub use blocking::{Reader, Writer};
+pub use blocking::{Fed, Reader, Writer};
 pub use digest::{InvalidDigest, Sha256, Sha256Context};
 pub use error::{Error, ErrorKind, Field, Problem, TreeProblem, ValidityProblem};
 pub use features::{Features, Order, UnknownFeature};
-pub use manifest::{ManifestOptions, ManifestReport, ManifestWriter};
+pub use manifest::{
+    AddTreeError, ManifestOptions, ManifestReport, ManifestWriter, NoTree, SignedManifestWriter, WithTree,
+};
 pub use name::{FilePath, FilePathBuf, Name, NameBuf, NameError, NameProblem};
 pub use object::{
     ContentsObject, ContentsSource, FatSerial, FileObject, FileSystemIdentity, FilledIn, GptPartition, InodeAttributes,
@@ -436,6 +444,17 @@ pub(crate) mod testing {
         serde_json::from_str(text).ok()
     }
 
+    /// A reader of the manifest that `input` holds, which read its root
+    /// file object, or the error it read instead.
+    pub(crate) fn with_root<R: std::io::Read>(input: R) -> Result<Reader<R>, Error> {
+        let mut reader = Reader::open(input);
+        match reader.next() {
+            Some(Ok(Object::Root(_))) => Ok(reader),
+            Some(Err(e)) => Err(e),
+            other => panic!("the reader did not return the root first, but {:?}", other),
+        }
+    }
+
     /// Reads the manifest `bytes` to its end.
     pub(crate) fn read_whole(bytes: &[u8]) -> Result<Whole, Error> {
         read_whole_from(bytes)
@@ -443,9 +462,9 @@ pub(crate) mod testing {
 
     /// Reads the manifest that `input` holds to its end.
     pub(crate) fn read_whole_from(input: impl std::io::Read) -> Result<Whole, Error> {
-        let mut reader = Reader::open(input)?;
+        let mut reader = with_root(input)?;
         let mut whole = Whole {
-            root: reader.root().clone(),
+            root: reader.root().cloned().unwrap_or_default(),
             objects: Vec::new(),
             signatures: Vec::new(),
         };
@@ -453,6 +472,7 @@ pub(crate) mod testing {
             match object? {
                 Object::File(object) => whole.objects.push(*object),
                 Object::Signature(signature) => whole.signatures.push(signature),
+                Object::Root(_) => panic!("the reader returned the root twice"),
             }
         }
         Ok(whole)

@@ -192,8 +192,11 @@ impl Manifest {
     /// Reads the manifest `bytes`, which has no signature objects.
     #[track_caller]
     fn read(bytes: &[u8]) -> Manifest {
-        let mut reader = Reader::open(bytes).unwrap();
-        let root = reader.root().clone();
+        let mut reader = Reader::open(bytes);
+        let root = match reader.next().map(Result::unwrap) {
+            Some(Object::Root(root)) => *root,
+            other => panic!("{:?}", other),
+        };
         let files = reader.by_ref().map(|object| match object.unwrap() {
             Object::File(file) => *file,
             other => panic!("{:?}", other),
