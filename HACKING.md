@@ -47,6 +47,7 @@ pointers under Miri:
     cargo +nightly miri test -p uapi16 --features capi --lib capi::tests::own_strings
 
 The same goes for capi::tests::through_pointers,
+capi::tests::features_through_pointers,
 capi::tests::the_root_of_a_reader, capi::tests::handed_over,
 capi::tests::sources_through_pointers,
 capi::tests::partitions_through_pointers, capi::tests::error_messages,
@@ -84,7 +85,9 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   nothing. FileObject::add_contents() can come again only with a clone,
   which it adds. The other add calls replace what has the same name, and
   stay idempotent: uapi16_contents_object_add_http_header(),
-  uapi16_file_object_add_user_xattr(), uapi16_features_add() and
+  uapi16_file_object_add_user_xattr(), uapi16_features_add(),
+  uapi16_manifest_options_add_feature(),
+  uapi16_file_object_add_feature() and
   uapi16_manifest_writer_add_object(). uapi16_manifest_writer_add_tree()
   is the other exception: a writer takes one walk, and a second one fails
   with -EINVAL. In Rust it does not compile.
@@ -145,30 +148,32 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   refuses it on any other.
 - A setter fails with -EINVAL for an argument it can't take, and with
   -ECHILD in a child after fork(), and in no other way.
-  uapi16_manifest_options_set_features(),
-  uapi16_file_object_set_features() and
-  uapi16_file_object_retain_features() fail with -E2BIG as well, for a set
-  of features that is too large.
+  uapi16_file_object_retain_features() fails with -E2BIG as well, for a
+  set of features that is too large.
 - A value that a later header can name and this library doesn't know is
-  the exception: an order, a state of validity, a flag or a bit of flags
-  of a later library fails with -EOPNOTSUPP instead, so that a program
-  built against a later header can tell a library that is too old from a
-  call that is wrong. That goes for the setters, for the flags of
-  uapi16_manifest_writer_add_tree() and for those of
+  the exception: a feature, an order, a state of validity, a flag or a
+  bit of flags of a later library fails with -EOPNOTSUPP instead, so that
+  a program built against a later header can tell a library that is too
+  old from a call that is wrong. That goes for the setters, for the flags
+  of uapi16_manifest_writer_add_tree() and for those of
   uapi16_file_object_next_source() alike. -EINVAL stays for a value that
-  is never valid: a bit past its field, such as an inode flag from bit 32
-  on, a bit that is none of the field, such as the DOS bits 0x08 and 0x10
-  for the kind of a directory entry, and a bit whose field has a setter
-  of its own, such as UAPI16_GPT_FLAG_READ_ONLY in
+  is never valid: UAPI16_FEATURE_NONE and a number above INT_MAX as a
+  feature, a bit past its field, such as an inode flag from bit 32 on, a
+  bit that is none of the field, such as the DOS bits 0x08 and 0x10 for
+  the kind of a directory entry, and a bit whose field has a setter of
+  its own, such as UAPI16_GPT_FLAG_READ_ONLY in
   uapi16_file_object_set_gpt_named_flags(). A call that has both fails
-  with -EINVAL.
+  with -EINVAL. A call that turns a feature off takes one that this
+  library doesn't have, which is off anyway.
 - Every setter takes its field away, with NULL or with the NONE or
   UNSTATED value of its type, such as UAPI16_SIZE_NONE, or, where the
   getter stores a value for an object without the field, with that
   value. Bytes and lists that are NULL are none, whatever their size.
   What every object has is the exception: the name and the type of a
-  file object, and the features of options. NULL fails with -EINVAL for
-  a name and for the features of options, and a type has no NONE.
+  file object, and the features of options and of the root. NULL fails
+  with -EINVAL for a name, a type has no NONE, and options and a root
+  that are given NULL or a count of 0 as features record none. On the
+  root the default features take the list away.
 - A NONE value is never the value of a field: a reader refuses a
   manifest that has it, and a writer an object that has it, with
   fieldRange, as for the user ID 4294967295. So whatever a getter stores

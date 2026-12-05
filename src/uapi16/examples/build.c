@@ -361,7 +361,6 @@ int main(int argc, char *argv[]) {
         _cleanup_(uapi16_error_freep) uapi16_error *error = NULL;
         _cleanup_(closep) int source_fd = -1;
         _cleanup_(closep) int image_fd = -1;
-        uapi16_features_t features = UAPI16_FEATURES_EMPTY;
         struct build b = { .image_fd = -1 };
         struct stat st;
         int r;
@@ -382,19 +381,19 @@ int main(int argc, char *argv[]) {
                 return 1;
         }
 
-        /* What this tool records: the default features, the times, and the
-         * identity of the file system it makes. */
+        /* What this tool records: the default features, which new options
+         * record, the times, and the identity of the file system it
+         * makes. */
         r = uapi16_manifest_options_new(&options);
         if (r >= 0)
-                r = uapi16_features_default(&features);
+                r = uapi16_manifest_options_add_feature(options,
+                                                        UAPI16_FEATURE_MTIME);
         if (r >= 0)
-                r = uapi16_features_add(&features, UAPI16_FEATURE_MTIME);
+                r = uapi16_manifest_options_add_feature(options,
+                                                        UAPI16_FEATURE_FS_UUID);
         if (r >= 0)
-                r = uapi16_features_add(&features, UAPI16_FEATURE_FS_UUID);
-        if (r >= 0)
-                r = uapi16_features_add(&features, UAPI16_FEATURE_FS_LABEL);
-        if (r >= 0)
-                r = uapi16_manifest_options_set_features(options, &features);
+                r = uapi16_manifest_options_add_feature(options,
+                                                        UAPI16_FEATURE_FS_LABEL);
         /* Nothing is written to standard output before the finish. */
         if (r >= 0)
                 r = uapi16_manifest_writer_open(options, STDOUT_FILENO,

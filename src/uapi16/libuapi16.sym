@@ -23,7 +23,6 @@
 
 LIBUAPI16_0.1.0 {
 global:
-        uapi16_manifest_options_set_features;
         uapi16_manifest_options_set_sync;
         uapi16_manifest_options_free;
         uapi16_manifest_writer_create_at;
@@ -112,6 +111,9 @@ local:
 LIBUAPI16_0.1.1 {
 global:
         uapi16_manifest_options_new;
+        uapi16_manifest_options_set_features;
+        uapi16_manifest_options_add_feature;
+        uapi16_manifest_options_remove_feature;
         uapi16_manifest_report_files;
         uapi16_manifest_report_directories;
         uapi16_manifest_report_others;
@@ -182,6 +184,8 @@ global:
         uapi16_file_object_set_gpt_disk_uuid;
         uapi16_file_object_gpt_disk_uuid;
         uapi16_file_object_set_features;
+        uapi16_file_object_add_feature;
+        uapi16_file_object_remove_feature;
         uapi16_file_object_features;
         uapi16_file_object_set_order;
         uapi16_file_object_order;

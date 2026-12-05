@@ -68,10 +68,14 @@
  *   come from. They live until it is freed, or until a call sets their
  *   field again, takes it away or fills the object again.
  *
- * - uapi16_feature_t is a plain enum: a feature is a number. Later versions
- *   add numbers after the last one, with no gaps, and a number keeps its
- *   name. uapi16_feature_name() returns NULL for a number this library
- *   doesn't have. The other enums are 64 bits wide.
+ * - uapi16_feature_t is 32 bits wide and unsigned: a feature is a number.
+ *   In C++ and from C23 on it is an enum whose underlying type is
+ *   uint32_t, and before C23 it is a uint32_t, so it holds a feature of a
+ *   later library as well. Later versions add numbers after the last one,
+ *   with no gaps, and a number keeps its name. An enumerator is an int
+ *   before C23, so UAPI16_FEATURE_NONE and a number above INT_MAX are no
+ *   feature of any version. uapi16_feature_name() returns NULL for a
+ *   number this library doesn't have. The other enums are 64 bits wide.
  *
  * - The numbers of an enum never change and new ones are only added, so a
  *   switch over one needs a default case. A set of flags has a type of its
@@ -109,20 +113,22 @@
  *   a number that is never valid there, or with the size of a struct below
  *   that of its first version. A string, bytes, a list or a value that is
  *   NULL is valid for a setter, which takes its field away with it, and
- *   where a call says what NULL does. The name of a file object, which
- *   every object has, and the features of options are the exception. A
- *   place that is NULL is valid for a report, which the caller does not
- *   want then. If memory runs out or the library panics, the process
- *   aborts.
+ *   where a call says what NULL does, as for a list of features, which is
+ *   none then. The name of a file object, which every object has, is the
+ *   exception. A place that is NULL is valid for a report, which the
+ *   caller does not want then. If memory runs out or the library panics,
+ *   the process aborts.
  *
  * - A value that this library doesn't know and a later one may, which a
- *   later version of this header names, fails with -EOPNOTSUPP: an order,
- *   a state of validity, a flag or a bit of flags. So a program that was
- *   built against a later header tells a library that is too old for it
- *   from a call that is wrong. A value that no library takes fails with
- *   -EINVAL: a bit past its field, a bit that is none of the field, such
+ *   later version of this header names, fails with -EOPNOTSUPP: a feature,
+ *   an order, a state of validity, a flag or a bit of flags. So a program
+ *   that was built against a later header tells a library that is too old
+ *   for it from a call that is wrong. A value that no library takes fails
+ *   with -EINVAL: UAPI16_FEATURE_NONE and a number above INT_MAX as a
+ *   feature, a bit past its field, a bit that is none of the field, such
  *   as the DOS bits for the kind of an entry, and a bit for a field that
- *   has a setter of its own.
+ *   has a setter of its own. A call that turns a feature off takes one
+ *   that this library doesn't have, which is off anyway.
  *
  * - A call is checked in this order: what it is given first, which fails
  *   with -EINVAL, -E2BIG or -EBADF, and after those with -EOPNOTSUPP, then
@@ -155,7 +161,7 @@
  *   set has no room for. add() and remove() fail with -EINVAL for NONE,
  *   and for a number the set has no room for.
  *
- * - Calls that take a set (set_features, retain_features) follow
+ * - A call that takes a set (retain_features) follows
  *   copy_struct_from_user(). Non-zero words past the library's fail with
  *   -E2BIG, a feature the library doesn't have fails with -EINVAL, and
  *   nothing changes.
@@ -190,7 +196,9 @@
  *   UNSTATED value of its type, such as UAPI16_SIZE_NONE, or, where the
  *   getter stores a value for an object without the field, see above,
  *   with that value. What every object has is the exception: the name
- *   and the type of a file object, and the features of options.
+ *   and the type of a file object, and the features of options and of the
+ *   root. NULL or a count of 0 records no features there, and on the root
+ *   the default features take the list away.
  *
  * - A NONE value is never the value of a field, so whatever a getter
  *   stores goes back to its setter as it is: a reader refuses a manifest
@@ -201,9 +209,8 @@
  * - A setter fails with -EINVAL for an argument it can't take, with
  *   -EOPNOTSUPP for a value that only a later library knows, see above,
  *   and with -ECHILD in a child after fork(). It fails in no other way, but
- *   for the calls that take a set of features, set_features and
- *   retain_features, which fail with -E2BIG for a set that is too large,
- *   see above.
+ *   for uapi16_file_object_retain_features(), which takes a set of features
+ *   and fails with -E2BIG for one that is too large, see above.
  *
  * - A setter that is called again with the same arguments changes nothing
  *   more, and returns what it returned before. The exception is
@@ -333,10 +340,14 @@
  * files. No manifest writer is made for options that have one of them. The
  * writer of records takes them.
  */
-typedef enum {
+enum uapi16_feature_t
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
         /**
          * No feature. uapi16_feature_from_name() returns it for a name that no
-         * feature has.
+         * feature of this library has.
          */
         UAPI16_FEATURE_NONE = 0,
         /**
@@ -485,7 +496,14 @@ typedef enum {
          * The partition attribute flag grow file system.
          */
         UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM = 31,
-} uapi16_feature_t;
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum uapi16_feature_t uapi16_feature_t;
+#else
+typedef uint32_t uapi16_feature_t;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
 
 /**
  * The order a manifest lists its file objects in.
@@ -1417,6 +1435,19 @@ typedef struct uapi16_signature uapi16_signature;
 typedef struct uapi16_writer uapi16_writer;
 
 /**
+ * A set of uapi16_add_flag_t: their bitwise OR.
+ */
+typedef uint64_t uapi16_add_flags_t;
+
+/**
+ * Takes a piece of the signed part of a manifest: the `size` bytes at
+ * `data`, which are there during the call only, with the `userdata` its
+ * caller passed with it. Returns 0, or a negative errno, see
+ * uapi16_reader_open().
+ */
+typedef int (*uapi16_signed_part_fn_t)(const void *data, size_t size, void *userdata);
+
+/**
  * A set of features that a program owns. UAPI16_FEATURES_EMPTY and
  * UAPI16_FEATURES_SET() make one.
  */
@@ -1430,19 +1461,6 @@ typedef struct {
          */
         uint64_t words[UAPI16_FEATURES_WORDS];
 } uapi16_features_t;
-
-/**
- * A set of uapi16_add_flag_t: their bitwise OR.
- */
-typedef uint64_t uapi16_add_flags_t;
-
-/**
- * Takes a piece of the signed part of a manifest: the `size` bytes at
- * `data`, which are there during the call only, with the `userdata` its
- * caller passed with it. Returns 0, or a negative errno, see
- * uapi16_reader_open().
- */
-typedef int (*uapi16_signed_part_fn_t)(const void *data, size_t size, void *userdata);
 
 /**
  * A SHA-256 hash.
@@ -1761,13 +1779,41 @@ extern "C" {
 UAPI16_NODISCARD int uapi16_manifest_options_new(uapi16_manifest_options **ret_options);
 
 /**
- * Sets the features to record to those of the set `features`, and no others.
- * The features of partitions are taken here, and refused when a manifest
- * writer is made.
+ * Sets the features to record to the `n_features` at `features`, and no
+ * others. NULL or a count of 0 is none: the manifest records no features
+ * then. A feature that comes twice is recorded once. UAPI16_FEATURE_NONE and
+ * a number above INT_MAX are no feature at all, and fail with -EINVAL,
+ * wherever they are in the list. If the list has neither, a feature that
+ * this library doesn't have fails with -EOPNOTSUPP, as one of a later
+ * library. A call that fails changes nothing. The entry it refused is the
+ * first one that is UAPI16_FEATURE_NONE or above INT_MAX for -EINVAL, and
+ * for -EOPNOTSUPP the first one that uapi16_feature_name() returns NULL
+ * for. The features of partitions are taken here, and refused when a
+ * manifest writer is made.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_options_set_features(uapi16_manifest_options *options,
-                                         const uapi16_features_t *features);
+                                         const uapi16_feature_t *features,
+                                         size_t n_features);
+
+/**
+ * Adds the feature `feature` to the features to record, the default ones
+ * of new options or those of uapi16_manifest_options_set_features(). It
+ * fails for a number that is no feature as that call does.
+ */
+UAPI16_NODISCARD
+int uapi16_manifest_options_add_feature(uapi16_manifest_options *options,
+                                        uapi16_feature_t feature);
+
+/**
+ * Takes the feature `feature` out of the features to record. A feature
+ * that this library doesn't have is not recorded anyway, and changes
+ * nothing. UAPI16_FEATURE_NONE and a number above INT_MAX fail with
+ * -EINVAL.
+ */
+UAPI16_NODISCARD
+int uapi16_manifest_options_remove_feature(uapi16_manifest_options *options,
+                                           uapi16_feature_t feature);
 
 /**
  * Sets whether the new file of uapi16_manifest_writer_create_at() is
@@ -3145,16 +3191,48 @@ int uapi16_file_object_gpt_disk_uuid(const uapi16_file_object *object,
                                      uapi16_uuid_t *ret_gpt_disk_uuid);
 
 /**
- * Sets features, what the manifest records, to the features of the set
- * `features`, and no others. NULL takes them away: a manifest that lists
- * none records the default features. Only the root has them. A writer of
- * records writes what they are, and a manifest writer takes a root with
- * the features of its options or the default ones, see
+ * Sets features, what the manifest records, to the `n_features` at
+ * `features`, and no others. NULL or a count of 0 is none: the manifest
+ * records no features then. It fails for a number that is no feature as
+ * uapi16_manifest_options_set_features() does, for the same entry, and
+ * changes nothing then. Only the root has features: the setters take them
+ * on any object, and a writer refuses any object other than the root that
+ * has them. A new root records the default features, as a root that lists
+ * none does. So the default features take the list away from the root,
+ * and no features take it away from any other object. A writer of records
+ * writes what they are, and a manifest writer takes a root with the
+ * features of its options or the default ones, see
  * uapi16_manifest_writer_add_object().
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_features(uapi16_file_object *object,
-                                    const uapi16_features_t *features);
+                                    const uapi16_feature_t *features,
+                                    size_t n_features);
+
+/**
+ * Adds the feature `feature` to features, what the manifest records: to
+ * the default ones of a root that lists none, and to none for any other
+ * object. It fails for a number that is no feature as
+ * uapi16_manifest_options_add_feature() does. Only the root has features:
+ * the setters take them on any object, and a writer refuses any object
+ * other than the root that has them.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_add_feature(uapi16_file_object *object,
+                                   uapi16_feature_t feature);
+
+/**
+ * Takes the feature `feature` out of features, what the manifest records:
+ * out of the default ones of a root that lists none, as
+ * uapi16_file_object_add_feature() adds to them. A feature that this
+ * library doesn't have is not recorded anyway, and changes nothing.
+ * UAPI16_FEATURE_NONE and a number above INT_MAX fail with -EINVAL. Only
+ * the root has features: the setters take them on any object, and a
+ * writer refuses any object other than the root that has them.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_remove_feature(uapi16_file_object *object,
+                                      uapi16_feature_t feature);
 
 /**
  * Stores the features the manifest records in `ret_features`: those the
@@ -3171,8 +3249,9 @@ int uapi16_file_object_features(const uapi16_file_object *object,
  * UAPI16_ORDER_CODEPOINT is the only one, and UAPI16_ORDER_NONE takes it
  * away, for a manifest whose file objects come in the order of its writer.
  * Any other number fails with -EOPNOTSUPP, as an order of a later library.
- * Only the root has one, and a new root declares the code point order, see
- * uapi16_file_object_new().
+ * Only the root has one: the setter takes it on any object, and a writer
+ * refuses any object other than the root that has one. A new root declares
+ * the code point order, see uapi16_file_object_new().
  */
 UAPI16_NODISCARD int uapi16_file_object_set_order(uapi16_file_object *object, uapi16_order_t order);
 
@@ -3617,7 +3696,11 @@ const char *uapi16_feature_name(uapi16_feature_t feature);
 
 /**
  * The feature with the name `name`, as the specification spells it.
- * UAPI16_FEATURE_NONE for a name that no feature has, and for NULL.
+ * UAPI16_FEATURE_NONE for a name that no feature of this library has, also
+ * one that only a later library has, and for NULL. So the calls that take
+ * a feature fail with -EINVAL for such a name, and not with -EOPNOTSUPP:
+ * a caller that goes by names checks for UAPI16_FEATURE_NONE itself to
+ * tell that the library is too old.
  */
 uapi16_feature_t uapi16_feature_from_name(const char *name);
 
