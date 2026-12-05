@@ -10,8 +10,8 @@ use std::os::unix::fs::FileTypeExt;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::decode::{SizeAndHash, Vacant, ROOT_RECORD};
-use crate::error::{Error, ErrorKind, Field, Problem, ValidityProblem};
+use crate::decode::{SizeAndHash, Vacant};
+use crate::error::{Error, ErrorKind, Field, ValidityProblem};
 use crate::hex::Hex;
 use crate::wipe::WipedString;
 use crate::{Features, FilePath, FilePathBuf, Name, NameBuf, Order, Sha256, STRING_RULES};
@@ -3026,7 +3026,9 @@ impl RootObject {
 
     /// `order`: the order the manifest lists its file objects in. None for
     /// a manifest that declares none, whose file objects come in the order
-    /// of its writer.
+    /// of its writer. A reader checks the file objects against the order
+    /// the manifest declares, so a consumer that relies on an order checks
+    /// here that the manifest declares it.
     pub fn order(&self) -> Option<Order> {
         self.order
     }
@@ -3148,27 +3150,6 @@ impl RootObject {
         self.inode.retain_features(features);
     }
 
-    /// Requires the manifest to declare `order` in its root file object, as
-    /// a consumer does that relies on the order: a manifest that does not is
-    /// [`Problem::NoOrder`], even if its file objects are in that order. A
-    /// reader checks the file objects against the order the manifest
-    /// declares while it reads them.
-    pub fn require_order(&self, order: Order) -> Result<(), Error> {
-        if self.order == Some(order) {
-            return Ok(());
-        }
-        Err(Error::manifest(
-            Problem::NoOrder,
-            format!(
-                "the manifest does not declare \"{}\": \"{}\" in its root file object",
-                Field::Order,
-                order
-            ),
-        )
-        .at(Field::Order)
-        .in_record(ROOT_RECORD))
-    }
-
     /// Fills in what `features`, which the manifest records, say about the
     /// fields of the root directory the object does not have, as
     /// [`FileObject::fill_in`] does for a file object, and the empty label
@@ -3249,6 +3230,7 @@ impl SignatureObject {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Problem;
 
     /// Gives an object a field.
     type Give<T> = fn(&mut T);

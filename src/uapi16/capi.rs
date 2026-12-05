@@ -450,8 +450,7 @@ enum uapi16_read_t {
     /// uapi16_reader_next_signature() returns this.
     UAPI16_READ_SIGNATURE = 3,
     /// The root was read and checked. uapi16_reader_next() returns this
-    /// first, once, and the root and the calls that answer from it, such as
-    /// uapi16_reader_features(), have it from now on.
+    /// first, once, and uapi16_reader_root() has the root from now on.
     UAPI16_READ_ROOT = 4,
 }
 
@@ -5179,45 +5178,6 @@ impl uapi16_reader {
         }
     }
 
-    /// The root file object of the manifest, which uapi16_reader_next()
-    /// read. A reader that did not read it yet doesn't have it.
-    fn root(&self) -> Result<&RootObject, uapi16_error> {
-        self.reader.root().ok_or_else(uapi16_error::absent)
-    }
-
-    /// What uapi16_reader_features() stores: the features the manifest
-    /// records.
-    fn features(&self) -> Result<Features, uapi16_error> {
-        self.process.check()?;
-        Ok(self.root()?.features())
-    }
-
-    /// What uapi16_reader_order() stores: the order the manifest
-    /// declares.
-    fn order(&self) -> Result<uapi16_order_t, uapi16_error> {
-        self.process.check()?;
-        let order = self.root()?.order().ok_or_else(uapi16_error::absent)?;
-        Ok(Order::number(Some(order)))
-    }
-
-    /// What uapi16_reader_require_order() does. No order is none to
-    /// require. The error is about the root, whose record has the field.
-    fn require_order(&self, order: OrderNumber) -> Result<(), uapi16_error> {
-        let order = Order::of_number(order)?.ok_or_else(uapi16_error::misuse)?;
-        self.process.check()?;
-        let required = self.root()?.require_order(order);
-        required.map_err(|e| uapi16_error::from(e).of_root_record())?;
-        Ok(())
-    }
-
-    /// What uapi16_reader_check_validity() does.
-    fn check_validity(&self, now_usec: u64) -> Result<(), uapi16_error> {
-        self.process.check()?;
-        let checked = self.root()?.check_validity(now_usec);
-        checked.map_err(|e| uapi16_error::from(e).about(Name::ROOT))?;
-        Ok(())
-    }
-
     /// Reads the next object of the manifest, or None once its trailer was
     /// read. An error ends the reader where it ended the reader of the
     /// crate, which says so. The one that does not is that of a descriptor
@@ -6381,107 +6341,6 @@ unsafe extern "C" fn uapi16_reader_root(
     unsafe { uapi16_reader::read(reader, ret_root, root) }
 }
 
-/// Whether the manifest records the feature `feature`. A manifest that lists
-/// no features records the default features. false for a number that is no
-/// feature, for NULL, and before uapi16_reader_next() returned
-/// UAPI16_READ_ROOT.
-#[no_mangle]
-unsafe extern "C" fn uapi16_reader_has_feature(reader: *const uapi16_reader, feature: FeatureNumber) -> bool {
-    // SAFETY: by the rules of the caller `reader` is NULL or an object that
-    // nothing changes during the call.
-    let reader = unsafe { reader.as_ref() };
-    let root = reader.and_then(|reader| reader.reader.root());
-    root.is_some_and(|root| root.features().has_number(feature))
-}
-
-/// Stores the features the manifest records in `ret_features`. -ENODATA
-/// before uapi16_reader_next() returned UAPI16_READ_ROOT.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_reader_features(
-    reader: *const uapi16_reader,
-    ret_features: *mut uapi16_features_t,
-) -> c_int {
-    // SAFETY: by the rules of the caller `reader` is NULL or an object that
-    // nothing changes during the call.
-    let reader = unsafe { reader.as_ref() };
-    // SAFETY: by the rules of the caller `ret_features` is NULL or a set that
-    // nothing else uses during the call.
-    let ret_features = unsafe { SetWordsMut::new(ret_features) };
-    let stored = reader.ok_or_else(uapi16_error::misuse).and_then(|reader| {
-        let mut ret_features = ret_features?;
-        ret_features.fill(reader.features()?);
-        Ok(())
-    });
-    ErrorPlace::NONE.returned(stored)
-}
-
-/// Stores the order the manifest declares in `ret_order`. -ENODATA where it
-/// declares none, and before uapi16_reader_next() returned UAPI16_READ_ROOT.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_reader_order(reader: *const uapi16_reader, ret_order: *mut OrderNumber) -> c_int {
-    // SAFETY: by the rules of the caller `reader` is NULL or an object that
-    // nothing changes during the call, and `ret_order` is NULL or valid for
-    // the write of what is stored there.
-    unsafe {
-        uapi16_reader::read(reader, ret_order, |reader| {
-            reader.order().map(|order| order as OrderNumber)
-        })
-    }
-}
-
-/// Requires the manifest to declare the order `order`, as a caller does
-/// that relies on it. A manifest that does not fails with
-/// UAPI16_ERROR_MANIFEST, even if its file objects are in that order. The
-/// reader checks the file objects against the order the manifest declares
-/// while it reads them. UAPI16_ORDER_NONE is no order to require, and fails
-/// with -EINVAL. -ENODATA before uapi16_reader_next() returned
-/// UAPI16_READ_ROOT, which is where a caller requires the order.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_reader_require_order(
-    reader: *const uapi16_reader,
-    order: OrderNumber,
-    reterr_error: *mut *mut uapi16_error,
-) -> c_int {
-    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
-    // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
-    // SAFETY: by the rules of the caller `reader` is NULL or an object that
-    // nothing changes during the call.
-    let reader = unsafe { reader.as_ref() };
-    let required = match reader {
-        Some(reader) if reterr_error.is_clear() => reader.require_order(order),
-        _ => Err(uapi16_error::misuse()),
-    };
-    reterr_error.returned(required)
-}
-
-/// Checks that the manifest may be used at the time `now_usec`, in
-/// microseconds since 1970: that its root is not revoked and that the time
-/// is inside its validity window. -ENODATA before uapi16_reader_next()
-/// returned UAPI16_READ_ROOT.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_reader_check_validity(
-    reader: *const uapi16_reader,
-    now_usec: u64,
-    reterr_error: *mut *mut uapi16_error,
-) -> c_int {
-    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
-    // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
-    // SAFETY: by the rules of the caller `reader` is NULL or an object that
-    // nothing changes during the call.
-    let reader = unsafe { reader.as_ref() };
-    let checked = match reader {
-        Some(reader) if reterr_error.is_clear() => reader.check_validity(now_usec),
-        _ => Err(uapi16_error::misuse()),
-    };
-    reterr_error.returned(checked)
-}
-
 /// Reads on, and returns what it read as a uapi16_read_t, or a negative
 /// errno:
 ///
@@ -6516,9 +6375,10 @@ unsafe extern "C" fn uapi16_reader_check_validity(
 /// name that comes again later, and hands it out once more. The
 /// specification says a consumer should refuse a name that comes twice: a
 /// caller that builds a tree from the file objects finds such a name
-/// itself, or requires an order with uapi16_reader_require_order(). Where a
-/// directory comes again so, its later record gives the window of validity
-/// that the entries that follow it inherit.
+/// itself, or refuses a manifest whose root declares no order, see
+/// uapi16_file_object_order(). Where a directory comes again so, its later
+/// record gives the window of validity that the entries that follow it
+/// inherit.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_reader_next(
@@ -9151,7 +9011,7 @@ unsafe extern "C" fn uapi16_error_record(error: *const uapi16_error, ret_record:
 /// The names are "notJson", "duplicateKey", "invalidString", "notObject",
 /// "notUtf8", "nulByte", "recordSeparator", "recordTooLarge", "empty",
 /// "noTrailer", "dataAfterTrailer", "fileAfterSignature", "mediaType",
-/// "firstHasName", "firstNotDirectory", "noOrder", "noName", "invalidName",
+/// "firstHasName", "firstNotDirectory", "noName", "invalidName",
 /// "duplicateName", "misplaced", "outOfOrder", "unlistedFeature",
 /// "noTarget", "unknownType", "fieldType", "fieldRange",
 /// "fieldNotPermitted", "contradiction", "contents", "signature" and
@@ -10043,7 +9903,14 @@ mod tests {
                 uapi16_file_object_stated_features(ptr::null(), some.as_mut_ptr()),
                 -libc::EINVAL
             );
-            assert_eq!(uapi16_reader_features(ptr::null(), some.as_mut_ptr()), -libc::EINVAL);
+            assert_eq!(
+                uapi16_file_object_features(ptr::null(), some.as_mut_ptr()),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_set_features(ptr::null_mut(), some.as_ptr()),
+                -libc::EINVAL
+            );
         }
         assert_eq!(some, CallerSet::of(2, &[1, 65]));
     }
@@ -11374,6 +11241,7 @@ mod tests {
         sha256.process = elsewhere;
         records.process = elsewhere;
         reader.process = elsewhere;
+        reader.root.process = elsewhere;
         root.process = elsewhere;
 
         child(options.set_features(Features::NONE).unwrap_err());
@@ -11459,9 +11327,10 @@ mod tests {
         child(sha256.finish().unwrap_err());
         child(records.file(&object(c"x")).unwrap_err());
         child(records.finish().unwrap_err());
-        // A reader fails for the process where it is asked for its root.
-        child(reader.features().unwrap_err());
-        child(reader.order().unwrap_err());
+        // The root of a reader fails for the process where it is asked
+        // what the manifest records and its order.
+        child(reader.root.features().unwrap_err());
+        child(reader.root.order().unwrap_err());
         // An object of another process is none to give to an object of
         // this one either: a file object to the two writers, a root to a
         // writer of records that begins, and a signature object.
@@ -11877,11 +11746,8 @@ mod tests {
             // SAFETY: here and below, a reader is dropped before its file.
             let mut reader = unsafe { reader_of(&file) };
             assert!(reader.has_root && reader.root.is_root());
-            assert_eq!(reader.order().unwrap(), uapi16_order_t::UAPI16_ORDER_CODEPOINT);
-            reader.require_order(1).unwrap();
-            assert_eq!(reader.require_order(2).unwrap_err().errno, libc::EINVAL);
-            assert_eq!(reader.require_order(0).unwrap_err().errno, libc::EINVAL);
-            reader.check_validity(0).unwrap();
+            assert_eq!(reader.root.order().unwrap(), uapi16_order_t::UAPI16_ORDER_CODEPOINT);
+            reader.root.check_validity(0).unwrap();
             assert_eq!(next_signature(&mut reader).unwrap_err().errno, libc::EINVAL);
             assert_eq!(
                 files(&mut reader),
@@ -12861,15 +12727,8 @@ mod tests {
                 uapi16_reader_open(from.as_raw_fd(), null, nothing, &mut reader, ptr::null_mut()),
                 0
             );
-            // Before the first read the reader has no root, and none of what
-            // the root says.
+            // Before the first read the reader has no root.
             assert_eq!(got(uapi16_reader_root, reader), Err(libc::ENODATA));
-            assert_eq!(uapi16_reader_order(reader, &mut 7), -libc::ENODATA);
-            assert_eq!(
-                uapi16_reader_features(reader, CallerSet::of(2, &[]).as_mut_ptr()),
-                -libc::ENODATA
-            );
-            assert!(!uapi16_reader_has_feature(reader, LABEL));
             let mut kept: *mut uapi16_file_object = ptr::null_mut();
             let read = uapi16_reader_next(reader, &mut kept, ptr::null_mut());
             assert_eq!(read, uapi16_read_t::UAPI16_READ_ROOT as c_int);
@@ -12910,23 +12769,20 @@ mod tests {
             let recorded = numbers_of(Features::DEFAULT | Features::FS_LABEL);
             for words in [2, 3] {
                 let mut stored = CallerSet::with_words(&vec![u64::MAX; words]);
-                assert_eq!(uapi16_reader_features(reader, stored.as_mut_ptr()), 0);
+                assert_eq!(uapi16_file_object_features(root, stored.as_mut_ptr()), 0);
                 assert_eq!(stored, CallerSet::of(words, &recorded));
             }
-            for feature in recorded {
-                assert!(uapi16_reader_has_feature(reader, feature));
-            }
-            assert!(!uapi16_reader_has_feature(reader, 0));
-            assert_eq!(uapi16_reader_features(reader, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_features(root, ptr::null_mut()), -libc::EINVAL);
             assert_eq!(
-                uapi16_reader_features(reader, CallerSet::sized(16).as_mut_ptr()),
+                uapi16_file_object_features(root, CallerSet::sized(16).as_mut_ptr()),
                 -libc::EINVAL
             );
+            assert_eq!(uapi16_file_object_order(root, ptr::null_mut()), -libc::EINVAL);
             check_root();
             uapi16_reader_free(reader);
             uapi16_file_object_free(kept);
             assert_eq!(got(uapi16_reader_root, ptr::null()), Err(libc::EINVAL));
-            assert_eq!(uapi16_reader_order(ptr::null(), &mut 7), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_order(ptr::null(), &mut 7), -libc::EINVAL);
         }
     }
 
@@ -12995,13 +12851,6 @@ mod tests {
         {
             // SAFETY: the reader is dropped before `unsorted`.
             let mut reader = unsafe { reader_of(&unsorted) };
-            assert_eq!(reader.order().unwrap_err().errno, libc::ENODATA);
-            let required = reader.require_order(uapi16_order_t::UAPI16_ORDER_CODEPOINT as u64);
-            let required = required.unwrap_err();
-            assert_eq!(required.kind, uapi16_error_kind_t::UAPI16_ERROR_MANIFEST);
-            // The field is one of the record of the root, which the error
-            // names.
-            assert_eq!(required.path.as_deref(), Some(c""));
             assert_eq!(reader.root.order().unwrap_err().errno, libc::ENODATA);
             let mut kept = Kept::new();
             let mut names = Vec::new();

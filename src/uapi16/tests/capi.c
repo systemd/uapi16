@@ -588,21 +588,21 @@ static void check_same_features(uapi16_features_t a, uapi16_features_t b) {
         check(uapi16_features_equal(&a, &b));
 }
 
-/* Checks that the reader `r` records the features of `expected` and no
- * other: asked one by one, and as the set of them. No reader has none to
- * store. */
-static void check_recorded(const uapi16_reader *r, uapi16_features_t expected) {
+/* Checks that the root `root` records the features of `expected` and no
+ * other: as the set of them, and asked of the set one by one. No root has
+ * none to store. */
+static void check_recorded(const uapi16_file_object *root, uapi16_features_t expected) {
         uapi16_features_t got = FEATURES(NO_FEATURE);
 
-        for (uapi16_feature_t feature = UAPI16_FEATURE_NONE; feature < FEATURES_MAX; feature++)
-                check_eq(uapi16_reader_has_feature(r, feature), uapi16_features_has(&expected, feature));
-        if (!r) {
-                check_eq(uapi16_reader_features(r, &got), -EINVAL);
+        if (!root) {
+                check_eq(uapi16_file_object_features(root, &got), -EINVAL);
                 return;
         }
-        check_eq(uapi16_reader_features(r, &got), 0);
+        check_eq(uapi16_file_object_features(root, &got), 0);
         check_same_features(got, expected);
         check_eq(got.size, sizeof(got));
+        for (uapi16_feature_t feature = UAPI16_FEATURE_NONE; feature < FEATURES_MAX; feature++)
+                check_eq(uapi16_features_has(&got, feature), uapi16_features_has(&expected, feature));
 }
 
 /* The same for the features whose fields the object `o` has. */
@@ -1281,10 +1281,10 @@ static void test_options(void) {
         kept = uapi16_manifest_writer_free(kept);
         records = uapi16_writer_free(records);
         reader = open_reader(fd);
-        check_recorded(reader, FEATURES(UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256));
+        check_recorded(root_of(reader), FEATURES(UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256));
         reader = uapi16_reader_free(reader);
         reader = open_reader(written);
-        check_recorded(reader, FEATURES(UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256));
+        check_recorded(root_of(reader), FEATURES(UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256));
 
         /* Options need a place to go to. Freeing returns NULL, and takes
          * NULL. */
@@ -1427,7 +1427,7 @@ static void test_walk(void) {
         check_eq(write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
         report = uapi16_manifest_report_free(report);
         reader = open_reader(fd);
-        check_recorded(reader, FEATURES(DEFAULT_FEATURES));
+        check_recorded(root_of(reader), FEATURES(DEFAULT_FEATURES));
         check_eq(order_of(root_of(reader)), UAPI16_ORDER_CODEPOINT);
 
         /* The top of the tree is the root, with what stat() says of it. */
@@ -1528,7 +1528,7 @@ static void test_walk(void) {
         check_eq(bytes_of(report), 15);
         report = uapi16_manifest_report_free(report);
         reader = open_reader(fd);
-        check_recorded(reader, features_none());
+        check_recorded(root_of(reader), features_none());
         check_stated(root_of(reader), features_none());
         for (size_t i = 0; i < ELEMENTSOF(names); i++) {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = next_object(reader, names[i]);
@@ -1552,7 +1552,7 @@ static void test_walk(void) {
         empty(fd);
         check_eq(write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
         reader = open_reader(fd);
-        check_recorded(reader, features);
+        check_recorded(root_of(reader), features);
         {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *a = next_object(reader, "a");
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = next_object(reader, "a/file");
@@ -1685,8 +1685,6 @@ static void test_error_places(void) {
                 check_eq(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e), -EINVAL);
                 check_eq(uapi16_manifest_writer_finish(w, &report, &e), -EINVAL);
                 check_eq(uapi16_reader_open(manifest, NULL, NULL, &no_reader, &e), -EINVAL);
-                check_eq(uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, &e), -EINVAL);
-                check_eq(uapi16_reader_check_validity(reader, 0, &e), -EINVAL);
                 check_eq(uapi16_reader_next(reader, &no_object, &e), -EINVAL);
                 check_eq(uapi16_reader_next_signature(reader, &no_signature, &e), -EINVAL);
                 check_eq(uapi16_writer_begin(fd, NULL, NULL, NULL, &no_records, &e), -EINVAL);
@@ -1802,10 +1800,10 @@ static void test_memory(void) {
  * what it refuses. The message belongs to the error.
  */
 static void test_error_messages(void) {
-        static const char unordered[] =
-                "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
+        static const char revoked[] =
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"validity\":\"revoked\"}\n"
                 "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
-        _cleanup_(closep) int fd = manifest_file(unordered), out = scratch_file();
+        _cleanup_(closep) int fd = manifest_file(revoked), out = scratch_file();
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = open_reader(fd), *none = NULL;
         _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
@@ -1815,9 +1813,9 @@ static void test_error_messages(void) {
         const char *message = NULL;
         uint64_t record;
 
-        check_eq(uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, &e), -EBADMSG);
+        check_eq(uapi16_file_object_check_validity(root_of(reader), 0, &e), -EKEYREVOKED);
         message = uapi16_error_message(e);
-        check_str(message, "the manifest does not declare \"order\": \"codepoint\" in its root file object");
+        check_str(message, "the manifest is revoked");
         check(uapi16_error_message(e) == message);
         check(!uapi16_error_message(NULL));
         e = uapi16_error_free(e);
@@ -2524,7 +2522,7 @@ static void test_errors(void) {
                         check_eq(uapi16_manifest_report_features_dropped(report, &dropped), 0);
                         check_same_features(dropped, FEATURES(UAPI16_FEATURE_FLAG_HIDDEN));
                         check_eq(fields_omitted_of(report), 0);
-                        check_recorded(reader, FEATURES(DEFAULT_FEATURES));
+                        check_recorded(root_of(reader), FEATURES(DEFAULT_FEATURES));
                         check_eq(uapi16_manifest_report_features_dropped(NULL, &dropped), -EINVAL);
                         check_eq(uapi16_manifest_report_features_dropped(report, NULL), -EINVAL);
                 }
@@ -2549,7 +2547,7 @@ static void test_errors(void) {
                 uint32_t serial = 77;
                 int no_uuid, no_serial;
 
-                check_recorded(reader, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FS_UUID,
+                check_recorded(root_of(reader), FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FS_UUID,
                                                 UAPI16_FEATURE_FAT_SERIAL));
                 no_uuid = uapi16_file_object_fs_uuid(root, &uuid);
                 no_serial = uapi16_file_object_fat_serial(root, &serial);
@@ -2581,7 +2579,7 @@ static void test_errors(void) {
                         check_eq(fields_omitted_of(report), 0);
                         if (!unknown_uuid)
                                 check_eq(uapi16_features_add(&kept, UAPI16_FEATURE_FS_UUID), 0);
-                        check_recorded(available, kept);
+                        check_recorded(root_of(available), kept);
                 }
         }
         report = uapi16_manifest_report_free(report);
@@ -2603,7 +2601,7 @@ static void test_errors(void) {
                 uapi16_uuid_t uuid;
                 uint32_t serial = 77;
 
-                check_recorded(reader, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FS_UUID,
+                check_recorded(root_of(reader), FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FS_UUID,
                                                 UAPI16_FEATURE_FAT_SERIAL));
                 check_stated(root, features_none());
                 check_eq(uapi16_file_object_fs_uuid(root, &uuid), -ENODATA);
@@ -2898,7 +2896,7 @@ static int no_uuid_in_namespace(const char *target, uid_t uid, gid_t gid) {
         check_eq(files_of(report), 1);
         check_eq(fields_omitted_of(report), 0);
         reader = open_reader(fd);
-        check_recorded(reader, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FS_UUID));
+        check_recorded(root_of(reader), FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FS_UUID));
         check_eq(uapi16_file_object_fs_uuid(root_of(reader), &uuid), -ENODATA);
         return EXIT_SUCCESS;
 }
@@ -3005,7 +3003,7 @@ static void test_fat(void) {
         check_eq(write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e), 0);
         check_eq(fields_omitted_of(report), 0);
         reader = open_reader(fd);
-        check_recorded(reader, features);
+        check_recorded(root_of(reader), features);
         root = root_of(reader);
         check_eq(uapi16_file_object_fat_serial(root, &serial), 0);
         check_eq(uapi16_file_object_fs_uuid(root, &uuid), -ENODATA);
@@ -3029,7 +3027,7 @@ static void test_fat(void) {
         }
         check_eq(fields_omitted_of(report), 0);
         reader = open_reader(fd);
-        check_recorded(reader, FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_FS_UUID, UAPI16_FEATURE_FAT_SERIAL,
+        check_recorded(root_of(reader), FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_FS_UUID, UAPI16_FEATURE_FAT_SERIAL,
                                         UAPI16_FEATURE_FLAG_HIDDEN, UAPI16_FEATURE_FLAG_ARCHIVE));
         check_eq(uapi16_file_object_fat_serial(root_of(reader), &serial), 0);
         check_eq(uapi16_file_object_fs_uuid(root_of(reader), &uuid), -ENODATA);
@@ -3786,14 +3784,14 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_stated_features(p->file, &features), -EINVAL);
         check_eq(uapi16_file_object_set_features(p->root, &features), -EINVAL);
         check_eq(uapi16_file_object_features(p->root, &features), -EINVAL);
-        check_eq(uapi16_reader_features(p->reader, &features), -EINVAL);
+        check_eq(uapi16_file_object_features(p->reader_root, &features), -EINVAL);
         features.size = UINT64_MAX;
         check_eq(uapi16_manifest_options_set_features(p->o, &features), -E2BIG);
         check_eq(uapi16_file_object_retain_features(p->file, &features), -E2BIG);
         check_eq(uapi16_file_object_stated_features(p->file, &features), -E2BIG);
         check_eq(uapi16_file_object_set_features(p->root, &features), -E2BIG);
         check_eq(uapi16_file_object_features(p->root, &features), -E2BIG);
-        check_eq(uapi16_reader_features(p->reader, &features), -E2BIG);
+        check_eq(uapi16_file_object_features(p->reader_root, &features), -E2BIG);
         features.size = sizeof(features);
         check_eq(uapi16_file_object_set_order(p->root, 2), -EINVAL);
         check_eq(uapi16_file_object_order(p->root, NULL), -EINVAL);
@@ -3801,7 +3799,6 @@ static void check_child(const struct forked *p) {
         check_misuse(uapi16_reader_open(-1, NULL, NULL, &no_reader, &e), &e, EBADF);
         check_misuse(uapi16_reader_next(p->reader, NULL, &e), &e, EINVAL);
         check_misuse(uapi16_reader_next_signature(p->signing, NULL, &e), &e, EINVAL);
-        check_misuse(uapi16_reader_require_order(p->reader, UAPI16_ORDER_NONE, &e), &e, EINVAL);
         check_misuse(uapi16_writer_begin(-1, p->root, NULL, NULL, &no_records, &e), &e, EBADF);
         check_misuse(uapi16_writer_begin(fd, p->hello, NULL, NULL, &no_records, &e), &e, EINVAL);
         check_misuse(uapi16_writer_file(p->records, NULL, &e), &e, EINVAL);
@@ -3896,8 +3893,7 @@ static void check_child(const struct forked *p) {
         /* A reader reads nothing here, whatever comes next in its
          * manifest: a file object, a signature object, or a call that is
          * too early for one. */
-        check_misuse(uapi16_reader_require_order(p->reader, UAPI16_ORDER_CODEPOINT, &e), &e, ECHILD);
-        check_misuse(uapi16_reader_check_validity(p->reader, 0, &e), &e, ECHILD);
+        check_misuse(uapi16_file_object_check_validity(p->reader_root, 0, &e), &e, ECHILD);
         check_misuse(uapi16_reader_next(p->reader, &no_object, &e), &e, ECHILD);
         check_misuse(uapi16_reader_next(p->signing, &no_object, &e), &e, ECHILD);
         check_misuse(uapi16_reader_next_signature(p->signing, &no_signature, &e), &e, ECHILD);
@@ -4008,7 +4004,6 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_validity(p->file, &validity), -ECHILD);
         check_eq(uapi16_file_object_stated_features(p->file, &features), -ECHILD);
         check_eq(uapi16_file_object_retain_features(p->file, &features), -ECHILD);
-        check_eq(uapi16_reader_features(p->reader, &features), -ECHILD);
         check_eq(uapi16_file_object_features(p->root, &features), -ECHILD);
         check_eq(uapi16_file_object_features(p->reader_root, &features), -ECHILD);
         check_same_features(features, FEATURES(UAPI16_FEATURE_MTIME));
@@ -4089,7 +4084,6 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_contents_object_file(p->contents, &text), -ECHILD);
         check_eq(uapi16_contents_object_literal(p->contents, &value, &size), -ECHILD);
         check_eq(uapi16_reader_root(p->reader, &root), -ECHILD);
-        check_eq(uapi16_reader_order(p->reader, &order), -ECHILD);
         check_eq(uapi16_file_object_order(p->root, &order), -ECHILD);
         check_eq(uapi16_file_object_order(p->reader_root, &order), -ECHILD);
         check(!text && small == 77 && read_only == 77);
@@ -4097,8 +4091,6 @@ static void check_child(const struct forked *p) {
 
         /* What can't fail gives what the object has, as in the parent. */
         check(uapi16_file_object_has_stated_feature(p->file, UAPI16_FEATURE_MODE));
-        check(uapi16_reader_has_feature(p->reader, UAPI16_FEATURE_MODE));
-        check(!uapi16_reader_has_feature(p->reader, UAPI16_FEATURE_MTIME));
         check_eq(uapi16_name_compare("a/x", "a-b"), UAPI16_NAME_BEFORE);
         check_str(uapi16_feature_name(UAPI16_FEATURE_MODE), "mode");
         check_eq(uapi16_feature_from_name("mode"), UAPI16_FEATURE_MODE);
@@ -7896,7 +7888,7 @@ static void test_roots(void) {
         check_eq(uapi16_writer_finish(w, &e), 0);
         w = uapi16_writer_free(w);
         reader = open_reader(written);
-        check_recorded(reader, FEATURES_OF_TREES);
+        check_recorded(root_of(reader), FEATURES_OF_TREES);
         check_eq(order_of(root_of(reader)), UAPI16_ORDER_CODEPOINT);
         got = root_of(reader);
         check(got);
@@ -8107,7 +8099,7 @@ static void test_root_adds(void) {
          * flag the object said was cleared is one the manifest says by its
          * features, as it says the other flags. */
         reader = open_reader(listed);
-        check_recorded(reader, FEATURES_OF_TREES);
+        check_recorded(root_of(reader), FEATURES_OF_TREES);
         got = root_of(reader);
         check_str(name_of(got), "");
         check_eq(type_of(got), S_IFDIR);
@@ -8250,7 +8242,7 @@ static void test_root_adds(void) {
                         report = uapi16_manifest_report_free(report);
                         w = uapi16_manifest_writer_free(w);
                         reader = open_reader(bare_fd);
-                        check_recorded(reader, FEATURES(DEFAULT_FEATURES, of_the_root[i]));
+                        check_recorded(root_of(reader), FEATURES(DEFAULT_FEATURES, of_the_root[i]));
                         got = root_of(reader);
                         small = 77;
                         if (has_it <= 0) {
@@ -9092,9 +9084,8 @@ static void test_added_objects(void) {
         /* A reader reads back what the objects said. The root says
          * nothing, as no object was added for it. */
         reader = open_reader(fd);
-        check_recorded(reader, features);
+        check_recorded(root_of(reader), features);
         check_eq(order_of(root_of(reader)), UAPI16_ORDER_CODEPOINT);
-        check_eq(uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, &e), 0);
         check_stated(root_of(reader), features_none());
         {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *got = next_object(reader, "b-first");
@@ -9481,7 +9472,7 @@ static void test_records(void) {
         check_eq(lseek(written, 0, SEEK_SET), 0);
         check_eq(uapi16_reader_open(written, keep_piece, &taken, &reader, NULL), 0);
         read_root(reader);
-        check_recorded(reader, FEATURES(DEFAULT_FEATURES));
+        check_recorded(root_of(reader), FEATURES(DEFAULT_FEATURES));
         check_eq(order_of(root_of(reader)), UAPI16_ORDER_CODEPOINT);
         got = next_object(reader, "a");
         got = uapi16_file_object_free(got);
@@ -9594,7 +9585,7 @@ static void test_record_fields(void) {
         w = uapi16_writer_free(w);
 
         reader = open_reader(written);
-        check_recorded(reader, FEATURES_OF_TREES);
+        check_recorded(root_of(reader), FEATURES_OF_TREES);
         /* The root said nothing. The manifest says by its features that
          * it is not read-only, has no extended attributes and none of the
          * flags, which is none of its fields. */
@@ -9698,7 +9689,7 @@ static void test_copies(void) {
         /* The root of the reader begins the copy with what the manifest
          * records and its order. */
         reader = open_reader(original);
-        check_recorded(reader, features);
+        check_recorded(root_of(reader), features);
         check_eq(uapi16_writer_begin(copy, root_of(reader), NULL, NULL, &w, &e), 0);
         for (;;) {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
@@ -9810,20 +9801,14 @@ static void test_no_order(void) {
         w = uapi16_writer_free(w);
 
         /* The manifest declares no order: the root a reader hands out has
-         * none, and a caller that relies on the code point order is told
-         * that it can't. No order is none to require, of any manifest. The
-         * reader takes the file objects in the order they are in, and its
-         * root begins a copy of the same bytes. */
+         * none, which a caller that relies on the code point order finds
+         * there. The reader takes the file objects in the order they are
+         * in, and its root begins a copy of the same bytes. */
         text = read_all(unsorted, &text_size);
         check_manifest(text, text_size);
         check(!strstr(text, "\"order\""));
         reader = open_reader(unsorted);
         check_eq(order_of(root_of(reader)), UAPI16_ORDER_NONE);
-        r = uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, &e);
-        check_eq(uapi16_error_kind(e), UAPI16_ERROR_MANIFEST);
-        check_refused(r, &e, "noOrder", "", "order");
-        check_misuse(uapi16_reader_require_order(reader, UAPI16_ORDER_NONE, &e), &e, EINVAL);
-        check_eq(uapi16_reader_require_order(reader, UAPI16_ORDER_NONE, NULL), -EINVAL);
         check_eq(uapi16_writer_begin(copy, root_of(reader), NULL, NULL, &w, &e), 0);
         for (size_t i = 0; i < ELEMENTSOF(unordered_names); i++) {
                 check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
@@ -9880,8 +9865,6 @@ static void test_no_order(void) {
                 w = uapi16_writer_free(w);
                 reader = open_reader(sorted);
                 check_eq(order_of(root_of(reader)), UAPI16_ORDER_CODEPOINT);
-                check_eq(uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, &e), 0);
-                check_misuse(uapi16_reader_require_order(reader, UAPI16_ORDER_NONE, &e), &e, EINVAL);
                 for (size_t j = 0; j < ELEMENTSOF(ordered_names); j++) {
                         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
                         check_str(name_of(got), ordered_names[j]);
@@ -9938,7 +9921,6 @@ static void test_reading(void) {
         const uapi16_signature *mine;
         const uapi16_file_object *root = NULL;
         uapi16_features_t features = UAPI16_FEATURES_EMPTY;
-        uapi16_order_t order = 77;
         int r;
 
         /* A reader needs a descriptor and a place to go to. */
@@ -9962,12 +9944,7 @@ static void test_reading(void) {
         check_eq(uapi16_reader_open(plain, NULL, NULL, &reader, &e), 0);
         check(reader && !e);
         check_eq(uapi16_reader_root(reader, &root), -ENODATA);
-        check_eq(uapi16_reader_features(reader, &features), -ENODATA);
-        check_eq(uapi16_reader_order(reader, &order), -ENODATA);
-        check(!uapi16_reader_has_feature(reader, UAPI16_FEATURE_MODE));
-        check_eq(uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, NULL), -ENODATA);
-        check_eq(uapi16_reader_check_validity(reader, 0, NULL), -ENODATA);
-        check(!root && order == 77);
+        check(!root);
         check_misuse(uapi16_reader_next_signature(reader, &signature, &e), &e, EINVAL);
         check_misuse(uapi16_reader_next(NULL, &file, &e), &e, EINVAL);
         check_misuse(uapi16_reader_next(reader, NULL, &e), &e, EINVAL);
@@ -9977,8 +9954,9 @@ static void test_reading(void) {
         check(!file && !e);
         check_eq(uapi16_reader_root(reader, &root), 0);
         check_str(name_of(root), "");
-        check(uapi16_reader_has_feature(reader, UAPI16_FEATURE_MODE));
-        check_eq(uapi16_reader_check_validity(reader, 0, NULL), 0);
+        check_eq(uapi16_file_object_features(root, &features), 0);
+        check(uapi16_features_has(&features, UAPI16_FEATURE_MODE));
+        check_eq(uapi16_file_object_check_validity(root, 0, NULL), 0);
         check_misuse(uapi16_reader_next_signature(reader, &signature, &e), &e, EINVAL);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         check_str(name_of(file), "a");
@@ -10240,37 +10218,26 @@ static void test_manifests(void) {
          * records the default ones. Its root is the object with the empty
          * name, which says nothing here. */
         reader = open_reader(ordered);
-        check_recorded(reader, FEATURES(DEFAULT_FEATURES));
+        check_recorded(root_of(reader), FEATURES(DEFAULT_FEATURES));
         check_eq(order_of(root_of(reader)), UAPI16_ORDER_CODEPOINT);
-        check_eq(uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, &e), 0);
-        check_eq(uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, NULL), 0);
         check_str(name_of(root_of(reader)), "");
         check_eq(type_of(root_of(reader)), S_IFDIR);
         check_stated(root_of(reader), features_none());
-        /* An order that is none is no order to require. */
-        check_misuse(uapi16_reader_require_order(reader, UAPI16_ORDER_NONE, &e), &e, EINVAL);
-        check_misuse(uapi16_reader_require_order(reader, 2, &e), &e, EINVAL);
-        check_misuse(uapi16_reader_require_order(NULL, UAPI16_ORDER_CODEPOINT, &e), &e, EINVAL);
-        check_eq(uapi16_reader_require_order(reader, UINT64_MAX, NULL), -EINVAL);
         reader = uapi16_reader_free(reader);
 
-        /* No reader says nothing. */
+        /* No reader says nothing, and no root neither. */
         check_eq(uapi16_reader_root(NULL, &root), -EINVAL);
         check_recorded(NULL, features_none());
-        check_eq(uapi16_reader_order(NULL, &order), -EINVAL);
+        check_eq(uapi16_file_object_order(NULL, &order), -EINVAL);
         check(!root && order == 77);
 
-        /* A manifest that declares no order has none, and a caller that
-         * relies on one is told: the rule, and the root with its field and
-         * its record. Its file objects come in the order they are in. */
+        /* A manifest that declares no order has a root without one, where a
+         * caller that relies on one looks for it, unlike a new root. Its
+         * file objects come in the order they are in. */
         reader = open_reader(unordered);
-        check_eq(uapi16_reader_order(reader, &order), -ENODATA);
-        check_eq(uapi16_reader_order(reader, NULL), -EINVAL);
+        check_eq(uapi16_file_object_order(root_of(reader), &order), -ENODATA);
+        check_eq(uapi16_file_object_order(root_of(reader), NULL), -EINVAL);
         check_eq(order, 77);
-        r = uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, &e);
-        check_record(e, 0);
-        check_refused(r, &e, "noOrder", "", "order");
-        check_eq(uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, NULL), -EBADMSG);
         file = next_object(reader, "b");
         file = uapi16_file_object_free(file);
         file = next_object(reader, "a");
@@ -10305,7 +10272,7 @@ static void test_manifests(void) {
          * names of a field and of a rule are constants of the library: the
          * same string every time, also once the error is freed. */
         reader = open_reader(featured);
-        check_recorded(reader, FEATURES(UAPI16_FEATURE_SIZE, UAPI16_FEATURE_MTIME));
+        check_recorded(root_of(reader), FEATURES(UAPI16_FEATURE_SIZE, UAPI16_FEATURE_MTIME));
         check_eq(order_of(root_of(reader)), UAPI16_ORDER_NONE);
         file = next_object(reader, "a");
         check_eq(uapi16_file_object_mtime_nsec(file, &number), 0);
@@ -10483,18 +10450,14 @@ static void test_validity(void) {
         root = root_of(reader);
         /* An error about when a manifest may be used is about its root,
          * which is the empty string. */
-        r = uapi16_reader_check_validity(reader, 999, &e);
-        check_error(r, e, UAPI16_ERROR_NOT_YET_VALID, EKEYEXPIRED, "", 0);
-        e = uapi16_error_free(e);
         r = uapi16_file_object_check_validity(root, 999, &e);
         check_error(r, e, UAPI16_ERROR_NOT_YET_VALID, EKEYEXPIRED, "", 0);
+        check_str(uapi16_error_message(e), "the manifest is not valid yet");
         e = uapi16_error_free(e);
-        check_eq(uapi16_reader_check_validity(reader, 0, NULL), -EKEYEXPIRED);
-        check_eq(uapi16_reader_check_validity(reader, 1000, &e), 0);
-        check_eq(uapi16_reader_check_validity(reader, 1999, &e), 0);
+        check_eq(uapi16_file_object_check_validity(root, 0, NULL), -EKEYEXPIRED);
         check_eq(uapi16_file_object_check_validity(root, 1000, &e), 0);
         check_eq(uapi16_file_object_check_validity(root, 1999, &e), 0);
-        r = uapi16_reader_check_validity(reader, 2000, &e);
+        r = uapi16_file_object_check_validity(root, 2000, &e);
         check_error(r, e, UAPI16_ERROR_EXPIRED, EKEYEXPIRED, "", 0);
         e = uapi16_error_free(e);
         r = uapi16_file_object_check_validity(root, UINT64_MAX, &e);
@@ -10683,7 +10646,7 @@ static void test_validity(void) {
                 check_eq(uapi16_writer_finish(w, &e), 0);
                 w = uapi16_writer_free(w);
                 reader = open_reader(written);
-                check_eq(uapi16_reader_check_validity(reader, 999, NULL), -EKEYEXPIRED);
+                check_eq(uapi16_file_object_check_validity(root_of(reader), 999, NULL), -EKEYEXPIRED);
                 check_eq(uapi16_file_object_valid_since_usec(root_of(reader), &usec), 0);
                 check_eq(usec, 1000);
                 check_eq(uapi16_file_object_valid_until_usec(root_of(reader), &usec), 0);
@@ -10705,7 +10668,7 @@ static void test_validity(void) {
                 check_eq(uapi16_manifest_writer_finish(listing, NULL, &e), 0);
                 listing = uapi16_manifest_writer_free(listing);
                 reader = open_reader(listed);
-                check_eq(uapi16_reader_check_validity(reader, 999, NULL), -EKEYEXPIRED);
+                check_eq(uapi16_file_object_check_validity(root_of(reader), 999, NULL), -EKEYEXPIRED);
                 check_eq(uapi16_file_object_valid_since_usec(root_of(reader), &usec), 0);
                 check_eq(usec, 1000);
                 check_eq(uapi16_file_object_valid_until_usec(root_of(reader), &usec), 0);
@@ -10721,10 +10684,10 @@ static void test_validity(void) {
         /* A manifest that is revoked with everything in it, and one that
          * says nothing. */
         reader = open_reader(revoked);
-        r = uapi16_reader_check_validity(reader, 0, &e);
+        r = uapi16_file_object_check_validity(root_of(reader), 0, &e);
         check_error(r, e, UAPI16_ERROR_REVOKED, EKEYREVOKED, "", 0);
         e = uapi16_error_free(e);
-        check_eq(uapi16_reader_check_validity(reader, UINT64_MAX, NULL), -EKEYREVOKED);
+        check_eq(uapi16_file_object_check_validity(root_of(reader), UINT64_MAX, NULL), -EKEYREVOKED);
         check_eq(uapi16_file_object_check_validity(root_of(reader), 1500, NULL), -EKEYREVOKED);
         file = next_object(reader, "f");
         r = uapi16_file_object_check_validity(file, 1500, &e);
@@ -10734,10 +10697,10 @@ static void test_validity(void) {
         file = uapi16_file_object_free(file);
         reader = uapi16_reader_free(reader);
         reader = open_reader(always);
-        check_eq(uapi16_reader_check_validity(reader, 0, &e), 0);
-        check_eq(uapi16_reader_check_validity(reader, UINT64_MAX, &e), 0);
-        check_misuse(uapi16_reader_check_validity(NULL, 0, &e), &e, EINVAL);
-        check_eq(uapi16_reader_check_validity(NULL, 0, NULL), -EINVAL);
+        check_eq(uapi16_file_object_check_validity(root_of(reader), 0, &e), 0);
+        check_eq(uapi16_file_object_check_validity(root_of(reader), UINT64_MAX, &e), 0);
+        check_misuse(uapi16_file_object_check_validity(NULL, 0, &e), &e, EINVAL);
+        check_eq(uapi16_file_object_check_validity(NULL, 0, NULL), -EINVAL);
         check(!e);
 }
 
@@ -11650,7 +11613,8 @@ static void test_error_records(void) {
         _cleanup_(closep) int written = scratch_file(), listed = scratch_file();
         _cleanup_(closep) int no_manifest =
                 manifest_file(RS "{\"mediaType\":\"application/x-other\"}\n" TRAILER);
-        _cleanup_(closep) int unordered = manifest_file(ROOT_WITHOUT_ORDER TRAILER);
+        _cleanup_(closep) int sized_root = manifest_file(
+                RS "{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"size\":1}\n" TRAILER);
         _cleanup_(closep) int out_of_order =
                 manifest_file(ROOT FILE_OBJECT("b") FILE_OBJECT("c") FILE_OBJECT("a") TRAILER);
         _cleanup_(closep) int cut = manifest_file(ROOT FILE_OBJECT("a"));
@@ -11667,8 +11631,8 @@ static void test_error_records(void) {
         int r;
 
         /* The root is record 0: an error about a first record that is no
-         * root of a manifest, and one about a root that declares no order
-         * where a caller relies on one. */
+         * root of a manifest, and one about a root with a field that only
+         * another file object has. */
         check_eq(uapi16_reader_open(no_manifest, NULL, NULL, &none, &e), 0);
         check_eq(read_first(none, &e), -EBADMSG);
         none = uapi16_reader_free(none);
@@ -11676,13 +11640,14 @@ static void test_error_records(void) {
         check_eq(uapi16_error_record(e, &record), 0);
         check_eq(record, 0);
         e = uapi16_error_free(e);
-        reader = open_reader(unordered);
-        check_eq(uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, &e), -EBADMSG);
+        check_eq(uapi16_reader_open(sized_root, NULL, NULL, &none, &e), 0);
+        check_eq(read_first(none, &e), -EBADMSG);
+        none = uapi16_reader_free(none);
         record = 77;
         check_eq(uapi16_error_record(e, &record), 0);
         check_eq(record, 0);
+        check_str(uapi16_error_field(e), "size");
         e = uapi16_error_free(e);
-        reader = uapi16_reader_free(reader);
 
         /* A later record: the third file object of a manifest, which is
          * out of order, is record 3. A call without a place for the number
@@ -14536,7 +14501,7 @@ static void check_options(const uapi16_manifest_options *o, uapi16_features_t ex
         check_eq(uapi16_manifest_writer_open(o, fd, &w, NULL), 0);
         check_eq(uapi16_manifest_writer_finish(w, NULL, NULL), 0);
         reader = open_reader(fd);
-        check_recorded(reader, expected);
+        check_recorded(root_of(reader), expected);
 }
 
 /* A set that UAPI16_FEATURES_SET() makes outside a function, and one
@@ -14998,17 +14963,14 @@ static void test_feature_sets(void) {
         records = begin_records(root, fd);
         check_eq(uapi16_writer_finish(records, NULL), 0);
         reader = open_reader(fd);
-        check_recorded(reader, FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_SIZE, UAPI16_FEATURE_MTIME));
+        check_recorded(root_of(reader), FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_SIZE, UAPI16_FEATURE_MTIME));
         for (size_t i = 0; i < ELEMENTSOF(guards); i++) {
-                guarded_fill(guards[i], UINT64_MAX, UINT64_MAX, UINT64_MAX);
-                check_eq(uapi16_reader_features(reader, guarded_features(guards[i])), 0);
-                check_guarded(guards[i], mode | size | mtime, 0, 0);
                 guarded_fill(guards[i], UINT64_MAX, UINT64_MAX, UINT64_MAX);
                 check_eq(uapi16_file_object_features(root_of(reader), guarded_features(guards[i])), 0);
                 check_guarded(guards[i], mode | size | mtime, 0, 0);
         }
         check_ends(reader);
-        check_eq(uapi16_reader_features(reader, &taken), 0);
+        check_eq(uapi16_file_object_features(root_of(reader), &taken), 0);
         check_eq(uapi16_manifest_options_set_features(other, &taken), 0);
         check_options(other, FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_SIZE, UAPI16_FEATURE_MTIME));
         check_eq(uapi16_file_object_set_mode(file, 0644), 0);
@@ -15028,7 +14990,7 @@ static void test_feature_sets(void) {
                 check_guarded(fixed[i], known.words[0], 0, 0);
                 check_eq(uapi16_file_object_stated_features(file, s), 0);
                 check_guarded(fixed[i], mode, 0, 0);
-                check_eq(uapi16_reader_features(reader, s), 0);
+                check_eq(uapi16_file_object_features(root_of(reader), s), 0);
                 check_guarded(fixed[i], mode | size | mtime, 0, 0);
                 check_eq(uapi16_features_add(s, UAPI16_FEATURE_SHA256), 0);
                 check_eq(uapi16_features_remove(s, UAPI16_FEATURE_MODE), 0);
@@ -15039,14 +15001,15 @@ static void test_feature_sets(void) {
                 check_guarded(fixed[i], 0, 0, 0);
         }
 
-        /* No reader and no object have no features to store, and neither
-         * stores them nowhere. */
+        /* No object has no features to store, and none stores them
+         * nowhere. */
         check_recorded(NULL, features_none());
         check_stated(NULL, features_none());
-        check_eq(uapi16_reader_features(reader, NULL), -EINVAL);
+        check_eq(uapi16_file_object_features(root_of(reader), NULL), -EINVAL);
         check_eq(uapi16_file_object_stated_features(file, NULL), -EINVAL);
+        check_eq(uapi16_file_object_features(root_of(reader), &taken), 0);
         for (size_t i = 0; i < ELEMENTSOF(unknown); i++)
-                check(!uapi16_reader_has_feature(reader, unknown[i]));
+                check(!uapi16_features_has(&taken, unknown[i]));
 }
 
 /*
@@ -15169,7 +15132,7 @@ static void test_names_and_features(void) {
         check_eq(uapi16_manifest_writer_finish(w, NULL, NULL), 0);
         w = uapi16_manifest_writer_free(w);
         reader = open_reader(written);
-        check_eq(uapi16_reader_require_order(reader, UAPI16_ORDER_CODEPOINT, NULL), 0);
+        check_eq(order_of(root_of(reader)), UAPI16_ORDER_CODEPOINT);
         for (size_t i = 0; i < ELEMENTSOF(sorted); i++) {
                 uapi16_file_object *file = next_object(reader, sorted[i]);
 

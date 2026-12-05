@@ -534,7 +534,7 @@ mod tests {
     use crate::object::{DosFlags, FlagStates, InodeFlags};
     use crate::testing::{manifest, sequence, ROOT, SIGNATURE, TRAILER};
     use crate::testing::{read_whole, unordered_root, Whole, HELLO, PIECES};
-    use crate::{Features, InodeType, Order, Reader, Sha256};
+    use crate::{Features, InodeType, Order, Reader, RootObject, Sha256};
     use std::collections::BTreeMap;
 
     /// Reads `bytes` to the end and returns the names of the file objects
@@ -669,21 +669,14 @@ mod tests {
     }
 
     #[test]
-    fn requires_the_declared_order() {
-        // A consumer that relies on the order requires the manifest to
-        // declare it. File objects that are in it are not enough.
+    fn the_declared_order() {
+        // A consumer that relies on the order checks that the manifest
+        // declares it. File objects that are in it are not enough, and a
+        // root that declares none has none, unlike a new one.
         let sorted = manifest(&[r#"{"name":"a"}"#, r#"{"name":"b"}"#]);
         let root = read_whole(&sorted).unwrap().root;
-        assert_eq!(root.order, None);
-        let e = root.require_order(Order::CodePoint).unwrap_err();
-        assert_eq!(
-            (e.kind(), e.record_number(), e.field()),
-            (ErrorKind::Manifest(Problem::NoOrder), Some(0), Some(Field::Order))
-        );
-        assert_eq!(
-            e.to_string(),
-            r#"the manifest does not declare "order": "codepoint" in its root file object"#
-        );
+        assert_eq!(root.order(), None);
+        assert_eq!(RootObject::default().order(), Some(Order::CodePoint));
         // An order the specification does not have, or null, declares none.
         for order in [r#""later""#, r#""CodePoint""#, "null"] {
             let root = format!(
@@ -691,9 +684,7 @@ mod tests {
                 order
             );
             let bytes = sequence(&[&root, TRAILER]);
-            let root = read_whole(&bytes).unwrap().root;
-            let e = root.require_order(Order::CodePoint).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Manifest(Problem::NoOrder), "{}", order);
+            assert_eq!(read_whole(&bytes).unwrap().root.order(), None, "{}", order);
         }
         let declared = sequence(&[
             r#"{"mediaType":"application/vnd.uapi.16.manifest","order":"codepoint"}"#,
@@ -701,8 +692,7 @@ mod tests {
             TRAILER,
         ]);
         let root = read_whole(&declared).unwrap().root;
-        assert_eq!(root.order, Some(Order::CodePoint));
-        assert!(root.require_order(Order::CodePoint).is_ok());
+        assert_eq!(root.order(), Some(Order::CodePoint));
     }
 
     #[test]

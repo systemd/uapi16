@@ -50,8 +50,7 @@ pub(crate) const READ_SIZE: usize = 64 * 1024;
 /// names is an error, a name that comes again later only if the manifest
 /// declares an order in `order`. Then every name has to come after the one
 /// before it, and none can come twice. A consumer that relies on the order
-/// requires the manifest to declare it with
-/// [`RootObject::require_order`].
+/// checks that the manifest declares it, see [`RootObject::order`].
 ///
 /// So in a manifest that declares no order, the reader does not find a
 /// name that comes again later, and hands it out once more. The

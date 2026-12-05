@@ -127,8 +127,9 @@ after_includes = '''
  *
  * - After fork(), the child can't use the objects of its parent: a
  *   function that can fail fails with -ECHILD there, and one that can't,
- *   such as uapi16_reader_has_feature(), answers as in the parent. Reports
- *   and errors are the exception: the child reads them as the parent does.
+ *   such as uapi16_file_object_has_stated_feature(), answers as in the
+ *   parent. Reports and errors are the exception: the child reads them as
+ *   the parent does.
  *
  * - The library installs no signal handlers and changes no signal masks.
  *   A system call that a signal interrupts is made again. SIGPIPE behaves
@@ -181,9 +182,9 @@ after_includes = '''
  *   -E2BIG, a feature the library doesn't have fails with -EINVAL, and
  *   nothing changes.
  *
- * - Getters (default, known, the reader's and the object's) follow
- *   copy_struct_to_user() with the set's own size. They copy what fits,
- *   clear the rest of the set, drop what doesn't fit, and return 0.
+ * - Getters (default, known and the object's) follow copy_struct_to_user()
+ *   with the set's own size. They copy what fits, clear the rest of the
+ *   set, drop what doesn't fit, and return 0.
  *
  * - A struct that only the library fills, uapi16_source_t, carries no size.
  *   The caller passes sizeof() of it to the call, as clone3() and openat2()

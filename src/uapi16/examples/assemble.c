@@ -400,7 +400,10 @@ int main(int argc, char *argv[]) {
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *error = NULL;
+        /* The root belongs to the reader. */
+        const uapi16_file_object *root = NULL;
         struct assembly a = { .refused = UAPI16_REFUSED_NONE };
+        uapi16_order_t order;
         struct timespec ts;
         uint64_t now;
         int r;
@@ -435,14 +438,18 @@ int main(int argc, char *argv[]) {
                 fprintf(stderr, "the manifest does not start with its root\n");
                 return 1;
         }
-        /* Two checks are the caller's. The loop below relies on the order,
-         * so the manifest has to declare it. And the manifest may be used
-         * now. */
+        /* Two checks are the caller's, and the root answers both. The loop
+         * below relies on the order, so the manifest has to declare it. And
+         * the manifest may be used now. */
         if (r >= 0)
-                r = uapi16_reader_require_order(
-                                reader, UAPI16_ORDER_CODEPOINT, &error);
+                r = uapi16_reader_root(reader, &root);
+        if (r >= 0 && (uapi16_file_object_order(root, &order) < 0 ||
+                       order != UAPI16_ORDER_CODEPOINT)) {
+                fprintf(stderr, "the manifest declares no code point order\n");
+                return 1;
+        }
         if (r >= 0)
-                r = uapi16_reader_check_validity(reader, now, &error);
+                r = uapi16_file_object_check_validity(root, now, &error);
 
         /* One file object serves the whole loop, as the buffer of getline()
          * does: the first call makes it, and every later call clears it and

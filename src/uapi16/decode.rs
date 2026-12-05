@@ -4030,16 +4030,10 @@ mod tests {
         }
         // Every problem a manifest can have is among them, but those of
         // bytes that are not UTF-8, that come before the first record
-        // separator or that make a record too large, and the one of an
-        // order a consumer requires, which error.rs's problem_names test
-        // pins. A NUL byte in a record is a NUL character in the string a
-        // vector gives the record in.
-        let elsewhere = [
-            Problem::NotUtf8,
-            Problem::NoRecordSeparator,
-            Problem::RecordTooLarge,
-            Problem::NoOrder,
-        ];
+        // separator or that make a record too large, which error.rs's
+        // problem_names test pins. A NUL byte in a record is a NUL
+        // character in the string a vector gives the record in.
+        let elsewhere = [Problem::NotUtf8, Problem::NoRecordSeparator, Problem::RecordTooLarge];
         for problem in Problem::ALL
             .iter()
             .copied()

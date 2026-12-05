@@ -94,7 +94,7 @@
 //! [`ManifestOptions::open`].
 //!
 //! Two checks are up to the caller: whether a manifest declares the order
-//! of its file objects, [`RootObject::require_order`], and whether an
+//! of its file objects, [`RootObject::order`], and whether an
 //! object may be used at a given time, [`RootObject::check_validity`] and
 //! [`FileObject::check_validity`]. The window of a directory carries over
 //! to everything in it, as the specification has it, and so does a

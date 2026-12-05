@@ -1203,7 +1203,7 @@ mod tests {
             }
         );
         let whole = read_whole(text.as_bytes()).unwrap();
-        whole.root.require_order(Order::CodePoint).unwrap();
+        assert_eq!(whole.root.order(), Some(Order::CodePoint));
         assert_eq!(whole.objects.len(), 12);
         for seed in 0..300 {
             let order = shuffled(adds.len(), seed);
@@ -1263,7 +1263,7 @@ mod tests {
         // A reader takes it, and the tokens count up in its order: 1 to
         // 400, each on two names.
         let whole = read_whole(sorted.as_bytes()).unwrap();
-        whole.root.require_order(Order::CodePoint).unwrap();
+        assert_eq!(whole.root.order(), Some(Order::CodePoint));
         let tokens: Vec<u64> = whole
             .objects
             .iter()
@@ -1538,7 +1538,7 @@ mod tests {
             let memory = if seed % 2 == 0 { Memory::Little } else { Memory::All };
             let (text, _) = manifest(Features::DEFAULT, &shuffled, memory).unwrap();
             let whole = read_whole(text.as_bytes()).unwrap();
-            whole.root.require_order(Order::CodePoint).unwrap();
+            assert_eq!(whole.root.order(), Some(Order::CodePoint));
             let listed: Vec<&str> = whole.objects.iter().map(|object| object.name().as_str()).collect();
             assert_eq!(listed, names);
         }

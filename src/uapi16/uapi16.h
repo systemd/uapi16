@@ -97,8 +97,9 @@
  *
  * - After fork(), the child can't use the objects of its parent: a
  *   function that can fail fails with -ECHILD there, and one that can't,
- *   such as uapi16_reader_has_feature(), answers as in the parent. Reports
- *   and errors are the exception: the child reads them as the parent does.
+ *   such as uapi16_file_object_has_stated_feature(), answers as in the
+ *   parent. Reports and errors are the exception: the child reads them as
+ *   the parent does.
  *
  * - The library installs no signal handlers and changes no signal masks.
  *   A system call that a signal interrupts is made again. SIGPIPE behaves
@@ -151,9 +152,9 @@
  *   -E2BIG, a feature the library doesn't have fails with -EINVAL, and
  *   nothing changes.
  *
- * - Getters (default, known, the reader's and the object's) follow
- *   copy_struct_to_user() with the set's own size. They copy what fits,
- *   clear the rest of the set, drop what doesn't fit, and return 0.
+ * - Getters (default, known and the object's) follow copy_struct_to_user()
+ *   with the set's own size. They copy what fits, clear the rest of the
+ *   set, drop what doesn't fit, and return 0.
  *
  * - A struct that only the library fills, uapi16_source_t, carries no size.
  *   The caller passes sizeof() of it to the call, as clone3() and openat2()
@@ -862,8 +863,7 @@ enum uapi16_read_t
         UAPI16_READ_SIGNATURE = 3,
         /**
          * The root was read and checked. uapi16_reader_next() returns this
-         * first, once, and the root and the calls that answer from it, such as
-         * uapi16_reader_features(), have it from now on.
+         * first, once, and uapi16_reader_root() has the root from now on.
          */
         UAPI16_READ_ROOT = 4,
 };
@@ -2262,53 +2262,6 @@ int uapi16_reader_root(const uapi16_reader *reader,
                        const uapi16_file_object **ret_root);
 
 /**
- * Whether the manifest records the feature `feature`. A manifest that lists
- * no features records the default features. false for a number that is no
- * feature, for NULL, and before uapi16_reader_next() returned
- * UAPI16_READ_ROOT.
- */
-bool uapi16_reader_has_feature(const uapi16_reader *reader, uapi16_feature_t feature);
-
-/**
- * Stores the features the manifest records in `ret_features`. -ENODATA
- * before uapi16_reader_next() returned UAPI16_READ_ROOT.
- */
-UAPI16_NODISCARD
-int uapi16_reader_features(const uapi16_reader *reader,
-                           uapi16_features_t *ret_features);
-
-/**
- * Stores the order the manifest declares in `ret_order`. -ENODATA where it
- * declares none, and before uapi16_reader_next() returned UAPI16_READ_ROOT.
- */
-UAPI16_NODISCARD int uapi16_reader_order(const uapi16_reader *reader, uapi16_order_t *ret_order);
-
-/**
- * Requires the manifest to declare the order `order`, as a caller does
- * that relies on it. A manifest that does not fails with
- * UAPI16_ERROR_MANIFEST, even if its file objects are in that order. The
- * reader checks the file objects against the order the manifest declares
- * while it reads them. UAPI16_ORDER_NONE is no order to require, and fails
- * with -EINVAL. -ENODATA before uapi16_reader_next() returned
- * UAPI16_READ_ROOT, which is where a caller requires the order.
- */
-UAPI16_NODISCARD
-int uapi16_reader_require_order(const uapi16_reader *reader,
-                                uapi16_order_t order,
-                                uapi16_error **reterr_error);
-
-/**
- * Checks that the manifest may be used at the time `now_usec`, in
- * microseconds since 1970: that its root is not revoked and that the time
- * is inside its validity window. -ENODATA before uapi16_reader_next()
- * returned UAPI16_READ_ROOT.
- */
-UAPI16_NODISCARD
-int uapi16_reader_check_validity(const uapi16_reader *reader,
-                                 uint64_t now_usec,
-                                 uapi16_error **reterr_error);
-
-/**
  * Reads on, and returns what it read as a uapi16_read_t, or a negative
  * errno:
  *
@@ -2343,9 +2296,10 @@ int uapi16_reader_check_validity(const uapi16_reader *reader,
  * name that comes again later, and hands it out once more. The
  * specification says a consumer should refuse a name that comes twice: a
  * caller that builds a tree from the file objects finds such a name
- * itself, or requires an order with uapi16_reader_require_order(). Where a
- * directory comes again so, its later record gives the window of validity
- * that the entries that follow it inherit.
+ * itself, or refuses a manifest whose root declares no order, see
+ * uapi16_file_object_order(). Where a directory comes again so, its later
+ * record gives the window of validity that the entries that follow it
+ * inherit.
  */
 UAPI16_NODISCARD
 int uapi16_reader_next(uapi16_reader *reader,
@@ -3732,7 +3686,7 @@ UAPI16_NODISCARD int uapi16_error_record(const uapi16_error *error, uint64_t *re
  * The names are "notJson", "duplicateKey", "invalidString", "notObject",
  * "notUtf8", "nulByte", "recordSeparator", "recordTooLarge", "empty",
  * "noTrailer", "dataAfterTrailer", "fileAfterSignature", "mediaType",
- * "firstHasName", "firstNotDirectory", "noOrder", "noName", "invalidName",
+ * "firstHasName", "firstNotDirectory", "noName", "invalidName",
  * "duplicateName", "misplaced", "outOfOrder", "unlistedFeature",
  * "noTarget", "unknownType", "fieldType", "fieldRange",
  * "fieldNotPermitted", "contradiction", "contents", "signature" and
