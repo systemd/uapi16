@@ -2847,7 +2847,9 @@ mod tests {
             contents
         };
         let mut headers = ContentsObject::new(ContentsSource::Implied);
-        headers.set_http_headers(vec![("A".to_string(), "b".to_string())]);
+        headers
+            .set_http_headers(vec![("A".to_string(), "b".to_string())])
+            .unwrap();
         headers.set_original_size(Some(0));
         headers.set_offset(1);
         let mut encoded = ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()));

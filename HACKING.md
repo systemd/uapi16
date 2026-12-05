@@ -78,9 +78,11 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   one that takes an object over. uapi16_file_object_add_contents()
   leaves NULL where the contents object was, so a second call with the
   same place fails with -EINVAL and adds nothing.
-  FileObject::add_contents() can come again only with a clone, which it
-  adds. The other add calls replace what has the same name, and stay
-  idempotent: uapi16_contents_object_add_http_header(),
+  uapi16_file_object_set_contents() leaves NULL in each of its places,
+  so a second call with the same places fails with -EINVAL and changes
+  nothing. FileObject::add_contents() can come again only with a clone,
+  which it adds. The other add calls replace what has the same name, and
+  stay idempotent: uapi16_contents_object_add_http_header(),
   uapi16_file_object_add_user_xattr(), uapi16_features_add() and
   uapi16_manifest_writer_add_object(). uapi16_manifest_writer_add_tree()
   is the other exception: a writer takes one walk, and a second one fails
@@ -109,9 +111,11 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   stores nothing. A few getters store the value of an object without the
   field instead: uapi16_file_object_inode_flags(), dos_attributes() and
   gpt_named_flags() store 0 in both `stated` and `set`,
-  valid_since_usec() stores 0 and validity() UAPI16_VALIDITY_GOOD. A
-  string of an error is the other exception: its getter can't fail and
-  returns it, or NULL where the error has none, as uapi16_error_path() and
+  valid_since_usec() stores 0 and validity() UAPI16_VALIDITY_GOOD, and
+  the counts uapi16_file_object_contents() and
+  uapi16_contents_object_http_headers() store 0. A string of an error is
+  the other exception: its getter can't fail and returns it, or NULL
+  where the error has none, as uapi16_error_path() and
   uapi16_error_message() do.
 - Strings and bytes that come out belong to the object. They live until
   their field is set again or the object is freed.

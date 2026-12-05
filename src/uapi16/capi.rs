@@ -24,7 +24,10 @@
 //! - An object that a caller hands over, the `contents` of
 //!   uapi16_file_object_add_contents(), is NULL, or valid for the read and
 //!   the write of a pointer, and that pointer is NULL or an object, as
-//!   above. The caller uses the object no more once a call took it.
+//!   above. The `contents` of uapi16_file_object_set_contents(), which
+//!   hands over `n_contents` objects at once, is the same with `n_contents`
+//!   pointers in a row, unless that count is 0 or more than anything in
+//!   memory holds. The caller uses an object no more once a call took it.
 //! - A set of features is NULL, or aligned as a uint64_t and valid for the
 //!   read of its size, which is its first 8 bytes. Where that is a size a
 //!   set can have, the set is valid for the read of as many bytes, and for
@@ -49,14 +52,15 @@
 //! a `reterr_error` that points to anything but NULL, a descriptor that is
 //! negative, the size of a set or of a source, a flag, a bit or a number
 //! that nothing here knows, a name of a file object that is not UTF-8 or
-//! that is none for another reason, and a name of a new file that names
-//! none. One number is not held to what the library knows:
-//! uapi16_features_add() and uapi16_features_remove() take any number that
-//! the set of the caller has room for, and a call that takes the set checks
-//! its features. The pointers are turned into references, borrowed
-//! descriptors, strings and slices where a function begins, a string and
-//! bytes where a call reads them, in [`Descriptor`], [`Text`], [`Bytes`],
-//! [`Place`], [`Refill`], [`Handover`], [`ErrorPlace`] and [`Object`], and
+//! that is none for another reason, a name of a new file that names none,
+//! and an object that is handed over twice at once. One number is not held
+//! to what the library knows: uapi16_features_add() and
+//! uapi16_features_remove() take any number that the set of the caller has
+//! room for, and a call that takes the set checks its features. The
+//! pointers are turned into references, borrowed descriptors, strings and
+//! slices where a function begins, a string and bytes where a call reads
+//! them, in [`Descriptor`], [`Text`], [`Bytes`], [`Place`], [`Refill`],
+//! [`Handover`], [`Handovers`], [`ErrorPlace`] and [`Object`], and
 //! everything after that is safe code. The exceptions are [`Lent`], which
 //! holds a descriptor that a caller lends to an object, [`SetWords`],
 //! [`SetWordsMut`] and [`SourcePlace`], which read and write a set of
@@ -76,7 +80,7 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -855,8 +859,9 @@ struct uapi16_xattr_t {
 }
 
 /// A header field of the HTTP requests for the data at the URL of a
-/// contents object, as uapi16_contents_object_http_header() hands it out.
-/// The strings belong to the contents object. A value can carry a
+/// contents object, as uapi16_contents_object_http_header() hands it out
+/// and uapi16_contents_object_set_http_headers() takes it. The strings that
+/// a contents object hands out belong to it. A value can carry a
 /// credential, so the library overwrites the copies an object keeps with
 /// zeroes before it frees them. Copies elsewhere are not overwritten:
 /// those of the caller, those in the buffers a reader reads a manifest
@@ -2316,6 +2321,73 @@ impl<'a, T: Object> Handover<'a, T> {
     }
 }
 
+/// Where a caller holds objects that it hands over to a call all at once,
+/// as uapi16_file_object_set_contents() takes contents objects: places in a
+/// row, as many as the caller says. Every place holds an object, and no
+/// object is in two of them. A call that takes the objects sets every place
+/// to NULL. One that fails leaves all of them alone, so the objects stay
+/// the caller's.
+#[derive(Debug)]
+struct Handovers<'a, T: Object>(&'a mut [*mut T]);
+
+impl<'a, T: Object> Handovers<'a, T> {
+    /// The `count` places at `places` of a caller. NULL and a count of 0
+    /// are no places. None for a count that nothing in memory has, for a
+    /// place that holds NULL and for an object in two places.
+    ///
+    /// # Safety
+    ///
+    /// `places` is NULL, or valid for the read and the write of `count`
+    /// pointers for `'a`, unless `count` is 0 or more than anything in
+    /// memory holds. Each pointer is NULL, or came from
+    /// [`Object::into_raw`] and was not freed since. Nothing else uses the
+    /// places or the objects for `'a`, and the caller uses none of the
+    /// objects once a call took them.
+    unsafe fn new(places: *mut *mut T, count: usize) -> Option<Handovers<'a, T>> {
+        if places.is_null() || count == 0 {
+            return Some(Handovers(&mut []));
+        }
+        let size = count.checked_mul(size_of::<*mut T>());
+        if size.is_none_or(|size| isize::try_from(size).is_err()) {
+            return None;
+        }
+        // SAFETY: `places` is not NULL and the count fits in memory, so the
+        // pointer is valid for the read and the write of `count` pointers
+        // for `'a`, which nothing else uses then, as the caller says.
+        let places = unsafe { slice::from_raw_parts_mut(places, count) };
+        let mut objects = BTreeSet::new();
+        for &object in places.iter() {
+            if object.is_null() || !objects.insert(object) {
+                return None;
+            }
+        }
+        Some(Handovers(places))
+    }
+
+    /// The objects, in the order of their places.
+    fn objects(&self) -> impl Iterator<Item = &T> {
+        // SAFETY: every place holds an object that is not NULL, as new()
+        // found, which was not freed and which nothing else uses for `'a`,
+        // as whoever made this said.
+        self.0.iter().map(|&object| unsafe { &*object })
+    }
+
+    /// Takes the objects, in the order of their places, and sets every
+    /// place of the caller to NULL.
+    fn take(self) -> Vec<T> {
+        let places = self.0.iter_mut();
+        let taken = places.map(|place| {
+            let object = mem::replace(place, ptr::null_mut());
+            // SAFETY: the pointer is not NULL, as new() found, so it came
+            // from Box::into_raw() and was not freed, and nothing else uses
+            // it, as whoever made this said. No other place holds it, and
+            // the caller has it no longer: its place holds NULL now.
+            *unsafe { Box::from_raw(object) }
+        });
+        taken.collect()
+    }
+}
+
 /// Bytes as a caller passes them: a pointer and how many there are. They
 /// stay the caller's pointer until a call reads them, as a string does, see
 /// [`Text`]: they can be bytes of the object that the call changes.
@@ -2421,6 +2493,71 @@ impl<'a> Xattrs<'a> {
             }
         }
         Ok(Some(xattrs))
+    }
+}
+
+/// Header fields as a caller passes them: a pointer to the first and how
+/// many there are. Their names and values stay the caller's pointers until
+/// a call reads them, as a string does, see [`Text`]: they can be those of
+/// the object that the call changes.
+#[derive(Clone, Copy, Debug)]
+struct HttpHeaders<'a>(
+    *const uapi16_http_header_t,
+    usize,
+    PhantomData<&'a [uapi16_http_header_t]>,
+);
+
+impl<'a> HttpHeaders<'a> {
+    /// The `count` header fields at `headers` of a caller.
+    ///
+    /// # Safety
+    ///
+    /// `headers` is NULL, or valid for the read of `count` header fields
+    /// unless `count` is 0 or more than anything in memory holds. The name
+    /// and the value of each are as [`Text::new`] takes them. None of it
+    /// changes for `'a`, but for the call itself, which can free names and
+    /// values once it copied them.
+    unsafe fn new(headers: *const uapi16_http_header_t, count: usize) -> HttpHeaders<'a> {
+        HttpHeaders(headers, count, PhantomData)
+    }
+
+    /// The header fields, in their order, or none for NULL, whatever the
+    /// count is. A field that uapi16_contents_object_add_http_header()
+    /// would not take, a name that comes twice, whatever its case, and a
+    /// count that nothing in memory has fail with -EINVAL. Nothing is
+    /// copied: the strings are those of the caller, which a call copies
+    /// before it changes anything.
+    fn checked(self) -> Result<Vec<(&'a str, &'a str)>, uapi16_error> {
+        let HttpHeaders(first, count, _) = self;
+        if first.is_null() {
+            return Ok(Vec::new());
+        }
+        let size = count.checked_mul(size_of::<uapi16_http_header_t>());
+        if size.is_none_or(|size| isize::try_from(size).is_err()) {
+            return Err(uapi16_error::misuse());
+        }
+        let utf8 = |text: Text<'a>| -> Result<&'a str, uapi16_error> {
+            text.get()?.to_str().map_err(|_| uapi16_error::misuse())
+        };
+        let mut headers = Vec::new();
+        for index in 0..count {
+            // SAFETY: the pointer is not NULL and the count fits in memory,
+            // so the pointer is valid for the read of `count` header fields,
+            // as whoever made this said, and `index` is below that.
+            let header = unsafe { first.add(index).read() };
+            // SAFETY: the name and the value are as Text::new() takes them,
+            // as whoever made this said, and they are read before the call
+            // changes anything.
+            let (name, value) = unsafe { (Text::new(header.name), Text::new(header.value)) };
+            let (name, value) = (utf8(name)?, utf8(value)?);
+            headers.push((name, value));
+        }
+        // As ContentsObject::set_http_headers() finds a name that comes
+        // twice, before the call looks at its process.
+        if ContentsObject::name_given_twice(headers.iter().map(|&(name, _)| name)).is_some() {
+            return Err(uapi16_error::misuse());
+        }
+        Ok(headers)
     }
 }
 
@@ -4109,10 +4246,21 @@ impl uapi16_file_object {
         self.file()?.symlink_target().ok_or_else(uapi16_error::absent)
     }
 
-    /// What uapi16_file_object_set_contents() does: takes the contents
-    /// objects away.
-    fn set_contents(&mut self) -> Result<(), uapi16_error> {
-        self.file_mut()?.set_contents(Vec::new());
+    /// What uapi16_file_object_set_contents() does: the contents objects
+    /// the caller hands over take the place of those the object has, in
+    /// their order, and no places take them all away. What a call is given
+    /// is checked first, then the process of the object and those of the
+    /// contents objects, and the contents objects are taken only then.
+    fn set_contents(&mut self, contents: Handovers<'_, uapi16_contents_object>) -> Result<(), uapi16_error> {
+        self.process.check()?;
+        for given in contents.objects() {
+            given.process.check()?;
+        }
+        let taken = contents.take().into_iter().map(|taken| {
+            let uapi16_contents_object { contents, .. } = taken;
+            contents
+        });
+        self.object.set_contents(taken.collect());
         self.texts.sources.reset();
         Ok(())
     }
@@ -4642,9 +4790,21 @@ impl uapi16_contents_object {
         Texts::stored(&self.texts.encoding, self.contents()?.encoding())
     }
 
-    /// What uapi16_contents_object_set_http_headers() does.
-    fn set_http_headers(&mut self) -> Result<(), uapi16_error> {
-        self.contents_mut()?.set_http_headers(Vec::new());
+    /// What uapi16_contents_object_set_http_headers() does: the object has
+    /// the header fields `headers` in place of those it had, and none for
+    /// NULL. What the call is given is checked first, then the process, and
+    /// the names and the values are copied only after both, and before
+    /// anything changes, as they can be the object's own: a call that fails
+    /// leaves no copy of a value behind.
+    fn set_http_headers(&mut self, headers: HttpHeaders<'_>) -> Result<(), uapi16_error> {
+        let headers = headers.checked()?;
+        let contents = self.contents_mut()?;
+        let headers = headers
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value.to_owned()));
+        contents.set_http_headers(headers.collect())?;
+        // The strings that were handed out are those of the fields it had.
+        // The next call that hands one out makes them anew.
         self.texts.http_headers.reset();
         Ok(())
     }
@@ -7449,18 +7609,39 @@ extern "C" fn uapi16_refused_name(refused: RefusedNumber) -> *const c_char {
     uapi16_refused_t::name_of(refused).as_ptr()
 }
 
-/// Takes all the contents objects of `object` away, as
-/// uapi16_contents_object_set_http_headers() takes all header fields away.
-/// A regular file then has its data in the file of its own name next to
-/// the manifest again, as the specification implies. What a reader filled
-/// in from them goes with them. uapi16_file_object_add_contents() adds
-/// contents objects, one at a time.
+/// Sets the contents objects of `object` to the `n_contents` at `contents`,
+/// in their order, in place of those it has, and takes them: the file
+/// object frees them, and each pointer at `contents` is NULL after the
+/// call, as the set_contents() of the Rust API moves what it is given. NULL
+/// takes all contents objects away, whatever `n_contents` is, and so does
+/// an `n_contents` of 0: a regular file then has its data in the file of its
+/// own name next to the manifest again, as the specification implies. NULL
+/// in place of a contents object and a contents object that comes twice
+/// fail with -EINVAL, and a contents object of another process with
+/// -ECHILD. Where the call fails, nothing changes, and the caller keeps
+/// every contents object. What a reader filled in from the contents objects
+/// the object had goes with them, and what follows from the new ones is
+/// filled in as uapi16_file_object_add_contents() fills it in. A writer
+/// takes UAPI16_CONTENTS_MAX of them at most.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_set_contents(object: *mut uapi16_file_object) -> c_int {
+unsafe extern "C" fn uapi16_file_object_set_contents(
+    object: *mut uapi16_file_object,
+    contents: *mut *mut uapi16_contents_object,
+    n_contents: usize,
+) -> c_int {
+    // SAFETY: by the rules of the caller `contents` is NULL, or valid for
+    // the read and the write of `n_contents` pointers, each of which is NULL
+    // or an object that nothing else uses during the call, and that the
+    // caller uses no more once the call took it.
+    let contents = unsafe { Handovers::new(contents, n_contents) };
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, uapi16_file_object::set_contents) }
+    unsafe {
+        uapi16_file_object::change(object, |object| {
+            object.set_contents(contents.ok_or_else(uapi16_error::misuse)?)
+        })
+    }
 }
 
 /// Adds the contents object `*contents` after the contents objects of
@@ -8414,15 +8595,31 @@ unsafe extern "C" fn uapi16_contents_object_offset(
     unsafe { uapi16_contents_object::read(contents, ret_offset, |object| Ok(object.contents()?.offset())) }
 }
 
-/// Takes the header fields of the HTTP requests for the data away: the
-/// requests have none, until uapi16_contents_object_add_http_header() adds
-/// one.
+/// Sets the header fields of the HTTP requests for the data to the
+/// `n_headers` at `headers`, in their order, in place of those the object
+/// has. NULL takes them all away, whatever `n_headers` is, and so does an
+/// `n_headers` of 0: the requests have none then. Each field is checked as
+/// uapi16_contents_object_add_http_header() checks its arguments, and a
+/// name that comes twice, whatever its case, fails with -EINVAL. A call
+/// that fails changes nothing. The object keeps a copy of every name and
+/// value, and they can be those it handed out. A value can carry a
+/// credential, so the object overwrites the values it replaces with
+/// zeroes, and so it does with every value it frees.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_contents_object_set_http_headers(contents: *mut uapi16_contents_object) -> c_int {
+unsafe extern "C" fn uapi16_contents_object_set_http_headers(
+    contents: *mut uapi16_contents_object,
+    headers: *const uapi16_http_header_t,
+    n_headers: usize,
+) -> c_int {
+    // SAFETY: by the rules of the caller `headers` is NULL or valid for the
+    // read of `n_headers` header fields, whose names and values are
+    // strings, and none of it changes during the call, but for what the
+    // call frees itself.
+    let headers = unsafe { HttpHeaders::new(headers, n_headers) };
     // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_contents_object::change(contents, uapi16_contents_object::set_http_headers) }
+    unsafe { uapi16_contents_object::change(contents, |object| object.set_http_headers(headers)) }
 }
 
 /// Adds the header field `name` with the value `value` to the HTTP requests
@@ -9062,6 +9259,24 @@ mod tests {
         }
     }
 
+    /// The header fields `headers` as a caller in C passes them.
+    fn headers(headers: &[uapi16_http_header_t]) -> HttpHeaders<'_> {
+        // SAFETY: the header fields stay as they are for as long as they are
+        // borrowed, and so do the names and values of those http_header()
+        // makes, and of those an object hands out, which a test passes
+        // before it changes the object.
+        unsafe { HttpHeaders::new(headers.as_ptr(), headers.len()) }
+    }
+
+    /// The header field `name` with the value `value`, as a caller in C
+    /// makes it.
+    fn http_header(name: &'static CStr, value: &'static CStr) -> uapi16_http_header_t {
+        uapi16_http_header_t {
+            name: name.as_ptr(),
+            value: value.as_ptr(),
+        }
+    }
+
     /// What the getter `get` of C stores for the object `o` points to, or
     /// the errno it fails with.
     ///
@@ -9151,6 +9366,33 @@ mod tests {
             // SAFETY: a call that fails leaves the object where it was,
             // so `held` still holds it, and nothing else has it.
             Err(e) => Err(Box::new((e, *unsafe { Box::from_raw(held) }))),
+        }
+    }
+
+    /// Hands the contents objects `contents` over to `o` at once, in place
+    /// of those it has, as a caller in C does with
+    /// uapi16_file_object_set_contents(). Where the call fails, it gives
+    /// them back with the error, in their order.
+    fn hand_over_all(
+        o: &mut uapi16_file_object,
+        contents: Vec<uapi16_contents_object>,
+    ) -> Result<(), Box<(uapi16_error, Vec<uapi16_contents_object>)>> {
+        let mut held: Vec<_> = contents.into_iter().map(Object::into_raw).collect();
+        // SAFETY: `held` is a local that holds objects nothing else has,
+        // each once, and none of them is used after the call took them.
+        let handed = unsafe { Handovers::new(held.as_mut_ptr(), held.len()) }.unwrap();
+        match o.set_contents(handed) {
+            Ok(()) => {
+                assert!(held.iter().all(|c| c.is_null()));
+                Ok(())
+            }
+            Err(e) => {
+                // SAFETY: a call that fails leaves the objects where they
+                // were, so `held` still holds them, and nothing else has
+                // them.
+                let back = held.into_iter().map(|c| *unsafe { Box::from_raw(c) });
+                Err(Box::new((e, back.collect())))
+            }
         }
     }
 
@@ -10348,8 +10590,17 @@ mod tests {
         // changed while this reads it.
         assert_eq!(unsafe { CStr::from_ptr(copy.url().unwrap()) }, c"https://example.com/1");
         assert_eq!(named(&o, 0), (c"blobs/1".to_owned(), 2));
-        o.set_contents().unwrap();
+        // A list takes the place of the contents objects, in its order, and
+        // a copy the object handed out goes back to it as any other does. No
+        // list takes them all away.
+        let second = o.contents_object(1).unwrap();
+        hand_over_all(&mut o, vec![in_file(c"blobs/3"), second]).unwrap();
+        assert_eq!(o.contents_count().unwrap(), 2);
+        assert_eq!(named(&o, 0), (c"blobs/3".to_owned(), 0));
+        assert_eq!(named(&o, 1), (c"blobs/2".to_owned(), 0));
+        hand_over_all(&mut o, Vec::new()).unwrap();
         assert_eq!(o.contents_count().unwrap(), 0);
+        assert!(implied(&o));
         let empty = copy.set_file(text(c"")).unwrap_err();
         assert_eq!(
             empty.name_problem,
@@ -10363,6 +10614,67 @@ mod tests {
         let mut fifo = object(c"fifo");
         fifo.set_type(libc::S_IFIFO).unwrap();
         assert_eq!(fifo.object.sources(kinds).count(), 0);
+
+        // The header fields of a contents object: a list takes the place of
+        // those it has, in its order. A field that add_http_header()
+        // refuses, here the third of four, and a name that comes twice,
+        // whatever its case, fail, and change nothing, also in another
+        // process, where what the call is given comes first. NULL takes
+        // them away, whatever the count is, and so does an empty list.
+        let field = |c: &uapi16_contents_object, i| {
+            let uapi16_http_header_t { name, value } = c.http_header(i).unwrap();
+            // SAFETY: the name and the value are strings of the contents
+            // object, which is not changed while this reads them.
+            unsafe { (CStr::from_ptr(name).to_owned(), CStr::from_ptr(value).to_owned()) }
+        };
+        copy.add_http_header(text(c"Gone"), text(c"1")).unwrap();
+        let list = [http_header(c"X-B", c"2"), http_header(c"X-A", c"")];
+        copy.set_http_headers(headers(&list)).unwrap();
+        assert_eq!(copy.http_headers().unwrap(), 2);
+        assert_eq!(field(&copy, 0), (c"X-B".to_owned(), c"2".to_owned()));
+        assert_eq!(field(&copy, 1), (c"X-A".to_owned(), c"".to_owned()));
+        let (a, b, d) = (
+            http_header(c"A", c"1"),
+            http_header(c"B", c"2"),
+            http_header(c"D", c"4"),
+        );
+        let no_name = uapi16_http_header_t {
+            name: ptr::null(),
+            ..http_header(c"C", c"3")
+        };
+        let no_value = uapi16_http_header_t {
+            value: ptr::null(),
+            ..http_header(c"C", c"3")
+        };
+        let wrong = [
+            [a, b, no_name, d],
+            [a, b, no_value, d],
+            [a, b, http_header(c"\xff", c"3"), d],
+            [a, b, http_header(c"C", c"\xff"), d],
+            [a, b, http_header(c"b", c"3"), d],
+        ];
+        for list in &wrong {
+            assert_eq!(copy.set_http_headers(headers(list)).unwrap_err().errno, libc::EINVAL);
+            assert_eq!(copy.http_headers().unwrap(), 2);
+            assert_eq!(field(&copy, 0), (c"X-B".to_owned(), c"2".to_owned()));
+        }
+        if let Some(elsewhere) = Process::elsewhere() {
+            let made = mem::replace(&mut copy.process, elsewhere);
+            assert_eq!(
+                copy.set_http_headers(headers(&wrong[4])).unwrap_err().errno,
+                libc::EINVAL
+            );
+            assert_eq!(copy.set_http_headers(headers(&list)).unwrap_err().errno, libc::ECHILD);
+            copy.process = made;
+        }
+        // SAFETY: NULL is no header fields.
+        let none = unsafe { HttpHeaders::new(ptr::null(), 2) };
+        copy.set_http_headers(none).unwrap();
+        assert_eq!(copy.http_headers().unwrap(), 0);
+        assert_eq!(copy.http_header(0).unwrap_err().errno, libc::EINVAL);
+        copy.set_http_headers(headers(&list)).unwrap();
+        copy.set_http_headers(headers(&[])).unwrap();
+        assert_eq!(copy.http_headers().unwrap(), 0);
 
         // What the object states, as the features of its fields.
         let mut plain = object(c"plain");
@@ -10932,7 +11244,9 @@ mod tests {
         child(file.set_name(text(c"b")).unwrap_err());
         child(file.user_xattrs().unwrap_err());
         child(file.contents_count().unwrap_err());
-        child(file.set_contents().unwrap_err());
+        // SAFETY: NULL is no places.
+        let no_places = unsafe { Handovers::new(ptr::null_mut(), 0) }.unwrap();
+        child(file.set_contents(no_places).unwrap_err());
         child(file.check_validity(0).unwrap_err());
         // A target goes to a symbolic link alone, which a call checks for
         // after the process: the type is a field, which set_type() changes.
@@ -10955,6 +11269,15 @@ mod tests {
         // takes fails for that first.
         let (e, contents) = *hand_over(&mut object(c"b"), contents).unwrap_err();
         child(e);
+        // Nor a list with one, here the second of three, of which it takes
+        // none: it gives back all of them, in their order.
+        let list = vec![in_file(c"c"), contents, in_file(c"e")];
+        let (e, list) = *hand_over_all(&mut object(c"b"), list).unwrap_err();
+        child(e);
+        let files: Vec<_> = list.iter().map(|c| c.contents.file().map(FilePath::as_str)).collect();
+        assert_eq!(files, [Some("c"), Some("blobs/1"), Some("e")]);
+        let contents = list.into_iter().nth(1).unwrap();
+        child(hand_over_all(&mut file, vec![in_file(c"c")]).unwrap_err().0);
         child(hand_over(&mut file, in_file(c"c")).unwrap_err().0);
         let mut no_contents: *mut uapi16_contents_object = ptr::null_mut();
         // SAFETY: `no_contents` is a local that holds NULL.
@@ -10966,9 +11289,15 @@ mod tests {
         child(contents.set_literal(Some(bytes(b"x"))).unwrap_err());
         child(contents.set_encoding(text(c"gzip")).unwrap_err());
         child(contents.add_http_header(text(c"Accept"), text(c"*/*")).unwrap_err());
+        let accept = [http_header(c"Accept", c"*/*")];
+        child(contents.set_http_headers(headers(&accept)).unwrap_err());
+        child(contents.set_http_headers(headers(&[])).unwrap_err());
         child(contents.contents().unwrap_err());
         child(contents.http_headers().unwrap_err());
         assert_eq!(contents.set_file(text(c"")).unwrap_err().errno, libc::EINVAL);
+        let twice = [http_header(c"Accept", c"*/*"), http_header(c"accept", c"*/*")];
+        let refused = contents.set_http_headers(headers(&twice)).unwrap_err();
+        assert_eq!(refused.errno, libc::EINVAL);
         assert_eq!(contents.http_header(0).unwrap_err().errno, libc::EINVAL);
         assert_eq!(file.contents_object(0).unwrap_err().errno, libc::EINVAL);
         child(sha256.update(bytes(b"x")).unwrap_err());
@@ -12966,6 +13295,69 @@ mod tests {
 
             assert!(uapi16_file_object_free(o).is_null());
 
+            // The header fields of a contents object: a list takes the place
+            // of those it has, in its order. A field that
+            // uapi16_contents_object_add_http_header() refuses, here the
+            // third of four, a name that comes twice, whatever its case, and
+            // a count that nothing in memory has fail, and change nothing,
+            // so what was handed out stays. NULL takes the fields away,
+            // whatever the count is, and so does a pointer with the count 0.
+            let mut c: *mut uapi16_contents_object = ptr::null_mut();
+            assert_eq!(uapi16_contents_object_new(&mut c), 0);
+            let mut field = uapi16_http_header_t {
+                name: ptr::null(),
+                value: ptr::null(),
+            };
+            let list = [http_header(c"X-B", c"2"), http_header(c"X-A", c"1")];
+            assert_eq!(uapi16_contents_object_set_http_headers(c, list.as_ptr(), 2), 0);
+            assert_eq!(got(uapi16_contents_object_http_headers, c), Ok(2));
+            assert_eq!(uapi16_contents_object_http_header(c, 0, &mut field), 0);
+            assert_eq!(
+                (CStr::from_ptr(field.name), CStr::from_ptr(field.value)),
+                (c"X-B", c"2")
+            );
+            let no_value = uapi16_http_header_t {
+                value: ptr::null(),
+                ..http_header(c"C", c"3")
+            };
+            let third = [
+                http_header(c"A", c"1"),
+                http_header(c"B", c"2"),
+                no_value,
+                http_header(c"D", c"4"),
+            ];
+            assert_eq!(
+                uapi16_contents_object_set_http_headers(c, third.as_ptr(), 4),
+                -libc::EINVAL
+            );
+            let twice = [http_header(c"Accept", c"*/*"), http_header(c"ACCEPT", c"*/*")];
+            assert_eq!(
+                uapi16_contents_object_set_http_headers(c, twice.as_ptr(), 2),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_contents_object_set_http_headers(c, list.as_ptr(), usize::MAX),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_contents_object_set_http_headers(ptr::null_mut(), list.as_ptr(), 2),
+                -libc::EINVAL
+            );
+            assert_eq!(got(uapi16_contents_object_http_headers, c), Ok(2));
+            assert_eq!(
+                (CStr::from_ptr(field.name), CStr::from_ptr(field.value)),
+                (c"X-B", c"2")
+            );
+            assert_eq!(uapi16_contents_object_set_http_headers(c, twice.as_ptr(), 1), 0);
+            assert_eq!(got(uapi16_contents_object_http_headers, c), Ok(1));
+            assert_eq!(uapi16_contents_object_set_http_headers(c, ptr::null(), 2), 0);
+            assert_eq!(got(uapi16_contents_object_http_headers, c), Ok(0));
+            assert_eq!(uapi16_contents_object_http_header(c, 0, &mut field), -libc::EINVAL);
+            assert_eq!(uapi16_contents_object_set_http_headers(c, list.as_ptr(), 2), 0);
+            assert_eq!(uapi16_contents_object_set_http_headers(c, list.as_ptr(), 0), 0);
+            assert_eq!(got(uapi16_contents_object_http_headers, c), Ok(0));
+            assert!(uapi16_contents_object_free(c).is_null());
+
             assert_eq!(uapi16_sha256_new(ptr::null_mut()), -libc::EINVAL);
             let mut sha256: *mut uapi16_sha256 = ptr::null_mut();
             assert_eq!(uapi16_sha256_new(&mut sha256), 0);
@@ -13024,10 +13416,11 @@ mod tests {
         }
     }
 
-    /// A contents object that a caller hands over, as C hands it over: the
-    /// file object takes it and leaves NULL in its place, where the call
-    /// succeeds, and leaves both alone where it fails. Miri finds an object
-    /// that is freed twice or never.
+    /// Contents objects that a caller hands over, as C hands them over, one
+    /// at a time and in a list: the file object takes them and leaves NULL
+    /// in their places, where the call succeeds, and leaves all of them
+    /// alone where it fails. Miri finds an object that is freed twice or
+    /// never.
     #[test]
     fn handed_over() {
         // SAFETY: the pointers are locals, the strings are literals, and
@@ -13052,12 +13445,70 @@ mod tests {
             assert_eq!(got(uapi16_file_object_contents, o), Ok(1));
             assert_eq!(uapi16_file_object_contents_object(o, 0, &mut c), 0);
             assert_eq!(got_bytes(uapi16_contents_object_literal, c), Ok(b"hi".to_vec()));
-            // The copy goes as well, and so do all of them.
+            // The copy goes as well.
             assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
             assert_eq!(got(uapi16_file_object_contents, o), Ok(2));
-            assert_eq!(uapi16_file_object_set_contents(o), 0);
+
+            // A list takes the place of all of them, in its order, and leaves
+            // NULL in every place. One that is not valid takes nothing and
+            // changes nothing: one with NULL in a place or with an object in
+            // two places, here the second of three, one of a count that
+            // nothing in memory has, and one for no object.
+            let mut list: [*mut uapi16_contents_object; 3] = [ptr::null_mut(); 3];
+            for (place, literal) in list.iter_mut().zip([c"1", c"2", c"3"]) {
+                assert_eq!(uapi16_contents_object_new(place), 0);
+                assert_eq!(
+                    uapi16_contents_object_set_literal(*place, literal.as_ptr().cast(), 1),
+                    0
+                );
+            }
+            let [first, second, third] = list;
+            let mut no_second = [first, ptr::null_mut(), third];
+            assert_eq!(
+                uapi16_file_object_set_contents(o, no_second.as_mut_ptr(), 3),
+                -libc::EINVAL
+            );
+            let mut twice = [first, first, third];
+            assert_eq!(uapi16_file_object_set_contents(o, twice.as_mut_ptr(), 3), -libc::EINVAL);
+            assert_eq!(
+                uapi16_file_object_set_contents(o, list.as_mut_ptr(), usize::MAX),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_set_contents(ptr::null_mut(), list.as_mut_ptr(), 3),
+                -libc::EINVAL
+            );
+            assert_eq!(no_second, [first, ptr::null_mut(), third]);
+            assert_eq!(twice, [first, first, third]);
+            assert_eq!(list, [first, second, third]);
+            assert_eq!(got(uapi16_file_object_contents, o), Ok(2));
+            assert_eq!(uapi16_file_object_set_contents(o, list.as_mut_ptr(), 3), 0);
+            assert_eq!(list, [ptr::null_mut(); 3]);
+            assert_eq!(got(uapi16_file_object_contents, o), Ok(3));
+            // So a call that comes again with the same places takes nothing.
+            assert_eq!(uapi16_file_object_set_contents(o, list.as_mut_ptr(), 3), -libc::EINVAL);
+            assert_eq!(got(uapi16_file_object_contents, o), Ok(3));
+            // The copies the object hands out go back to it, here the last
+            // one first.
+            let mut copies: [*mut uapi16_contents_object; 2] = [ptr::null_mut(); 2];
+            assert_eq!(uapi16_file_object_contents_object(o, 2, &mut copies[0]), 0);
+            assert_eq!(uapi16_file_object_contents_object(o, 0, &mut copies[1]), 0);
+            assert_eq!(uapi16_file_object_set_contents(o, copies.as_mut_ptr(), 2), 0);
+            assert_eq!(copies, [ptr::null_mut(); 2]);
+            assert_eq!(got(uapi16_file_object_contents, o), Ok(2));
+            for (index, literal) in [b"3", b"1"].into_iter().enumerate() {
+                assert_eq!(uapi16_file_object_contents_object(o, index, &mut c), 0);
+                assert_eq!(got_bytes(uapi16_contents_object_literal, c), Ok(literal.to_vec()));
+                assert!(uapi16_contents_object_free(c).is_null());
+            }
+            // NULL takes all of them away, whatever the count is, and so does
+            // the count 0, for which the places are not read.
+            assert_eq!(uapi16_file_object_set_contents(o, ptr::null_mut(), 3), 0);
             assert_eq!(got(uapi16_file_object_contents, o), Ok(0));
-            assert_eq!(uapi16_file_object_set_contents(ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_contents_object_new(&mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_file_object_set_contents(o, NonNull::dangling().as_ptr(), 0), 0);
+            assert_eq!(got(uapi16_file_object_contents, o), Ok(0));
             assert_eq!(uapi16_contents_object_new(&mut c), 0);
             assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
             assert!(uapi16_file_object_free(o).is_null());
@@ -13380,7 +13831,7 @@ mod tests {
                 1
             );
             assert_eq!(CStr::from_ptr(first), c"blob");
-            assert_eq!(uapi16_file_object_set_contents(o), 0);
+            assert_eq!(uapi16_file_object_set_contents(o, ptr::null_mut(), 0), 0);
             assert!(uapi16_file_object_free(o).is_null());
 
             // The bits of the codings, and the names of the refusals.
@@ -14263,7 +14714,7 @@ mod tests {
             assert_eq!(uapi16_file_object_add_contents(p, &mut blob), 0);
             assert_eq!(uapi16_file_object_set_name(p, first_source(p).file, ptr::null_mut()), 0);
             assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, p).unwrap()), c"blobs/1");
-            assert_eq!(uapi16_file_object_set_contents(p), 0);
+            assert_eq!(uapi16_file_object_set_contents(p, ptr::null_mut(), 0), 0);
             assert_eq!(uapi16_contents_object_new(&mut blob), 0);
             assert_eq!(
                 uapi16_contents_object_set_url(blob, c"https://example.com/x".as_ptr()),
@@ -14326,6 +14777,40 @@ mod tests {
                 (CStr::from_ptr(header.name), CStr::from_ptr(header.value)),
                 (c"Accept", c"*/*")
             );
+            // A whole list of what the object handed out: the two fields
+            // swap their values. A list that fails changes nothing, so what
+            // was handed out stays.
+            assert_eq!(
+                uapi16_contents_object_add_http_header(c, c"Range".as_ptr(), c"bytes=1-".as_ptr()),
+                0
+            );
+            let mut own = [header; 2];
+            assert_eq!(uapi16_contents_object_http_header(c, 0, &mut own[0]), 0);
+            assert_eq!(uapi16_contents_object_http_header(c, 1, &mut own[1]), 0);
+            let twice = [own[0], own[0]];
+            assert_eq!(
+                uapi16_contents_object_set_http_headers(c, twice.as_ptr(), 2),
+                -libc::EINVAL
+            );
+            let swapped = [
+                uapi16_http_header_t {
+                    value: own[1].value,
+                    ..own[0]
+                },
+                uapi16_http_header_t {
+                    value: own[0].value,
+                    ..own[1]
+                },
+            ];
+            assert_eq!(uapi16_contents_object_set_http_headers(c, swapped.as_ptr(), 2), 0);
+            let expected = [(c"Accept", c"bytes=1-"), (c"Range", c"*/*")];
+            for (index, (name, value)) in expected.into_iter().enumerate() {
+                assert_eq!(uapi16_contents_object_http_header(c, index, &mut header), 0);
+                assert_eq!(
+                    (CStr::from_ptr(header.name), CStr::from_ptr(header.value)),
+                    (name, value)
+                );
+            }
             assert_eq!(uapi16_contents_object_set_literal(c, c"literal".as_ptr().cast(), 7), 0);
             assert_eq!(uapi16_contents_object_literal(c, &mut data, &mut size), 0);
             assert_eq!(
