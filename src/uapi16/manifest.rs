@@ -215,7 +215,8 @@ impl ManifestOptions {
     /// as it is. It has to be a directory the caller trusts, since whoever
     /// controls it can change the manifest.
     pub fn open<W: Write>(&self, out: W) -> Result<ManifestWriter<W>, Error> {
-        let walker = self.walker(Scratch::temporary())?;
+        self.check()?;
+        let walker = self.walker(Scratch::temporary());
         Ok(ManifestWriter {
             walker,
             out,
@@ -244,10 +245,9 @@ impl ManifestOptions {
 
     /// The walker of a manifest that keeps in `scratch` what does not fit
     /// into memory.
-    fn walker(&self, scratch: Scratch) -> Result<Walker, Error> {
-        self.check()?;
+    fn walker(&self, scratch: Scratch) -> Walker {
         let listing = Listing::new(self.features, self.order, scratch);
-        Ok(Walker::new(self.features, listing))
+        Walker::new(self.features, listing)
     }
 
     /// What [`ManifestOptions::create_at`] does.
@@ -274,7 +274,7 @@ impl ManifestOptions {
     ) -> Result<ManifestWriter<File>, Error> {
         self.check()?;
         let (out, new_file) = create(dir, name, self.sync)?;
-        let mut walker = self.walker(Scratch::beside(new_file.directory()))?;
+        let mut walker = self.walker(Scratch::beside(new_file.directory()));
         // A file with a name of its own until it is complete is in the
         // directory it is created in, which can be in the tree.
         let named = new_file.named_file().map_err(Failure::into_unnamed_error)?;

@@ -190,7 +190,8 @@ impl Decoder<'_> {
 /// are in one group if they have the same `inodeToken`, and they never
 /// share a group with the files of a tree: the tokens of a caller are
 /// numbers of its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Hash))]
 pub(crate) enum GroupKey {
     /// A file of a tree.
     Walked(Identity),
@@ -271,7 +272,8 @@ impl GroupKey {
 /// type, its mode, its owner, the device it stands for, its size, its
 /// modification time and its birth time. The change time is not among
 /// them: making or removing another name of the file moves it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
 pub(crate) struct Seen {
     file_type: FileType,
     mode: Mode,
@@ -412,7 +414,8 @@ impl Seen {
 /// are the fields that hash is over. So a group whose extended attributes
 /// change between two of its names does not go out with two versions of
 /// them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
 pub(crate) struct Likeness {
     seen: Option<Seen>,
     data: Option<Sha256>,
@@ -553,14 +556,14 @@ impl Likeness {
 }
 
 /// Where the first name of a group is among the names, and how long it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 struct NameAt {
     offset: u64,
     len: u16,
 }
 
 /// A group as a slot of the table has it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 struct Group {
     key: [u8; KEY_SIZE],
     /// The token of the group, [`NO_TOKEN`] until it gets one.

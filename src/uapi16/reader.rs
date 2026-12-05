@@ -414,14 +414,6 @@ impl Decoder {
     /// Once it returned an error, it returns [`Step::End`].
     #[inline]
     pub(crate) fn process(&mut self, tap: &mut impl Write) -> Result<Step, Error> {
-        if !matches!(self.stage, Stage::Done) {
-            // The next record goes on in input that was not fed yet, as it
-            // does right after every object that was handed out.
-            self.splitter.advance();
-            if self.splitter.wants_input() {
-                return Ok(Step::Input);
-            }
-        }
         let step = match self.stage {
             Stage::Root => self.root(tap),
             Stage::Files(_) | Stage::Signatures => self.object(tap),

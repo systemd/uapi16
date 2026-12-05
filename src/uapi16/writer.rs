@@ -500,7 +500,7 @@ impl FileObject {
     /// finds what is wrong with a record, see [`Encoder::encode_file`]. The
     /// error names the object, which is in no record yet.
     pub(crate) fn check_alone(&self, features: Features, order: Order) -> Result<(), Error> {
-        let subject = Subject::unwritten(self);
+        let subject = Subject::new(self, None);
         Encoder::put_together(&mut Vec::new(), self)
             .and_then(|()| self.check_strings(subject))
             .and_then(|()| self.check(subject))

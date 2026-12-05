@@ -125,9 +125,6 @@ impl SequenceCheck {
     /// file object, may come next, and makes it the last one.
     pub(crate) fn admit(&mut self, object: &FileObject, record_number: impl Into<Option<u64>>) -> Result<(), Error> {
         let name = object.name().as_str();
-        if object.name().is_root() {
-            return Ok(());
-        }
         let subject = Subject::new(object, record_number);
         // The first byte in which the name differs from that of the last
         // object settles each of the checks, so the two names are looked

@@ -42,7 +42,8 @@ fn wiped(mut bytes: Vec<u8>) -> Vec<u8> {
 /// A string that is overwritten with zeroes when it goes away: when it is
 /// dropped, and so when something takes its place. Otherwise it is the
 /// string it holds.
-#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(PartialOrd, Ord))]
 pub(crate) struct WipedString(String);
 
 impl WipedString {
@@ -66,6 +67,7 @@ impl From<String> for WipedString {
     }
 }
 
+#[cfg(test)]
 impl From<&str> for WipedString {
     fn from(text: &str) -> WipedString {
         WipedString(text.to_owned())
