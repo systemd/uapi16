@@ -10859,7 +10859,7 @@ mod tests {
             let handed_out = uapi16_file_object::of_root(&read);
             stage().add_root(&handed_out.as_root().unwrap()).unwrap();
         }
-        root.as_root().unwrap().check_tree_root().unwrap();
+        root.as_root().unwrap().check_tree_root(Features::DEFAULT).unwrap();
     }
 
     /// An error about the root names it: the empty string. A reader says so

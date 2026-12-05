@@ -644,9 +644,13 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// The root directory, as the root file object `root` of a caller
     /// describes it: its inode attributes, the identity of its file system
     /// and its window of validity, which is that of the whole manifest. The
-    /// features and the order of the manifest are those of the options, and
-    /// a tree has no GPT disk UUID: a root that states one of them is
-    /// refused with [`Problem::FieldNotPermitted`]. A root is checked as
+    /// manifest records the features of the options and declares the code
+    /// point order, whatever order the root declares. A root with other
+    /// features than those of the options or the default ones, which a root
+    /// that lists none has, is refused with [`Problem::FieldNotPermitted`],
+    /// and so is one with a GPT disk UUID, which a tree has none of. So the
+    /// root that a [`Reader`](crate::Reader) read goes in as it is where the
+    /// options record its features. A root is checked as
     /// [`ManifestWriter::add_object`] checks a file object: one with a field
     /// of a feature the manifest does not record is refused. A root that is
     /// refused is not added, and the writer is as it was. The first root
@@ -2388,9 +2392,9 @@ mod tests {
     /// a window that is added after the walk leaves what the walk read of
     /// the root as it is. A directory gets its window the same way. A
     /// directory, the root included, that is added with two different
-    /// windows is two different directories. A root that states what the
-    /// options give, or a GPT disk UUID, is refused when it is added, and so
-    /// is a window no manifest may have.
+    /// windows is two different directories. A root with features the
+    /// options do not give, or with a GPT disk UUID, is refused when it is
+    /// added, and so is a window no manifest may have.
     #[test]
     fn windows_of_roots_and_directories() {
         let tree = tree("manifest-windows");
@@ -2463,14 +2467,13 @@ mod tests {
             (e.kind(), e.name()),
             (ErrorKind::Tree(TreeProblem::Duplicate), Some("a"))
         );
-        // What the options give, a GPT disk UUID and a window no manifest
-        // may have are refused, and the writer is as it was.
-        let mut refused = [RootObject::default(), RootObject::default(), RootObject::default()];
+        // Features the options do not give, a GPT disk UUID and a window
+        // no manifest may have are refused, and the writer is as it was.
+        let mut refused = [RootObject::default(), RootObject::default()];
         refused[0].set_features(Features::DEFAULT | Features::MTIME);
         refused[1].set_gpt_disk_uuid(Some(crate::Uuid::new([1; 16])));
-        refused[2].set_order(Some(Order::CodePoint));
         let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
-        let fields = [crate::Field::Features, crate::Field::GptDiskUuid, crate::Field::Order];
+        let fields = [crate::Field::Features, crate::Field::GptDiskUuid];
         for (root, field) in refused.iter().zip(fields) {
             let e = writer.add_root(root).unwrap_err();
             assert_eq!(
@@ -2492,6 +2495,58 @@ mod tests {
         );
         let (out, _) = writer.finish().unwrap();
         assert_eq!(read_whole(&out).unwrap().root.validity(), ValidityWindow::default());
+    }
+
+    /// The manifest records the features of the options and declares the
+    /// code point order. A root that lists those features, or none, which
+    /// is the default ones, is taken whatever order it declares, and so is
+    /// the root a reader read of such a manifest. A root with other
+    /// features is refused, also one with fewer, and the writer is as it
+    /// was.
+    #[test]
+    fn features_and_orders_of_roots() {
+        let features = Features::DEFAULT | Features::MTIME;
+        let mut options = ManifestOptions::new();
+        options.features(features);
+        let mut mtime = InodeAttributes::default();
+        mtime.set_mtime_nsec(Some(1));
+        let written = |root: &RootObject| {
+            let mut writer = options.open(Vec::new()).unwrap();
+            writer.add_root(root).unwrap();
+            writer.finish().unwrap().0
+        };
+        let expected = written(&root_with(&mtime, &FileSystemIdentity::default()));
+        let read = read_whole(&expected).unwrap().root;
+        assert_eq!((read.features(), read.order()), (features, Some(Order::CodePoint)));
+        assert_eq!(read.inode().mtime_nsec(), Some(1));
+        assert_eq!(written(&read), expected);
+        for listed in [Features::DEFAULT, features] {
+            for order in [None, Some(Order::CodePoint)] {
+                let mut root = read.clone();
+                root.set_features(listed);
+                root.set_order(order);
+                assert_eq!(written(&root), expected, "{:?} {:?}", listed, order);
+            }
+        }
+        let mut writer = options.open(Vec::new()).unwrap();
+        for other in [Features::NONE, Features::MTIME, features | Features::FS_LABEL] {
+            let mut root = read.clone();
+            root.set_features(other);
+            let e = writer.add_root(&root).unwrap_err();
+            assert_eq!(
+                (e.kind(), e.field(), e.name(), e.record_number()),
+                (
+                    ErrorKind::Manifest(Problem::FieldNotPermitted),
+                    Some(crate::Field::Features),
+                    None,
+                    None
+                ),
+                "{:?}",
+                other
+            );
+        }
+        writer.add_root(&read).unwrap();
+        assert_eq!(writer.finish().unwrap().0, expected);
     }
 
     /// A manifest that records the UUID or the volume serial number of its

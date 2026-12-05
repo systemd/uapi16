@@ -388,27 +388,26 @@ impl RootObject {
     }
 
     /// Checks that the root file object says no more than a manifest writer
-    /// lists of the root of a tree: the inode attributes of the directory,
-    /// the identity of its file system and the window of the manifest. The
-    /// options of the writer give the features and the order, and a tree
-    /// has no GPT disk UUID, so a root that states one of them is refused.
-    /// A root with the default features states none, as one that lists
-    /// none has them. The error names no record, as that of
-    /// [`RootObject::check_alone`].
-    pub(crate) fn check_tree_root(&self) -> Result<(), Error> {
-        let more = [
-            (Field::Features, self.features != Features::DEFAULT),
-            (Field::GptDiskUuid, self.gpt_disk_uuid.is_some()),
-            (Field::Order, self.order.is_some()),
-        ];
-        let Some((field, _)) = more.into_iter().find(|(_, has)| *has) else {
+    /// that records `features` lists of the root of a tree: the inode
+    /// attributes of the directory, the identity of its file system and the
+    /// window of the manifest. The manifest records the features of the
+    /// writer and declares the code point order, whatever order the root
+    /// declares. So a root with other features than those of the writer or
+    /// the default ones, which a root that lists none has, is refused, and
+    /// so is one with a GPT disk UUID, which a tree has none of. The error
+    /// names no record, as that of [`RootObject::check_alone`].
+    pub(crate) fn check_tree_root(&self, features: Features) -> Result<(), Error> {
+        let (field, why) = if ![features, Features::DEFAULT].contains(&self.features) {
+            (Field::Features, "lists other features than the manifest writer records")
+        } else if self.gpt_disk_uuid.is_some() {
+            (
+                Field::GptDiskUuid,
+                "is not permitted on the root file object of a manifest writer",
+            )
+        } else {
             return Ok(());
         };
-        let message = format!(
-            "{}: '{}' is not permitted on the root file object of a manifest writer",
-            Subject::root(),
-            field
-        );
+        let message = format!("{}: '{}' {}", Subject::root(), field, why);
         Err(Error::manifest(Problem::FieldNotPermitted, message).at(field))
     }
 

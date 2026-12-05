@@ -449,8 +449,9 @@ impl Listing {
 
     /// Adds the root as a caller describes it in `root`: its inode
     /// attributes, the identity of its file system and its window, which is
-    /// that of the manifest. A root that says more is refused, see
-    /// [`RootObject::check_tree_root`].
+    /// that of the manifest. The features and the order are those the
+    /// listing was made with, whatever the root says of them, and a root
+    /// that says more is refused, see [`RootObject::check_tree_root`].
     ///
     /// The root is checked as a writer checks the root file object it
     /// begins a manifest with, see [`RootObject::check_alone`], and one
@@ -458,7 +459,7 @@ impl Listing {
     /// first, as for a file object of a caller, see
     /// [`Listing::add_given`].
     pub(crate) fn add_given_root(&mut self, root: &RootObject) -> Result<(), Error> {
-        root.check_tree_root()?;
+        root.check_tree_root(self.features)?;
         let (inode, file_system, validity) = (root.inode(), root.file_system(), root.validity());
         self.fill(Name::ROOT, ROOT, |record| {
             inode.to_record(record);
