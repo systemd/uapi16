@@ -3425,7 +3425,7 @@ fn fed_readers() {
             for mut piece in manifest.as_bytes().chunks(size) {
                 while !piece.is_empty() {
                     let mut fed = usize::MAX;
-                    let r = uapi16_reader_feed(reader, piece.as_ptr().cast(), piece.len(), &mut fed);
+                    let r = uapi16_reader_feed(reader, piece.as_ptr().cast(), piece.len(), &mut fed, ptr::null_mut());
                     assert_eq!(r, 0);
                     assert!(fed <= piece.len());
                     piece = &piece[fed..];
@@ -3449,7 +3449,10 @@ fn fed_readers() {
             );
             assert_eq!((*taken).bytes, signed.as_bytes());
             let mut fed = usize::MAX;
-            assert_eq!(uapi16_reader_feed(reader, x, 1, &mut fed), -libc::EINVAL);
+            assert_eq!(
+                uapi16_reader_feed(reader, x, 1, &mut fed, ptr::null_mut()),
+                -libc::EINVAL
+            );
             assert_eq!(fed, usize::MAX);
             uapi16_file_object_free(object);
             uapi16_reader_free(reader);
@@ -3461,20 +3464,32 @@ fn fed_readers() {
         let mut fed = usize::MAX;
         assert_eq!(uapi16_reader_new(None, ptr::null_mut(), ptr::null_mut()), -libc::EINVAL);
         assert_eq!(uapi16_reader_new(None, ptr::null_mut(), &mut reader), 0);
-        assert_eq!(uapi16_reader_feed(ptr::null_mut(), x, 1, &mut fed), -libc::EINVAL);
-        assert_eq!(uapi16_reader_feed(reader, x, 1, ptr::null_mut()), -libc::EINVAL);
-        assert_eq!(uapi16_reader_feed(reader, ptr::null(), 1, &mut fed), -libc::EINVAL);
+        assert_eq!(
+            uapi16_reader_feed(ptr::null_mut(), x, 1, &mut fed, ptr::null_mut()),
+            -libc::EINVAL
+        );
+        assert_eq!(
+            uapi16_reader_feed(reader, x, 1, ptr::null_mut(), ptr::null_mut()),
+            -libc::EINVAL
+        );
+        assert_eq!(
+            uapi16_reader_feed(reader, ptr::null(), 1, &mut fed, ptr::null_mut()),
+            -libc::EINVAL
+        );
         assert_eq!(fed, usize::MAX);
-        assert_eq!(uapi16_reader_feed(reader, ptr::null(), 0, &mut fed), 0);
+        assert_eq!(uapi16_reader_feed(reader, ptr::null(), 0, &mut fed, ptr::null_mut()), 0);
         assert_eq!(fed, 0);
         assert_eq!(uapi16_reader_feed_end(ptr::null_mut()), -libc::EINVAL);
         // A reader whose read failed takes nothing more: what comes
         // before the first record separator is no manifest.
-        assert_eq!(uapi16_reader_feed(reader, x, 2, &mut fed), 0);
+        assert_eq!(uapi16_reader_feed(reader, x, 2, &mut fed, ptr::null_mut()), 0);
         assert_eq!(fed, 2);
         let mut object = ptr::null_mut();
         assert_eq!(uapi16_reader_next(reader, &mut object, ptr::null_mut()), -libc::EBADMSG);
-        assert_eq!(uapi16_reader_feed(reader, x, 1, &mut fed), -libc::ESTALE);
+        assert_eq!(
+            uapi16_reader_feed(reader, x, 1, &mut fed, ptr::null_mut()),
+            -libc::ESTALE
+        );
         assert_eq!(uapi16_reader_next(reader, &mut object, ptr::null_mut()), -libc::ESTALE);
         assert!(object.is_null());
         uapi16_reader_free(reader);
@@ -3484,8 +3499,66 @@ fn fed_readers() {
             uapi16_reader_open_memory(data, size, None, ptr::null_mut(), &mut reader, ptr::null_mut()),
             0
         );
-        assert_eq!(uapi16_reader_feed(reader, x, 1, &mut fed), -libc::EINVAL);
+        assert_eq!(
+            uapi16_reader_feed(reader, x, 1, &mut fed, ptr::null_mut()),
+            -libc::EINVAL
+        );
         assert_eq!(uapi16_reader_feed_end(reader), -libc::EINVAL);
+        uapi16_reader_free(reader);
+    }
+}
+
+/// uapi16_reader_feed() stores the error of every failure in its place,
+/// that of an argument it does not take as well, but where the place holds
+/// one already: it fails for that, and leaves the place as it is. A read
+/// that fails ends the reader, and every later feed and read fails with
+/// UAPI16_ERROR_ENDED about the record of the read, which says what the
+/// read failed with. This test needs no file system, so it runs under Miri
+/// as well.
+#[test]
+fn errors_of_fed_readers() {
+    use uapi16_error_kind_t::*;
+    let x: *const c_void = c"x\x1e".as_ptr().cast();
+    let failed = "manifest record does not start with a record separator but with byte 0x78";
+    // SAFETY: each object is made once, freed once, and not used after
+    // that. The bytes that are fed are there during each call.
+    unsafe {
+        let mut reader = ptr::null_mut();
+        assert_eq!(uapi16_reader_new(None, ptr::null_mut(), &mut reader), 0);
+        let (mut fed, mut error) = (usize::MAX, ptr::null_mut());
+        assert_eq!(
+            uapi16_reader_feed(ptr::null_mut(), x, 1, &mut fed, &mut error),
+            -libc::EINVAL
+        );
+        assert_eq!((*error).kind, UAPI16_ERROR_INVALID_ARGUMENT);
+        let held = error;
+        assert_eq!(uapi16_reader_feed(reader, x, 1, &mut fed, &mut error), -libc::EINVAL);
+        assert!(error == held && fed == usize::MAX);
+        uapi16_error_free(error);
+        // What comes before the first record separator is no manifest.
+        error = ptr::null_mut();
+        assert_eq!(uapi16_reader_feed(reader, x, 2, &mut fed, &mut error), 0);
+        assert!(error.is_null() && fed == 2);
+        let (mut object, mut signature) = (ptr::null_mut(), ptr::null_mut());
+        assert_eq!(uapi16_reader_next(reader, &mut object, &mut error), -libc::EBADMSG);
+        assert_eq!(
+            ((*error).record_number, (*error).message.to_str()),
+            (Some(0), Ok(failed))
+        );
+        error = uapi16_error_free(error);
+        let said = format!("an earlier read failed: {}", failed);
+        for call in [0, 1, 2, 0, 1, 2] {
+            let r = match call {
+                0 => uapi16_reader_feed(reader, x, 1, &mut fed, &mut error),
+                1 => uapi16_reader_next(reader, &mut object, &mut error),
+                _ => uapi16_reader_next_signature(reader, &mut signature, &mut error),
+            };
+            assert_eq!(r, -libc::ESTALE, "{}", call);
+            assert_eq!(((*error).kind, (*error).record_number), (UAPI16_ERROR_ENDED, Some(0)));
+            assert_eq!((*error).message.to_str(), Ok(said.as_str()));
+            error = uapi16_error_free(error);
+        }
+        assert!(object.is_null() && signature.is_null() && fed == 2);
         uapi16_reader_free(reader);
     }
 }

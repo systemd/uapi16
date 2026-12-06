@@ -104,14 +104,13 @@ impl uapi16_error {
     }
 
     /// The error of a call on an object that takes nothing more: a writer
-    /// or a computation that is finished, and a reader or a writer that
-    /// failed.
+    /// or a computation that is finished, and a writer that failed.
     pub(super) fn ended() -> uapi16_error {
         let (kind, errno) = uapi16_error::ENDED;
         uapi16_error::new(
             kind,
             errno,
-            c"the object takes nothing more: it is finished, or a read, a write, a walk or its callback failed",
+            c"the object takes nothing more: it is finished, or a write, a walk or its callback failed",
         )
     }
 

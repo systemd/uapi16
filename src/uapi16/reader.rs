@@ -53,8 +53,10 @@ pub(crate) const READ_SIZE: usize = 64 * 1024;
 /// requires an order. Where a directory comes again so, its later record
 /// gives the window of validity that the entries that follow it inherit.
 ///
-/// Once the reader returned an error it returns nothing more. An error of
-/// the kind [`WouldBlock`](io::ErrorKind::WouldBlock) from the input is
+/// Once the reader returned an error it returns nothing more, and
+/// [`Reader::feed`] fails with an error of the kind [`ErrorKind::Ended`]
+/// that says what that error said, about its record and its file. An error
+/// of the kind [`WouldBlock`](io::ErrorKind::WouldBlock) from the input is
 /// the exception: the reader lost nothing, and reads on when it is asked
 /// again. That holds from the first byte of the manifest on, so a reader
 /// reads an input that does not block, such as a pipe of an event loop,
@@ -92,12 +94,44 @@ pub struct Reader<R, T = io::Sink> {
     decoder: Decoder,
     /// The root file object, once the reader read it.
     root: Option<RootObject>,
-    /// Whether an error ended the reading: every error but one of the
-    /// kind WouldBlock of the input, which ends nothing.
-    failed: bool,
+    /// The read whose error ended the reading, if one did: every error but
+    /// one of the kind WouldBlock of the input, which ends nothing.
+    failed: Option<FailedRead>,
     /// What the signed part of the manifest goes to, see
     /// [`Reader::open_with_tee`].
     tee: T,
+}
+
+/// A read of a [`Reader`] that failed and ended the reading: the record
+/// its error is about, where it is about one, the file object it names,
+/// where it names one, and what that error said.
+#[derive(Debug)]
+struct FailedRead {
+    record_number: Option<u64>,
+    name: Option<String>,
+    message: String,
+}
+
+impl FailedRead {
+    /// The read that failed with `error`.
+    fn new(error: &Error) -> FailedRead {
+        FailedRead {
+            record_number: error.record_number(),
+            name: error.name().map(str::to_owned),
+            message: format!("an earlier read failed: {}", error),
+        }
+    }
+
+    /// The error of a call that comes after the read: one of the kind
+    /// Ended about the record and the file object of the read, which says
+    /// what the read failed with.
+    fn error(&self) -> Error {
+        let error = Error::new(ErrorKind::Ended, self.message.clone()).in_record(self.record_number);
+        match &self.name {
+            Some(name) => error.named(name.as_str()),
+            None => error,
+        }
+    }
 }
 
 impl<R: Read> Reader<R> {
@@ -222,7 +256,9 @@ impl<T: Write> Reader<Fed, T> {
     ///
     /// Fails with an error of the kind [`ErrorKind::InvalidArgument`] after
     /// [`Reader::feed_end`], and with one of the kind [`ErrorKind::Ended`]
-    /// where an error ended the reading.
+    /// where an error ended the reading, which says what that error said,
+    /// about its record and its file. The one after [`Reader::feed_end`]
+    /// comes first, also where an error ended the reading.
     ///
     /// [`MAX_RECORD_SIZE`]: crate::MAX_RECORD_SIZE
     pub fn feed(&mut self, bytes: &[u8]) -> Result<usize, Error> {
@@ -230,10 +266,7 @@ impl<T: Write> Reader<Fed, T> {
             let message = "the input of the reader ended, and it takes nothing more".to_string();
             return Err(Error::new(ErrorKind::InvalidArgument, message));
         }
-        if self.failed {
-            let message = "an error ended the reading, and the reader takes nothing more".to_string();
-            return Err(Error::new(ErrorKind::Ended, message));
-        }
+        self.check_ended()?;
         Ok(self.feed_decoder(bytes))
     }
 
@@ -309,7 +342,7 @@ impl<R: Read, T: Write> Reader<R, T> {
             input: BufReader::with_capacity(READ_SIZE, input),
             decoder: Decoder::new(),
             root: None,
-            failed: false,
+            failed: None,
             tee,
         }
     }
@@ -322,7 +355,7 @@ impl<R: Read, T: Write> Reader<R, T> {
             input: BufReader::with_capacity(0, input),
             decoder: Decoder::new(),
             root: None,
-            failed: false,
+            failed: None,
             tee,
         }
     }
@@ -380,7 +413,18 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// returns nothing more.
     #[cfg(feature = "capi")]
     pub(crate) fn has_failed(&self) -> bool {
-        self.failed
+        self.failed.is_some()
+    }
+
+    /// Fails where an error ended the reading, with the error that every
+    /// call fails with then, which says what that error said, about its
+    /// record and its file. The C API asks it on a reader that a read
+    /// ended.
+    pub(crate) fn check_ended(&self) -> Result<(), Error> {
+        match &self.failed {
+            Some(failed) => Err(failed.error()),
+            None => Ok(()),
+        }
     }
 
     /// Feeds the decoder `bytes` past the input, as [`Reader::feed`] does,
@@ -408,7 +452,7 @@ impl<R: Read, T: Write> Reader<R, T> {
                 Ok(Step::Input) => self.fill()?,
                 Ok(step) => return Ok(step),
                 Err(e) => {
-                    self.failed = true;
+                    self.failed = Some(FailedRead::new(&e));
                     return Err(e);
                 }
             }
@@ -430,8 +474,12 @@ impl<R: Read, T: Write> Reader<R, T> {
         let input = match input {
             Ok(input) => input,
             Err(e) => {
-                self.failed = e.kind() != io::ErrorKind::WouldBlock;
-                return Err(self.decoder.input_error(e));
+                let would_block = e.kind() == io::ErrorKind::WouldBlock;
+                let e = self.decoder.input_error(e);
+                if !would_block {
+                    self.failed = Some(FailedRead::new(&e));
+                }
+                return Err(e);
             }
         };
         if input.is_empty() {
@@ -448,7 +496,7 @@ impl<R: Read, T: Write> Iterator for Reader<R, T> {
     type Item = Result<Object, Error>;
 
     fn next(&mut self) -> Option<Result<Object, Error>> {
-        if self.failed {
+        if self.failed.is_some() {
             return None;
         }
         match self.pull() {
@@ -776,6 +824,8 @@ mod tests {
     /// that until it needs more. It ends the manifest only after its input
     /// ended, and takes nothing after that. A manifest whose input ends
     /// inside a record is not complete, and nothing may follow its trailer.
+    /// A reader whose read failed takes nothing more either, and says what
+    /// the read failed with, about its record and its file.
     #[test]
     fn fed_readers() {
         assert_eq!(Reader::new().buffer_capacity(), 0);
@@ -835,14 +885,39 @@ mod tests {
             assert_eq!(e.unwrap().kind(), ErrorKind::Manifest(problem));
             assert!(reader.next().is_none());
             // It takes nothing more, for the end of its input or else for
-            // the error.
+            // the error, which it names.
             let e = reader.feed(b"x").unwrap_err();
             if ended {
                 assert_eq!(e.kind(), ErrorKind::InvalidArgument);
             } else {
-                assert_eq!(e.kind(), ErrorKind::Ended);
+                assert_eq!((e.kind(), e.record_number()), (ErrorKind::Ended, Some(6)));
+                assert_eq!(
+                    e.to_string(),
+                    "an earlier read failed: manifest contains data after the trailer object"
+                );
             }
         }
+        // The error of a file object names it, and so does every call that
+        // fails after it.
+        let mut reader = Reader::new();
+        let unlisted = sequence(&[ROOT, r#"{"name":"a","mTimeNSec":1}"#, TRAILER]);
+        let (_, e) = feed_in_pieces(&mut reader, &unlisted, 7);
+        assert_eq!(e.unwrap().kind(), ErrorKind::Manifest(ManifestProblem::UnlistedFeature));
+        for _ in 0..2 {
+            let e = reader.feed(b"x").unwrap_err();
+            assert_eq!(
+                (e.kind(), e.record_number(), e.name()),
+                (ErrorKind::Ended, Some(1), Some("a"))
+            );
+            assert_eq!(
+                e.to_string(),
+                concat!(
+                    "an earlier read failed: manifest object 1 (a): 'mTimeNSec' is a field of the feature ",
+                    "'mtime', which the manifest does not record"
+                )
+            );
+        }
+        assert!(reader.next().is_none());
     }
 
     /// A tee that fails ends the reader where it failed: at the root, at a

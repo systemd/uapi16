@@ -247,12 +247,12 @@ pub(super) enum uapi16_error_kind_t {
     /// finished, a writer that failed to write a record or whose callback
     /// failed, a manifest writer whose walk failed, or a reader that failed
     /// to read an object or whose callback failed. ESTALE. The error of a
-    /// writer of records that a write or its callback ended says what
-    /// failed, and names its record where the writer knows it. A finish that
-    /// comes again is no such call: it returns what the first one returned.
-    /// A call is checked for what it is given first and for its process
-    /// next, so one that is UAPI16_ERROR_INVALID_ARGUMENT is that on such an
-    /// object as well.
+    /// reader or of a writer of records that a read, a write or its callback
+    /// ended says what failed, and names its record and its file where
+    /// those are known. A finish that comes again is no such call: it
+    /// returns what the first one returned. A call is checked for what it
+    /// is given first and for its process next, so one that is
+    /// UAPI16_ERROR_INVALID_ARGUMENT is that on such an object as well.
     UAPI16_ERROR_ENDED = 13,
     /// A manifest is malformed, or a file object is not one a manifest can
     /// hold. uapi16_error_problem() names the rule that is broken,

@@ -142,7 +142,7 @@ static int on_data(struct verify *v, const char *data, size_t size,
         int r;
 
         while (size > 0) {
-                r = uapi16_reader_feed(v->reader, data, size, &taken);
+                r = uapi16_reader_feed(v->reader, data, size, &taken, reterr_error);
                 if (r < 0)
                         return r;
                 data += taken;

@@ -673,12 +673,12 @@ enum uapi16_error_kind_t
          * finished, a writer that failed to write a record or whose callback
          * failed, a manifest writer whose walk failed, or a reader that failed
          * to read an object or whose callback failed. ESTALE. The error of a
-         * writer of records that a write or its callback ended says what
-         * failed, and names its record where the writer knows it. A finish that
-         * comes again is no such call: it returns what the first one returned.
-         * A call is checked for what it is given first and for its process
-         * next, so one that is UAPI16_ERROR_INVALID_ARGUMENT is that on such an
-         * object as well.
+         * reader or of a writer of records that a read, a write or its callback
+         * ended says what failed, and names its record and its file where
+         * those are known. A finish that comes again is no such call: it
+         * returns what the first one returned. A call is checked for what it
+         * is given first and for its process next, so one that is
+         * UAPI16_ERROR_INVALID_ARGUMENT is that on such an object as well.
          */
         UAPI16_ERROR_ENDED = 13,
         /**
@@ -1363,9 +1363,12 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  * caller as it reads it, see uapi16_reader_open().
  *
  * Once one of the two failed to read an object, every later call of them
- * fails with UAPI16_ERROR_ENDED. EAGAIN of a descriptor that does not
- * block, and of a fed reader that needs to be fed, is the exception: the
- * reader lost nothing, also of the root, and reads on with the next call.
+ * fails with UAPI16_ERROR_ENDED, and so does uapi16_reader_feed() before
+ * uapi16_reader_feed_end(). The error says what the read failed with, and
+ * names its record and its file as the error of the read did. EAGAIN of a
+ * descriptor that does not block, and of a fed reader that needs to be
+ * fed, is the exception: the reader lost nothing, also of the root, and
+ * reads on with the next call.
  */
 typedef struct uapi16_reader uapi16_reader;
 
@@ -2251,15 +2254,18 @@ int uapi16_reader_new(uapi16_signed_part_fn_t fn,
  *
  * Fails with -EINVAL where `reader` or `ret_taken` is NULL, where `data`
  * is NULL and `size` is not 0, for a reader that has an input of its own,
- * and after uapi16_reader_feed_end(), and with -ESTALE, the errno of
- * UAPI16_ERROR_ENDED, where a read failed and ended the reader. It stores
- * no error.
+ * and after uapi16_reader_feed_end(), and with UAPI16_ERROR_ENDED where a
+ * read failed and ended the reader: the error says what the read failed
+ * with, and names its record and its file as the error of the read did.
+ * The -EINVAL after uapi16_reader_feed_end() comes first, also where a
+ * read failed.
  */
 UAPI16_NODISCARD
 int uapi16_reader_feed(uapi16_reader *reader,
                        const void *data,
                        size_t size,
-                       size_t *ret_taken);
+                       size_t *ret_taken,
+                       uapi16_error **reterr_error);
 
 /**
  * Says that the input of a reader of uapi16_reader_new() ended: the reader

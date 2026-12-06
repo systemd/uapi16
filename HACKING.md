@@ -55,7 +55,8 @@ capi::tests::sources_through_pointers,
 capi::tests::partitions_through_pointers, capi::tests::error_messages,
 capi::tests::readers_of_memory, capi::tests::signed_part_callbacks,
 capi::tests::writer_callbacks, capi::tests::writers_through_pointers,
-capi::tests::fed_readers and capi::tests::validity_through_pointers.
+capi::tests::fed_readers, capi::tests::errors_of_fed_readers and
+capi::tests::validity_through_pointers.
 A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
 ## One behavior

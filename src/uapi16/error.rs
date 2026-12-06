@@ -231,7 +231,9 @@ pub enum ErrorKind {
     TooLarge,
     /// The object takes nothing more: a [`Writer`](crate::Writer) whose
     /// write or tee failed, and a [`Reader`](crate::Reader) that is fed
-    /// after an error ended the reading.
+    /// after an error ended the reading. The error says what the read or
+    /// the write that failed said, and names its record and its file object
+    /// where those are known.
     Ended,
     /// The manifest is malformed, or a file object is not one a manifest can
     /// hold.
