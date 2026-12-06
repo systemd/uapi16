@@ -38,12 +38,12 @@ libcrypto.so.3 of OpenSSL 3 is installed, which they load with dlopen(),
 and say that they skip that where it is not, which fails CI. Neither the
 library nor the build of the tests depends on OpenSSL.
 
-uapi16.h is what cbindgen 0.29.4 writes from capi.rs and cbindgen.toml,
+uapi16.h is what cbindgen 0.29.4 writes from capi/ and cbindgen.toml,
 and CI checks that. Don't edit it by hand. In src/uapi16:
 
-    cbindgen --config cbindgen.toml --output uapi16.h capi.rs
+    cbindgen --config cbindgen.toml --output uapi16.h capi/mod.rs
 
-A change to unsafe code in capi.rs also runs its tests that hand out
+A change to unsafe code in capi/ also runs its tests that hand out
 pointers under Miri:
 
     cargo +nightly miri test -p uapi16 --features capi --lib capi::tests::own_strings
@@ -150,8 +150,8 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   types, as in the options of libbpf and not as the u64 of the kernel's
   structs: the caller and the library always share an ABI. It has no
   bools: a flag is a bit of a u64, and a state the number of an enum.
-  tests/layout.h and capi.rs pin its size and every offset on x86-64 and
-  on i386, so a change of the layout fails CI.
+  tests/layout.h and capi/types.rs pin its size and every offset on
+  x86-64 and on i386, so a change of the layout fails CI.
 - A setter stores what it is given and checks the call alone. A writer
   checks the whole object. So a setter of a field that only the root has,
   such as uapi16_file_object_set_fs_label() or

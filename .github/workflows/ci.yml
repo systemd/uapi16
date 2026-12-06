@@ -486,7 +486,7 @@ jobs:
       - name: Check that uapi16.h is what cbindgen writes
         working-directory: src/uapi16
         run: |
-          cbindgen --quiet --config cbindgen.toml --output "$RUNNER_TEMP/uapi16.h" capi.rs
+          cbindgen --quiet --config cbindgen.toml --output "$RUNNER_TEMP/uapi16.h" capi/mod.rs
           diff -u uapi16.h "$RUNNER_TEMP/uapi16.h" ||
             { echo "::error::uapi16.h is out of date, see cbindgen.toml"; exit 1; }
 
