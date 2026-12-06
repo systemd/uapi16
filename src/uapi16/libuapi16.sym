@@ -118,7 +118,7 @@ global:
         uapi16_file_object_set_dos_attributes;
         uapi16_file_object_dos_attributes;
         uapi16_file_object_set_contents;
-        uapi16_file_object_add_contents;
+        uapi16_file_object_add_contents_object;
         uapi16_file_object_contents;
         uapi16_file_object_contents_object;
         uapi16_file_object_set_symlink_target;

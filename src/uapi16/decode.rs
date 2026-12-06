@@ -3258,13 +3258,13 @@ mod tests {
         }
     }
 
-    /// add_contents() adds one contents object at a time, after those the
-    /// object has, and the object is then what set_contents() makes of all
+    /// add_contents_object() adds one contents object at a time, after those
+    /// the object has, and the object is then what set_contents() makes of all
     /// of them: what is filled in, the marks of it and the features the
     /// object states, also where the contents objects contradict each
     /// other, and for a symbolic link.
     #[test]
-    fn add_contents_fills_in_what_set_contents_does() {
+    fn add_contents_object_fills_in_what_set_contents_does() {
         let hello: Option<Sha256> = HELLO.parse().ok();
         let world: Option<Sha256> = WORLD.parse().ok();
         let literal = || ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()));
@@ -3304,7 +3304,7 @@ mod tests {
                 added.set_inode_type(inode_type);
                 added.set_size(Some(5));
                 for one in contents {
-                    added.add_contents(one.clone());
+                    added.add_contents_object(one.clone());
                 }
                 assert_eq!(added, set, "{:?}", contents);
                 assert_eq!(added.stated_features(), set.stated_features(), "{:?}", contents);

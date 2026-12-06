@@ -813,7 +813,7 @@ mod tests {
         let mut root = FileObject::new(NameBuf::default());
         root.set_inode_type(InodeType::Directory);
         assert_eq!(root.sources(Accept::ALL).count(), 0);
-        root.add_contents(ContentsObject::default());
+        root.add_contents_object(ContentsObject::default());
         let source = only(&root, Accept::ALL);
         assert_eq!(source.location(), SourceLocation::NoFile);
         assert_eq!(source.refused(), Some(Refused::NoFile));
@@ -1103,7 +1103,7 @@ mod tests {
         headed.add_http_header("Host".into(), "example.com".into());
         let mut o = FileObject::new(name("x"));
         o.set_sha256(hello);
-        o.add_contents(headed);
+        o.add_contents_object(headed);
         let source = only(&o, Accept::ALL);
         assert_eq!(source.http_headers().len(), 0);
         assert_eq!(source.refused(), None);
