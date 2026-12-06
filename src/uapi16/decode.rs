@@ -29,7 +29,7 @@ use crate::object::{
 use crate::strict::{FieldTable, Key, Members, Skip, Strict};
 use crate::wipe::WipedString;
 use crate::{
-    Features, FilePath, Name, NameBuf, Order, Sha256, MAX_CONTENTS, MEDIA_TYPE, SIGNATURE_MEDIA_TYPE,
+    Features, FilePath, Name, NameBuf, Order, Sha256, MANIFEST_MEDIA_TYPE, MAX_CONTENTS, SIGNATURE_MEDIA_TYPE,
     TRAILER_MEDIA_TYPE, USER_NAMESPACE,
 };
 
@@ -1274,7 +1274,7 @@ impl MediaType {
             return None;
         };
         Some(match media_type.as_ref() {
-            MEDIA_TYPE => MediaType::Manifest,
+            MANIFEST_MEDIA_TYPE => MediaType::Manifest,
             SIGNATURE_MEDIA_TYPE => MediaType::Signature,
             TRAILER_MEDIA_TYPE => MediaType::Trailer,
             _ => MediaType::Other,

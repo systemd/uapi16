@@ -198,16 +198,16 @@ pub use source::{Accept, Refused, Source, SourceLocation, SourcePlan};
 pub use walk::AddFlags;
 
 /// The media type of a manifest, which its first object carries.
-pub const MEDIA_TYPE: &str = "application/vnd.uapi.16.manifest";
+pub const MANIFEST_MEDIA_TYPE: &str = "application/vnd.uapi.16.manifest";
 /// The media type of a signature object.
 pub const SIGNATURE_MEDIA_TYPE: &str = "application/vnd.uapi.16.signature";
 /// The media type of the trailer object.
 pub const TRAILER_MEDIA_TYPE: &str = "application/vnd.uapi.16.trailer";
 /// The name of a manifest that is stored in the tree it describes.
-pub const FILENAME: &str = "Uapi16Manifest";
+pub const FILE_NAME: &str = "Uapi16Manifest";
 /// What the name of a manifest ends in that is stored next to what it
 /// describes.
-pub const SUFFIX: &str = ".Uapi16Manifest";
+pub const FILE_NAME_SUFFIX: &str = ".Uapi16Manifest";
 /// The byte every record starts with, the ASCII record separator.
 pub const RECORD_SEPARATOR: u8 = 0x1E;
 /// The byte that ends a record behind its JSON text, a newline.
