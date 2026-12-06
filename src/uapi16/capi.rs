@@ -489,7 +489,7 @@ enum uapi16_source_flag_t {
 enum uapi16_source_has_t {
     /// `file`.
     UAPI16_SOURCE_HAS_FILE = 1 << 0,
-    /// `url` and `http_headers`.
+    /// `url` and `n_http_headers`.
     UAPI16_SOURCE_HAS_URL = 1 << 1,
     /// `literal` and `literal_size`.
     UAPI16_SOURCE_HAS_LITERAL = 1 << 2,
@@ -983,7 +983,7 @@ struct uapi16_source_t {
     url: *const c_char,
     /// UAPI16_SOURCE_HAS_URL: how many header fields the HTTP requests for
     /// the data have, see uapi16_file_object_source_http_header().
-    http_headers: usize,
+    n_http_headers: usize,
     /// UAPI16_SOURCE_HAS_LITERAL: the bytes of a source of
     /// UAPI16_SOURCE_KIND_LITERAL, as they are stored.
     literal: *const c_void,
@@ -2748,7 +2748,7 @@ impl<'a> SourcePlace<'a> {
         // The fields of each bit of the mask, which it gets where they fit.
         let fits = [
             (put!(file), Has::UAPI16_SOURCE_HAS_FILE),
-            (put!(url, http_headers), Has::UAPI16_SOURCE_HAS_URL),
+            (put!(url, n_http_headers), Has::UAPI16_SOURCE_HAS_URL),
             (put!(literal, literal_size), Has::UAPI16_SOURCE_HAS_LITERAL),
             (put!(encoding), Has::UAPI16_SOURCE_HAS_ENCODING),
             (put!(encoded_size), Has::UAPI16_SOURCE_HAS_ENCODED_SIZE),
@@ -2802,7 +2802,7 @@ const _: () = {
         refused: at(32, 28),
         file: at(40, 36),
         url: at(48, 40),
-        http_headers: at(56, 44),
+        n_http_headers: at(56, 44),
         literal: at(64, 48),
         literal_size: at(72, 52),
         encoding: at(80, 56),
@@ -4289,7 +4289,7 @@ impl uapi16_file_object {
             refused: uapi16_refused_t::of(source.refused_by(&plan)) as RefusedNumber,
             file: c_str(texts.and_then(|texts| texts.file.as_ref())),
             url: c_str(texts.and_then(|texts| texts.url.as_ref())),
-            http_headers: source.http_headers().len(),
+            n_http_headers: source.http_headers().len(),
             literal,
             literal_size,
             encoding: c_str(texts.and_then(|texts| texts.encoding.as_ref())),
@@ -4325,17 +4325,17 @@ impl uapi16_file_object {
     }
 
     /// What uapi16_file_object_source_http_header() stores: header field
-    /// number `header` of the URL of source number `index`.
-    fn source_http_header(&self, index: usize, header: usize) -> Result<uapi16_http_header_t, uapi16_error> {
+    /// number `index` of the URL of source number `source_index`.
+    fn source_http_header(&self, source_index: usize, index: usize) -> Result<uapi16_http_header_t, uapi16_error> {
         // What a call is given comes first, then the process, and the
         // strings are made after both.
-        let source = self.object.source(index, Accept::NONE);
-        if source.is_none_or(|source| header >= source.http_headers().len()) {
+        let source = self.object.source(source_index, Accept::NONE);
+        if source.is_none_or(|source| index >= source.http_headers().len()) {
             return Err(uapi16_error::misuse());
         }
         self.process.check()?;
-        let texts = self.source_texts().get(index);
-        let field = texts.and_then(|texts| texts.http_headers.get(header));
+        let texts = self.source_texts().get(source_index);
+        let field = texts.and_then(|texts| texts.http_headers.get(index));
         let (name, value) = field.ok_or_else(uapi16_error::misuse)?;
         Ok(uapi16_http_header_t {
             name: name.as_ptr(),
@@ -7435,18 +7435,19 @@ unsafe extern "C" fn uapi16_file_object_next_source(
     }
 }
 
-/// Stores in `ret_http_header` header field number `header`, counting from
-/// 0 in their order, of the URL of source number `index` of `object`, which
-/// is uapi16_source_t.index. An `index` that is no source and a `header`
-/// that is not below uapi16_source_t.http_headers fail with -EINVAL. The
-/// strings belong to the object, as those of a uapi16_source_t do, and the
-/// value is overwritten with zeroes when it goes.
+/// Stores in `ret_http_header` header field number `index`, counting from
+/// 0 in their order, of the URL of source number `source_index` of
+/// `object`, which is uapi16_source_t.index. A `source_index` that is no
+/// source and an `index` that is not below uapi16_source_t.n_http_headers
+/// fail with -EINVAL. The strings belong to the object, as those of a
+/// uapi16_source_t do, and the value is overwritten with zeroes when it
+/// goes.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_source_http_header(
     object: *const uapi16_file_object,
+    source_index: usize,
     index: usize,
-    header: usize,
     ret_http_header: *mut uapi16_http_header_t,
 ) -> c_int {
     // SAFETY: by the rules of the caller `object` is NULL or an object that
@@ -7454,7 +7455,7 @@ unsafe extern "C" fn uapi16_file_object_source_http_header(
     // valid for the write of what is stored there.
     unsafe {
         uapi16_file_object::read(object, ret_http_header, |object| {
-            object.source_http_header(index, header)
+            object.source_http_header(source_index, index)
         })
     }
 }
@@ -13640,7 +13641,7 @@ mod tests {
             );
             assert_eq!(CStr::from_ptr(s.url), c"ftp://example.com/x");
             assert_eq!(CStr::from_ptr(s.encoding), c"gzip");
-            assert_eq!(s.http_headers, 2);
+            assert_eq!(s.n_http_headers, 2);
             // A URL of another scheme than http and https comes first.
             assert_eq!(s.refused, uapi16_refused_t::UAPI16_REFUSED_URL_SCHEME as u64);
             assert_eq!(
@@ -13756,7 +13757,7 @@ mod tests {
                 refused: uapi16_refused_t::UAPI16_REFUSED_PART as u64,
                 file: c"file".as_ptr(),
                 url: c"url".as_ptr(),
-                http_headers: 2,
+                n_http_headers: 2,
                 literal: c"literal".as_ptr().cast(),
                 literal_size: 7,
                 encoding: c"gzip".as_ptr(),
@@ -13783,7 +13784,7 @@ mod tests {
             // Where the last field of each bit ends.
             let ends = [
                 (Has::UAPI16_SOURCE_HAS_FILE, end!(file)),
-                (Has::UAPI16_SOURCE_HAS_URL, end!(http_headers)),
+                (Has::UAPI16_SOURCE_HAS_URL, end!(n_http_headers)),
                 (Has::UAPI16_SOURCE_HAS_LITERAL, end!(literal_size)),
                 (Has::UAPI16_SOURCE_HAS_ENCODING, end!(encoding)),
                 (Has::UAPI16_SOURCE_HAS_ENCODED_SIZE, end!(encoded_size)),

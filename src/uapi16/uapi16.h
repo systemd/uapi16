@@ -949,7 +949,7 @@ enum uapi16_source_has_t
          */
         UAPI16_SOURCE_HAS_FILE = (1 << 0),
         /**
-         * `url` and `http_headers`.
+         * `url` and `n_http_headers`.
          */
         UAPI16_SOURCE_HAS_URL = (1 << 1),
         /**
@@ -1599,7 +1599,7 @@ typedef struct {
          * UAPI16_SOURCE_HAS_URL: how many header fields the HTTP requests for
          * the data have, see uapi16_file_object_source_http_header().
          */
-        size_t http_headers;
+        size_t n_http_headers;
         /**
          * UAPI16_SOURCE_HAS_LITERAL: the bytes of a source of
          * UAPI16_SOURCE_KIND_LITERAL, as they are stored.
@@ -2907,17 +2907,18 @@ int uapi16_file_object_next_source(const uapi16_file_object *object,
                                    size_t size);
 
 /**
- * Stores in `ret_http_header` header field number `header`, counting from
- * 0 in their order, of the URL of source number `index` of `object`, which
- * is uapi16_source_t.index. An `index` that is no source and a `header`
- * that is not below uapi16_source_t.http_headers fail with -EINVAL. The
- * strings belong to the object, as those of a uapi16_source_t do, and the
- * value is overwritten with zeroes when it goes.
+ * Stores in `ret_http_header` header field number `index`, counting from
+ * 0 in their order, of the URL of source number `source_index` of
+ * `object`, which is uapi16_source_t.index. A `source_index` that is no
+ * source and an `index` that is not below uapi16_source_t.n_http_headers
+ * fail with -EINVAL. The strings belong to the object, as those of a
+ * uapi16_source_t do, and the value is overwritten with zeroes when it
+ * goes.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_source_http_header(const uapi16_file_object *object,
+                                          size_t source_index,
                                           size_t index,
-                                          size_t header,
                                           uapi16_http_header_t *ret_http_header);
 
 /**
