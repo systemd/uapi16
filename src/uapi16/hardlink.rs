@@ -1490,6 +1490,237 @@ mod tests {
         Likeness::walked(Seen::from_status(&status), Some(Sha256::digest(data)), &object)
     }
 
+    /// Checks every page of `table` and every group in it: each group is
+    /// found from the page its key belongs into, every page it passes on
+    /// the way there is marked, a page that is marked is full, a page is
+    /// marked only where a group passes it, and no key is there twice. The
+    /// table is not doubling: while it does, its groups are in two tables.
+    fn check_table(table: &mut HardlinkTable) {
+        assert!(matches!(table.growth, Growth::None), "{:?}", table.growth);
+        let pages = table.store.pages();
+        // The pages as the table has them, in memory or in its scratch
+        // file and its cache.
+        let all: Vec<Vec<u8>> = (0..pages)
+            .map(|number| table.store.page(number).unwrap().to_vec())
+            .collect();
+        let mut keys = HashSet::new();
+        let mut passed = vec![false; all.len()];
+        for (number, page) in (0..pages).zip(&all) {
+            for index in 0..Page::count(page).unwrap() {
+                let slot = Page::slot(page, index);
+                Group::unpack(slot).unwrap();
+                let key: [u8; KEY_SIZE] = slot[..KEY_SIZE].try_into().unwrap();
+                assert!(keys.insert(key), "{:?} twice", GroupKey::unpack(&key));
+                let mut on_the_way = HardlinkTable::home(&table.hasher, &key, pages);
+                while on_the_way != number {
+                    passed[on_the_way as usize] = true;
+                    on_the_way = (on_the_way + 1) % pages;
+                }
+                assert_eq!(table.find(&key).unwrap(), Some((number, index)));
+            }
+        }
+        for (number, page) in all.iter().enumerate() {
+            let (count, overflowed) = Page::state(page).unwrap();
+            assert_eq!(overflowed, passed[number], "page {}", number);
+            assert!(!overflowed || count == SLOTS, "page {}", number);
+        }
+        assert_eq!(keys.len() as u64, table.groups);
+    }
+
+    /// What [`check_table`] checks holds after every group that goes in:
+    /// in memory, on disk with few of its pages in memory and on disk with
+    /// all of them, while the table doubles in memory and on disk.
+    #[test]
+    fn whole_after_every_change() {
+        /// How many groups each table gets: one on disk doubles there four
+        /// times.
+        const GROUPS: u64 = 700;
+        let in_memory = TableLimits {
+            memory: usize::MAX,
+            first_pages: 1,
+            cached_pages: 3,
+        };
+        let every_page_in_memory = TableLimits {
+            memory: 1,
+            first_pages: 1,
+            cached_pages: 64,
+        };
+        for (limits, on_disk) in [(in_memory, false), (small().limits, true), (every_page_in_memory, true)] {
+            let (_tmp, mut scratch) = scratch("hardlink-whole");
+            let mut table = HardlinkTable::with_limits(limits);
+            let likeness = likeness(1, b"1");
+            for index in 0..GROUPS {
+                let key = match index % 3 {
+                    0 => GroupKey::Given(NonZeroU64::new(index + 1).unwrap()),
+                    _ => walked(index),
+                };
+                let noted = table.note(&mut scratch, &key, &name("n"), &likeness).unwrap();
+                assert_eq!(noted, Noted::First);
+                check_table(&mut table);
+            }
+            assert_eq!(matches!(table.store, Store::Disk(_)), on_disk);
+            assert!(table.store.pages() >= 64);
+        }
+    }
+
+    /// Numbers that look random, the same ones for the same seed: the
+    /// splitmix64 sequence.
+    struct Numbers(u64);
+
+    impl Numbers {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut mixed = self.0;
+            mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            mixed ^ (mixed >> 31)
+        }
+
+        /// A number below `bound`, which is not 0.
+        fn below(&mut self, bound: u64) -> u64 {
+            self.next() % bound
+        }
+    }
+
+    /// What a table of hard links answers, kept in a map instead: the first
+    /// name and the likeness of every group, and its token once it has one.
+    #[derive(Default)]
+    struct Model {
+        groups: HashMap<GroupKey, (NameBuf, Likeness, Option<NonZeroU64>)>,
+        tokens: u64,
+    }
+
+    impl Model {
+        /// What [`HardlinkTable::note`] answers.
+        fn note(&mut self, key: &GroupKey, name: &Name, likeness: &Likeness) -> Noted {
+            match self.groups.get(key) {
+                None => {
+                    self.groups.insert(*key, (name.to_owned(), *likeness, None));
+                    Noted::First
+                }
+                Some((_, first, _)) if first.same_file(likeness) => Noted::Again,
+                Some((first, _, _)) => Noted::Differs(first.clone()),
+            }
+        }
+
+        /// What [`HardlinkTable::token`] answers for a group that is there.
+        fn token(&mut self, key: &GroupKey) -> NonZeroU64 {
+            let tokens = &mut self.tokens;
+            let (_, _, token) = self.groups.get_mut(key).unwrap();
+            *token.get_or_insert_with(|| {
+                *tokens += 1;
+                NonZeroU64::new(*tokens).unwrap()
+            })
+        }
+    }
+
+    /// One of the things a test does to a table, which a model does as well.
+    #[derive(Clone, Debug)]
+    enum Operation {
+        Note(GroupKey, NameBuf, Likeness),
+        Token(GroupKey),
+    }
+
+    /// The operations of a run that `numbers` makes up: `count` names and
+    /// tokens in any order. Keys come again, of the same file and of
+    /// another one, a first name comes again, and the keys of the tokens of
+    /// a caller mix with those of files of trees. Some names are long, so
+    /// that they leave memory early. Then every group is asked for its
+    /// token, in an order of its own.
+    fn operations(numbers: &mut Numbers, count: u64) -> Vec<Operation> {
+        /// How many keys there are to pick from.
+        const KEYS: u64 = 1500;
+        let walked_files = [likeness(1, b"1"), likeness(1, b"2"), likeness(2, b"1")];
+        let mut other = FileObject::new(name("a"));
+        other.set_size(Some(5));
+        let given_files = [Likeness::given(&FileObject::new(name("a"))), Likeness::given(&other)];
+        let mut noted = Vec::new();
+        let mut done = Vec::new();
+        for _ in 0..count {
+            let number = numbers.below(KEYS);
+            let key = match number % 4 {
+                0 => GroupKey::Given(NonZeroU64::new(number + 1).unwrap()),
+                _ => walked(number),
+            };
+            if numbers.below(5) == 0 && noted.contains(&key) {
+                done.push(Operation::Token(key));
+                continue;
+            }
+            // One of three names of the key, and mostly the same file.
+            let first = name(&format!(
+                "{}/{}-{}",
+                "d".repeat((number % 50) as usize * 8 + 1),
+                number,
+                numbers.below(3)
+            ));
+            let file = match numbers.below(4) {
+                0 => 1 + numbers.below(2) as usize,
+                _ => 0,
+            };
+            let likeness = match key {
+                GroupKey::Given(_) => given_files[file.min(1)],
+                GroupKey::Walked(_) => walked_files[file],
+            };
+            if !noted.contains(&key) {
+                noted.push(key);
+            }
+            done.push(Operation::Note(key, first, likeness));
+        }
+        // The tokens of every group, in an order of their own.
+        for index in (1..noted.len()).rev() {
+            noted.swap(index, numbers.below(index as u64 + 1) as usize);
+        }
+        done.extend(noted.into_iter().map(Operation::Token));
+        done
+    }
+
+    /// What a table or a model answers to an [`Operation`].
+    #[derive(Debug, PartialEq, Eq)]
+    enum Answer {
+        Noted(Noted),
+        Token(NonZeroU64),
+    }
+
+    /// Does `operation` to `table`, and returns what it answered.
+    fn apply(table: &mut HardlinkTable, scratch: &mut Scratch, operation: &Operation) -> io::Result<Answer> {
+        Ok(match operation {
+            Operation::Note(key, first, likeness) => Answer::Noted(table.note(scratch, key, first, likeness)?),
+            Operation::Token(key) => Answer::Token(table.token(scratch, key)?),
+        })
+    }
+
+    /// What `model` answers to `operation`.
+    fn answer(model: &mut Model, operation: &Operation) -> Answer {
+        match operation {
+            Operation::Note(key, first, likeness) => Answer::Noted(model.note(key, first, likeness)),
+            Operation::Token(key) => Answer::Token(model.token(key)),
+        }
+    }
+
+    /// A table answers as a model of it does to every name and every
+    /// token, in memory and on disk with one to three of its pages in
+    /// memory, for many orders of names and tokens that seeds make up.
+    #[test]
+    fn answers_as_a_model_does() {
+        /// How many runs there are, each with a seed of its own.
+        const SEEDS: u64 = 24;
+        for seed in 0..SEEDS {
+            let mut numbers = Numbers(seed);
+            let (_tmp, mut scratch) = scratch("hardlink-model");
+            let mut table = HardlinkTable::with_limits(TableLimits {
+                memory: [usize::MAX, 8 * PAGE_SIZE, 1][(seed % 3) as usize],
+                first_pages: 1,
+                cached_pages: 1 + (seed / 3 % 3) as usize,
+            });
+            let mut model = Model::default();
+            for (index, operation) in operations(&mut numbers, 2000).iter().enumerate() {
+                let answered = apply(&mut table, &mut scratch, operation).unwrap();
+                assert_eq!(answered, answer(&mut model, operation), "seed {} at {}", seed, index);
+            }
+            check_table(&mut table);
+        }
+    }
+
     /// A key is in the table as it comes back from it, and no two keys
     /// are there the same way. Bytes that are no key are refused.
     #[test]
