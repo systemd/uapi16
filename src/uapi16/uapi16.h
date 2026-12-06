@@ -90,14 +90,14 @@
  *
  * - A callback of the caller, a uapi16_signed_part_fn_t, runs inside a
  *   call of the library, on the thread that makes it. It may use the
- *   library on other objects, such as uapi16_sha256_update() on a hash.
- *   It uses neither the object of that call, a reader or a writer, its
- *   free function included, nor anything that object owns, such as the
- *   root of a reader. It changes nothing the call was given, such as the
- *   file object of uapi16_writer_file(), and touches no place the call
- *   stores something in, such as `*ret_object`. The call holds all of
- *   them while the callback runs, and such a use is undefined, as using
- *   an object from two threads at once is.
+ *   library on other objects, such as uapi16_sha256_context_update() on a
+ *   computation. It uses neither the object of that call, a reader or a
+ *   writer, its free function included, nor anything that object owns,
+ *   such as the root of a reader. It changes nothing the call was given,
+ *   such as the file object of uapi16_writer_write_file(), and touches no
+ *   place the call stores something in, such as `*ret_object`. The call
+ *   holds all of them while the callback runs, and such a use is
+ *   undefined, as using an object from two threads at once is.
  *
  * - After fork(), the child can't use the objects of its parent: a
  *   function that can fail fails with -ECHILD there. Reports and errors
@@ -256,7 +256,7 @@
 
 /**
  * The most contents objects a writer takes for a file object, see
- * uapi16_file_object_add_contents().
+ * uapi16_file_object_add_contents_object().
  */
 #define UAPI16_CONTENTS_MAX 256
 
@@ -550,12 +550,12 @@ enum uapi16_add_flag_t
         /**
          * Record only the features the file systems of the walk provide.
          * Without the flag a feature that was asked for and that a file system
-         * can't provide fails the walk with UAPI16_ERROR_UNSUPPORTED. With it
-         * the feature is dropped from the whole manifest, since a manifest
-         * records a feature for all of its files: it is not declared, and no
-         * file object has its fields, not even those collected before it was
-         * dropped, the root's among them. One file system that can't provide it
-         * drops it, also below a mount point the walk crosses. A file system
+         * can't provide fails the walk with UAPI16_ERROR_FEATURE_UNAVAILABLE.
+         * With it the feature is dropped from the whole manifest, since a
+         * manifest records a feature for all of its files: it is not declared,
+         * and no file object has its fields, not even those collected before it
+         * was dropped, the root's among them. One file system that can't provide
+         * it drops it, also below a mount point the walk crosses. A file system
          * can't provide the inode flags where it has none, which drops every
          * inode flag that was asked for, the DOS attributes where it has none,
          * which drops every one of hidden, system and archive that was asked
@@ -585,7 +585,7 @@ enum uapi16_add_flag_t
          * may read and what a manifest can hold of one file, and the two are
          * independent of each other.
          */
-        UAPI16_ADD_AVAILABLE_FEATURES = (1 << 2),
+        UAPI16_ADD_ONLY_AVAILABLE_FEATURES = (1 << 2),
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -639,7 +639,7 @@ enum uapi16_error_kind_t
         /**
          * A feature that was asked for can't be read here. EOPNOTSUPP.
          */
-        UAPI16_ERROR_UNSUPPORTED = 8,
+        UAPI16_ERROR_FEATURE_UNAVAILABLE = 8,
         /**
          * The call is not a valid one. EINVAL for a NULL object or string, no
          * place for an object other than a report and a name that is none.
@@ -679,8 +679,8 @@ enum uapi16_error_kind_t
         /**
          * A manifest is malformed, or a file object is not one a manifest can
          * hold. uapi16_error_problem() names the rule that is broken,
-         * uapi16_error_field() the field and uapi16_error_record() the record.
-         * EBADMSG.
+         * uapi16_error_field() the field and uapi16_error_record_number() the
+         * record. EBADMSG.
          */
         UAPI16_ERROR_MANIFEST = 14,
         /**
@@ -852,7 +852,7 @@ enum uapi16_read_t
          * callback of the reader has had all that they sign, see
          * uapi16_reader_open().
          */
-        UAPI16_READ_SIGNATURES = 2,
+        UAPI16_READ_SIGNATURES_BEGIN = 2,
         /**
          * One signature object was read, and is in `ret_signature`. Only
          * uapi16_reader_next_signature() returns this.
@@ -884,15 +884,15 @@ enum uapi16_source_kind_t
         /**
          * A file below the directory of the manifest.
          */
-        UAPI16_SOURCE_FILE = 0,
+        UAPI16_SOURCE_KIND_FILE = 0,
         /**
          * A URL, an absolute URI, which the caller fetches.
          */
-        UAPI16_SOURCE_URL = 1,
+        UAPI16_SOURCE_KIND_URL = 1,
         /**
          * Bytes that the manifest carries.
          */
-        UAPI16_SOURCE_LITERAL = 2,
+        UAPI16_SOURCE_KIND_LITERAL = 2,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -914,18 +914,18 @@ enum uapi16_source_flag_t
          * No contents object: the source a regular file without any has, the
          * file of the object's own name.
          */
-        UAPI16_SOURCE_IMPLIED = (1 << 0),
+        UAPI16_SOURCE_FLAG_IMPLIED = (1 << 0),
         /**
          * The data is known to be a part of the stored bytes: read just
          * [stored_offset, stored_offset + stored_size).
          */
-        UAPI16_SOURCE_RANGE = (1 << 1),
+        UAPI16_SOURCE_FLAG_RANGE = (1 << 1),
         /**
          * The data is known to be a part of the source: read all of it, check
          * it, decode it if it is encoded, and cut out
          * [cut_offset, cut_offset + data_size).
          */
-        UAPI16_SOURCE_CUT = (1 << 2),
+        UAPI16_SOURCE_FLAG_CUT = (1 << 2),
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -949,7 +949,7 @@ enum uapi16_source_has_t
          */
         UAPI16_SOURCE_HAS_FILE = (1 << 0),
         /**
-         * `url` and `http_headers`.
+         * `url` and `n_http_headers`.
          */
         UAPI16_SOURCE_HAS_URL = (1 << 1),
         /**
@@ -1048,14 +1048,14 @@ enum uapi16_refused_t
          */
         UAPI16_REFUSED_CLIENT_HEADER_FIELD = 5,
         /**
-         * No hash covers the data, and UAPI16_ACCEPT_UNVERIFIED is not in
+         * No hash covers the data, and UAPI16_ACCEPT_UNVERIFIABLE is not in
          * `accept`. The manifest covers a literal.
          */
         UAPI16_REFUSED_UNVERIFIABLE = 6,
         /**
-         * The plan has UAPI16_SOURCE_RANGE and `accept` lacks
-         * UAPI16_ACCEPT_RANGE, or it has UAPI16_SOURCE_CUT and `accept` lacks
-         * UAPI16_ACCEPT_CUT. A literal never needs UAPI16_ACCEPT_RANGE.
+         * The plan has UAPI16_SOURCE_FLAG_RANGE and `accept` lacks
+         * UAPI16_ACCEPT_RANGE, or it has UAPI16_SOURCE_FLAG_CUT and `accept`
+         * lacks UAPI16_ACCEPT_CUT. A literal never needs UAPI16_ACCEPT_RANGE.
          */
         UAPI16_REFUSED_PART = 7,
         /**
@@ -1080,7 +1080,7 @@ typedef uint64_t uapi16_refused_t;
  * kinds select the sources uapi16_file_object_next_source() hands out, and
  * the rest judge them. A caller can refuse more on its own, but it waives
  * a refusal of the library only with a bit here: UAPI16_ACCEPT_URL_OTHER,
- * UAPI16_ACCEPT_ENCODING_OTHER, UAPI16_ACCEPT_UNVERIFIED,
+ * UAPI16_ACCEPT_ENCODING_OTHER, UAPI16_ACCEPT_UNVERIFIABLE,
  * UAPI16_ACCEPT_RANGE or UAPI16_ACCEPT_CUT. A set of them is a
  * uapi16_accept_flags_t.
  */
@@ -1104,7 +1104,7 @@ enum uapi16_accept_flag_t
         /**
          * Sources that no hash covers.
          */
-        UAPI16_ACCEPT_UNVERIFIED = (1 << 3),
+        UAPI16_ACCEPT_UNVERIFIABLE = (1 << 3),
         /**
          * The caller can read a range of the stored bytes: pread(), an HTTP
          * range request. Literals never need it.
@@ -1126,7 +1126,7 @@ enum uapi16_accept_flag_t
         /**
          * The content coding gzip, which the caller decodes. Bit 16 and up are
          * content codings by their names in the IANA registry, which
-         * uapi16_accept_encoding() gives.
+         * uapi16_accept_from_encoding() gives.
          */
         UAPI16_ACCEPT_GZIP = (1 << 16),
         /**
@@ -1294,7 +1294,7 @@ typedef struct uapi16_manifest_options uapi16_manifest_options;
 
 /**
  * What a manifest lists, counted per file object: a file with three names
- * counts three times. Made by uapi16_manifest_writer_end_signed_part() and
+ * counts three times. Made by uapi16_manifest_writer_finish_signed_part() and
  * uapi16_manifest_writer_finish(), and freed by
  * uapi16_manifest_report_free().
  */
@@ -1308,7 +1308,7 @@ typedef struct uapi16_manifest_report uapi16_manifest_report;
  *
  * The calls come in an order: the adds, of which the walk of
  * uapi16_manifest_writer_add_tree() comes once, then
- * uapi16_manifest_writer_end_signed_part() where the manifest is signed,
+ * uapi16_manifest_writer_finish_signed_part() where the manifest is signed,
  * and uapi16_manifest_writer_add_signature() any number of times, then
  * uapi16_manifest_writer_finish(). A call out of that order fails with
  * -EINVAL, and changes nothing.
@@ -1349,10 +1349,10 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  * the root, then the file objects. It returns UAPI16_READ_END once it has
  * read and checked the trailer: then the manifest is complete. Where
  * signature objects follow the file objects, it returns
- * UAPI16_READ_SIGNATURES first. A caller that wants them reads them with
- * uapi16_reader_next_signature() then. A caller that does not goes on with
- * uapi16_reader_next(), which passes over them. The signature objects are
- * checked and not verified.
+ * UAPI16_READ_SIGNATURES_BEGIN first. A caller that wants them reads them
+ * with uapi16_reader_next_signature() then. A caller that does not goes on
+ * with uapi16_reader_next(), which passes over them. The signature objects
+ * are checked and not verified.
  *
  * The reader hands the signed part of the manifest to the callback of its
  * caller as it reads it, see uapi16_reader_open().
@@ -1366,21 +1366,22 @@ typedef struct uapi16_reader uapi16_reader;
 
 /**
  * Computes the SHA-256 hash of data that comes in pieces, such as the data
- * of a file while it is copied into an image. Made by uapi16_sha256_new(),
- * and freed by uapi16_sha256_free().
+ * of a file while it is copied into an image. Made by
+ * uapi16_sha256_context_new(), and freed by uapi16_sha256_context_free().
  */
-typedef struct uapi16_sha256 uapi16_sha256;
+typedef struct uapi16_sha256_context uapi16_sha256_context;
 
 /**
  * A signature object: a signature over the manifest up to the first
- * signature object. Made by uapi16_signature_new() and by
- * uapi16_reader_next_signature(), and freed by uapi16_signature_free().
+ * signature object. Made by uapi16_signature_object_new() and by
+ * uapi16_reader_next_signature(), and freed by
+ * uapi16_signature_object_free().
  *
  * A manifest can carry several. The library reads and writes them, and
  * neither makes nor verifies a signature: that takes an OpenPGP or an X.509
  * implementation.
  */
-typedef struct uapi16_signature uapi16_signature;
+typedef struct uapi16_signature_object uapi16_signature_object;
 
 /**
  * Writes a manifest record by record, for a caller that has its file
@@ -1496,15 +1497,15 @@ typedef uint64_t uapi16_accept_flags_t;
  * cut_offset, and is data_size long. A consumer that hands the work to
  * systemd-pull passes those as --source-offset and --source-size.
  *
- * UAPI16_SOURCE_RANGE is set where the data is known to be a part of the
+ * UAPI16_SOURCE_FLAG_RANGE is set where the data is known to be a part of the
  * stored bytes: it starts past 0, or the size of all of them is known and
  * larger. A plan without it reads the stored bytes from their start, as
  * many as stored_size says, and stored_sha256 finds more where the mask
- * has it. UAPI16_SOURCE_CUT is set where the plan reads all of the source
- * and the data is not known to be all of what that gives: it starts past
- * 0, or it has a size and all of it has none or another one. Where
- * data_sha256 checks the data, UAPI16_SOURCE_CUT is set only where the
- * data is known to be a part, as UAPI16_SOURCE_RANGE is: a caller that
+ * has it. UAPI16_SOURCE_FLAG_CUT is set where the plan reads all of the
+ * source and the data is not known to be all of what that gives: it starts
+ * past 0, or it has a size and all of it has none or another one. Where
+ * data_sha256 checks the data, UAPI16_SOURCE_FLAG_CUT is set only where the
+ * data is known to be a part, as UAPI16_SOURCE_FLAG_RANGE is: a caller that
  * does not cut keeps all of what it read and decoded, and data_sha256
  * finds more. Without it, a caller that does not cut would keep more than
  * the data and nothing would find it, so the source is refused to it with
@@ -1521,10 +1522,10 @@ typedef uint64_t uapi16_accept_flags_t;
  *
  * Every plan keeps to these rules, so a caller need not check them:
  *
- * - UAPI16_SOURCE_RANGE comes neither with an encoding nor with
- *   UAPI16_SOURCE_CUT.
- * - A plan with UAPI16_SOURCE_CUT has stored_offset 0, and one without it
- *   cut_offset 0. So at most one of the two is not 0, and with neither
+ * - UAPI16_SOURCE_FLAG_RANGE comes neither with an encoding nor with
+ *   UAPI16_SOURCE_FLAG_CUT.
+ * - A plan with UAPI16_SOURCE_FLAG_CUT has stored_offset 0, and one without
+ *   it cut_offset 0. So at most one of the two is not 0, and with neither
  *   flag both are 0: the data starts at the start of the source, as it
  *   does for the implied one.
  * - Only a source with an encoding has decoded_size and decoded_sha256.
@@ -1574,8 +1575,8 @@ typedef struct {
          */
         uapi16_source_kind_t kind;
         /**
-         * Always: UAPI16_SOURCE_IMPLIED, UAPI16_SOURCE_RANGE and
-         * UAPI16_SOURCE_CUT.
+         * Always: UAPI16_SOURCE_FLAG_IMPLIED, UAPI16_SOURCE_FLAG_RANGE and
+         * UAPI16_SOURCE_FLAG_CUT.
          */
         uint64_t flags;
         /**
@@ -1584,24 +1585,24 @@ typedef struct {
         uapi16_refused_t refused;
         /**
          * UAPI16_SOURCE_HAS_FILE: the path of the file of a source of
-         * UAPI16_SOURCE_FILE, relative to the directory of the manifest. It
+         * UAPI16_SOURCE_KIND_FILE, relative to the directory of the manifest. It
          * is UTF-8 without a NUL or another control character, at most 4095
          * bytes long, and none of its components is "", "." or "..".
          */
         const char *file;
         /**
-         * UAPI16_SOURCE_HAS_URL: the URL of a source of UAPI16_SOURCE_URL, an
-         * absolute URI of any scheme.
+         * UAPI16_SOURCE_HAS_URL: the URL of a source of UAPI16_SOURCE_KIND_URL,
+         * an absolute URI of any scheme.
          */
         const char *url;
         /**
          * UAPI16_SOURCE_HAS_URL: how many header fields the HTTP requests for
          * the data have, see uapi16_file_object_source_http_header().
          */
-        size_t http_headers;
+        size_t n_http_headers;
         /**
          * UAPI16_SOURCE_HAS_LITERAL: the bytes of a source of
-         * UAPI16_SOURCE_LITERAL, as they are stored.
+         * UAPI16_SOURCE_KIND_LITERAL, as they are stored.
          */
         const void *literal;
         /**
@@ -1794,7 +1795,7 @@ uapi16_manifest_options *uapi16_manifest_options_free(uapi16_manifest_options *o
  * uapi16_manifest_writer_finish() gives it its name, with the whole
  * manifest in it. Until then nothing has the name, and a writer that is
  * freed instead leaves nothing behind. The file holds the signed part from
- * uapi16_manifest_writer_end_signed_part() on, see there.
+ * uapi16_manifest_writer_finish_signed_part() on, see there.
  *
  * The writer borrows `dir_fd` until it is freed: the caller keeps it open
  * until then, and closes it itself.
@@ -1838,8 +1839,8 @@ int uapi16_manifest_writer_create_at(const uapi16_manifest_options *options,
  * Makes a writer for a manifest that is written to the descriptor `fd`, and
  * stores it in `ret_writer`. Nothing is written before
  * uapi16_manifest_writer_finish(), or before
- * uapi16_manifest_writer_end_signed_part(), which writes the signed part, and
- * what that wrote stays on `fd` whatever comes after. The manifest is
+ * uapi16_manifest_writer_finish_signed_part(), which writes the signed part,
+ * and what that wrote stays on `fd` whatever comes after. The manifest is
  * complete once uapi16_manifest_writer_finish() returns 0. The writer borrows
  * `fd` until it is freed: the caller keeps it open until then, and closes it
  * itself.
@@ -1901,8 +1902,8 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
  * one, after a `top_fd` that is negative fails with -EBADF.
  * uapi16_manifest_writer_add_object() may come before and after, and a
  * writer takes one walk: a second one fails with -EINVAL, as does one after
- * uapi16_manifest_writer_end_signed_part(). The writer reads `top_fd` during
- * the call only.
+ * uapi16_manifest_writer_finish_signed_part(). The writer reads `top_fd`
+ * during the call only.
  *
  * Symbolic links are recorded and never followed. Mount points are not
  * crossed unless UAPI16_ADD_CROSS_MOUNTS is given: one that is a
@@ -1921,7 +1922,7 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
  * Where the features record UAPI16_FEATURE_FLAG_HIDDEN,
  * UAPI16_FEATURE_FLAG_SYSTEM or UAPI16_FEATURE_FLAG_ARCHIVE, a tree on a
  * file system without DOS attributes fails before anything is read, unless
- * `flags` has UAPI16_ADD_AVAILABLE_FEATURES, which drops them.
+ * `flags` has UAPI16_ADD_ONLY_AVAILABLE_FEATURES, which drops them.
  *
  * A regular file whose data is hashed, or that is opened for its inode
  * flags or its DOS attributes, is opened again through its handle: with
@@ -1997,11 +1998,11 @@ int uapi16_manifest_writer_add_tree(uapi16_manifest_writer *writer,
  * whatever comes after.
  */
 UAPI16_NODISCARD
-int uapi16_manifest_writer_end_signed_part(uapi16_manifest_writer *writer,
-                                           uapi16_signed_part_fn_t fn,
-                                           void *userdata,
-                                           uapi16_manifest_report **ret_report,
-                                           uapi16_error **reterr_error);
+int uapi16_manifest_writer_finish_signed_part(uapi16_manifest_writer *writer,
+                                              uapi16_signed_part_fn_t fn,
+                                              void *userdata,
+                                              uapi16_manifest_report **ret_report,
+                                              uapi16_error **reterr_error);
 
 /**
  * Adds the signature object `signature`, which
@@ -2011,17 +2012,17 @@ int uapi16_manifest_writer_end_signed_part(uapi16_manifest_writer *writer,
  * is refused is not added. One that is the same as one added before is not
  * added again. The writer keeps a copy: the caller can change the signature
  * object, or free it. Fails with -EINVAL before
- * uapi16_manifest_writer_end_signed_part().
+ * uapi16_manifest_writer_finish_signed_part().
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_add_signature(uapi16_manifest_writer *writer,
-                                         const uapi16_signature *signature,
+                                         const uapi16_signature_object *signature,
                                          uapi16_error **reterr_error);
 
 /**
  * Writes the manifest, and stores a report of what it lists in `ret_report`,
  * unless that is NULL: the signed part, where
- * uapi16_manifest_writer_end_signed_part() did not write it, then the
+ * uapi16_manifest_writer_finish_signed_part() did not write it, then the
  * signature objects of uapi16_manifest_writer_add_signature() and the
  * trailer. With uapi16_manifest_writer_create_at() the file gets its name
  * now, unless something took the name since, which is
@@ -2038,7 +2039,7 @@ int uapi16_manifest_writer_add_signature(uapi16_manifest_writer *writer,
  * later finish writes nothing and returns what this one returned, with a
  * report of its own in `ret_report`. Every later add fails with
  * UAPI16_ERROR_ENDED, and uapi16_manifest_writer_free() frees it. After
- * uapi16_manifest_writer_end_signed_part() that failed, this returns its
+ * uapi16_manifest_writer_finish_signed_part() that failed, this returns its
  * error, and after a walk that failed, UAPI16_ERROR_ENDED.
  */
 UAPI16_NODISCARD
@@ -2048,7 +2049,7 @@ int uapi16_manifest_writer_finish(uapi16_manifest_writer *writer,
 
 /**
  * Frees a writer. One that was not finished writes nothing more and leaves
- * no file behind. What uapi16_manifest_writer_end_signed_part() wrote to
+ * no file behind. What uapi16_manifest_writer_finish_signed_part() wrote to
  * the descriptor of uapi16_manifest_writer_open() stays there, and is no
  * manifest: it has no trailer. NULL is fine. Returns NULL. The descriptor
  * of the caller stays open.
@@ -2108,7 +2109,7 @@ int uapi16_manifest_report_entries_omitted(const uapi16_manifest_report *report,
  * UAPI16_ADD_GRACEFUL may not read, and a UUID or a volume serial number of
  * a file system that the kernel doesn't tell, see UAPI16_FEATURE_FS_UUID.
  * One that the file system doesn't have is not counted, and neither is a
- * field of a feature that UAPI16_ADD_AVAILABLE_FEATURES dropped.
+ * field of a feature that UAPI16_ADD_ONLY_AVAILABLE_FEATURES dropped.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_report_fields_omitted(const uapi16_manifest_report *report,
@@ -2116,7 +2117,7 @@ int uapi16_manifest_report_fields_omitted(const uapi16_manifest_report *report,
 
 /**
  * Whether the feature `feature` was asked for and
- * UAPI16_ADD_AVAILABLE_FEATURES dropped it from the manifest, as a file
+ * UAPI16_ADD_ONLY_AVAILABLE_FEATURES dropped it from the manifest, as a file
  * system of the walk can't provide it. The manifest does not declare it then,
  * and no file object has its fields. false without the flag, for a feature
  * this library doesn't have, for UAPI16_FEATURE_NONE and for NULL.
@@ -2157,7 +2158,7 @@ uapi16_manifest_report *uapi16_manifest_report_free(uapi16_manifest_report *repo
  * what the piece belongs to, a record or what is between records, and
  * never anything past the signed part. The pieces are in a buffer of the
  * reader, never in memory of the caller. Once uapi16_reader_next() returned
- * UAPI16_READ_SIGNATURES or UAPI16_READ_END, `fn` has had all of the
+ * UAPI16_READ_SIGNATURES_BEGIN or UAPI16_READ_END, `fn` has had all of the
  * signed part.
  *
  * `fn` runs inside uapi16_reader_next(), on the thread that calls it, and
@@ -2169,7 +2170,7 @@ uapi16_manifest_report *uapi16_manifest_report_free(uapi16_manifest_report *repo
  * nothing was lost, and a number below -4095 become -EIO, and the error
  * says what `fn` returned. So `userdata` lives until the reader is freed
  * or ended. `fn` may use the library on other objects, such as
- * uapi16_sha256_update() on its hash, but not on the reader, its free
+ * uapi16_sha256_context_update() on its hash, but not on the reader, its free
  * function included, nor on anything the reader owns, such as the root
  * that uapi16_reader_root() returns, and it does not touch `*ret_object`
  * of the uapi16_reader_next() that runs it, as the rules at the top say.
@@ -2179,9 +2180,9 @@ uapi16_manifest_report *uapi16_manifest_report_free(uapi16_manifest_report *repo
  * Nothing the reader hands out is checked against a signature. What the
  * objects say counts once a signature checked out over what `fn` got and
  * uapi16_reader_next() returned UAPI16_READ_END: the reader can still
- * refuse the manifest after UAPI16_READ_SIGNATURES, such as for a trailer
- * that is none. A manifest that comes to UAPI16_READ_END without
- * UAPI16_READ_SIGNATURES is not signed.
+ * refuse the manifest after UAPI16_READ_SIGNATURES_BEGIN, such as for a
+ * trailer that is none. A manifest that comes to UAPI16_READ_END without
+ * UAPI16_READ_SIGNATURES_BEGIN is not signed.
  */
 UAPI16_NODISCARD
 int uapi16_reader_open(int fd,
@@ -2280,7 +2281,7 @@ int uapi16_reader_root(const uapi16_reader *reader,
  * - UAPI16_READ_ROOT: the root was read and checked. This comes first,
  *   once, and uapi16_reader_root() has the root from now on.
  * - UAPI16_READ_FILE: one file object, which is in `*ret_object`.
- * - UAPI16_READ_SIGNATURES: the file objects have ended, and signature
+ * - UAPI16_READ_SIGNATURES_BEGIN: the file objects have ended, and signature
  *   objects follow. The next call passes over them, and checks them.
  * - UAPI16_READ_END: the trailer was read and checked, and the manifest is
  *   complete. Every later call returns this again.
@@ -2330,14 +2331,15 @@ int uapi16_reader_next(uapi16_reader *reader,
  *   uapi16_reader_next().
  *
  * The signature objects come after the file objects: a call before
- * uapi16_reader_next() returned UAPI16_READ_SIGNATURES or UAPI16_READ_END
- * fails with -EINVAL. `ret_signature` points to NULL or to a signature object
- * of the caller, and is used as uapi16_reader_next() uses its
- * `ret_signature`. The object is freed with uapi16_signature_free().
+ * uapi16_reader_next() returned UAPI16_READ_SIGNATURES_BEGIN or
+ * UAPI16_READ_END fails with -EINVAL. `ret_signature` points to NULL or to a
+ * signature object of the caller, and is used as uapi16_reader_next() uses
+ * its `ret_signature`. The object is freed with
+ * uapi16_signature_object_free().
  */
 UAPI16_NODISCARD
 int uapi16_reader_next_signature(uapi16_reader *reader,
-                                 uapi16_signature **ret_signature,
+                                 uapi16_signature_object **ret_signature,
                                  uapi16_error **reterr_error);
 
 /**
@@ -2360,11 +2362,11 @@ uapi16_reader *uapi16_reader_free(uapi16_reader *reader);
  *
  * Unless `fn` is NULL, the writer hands what it writes of the signed part
  * to `fn` with `userdata`: the record of the root, which this call writes,
- * and the record of each file object, which uapi16_writer_file() writes.
- * `fn` gets each record once it went out, whole, and no signature object
- * and no trailer, which are no part of the signed part. So `fn` has all of
- * the signed part before the first uapi16_writer_signature(): a signer
- * finishes its digest then, and passes the signature it made to that
+ * and the record of each file object, which uapi16_writer_write_file()
+ * writes. `fn` gets each record once it went out, whole, and no signature
+ * object and no trailer, which are no part of the signed part. So `fn` has
+ * all of the signed part before the first uapi16_writer_write_signature(): a
+ * signer finishes its digest then, and passes the signature it made to that
  * call. `fn` returns and has `userdata` live as uapi16_reader_open()
  * says, here until the writer is freed or ended. It may use the library
  * on other objects, but not on the writer, its free function included,
@@ -2393,7 +2395,7 @@ int uapi16_writer_begin(int fd,
  * `fd`, and once the reader read the trailer, which says that the manifest
  * is whole, the writer writes the signature objects that the reader read
  * and the one of the signer, then the trailer. It writes signature objects
- * and the trailer only: uapi16_writer_file() fails on it as after a
+ * and the trailer only: uapi16_writer_write_file() fails on it as after a
  * signature object. This call writes nothing. The writer does not know
  * how many records the signed part has, so its errors name no record. It
  * borrows `fd` as uapi16_writer_begin() does.
@@ -2415,9 +2417,9 @@ int uapi16_writer_begin_signatures(int fd,
  * it names is still refused. One that comes again later is not found.
  */
 UAPI16_NODISCARD
-int uapi16_writer_file(uapi16_writer *writer,
-                       const uapi16_file_object *object,
-                       uapi16_error **reterr_error);
+int uapi16_writer_write_file(uapi16_writer *writer,
+                             const uapi16_file_object *object,
+                             uapi16_error **reterr_error);
 
 /**
  * Writes the signature object `signature`. No file object can follow it: it
@@ -2426,9 +2428,9 @@ int uapi16_writer_file(uapi16_writer *writer,
  * writer wrote to its descriptor before the first call of this.
  */
 UAPI16_NODISCARD
-int uapi16_writer_signature(uapi16_writer *writer,
-                            const uapi16_signature *signature,
-                            uapi16_error **reterr_error);
+int uapi16_writer_write_signature(uapi16_writer *writer,
+                                  const uapi16_signature_object *signature,
+                                  uapi16_error **reterr_error);
 
 /**
  * Ends the manifest with its trailer. The writer is finished after this,
@@ -2450,24 +2452,26 @@ uapi16_writer *uapi16_writer_free(uapi16_writer *writer);
  * without data, and stores it in `ret_signature`. The specification has
  * "openpgp" and "pkcs7".
  */
-UAPI16_NODISCARD int uapi16_signature_new(const char *mechanism, uapi16_signature **ret_signature);
+UAPI16_NODISCARD
+int uapi16_signature_object_new(const char *mechanism,
+                                uapi16_signature_object **ret_signature);
 
 /**
  * Stores how the signature was made in `ret_mechanism`: its mechanism. The
  * string belongs to the object.
  */
 UAPI16_NODISCARD
-int uapi16_signature_mechanism(const uapi16_signature *signature,
-                               const char **ret_mechanism);
+int uapi16_signature_object_mechanism(const uapi16_signature_object *signature,
+                                      const char **ret_mechanism);
 
 /**
  * Sets what identifies the key, such as its fingerprint: the `size` bytes
  * at `key`. A `key` of NULL takes it away.
  */
 UAPI16_NODISCARD
-int uapi16_signature_set_key(uapi16_signature *signature,
-                             const void *key,
-                             size_t size);
+int uapi16_signature_object_set_key(uapi16_signature_object *signature,
+                                    const void *key,
+                                    size_t size);
 
 /**
  * Stores what identifies the key in `ret_key`, and its size in `ret_size`. No
@@ -2475,18 +2479,18 @@ int uapi16_signature_set_key(uapi16_signature *signature,
  * to the object.
  */
 UAPI16_NODISCARD
-int uapi16_signature_key(const uapi16_signature *signature,
-                         const void **ret_key,
-                         size_t *ret_size);
+int uapi16_signature_object_key(const uapi16_signature_object *signature,
+                                const void **ret_key,
+                                size_t *ret_size);
 
 /**
  * Sets the signature: the `size` bytes at `data`. A `data` of NULL takes it
  * away.
  */
 UAPI16_NODISCARD
-int uapi16_signature_set_data(uapi16_signature *signature,
-                              const void *data,
-                              size_t size);
+int uapi16_signature_object_set_data(uapi16_signature_object *signature,
+                                     const void *data,
+                                     size_t size);
 
 /**
  * Stores the signature in `ret_data`, and its size in `ret_size`. No NUL ends
@@ -2494,14 +2498,14 @@ int uapi16_signature_set_data(uapi16_signature *signature,
  * object.
  */
 UAPI16_NODISCARD
-int uapi16_signature_data(const uapi16_signature *signature,
-                          const void **ret_data,
-                          size_t *ret_size);
+int uapi16_signature_object_data(const uapi16_signature_object *signature,
+                                 const void **ret_data,
+                                 size_t *ret_size);
 
 /**
  * Frees a signature object. NULL is fine. Returns NULL.
  */
-uapi16_signature *uapi16_signature_free(uapi16_signature *signature);
+uapi16_signature_object *uapi16_signature_object_free(uapi16_signature_object *signature);
 
 /**
  * Makes a file object for the regular file `name` that says nothing else
@@ -2705,8 +2709,8 @@ int uapi16_file_object_minor(const uapi16_file_object *object,
  * UAPI16_INODE_TOKEN_NONE takes the token away.
  * uapi16_manifest_writer_add_object() takes the numbers of the caller as
  * they are and gives the files the numbers the specification asks for.
- * uapi16_writer_file() writes the token as it is, so its caller numbers the
- * files itself: from 1, in the order they first come in the manifest.
+ * uapi16_writer_write_file() writes the token as it is, so its caller numbers
+ * the files itself: from 1, in the order they first come in the manifest.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_inode_token(uapi16_file_object *object,
@@ -2850,7 +2854,8 @@ int uapi16_file_object_dos_attributes(const uapi16_file_object *object,
  * any other pointer with the size 0. An object that is no symbolic link
  * fails with -EINVAL: the data that a manifest carries for a regular file
  * is a contents object like any other, see
- * uapi16_contents_object_set_literal() and uapi16_file_object_add_contents().
+ * uapi16_contents_object_set_literal() and
+ * uapi16_file_object_add_contents_object().
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_symlink_target(uapi16_file_object *object,
@@ -2902,17 +2907,18 @@ int uapi16_file_object_next_source(const uapi16_file_object *object,
                                    size_t size);
 
 /**
- * Stores in `ret_http_header` header field number `header`, counting from
- * 0 in their order, of the URL of source number `index` of `object`, which
- * is uapi16_source_t.index. An `index` that is no source and a `header`
- * that is not below uapi16_source_t.http_headers fail with -EINVAL. The
- * strings belong to the object, as those of a uapi16_source_t do, and the
- * value is overwritten with zeroes when it goes.
+ * Stores in `ret_http_header` header field number `index`, counting from
+ * 0 in their order, of the URL of source number `source_index` of
+ * `object`, which is uapi16_source_t.index. A `source_index` that is no
+ * source and an `index` that is not below uapi16_source_t.n_http_headers
+ * fail with -EINVAL. The strings belong to the object, as those of a
+ * uapi16_source_t do, and the value is overwritten with zeroes when it
+ * goes.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_source_http_header(const uapi16_file_object *object,
+                                          size_t source_index,
                                           size_t index,
-                                          size_t header,
                                           uapi16_http_header_t *ret_http_header);
 
 /**
@@ -2920,7 +2926,9 @@ int uapi16_file_object_source_http_header(const uapi16_file_object *object,
  * the case of the name, as HTTP has it. -ENODATA for a name without a
  * bit, which only UAPI16_ACCEPT_ENCODING_OTHER takes.
  */
-UAPI16_NODISCARD int uapi16_accept_encoding(const char *name, uapi16_accept_flags_t *ret_accept);
+UAPI16_NODISCARD
+int uapi16_accept_from_encoding(const char *name,
+                                uapi16_accept_flags_t *ret_accept);
 
 /**
  * The name of the refusal `refused`, such as "unverifiable", which never
@@ -2943,7 +2951,7 @@ const char *uapi16_refused_name(uapi16_refused_t refused);
  * -ECHILD. Where the call fails, nothing changes, and the caller keeps
  * every contents object. What a reader filled in from the contents objects
  * the object had goes with them, and what follows from the new ones is
- * filled in as uapi16_file_object_add_contents() fills it in. A writer
+ * filled in as uapi16_file_object_add_contents_object() fills it in. A writer
  * takes UAPI16_CONTENTS_MAX of them at most.
  */
 UAPI16_NODISCARD
@@ -2955,7 +2963,7 @@ int uapi16_file_object_set_contents(uapi16_file_object *object,
  * Adds the contents object `*contents` after the contents objects of
  * `object`, as one more place the data of the file can be taken from, and
  * takes it: the file object frees it, and `*contents` is NULL after the
- * call, as the add_contents() of the Rust API moves what it is given.
+ * call, as the add_contents_object() of the Rust API moves what it is given.
  * Where the call fails, nothing changes, and the caller keeps the contents
  * object. What follows from the contents objects is filled in as a reader
  * fills it in, such as the size of the data where a contents object gives
@@ -2963,8 +2971,8 @@ int uapi16_file_object_set_contents(uapi16_file_object *object,
  * most.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_add_contents(uapi16_file_object *object,
-                                    uapi16_contents_object **contents);
+int uapi16_file_object_add_contents_object(uapi16_file_object *object,
+                                           uapi16_contents_object **contents);
 
 /**
  * Stores in `ret_count` how many contents objects the object has. A regular
@@ -3564,20 +3572,25 @@ int uapi16_contents_object_http_header(const uapi16_contents_object *contents,
 
 /**
  * Makes a computation that has taken no data yet, and stores it in
- * `ret_sha256`. It is freed with uapi16_sha256_free().
+ * `ret_sha256`. It is freed with uapi16_sha256_context_free().
  */
-UAPI16_NODISCARD int uapi16_sha256_new(uapi16_sha256 **ret_sha256);
+UAPI16_NODISCARD int uapi16_sha256_context_new(uapi16_sha256_context **ret_sha256);
 
 /**
  * Takes the `size` bytes at `data` as more of the data.
  */
-UAPI16_NODISCARD int uapi16_sha256_update(uapi16_sha256 *sha256, const void *data, size_t size);
+UAPI16_NODISCARD
+int uapi16_sha256_context_update(uapi16_sha256_context *sha256,
+                                 const void *data,
+                                 size_t size);
 
 /**
  * Takes `size` zero bytes as more of the data, such as a hole of a sparse
  * file that the caller did not read.
  */
-UAPI16_NODISCARD int uapi16_sha256_update_zeros(uapi16_sha256 *sha256, uint64_t size);
+UAPI16_NODISCARD
+int uapi16_sha256_context_update_zeros(uapi16_sha256_context *sha256,
+                                       uint64_t size);
 
 /**
  * Ends the computation and stores the hash of all the data in `ret_digest`. A
@@ -3585,13 +3598,13 @@ UAPI16_NODISCARD int uapi16_sha256_update_zeros(uapi16_sha256 *sha256, uint64_t 
  * -ESTALE.
  */
 UAPI16_NODISCARD
-int uapi16_sha256_finish(uapi16_sha256 *sha256,
-                         uapi16_sha256_digest_t *ret_digest);
+int uapi16_sha256_context_finish(uapi16_sha256_context *sha256,
+                                 uapi16_sha256_digest_t *ret_digest);
 
 /**
  * Frees a computation. NULL is fine. Returns NULL.
  */
-uapi16_sha256 *uapi16_sha256_free(uapi16_sha256 *sha256);
+uapi16_sha256_context *uapi16_sha256_context_free(uapi16_sha256_context *sha256);
 
 /**
  * Compares two names the way a manifest in code point order lists its file
@@ -3668,8 +3681,8 @@ const char *uapi16_error_path(const uapi16_error *error);
 const char *uapi16_error_hardlink_path(const uapi16_error *error);
 
 /**
- * The feature the error is about: for UAPI16_ERROR_UNSUPPORTED the one
- * that can't be read, and for a feature of partitions that feature.
+ * The feature the error is about: for UAPI16_ERROR_FEATURE_UNAVAILABLE the
+ * one that can't be read, and for a feature of partitions that feature.
  * UAPI16_FEATURE_NONE if the error is about no feature.
  */
 uapi16_feature_t uapi16_error_feature(const uapi16_error *error);
@@ -3698,13 +3711,15 @@ uapi16_name_problem_t uapi16_error_name_problem(const uapi16_error *error);
 const char *uapi16_error_field(const uapi16_error *error);
 
 /**
- * Stores in `ret_record` the number of the record the error is about,
+ * Stores in `ret_record_number` the number of the record the error is about,
  * counting from 0, which is the record of the root. For a reader that is the
  * record that failed, and for a writer of records the number the record it
  * refused would have had. -ENODATA if the error is about no record, as no
  * error of a manifest writer is.
  */
-UAPI16_NODISCARD int uapi16_error_record(const uapi16_error *error, uint64_t *ret_record);
+UAPI16_NODISCARD
+int uapi16_error_record_number(const uapi16_error *error,
+                               uint64_t *ret_record_number);
 
 /**
  * For UAPI16_ERROR_MANIFEST and UAPI16_ERROR_TOO_LARGE, the rule of the
@@ -3787,14 +3802,14 @@ static inline void uapi16_writer_freep(uapi16_writer **writer) {
                 *writer = uapi16_writer_free(*writer);
 }
 
-static inline void uapi16_signature_freep(uapi16_signature **signature) {
+static inline void uapi16_signature_object_freep(uapi16_signature_object **signature) {
         if (*signature)
-                *signature = uapi16_signature_free(*signature);
+                *signature = uapi16_signature_object_free(*signature);
 }
 
-static inline void uapi16_sha256_freep(uapi16_sha256 **sha256) {
+static inline void uapi16_sha256_context_freep(uapi16_sha256_context **sha256) {
         if (*sha256)
-                *sha256 = uapi16_sha256_free(*sha256);
+                *sha256 = uapi16_sha256_context_free(*sha256);
 }
 
 static inline void uapi16_reader_freep(uapi16_reader **reader) {

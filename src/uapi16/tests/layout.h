@@ -35,7 +35,7 @@ LAYOUT_FIELD(uapi16_source_t, flags, LAYOUT_AT(24, 20));
 LAYOUT_FIELD(uapi16_source_t, refused, LAYOUT_AT(32, 28));
 LAYOUT_FIELD(uapi16_source_t, file, LAYOUT_AT(40, 36));
 LAYOUT_FIELD(uapi16_source_t, url, LAYOUT_AT(48, 40));
-LAYOUT_FIELD(uapi16_source_t, http_headers, LAYOUT_AT(56, 44));
+LAYOUT_FIELD(uapi16_source_t, n_http_headers, LAYOUT_AT(56, 44));
 LAYOUT_FIELD(uapi16_source_t, literal, LAYOUT_AT(64, 48));
 LAYOUT_FIELD(uapi16_source_t, literal_size, LAYOUT_AT(72, 52));
 LAYOUT_FIELD(uapi16_source_t, encoding, LAYOUT_AT(80, 56));

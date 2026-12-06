@@ -31,39 +31,39 @@ const DEFAULT_BUFFER_SIZE: usize = 4096;
 const MAX_BUFFER_SIZE: usize = 16 * 1024 * 1024;
 
 /// An entry of the user database: `struct passwd` or `struct group`.
-trait Record: Sized {
+trait Entry: Sized {
     /// What sysconf() is asked for the size a buffer for an entry needs.
     const BUFFER_SIZE: c_int;
     /// The entry of all zeroes, which a lookup writes into.
     const ZERO: Self;
 
     /// Looks up the entry of the ID `id`, as getpwuid_r() and getgrgid_r()
-    /// do: writes it into `record` and its strings into `buffer`, and
-    /// stores `record` in `found`, or null if there is none. Returns 0 or
+    /// do: writes it into `entry` and its strings into `buffer`, and
+    /// stores `entry` in `found`, or null if there is none. Returns 0 or
     /// an error number.
     ///
     /// # Safety
     ///
-    /// `record` and `found` are valid for writes, and `buffer` is valid for
+    /// `entry` and `found` are valid for writes, and `buffer` is valid for
     /// writes of `size` bytes.
-    unsafe fn look_up(id: u32, record: *mut Self, buffer: *mut c_char, size: usize, found: *mut *mut Self) -> c_int;
+    unsafe fn look_up(id: u32, entry: *mut Self, buffer: *mut c_char, size: usize, found: *mut *mut Self) -> c_int;
 
     /// Where the entry says its name is.
     fn name(&self) -> *const c_char;
 }
 
-impl Record for libc::passwd {
+impl Entry for libc::passwd {
     const BUFFER_SIZE: c_int = libc::_SC_GETPW_R_SIZE_MAX;
     // SAFETY: `struct passwd` is pointers and IDs, for which all zeroes are
     // a value: the null pointer and 0.
     const ZERO: Self = unsafe { mem::zeroed() };
 
-    unsafe fn look_up(id: u32, record: *mut Self, buffer: *mut c_char, size: usize, found: *mut *mut Self) -> c_int {
-        // SAFETY: getpwuid_r() writes one `struct passwd` through `record`,
+    unsafe fn look_up(id: u32, entry: *mut Self, buffer: *mut c_char, size: usize, found: *mut *mut Self) -> c_int {
+        // SAFETY: getpwuid_r() writes one `struct passwd` through `entry`,
         // at most `size` bytes through `buffer` and one pointer through
         // `found`, all of which the caller guarantees to be valid for
         // that. It keeps none of them.
-        unsafe { libc::getpwuid_r(id, record, buffer, size, found) }
+        unsafe { libc::getpwuid_r(id, entry, buffer, size, found) }
     }
 
     fn name(&self) -> *const c_char {
@@ -71,18 +71,18 @@ impl Record for libc::passwd {
     }
 }
 
-impl Record for libc::group {
+impl Entry for libc::group {
     const BUFFER_SIZE: c_int = libc::_SC_GETGR_R_SIZE_MAX;
     // SAFETY: `struct group` is pointers and an ID, for which all zeroes
     // are a value: the null pointer and 0.
     const ZERO: Self = unsafe { mem::zeroed() };
 
-    unsafe fn look_up(id: u32, record: *mut Self, buffer: *mut c_char, size: usize, found: *mut *mut Self) -> c_int {
-        // SAFETY: getgrgid_r() writes one `struct group` through `record`,
+    unsafe fn look_up(id: u32, entry: *mut Self, buffer: *mut c_char, size: usize, found: *mut *mut Self) -> c_int {
+        // SAFETY: getgrgid_r() writes one `struct group` through `entry`,
         // at most `size` bytes through `buffer` and one pointer through
         // `found`, all of which the caller guarantees to be valid for
         // that. It keeps none of them.
-        unsafe { libc::getgrgid_r(id, record, buffer, size, found) }
+        unsafe { libc::getgrgid_r(id, entry, buffer, size, found) }
     }
 
     fn name(&self) -> *const c_char {
@@ -122,7 +122,7 @@ impl UserDatabase {
 
     /// How large a buffer the lookup of an entry starts with: what
     /// sysconf() says, which is a first guess and not a limit.
-    fn first_buffer_size<R: Record>() -> usize {
+    fn first_buffer_size<R: Entry>() -> usize {
         // SAFETY: sysconf() takes a number and returns one, and reads and
         // writes no memory of its caller.
         let size = unsafe { libc::sysconf(R::BUFFER_SIZE) };
@@ -135,7 +135,7 @@ impl UserDatabase {
     /// The name of the entry of the ID `id`, looked up with a buffer of at
     /// most `max_size` bytes. The buffer doubles while the entry does not
     /// fit into it, as for systemd's getpwuid_malloc().
-    fn name_of<R: Record>(&mut self, id: u32, max_size: usize) -> Option<String> {
+    fn name_of<R: Entry>(&mut self, id: u32, max_size: usize) -> Option<String> {
         // The two IDs that stand for no ID are not looked up.
         if !FileObject::is_valid_id(id) {
             return None;
@@ -145,15 +145,15 @@ impl UserDatabase {
                 .resize(UserDatabase::first_buffer_size::<R>().min(max_size), 0);
         }
         loop {
-            let mut record = R::ZERO;
+            let mut entry = R::ZERO;
             let mut found: *mut R = ptr::null_mut();
-            // SAFETY: `record` and `found` are locals, valid for writes
+            // SAFETY: `entry` and `found` are locals, valid for writes
             // through the call, and the buffer is valid for writes of the
             // bytes it holds, whose number is the size passed.
             let error = unsafe {
                 R::look_up(
                     id,
-                    &raw mut record,
+                    &raw mut entry,
                     self.buffer.as_mut_ptr().cast(),
                     self.buffer.len(),
                     &raw mut found,
@@ -161,7 +161,7 @@ impl UserDatabase {
             };
             match error {
                 // Found: the entry is the one that was passed in.
-                0 if ptr::eq(found, &record) => return self.name_at(record.name()),
+                0 if ptr::eq(found, &entry) => return self.name_at(entry.name()),
                 libc::ERANGE if self.buffer.len() < max_size => {
                     let size = self.buffer.len().saturating_mul(2).min(max_size);
                     self.buffer.resize(size, 0);

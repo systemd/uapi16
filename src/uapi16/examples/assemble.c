@@ -110,11 +110,11 @@ static int write_all(int fd, const void *data, size_t size) {
 }
 
 /* Fails with -EBADMSG unless the computation `sha256` comes to `expected`. */
-static int check_hash(uapi16_sha256 *sha256, const uapi16_sha256_digest_t *expected) {
+static int check_hash(uapi16_sha256_context *sha256, const uapi16_sha256_digest_t *expected) {
         uapi16_sha256_digest_t digest;
         int r;
 
-        r = uapi16_sha256_finish(sha256, &digest);
+        r = uapi16_sha256_context_finish(sha256, &digest);
         if (r < 0)
                 return r;
         return memcmp(&digest, expected, sizeof(digest)) == 0 ? 0 : -EBADMSG;
@@ -128,8 +128,8 @@ static int check_hash(uapi16_sha256 *sha256, const uapi16_sha256_digest_t *expec
  * bytes were checked before, `checked`, only the data is read. If this
  * fails, what `out` got is not the data of the file. */
 static int copy_planned(int in, const uapi16_source_t *s, bool checked, int out) {
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *stored = NULL;
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *data = NULL;
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *stored = NULL;
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *data = NULL;
         static char buffer[1 << 16];
         uint64_t at = checked ? s->cut_offset : 0, end = UINT64_MAX, data_end = UINT64_MAX;
         int r;
@@ -142,12 +142,12 @@ static int copy_planned(int in, const uapi16_source_t *s, bool checked, int out)
                 data_end = s->cut_offset + s->data_size;
         }
         if (!checked && (s->mask & UAPI16_SOURCE_HAS_STORED_SHA256)) {
-                r = uapi16_sha256_new(&stored);
+                r = uapi16_sha256_context_new(&stored);
                 if (r < 0)
                         return r;
         }
         if (s->mask & UAPI16_SOURCE_HAS_DATA_SHA256) {
-                r = uapi16_sha256_new(&data);
+                r = uapi16_sha256_context_new(&data);
                 if (r < 0)
                         return r;
         }
@@ -167,7 +167,7 @@ static int copy_planned(int in, const uapi16_source_t *s, bool checked, int out)
                 if (n == 0)
                         break;
                 if (stored) {
-                        r = uapi16_sha256_update(stored, buffer, (size_t) n);
+                        r = uapi16_sha256_context_update(stored, buffer, (size_t) n);
                         if (r < 0)
                                 return r;
                 }
@@ -178,7 +178,7 @@ static int copy_planned(int in, const uapi16_source_t *s, bool checked, int out)
                         to = data_end;
                 if (from < to) {
                         if (data) {
-                                r = uapi16_sha256_update(data, buffer + (from - at), (size_t) (to - from));
+                                r = uapi16_sha256_context_update(data, buffer + (from - at), (size_t) (to - from));
                                 if (r < 0)
                                         return r;
                         }
@@ -241,7 +241,7 @@ static int copy_file(struct assembly *a, const uapi16_source_t *s, int out) {
          * reads only the parts, as it trusts SOURCE-DIR not to change while
          * it runs. A tool that can't trust that hashes the pack every time,
          * or copies it first. */
-        if (!(s->flags & UAPI16_SOURCE_CUT) || !(s->mask & UAPI16_SOURCE_HAS_STORED_SHA256))
+        if (!(s->flags & UAPI16_SOURCE_FLAG_CUT) || !(s->mask & UAPI16_SOURCE_HAS_STORED_SHA256))
                 return copy_planned(in, s, false, out);
         key = (struct pack) {
                 .dev = st.st_dev,
@@ -297,7 +297,7 @@ static int place_file(struct assembly *a, const uapi16_file_object *object, cons
         if (out < 0)
                 return -errno;
 
-        if (s.kind == UAPI16_SOURCE_LITERAL) {
+        if (s.kind == UAPI16_SOURCE_KIND_LITERAL) {
                 /* The manifest carries the data, which is in no encoding
                  * here, and the reader has checked it against the hash of
                  * the object. Without a size it reaches to the end of the
@@ -478,7 +478,7 @@ int main(int argc, char *argv[]) {
 
         /* Signature objects follow the file objects. This tool has no use
          * for them: the next call passes over them, and checks them. */
-        if (r == UAPI16_READ_SIGNATURES)
+        if (r == UAPI16_READ_SIGNATURES_BEGIN)
                 r = uapi16_reader_next(reader, &o, &error);
 
         if (r < 0) {
@@ -494,7 +494,7 @@ int main(int argc, char *argv[]) {
                         uint64_t record;
 
                         /* -ENODATA says that the error is about no record. */
-                        if (uapi16_error_record(error, &record) >= 0)
+                        if (uapi16_error_record_number(error, &record) >= 0)
                                 fprintf(stderr, ", record %llu",
                                         (unsigned long long) record);
                         if (path)

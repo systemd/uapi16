@@ -10,9 +10,9 @@ use std::os::unix::fs::FileTypeExt;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::decode::{SizeAndHash, Vacant};
 use crate::error::{Error, ErrorKind, Field, ValidityProblem};
 use crate::hex::Hex;
+use crate::record_decoder::{SizeAndHash, Vacant};
 use crate::wipe::WipedString;
 use crate::{Features, FilePath, FilePathBuf, Name, NameBuf, Order, Sha256, STRING_RULES};
 
@@ -251,42 +251,42 @@ impl fmt::Display for Validity {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ValidityWindow {
-    pub(crate) since_usec: u64,
-    pub(crate) until_usec: Option<u64>,
-    pub(crate) state: Validity,
+    pub(crate) valid_since_usec: u64,
+    pub(crate) valid_until_usec: Option<u64>,
+    pub(crate) validity: Validity,
 }
 
 impl ValidityWindow {
     /// `validSinceUSec`: the file is not to be used before this time, in
     /// microseconds since the epoch.
-    pub fn since_usec(&self) -> u64 {
-        self.since_usec
+    pub fn valid_since_usec(&self) -> u64 {
+        self.valid_since_usec
     }
 
     /// Sets `validSinceUSec`.
-    pub fn set_since_usec(&mut self, since_usec: u64) {
-        self.since_usec = since_usec;
+    pub fn set_valid_since_usec(&mut self, valid_since_usec: u64) {
+        self.valid_since_usec = valid_since_usec;
     }
 
     /// `validUntilUSec`: the file is not to be used from this time on, in
     /// microseconds since the epoch. A manifest has any but `u64::MAX`.
-    pub fn until_usec(&self) -> Option<u64> {
-        self.until_usec
+    pub fn valid_until_usec(&self) -> Option<u64> {
+        self.valid_until_usec
     }
 
     /// Sets `validUntilUSec`.
-    pub fn set_until_usec(&mut self, until_usec: Option<u64>) {
-        self.until_usec = until_usec;
+    pub fn set_valid_until_usec(&mut self, valid_until_usec: Option<u64>) {
+        self.valid_until_usec = valid_until_usec;
     }
 
     /// `validity`: whether the file is revoked.
-    pub fn state(&self) -> Validity {
-        self.state
+    pub fn validity(&self) -> Validity {
+        self.validity
     }
 
     /// Sets `validity`.
-    pub fn set_state(&mut self, state: Validity) {
-        self.state = state;
+    pub fn set_validity(&mut self, validity: Validity) {
+        self.validity = validity;
     }
 
     /// What keeps what the window is of from being used at the time
@@ -294,11 +294,11 @@ impl ValidityWindow {
     /// says of it: that it is revoked, or that the time is outside the
     /// window. None where nothing does.
     fn problem(&self, now_usec: u64) -> Option<(ValidityProblem, &'static str)> {
-        if self.state == Validity::Revoked {
+        if self.validity == Validity::Revoked {
             Some((ValidityProblem::Revoked, "is revoked"))
-        } else if now_usec < self.since_usec {
+        } else if now_usec < self.valid_since_usec {
             Some((ValidityProblem::NotYetValid, "is not valid yet"))
-        } else if self.until_usec.is_some_and(|until| now_usec >= until) {
+        } else if self.valid_until_usec.is_some_and(|until| now_usec >= until) {
             Some((ValidityProblem::Expired, "has expired"))
         } else {
             None
@@ -310,10 +310,7 @@ impl ValidityWindow {
     /// that it is not revoked and that the time is inside the window.
     fn check(&self, now_usec: u64, subject: impl fmt::Display) -> Result<(), Error> {
         match self.problem(now_usec) {
-            Some((reason, state)) => Err(Error::new(
-                ErrorKind::NotValid(reason),
-                format!("{} {}", subject, state),
-            )),
+            Some((reason, said)) => Err(Error::new(ErrorKind::NotValid(reason), format!("{} {}", subject, said))),
             None => Ok(()),
         }
     }
@@ -321,7 +318,7 @@ impl ValidityWindow {
     /// Whether the window lets what it is of be used at any time: it has
     /// no start and no end, and it is not revoked.
     pub(crate) fn is_open(&self) -> bool {
-        self.since_usec == 0 && self.until_usec.is_none() && self.state != Validity::Revoked
+        self.valid_since_usec == 0 && self.valid_until_usec.is_none() && self.validity != Validity::Revoked
     }
 }
 
@@ -336,13 +333,13 @@ impl ValidityWindow {
 /// [`FileObject::set_name`] where the object leaves its directory.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct InheritedWindow {
-    since_usec: u64,
-    until_usec: Option<u64>,
+    valid_since_usec: u64,
+    valid_until_usec: Option<u64>,
     /// Which window the start is of: that of the directory whose name is
     /// as many bytes of the name of the object long, or of the root for 0.
-    since_of: u16,
+    valid_since_of: u16,
     /// The same for the end.
-    until_of: u16,
+    valid_until_of: u16,
     /// The same for the revocation, where one of the windows is revoked.
     revoked_by: Option<u16>,
 }
@@ -351,38 +348,38 @@ pub(crate) struct InheritedWindow {
 const _: () = assert!(Name::MAX_LEN <= u16::MAX as usize);
 
 impl InheritedWindow {
-    /// The window of the root file object, whose window is `validity`.
-    pub(crate) fn of_root(validity: ValidityWindow) -> InheritedWindow {
+    /// The window of the root file object, whose window is `window`.
+    pub(crate) fn of_root(window: ValidityWindow) -> InheritedWindow {
         InheritedWindow {
-            since_usec: validity.since_usec,
-            until_usec: validity.until_usec,
-            since_of: 0,
-            until_of: 0,
-            revoked_by: (validity.state == Validity::Revoked).then_some(0),
+            valid_since_usec: window.valid_since_usec,
+            valid_until_usec: window.valid_until_usec,
+            valid_since_of: 0,
+            valid_until_of: 0,
+            revoked_by: (window.validity == Validity::Revoked).then_some(0),
         }
     }
 
-    /// The part of the window that the window `validity` of the directory
+    /// The part of the window that the window `window` of the directory
     /// whose name is `len` bytes long shares: the later start and the
     /// earlier end, each with the window it is of, and a revocation of
     /// either. Where the two are the same, or both are revoked, the one of
     /// this window is kept, which is that of a directory further up or of
     /// the root.
-    pub(crate) fn within(self, len: u16, validity: ValidityWindow) -> InheritedWindow {
-        let mut window = self;
-        if validity.since_usec > self.since_usec {
-            (window.since_usec, window.since_of) = (validity.since_usec, len);
+    pub(crate) fn within(self, len: u16, window: ValidityWindow) -> InheritedWindow {
+        let mut shared = self;
+        if window.valid_since_usec > self.valid_since_usec {
+            (shared.valid_since_usec, shared.valid_since_of) = (window.valid_since_usec, len);
         }
-        if let Some(until) = validity
-            .until_usec
-            .filter(|&until| self.until_usec.is_none_or(|end| until < end))
+        if let Some(until) = window
+            .valid_until_usec
+            .filter(|&until| self.valid_until_usec.is_none_or(|end| until < end))
         {
-            (window.until_usec, window.until_of) = (Some(until), len);
+            (shared.valid_until_usec, shared.valid_until_of) = (Some(until), len);
         }
-        if validity.state == Validity::Revoked && self.revoked_by.is_none() {
-            window.revoked_by = Some(len);
+        if window.validity == Validity::Revoked && self.revoked_by.is_none() {
+            shared.revoked_by = Some(len);
         }
-        window
+        shared
     }
 
     /// Whether a directory the object is in, or the root, is revoked.
@@ -396,29 +393,29 @@ impl InheritedWindow {
     /// window the time is not in, or says the manifest for the root.
     fn check(self, now_usec: u64, name: &str) -> Result<(), Error> {
         let window = ValidityWindow {
-            since_usec: self.since_usec,
-            until_usec: self.until_usec,
-            state: match self.revoked_by {
+            valid_since_usec: self.valid_since_usec,
+            valid_until_usec: self.valid_until_usec,
+            validity: match self.revoked_by {
                 Some(_) => Validity::Revoked,
                 None => Validity::Good,
             },
         };
-        let Some((reason, state)) = window.problem(now_usec) else {
+        let Some((reason, said)) = window.problem(now_usec) else {
             return Ok(());
         };
         let of = match reason {
             ValidityProblem::Revoked => self.revoked_by.unwrap_or(0),
-            ValidityProblem::NotYetValid => self.since_of,
-            _ => self.until_of,
+            ValidityProblem::NotYetValid => self.valid_since_of,
+            _ => self.valid_until_of,
         };
         let message = match name.get(..usize::from(of)).filter(|_| of > 0) {
             Some(directory) => format!(
                 "'{}' is in '{}', which {}",
                 name.escape_debug(),
                 directory.escape_debug(),
-                state
+                said
             ),
-            None => format!("'{}' is in the manifest, which {}", name.escape_debug(), state),
+            None => format!("'{}' is in the manifest, which {}", name.escape_debug(), said),
         };
         Err(Error::new(ErrorKind::NotValid(reason), message))
     }
@@ -567,8 +564,8 @@ pub struct GptPartition {
     pub(crate) uuid: Option<Uuid>,
     pub(crate) type_uuid: Option<Uuid>,
     pub(crate) flags: Option<u64>,
-    pub(crate) no_auto: Option<bool>,
-    pub(crate) grow_file_system: Option<bool>,
+    pub(crate) flag_no_auto: Option<bool>,
+    pub(crate) flag_grow_file_system: Option<bool>,
     /// Which flags a reader filled in.
     pub(crate) filled_in: FilledIn,
 }
@@ -576,18 +573,18 @@ pub struct GptPartition {
 impl GptPartition {
     /// The bits the flags of the Discoverable Partitions Specification
     /// have in the attribute flags.
-    const NO_AUTO_BIT: u32 = 63;
-    const READ_ONLY_BIT: u32 = 60;
-    const GROW_FILE_SYSTEM_BIT: u32 = 59;
+    const FLAG_NO_AUTO_BIT: u32 = 63;
+    const FLAG_READ_ONLY_BIT: u32 = 60;
+    const FLAG_GROW_FILE_SYSTEM_BIT: u32 = 59;
     /// The flag `gptFlagNoAuto` mirrors in `gptFlags`.
-    pub const FLAG_NO_AUTO: u64 = 1 << GptPartition::NO_AUTO_BIT;
+    pub const FLAG_NO_AUTO: u64 = 1 << GptPartition::FLAG_NO_AUTO_BIT;
     /// The flag `readOnly` mirrors in `gptFlags`. It has no `gptFlag`
     /// field of its own.
-    pub const FLAG_READ_ONLY: u64 = 1 << GptPartition::READ_ONLY_BIT;
+    pub const FLAG_READ_ONLY: u64 = 1 << GptPartition::FLAG_READ_ONLY_BIT;
     /// The flag `gptFlagGrowFileSystem` mirrors in `gptFlags`.
-    pub const FLAG_GROW_FILE_SYSTEM: u64 = 1 << GptPartition::GROW_FILE_SYSTEM_BIT;
+    pub const FLAG_GROW_FILE_SYSTEM: u64 = 1 << GptPartition::FLAG_GROW_FILE_SYSTEM_BIT;
     /// The longest partition label, in UTF-16 units.
-    pub const LABEL_MAX: usize = 36;
+    pub const MAX_LABEL_LEN: usize = 36;
 
     /// `gptLabel`: the partition label, at most 36 UTF-16 units.
     pub fn label(&self) -> Option<&str> {
@@ -632,25 +629,25 @@ impl GptPartition {
 
     /// `gptFlagNoAuto`: the flag of that name in the Discoverable
     /// Partitions Specification, [`GptPartition::FLAG_NO_AUTO`].
-    pub fn no_auto(&self) -> Option<bool> {
-        self.no_auto
+    pub fn flag_no_auto(&self) -> Option<bool> {
+        self.flag_no_auto
     }
 
     /// Sets `gptFlagNoAuto`.
-    pub fn set_no_auto(&mut self, no_auto: Option<bool>) {
-        self.no_auto = no_auto;
+    pub fn set_flag_no_auto(&mut self, flag_no_auto: Option<bool>) {
+        self.flag_no_auto = flag_no_auto;
         self.filled_in.remove(Field::GptFlagNoAuto);
     }
 
     /// `gptFlagGrowFileSystem`: the flag of that name in the Discoverable
     /// Partitions Specification, [`GptPartition::FLAG_GROW_FILE_SYSTEM`].
-    pub fn grow_file_system(&self) -> Option<bool> {
-        self.grow_file_system
+    pub fn flag_grow_file_system(&self) -> Option<bool> {
+        self.flag_grow_file_system
     }
 
     /// Sets `gptFlagGrowFileSystem`.
-    pub fn set_grow_file_system(&mut self, grow_file_system: Option<bool>) {
-        self.grow_file_system = grow_file_system;
+    pub fn set_flag_grow_file_system(&mut self, flag_grow_file_system: Option<bool>) {
+        self.flag_grow_file_system = flag_grow_file_system;
         self.filled_in.remove(Field::GptFlagGrowFileSystem);
     }
 
@@ -663,12 +660,12 @@ impl GptPartition {
             self.flags = Some(0);
             self.filled_in.insert(Field::GptFlags);
         }
-        if features.contains(Features::GPT_FLAG_NO_AUTO) && self.no_auto.is_none() {
-            self.no_auto = Some(false);
+        if features.contains(Features::GPT_FLAG_NO_AUTO) && self.flag_no_auto.is_none() {
+            self.flag_no_auto = Some(false);
             self.filled_in.insert(Field::GptFlagNoAuto);
         }
-        if features.contains(Features::GPT_FLAG_GROW_FILE_SYSTEM) && self.grow_file_system.is_none() {
-            self.grow_file_system = Some(false);
+        if features.contains(Features::GPT_FLAG_GROW_FILE_SYSTEM) && self.flag_grow_file_system.is_none() {
+            self.flag_grow_file_system = Some(false);
             self.filled_in.insert(Field::GptFlagGrowFileSystem);
         }
     }
@@ -680,13 +677,14 @@ impl GptPartition {
     }
 
     /// `gptFlagNoAuto`, as the record of the object has it.
-    pub(crate) fn stated_no_auto(&self) -> Option<bool> {
-        self.no_auto.filter(|_| !self.filled_in.contains(Field::GptFlagNoAuto))
+    pub(crate) fn stated_flag_no_auto(&self) -> Option<bool> {
+        self.flag_no_auto
+            .filter(|_| !self.filled_in.contains(Field::GptFlagNoAuto))
     }
 
     /// `gptFlagGrowFileSystem`, as the record of the object has it.
-    pub(crate) fn stated_grow_file_system(&self) -> Option<bool> {
-        self.grow_file_system
+    pub(crate) fn stated_flag_grow_file_system(&self) -> Option<bool> {
+        self.flag_grow_file_system
             .filter(|_| !self.filled_in.contains(Field::GptFlagGrowFileSystem))
     }
 
@@ -699,15 +697,15 @@ impl GptPartition {
         } == *other
     }
 
-    /// Whether any of the fields is set. Only a regular file describes a
-    /// partition.
-    pub fn describes_partition(&self) -> bool {
-        self.label.is_some()
-            || self.uuid.is_some()
-            || self.type_uuid.is_some()
-            || self.flags.is_some()
-            || self.no_auto.is_some()
-            || self.grow_file_system.is_some()
+    /// Whether none of the fields is set, so that the object they are of
+    /// describes no partition. Only a regular file describes one.
+    pub fn is_empty(&self) -> bool {
+        self.label.is_none()
+            && self.uuid.is_none()
+            && self.type_uuid.is_none()
+            && self.flags.is_none()
+            && self.flag_no_auto.is_none()
+            && self.flag_grow_file_system.is_none()
     }
 
     /// Whether the partition has `field`, one of the fields of a partition
@@ -718,8 +716,8 @@ impl GptPartition {
             return false;
         }
         match field {
-            Field::GptFlagGrowFileSystem => self.grow_file_system.is_some(),
-            Field::GptFlagNoAuto => self.no_auto.is_some(),
+            Field::GptFlagGrowFileSystem => self.flag_grow_file_system.is_some(),
+            Field::GptFlagNoAuto => self.flag_no_auto.is_some(),
             Field::GptFlags => self.flags.is_some(),
             Field::GptLabel => self.label.is_some(),
             Field::GptTypeUuid => self.type_uuid.is_some(),
@@ -742,8 +740,8 @@ impl GptPartition {
     /// [`FileObject::FEATURE_FIELDS`], as its setter does with None.
     fn take_feature_field(&mut self, field: Field) {
         match field {
-            Field::GptFlagGrowFileSystem => self.set_grow_file_system(None),
-            Field::GptFlagNoAuto => self.set_no_auto(None),
+            Field::GptFlagGrowFileSystem => self.set_flag_grow_file_system(None),
+            Field::GptFlagNoAuto => self.set_flag_no_auto(None),
             Field::GptFlags => self.set_flags(None),
             Field::GptLabel => self.set_label(None),
             Field::GptTypeUuid => self.set_type_uuid(None),
@@ -1109,7 +1107,7 @@ impl StatedFeatures {
 /// sizes and hashes of the same object follow from also drops those that
 /// a reader filled in when it is set: they are None then. These are the
 /// size and the hash of a file object, and the sizes, the hashes, the
-/// encoding and the source of a contents object. A file object fills in
+/// encoding and the location of a contents object. A file object fills in
 /// again what follows from its type, its size, its hash and its contents
 /// objects when any of them is set, see [`FileObject::set_contents`].
 /// [`FileObject::retain_features`] takes away a size and a hash that
@@ -1413,11 +1411,11 @@ impl FileSystemIdentity {
     }
 }
 
-/// The source of a contents object: where it says the data is. It names
+/// The location of a contents object: where it says the data is. It names
 /// at most one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum ContentsSource {
+pub enum ContentsLocation {
     /// Neither `file`, `url` nor `literal` is given: the data is in the
     /// file of the object's own name, next to the manifest.
     #[default]
@@ -1447,7 +1445,7 @@ pub enum ContentsSource {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ContentsObject {
-    pub(crate) source: ContentsSource,
+    pub(crate) location: ContentsLocation,
     /// The header fields. A value can carry a credential, so it is
     /// overwritten with zeroes when it goes away.
     pub(crate) http_headers: Vec<(String, WipedString)>,
@@ -1462,11 +1460,11 @@ pub struct ContentsObject {
 }
 
 impl ContentsObject {
-    /// A contents object for data from the source `source`, stored as it
-    /// is.
-    pub fn new(source: ContentsSource) -> ContentsObject {
+    /// A contents object for data from the location `location`, stored as
+    /// it is.
+    pub fn new(location: ContentsLocation) -> ContentsObject {
         ContentsObject {
-            source,
+            location,
             ..ContentsObject::default()
         }
     }
@@ -1474,43 +1472,43 @@ impl ContentsObject {
     /// The data the manifest carries itself, if this is where the data
     /// is.
     pub fn literal(&self) -> Option<&[u8]> {
-        match &self.source {
-            ContentsSource::Literal(data) => Some(data),
+        match &self.location {
+            ContentsLocation::Literal(data) => Some(data),
             _ => None,
         }
     }
 
     /// The file next to the manifest the data is in, if `file` names one.
     pub fn file(&self) -> Option<&FilePath> {
-        match &self.source {
-            ContentsSource::File(path) => Some(path),
+        match &self.location {
+            ContentsLocation::File(path) => Some(path),
             _ => None,
         }
     }
 
     /// The URL the data is at, if this is where the data is.
     pub fn url(&self) -> Option<&str> {
-        match &self.source {
-            ContentsSource::Url(url) => Some(url),
+        match &self.location {
+            ContentsLocation::Url(url) => Some(url),
             _ => None,
         }
     }
 
     /// `file`, `url` or `literal`: where the data is.
-    pub fn source(&self) -> &ContentsSource {
-        &self.source
+    pub fn location(&self) -> &ContentsLocation {
+        &self.location
     }
 
     /// Sets `file`, `url` or `literal`, and drops what a reader filled in.
-    pub fn set_source(&mut self, source: ContentsSource) {
+    pub fn set_location(&mut self, location: ContentsLocation) {
         self.drop_filled_in();
-        self.source = source;
+        self.location = location;
     }
 
     /// `file`, `url` or `literal`, moved out of the contents object, such
     /// as the data of a literal.
-    pub fn into_source(self) -> ContentsSource {
-        self.source
+    pub fn into_location(self) -> ContentsLocation {
+        self.location
     }
 
     /// `httpHeaders`: the header fields of the HTTP requests for the data
@@ -1649,7 +1647,7 @@ impl ContentsObject {
         // Every field is named, so that a new field breaks the build here
         // until it is compared.
         let ContentsObject {
-            source,
+            location,
             http_headers,
             encoding,
             encoded_size,
@@ -1659,7 +1657,7 @@ impl ContentsObject {
             offset,
             filled_in: _,
         } = self;
-        *source == other.source
+        *location == other.location
             && *http_headers == other.http_headers
             && *encoding == other.encoding
             && *encoded_size == other.encoded_size
@@ -1742,7 +1740,7 @@ impl InodeAttributes {
         (Field::ExtendedAttributes, Features::USER_XATTR),
         (Field::Gid, Features::GID),
         (Field::GroupName, Features::GROUP_NAME),
-        (Field::MTimeNSec, Features::MTIME),
+        (Field::MtimeNsec, Features::MTIME),
         (Field::Mode, Features::MODE),
         (Field::ReadOnly, Features::READ_ONLY),
         (Field::Uid, Features::UID),
@@ -1756,7 +1754,7 @@ impl InodeAttributes {
             Field::ExtendedAttributes => self.user_xattrs.is_some() && !self.filled_in.contains(field),
             Field::Gid => self.gid.is_some(),
             Field::GroupName => self.group_name.is_some(),
-            Field::MTimeNSec => self.mtime_nsec.is_some(),
+            Field::MtimeNsec => self.mtime_nsec.is_some(),
             Field::Mode => self.mode.is_some(),
             Field::ReadOnly => self.stated_read_only().is_some(),
             Field::Uid => self.uid.is_some(),
@@ -1781,7 +1779,7 @@ impl InodeAttributes {
             Field::ExtendedAttributes => self.set_user_xattrs(None),
             Field::Gid => self.set_gid(None),
             Field::GroupName => self.set_group_name(None),
-            Field::MTimeNSec => self.set_mtime_nsec(None),
+            Field::MtimeNsec => self.set_mtime_nsec(None),
             Field::Mode => self.set_mode(None),
             Field::ReadOnly => self.set_read_only(None),
             Field::Uid => self.set_uid(None),
@@ -1831,13 +1829,13 @@ impl InodeAttributes {
     /// `readOnly` and `extendedAttributes`, where a reader filled them in:
     /// the marks the attributes keep themselves, without those of the
     /// inode flags, which [`InodeAttributes::flags`] has.
-    pub(crate) fn marks(&self) -> FilledIn {
+    pub(crate) fn own_filled_in(&self) -> FilledIn {
         self.filled_in
     }
 
     /// Notes `readOnly` and `extendedAttributes` as filled in by a reader
     /// where `marks` has them, and as given where it does not.
-    pub(crate) fn set_marks(&mut self, marks: FilledIn) {
+    pub(crate) fn set_own_filled_in(&mut self, marks: FilledIn) {
         self.filled_in = marks;
         self.stated
             .put(Features::READ_ONLY, self.has_feature_field(Field::ReadOnly));
@@ -1943,7 +1941,7 @@ impl InodeAttributes {
     /// The value of the extended attribute of the `user` namespace whose
     /// name without the `user.` in front is `name`, if the attributes list
     /// it.
-    pub fn user_xattr(&self, name: &str) -> Option<&[u8]> {
+    pub fn user_xattr_value(&self, name: &str) -> Option<&[u8]> {
         self.user_xattrs.as_deref()?.get(name).map(Vec::as_slice)
     }
 
@@ -1964,7 +1962,7 @@ impl InodeAttributes {
     /// without the `user.` in front is `name` to `value`, and returns the
     /// value it had, like [`BTreeMap::insert`]. Attributes that said
     /// nothing about the extended attributes list this one alone then.
-    pub fn insert_user_xattr(&mut self, name: impl Into<String>, value: impl Into<Vec<u8>>) -> Option<Vec<u8>> {
+    pub fn add_user_xattr(&mut self, name: impl Into<String>, value: impl Into<Vec<u8>>) -> Option<Vec<u8>> {
         self.filled_in.remove(Field::ExtendedAttributes);
         self.stated.put(Features::USER_XATTR, true);
         self.user_xattrs
@@ -1982,7 +1980,7 @@ impl InodeAttributes {
     }
 
     /// `readOnly`: whether the file is read-only, see
-    /// [`InodeAttributes::is_read_only`]. It stands for the read-only
+    /// [`InodeAttributes::is_dos_read_only`]. It stands for the read-only
     /// attribute of DOS and for [`GptPartition::FLAG_READ_ONLY`] too.
     pub fn read_only(&self) -> Option<bool> {
         self.read_only
@@ -2058,7 +2056,7 @@ impl InodeAttributes {
     /// is not read-only, and a reader fills that in. The read-only flag of
     /// a GPT partition, [`GptPartition::FLAG_READ_ONLY`], is `readOnly`
     /// alone.
-    pub fn is_read_only(&self) -> bool {
+    pub fn is_dos_read_only(&self) -> bool {
         match (self.read_only, self.mode) {
             (Some(read_only), _) => read_only,
             (None, Some(mode)) => !mode.is_writable(),
@@ -2182,10 +2180,10 @@ pub struct FileObject {
     /// object states.
     dos_flags: FlagStates<DosFlags>,
     inode: InodeAttributes,
-    validity: ValidityWindow,
+    validity_window: ValidityWindow,
     /// The window the object inherits from the directories it is in and
     /// from the root, which a reader notes.
-    inherited_validity: InheritedWindow,
+    inherited_window: InheritedWindow,
     /// The size and the hash, where a reader filled them in. `dos_flags`
     /// notes the DOS attributes a reader filled in.
     filled_in: FilledIn,
@@ -2214,8 +2212,8 @@ impl PartialEq for FileObject {
             gpt: _,
             dos_flags,
             inode,
-            validity,
-            inherited_validity: _,
+            validity_window,
+            inherited_window: _,
             filled_in,
             stated,
         } = self;
@@ -2230,7 +2228,7 @@ impl PartialEq for FileObject {
             && self.gpt() == other.gpt()
             && *dos_flags == other.dos_flags
             && *inode == other.inode
-            && *validity == other.validity
+            && *validity_window == other.validity_window
             && *filled_in == other.filled_in
             && *stated == other.stated
     }
@@ -2273,8 +2271,8 @@ impl FileObject {
             gpt: None,
             dos_flags: FlagStates::default(),
             inode: InodeAttributes::default(),
-            validity: ValidityWindow::default(),
-            inherited_validity: InheritedWindow::default(),
+            validity_window: ValidityWindow::default(),
+            inherited_window: InheritedWindow::default(),
             filled_in: FilledIn::default(),
             stated: StatedFeatures::default(),
         }
@@ -2290,7 +2288,7 @@ impl FileObject {
     /// behind, which a reader noted, see [`FileObject::check_validity`].
     pub fn set_name(&mut self, name: NameBuf) {
         if name.parent() != self.name.parent() {
-            self.inherited_validity = InheritedWindow::default();
+            self.inherited_window = InheritedWindow::default();
         }
         self.name = name;
     }
@@ -2405,7 +2403,7 @@ impl FileObject {
     /// Adds the contents object `contents` after those the object has, and
     /// fills in what follows from them as [`FileObject::set_contents`]
     /// does.
-    pub fn add_contents(&mut self, contents: ContentsObject) {
+    pub fn add_contents_object(&mut self, contents: ContentsObject) {
         self.drop_filled_in();
         self.contents.push(contents);
         self.state_target();
@@ -2464,7 +2462,8 @@ impl FileObject {
     /// with all contents objects. An object that is no symbolic link takes
     /// no target, fails with [`ErrorKind::InvalidArgument`], and stays as it
     /// is: the data that the manifest carries for a regular file is a
-    /// contents object like any other, see [`FileObject::add_contents`].
+    /// contents object like any other, see
+    /// [`FileObject::add_contents_object`].
     pub fn set_symlink_target(&mut self, target: Option<Vec<u8>>) -> Result<(), Error> {
         if self.inode_type != InodeType::Symlink {
             let message = format!(
@@ -2474,7 +2473,7 @@ impl FileObject {
             );
             return Err(Error::new(ErrorKind::InvalidArgument, message).named(self.name.as_str()));
         }
-        let literal = target.map(|target| ContentsObject::new(ContentsSource::Literal(target)));
+        let literal = target.map(|target| ContentsObject::new(ContentsLocation::Literal(target)));
         self.set_contents(literal.into_iter().collect());
         Ok(())
     }
@@ -2549,7 +2548,7 @@ impl FileObject {
     /// without any of them is none, also one whose fields were taken away
     /// in place, see [`FileObject::gpt_mut`].
     pub fn gpt(&self) -> Option<&GptPartition> {
-        self.gpt.as_deref().filter(|gpt| gpt.describes_partition())
+        self.gpt.as_deref().filter(|gpt| !gpt.is_empty())
     }
 
     /// The `gpt` fields to change in place, if the object describes a
@@ -2557,27 +2556,24 @@ impl FileObject {
     /// away, the object describes no partition, as with
     /// [`FileObject::set_gpt`].
     pub fn gpt_mut(&mut self) -> Option<&mut GptPartition> {
-        self.gpt.as_deref_mut().filter(|gpt| gpt.describes_partition())
+        self.gpt.as_deref_mut().filter(|gpt| !gpt.is_empty())
     }
 
     /// The `gpt` fields to change in place, made first where the object
     /// has none.
-    pub(crate) fn gpt_or_default(&mut self) -> &mut GptPartition {
+    pub(crate) fn gpt_or_insert_default(&mut self) -> &mut GptPartition {
         self.gpt.get_or_insert_with(Box::default)
     }
 
     /// Sets the `gpt` fields. A partition without any of them is none, as
     /// None is: the object describes no partition then.
     pub fn set_gpt(&mut self, gpt: Option<GptPartition>) {
-        self.gpt = gpt.filter(GptPartition::describes_partition).map(Box::new);
+        self.gpt = gpt.filter(|gpt| !gpt.is_empty()).map(Box::new);
     }
 
     /// Takes the `gpt` fields out of the object.
     pub fn take_gpt(&mut self) -> Option<GptPartition> {
-        self.gpt
-            .take()
-            .map(|gpt| *gpt)
-            .filter(GptPartition::describes_partition)
+        self.gpt.take().map(|gpt| *gpt).filter(|gpt| !gpt.is_empty())
     }
 
     /// The inode attributes of the file.
@@ -2592,37 +2588,37 @@ impl FileObject {
 
     /// `validSinceUSec`, `validUntilUSec` and `validity`: when the file may
     /// be used.
-    pub fn validity(&self) -> ValidityWindow {
-        self.validity
+    pub fn validity_window(&self) -> ValidityWindow {
+        self.validity_window
     }
 
     /// Sets `validSinceUSec`, `validUntilUSec` and `validity`.
-    pub fn set_validity(&mut self, validity: ValidityWindow) {
-        self.validity = validity;
+    pub fn set_validity_window(&mut self, validity_window: ValidityWindow) {
+        self.validity_window = validity_window;
     }
 
     /// `validSinceUSec`, `validUntilUSec` and `validity`, to change them in
     /// place.
-    pub(crate) fn validity_mut(&mut self) -> &mut ValidityWindow {
-        &mut self.validity
+    pub(crate) fn validity_window_mut(&mut self) -> &mut ValidityWindow {
+        &mut self.validity_window
     }
 
     /// Notes the window the object inherits from the directories it is in
     /// and from the root, as a reader does.
-    pub(crate) fn set_inherited_validity(&mut self, window: InheritedWindow) {
-        self.inherited_validity = window;
+    pub(crate) fn set_inherited_window(&mut self, window: InheritedWindow) {
+        self.inherited_window = window;
     }
 
     /// The size and the hash, where a reader filled them in: the marks the
     /// object keeps itself, without those of its DOS attributes, which
     /// [`FileObject::dos_flags`] has, and of its inode attributes.
-    pub(crate) fn marks(&self) -> FilledIn {
+    pub(crate) fn own_filled_in(&self) -> FilledIn {
         self.filled_in
     }
 
     /// Notes the size and the hash as filled in by a reader where `marks`
     /// has them, and as given where it does not.
-    pub(crate) fn set_marks(&mut self, marks: FilledIn) {
+    pub(crate) fn set_own_filled_in(&mut self, marks: FilledIn) {
         self.filled_in = marks;
         self.stated.put(Features::SIZE, self.has_feature_field(Field::Size));
         self.stated.put(Features::SHA256, self.has_feature_field(Field::Sha256));
@@ -2684,8 +2680,8 @@ impl FileObject {
             gpt: _,
             dos_flags,
             inode,
-            validity,
-            inherited_validity: _,
+            validity_window,
+            inherited_window: _,
             filled_in: _,
             stated: _,
         } = self;
@@ -2707,7 +2703,7 @@ impl FileObject {
             }
             && dos_flags.eq_ignore_filled_in(&other.dos_flags)
             && inode.eq_ignore_filled_in(&other.inode)
-            && *validity == other.validity
+            && *validity_window == other.validity_window
     }
 
     /// Drops the size and the hash a reader filled in, which follow from
@@ -2773,9 +2769,9 @@ impl FileObject {
             // the last of its fields: a reader has none for a file without
             // any of them.
             _ => {
-                if let Some(gpt) = self.gpt.as_deref_mut().filter(|gpt| gpt.describes_partition()) {
+                if let Some(gpt) = self.gpt.as_deref_mut().filter(|gpt| !gpt.is_empty()) {
                     gpt.take_feature_field(field);
-                    if !gpt.describes_partition() {
+                    if gpt.is_empty() {
                         self.gpt = None;
                     }
                 }
@@ -2837,7 +2833,7 @@ impl FileObject {
         self.inode.fill_in(features, self.inode_type);
         let flags = Features::GPT_FLAGS | Features::GPT_FLAG_NO_AUTO | Features::GPT_FLAG_GROW_FILE_SYSTEM;
         if self.inode_type == InodeType::Regular && features & flags != Features::NONE {
-            self.gpt_or_default().fill_in(features);
+            self.gpt_or_insert_default().fill_in(features);
         }
     }
 
@@ -2880,8 +2876,8 @@ impl FileObject {
     /// one that [`FileObject::set_name`] moves to another directory.
     pub fn check_validity(&self, now_usec: u64) -> Result<(), Error> {
         let name = self.name.as_str();
-        let (own, inherited) = (&self.validity, self.inherited_validity);
-        let checked = if own.state != Validity::Revoked && inherited.is_revoked() {
+        let (own, inherited) = (&self.validity_window, self.inherited_window);
+        let checked = if own.validity != Validity::Revoked && inherited.is_revoked() {
             inherited.check(now_usec, name)
         } else {
             own.check(now_usec, format_args!("'{}'", name.escape_debug()))
@@ -2959,7 +2955,7 @@ pub struct RootObject {
     pub(crate) gpt_disk_uuid: Option<Uuid>,
     pub(crate) order: Option<Order>,
     pub(crate) features: Features,
-    pub(crate) validity: ValidityWindow,
+    pub(crate) validity_window: ValidityWindow,
 }
 
 impl Default for RootObject {
@@ -2974,9 +2970,9 @@ impl Default for RootObject {
             inode: InodeAttributes::default(),
             file_system: FileSystemIdentity::default(),
             gpt_disk_uuid: None,
-            order: Some(Order::CodePoint),
+            order: Some(Order::Codepoint),
             features: Features::DEFAULT,
-            validity: ValidityWindow::default(),
+            validity_window: ValidityWindow::default(),
         }
     }
 }
@@ -3052,13 +3048,13 @@ impl RootObject {
 
     /// `validSinceUSec`, `validUntilUSec` and `validity`: when the
     /// manifest may be used.
-    pub fn validity(&self) -> ValidityWindow {
-        self.validity
+    pub fn validity_window(&self) -> ValidityWindow {
+        self.validity_window
     }
 
     /// Sets `validSinceUSec`, `validUntilUSec` and `validity`.
-    pub fn set_validity(&mut self, validity: ValidityWindow) {
-        self.validity = validity;
+    pub fn set_validity_window(&mut self, validity_window: ValidityWindow) {
+        self.validity_window = validity_window;
     }
 
     /// Whether `other` has the same values: what the getters return, those
@@ -3073,14 +3069,14 @@ impl RootObject {
             gpt_disk_uuid,
             order,
             features,
-            validity,
+            validity_window,
         } = self;
         inode.eq_ignore_filled_in(&other.inode)
             && file_system.eq_ignore_filled_in(&other.file_system)
             && *gpt_disk_uuid == other.gpt_disk_uuid
             && *order == other.order
             && *features == other.features
-            && *validity == other.validity
+            && *validity_window == other.validity_window
     }
 
     /// What a reader filled in of the root: the label of its file system,
@@ -3167,7 +3163,7 @@ impl RootObject {
     /// microseconds since the epoch: that its root file object is not
     /// revoked and that the time is inside its validity window.
     pub fn check_validity(&self, now_usec: u64) -> Result<(), Error> {
-        self.validity.check(now_usec, "the manifest")
+        self.validity_window.check(now_usec, "the manifest")
     }
 }
 
@@ -3230,7 +3226,7 @@ impl SignatureObject {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Problem;
+    use crate::error::ManifestProblem;
 
     /// Gives an object a field.
     type Give<T> = fn(&mut T);
@@ -3400,20 +3396,20 @@ mod tests {
     #[test]
     fn read_only() {
         let mut inode = InodeAttributes::default();
-        assert!(!inode.is_read_only());
+        assert!(!inode.is_dos_read_only());
         inode.set_mode(Some(Mode::new(0o444).unwrap()));
-        assert!(inode.is_read_only());
+        assert!(inode.is_dos_read_only());
         inode.set_mode(Some(Mode::new(0o464).unwrap()));
-        assert!(!inode.is_read_only());
+        assert!(!inode.is_dos_read_only());
         inode.set_read_only(Some(true));
-        assert!(inode.is_read_only());
+        assert!(inode.is_dos_read_only());
         inode.set_mode(None);
-        assert!(inode.is_read_only());
+        assert!(inode.is_dos_read_only());
         inode.set_read_only(Some(false));
-        assert!(!inode.is_read_only());
+        assert!(!inode.is_dos_read_only());
         // What readOnly says counts, the false a reader fills in too.
         inode.set_mode(Some(Mode::new(0o444).unwrap()));
-        assert!(!inode.is_read_only());
+        assert!(!inode.is_dos_read_only());
     }
 
     #[test]
@@ -3423,13 +3419,13 @@ mod tests {
             ("good", "revoked")
         );
         assert_eq!(Validity::Revoked.to_string(), "revoked");
-        assert_eq!(ValidityWindow::default().state, Validity::Good);
+        assert_eq!(ValidityWindow::default().validity, Validity::Good);
         let kind = |object: &FileObject, now| object.check_validity(now).map_err(|e| e.kind());
         let mut object = FileObject::new(NameBuf::new("d/x").unwrap());
         assert_eq!(kind(&object, 0), Ok(()));
         assert_eq!(kind(&object, u64::MAX), Ok(()));
-        object.validity.since_usec = 10;
-        object.validity.until_usec = Some(20);
+        object.validity_window.valid_since_usec = 10;
+        object.validity_window.valid_until_usec = Some(20);
         assert_eq!(kind(&object, 9), Err(ErrorKind::NotValid(ValidityProblem::NotYetValid)));
         assert_eq!(kind(&object, 10), Ok(()));
         assert_eq!(kind(&object, 19), Ok(()));
@@ -3441,7 +3437,7 @@ mod tests {
             "'d/x' is not valid yet"
         );
         // Revoked whatever the time is.
-        object.validity.state = Validity::Revoked;
+        object.validity_window.validity = Validity::Revoked;
         for now in [9, 15, 20] {
             assert_eq!(kind(&object, now), Err(ErrorKind::NotValid(ValidityProblem::Revoked)));
         }
@@ -3449,11 +3445,11 @@ mod tests {
         // The root file object speaks for the manifest, which has no name.
         let mut root = RootObject::default();
         assert_eq!(root.check_validity(u64::MAX).map_err(|e| e.kind()), Ok(()));
-        root.validity.until_usec = Some(1);
+        root.validity_window.valid_until_usec = Some(1);
         let e = root.check_validity(1).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::NotValid(ValidityProblem::Expired));
         assert_eq!((e.name(), e.to_string().as_str()), (None, "the manifest has expired"));
-        root.validity.state = Validity::Revoked;
+        root.validity_window.validity = Validity::Revoked;
         assert_eq!(
             root.check_validity(0).unwrap_err().to_string(),
             "the manifest is revoked"
@@ -3642,9 +3638,9 @@ mod tests {
             (|gpt| gpt.uuid = Some(UUID), Features::GPT_UUID),
             (|gpt| gpt.type_uuid = Some(UUID), Features::GPT_TYPE_UUID),
             (|gpt| gpt.flags = Some(0), Features::GPT_FLAGS),
-            (|gpt| gpt.no_auto = Some(false), Features::GPT_FLAG_NO_AUTO),
+            (|gpt| gpt.flag_no_auto = Some(false), Features::GPT_FLAG_NO_AUTO),
             (
-                |gpt| gpt.grow_file_system = Some(true),
+                |gpt| gpt.flag_grow_file_system = Some(true),
                 Features::GPT_FLAG_GROW_FILE_SYSTEM,
             ),
         ];
@@ -3665,7 +3661,7 @@ mod tests {
         // The contents of a symbolic link are its target, which a feature
         // records. Those of other files are not.
         let mut object = FileObject::new(NameBuf::new("f").unwrap());
-        object.put_contents(vec![ContentsObject::new(ContentsSource::Literal(b"t".to_vec()))]);
+        object.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(b"t".to_vec()))]);
         assert_eq!(object.stated_features(), Features::NONE);
         object.set_inode_type(InodeType::Symlink);
         assert_eq!(object.stated_features(), Features::SYMLINK);
@@ -3675,10 +3671,10 @@ mod tests {
         object.set_sha256(Some(Sha256::EMPTY));
         let mut marks = FilledIn::default();
         marks.insert(Field::Size);
-        object.set_marks(marks);
+        object.set_own_filled_in(marks);
         assert_eq!(object.stated_features(), Features::SHA256);
         marks.insert(Field::Sha256);
-        object.set_marks(marks);
+        object.set_own_filled_in(marks);
         assert_eq!(object.stated_features(), Features::NONE);
         // The fields of the root file object, its inode attributes among
         // them.
@@ -3699,7 +3695,7 @@ mod tests {
         // order and features describe the manifest, no feature records
         // them.
         let mut root = RootObject::default();
-        (root.order, root.features) = (Some(Order::CodePoint), Features::ALL);
+        (root.order, root.features) = (Some(Order::Codepoint), Features::ALL);
         assert_eq!(root.stated_features(), Features::NONE);
     }
 
@@ -3760,7 +3756,7 @@ mod tests {
             ),
             (
                 Features::USER_XATTR,
-                |o| drop(o.inode_mut().insert_user_xattr("a", b"b")),
+                |o| drop(o.inode_mut().add_user_xattr("a", b"b")),
                 |o| o.inode_mut().set_user_xattrs(None),
             ),
             (
@@ -3806,7 +3802,7 @@ mod tests {
             ),
             (
                 Features::SYMLINK,
-                |o| o.set_contents(vec![ContentsObject::new(ContentsSource::Literal(b"target".to_vec()))]),
+                |o| o.set_contents(vec![ContentsObject::new(ContentsLocation::Literal(b"target".to_vec()))]),
                 |o| drop(o.take_contents()),
             ),
             (
@@ -3860,13 +3856,13 @@ mod tests {
             ),
             (
                 Features::GPT_FLAG_NO_AUTO,
-                |o| partition(o, |gpt| gpt.set_no_auto(Some(false))),
-                |o| unpartition(o, |gpt| gpt.set_no_auto(None)),
+                |o| partition(o, |gpt| gpt.set_flag_no_auto(Some(false))),
+                |o| unpartition(o, |gpt| gpt.set_flag_no_auto(None)),
             ),
             (
                 Features::GPT_FLAG_GROW_FILE_SYSTEM,
-                |o| partition(o, |gpt| gpt.set_grow_file_system(Some(true))),
-                |o| unpartition(o, |gpt| gpt.set_grow_file_system(None)),
+                |o| partition(o, |gpt| gpt.set_flag_grow_file_system(Some(true))),
+                |o| unpartition(o, |gpt| gpt.set_flag_grow_file_system(None)),
             ),
         ];
         // One table of them all, with a bit for each in what is given.
@@ -4013,7 +4009,7 @@ mod tests {
             }
             /// A target of a symbolic link, or no contents objects.
             fn contents(&mut self) -> Vec<ContentsObject> {
-                let target = ContentsObject::new(ContentsSource::Literal(b"t".to_vec()));
+                let target = ContentsObject::new(ContentsLocation::Literal(b"t".to_vec()));
                 self.value(target).into_iter().collect()
             }
         }
@@ -4042,8 +4038,8 @@ mod tests {
             |o, n| o.retain_features(n.features()),
             |o, _| o.set_name(NameBuf::new("g").unwrap()),
             |o, n| {
-                o.set_validity(ValidityWindow {
-                    since_usec: n.below(2) as u64,
+                o.set_validity_window(ValidityWindow {
+                    valid_since_usec: n.below(2) as u64,
                     ..ValidityWindow::default()
                 })
             },
@@ -4053,8 +4049,8 @@ mod tests {
             |o, n| partition(o, |gpt| gpt.set_uuid(n.value(UUID))),
             |o, n| partition(o, |gpt| gpt.set_type_uuid(n.value(UUID))),
             |o, n| partition(o, |gpt| gpt.set_flags(n.value(0))),
-            |o, n| partition(o, |gpt| gpt.set_no_auto(n.flag())),
-            |o, n| partition(o, |gpt| gpt.set_grow_file_system(n.flag())),
+            |o, n| partition(o, |gpt| gpt.set_flag_no_auto(n.flag())),
+            |o, n| partition(o, |gpt| gpt.set_flag_grow_file_system(n.flag())),
             // Of its inode attributes.
             |o, n| o.inode_mut().set_mode(n.value(Mode::from_st_mode(0o644))),
             |o, n| o.inode_mut().set_uid(n.value(1)),
@@ -4068,7 +4064,7 @@ mod tests {
                 o.inode_mut().set_mtime(time);
             },
             |o, n| o.inode_mut().set_user_xattrs(n.value(BTreeMap::new())),
-            |o, _| drop(o.inode_mut().insert_user_xattr("a", b"v")),
+            |o, _| drop(o.inode_mut().add_user_xattr("a", b"v")),
             |o, _| drop(o.inode_mut().remove_user_xattr("a")),
             |o, n| o.inode_mut().set_read_only(n.flag()),
             |o, n| o.inode_mut().set_flag_append_only(n.flag()),
@@ -4100,19 +4096,19 @@ mod tests {
             |o, _| o.fill_in_from_contents(),
             |o, n| o.set_dos_flags(n.states()),
             |o, n| o.inode_mut().set_flags(n.states()),
-            |o, n| o.set_marks(n.marks([Field::Size, Field::Sha256])),
+            |o, n| o.set_own_filled_in(n.marks([Field::Size, Field::Sha256])),
             |o, n| {
                 o.inode_mut()
-                    .set_marks(n.marks([Field::ReadOnly, Field::ExtendedAttributes]))
+                    .set_own_filled_in(n.marks([Field::ReadOnly, Field::ExtendedAttributes]))
             },
-            |o, n| o.gpt_or_default().set_flags(n.value(0)),
-            |o, n| o.validity_mut().set_since_usec(n.below(2) as u64),
+            |o, n| o.gpt_or_insert_default().set_flags(n.value(0)),
+            |o, n| o.validity_window_mut().set_valid_since_usec(n.below(2) as u64),
             // The types that a target counts on and does not, the size and
             // the target itself, once more each: they are called most.
             |o, _| o.set_inode_type(InodeType::Symlink),
             |o, _| o.set_inode_type(InodeType::Regular),
             |o, _| o.set_size(Some(1)),
-            |o, _| o.set_contents(vec![ContentsObject::new(ContentsSource::Literal(b"t".to_vec()))]),
+            |o, _| o.set_contents(vec![ContentsObject::new(ContentsLocation::Literal(b"t".to_vec()))]),
         ];
         // Miri runs the tests of this file too, and takes long for every
         // call.
@@ -4185,10 +4181,10 @@ mod tests {
             }),
             (Features::GPT_FLAGS, |o| partition(o, |gpt| gpt.set_flags(Some(0)))),
             (Features::GPT_FLAG_NO_AUTO, |o| {
-                partition(o, |gpt| gpt.set_no_auto(Some(false)))
+                partition(o, |gpt| gpt.set_flag_no_auto(Some(false)))
             }),
             (Features::GPT_FLAG_GROW_FILE_SYSTEM, |o| {
-                partition(o, |gpt| gpt.set_grow_file_system(Some(true)))
+                partition(o, |gpt| gpt.set_flag_grow_file_system(Some(true)))
             }),
             (Features::FLAG_ARCHIVE, |o| o.set_flag_archive(Some(true))),
             (Features::FLAG_HIDDEN, |o| o.set_flag_hidden(Some(false))),
@@ -4200,7 +4196,7 @@ mod tests {
             (Features::GROUP_NAME, |o| o.inode_mut().set_group_name(Some("g".into()))),
             (Features::MTIME, |o| o.inode_mut().set_mtime_nsec(Some(3))),
             (Features::USER_XATTR, |o| {
-                o.inode_mut().insert_user_xattr("a", b"b");
+                o.inode_mut().add_user_xattr("a", b"b");
             }),
             (Features::READ_ONLY, |o| o.inode_mut().set_read_only(Some(false))),
             (Features::FLAG_APPEND_ONLY, |o| {
@@ -4271,16 +4267,16 @@ mod tests {
         let mut object = full.clone();
         object.retain_features(Features::NONE);
         let mut bare = FileObject::new(full.name().to_owned());
-        bare.set_validity(full.validity);
+        bare.set_validity_window(full.validity_window);
         bare.put_contents(full.contents.clone());
         assert_eq!(object, bare);
         assert_eq!(
-            (object.contents().len(), object.validity().state()),
+            (object.contents().len(), object.validity_window().validity()),
             (4, Validity::Revoked)
         );
         let mut link = FileObject::new(NameBuf::new("l").unwrap());
         link.set_inode_type(InodeType::Symlink);
-        link.put_contents(vec![ContentsObject::new(ContentsSource::Literal(b"target".to_vec()))]);
+        link.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(b"target".to_vec()))]);
         let mut kept = link.clone();
         kept.retain_features(Features::SYMLINK);
         assert_eq!(kept, link);
@@ -4302,7 +4298,7 @@ mod tests {
         let mut object = FileObject::new(NameBuf::new("f").unwrap());
         object.set_gpt(Some(GptPartition::default()));
         assert_eq!(object.gpt(), None);
-        object.gpt_or_default();
+        object.gpt_or_insert_default();
         object.retain_features(Features::NONE);
         assert_eq!(object.gpt(), None);
     }
@@ -4452,7 +4448,7 @@ mod tests {
         device.set_minor(Some(3));
         let mut link = FileObject::new(NameBuf::new("link").unwrap());
         link.set_inode_type(InodeType::Symlink);
-        link.set_contents(vec![ContentsObject::new(ContentsSource::Literal(b"target".to_vec()))]);
+        link.set_contents(vec![ContentsObject::new(ContentsLocation::Literal(b"target".to_vec()))]);
         let objects = [directory("a"), everything(), device, link];
         let single = Features::ALL.names().map(|name| name.parse::<Features>().unwrap());
         let sets = single
@@ -4464,10 +4460,10 @@ mod tests {
             let mut writer = Writer::begin(Vec::new(), &root).unwrap();
             for object in &objects {
                 if !features.contains(object.stated_features()) {
-                    let e = writer.file(object).unwrap_err();
+                    let e = writer.write_file(object).unwrap_err();
                     assert_eq!(
                         e.kind(),
-                        ErrorKind::Manifest(Problem::UnlistedFeature),
+                        ErrorKind::Manifest(ManifestProblem::UnlistedFeature),
                         "{:?}",
                         features
                     );
@@ -4475,7 +4471,7 @@ mod tests {
                 let mut retained = object.clone();
                 retained.retain_features(features);
                 writer
-                    .file(&retained)
+                    .write_file(&retained)
                     .unwrap_or_else(|e| panic!("{:?}: {}", features, e));
             }
             writer.finish().unwrap();
@@ -4485,17 +4481,17 @@ mod tests {
     #[test]
     fn contents_objects() {
         let contents = ContentsObject::default();
-        assert_eq!(contents.source, ContentsSource::Implied);
+        assert_eq!(contents.location, ContentsLocation::Implied);
         assert_eq!(
             (contents.literal(), contents.file(), contents.url()),
             (None, None, None)
         );
-        let literal = ContentsObject::new(ContentsSource::Literal(b"data".to_vec()));
+        let literal = ContentsObject::new(ContentsLocation::Literal(b"data".to_vec()));
         assert_eq!(literal.literal(), Some(&b"data"[..]));
         assert_eq!((literal.file(), literal.url(), literal.offset), (None, None, 0));
-        let file = ContentsObject::new(ContentsSource::File(FilePathBuf::new("blob").unwrap()));
+        let file = ContentsObject::new(ContentsLocation::File(FilePathBuf::new("blob").unwrap()));
         assert_eq!(file.file().map(FilePath::as_str), Some("blob"));
-        let url = ContentsObject::new(ContentsSource::Url("https://example.com/x".to_string()));
+        let url = ContentsObject::new(ContentsLocation::Url("https://example.com/x".to_string()));
         assert_eq!(url.url(), Some("https://example.com/x"));
     }
 
@@ -4505,7 +4501,7 @@ mod tests {
     fn lists() {
         let mut inode = InodeAttributes::default();
         assert!(inode.user_xattrs().is_none());
-        assert_eq!(inode.user_xattr("a"), None);
+        assert_eq!(inode.user_xattr_value("a"), None);
         inode.set_user_xattrs(Some(BTreeMap::from([
             ("b".to_string(), b"2".to_vec()),
             ("a".to_string(), Vec::new()),
@@ -4513,11 +4509,14 @@ mod tests {
         let listed: Vec<(&str, &[u8])> = inode.user_xattrs().unwrap().collect();
         assert_eq!(listed, [("a", &b""[..]), ("b", &b"2"[..])]);
         assert_eq!(inode.user_xattrs().map(|xattrs| xattrs.len()), Some(2));
-        assert_eq!((inode.user_xattr("b"), inode.user_xattr("c")), (Some(&b"2"[..]), None));
+        assert_eq!(
+            (inode.user_xattr_value("b"), inode.user_xattr_value("c")),
+            (Some(&b"2"[..]), None)
+        );
         // None of them, which says that the file has none.
         inode.set_user_xattrs(Some(BTreeMap::new()));
         assert_eq!(inode.user_xattrs().map(|xattrs| xattrs.len()), Some(0));
-        let mut contents = ContentsObject::new(ContentsSource::Url("https://example.com/x".to_string()));
+        let mut contents = ContentsObject::new(ContentsLocation::Url("https://example.com/x".to_string()));
         contents
             .set_http_headers(vec![("X-B".into(), "2".into()), ("X-A".into(), "1".into())])
             .unwrap();
@@ -4554,7 +4553,7 @@ mod tests {
     /// away. An object of another type takes none, and stays as it was.
     #[test]
     fn symlink_targets() {
-        let literal = |bytes: &[u8]| ContentsObject::new(ContentsSource::Literal(bytes.to_vec()));
+        let literal = |bytes: &[u8]| ContentsObject::new(ContentsLocation::Literal(bytes.to_vec()));
         let mut file = FileObject::new(NameBuf::new("x").unwrap());
         let e = file.set_symlink_target(Some(b"to".to_vec())).unwrap_err();
         assert_eq!(
@@ -4562,7 +4561,7 @@ mod tests {
             (ErrorKind::InvalidArgument, None, Some("x"))
         );
         assert!(file.contents().is_empty() && file.symlink_target().is_none());
-        file.add_contents(literal(b"data"));
+        file.add_contents_object(literal(b"data"));
         assert_eq!(file.symlink_target(), None);
         assert!(file.set_symlink_target(None).is_err());
         assert_eq!(file.contents().len(), 1);
@@ -4599,11 +4598,11 @@ mod tests {
             encoding: Some("gzip".into()),
             ..literal(b"gz")
         };
-        let in_file = ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
+        let in_file = ContentsObject::new(ContentsLocation::File(FilePathBuf::new("a").unwrap()));
         link.set_contents(vec![part, encoded, in_file]);
         assert_eq!(link.symlink_target(), None);
-        link.add_contents(literal(b"to"));
-        link.add_contents(literal(b"no"));
+        link.add_contents_object(literal(b"to"));
+        link.add_contents_object(literal(b"no"));
         assert_eq!(link.symlink_target(), Some(&b"to"[..]));
         // Nor is one of another size than the object gives.
         link.set_size(Some(3));
@@ -4728,7 +4727,7 @@ mod tests {
         let object = read(r#"{"name":"a","contents":[{"literal":"aGVsbG8="}]}"#);
         let mut contents = object.contents()[0].clone();
         assert_eq!((contents.encoded_size(), contents.original_size()), (Some(5), Some(5)));
-        contents.set_source(ContentsSource::File(FilePathBuf::new("blob").unwrap()));
+        contents.set_location(ContentsLocation::File(FilePathBuf::new("blob").unwrap()));
         assert_eq!(
             (contents.encoded_size(), contents.original_size(), contents.filled_in()),
             (None, None, none)
@@ -4768,8 +4767,8 @@ mod tests {
         let inode = object.inode_mut();
         assert_eq!(inode.remove_user_xattr("comment"), None);
         assert!(!inode.filled_in().contains(Field::ExtendedAttributes));
-        assert_eq!(inode.insert_user_xattr("comment", b"one"), None);
-        assert_eq!(inode.insert_user_xattr("comment", b"two"), Some(b"one".to_vec()));
+        assert_eq!(inode.add_user_xattr("comment", b"one"), None);
+        assert_eq!(inode.add_user_xattr("comment", b"two"), Some(b"one".to_vec()));
         assert_eq!(inode.remove_user_xattr("comment"), Some(b"two".to_vec()));
         assert_eq!(inode.user_xattrs().map(|xattrs| xattrs.len()), Some(0));
     }
@@ -4791,7 +4790,7 @@ mod tests {
             }
         }
         let contents = ContentsObject {
-            source: ContentsSource::Literal(b"hello".to_vec()),
+            location: ContentsLocation::Literal(b"hello".to_vec()),
             http_headers: Vec::new(),
             encoding: None,
             encoded_size: Some(5),
@@ -4845,8 +4844,8 @@ mod tests {
                 filled: DosFlags::default(),
             },
             inode: inode.clone(),
-            validity: ValidityWindow::default(),
-            inherited_validity: InheritedWindow::default(),
+            validity_window: ValidityWindow::default(),
+            inherited_window: InheritedWindow::default(),
             filled_in: FilledIn::default(),
             stated: StatedFeatures(Features::SIZE | Features::SHA256 | Features::HARDLINK | Features::FLAG_HIDDEN),
         };
@@ -4858,12 +4857,12 @@ mod tests {
             gpt_disk_uuid: None,
             order: None,
             features: Features::DEFAULT,
-            validity: ValidityWindow::default(),
+            validity_window: ValidityWindow::default(),
         };
         each_differs(
             &contents,
             &[
-                |c| c.source = ContentsSource::Url("https://example.com/x".into()),
+                |c| c.location = ContentsLocation::Url("https://example.com/x".into()),
                 |c| c.http_headers = vec![("A".into(), "b".into())],
                 |c| c.encoding = Some("gzip".into()),
                 |c| c.encoded_size = None,
@@ -4903,11 +4902,11 @@ mod tests {
                 |o| o.set_inode_token(None),
                 |o| o.set_major(Some(1)),
                 |o| o.set_minor(Some(1)),
-                |o| o.gpt_or_default().label = Some(String::new()),
+                |o| o.gpt_or_insert_default().label = Some(String::new()),
                 |o| o.set_flag_hidden(None),
                 |o| o.set_flag_hidden(Some(true)),
                 |o| o.inode.set_uid(None),
-                |o| o.validity.state = Validity::Revoked,
+                |o| o.validity_window.validity = Validity::Revoked,
             ],
             FileObject::eq_ignore_filled_in,
         );
@@ -4917,9 +4916,9 @@ mod tests {
                 |r| r.inode.set_uid(None),
                 |r| r.file_system.label = Some("ESP".into()),
                 |r| r.gpt_disk_uuid = Some(Uuid::new([1; Uuid::SIZE])),
-                |r| r.order = Some(Order::CodePoint),
+                |r| r.order = Some(Order::Codepoint),
                 |r| r.features = Features::ALL,
-                |r| r.validity.until_usec = Some(1),
+                |r| r.validity_window.valid_until_usec = Some(1),
             ],
             RootObject::eq_ignore_filled_in,
         );
@@ -4932,21 +4931,21 @@ mod tests {
         read_only.insert(Field::ReadOnly);
         xattrs.insert(Field::ExtendedAttributes);
         let (mut filled, mut set) = (inode.clone(), inode.clone());
-        filled.set_marks(read_only.union(xattrs));
+        filled.set_own_filled_in(read_only.union(xattrs));
         filled.fill_in(Features::FLAG_NO_COW, InodeType::Regular);
         set.set_flag_no_cow(Some(false));
         assert!(filled.eq_ignore_filled_in(&set) && filled != set);
         let (mut filled, mut set) = (object.clone(), object.clone());
         let mut size = FilledIn::default();
         size.insert(Field::Size);
-        filled.set_marks(size);
+        filled.set_own_filled_in(size);
         filled.contents[0].filled_in.insert(Field::OriginalSize);
-        filled.inode.set_marks(read_only);
+        filled.inode.set_own_filled_in(read_only);
         filled.fill_in(Features::FLAG_ARCHIVE);
         set.set_flag_archive(Some(false));
         assert!(filled.eq_ignore_filled_in(&set) && filled != set);
         let mut filled = root.clone();
-        filled.inode.set_marks(xattrs);
+        filled.inode.set_own_filled_in(xattrs);
         assert!(filled.eq_ignore_filled_in(&root) && filled != root);
     }
 }

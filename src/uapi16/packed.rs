@@ -17,7 +17,7 @@ use std::io;
 use std::num::NonZeroU64;
 
 use crate::object::{
-    ContentsObject, ContentsSource, DosFlags, FatSerial, FileObject, FileSystemIdentity, FilledIn, FlagStates,
+    ContentsLocation, ContentsObject, DosFlags, FatSerial, FileObject, FileSystemIdentity, FilledIn, FlagStates,
     GptPartition, InodeAttributes, InodeFlags, InodeType, Mode, Uuid, Validity, ValidityWindow,
 };
 use crate::wipe::WipedString;
@@ -30,7 +30,7 @@ fn damaged() -> io::Error {
 
 /// Writes the fields of an object one behind the other. Numbers are
 /// little-endian, and what has no fixed length has its length in front.
-pub(crate) struct RecordWriter<'a> {
+pub(crate) struct PackedWriter<'a> {
     /// What the bytes are appended to.
     out: &'a mut Vec<u8>,
     /// How long that may get.
@@ -39,16 +39,16 @@ pub(crate) struct RecordWriter<'a> {
     cut: bool,
 }
 
-impl<'a> RecordWriter<'a> {
+impl<'a> PackedWriter<'a> {
     /// A writer that appends to `bytes` until they are `limit` bytes long.
     /// What does not fit then is left out, all of it, and so is everything
     /// that comes after it.
-    pub(crate) fn new(out: &'a mut Vec<u8>, limit: usize) -> RecordWriter<'a> {
-        RecordWriter { out, limit, cut: false }
+    pub(crate) fn new(out: &'a mut Vec<u8>, limit: usize) -> PackedWriter<'a> {
+        PackedWriter { out, limit, cut: false }
     }
 
     /// Whether something was left out because it did not fit. The bytes
-    /// are no record then.
+    /// are incomplete then.
     pub(crate) fn is_cut(&self) -> bool {
         self.cut
     }
@@ -100,9 +100,9 @@ impl<'a> RecordWriter<'a> {
 
 /// Reads the fields of an object back, and takes nothing about them for
 /// granted.
-pub(crate) struct RecordReader<'a>(pub(crate) &'a [u8]);
+pub(crate) struct PackedReader<'a>(pub(crate) &'a [u8]);
 
-impl<'a> RecordReader<'a> {
+impl<'a> PackedReader<'a> {
     pub(crate) fn array<const SIZE: usize>(&mut self) -> io::Result<[u8; SIZE]> {
         let (array, rest) = self.0.split_first_chunk().ok_or_else(damaged)?;
         self.0 = rest;
@@ -156,7 +156,7 @@ impl<'a> RecordReader<'a> {
         &mut self,
         mask: u16,
         bit: u16,
-        read: impl FnOnce(&mut RecordReader<'a>) -> io::Result<T>,
+        read: impl FnOnce(&mut PackedReader<'a>) -> io::Result<T>,
     ) -> io::Result<Option<T>> {
         if mask & bit == 0 {
             return Ok(None);
@@ -196,91 +196,101 @@ impl InodeType {
         InodeType::Socket,
     ];
 
-    fn to_record(self, record: &mut RecordWriter<'_>) {
+    fn pack(self, writer: &mut PackedWriter<'_>) {
         let number = InodeType::NUMBERED.iter().position(|&numbered| numbered == self);
         // Every inode type has a number that fits into a byte.
-        record.u8(number.unwrap_or_default() as u8);
+        writer.u8(number.unwrap_or_default() as u8);
     }
 
-    fn from_record(record: &mut RecordReader<'_>) -> io::Result<InodeType> {
-        let number = usize::from(record.u8()?);
+    fn unpack(reader: &mut PackedReader<'_>) -> io::Result<InodeType> {
+        let number = usize::from(reader.u8()?);
         InodeType::NUMBERED.get(number).copied().ok_or_else(damaged)
     }
 }
 
 impl ValidityWindow {
-    pub(crate) fn to_record(self, record: &mut RecordWriter<'_>) {
-        record.u64(self.since_usec);
-        record.u8(u8::from(self.until_usec.is_some()));
-        record.u64(self.until_usec.unwrap_or_default());
-        record.u8(u8::from(self.state == Validity::Revoked));
+    pub(crate) fn pack(self, writer: &mut PackedWriter<'_>) {
+        writer.u64(self.valid_since_usec);
+        writer.u8(u8::from(self.valid_until_usec.is_some()));
+        writer.u64(self.valid_until_usec.unwrap_or_default());
+        writer.u8(u8::from(self.validity == Validity::Revoked));
     }
 
-    pub(crate) fn from_record(record: &mut RecordReader<'_>) -> io::Result<ValidityWindow> {
-        let since_usec = record.u64()?;
-        let until_usec = match (record.u8()?, record.u64()?) {
+    pub(crate) fn unpack(reader: &mut PackedReader<'_>) -> io::Result<ValidityWindow> {
+        let valid_since_usec = reader.u64()?;
+        let valid_until_usec = match (reader.u8()?, reader.u64()?) {
             (0, 0) => None,
-            (1, until_usec) => Some(until_usec),
+            (1, valid_until_usec) => Some(valid_until_usec),
             _ => return Err(damaged()),
         };
-        let state = match record.u8()? {
+        let validity = match reader.u8()? {
             0 => Validity::Good,
             1 => Validity::Revoked,
             _ => return Err(damaged()),
         };
         Ok(ValidityWindow {
-            since_usec,
-            until_usec,
-            state,
+            valid_since_usec,
+            valid_until_usec,
+            validity,
         })
     }
 }
 
 impl GptPartition {
-    const LABEL: u16 = 1 << 0;
-    const UUID: u16 = 1 << 1;
-    const TYPE_UUID: u16 = 1 << 2;
-    const FLAGS: u16 = 1 << 3;
-    const NO_AUTO: u16 = 1 << 4;
-    const NO_AUTO_SET: u16 = 1 << 5;
-    const GROW_FILE_SYSTEM: u16 = 1 << 6;
-    const GROW_FILE_SYSTEM_SET: u16 = 1 << 7;
+    const HAS_LABEL: u16 = 1 << 0;
+    const HAS_UUID: u16 = 1 << 1;
+    const HAS_TYPE_UUID: u16 = 1 << 2;
+    const HAS_FLAGS: u16 = 1 << 3;
+    const HAS_FLAG_NO_AUTO: u16 = 1 << 4;
+    const FLAG_NO_AUTO_IS_SET: u16 = 1 << 5;
+    const HAS_FLAG_GROW_FILE_SYSTEM: u16 = 1 << 6;
+    const FLAG_GROW_FILE_SYSTEM_IS_SET: u16 = 1 << 7;
     /// The fields a reader filled in, each with the bit of its value.
     const FILLED_IN: [(Field, u16, u16); 3] = [
-        (Field::GptFlags, GptPartition::FLAGS, 1 << 8),
-        (Field::GptFlagNoAuto, GptPartition::NO_AUTO, 1 << 9),
-        (Field::GptFlagGrowFileSystem, GptPartition::GROW_FILE_SYSTEM, 1 << 10),
+        (Field::GptFlags, GptPartition::HAS_FLAGS, 1 << 8),
+        (Field::GptFlagNoAuto, GptPartition::HAS_FLAG_NO_AUTO, 1 << 9),
+        (
+            Field::GptFlagGrowFileSystem,
+            GptPartition::HAS_FLAG_GROW_FILE_SYSTEM,
+            1 << 10,
+        ),
     ];
     const KNOWN: u16 = (1 << 11) - 1;
 
-    fn to_record(&self, record: &mut RecordWriter<'_>) {
+    fn pack(&self, writer: &mut PackedWriter<'_>) {
         let filled_in = |at: usize| self.filled_in.contains(GptPartition::FILLED_IN[at].0);
-        record.u16(RecordWriter::mask([
-            (self.label.is_some(), GptPartition::LABEL),
-            (self.uuid.is_some(), GptPartition::UUID),
-            (self.type_uuid.is_some(), GptPartition::TYPE_UUID),
-            (self.flags.is_some(), GptPartition::FLAGS),
-            (self.no_auto.is_some(), GptPartition::NO_AUTO),
-            (self.no_auto == Some(true), GptPartition::NO_AUTO_SET),
-            (self.grow_file_system.is_some(), GptPartition::GROW_FILE_SYSTEM),
-            (self.grow_file_system == Some(true), GptPartition::GROW_FILE_SYSTEM_SET),
+        writer.u16(PackedWriter::mask([
+            (self.label.is_some(), GptPartition::HAS_LABEL),
+            (self.uuid.is_some(), GptPartition::HAS_UUID),
+            (self.type_uuid.is_some(), GptPartition::HAS_TYPE_UUID),
+            (self.flags.is_some(), GptPartition::HAS_FLAGS),
+            (self.flag_no_auto.is_some(), GptPartition::HAS_FLAG_NO_AUTO),
+            (self.flag_no_auto == Some(true), GptPartition::FLAG_NO_AUTO_IS_SET),
+            (
+                self.flag_grow_file_system.is_some(),
+                GptPartition::HAS_FLAG_GROW_FILE_SYSTEM,
+            ),
+            (
+                self.flag_grow_file_system == Some(true),
+                GptPartition::FLAG_GROW_FILE_SYSTEM_IS_SET,
+            ),
             (filled_in(0), GptPartition::FILLED_IN[0].2),
             (filled_in(1), GptPartition::FILLED_IN[1].2),
             (filled_in(2), GptPartition::FILLED_IN[2].2),
         ]));
         if let Some(label) = &self.label {
-            record.bytes(label.as_bytes());
+            writer.bytes(label.as_bytes());
         }
         for uuid in [self.uuid, self.type_uuid].into_iter().flatten() {
-            record.raw(uuid.as_bytes());
+            writer.raw(uuid.as_bytes());
         }
         if let Some(flags) = self.flags {
-            record.u64(flags);
+            writer.u64(flags);
         }
     }
 
-    fn from_record(record: &mut RecordReader<'_>) -> io::Result<GptPartition> {
-        let mask = record.mask(GptPartition::KNOWN)?;
+    fn unpack(reader: &mut PackedReader<'_>) -> io::Result<GptPartition> {
+        let mask = reader.mask(GptPartition::KNOWN)?;
         let flag = |there: u16, set: u16| match (mask & there != 0, mask & set != 0) {
             (true, set) => Ok(Some(set)),
             (false, false) => Ok(None),
@@ -296,184 +306,189 @@ impl GptPartition {
             }
         }
         Ok(GptPartition {
-            label: record.optional(mask, GptPartition::LABEL, RecordReader::string)?,
-            uuid: record.optional(mask, GptPartition::UUID, |record| record.array().map(Uuid::new))?,
-            type_uuid: record.optional(mask, GptPartition::TYPE_UUID, |record| record.array().map(Uuid::new))?,
-            flags: record.optional(mask, GptPartition::FLAGS, RecordReader::u64)?,
-            no_auto: flag(GptPartition::NO_AUTO, GptPartition::NO_AUTO_SET)?,
-            grow_file_system: flag(GptPartition::GROW_FILE_SYSTEM, GptPartition::GROW_FILE_SYSTEM_SET)?,
+            label: reader.optional(mask, GptPartition::HAS_LABEL, PackedReader::string)?,
+            uuid: reader.optional(mask, GptPartition::HAS_UUID, |reader| reader.array().map(Uuid::new))?,
+            type_uuid: reader.optional(mask, GptPartition::HAS_TYPE_UUID, |reader| {
+                reader.array().map(Uuid::new)
+            })?,
+            flags: reader.optional(mask, GptPartition::HAS_FLAGS, PackedReader::u64)?,
+            flag_no_auto: flag(GptPartition::HAS_FLAG_NO_AUTO, GptPartition::FLAG_NO_AUTO_IS_SET)?,
+            flag_grow_file_system: flag(
+                GptPartition::HAS_FLAG_GROW_FILE_SYSTEM,
+                GptPartition::FLAG_GROW_FILE_SYSTEM_IS_SET,
+            )?,
             filled_in,
         })
     }
 }
 
 impl ContentsObject {
-    /// The numbers of the sources of a contents object in the bytes.
-    const IMPLIED: u8 = 0;
-    const FILE: u8 = 1;
-    const URL: u8 = 2;
-    const LITERAL: u8 = 3;
+    /// The numbers of the locations of a contents object in the bytes.
+    const LOCATION_IMPLIED: u8 = 0;
+    const LOCATION_FILE: u8 = 1;
+    const LOCATION_URL: u8 = 2;
+    const LOCATION_LITERAL: u8 = 3;
 
-    const ENCODING: u16 = 1 << 0;
-    const ENCODED_SIZE: u16 = 1 << 1;
-    const ENCODED_SHA256: u16 = 1 << 2;
-    const ORIGINAL_SIZE: u16 = 1 << 3;
-    const ORIGINAL_SHA256: u16 = 1 << 4;
+    const HAS_ENCODING: u16 = 1 << 0;
+    const HAS_ENCODED_SIZE: u16 = 1 << 1;
+    const HAS_ENCODED_SHA256: u16 = 1 << 2;
+    const HAS_ORIGINAL_SIZE: u16 = 1 << 3;
+    const HAS_ORIGINAL_SHA256: u16 = 1 << 4;
     const KNOWN: u16 = (1 << 5) - 1;
 
-    fn to_record(&self, record: &mut RecordWriter<'_>) {
-        match &self.source {
-            ContentsSource::Implied => record.u8(ContentsObject::IMPLIED),
-            ContentsSource::File(path) => {
-                record.u8(ContentsObject::FILE);
-                record.bytes(path.as_str().as_bytes());
+    fn pack(&self, writer: &mut PackedWriter<'_>) {
+        match &self.location {
+            ContentsLocation::Implied => writer.u8(ContentsObject::LOCATION_IMPLIED),
+            ContentsLocation::File(path) => {
+                writer.u8(ContentsObject::LOCATION_FILE);
+                writer.bytes(path.as_str().as_bytes());
             }
-            ContentsSource::Url(url) => {
-                record.u8(ContentsObject::URL);
-                record.bytes(url.as_bytes());
+            ContentsLocation::Url(url) => {
+                writer.u8(ContentsObject::LOCATION_URL);
+                writer.bytes(url.as_bytes());
             }
-            ContentsSource::Literal(literal) => {
-                record.u8(ContentsObject::LITERAL);
-                record.bytes(literal);
+            ContentsLocation::Literal(literal) => {
+                writer.u8(ContentsObject::LOCATION_LITERAL);
+                writer.bytes(literal);
             }
         }
-        record.u32(u32::try_from(self.http_headers.len()).unwrap_or(u32::MAX));
+        writer.u32(u32::try_from(self.http_headers.len()).unwrap_or(u32::MAX));
         for (name, value) in &self.http_headers {
-            record.bytes(name.as_bytes());
-            record.bytes(value.as_bytes());
+            writer.bytes(name.as_bytes());
+            writer.bytes(value.as_bytes());
         }
-        record.u16(RecordWriter::mask([
-            (self.encoding.is_some(), ContentsObject::ENCODING),
-            (self.encoded_size.is_some(), ContentsObject::ENCODED_SIZE),
-            (self.encoded_sha256.is_some(), ContentsObject::ENCODED_SHA256),
-            (self.original_size.is_some(), ContentsObject::ORIGINAL_SIZE),
-            (self.original_sha256.is_some(), ContentsObject::ORIGINAL_SHA256),
+        writer.u16(PackedWriter::mask([
+            (self.encoding.is_some(), ContentsObject::HAS_ENCODING),
+            (self.encoded_size.is_some(), ContentsObject::HAS_ENCODED_SIZE),
+            (self.encoded_sha256.is_some(), ContentsObject::HAS_ENCODED_SHA256),
+            (self.original_size.is_some(), ContentsObject::HAS_ORIGINAL_SIZE),
+            (self.original_sha256.is_some(), ContentsObject::HAS_ORIGINAL_SHA256),
         ]));
         if let Some(encoding) = &self.encoding {
-            record.bytes(encoding.as_bytes());
+            writer.bytes(encoding.as_bytes());
         }
         if let Some(size) = self.encoded_size {
-            record.u64(size);
+            writer.u64(size);
         }
         if let Some(sha256) = &self.encoded_sha256 {
-            record.raw(sha256.as_bytes());
+            writer.raw(sha256.as_bytes());
         }
         if let Some(size) = self.original_size {
-            record.u64(size);
+            writer.u64(size);
         }
         if let Some(sha256) = &self.original_sha256 {
-            record.raw(sha256.as_bytes());
+            writer.raw(sha256.as_bytes());
         }
-        record.u64(self.offset);
-        record.u32(self.filled_in.bits());
+        writer.u64(self.offset);
+        writer.u32(self.filled_in.bits());
     }
 
-    fn from_record(record: &mut RecordReader<'_>) -> io::Result<ContentsObject> {
-        let source = match record.u8()? {
-            ContentsObject::IMPLIED => ContentsSource::Implied,
-            ContentsObject::FILE => ContentsSource::File(record.file_path()?),
-            ContentsObject::URL => ContentsSource::Url(record.string()?),
-            ContentsObject::LITERAL => ContentsSource::Literal(record.bytes()?.to_vec()),
+    fn unpack(reader: &mut PackedReader<'_>) -> io::Result<ContentsObject> {
+        let location = match reader.u8()? {
+            ContentsObject::LOCATION_IMPLIED => ContentsLocation::Implied,
+            ContentsObject::LOCATION_FILE => ContentsLocation::File(reader.file_path()?),
+            ContentsObject::LOCATION_URL => ContentsLocation::Url(reader.string()?),
+            ContentsObject::LOCATION_LITERAL => ContentsLocation::Literal(reader.bytes()?.to_vec()),
             _ => return Err(damaged()),
         };
-        let headers = record.u32()?;
+        let headers = reader.u32()?;
         let mut http_headers = Vec::new();
         for _ in 0..headers {
-            http_headers.push((record.string()?, WipedString::from(record.string()?)));
+            http_headers.push((reader.string()?, WipedString::from(reader.string()?)));
         }
-        let mask = record.mask(ContentsObject::KNOWN)?;
-        let sha256 = |record: &mut RecordReader<'_>| record.array().map(Sha256::from);
+        let mask = reader.mask(ContentsObject::KNOWN)?;
+        let sha256 = |reader: &mut PackedReader<'_>| reader.array().map(Sha256::from);
         Ok(ContentsObject {
-            source,
+            location,
             http_headers,
-            encoding: record.optional(mask, ContentsObject::ENCODING, RecordReader::string)?,
-            encoded_size: record.optional(mask, ContentsObject::ENCODED_SIZE, RecordReader::u64)?,
-            encoded_sha256: record.optional(mask, ContentsObject::ENCODED_SHA256, sha256)?,
-            original_size: record.optional(mask, ContentsObject::ORIGINAL_SIZE, RecordReader::u64)?,
-            original_sha256: record.optional(mask, ContentsObject::ORIGINAL_SHA256, sha256)?,
-            offset: record.u64()?,
-            filled_in: FilledIn::from_bits(record.u32()?),
+            encoding: reader.optional(mask, ContentsObject::HAS_ENCODING, PackedReader::string)?,
+            encoded_size: reader.optional(mask, ContentsObject::HAS_ENCODED_SIZE, PackedReader::u64)?,
+            encoded_sha256: reader.optional(mask, ContentsObject::HAS_ENCODED_SHA256, sha256)?,
+            original_size: reader.optional(mask, ContentsObject::HAS_ORIGINAL_SIZE, PackedReader::u64)?,
+            original_sha256: reader.optional(mask, ContentsObject::HAS_ORIGINAL_SHA256, sha256)?,
+            offset: reader.u64()?,
+            filled_in: FilledIn::from_bits(reader.u32()?),
         })
     }
 }
 
 impl InodeAttributes {
-    const MODE: u16 = 1 << 0;
-    const UID: u16 = 1 << 1;
-    const GID: u16 = 1 << 2;
-    const USER_NAME: u16 = 1 << 3;
-    const GROUP_NAME: u16 = 1 << 4;
-    const MTIME: u16 = 1 << 5;
-    const XATTRS: u16 = 1 << 6;
-    const READ_ONLY: u16 = 1 << 7;
-    const READ_ONLY_SET: u16 = 1 << 8;
-    const FLAGS: u16 = 1 << 9;
-    const FILLED_IN: u16 = 1 << 10;
+    const HAS_MODE: u16 = 1 << 0;
+    const HAS_UID: u16 = 1 << 1;
+    const HAS_GID: u16 = 1 << 2;
+    const HAS_USER_NAME: u16 = 1 << 3;
+    const HAS_GROUP_NAME: u16 = 1 << 4;
+    const HAS_MTIME: u16 = 1 << 5;
+    const HAS_XATTRS: u16 = 1 << 6;
+    const HAS_READ_ONLY: u16 = 1 << 7;
+    const READ_ONLY_IS_SET: u16 = 1 << 8;
+    const HAS_FLAGS: u16 = 1 << 9;
+    const HAS_FILLED_IN: u16 = 1 << 10;
     const KNOWN: u16 = (1 << 11) - 1;
 
     /// Writes the inode attributes, which a file object and the root file
     /// object both have.
-    pub(crate) fn to_record(&self, record: &mut RecordWriter<'_>) {
-        record.u16(RecordWriter::mask([
-            (self.mode().is_some(), InodeAttributes::MODE),
-            (self.uid().is_some(), InodeAttributes::UID),
-            (self.gid().is_some(), InodeAttributes::GID),
-            (self.user_name().is_some(), InodeAttributes::USER_NAME),
-            (self.group_name().is_some(), InodeAttributes::GROUP_NAME),
-            (self.mtime_nsec().is_some(), InodeAttributes::MTIME),
-            (self.user_xattr_map().is_some(), InodeAttributes::XATTRS),
-            (self.read_only().is_some(), InodeAttributes::READ_ONLY),
-            (self.read_only() == Some(true), InodeAttributes::READ_ONLY_SET),
-            (self.flags() != FlagStates::default(), InodeAttributes::FLAGS),
-            (!self.marks().is_empty(), InodeAttributes::FILLED_IN),
+    pub(crate) fn pack(&self, writer: &mut PackedWriter<'_>) {
+        writer.u16(PackedWriter::mask([
+            (self.mode().is_some(), InodeAttributes::HAS_MODE),
+            (self.uid().is_some(), InodeAttributes::HAS_UID),
+            (self.gid().is_some(), InodeAttributes::HAS_GID),
+            (self.user_name().is_some(), InodeAttributes::HAS_USER_NAME),
+            (self.group_name().is_some(), InodeAttributes::HAS_GROUP_NAME),
+            (self.mtime_nsec().is_some(), InodeAttributes::HAS_MTIME),
+            (self.user_xattr_map().is_some(), InodeAttributes::HAS_XATTRS),
+            (self.read_only().is_some(), InodeAttributes::HAS_READ_ONLY),
+            (self.read_only() == Some(true), InodeAttributes::READ_ONLY_IS_SET),
+            (self.flags() != FlagStates::default(), InodeAttributes::HAS_FLAGS),
+            (!self.own_filled_in().is_empty(), InodeAttributes::HAS_FILLED_IN),
         ]));
         if let Some(mode) = self.mode() {
             // A mode has twelve bits.
-            record.u16(mode.bits() as u16);
+            writer.u16(mode.bits() as u16);
         }
         for id in [self.uid(), self.gid()].into_iter().flatten() {
-            record.u32(id);
+            writer.u32(id);
         }
         for name in [self.user_name(), self.group_name()].into_iter().flatten() {
-            record.bytes(name.as_bytes());
+            writer.bytes(name.as_bytes());
         }
         if let Some(mtime) = self.mtime_nsec() {
-            record.u64(mtime);
+            writer.u64(mtime);
         }
         if let Some(xattrs) = self.user_xattr_map() {
-            record.u32(u32::try_from(xattrs.len()).unwrap_or(u32::MAX));
+            writer.u32(u32::try_from(xattrs.len()).unwrap_or(u32::MAX));
             for (name, value) in xattrs.iter() {
-                record.bytes(name.as_bytes());
-                record.bytes(value);
+                writer.bytes(name.as_bytes());
+                writer.bytes(value);
             }
         }
         if self.flags() != FlagStates::default() {
-            record.flags(&self.flags(), InodeFlags::bits);
+            writer.flags(&self.flags(), InodeFlags::bits);
         }
-        if !self.marks().is_empty() {
-            record.u32(self.marks().bits());
+        if !self.own_filled_in().is_empty() {
+            writer.u32(self.own_filled_in().bits());
         }
     }
 
     /// Reads the inode attributes back.
-    pub(crate) fn from_record(record: &mut RecordReader<'_>) -> io::Result<InodeAttributes> {
-        let mask = record.mask(InodeAttributes::KNOWN)?;
-        let mode = record.optional(mask, InodeAttributes::MODE, RecordReader::u16)?;
+    pub(crate) fn unpack(reader: &mut PackedReader<'_>) -> io::Result<InodeAttributes> {
+        let mask = reader.mask(InodeAttributes::KNOWN)?;
+        let mode = reader.optional(mask, InodeAttributes::HAS_MODE, PackedReader::u16)?;
         let mode = mode
             .map(|mode| Mode::new(u32::from(mode)))
             .transpose()
             .map_err(|_| damaged())?;
-        let uid = record.optional(mask, InodeAttributes::UID, RecordReader::u32)?;
-        let gid = record.optional(mask, InodeAttributes::GID, RecordReader::u32)?;
-        let user_name = record.optional(mask, InodeAttributes::USER_NAME, RecordReader::string)?;
-        let group_name = record.optional(mask, InodeAttributes::GROUP_NAME, RecordReader::string)?;
-        let mtime_nsec = record.optional(mask, InodeAttributes::MTIME, RecordReader::u64)?;
-        let user_xattrs = record.optional(mask, InodeAttributes::XATTRS, |record| {
+        let uid = reader.optional(mask, InodeAttributes::HAS_UID, PackedReader::u32)?;
+        let gid = reader.optional(mask, InodeAttributes::HAS_GID, PackedReader::u32)?;
+        let user_name = reader.optional(mask, InodeAttributes::HAS_USER_NAME, PackedReader::string)?;
+        let group_name = reader.optional(mask, InodeAttributes::HAS_GROUP_NAME, PackedReader::string)?;
+        let mtime_nsec = reader.optional(mask, InodeAttributes::HAS_MTIME, PackedReader::u64)?;
+        let user_xattrs = reader.optional(mask, InodeAttributes::HAS_XATTRS, |reader| {
             let mut xattrs = BTreeMap::new();
-            for _ in 0..record.u32()? {
+            for _ in 0..reader.u32()? {
                 // The attributes are written in the order of their names,
                 // each name once.
-                let (name, value) = (record.string()?, record.bytes()?.to_vec());
+                let (name, value) = (reader.string()?, reader.bytes()?.to_vec());
                 if xattrs.last_key_value().is_some_and(|(last, _)| *last >= name) {
                     return Err(damaged());
                 }
@@ -482,17 +497,17 @@ impl InodeAttributes {
             Ok(xattrs)
         })?;
         let read_only = match (
-            mask & InodeAttributes::READ_ONLY != 0,
-            mask & InodeAttributes::READ_ONLY_SET != 0,
+            mask & InodeAttributes::HAS_READ_ONLY != 0,
+            mask & InodeAttributes::READ_ONLY_IS_SET != 0,
         ) {
             (true, set) => Some(set),
             (false, false) => None,
             (false, true) => return Err(damaged()),
         };
-        let flags = record.optional(mask, InodeAttributes::FLAGS, |record| {
-            record.flags(InodeFlags::from_bits)
+        let flags = reader.optional(mask, InodeAttributes::HAS_FLAGS, |reader| {
+            reader.flags(InodeFlags::from_bits)
         })?;
-        let filled_in = record.optional(mask, InodeAttributes::FILLED_IN, RecordReader::u32)?;
+        let filled_in = reader.optional(mask, InodeAttributes::HAS_FILLED_IN, PackedReader::u32)?;
         if flags == Some(FlagStates::default()) || filled_in == Some(0) {
             return Err(damaged());
         }
@@ -508,58 +523,60 @@ impl InodeAttributes {
         inode.set_flags(flags.unwrap_or_default());
         // What a reader filled in comes last: a setter takes the mark of
         // its field away.
-        inode.set_marks(FilledIn::from_bits(filled_in.unwrap_or_default()));
+        inode.set_own_filled_in(FilledIn::from_bits(filled_in.unwrap_or_default()));
         Ok(inode)
     }
 }
 
 impl FileSystemIdentity {
-    const UUID: u16 = 1 << 0;
-    const LABEL: u16 = 1 << 1;
-    const FAT_SERIAL: u16 = 1 << 2;
+    const HAS_UUID: u16 = 1 << 0;
+    const HAS_LABEL: u16 = 1 << 1;
+    const HAS_FAT_SERIAL: u16 = 1 << 2;
     /// The label is one a reader filled in.
-    const LABEL_FILLED_IN: u16 = 1 << 3;
+    const LABEL_IS_FILLED_IN: u16 = 1 << 3;
     const KNOWN: u16 = (1 << 4) - 1;
 
     /// Writes the identity of a file system, which the root of a tree
     /// has.
-    pub(crate) fn to_record(&self, record: &mut RecordWriter<'_>) {
-        record.u16(RecordWriter::mask([
-            (self.uuid.is_some(), FileSystemIdentity::UUID),
-            (self.label.is_some(), FileSystemIdentity::LABEL),
-            (self.fat_serial.is_some(), FileSystemIdentity::FAT_SERIAL),
+    pub(crate) fn pack(&self, writer: &mut PackedWriter<'_>) {
+        writer.u16(PackedWriter::mask([
+            (self.uuid.is_some(), FileSystemIdentity::HAS_UUID),
+            (self.label.is_some(), FileSystemIdentity::HAS_LABEL),
+            (self.fat_serial.is_some(), FileSystemIdentity::HAS_FAT_SERIAL),
             (
                 self.filled_in.contains(Field::FsLabel),
-                FileSystemIdentity::LABEL_FILLED_IN,
+                FileSystemIdentity::LABEL_IS_FILLED_IN,
             ),
         ]));
         if let Some(uuid) = &self.uuid {
-            record.raw(uuid.as_bytes());
+            writer.raw(uuid.as_bytes());
         }
         if let Some(label) = &self.label {
-            record.bytes(label.as_bytes());
+            writer.bytes(label.as_bytes());
         }
         if let Some(serial) = self.fat_serial {
-            record.u32(serial.get());
+            writer.u32(serial.get());
         }
     }
 
     /// Reads the identity of a file system back.
-    pub(crate) fn from_record(record: &mut RecordReader<'_>) -> io::Result<FileSystemIdentity> {
-        let mask = record.mask(FileSystemIdentity::KNOWN)?;
+    pub(crate) fn unpack(reader: &mut PackedReader<'_>) -> io::Result<FileSystemIdentity> {
+        let mask = reader.mask(FileSystemIdentity::KNOWN)?;
         // A label that was filled in is there.
         let mut filled_in = FilledIn::default();
-        if mask & FileSystemIdentity::LABEL_FILLED_IN != 0 {
-            if mask & FileSystemIdentity::LABEL == 0 {
+        if mask & FileSystemIdentity::LABEL_IS_FILLED_IN != 0 {
+            if mask & FileSystemIdentity::HAS_LABEL == 0 {
                 return Err(damaged());
             }
             filled_in.insert(Field::FsLabel);
         }
         Ok(FileSystemIdentity {
-            uuid: record.optional(mask, FileSystemIdentity::UUID, |record| record.array().map(Uuid::new))?,
-            label: record.optional(mask, FileSystemIdentity::LABEL, RecordReader::string)?,
-            fat_serial: record.optional(mask, FileSystemIdentity::FAT_SERIAL, |record| {
-                record.u32().map(FatSerial::new)
+            uuid: reader.optional(mask, FileSystemIdentity::HAS_UUID, |reader| {
+                reader.array().map(Uuid::new)
+            })?,
+            label: reader.optional(mask, FileSystemIdentity::HAS_LABEL, PackedReader::string)?,
+            fat_serial: reader.optional(mask, FileSystemIdentity::HAS_FAT_SERIAL, |reader| {
+                reader.u32().map(FatSerial::new)
             })?,
             filled_in,
         })
@@ -567,16 +584,16 @@ impl FileSystemIdentity {
 }
 
 impl FileObject {
-    const SIZE: u16 = 1 << 0;
-    const SHA256: u16 = 1 << 1;
-    const INODE_TOKEN: u16 = 1 << 2;
-    const MAJOR: u16 = 1 << 3;
-    const MINOR: u16 = 1 << 4;
-    const GPT: u16 = 1 << 5;
-    const CONTENTS: u16 = 1 << 6;
-    const DOS_FLAGS: u16 = 1 << 7;
-    const VALIDITY: u16 = 1 << 8;
-    const FILLED_IN: u16 = 1 << 9;
+    const HAS_SIZE: u16 = 1 << 0;
+    const HAS_SHA256: u16 = 1 << 1;
+    const HAS_INODE_TOKEN: u16 = 1 << 2;
+    const HAS_MAJOR: u16 = 1 << 3;
+    const HAS_MINOR: u16 = 1 << 4;
+    const HAS_GPT: u16 = 1 << 5;
+    const HAS_CONTENTS: u16 = 1 << 6;
+    const HAS_DOS_FLAGS: u16 = 1 << 7;
+    const HAS_VALIDITY_WINDOW: u16 = 1 << 8;
+    const HAS_FILLED_IN: u16 = 1 << 9;
     const KNOWN: u16 = (1 << 10) - 1;
 
     /// Writes everything the object says but its name, which is what it
@@ -586,87 +603,92 @@ impl FileObject {
     /// An object with more contents objects than a manifest may have does
     /// not come back from what this writes. No writer takes it, and
     /// whoever keeps objects refuses it before.
-    pub(crate) fn to_record(&self, record: &mut RecordWriter<'_>) {
-        self.inode_type().to_record(record);
-        record.u16(RecordWriter::mask([
-            (self.size().is_some(), FileObject::SIZE),
-            (self.sha256().is_some(), FileObject::SHA256),
-            (self.inode_token().is_some(), FileObject::INODE_TOKEN),
-            (self.major().is_some(), FileObject::MAJOR),
-            (self.minor().is_some(), FileObject::MINOR),
-            (self.gpt().is_some(), FileObject::GPT),
-            (!self.contents().is_empty(), FileObject::CONTENTS),
-            (self.dos_flags() != FlagStates::default(), FileObject::DOS_FLAGS),
-            (self.validity() != ValidityWindow::default(), FileObject::VALIDITY),
-            (!self.marks().is_empty(), FileObject::FILLED_IN),
+    pub(crate) fn pack(&self, writer: &mut PackedWriter<'_>) {
+        self.inode_type().pack(writer);
+        writer.u16(PackedWriter::mask([
+            (self.size().is_some(), FileObject::HAS_SIZE),
+            (self.sha256().is_some(), FileObject::HAS_SHA256),
+            (self.inode_token().is_some(), FileObject::HAS_INODE_TOKEN),
+            (self.major().is_some(), FileObject::HAS_MAJOR),
+            (self.minor().is_some(), FileObject::HAS_MINOR),
+            (self.gpt().is_some(), FileObject::HAS_GPT),
+            (!self.contents().is_empty(), FileObject::HAS_CONTENTS),
+            (self.dos_flags() != FlagStates::default(), FileObject::HAS_DOS_FLAGS),
+            (
+                self.validity_window() != ValidityWindow::default(),
+                FileObject::HAS_VALIDITY_WINDOW,
+            ),
+            (!self.own_filled_in().is_empty(), FileObject::HAS_FILLED_IN),
         ]));
         if let Some(size) = self.size() {
-            record.u64(size);
+            writer.u64(size);
         }
         if let Some(sha256) = self.sha256() {
-            record.raw(sha256.as_bytes());
+            writer.raw(sha256.as_bytes());
         }
         if let Some(token) = self.inode_token() {
-            record.u64(token.get());
+            writer.u64(token.get());
         }
         for number in [self.major(), self.minor()].into_iter().flatten() {
-            record.u64(number);
+            writer.u64(number);
         }
         if let Some(gpt) = self.gpt() {
-            gpt.to_record(record);
+            gpt.pack(writer);
         }
         if !self.contents().is_empty() {
-            record.u32(u32::try_from(self.contents().len()).unwrap_or(u32::MAX));
+            writer.u32(u32::try_from(self.contents().len()).unwrap_or(u32::MAX));
             for contents in self.contents() {
-                contents.to_record(record);
+                contents.pack(writer);
             }
         }
         if self.dos_flags() != FlagStates::default() {
-            record.flags(&self.dos_flags(), DosFlags::bits);
+            writer.flags(&self.dos_flags(), DosFlags::bits);
         }
-        if self.validity() != ValidityWindow::default() {
-            self.validity().to_record(record);
+        if self.validity_window() != ValidityWindow::default() {
+            self.validity_window().pack(writer);
         }
-        if !self.marks().is_empty() {
-            record.u32(self.marks().bits());
+        if !self.own_filled_in().is_empty() {
+            writer.u32(self.own_filled_in().bits());
         }
-        self.inode().to_record(record);
+        self.inode().pack(writer);
     }
 
-    /// Reads the object with the name `name` back, from all of `record`.
-    pub(crate) fn from_record(name: NameBuf, record: &mut RecordReader<'_>) -> io::Result<FileObject> {
-        let inode_type = InodeType::from_record(record)?;
-        let mask = record.mask(FileObject::KNOWN)?;
-        let size = record.optional(mask, FileObject::SIZE, RecordReader::u64)?;
-        let sha256 = record.optional(mask, FileObject::SHA256, |record| record.array().map(Sha256::from))?;
-        let inode_token = record.optional(mask, FileObject::INODE_TOKEN, |record| {
-            NonZeroU64::new(record.u64()?).ok_or_else(damaged)
+    /// Reads the object with the name `name` back, from all of `reader`.
+    pub(crate) fn unpack(name: NameBuf, reader: &mut PackedReader<'_>) -> io::Result<FileObject> {
+        let inode_type = InodeType::unpack(reader)?;
+        let mask = reader.mask(FileObject::KNOWN)?;
+        let size = reader.optional(mask, FileObject::HAS_SIZE, PackedReader::u64)?;
+        let sha256 = reader.optional(mask, FileObject::HAS_SHA256, |reader| reader.array().map(Sha256::from))?;
+        let inode_token = reader.optional(mask, FileObject::HAS_INODE_TOKEN, |reader| {
+            NonZeroU64::new(reader.u64()?).ok_or_else(damaged)
         })?;
-        let major = record.optional(mask, FileObject::MAJOR, RecordReader::u64)?;
-        let minor = record.optional(mask, FileObject::MINOR, RecordReader::u64)?;
-        let gpt = record.optional(mask, FileObject::GPT, GptPartition::from_record)?;
-        let contents = record.optional(mask, FileObject::CONTENTS, |record| {
+        let major = reader.optional(mask, FileObject::HAS_MAJOR, PackedReader::u64)?;
+        let minor = reader.optional(mask, FileObject::HAS_MINOR, PackedReader::u64)?;
+        let gpt = reader.optional(mask, FileObject::HAS_GPT, GptPartition::unpack)?;
+        let contents = reader.optional(mask, FileObject::HAS_CONTENTS, |reader| {
             // A contents object is much larger in memory than its bytes
             // are, and no object that was kept has more of them than
             // this.
-            let count = usize::try_from(record.u32()?).map_err(|_| damaged())?;
+            let count = usize::try_from(reader.u32()?).map_err(|_| damaged())?;
             if count > MAX_CONTENTS {
                 return Err(damaged());
             }
             let mut contents = Vec::with_capacity(count);
             for _ in 0..count {
-                contents.push(ContentsObject::from_record(record)?);
+                contents.push(ContentsObject::unpack(reader)?);
             }
             Ok(contents)
         })?;
-        let dos_flags = record.optional(mask, FileObject::DOS_FLAGS, |record| record.flags(DosFlags::from_bits))?;
-        let validity = record.optional(mask, FileObject::VALIDITY, ValidityWindow::from_record)?;
-        let filled_in = record.optional(mask, FileObject::FILLED_IN, RecordReader::u32)?;
+        let dos_flags = reader.optional(mask, FileObject::HAS_DOS_FLAGS, |reader| {
+            reader.flags(DosFlags::from_bits)
+        })?;
+        let window = reader.optional(mask, FileObject::HAS_VALIDITY_WINDOW, ValidityWindow::unpack)?;
+        let filled_in = reader.optional(mask, FileObject::HAS_FILLED_IN, PackedReader::u32)?;
         // What is there says something: nothing is written that an
         // object without it would not say as well.
         if contents.as_ref().is_some_and(Vec::is_empty)
             || dos_flags == Some(FlagStates::default())
-            || validity == Some(ValidityWindow::default())
+            || window == Some(ValidityWindow::default())
             || filled_in == Some(0)
         {
             return Err(damaged());
@@ -681,12 +703,12 @@ impl FileObject {
         object.set_minor(minor);
         object.set_gpt(gpt);
         object.set_dos_flags(dos_flags.unwrap_or_default());
-        *object.inode_mut() = InodeAttributes::from_record(record)?;
-        object.set_validity(validity.unwrap_or_default());
+        *object.inode_mut() = InodeAttributes::unpack(reader)?;
+        object.set_validity_window(window.unwrap_or_default());
         // What a reader filled in comes last: a setter takes the mark of
         // its field away.
-        object.set_marks(FilledIn::from_bits(filled_in.unwrap_or_default()));
-        if !record.is_empty() {
+        object.set_own_filled_in(FilledIn::from_bits(filled_in.unwrap_or_default()));
+        if !reader.is_empty() {
             return Err(damaged());
         }
         Ok(object)
@@ -701,15 +723,15 @@ mod tests {
     /// The bytes of `object`.
     fn bytes(object: &FileObject) -> Vec<u8> {
         let mut bytes = Vec::new();
-        let mut record = RecordWriter::new(&mut bytes, usize::MAX);
-        object.to_record(&mut record);
-        assert!(!record.is_cut());
+        let mut writer = PackedWriter::new(&mut bytes, usize::MAX);
+        object.pack(&mut writer);
+        assert!(!writer.is_cut());
         bytes
     }
 
     /// The object of the bytes `bytes`, named as `object` is.
     fn read(object: &FileObject, bytes: &[u8]) -> io::Result<FileObject> {
-        FileObject::from_record(object.name().to_owned(), &mut RecordReader(bytes))
+        FileObject::unpack(object.name().to_owned(), &mut PackedReader(bytes))
     }
 
     /// Objects that differ from one another in one thing each, from one
@@ -726,16 +748,16 @@ mod tests {
             |o| o.set_inode_token(Some(NonZeroU64::MAX)),
             |o| o.set_major(Some(0)),
             |o| o.set_minor(Some(0)),
-            |o| o.gpt_or_default().uuid = Some(Uuid::new([0; Uuid::SIZE])),
-            |o| o.gpt_or_default().no_auto = Some(false),
-            |o| o.gpt_or_default().grow_file_system = Some(true),
-            |o| o.gpt_or_default().label = Some(String::new()),
+            |o| o.gpt_or_insert_default().uuid = Some(Uuid::new([0; Uuid::SIZE])),
+            |o| o.gpt_or_insert_default().flag_no_auto = Some(false),
+            |o| o.gpt_or_insert_default().flag_grow_file_system = Some(true),
+            |o| o.gpt_or_insert_default().label = Some(String::new()),
             |o| o.put_contents(vec![ContentsObject::default()]),
-            |o| o.put_contents(vec![ContentsObject::new(ContentsSource::Literal(Vec::new()))]),
-            |o| o.put_contents(vec![ContentsObject::new(ContentsSource::Url(String::new()))]),
-            |o| o.put_contents(vec![ContentsObject::new(ContentsSource::File(path("f")))]),
+            |o| o.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(Vec::new()))]),
+            |o| o.put_contents(vec![ContentsObject::new(ContentsLocation::Url(String::new()))]),
+            |o| o.put_contents(vec![ContentsObject::new(ContentsLocation::File(path("f")))]),
             |o| {
-                o.put_contents(vec![ContentsObject::new(ContentsSource::File(path(
+                o.put_contents(vec![ContentsObject::new(ContentsLocation::File(path(
                     "Uapi16Manifest.d/f",
                 )))])
             },
@@ -757,11 +779,11 @@ mod tests {
             |o| o.inode_mut().set_read_only(Some(false)),
             |o| o.fill_in(crate::Features::READ_ONLY | crate::Features::USER_XATTR),
             |o| o.fill_in(crate::Features::GPT_FLAGS | crate::Features::GPT_FLAG_GROW_FILE_SYSTEM),
-            |o| o.validity_mut().until_usec = Some(0),
+            |o| o.validity_window_mut().valid_until_usec = Some(0),
             |o| {
-                let mut marks = o.marks();
+                let mut marks = o.own_filled_in();
                 marks.insert(Field::Size);
-                o.set_marks(marks);
+                o.set_own_filled_in(marks);
             },
         ];
         for change in changes {
@@ -770,8 +792,8 @@ mod tests {
             objects.push(object);
         }
         let mut revoked = FileObject::new(name("plain"));
-        revoked.validity_mut().state = Validity::Revoked;
-        revoked.validity_mut().since_usec = 1;
+        revoked.validity_window_mut().validity = Validity::Revoked;
+        revoked.validity_window_mut().valid_since_usec = 1;
         objects.push(revoked);
         objects
     }
@@ -811,31 +833,31 @@ mod tests {
         let whole = bytes(&object);
         for limit in [0, 1, 4, whole.len() / 2, whole.len() - 1] {
             let mut bytes = Vec::new();
-            let mut record = RecordWriter::new(&mut bytes, limit);
-            object.to_record(&mut record);
-            assert!(record.is_cut(), "{}", limit);
+            let mut writer = PackedWriter::new(&mut bytes, limit);
+            object.pack(&mut writer);
+            assert!(writer.is_cut(), "{}", limit);
             assert!(bytes.len() <= limit && whole.starts_with(&bytes), "{}", limit);
         }
         for limit in [whole.len(), whole.len() + 1] {
             let mut bytes = Vec::new();
-            let mut record = RecordWriter::new(&mut bytes, limit);
-            object.to_record(&mut record);
-            assert!(!record.is_cut() && bytes == whole, "{}", limit);
+            let mut writer = PackedWriter::new(&mut bytes, limit);
+            object.pack(&mut writer);
+            assert!(!writer.is_cut() && bytes == whole, "{}", limit);
         }
         // Something small still fits behind something that did not, and
         // is left out all the same.
         let mut bytes = Vec::new();
-        let mut record = RecordWriter::new(&mut bytes, 4);
-        record.u16(1);
-        record.u32(2);
-        record.u8(3);
-        assert!(record.is_cut());
+        let mut writer = PackedWriter::new(&mut bytes, 4);
+        writer.u16(1);
+        writer.u32(2);
+        writer.u8(3);
+        assert!(writer.is_cut());
         assert_eq!(bytes, [1, 0]);
         // Bytes that are longer than the limit to begin with take nothing.
         let mut bytes = vec![0; 8];
-        let mut record = RecordWriter::new(&mut bytes, 4);
-        record.u8(1);
-        assert!(record.is_cut());
+        let mut writer = PackedWriter::new(&mut bytes, 4);
+        writer.u8(1);
+        assert!(writer.is_cut());
         assert_eq!(bytes.len(), 8);
     }
 
@@ -889,12 +911,12 @@ mod tests {
         ];
         for identity in &identities {
             let mut bytes = Vec::new();
-            identity.to_record(&mut RecordWriter::new(&mut bytes, usize::MAX));
-            let mut reader = RecordReader(&bytes);
-            assert_eq!(FileSystemIdentity::from_record(&mut reader).unwrap(), *identity);
+            identity.pack(&mut PackedWriter::new(&mut bytes, usize::MAX));
+            let mut reader = PackedReader(&bytes);
+            assert_eq!(FileSystemIdentity::unpack(&mut reader).unwrap(), *identity);
             assert!(reader.is_empty());
             for len in 0..bytes.len() {
-                assert!(FileSystemIdentity::from_record(&mut RecordReader(&bytes[..len])).is_err());
+                assert!(FileSystemIdentity::unpack(&mut PackedReader(&bytes[..len])).is_err());
             }
         }
     }

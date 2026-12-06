@@ -49,7 +49,7 @@ that build, or pin such a dependency, for example with
 `cargo update -p sha2 --precise 0.11.0`.
 
 Before 1.0, a release may change the API in ways that break callers,
-also one within a minor version, such as 0.1.1 after 0.1.0.
+also one within a minor version, such as 0.2.1 after 0.2.0.
 
 ## Building a manifest
 

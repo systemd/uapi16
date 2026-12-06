@@ -64,9 +64,9 @@ impl FileObject {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::object::{ContentsObject, ContentsSource, InodeAttributes};
+    use crate::object::{ContentsLocation, ContentsObject, InodeAttributes};
     use crate::testing::TempDir;
-    use crate::{ErrorKind, Field, ManifestOptions, Problem, RootObject, Writer};
+    use crate::{ErrorKind, Field, ManifestOptions, ManifestProblem, RootObject, Writer};
     use rustix::fs::{FileType, CWD};
     use std::fs;
     use std::os::unix::ffi::OsStringExt;
@@ -134,9 +134,9 @@ mod tests {
                 // the manifest records it.
                 if *inode_type == InodeType::Symlink && has(Features::SYMLINK) {
                     let target = fs::read_link(path).unwrap().into_os_string().into_vec();
-                    object.set_contents(vec![ContentsObject::new(ContentsSource::Literal(target))]);
+                    object.set_contents(vec![ContentsObject::new(ContentsLocation::Literal(target))]);
                 }
-                writer.file(&object).unwrap_or_else(|e| panic!("{}: {}", name, e));
+                writer.write_file(&object).unwrap_or_else(|e| panic!("{}: {}", name, e));
             }
             writer.finish().unwrap();
         }
@@ -233,7 +233,7 @@ mod tests {
             let mut root = RootObject::default();
             root.set_features(features);
             let mut writer = Writer::begin(Vec::new(), &root).unwrap();
-            writer.file(&object).unwrap();
+            writer.write_file(&object).unwrap();
             // With the ID that was left out, the writer refuses the object.
             for (field, left_out) in [(Field::Uid, meta.uid()), (Field::Gid, meta.gid())] {
                 if left_out != NO_ID {
@@ -245,10 +245,10 @@ mod tests {
                     Field::Uid => refused.inode_mut().set_uid(Some(meta.uid())),
                     _ => refused.inode_mut().set_gid(Some(meta.gid())),
                 }
-                let e = writer.file(&refused).unwrap_err();
+                let e = writer.write_file(&refused).unwrap_err();
                 assert_eq!(
                     (e.kind(), e.field()),
-                    (ErrorKind::Manifest(Problem::FieldOutOfRange), Some(field))
+                    (ErrorKind::Manifest(ManifestProblem::FieldOutOfRange), Some(field))
                 );
             }
             writer.finish().unwrap();
@@ -274,7 +274,7 @@ mod tests {
             let e = writer.add_object(&refused).unwrap_err();
             assert_eq!(
                 (e.kind(), e.field()),
-                (ErrorKind::Manifest(Problem::FieldOutOfRange), Some(field))
+                (ErrorKind::Manifest(ManifestProblem::FieldOutOfRange), Some(field))
             );
         }
         writer.finish().unwrap();

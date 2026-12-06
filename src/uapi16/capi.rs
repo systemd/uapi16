@@ -22,8 +22,8 @@
 //!   NULL or valid for the read of that many bytes, which do not change
 //!   during the call.
 //! - An object that a caller hands over, the `contents` of
-//!   uapi16_file_object_add_contents(), is NULL, or valid for the read and
-//!   the write of a pointer, and that pointer is NULL or an object, as
+//!   uapi16_file_object_add_contents_object(), is NULL, or valid for the read
+//!   and the write of a pointer, and that pointer is NULL or an object, as
 //!   above. The `contents` of uapi16_file_object_set_contents(), which
 //!   hands over `n_contents` objects at once, is the same with `n_contents`
 //!   pointers in a row, unless that count is 0 or more than anything in
@@ -94,15 +94,15 @@ use std::sync::Arc;
 
 use rustix::fs::IFlags;
 
-use crate::decode::{Subject, ROOT_RECORD};
-use crate::error::{Error, ErrorKind, Field, Problem, TreeProblem, ValidityProblem};
+use crate::decoder::Object as ReadObject;
+use crate::error::{Error, ErrorKind, Field, ManifestProblem, TreeProblem, ValidityProblem};
 use crate::ioctl::DosAttributes;
 use crate::name::NamePair;
-use crate::reader::Object as Record;
+use crate::record_decoder::{Subject, ROOT_RECORD};
 use crate::sys::NewFile;
 use crate::wipe::WipedCString;
 use crate::{
-    Accept, AddFlags, ContentsObject, ContentsSource, FatSerial, Features, Fed, FileObject, FilePath,
+    Accept, AddFlags, ContentsLocation, ContentsObject, FatSerial, Features, Fed, FileObject, FilePath,
     FileSystemIdentity, GptPartition, InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter,
     Mode, Name, NameProblem, Order, Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject,
     SignedManifestWriter, Source, SourceLocation, Uuid, Validity, ValidityWindow, WithTree, Writer,
@@ -266,12 +266,12 @@ enum uapi16_add_flag_t {
     UAPI16_ADD_GRACEFUL = 1 << 1,
     /// Record only the features the file systems of the walk provide.
     /// Without the flag a feature that was asked for and that a file system
-    /// can't provide fails the walk with UAPI16_ERROR_UNSUPPORTED. With it
-    /// the feature is dropped from the whole manifest, since a manifest
-    /// records a feature for all of its files: it is not declared, and no
-    /// file object has its fields, not even those collected before it was
-    /// dropped, the root's among them. One file system that can't provide it
-    /// drops it, also below a mount point the walk crosses. A file system
+    /// can't provide fails the walk with UAPI16_ERROR_FEATURE_UNAVAILABLE.
+    /// With it the feature is dropped from the whole manifest, since a
+    /// manifest records a feature for all of its files: it is not declared,
+    /// and no file object has its fields, not even those collected before it
+    /// was dropped, the root's among them. One file system that can't provide
+    /// it drops it, also below a mount point the walk crosses. A file system
     /// can't provide the inode flags where it has none, which drops every
     /// inode flag that was asked for, the DOS attributes where it has none,
     /// which drops every one of hidden, system and archive that was asked
@@ -300,7 +300,7 @@ enum uapi16_add_flag_t {
     /// what a file system provides and UAPI16_ADD_GRACEFUL about what the walk
     /// may read and what a manifest can hold of one file, and the two are
     /// independent of each other.
-    UAPI16_ADD_AVAILABLE_FEATURES = 1 << 2,
+    UAPI16_ADD_ONLY_AVAILABLE_FEATURES = 1 << 2,
 }
 
 /// What kind of error a uapi16_error is, with the errno of each kind.
@@ -327,7 +327,7 @@ enum uapi16_error_kind_t {
     /// ENOTDIR.
     UAPI16_ERROR_NOT_DIRECTORY = 7,
     /// A feature that was asked for can't be read here. EOPNOTSUPP.
-    UAPI16_ERROR_UNSUPPORTED = 8,
+    UAPI16_ERROR_FEATURE_UNAVAILABLE = 8,
     /// The call is not a valid one. EINVAL for a NULL object or string, no
     /// place for an object other than a report and a name that is none.
     /// EBADF for a negative descriptor. EOPNOTSUPP for a flag that this
@@ -356,8 +356,8 @@ enum uapi16_error_kind_t {
     UAPI16_ERROR_ENDED = 13,
     /// A manifest is malformed, or a file object is not one a manifest can
     /// hold. uapi16_error_problem() names the rule that is broken,
-    /// uapi16_error_field() the field and uapi16_error_record() the record.
-    /// EBADMSG.
+    /// uapi16_error_field() the field and uapi16_error_record_number() the
+    /// record. EBADMSG.
     UAPI16_ERROR_MANIFEST = 14,
     // 15 to 18 were kinds of errors of the data of files, which the library
     // reads no more. A later kind takes none of their numbers.
@@ -444,7 +444,7 @@ enum uapi16_read_t {
     /// The file objects have ended, and signature objects follow. The
     /// callback of the reader has had all that they sign, see
     /// uapi16_reader_open().
-    UAPI16_READ_SIGNATURES = 2,
+    UAPI16_READ_SIGNATURES_BEGIN = 2,
     /// One signature object was read, and is in `ret_signature`. Only
     /// uapi16_reader_next_signature() returns this.
     UAPI16_READ_SIGNATURE = 3,
@@ -459,11 +459,11 @@ enum uapi16_read_t {
 #[repr(u64)]
 enum uapi16_source_kind_t {
     /// A file below the directory of the manifest.
-    UAPI16_SOURCE_FILE = 0,
+    UAPI16_SOURCE_KIND_FILE = 0,
     /// A URL, an absolute URI, which the caller fetches.
-    UAPI16_SOURCE_URL = 1,
+    UAPI16_SOURCE_KIND_URL = 1,
     /// Bytes that the manifest carries.
-    UAPI16_SOURCE_LITERAL = 2,
+    UAPI16_SOURCE_KIND_LITERAL = 2,
 }
 
 /// A flag of uapi16_source_t.flags.
@@ -472,14 +472,14 @@ enum uapi16_source_kind_t {
 enum uapi16_source_flag_t {
     /// No contents object: the source a regular file without any has, the
     /// file of the object's own name.
-    UAPI16_SOURCE_IMPLIED = 1 << 0,
+    UAPI16_SOURCE_FLAG_IMPLIED = 1 << 0,
     /// The data is known to be a part of the stored bytes: read just
     /// [stored_offset, stored_offset + stored_size).
-    UAPI16_SOURCE_RANGE = 1 << 1,
+    UAPI16_SOURCE_FLAG_RANGE = 1 << 1,
     /// The data is known to be a part of the source: read all of it, check
     /// it, decode it if it is encoded, and cut out
     /// [cut_offset, cut_offset + data_size).
-    UAPI16_SOURCE_CUT = 1 << 2,
+    UAPI16_SOURCE_FLAG_CUT = 1 << 2,
 }
 
 /// A bit of uapi16_source_t.mask: a field the library filled in. A field
@@ -489,7 +489,7 @@ enum uapi16_source_flag_t {
 enum uapi16_source_has_t {
     /// `file`.
     UAPI16_SOURCE_HAS_FILE = 1 << 0,
-    /// `url` and `http_headers`.
+    /// `url` and `n_http_headers`.
     UAPI16_SOURCE_HAS_URL = 1 << 1,
     /// `literal` and `literal_size`.
     UAPI16_SOURCE_HAS_LITERAL = 1 << 2,
@@ -539,12 +539,12 @@ enum uapi16_refused_t {
     /// The HTTP header fields have one that the HTTP client sets itself,
     /// such as Host or Range, whatever its case.
     UAPI16_REFUSED_CLIENT_HEADER_FIELD = 5,
-    /// No hash covers the data, and UAPI16_ACCEPT_UNVERIFIED is not in
+    /// No hash covers the data, and UAPI16_ACCEPT_UNVERIFIABLE is not in
     /// `accept`. The manifest covers a literal.
     UAPI16_REFUSED_UNVERIFIABLE = 6,
-    /// The plan has UAPI16_SOURCE_RANGE and `accept` lacks
-    /// UAPI16_ACCEPT_RANGE, or it has UAPI16_SOURCE_CUT and `accept` lacks
-    /// UAPI16_ACCEPT_CUT. A literal never needs UAPI16_ACCEPT_RANGE.
+    /// The plan has UAPI16_SOURCE_FLAG_RANGE and `accept` lacks
+    /// UAPI16_ACCEPT_RANGE, or it has UAPI16_SOURCE_FLAG_CUT and `accept`
+    /// lacks UAPI16_ACCEPT_CUT. A literal never needs UAPI16_ACCEPT_RANGE.
     UAPI16_REFUSED_PART = 7,
     /// The source is a literal that is too short for the plan:
     /// [stored_offset, stored_offset + stored_size) does not lie inside
@@ -558,7 +558,7 @@ enum uapi16_refused_t {
 /// kinds select the sources uapi16_file_object_next_source() hands out, and
 /// the rest judge them. A caller can refuse more on its own, but it waives
 /// a refusal of the library only with a bit here: UAPI16_ACCEPT_URL_OTHER,
-/// UAPI16_ACCEPT_ENCODING_OTHER, UAPI16_ACCEPT_UNVERIFIED,
+/// UAPI16_ACCEPT_ENCODING_OTHER, UAPI16_ACCEPT_UNVERIFIABLE,
 /// UAPI16_ACCEPT_RANGE or UAPI16_ACCEPT_CUT. A set of them is a
 /// uapi16_accept_flags_t.
 // Only C names them: the library passes a set on as Accept, see the
@@ -574,7 +574,7 @@ enum uapi16_accept_flag_t {
     /// Sources that the manifest carries.
     UAPI16_ACCEPT_LITERAL = 1 << 2,
     /// Sources that no hash covers.
-    UAPI16_ACCEPT_UNVERIFIED = 1 << 3,
+    UAPI16_ACCEPT_UNVERIFIABLE = 1 << 3,
     /// The caller can read a range of the stored bytes: pread(), an HTTP
     /// range request. Literals never need it.
     UAPI16_ACCEPT_RANGE = 1 << 4,
@@ -587,7 +587,7 @@ enum uapi16_accept_flag_t {
     UAPI16_ACCEPT_ENCODING_OTHER = 1 << 7,
     /// The content coding gzip, which the caller decodes. Bit 16 and up are
     /// content codings by their names in the IANA registry, which
-    /// uapi16_accept_encoding() gives.
+    /// uapi16_accept_from_encoding() gives.
     UAPI16_ACCEPT_GZIP = 1 << 16,
     /// The content coding deflate.
     UAPI16_ACCEPT_DEFLATE = 1 << 17,
@@ -649,6 +649,12 @@ pub const UAPI16_INODE_TOKEN_NONE: uapi16_inode_token_t = 0;
 #[allow(unreachable_pub)]
 pub const UAPI16_SIZE_NONE: u64 = u64::MAX;
 
+/// A string as a setter takes it: UTF-8, which a caller is told to pass.
+fn text_in(text: Text<'_>) -> Result<String, uapi16_error> {
+    let text = text.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
+    Ok(text.to_owned())
+}
+
 /// A size as a setter takes it, where UAPI16_SIZE_NONE is none.
 fn size_in(size: u64) -> Option<u64> {
     (size != UAPI16_SIZE_NONE).then_some(size)
@@ -678,7 +684,7 @@ pub const UAPI16_TIME_NONE: u64 = u64::MAX;
 pub const UAPI16_DEVICE_NONE: u64 = u64::MAX;
 
 /// The most contents objects a writer takes for a file object, see
-/// uapi16_file_object_add_contents().
+/// uapi16_file_object_add_contents_object().
 // It is for C, and Rust has MAX_CONTENTS, which the assertion below holds it
 // to. rustc 1.85 doesn't count that as a use.
 #[allow(unreachable_pub, dead_code)]
@@ -704,7 +710,7 @@ type uapi16_signed_part_fn_t =
     Option<unsafe extern "C-unwind" fn(data: *const c_void, size: usize, userdata: *mut c_void) -> c_int>;
 
 /// The callback of a caller that takes the signed part of a manifest, as
-/// the tap of a reader or a writer of the crate, with the pointer the
+/// the tee of a reader or a writer of the crate, with the pointer the
 /// caller passed with it. Without a callback it takes everything.
 ///
 /// It is declared "C-unwind": a callback that unwinds, such as one that a
@@ -897,15 +903,15 @@ struct uapi16_http_header_t {
 /// cut_offset, and is data_size long. A consumer that hands the work to
 /// systemd-pull passes those as --source-offset and --source-size.
 ///
-/// UAPI16_SOURCE_RANGE is set where the data is known to be a part of the
+/// UAPI16_SOURCE_FLAG_RANGE is set where the data is known to be a part of the
 /// stored bytes: it starts past 0, or the size of all of them is known and
 /// larger. A plan without it reads the stored bytes from their start, as
 /// many as stored_size says, and stored_sha256 finds more where the mask
-/// has it. UAPI16_SOURCE_CUT is set where the plan reads all of the source
-/// and the data is not known to be all of what that gives: it starts past
-/// 0, or it has a size and all of it has none or another one. Where
-/// data_sha256 checks the data, UAPI16_SOURCE_CUT is set only where the
-/// data is known to be a part, as UAPI16_SOURCE_RANGE is: a caller that
+/// has it. UAPI16_SOURCE_FLAG_CUT is set where the plan reads all of the
+/// source and the data is not known to be all of what that gives: it starts
+/// past 0, or it has a size and all of it has none or another one. Where
+/// data_sha256 checks the data, UAPI16_SOURCE_FLAG_CUT is set only where the
+/// data is known to be a part, as UAPI16_SOURCE_FLAG_RANGE is: a caller that
 /// does not cut keeps all of what it read and decoded, and data_sha256
 /// finds more. Without it, a caller that does not cut would keep more than
 /// the data and nothing would find it, so the source is refused to it with
@@ -922,10 +928,10 @@ struct uapi16_http_header_t {
 ///
 /// Every plan keeps to these rules, so a caller need not check them:
 ///
-/// - UAPI16_SOURCE_RANGE comes neither with an encoding nor with
-///   UAPI16_SOURCE_CUT.
-/// - A plan with UAPI16_SOURCE_CUT has stored_offset 0, and one without it
-///   cut_offset 0. So at most one of the two is not 0, and with neither
+/// - UAPI16_SOURCE_FLAG_RANGE comes neither with an encoding nor with
+///   UAPI16_SOURCE_FLAG_CUT.
+/// - A plan with UAPI16_SOURCE_FLAG_CUT has stored_offset 0, and one without
+///   it cut_offset 0. So at most one of the two is not 0, and with neither
 ///   flag both are 0: the data starts at the start of the source, as it
 ///   does for the implied one.
 /// - Only a source with an encoding has decoded_size and decoded_sha256.
@@ -968,24 +974,24 @@ struct uapi16_source_t {
     index: usize,
     /// Always: a uapi16_source_kind_t.
     kind: SourceKindNumber,
-    /// Always: UAPI16_SOURCE_IMPLIED, UAPI16_SOURCE_RANGE and
-    /// UAPI16_SOURCE_CUT.
+    /// Always: UAPI16_SOURCE_FLAG_IMPLIED, UAPI16_SOURCE_FLAG_RANGE and
+    /// UAPI16_SOURCE_FLAG_CUT.
     flags: u64,
     /// Always: why the caller can't take it, or UAPI16_REFUSED_NONE.
     refused: RefusedNumber,
     /// UAPI16_SOURCE_HAS_FILE: the path of the file of a source of
-    /// UAPI16_SOURCE_FILE, relative to the directory of the manifest. It
+    /// UAPI16_SOURCE_KIND_FILE, relative to the directory of the manifest. It
     /// is UTF-8 without a NUL or another control character, at most 4095
     /// bytes long, and none of its components is "", "." or "..".
     file: *const c_char,
-    /// UAPI16_SOURCE_HAS_URL: the URL of a source of UAPI16_SOURCE_URL, an
-    /// absolute URI of any scheme.
+    /// UAPI16_SOURCE_HAS_URL: the URL of a source of UAPI16_SOURCE_KIND_URL,
+    /// an absolute URI of any scheme.
     url: *const c_char,
     /// UAPI16_SOURCE_HAS_URL: how many header fields the HTTP requests for
     /// the data have, see uapi16_file_object_source_http_header().
-    http_headers: usize,
+    n_http_headers: usize,
     /// UAPI16_SOURCE_HAS_LITERAL: the bytes of a source of
-    /// UAPI16_SOURCE_LITERAL, as they are stored.
+    /// UAPI16_SOURCE_KIND_LITERAL, as they are stored.
     literal: *const c_void,
     /// UAPI16_SOURCE_HAS_LITERAL: how many there are.
     literal_size: usize,
@@ -1031,7 +1037,7 @@ struct uapi16_source_t {
 #[allow(unreachable_pub, dead_code)]
 pub const UAPI16_GPT_LABEL_MAX: usize = 36;
 
-const _: () = assert!(UAPI16_GPT_LABEL_MAX == GptPartition::LABEL_MAX);
+const _: () = assert!(UAPI16_GPT_LABEL_MAX == GptPartition::MAX_LABEL_LEN);
 
 /// Whether a file may be used: the field validity of a file object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1122,7 +1128,7 @@ impl uapi16_read_only_t {
 
     /// What a file object says of `readOnly` for the number `read_only` of
     /// a caller. A number that is none of the enum fails.
-    fn of_number(read_only: ReadOnlyNumber) -> Result<Option<bool>, uapi16_error> {
+    fn rust_of(read_only: ReadOnlyNumber) -> Result<Option<bool>, uapi16_error> {
         let mut all = uapi16_read_only_t::ALL.into_iter();
         let found = all.find(|(c, _)| *c as ReadOnlyNumber == read_only);
         found.map(|(_, rust)| rust).ok_or_else(uapi16_error::misuse)
@@ -1181,7 +1187,7 @@ const _: () = {
         (uapi16_accept_flag_t::UAPI16_ACCEPT_FILE, Accept::FILE),
         (uapi16_accept_flag_t::UAPI16_ACCEPT_URL, Accept::URL),
         (uapi16_accept_flag_t::UAPI16_ACCEPT_LITERAL, Accept::LITERAL),
-        (uapi16_accept_flag_t::UAPI16_ACCEPT_UNVERIFIED, Accept::UNVERIFIED),
+        (uapi16_accept_flag_t::UAPI16_ACCEPT_UNVERIFIABLE, Accept::UNVERIFIABLE),
         (uapi16_accept_flag_t::UAPI16_ACCEPT_RANGE, Accept::RANGE),
         (uapi16_accept_flag_t::UAPI16_ACCEPT_CUT, Accept::CUT),
         (uapi16_accept_flag_t::UAPI16_ACCEPT_URL_OTHER, Accept::URL_OTHER),
@@ -1336,7 +1342,7 @@ impl<const N: usize> Constants<N> {
 static FIELD_NAMES: Constants<{ u8::MAX as usize + 1 }> = Constants::new();
 /// The names of the rules of the specification, each at the number of its
 /// rule.
-static PROBLEM_NAMES: Constants<{ Problem::ALL.len() }> = Constants::new();
+static PROBLEM_NAMES: Constants<{ ManifestProblem::ALL.len() }> = Constants::new();
 /// The names of the features, each at the place of its feature in
 /// [`uapi16_feature_t::ALL`].
 static FEATURE_NAMES: Constants<{ uapi16_feature_t::ALL.len() }> = Constants::new();
@@ -1348,7 +1354,7 @@ impl Field {
     }
 }
 
-impl Problem {
+impl ManifestProblem {
     /// The name of the rule, which never changes, as C takes it.
     fn c_name(self) -> Option<&'static CStr> {
         PROBLEM_NAMES.get(self as usize, self.as_str())
@@ -1475,7 +1481,7 @@ impl uapi16_feature_t {
     /// `feature`. A number that is no feature at all fails as an argument
     /// that the call can't take, and one that this library doesn't have as
     /// a feature of a later library.
-    fn taken(feature: FeatureNumber) -> Result<Features, uapi16_error> {
+    fn added(feature: FeatureNumber) -> Result<Features, uapi16_error> {
         if uapi16_feature_t::is_none(feature) {
             return Err(uapi16_error::misuse());
         }
@@ -1486,7 +1492,7 @@ impl uapi16_feature_t {
     /// `feature`, or None for one that this library doesn't have, which is
     /// off anyway. A number that is no feature at all fails as an argument
     /// that the call can't take.
-    fn dropped(feature: FeatureNumber) -> Result<Option<Features>, uapi16_error> {
+    fn removed(feature: FeatureNumber) -> Result<Option<Features>, uapi16_error> {
         if uapi16_feature_t::is_none(feature) {
             return Err(uapi16_error::misuse());
         }
@@ -1539,11 +1545,11 @@ impl uapi16_name_problem_t {
             NameProblem::Empty => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_EMPTY,
             NameProblem::TooLong => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_TOO_LONG,
             NameProblem::Reserved => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_RESERVED,
-            NameProblem::ContainsControlCharacter => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_CONTROL_CHARACTER,
-            NameProblem::ContainsNoncharacter => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_NONCHARACTER,
+            NameProblem::ControlCharacter => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_CONTROL_CHARACTER,
+            NameProblem::Noncharacter => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_NONCHARACTER,
             NameProblem::EmptyComponent => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_EMPTY_COMPONENT,
-            NameProblem::ContainsDotComponent => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_DOT_COMPONENT,
-            NameProblem::ContainsSeparator => return None,
+            NameProblem::DotComponent => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_DOT_COMPONENT,
+            NameProblem::Separator => return None,
         })
     }
 }
@@ -1592,7 +1598,7 @@ impl Process {
         if self.is(Process::current()) {
             Ok(())
         } else {
-            Err(uapi16_error::refused(
+            Err(uapi16_error::invalid_argument(
                 libc::ECHILD,
                 c"the object is one of another process: the child of a fork() can't use an object of its parent",
             ))
@@ -1810,7 +1816,7 @@ mod lend {
         /// looked up.
         pub(super) fn borrow(self) -> Result<BorrowedFd<'fd>, uapi16_error> {
             if self.0 < 0 {
-                return Err(uapi16_error::refused(
+                return Err(uapi16_error::invalid_argument(
                     uapi16_error::NO_DESCRIPTOR,
                     c"a descriptor is negative, which is no descriptor",
                 ));
@@ -1985,27 +1991,27 @@ impl<'a> Text<'a> {
     }
 }
 
-impl Order {
+impl uapi16_order_t {
     /// Every order, as C has it and as Rust has it. UAPI16_ORDER_NONE is no
     /// order.
     const ALL: [(uapi16_order_t, Option<Order>); 2] = [
         (uapi16_order_t::UAPI16_ORDER_NONE, None),
-        (uapi16_order_t::UAPI16_ORDER_CODEPOINT, Some(Order::CodePoint)),
+        (uapi16_order_t::UAPI16_ORDER_CODEPOINT, Some(Order::Codepoint)),
     ];
 
     /// The order a caller in C passes as `order`: a number of
     /// uapi16_order_t, of which UAPI16_ORDER_NONE is no order. Any other
     /// number fails, as an order of a later library.
-    fn of_number(order: OrderNumber) -> Result<Option<Order>, uapi16_error> {
-        let mut all = Order::ALL.into_iter();
+    fn rust_of(order: OrderNumber) -> Result<Option<Order>, uapi16_error> {
+        let mut all = uapi16_order_t::ALL.into_iter();
         all.find(|(c, _)| *c as OrderNumber == order)
             .map(|(_, rust)| rust)
             .ok_or_else(uapi16_error::unknown)
     }
 
     /// The number C has for the order `order`, or for none.
-    fn number(order: Option<Order>) -> uapi16_order_t {
-        let mut all = Order::ALL.into_iter();
+    fn of(order: Option<Order>) -> uapi16_order_t {
+        let mut all = uapi16_order_t::ALL.into_iter();
         all.find(|(_, rust)| *rust == order)
             .map_or(uapi16_order_t::UAPI16_ORDER_NONE, |(c, _)| c)
     }
@@ -2015,7 +2021,7 @@ impl Name {
     /// The name a caller in C passes as `text`: the empty string for the
     /// root of the tree, which has no name, and the name of a file object
     /// for any other file.
-    fn of_text(text: Text<'_>) -> Result<&Name, uapi16_error> {
+    fn from_text(text: Text<'_>) -> Result<&Name, uapi16_error> {
         let text = text.get()?.to_str();
         let text = text.map_err(|_| uapi16_error::bad_name(NameProblem::NotUtf8))?;
         if text.is_empty() {
@@ -2028,7 +2034,7 @@ impl Name {
 impl FilePath {
     /// The path a caller in C passes as `text`: that of a file next to the
     /// manifest.
-    fn of_text(text: Text<'_>) -> Result<&FilePath, uapi16_error> {
+    fn from_text(text: Text<'_>) -> Result<&FilePath, uapi16_error> {
         let text = text.get()?.to_str();
         let text = text.map_err(|_| uapi16_error::bad_name(NameProblem::NotUtf8))?;
         FilePath::new(text).map_err(uapi16_error::bad_name)
@@ -2041,8 +2047,8 @@ impl uapi16_add_flag_t {
         (uapi16_add_flag_t::UAPI16_ADD_CROSS_MOUNTS, AddFlags::CROSS_MOUNTS),
         (uapi16_add_flag_t::UAPI16_ADD_GRACEFUL, AddFlags::GRACEFUL),
         (
-            uapi16_add_flag_t::UAPI16_ADD_AVAILABLE_FEATURES,
-            AddFlags::AVAILABLE_FEATURES,
+            uapi16_add_flag_t::UAPI16_ADD_ONLY_AVAILABLE_FEATURES,
+            AddFlags::ONLY_AVAILABLE_FEATURES,
         ),
     ];
 }
@@ -2051,7 +2057,7 @@ impl AddFlags {
     /// The flags a caller in C passes as `bits`: a set of
     /// uapi16_add_flag_t. A bit that is no flag of this library fails, as
     /// one of a later library.
-    fn of_bits(bits: uapi16_add_flags_t) -> Result<AddFlags, uapi16_error> {
+    fn from_bits(bits: uapi16_add_flags_t) -> Result<AddFlags, uapi16_error> {
         let mut flags = AddFlags::NONE;
         let mut known = 0;
         for (c, rust) in uapi16_add_flag_t::ALL {
@@ -2294,8 +2300,8 @@ impl<'a, T: Object> Refill<'a, T> {
 }
 
 /// Where a caller holds an object that it hands over to a call, as
-/// uapi16_file_object_add_contents() takes a contents object. A call that
-/// takes the object sets the place to NULL. One that fails leaves both
+/// uapi16_file_object_add_contents_object() takes a contents object. A call
+/// that takes the object sets the place to NULL. One that fails leaves both
 /// alone, so the object stays the caller's.
 #[derive(Debug)]
 struct Handover<'a, T: Object>(&'a mut *mut T);
@@ -2501,7 +2507,7 @@ impl<'a> Xattrs<'a> {
             // Bytes::new() take them, as whoever made this said, and they
             // are read before the call changes anything.
             let (name, value) = unsafe { (Text::new(xattr.name), Bytes::new(xattr.value, xattr.size)) };
-            let (name, value) = (uapi16_file_object::text(name)?, value.get()?.to_vec());
+            let (name, value) = (text_in(name)?, value.get()?.to_vec());
             if xattrs.insert(name, value).is_some() {
                 return Err(uapi16_error::misuse());
             }
@@ -2601,7 +2607,7 @@ impl<'a> FeatureList<'a> {
     fn features(self) -> Result<Features, uapi16_error> {
         let mut taken = Features::NONE;
         for &feature in self.numbers()? {
-            taken |= uapi16_feature_t::taken(feature)?;
+            taken |= uapi16_feature_t::added(feature)?;
         }
         Ok(taken)
     }
@@ -2748,7 +2754,7 @@ impl<'a> SourcePlace<'a> {
         // The fields of each bit of the mask, which it gets where they fit.
         let fits = [
             (put!(file), Has::UAPI16_SOURCE_HAS_FILE),
-            (put!(url, http_headers), Has::UAPI16_SOURCE_HAS_URL),
+            (put!(url, n_http_headers), Has::UAPI16_SOURCE_HAS_URL),
             (put!(literal, literal_size), Has::UAPI16_SOURCE_HAS_LITERAL),
             (put!(encoding), Has::UAPI16_SOURCE_HAS_ENCODING),
             (put!(encoded_size), Has::UAPI16_SOURCE_HAS_ENCODED_SIZE),
@@ -2802,7 +2808,7 @@ const _: () = {
         refused: at(32, 28),
         file: at(40, 36),
         url: at(48, 40),
-        http_headers: at(56, 44),
+        n_http_headers: at(56, 44),
         literal: at(64, 48),
         literal_size: at(72, 52),
         encoding: at(80, 56),
@@ -2836,7 +2842,7 @@ impl InodeType {
 
     /// The type the bits of the file type in `st_mode` are, if they are
     /// one.
-    fn of_st_mode(st_mode: u32) -> Option<InodeType> {
+    fn from_st_mode(st_mode: u32) -> Option<InodeType> {
         let bits = st_mode & libc::S_IFMT;
         let mut all = InodeType::ST_MODES.into_iter();
         all.find(|(_, known)| *known == bits).map(|(inode_type, _)| inode_type)
@@ -2882,7 +2888,7 @@ impl uapi16_manifest_options {
     /// What uapi16_manifest_options_add_feature() does with the feature
     /// with the number `feature`.
     fn add_feature(&mut self, feature: FeatureNumber) -> Result<(), uapi16_error> {
-        let feature = uapi16_feature_t::taken(feature)?;
+        let feature = uapi16_feature_t::added(feature)?;
         self.process.check()?;
         self.options.features(self.options.features | feature);
         Ok(())
@@ -2892,7 +2898,7 @@ impl uapi16_manifest_options {
     /// with the number `feature`. One that this library doesn't have is
     /// off anyway.
     fn remove_feature(&mut self, feature: FeatureNumber) -> Result<(), uapi16_error> {
-        let feature = uapi16_feature_t::dropped(feature)?;
+        let feature = uapi16_feature_t::removed(feature)?;
         self.process.check()?;
         let kept = self.options.features.without(feature.unwrap_or(Features::NONE));
         self.options.features(kept);
@@ -2969,7 +2975,7 @@ enum Finishing<W, T> {
 impl<W, T> Finishing<W, T> {
     /// What it works with, unless it is finished: one that is takes nothing
     /// more.
-    fn open(&mut self) -> Result<&mut W, uapi16_error> {
+    fn working(&mut self) -> Result<&mut W, uapi16_error> {
         match self {
             Finishing::Open(work) => Ok(work),
             Finishing::Finished(_) | Finishing::Ended => Err(uapi16_error::ended()),
@@ -3011,7 +3017,7 @@ impl<W, T: Clone> Finishing<W, T> {
 ///
 /// The calls come in an order: the adds, of which the walk of
 /// uapi16_manifest_writer_add_tree() comes once, then
-/// uapi16_manifest_writer_end_signed_part() where the manifest is signed,
+/// uapi16_manifest_writer_finish_signed_part() where the manifest is signed,
 /// and uapi16_manifest_writer_add_signature() any number of times, then
 /// uapi16_manifest_writer_finish(). A call out of that order fails with
 /// -EINVAL, and changes nothing.
@@ -3028,14 +3034,14 @@ impl<W, T: Clone> Finishing<W, T> {
 struct uapi16_manifest_writer {
     /// The writer, until uapi16_manifest_writer_finish() takes it, and
     /// what that came to after that. A walk that failed ends it, and
-    /// uapi16_manifest_writer_end_signed_part() that failed finishes it
+    /// uapi16_manifest_writer_finish_signed_part() that failed finishes it
     /// with its error.
     writer: Finishing<WriterStage, ManifestReport>,
     /// The directory the caller lent to uapi16_manifest_writer_create_at(),
     /// in which the new file gets its name. The writer shares it, and is
     /// dropped before it: it comes first.
     directory: Option<Lent<Arc<OwnedFd>>>,
-    /// What uapi16_manifest_writer_end_signed_part() came to, once it was
+    /// What uapi16_manifest_writer_finish_signed_part() came to, once it was
     /// called, which a call that comes again returns.
     signed_part: Option<Result<ManifestReport, uapi16_error>>,
     process: Process,
@@ -3081,7 +3087,7 @@ enum WriterStage {
     /// adds.
     Walked(ManifestWriter<Output, WithTree>),
     /// Its signed part is written, see
-    /// uapi16_manifest_writer_end_signed_part(), and it takes signature
+    /// uapi16_manifest_writer_finish_signed_part(), and it takes signature
     /// objects.
     Signed(SignedManifestWriter<Output>),
 }
@@ -3107,13 +3113,16 @@ impl WriterStage {
         added.map_err(|e| uapi16_error::from(e).of_root())
     }
 
-    /// [`ManifestWriter::end_signed_part`] with the callback `tap`: the
+    /// [`ManifestWriter::finish_signed_part`] with `callback`: the
     /// writer of [`WriterStage::Signed`] and its report.
-    fn end_signed_part(self, tap: &mut SignedPartFn) -> Result<(SignedManifestWriter<Output>, ManifestReport), Error> {
+    fn finish_signed_part(
+        self,
+        callback: &mut SignedPartFn,
+    ) -> Result<(SignedManifestWriter<Output>, ManifestReport), Error> {
         match self {
-            WriterStage::Adding(writer) => writer.end_signed_part(tap),
-            WriterStage::Walked(writer) => writer.end_signed_part(tap),
-            WriterStage::Signed(_) => unreachable!("a writer ends its signed part once"),
+            WriterStage::Adding(writer) => writer.finish_signed_part(callback),
+            WriterStage::Walked(writer) => writer.finish_signed_part(callback),
+            WriterStage::Signed(_) => unreachable!("a writer finishes its signed part once"),
         }
     }
 
@@ -3166,7 +3175,7 @@ impl uapi16_manifest_writer {
 
     /// The writer, unless it is finished: one that is takes nothing more.
     fn writer(&mut self) -> Result<&mut WriterStage, uapi16_error> {
-        self.writer.open()
+        self.writer.working()
     }
 
     /// What uapi16_manifest_writer_add_object() does. A call that is not
@@ -3177,7 +3186,7 @@ impl uapi16_manifest_writer {
         object.process.check()?;
         let writer = self.writer()?;
         if object.is_root() {
-            writer.add_root(&object.as_root()?)
+            writer.add_root(&object.to_root()?)
         } else {
             writer.add_object(object.as_file(None)?)
         }
@@ -3191,7 +3200,7 @@ impl uapi16_manifest_writer {
     /// is none, which no library takes.
     fn add_tree(&mut self, top: Descriptor<'_>, flags: uapi16_add_flags_t) -> Result<(), uapi16_error> {
         let top = top.borrow()?;
-        let flags = AddFlags::of_bits(flags)?;
+        let flags = AddFlags::from_bits(flags)?;
         self.process.check()?;
         let writer = match self.writer.take()? {
             WriterStage::Adding(writer) => writer,
@@ -3215,15 +3224,15 @@ impl uapi16_manifest_writer {
         }
     }
 
-    /// What uapi16_manifest_writer_end_signed_part() does, with the
-    /// callback `tap`. One that comes again returns what the first one came
+    /// What uapi16_manifest_writer_finish_signed_part() does, with
+    /// `callback`. One that comes again returns what the first one came
     /// to. One that fails finishes the writer with its error.
-    fn end_signed_part(&mut self, mut tap: SignedPartFn) -> Result<uapi16_manifest_report, uapi16_error> {
+    fn finish_signed_part(&mut self, mut callback: SignedPartFn) -> Result<uapi16_manifest_report, uapi16_error> {
         self.process.check()?;
         if let Some(ended) = &self.signed_part {
             return Ok(uapi16_manifest_report { report: ended.clone()? });
         }
-        match self.writer.take()?.end_signed_part(&mut tap) {
+        match self.writer.take()?.finish_signed_part(&mut callback) {
             Ok((writer, report)) => {
                 self.writer = Finishing::Open(WriterStage::Signed(writer));
                 self.signed_part = Some(Ok(report));
@@ -3239,7 +3248,7 @@ impl uapi16_manifest_writer {
     }
 
     /// What uapi16_manifest_writer_add_signature() does.
-    fn add_signature(&mut self, signature: &uapi16_signature) -> Result<(), uapi16_error> {
+    fn add_signature(&mut self, signature: &uapi16_signature_object) -> Result<(), uapi16_error> {
         self.process.check()?;
         signature.process.check()?;
         self.writer()?.add_signature(&signature.signature)
@@ -3248,7 +3257,7 @@ impl uapi16_manifest_writer {
     /// What uapi16_manifest_writer_finish() does. The writer is finished
     /// after that, also where it failed, and a finish that comes again
     /// returns what the first one came to, as does one after
-    /// uapi16_manifest_writer_end_signed_part() that failed. Where the
+    /// uapi16_manifest_writer_finish_signed_part() that failed. Where the
     /// manifest goes to a new file, EEXIST says that its name is taken.
     fn finish(&mut self) -> Result<uapi16_manifest_report, uapi16_error> {
         self.process.check()?;
@@ -3283,7 +3292,7 @@ impl Drop for uapi16_manifest_writer {
 }
 
 /// What a manifest lists, counted per file object: a file with three names
-/// counts three times. Made by uapi16_manifest_writer_end_signed_part() and
+/// counts three times. Made by uapi16_manifest_writer_finish_signed_part() and
 /// uapi16_manifest_writer_finish(), and freed by
 /// uapi16_manifest_report_free().
 #[derive(Debug)]
@@ -3312,9 +3321,9 @@ struct uapi16_error {
     /// The field it is about.
     field: Option<Field>,
     /// The record it is about, counting from 0.
-    record: Option<u64>,
+    record_number: Option<u64>,
     /// The rule of the specification that is broken.
-    problem: Option<Problem>,
+    problem: Option<ManifestProblem>,
     /// What the error says, see [`uapi16_error_message`].
     message: Cow<'static, CStr>,
 }
@@ -3353,7 +3362,7 @@ impl uapi16_error {
             raw_name: None,
             name_problem: None,
             field: None,
-            record: None,
+            record_number: None,
             problem: None,
             message: Cow::Borrowed(message),
         }
@@ -3361,14 +3370,14 @@ impl uapi16_error {
 
     /// The error of a call that is refused for how it was made, before it
     /// did anything, with the errno `errno`, which says `message`.
-    fn refused(errno: c_int, message: &'static CStr) -> uapi16_error {
+    fn invalid_argument(errno: c_int, message: &'static CStr) -> uapi16_error {
         uapi16_error::new(uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, errno, message)
     }
 
     /// The error of a call with an object, a string or a `ret_` argument that
     /// is NULL, or with a flag, a bit or a number that is never valid there.
     fn misuse() -> uapi16_error {
-        uapi16_error::refused(
+        uapi16_error::invalid_argument(
             libc::EINVAL,
             c"the call is not valid: an object, a string or a place for a result is NULL, or a flag, a bit, a number or a size is none the call takes",
         )
@@ -3381,7 +3390,7 @@ impl uapi16_error {
     /// where everything else the call is given is valid, and before its
     /// process.
     fn unknown() -> uapi16_error {
-        uapi16_error::refused(
+        uapi16_error::invalid_argument(
             libc::EOPNOTSUPP,
             c"the call has a feature, an order, a validity state, a flag or a bit that this library does not know, and a later one may",
         )
@@ -3390,7 +3399,7 @@ impl uapi16_error {
     /// The error of a getter of what its object does not have. Such a
     /// getter takes no `reterr_error`, so only its errno gets to a caller.
     fn absent() -> uapi16_error {
-        uapi16_error::refused(uapi16_error::NO_DATA, c"the object does not have what was asked for")
+        uapi16_error::invalid_argument(uapi16_error::NO_DATA, c"the object does not have what was asked for")
     }
 
     /// The error of a call on an object that takes nothing more: a writer
@@ -3428,7 +3437,7 @@ impl uapi16_error {
 
     /// The same error, about the file `name` where it names none. The root
     /// is the empty string in C, where Rust names no file.
-    fn about(mut self, name: &Name) -> uapi16_error {
+    fn named(mut self, name: &Name) -> uapi16_error {
         if self.path.is_none() {
             self.path = CString::new(name.as_str()).ok();
         }
@@ -3436,10 +3445,10 @@ impl uapi16_error {
     }
 
     /// The same error as that of a writer of records that refused the
-    /// record `record`: the number the record would have had. An error that
-    /// names a record keeps it.
-    fn in_record(mut self, record: u64) -> uapi16_error {
-        self.record.get_or_insert(record);
+    /// record with the number `record_number`: the number the record would
+    /// have had. An error that names a record keeps it.
+    fn in_record(mut self, record_number: u64) -> uapi16_error {
+        self.record_number.get_or_insert(record_number);
         self
     }
 
@@ -3448,7 +3457,7 @@ impl uapi16_error {
     /// root.
     fn of_root(self) -> uapi16_error {
         if self.problem.is_some() {
-            self.about(Name::ROOT)
+            self.named(Name::ROOT)
         } else {
             self
         }
@@ -3460,7 +3469,7 @@ impl uapi16_error {
     /// no file.
     fn of_root_record(self) -> uapi16_error {
         if self.field.is_some() {
-            self.about(Name::ROOT)
+            self.named(Name::ROOT)
         } else {
             self
         }
@@ -3488,12 +3497,16 @@ impl uapi16_error {
                     (uapi16_error_kind_t::UAPI16_ERROR_UNWRITABLE_NAME, errno)
                 }
                 TreeProblem::NotDirectory => (uapi16_error_kind_t::UAPI16_ERROR_NOT_DIRECTORY, libc::ENOTDIR),
-                TreeProblem::FeatureUnavailable => (uapi16_error_kind_t::UAPI16_ERROR_UNSUPPORTED, libc::EOPNOTSUPP),
+                TreeProblem::FeatureUnavailable => {
+                    (uapi16_error_kind_t::UAPI16_ERROR_FEATURE_UNAVAILABLE, libc::EOPNOTSUPP)
+                }
                 TreeProblem::FeatureNotForTrees => (uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, libc::EINVAL),
                 TreeProblem::Loop => (uapi16_error_kind_t::UAPI16_ERROR_LOOP, libc::ELOOP),
                 TreeProblem::MissingParent => (uapi16_error_kind_t::UAPI16_ERROR_MISSING_PARENT, libc::ENOENT),
             },
-            ErrorKind::Manifest(Problem::RecordTooLarge) => (uapi16_error_kind_t::UAPI16_ERROR_TOO_LARGE, libc::E2BIG),
+            ErrorKind::Manifest(ManifestProblem::RecordTooLarge) => {
+                (uapi16_error_kind_t::UAPI16_ERROR_TOO_LARGE, libc::E2BIG)
+            }
             ErrorKind::Manifest(_) => (uapi16_error_kind_t::UAPI16_ERROR_MANIFEST, libc::EBADMSG),
             ErrorKind::NotValid(problem) => match problem {
                 ValidityProblem::Revoked => (uapi16_error_kind_t::UAPI16_ERROR_REVOKED, libc::EKEYREVOKED),
@@ -3537,7 +3550,7 @@ impl From<Error> for uapi16_error {
             raw_name: error.raw_name().map(|name| name.as_bytes().into()),
             name_problem: error.name_problem().and_then(uapi16_name_problem_t::of),
             field: error.field(),
-            record: error.record_number(),
+            record_number: error.record_number(),
             problem: match error.kind() {
                 ErrorKind::Manifest(problem) => Some(problem),
                 _ => None,
@@ -3632,7 +3645,7 @@ struct uapi16_file_object {
     /// the empty name and as a directory: a setter stores what it is given,
     /// and a writer refuses a root that has what only another file object
     /// has.
-    object: FileObject,
+    file: FileObject,
     /// What only the root says: the identity of its file system. A writer
     /// refuses any other object that has one.
     file_system: FileSystemIdentity,
@@ -3705,13 +3718,13 @@ impl uapi16_file_object {
     const GPT_FLAGS: [(uapi16_gpt_flag_t, FlagGetter<GptPartition>, FlagSetter<GptPartition>); 2] = [
         (
             uapi16_gpt_flag_t::UAPI16_GPT_FLAG_NO_AUTO,
-            GptPartition::no_auto,
-            GptPartition::set_no_auto,
+            GptPartition::flag_no_auto,
+            GptPartition::set_flag_no_auto,
         ),
         (
             uapi16_gpt_flag_t::UAPI16_GPT_FLAG_GROW_FILE_SYSTEM,
-            GptPartition::grow_file_system,
-            GptPartition::set_grow_file_system,
+            GptPartition::flag_grow_file_system,
+            GptPartition::set_flag_grow_file_system,
         ),
     ];
 
@@ -3719,7 +3732,7 @@ impl uapi16_file_object {
     /// nothing of what only the root says.
     fn of_file(object: FileObject) -> uapi16_file_object {
         uapi16_file_object {
-            object,
+            file: object,
             file_system: FileSystemIdentity::default(),
             gpt_disk_uuid: None,
             features: None,
@@ -3732,7 +3745,7 @@ impl uapi16_file_object {
     /// What uapi16_file_object_new() does. A new root is that of a new root
     /// file object, which declares the code point order.
     fn new(name: Text<'_>) -> Result<uapi16_file_object, uapi16_error> {
-        let name = Name::of_text(name)?;
+        let name = Name::from_text(name)?;
         if name.is_root() {
             return Ok(uapi16_file_object::of_root(&RootObject::default()));
         }
@@ -3746,7 +3759,7 @@ impl uapi16_file_object {
         let mut object = FileObject::new(Name::ROOT.to_owned());
         object.set_inode_type(InodeType::Directory);
         *object.inode_mut() = root.inode().clone();
-        object.set_validity(root.validity());
+        object.set_validity_window(root.validity_window());
         let features = root.features();
         uapi16_file_object {
             file_system: root.file_system().clone(),
@@ -3759,41 +3772,41 @@ impl uapi16_file_object {
 
     /// Whether the object is the root: the one with the empty name.
     fn is_root(&self) -> bool {
-        self.object.name().is_root()
+        self.file.name().is_root()
     }
 
     /// The root file object of what the object says, whatever its name is.
     /// Its order is that of the object, also where that is none, and not
     /// the one a new root file object declares.
-    fn root(&self) -> RootObject {
+    fn unchecked_root(&self) -> RootObject {
         let mut root = RootObject::default();
-        *root.inode_mut() = self.object.inode().clone();
+        *root.inode_mut() = self.file.inode().clone();
         *root.file_system_mut() = self.file_system.clone();
         root.set_gpt_disk_uuid(self.gpt_disk_uuid);
         root.set_features(self.features.unwrap_or(Features::DEFAULT));
         root.set_order(self.order);
-        root.set_validity(self.object.validity());
+        root.set_validity_window(self.file.validity_window());
         root
     }
 
     /// The error of a writer that is given an object with the field
-    /// `field`, which a manifest can't hold on it, as the record `record`,
-    /// or as one that is in no record yet for None. It says what a reader
-    /// says of such a record, which `rule` ends, and names the record and
-    /// the object as the errors of a writer of Rust do.
-    fn not_permitted(&self, field: Field, record: Option<u64>, rule: &str) -> uapi16_error {
+    /// `field`, which a manifest can't hold on it, as the record with the
+    /// number `record_number`, or as one that is in no record yet for None. It
+    /// says what a reader says of such a record, which `rule` ends, and names
+    /// the record and the object as the errors of a writer of Rust do.
+    fn not_permitted(&self, field: Field, record_number: Option<u64>, rule: &str) -> uapi16_error {
         let subject = if self.is_root() {
             Subject::root()
         } else {
-            Subject::new(&self.object, record)
+            Subject::new(&self.file, record_number)
         };
         let message = format!("{}: '{}' {}", subject, field, rule);
-        let error = Error::manifest(Problem::FieldNotPermitted, message)
+        let error = Error::manifest(ManifestProblem::FieldNotPermitted, message)
             .at(field)
-            .named(self.object.name().as_str());
+            .named(self.file.name().as_str());
         let error = uapi16_error::from(error);
-        match record {
-            Some(record) => error.in_record(record),
+        match record_number {
+            Some(record_number) => error.in_record(record_number),
             None => error,
         }
     }
@@ -3805,11 +3818,11 @@ impl uapi16_file_object {
     /// field. An object with another name is no root. The error names the
     /// root as a reader does, and no record: a writer of records puts in
     /// the one of the root.
-    fn as_root(&self) -> Result<RootObject, uapi16_error> {
+    fn to_root(&self) -> Result<RootObject, uapi16_error> {
         if !self.is_root() {
             return Err(uapi16_error::misuse());
         }
-        let object = &self.object;
+        let object = &self.file;
         let stated = |field, has: bool| has && !object.filled_in().contains(field);
         let only_files_have = [
             (Field::Size, stated(Field::Size, object.size().is_some())),
@@ -3826,29 +3839,29 @@ impl uapi16_file_object {
         let field = fields.find_map(|(field, has)| has.then_some(field));
         match field.or_else(|| object.gpt().and_then(GptPartition::first_field)) {
             Some(field) => Err(self.not_permitted(field, None, "is not permitted on the root file object")),
-            None => Ok(self.root()),
+            None => Ok(self.unchecked_root()),
         }
     }
 
-    /// The object as a file object a writer takes, as the record `record`,
-    /// or as one in no record yet for None. Only the root has features, an
-    /// order and the identity of a file system, so any other object that
-    /// has one of them or a part of one is refused, as a reader refuses it.
-    /// The root is passed on as it is: the writer says what it makes of a
-    /// file object without a name.
-    fn as_file(&self, record: Option<u64>) -> Result<&FileObject, uapi16_error> {
-        match self.only_the_root_has() {
+    /// The object as a file object a writer takes, as the record with the
+    /// number `record_number`, or as one in no record yet for None. Only the
+    /// root has features, an order and the identity of a file system, so any
+    /// other object that has one of them or a part of one is refused, as a
+    /// reader refuses it. The root is passed on as it is: the writer says what
+    /// it makes of a file object without a name.
+    fn as_file(&self, record_number: Option<u64>) -> Result<&FileObject, uapi16_error> {
+        match self.root_only_field() {
             Some(field) if !self.is_root() => {
-                Err(self.not_permitted(field, record, "is only permitted on the root file object"))
+                Err(self.not_permitted(field, record_number, "is only permitted on the root file object"))
             }
-            _ => Ok(&self.object),
+            _ => Ok(&self.file),
         }
     }
 
     /// The first field the object has of those only the root has, which
     /// are kept next to its file object. None for an object without any.
-    fn only_the_root_has(&self) -> Option<Field> {
-        let only_the_root_has = [
+    fn root_only_field(&self) -> Option<Field> {
+        let root_only_fields = [
             (Field::FatSerial, self.file_system.fat_serial().is_some()),
             (Field::Features, self.features.is_some()),
             (Field::FsLabel, self.file_system.label().is_some()),
@@ -3856,18 +3869,18 @@ impl uapi16_file_object {
             (Field::GptDiskUuid, self.gpt_disk_uuid.is_some()),
             (Field::Order, self.order.is_some()),
         ];
-        let mut fields = only_the_root_has.into_iter();
+        let mut fields = root_only_fields.into_iter();
         fields.find(|(_, has)| *has).map(|(field, _)| field)
     }
 
     /// What uapi16_file_object_set_name() does.
     fn set_name(&mut self, name: Text<'_>) -> Result<(), uapi16_error> {
-        let name = Name::of_text(name)?;
+        let name = Name::from_text(name)?;
         if self.is_root() || name.is_root() {
             return Err(uapi16_error::misuse());
         }
         self.process.check()?;
-        self.object.set_name(name.to_owned());
+        self.file.set_name(name.to_owned());
         self.texts.name.reset();
         self.texts.sources.reset();
         Ok(())
@@ -3882,12 +3895,12 @@ impl uapi16_file_object {
 
     /// What uapi16_file_object_set_type() does.
     fn set_type(&mut self, st_mode: u32) -> Result<(), uapi16_error> {
-        let inode_type = InodeType::of_st_mode(st_mode).ok_or_else(uapi16_error::misuse)?;
+        let inode_type = InodeType::from_st_mode(st_mode).ok_or_else(uapi16_error::misuse)?;
         if self.is_root() && inode_type != InodeType::Directory {
             return Err(uapi16_error::misuse());
         }
         self.process.check()?;
-        self.object.set_inode_type(inode_type);
+        self.file.set_inode_type(inode_type);
         Ok(())
     }
 
@@ -3899,7 +3912,7 @@ impl uapi16_file_object {
             st_mode => Some(Mode::new(st_mode & !libc::S_IFMT).map_err(|_| uapi16_error::misuse())?),
         };
         self.process.check()?;
-        self.object.inode_mut().set_mode(mode);
+        self.file.inode_mut().set_mode(mode);
         Ok(())
     }
 
@@ -3907,25 +3920,25 @@ impl uapi16_file_object {
     /// object.
     fn inode_mut(&mut self) -> Result<&mut InodeAttributes, uapi16_error> {
         self.process.check()?;
-        Ok(self.object.inode_mut())
+        Ok(self.file.inode_mut())
     }
 
     /// The inode attributes, in the process that made the object.
     fn inode(&self) -> Result<&InodeAttributes, uapi16_error> {
         self.process.check()?;
-        Ok(self.object.inode())
+        Ok(self.file.inode())
     }
 
     /// The file object, to change it, in the process that made the object.
     fn file_mut(&mut self) -> Result<&mut FileObject, uapi16_error> {
         self.process.check()?;
-        Ok(&mut self.object)
+        Ok(&mut self.file)
     }
 
     /// The file object, in the process that made the object.
     fn file(&self) -> Result<&FileObject, uapi16_error> {
         self.process.check()?;
-        Ok(&self.object)
+        Ok(&self.file)
     }
 
     /// The identity of the file system, to change it, in the process that
@@ -3942,17 +3955,10 @@ impl uapi16_file_object {
         Ok(&self.file_system)
     }
 
-    /// A string as a setter takes it: UTF-8, which a caller is told to
-    /// pass.
-    fn text(text: Text<'_>) -> Result<String, uapi16_error> {
-        let text = text.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
-        Ok(text.to_owned())
-    }
-
     /// What uapi16_file_object_set_user_name() does: NULL takes the name
     /// away.
     fn set_user_name(&mut self, name: Text<'_>) -> Result<(), uapi16_error> {
-        let name = name.optional().map(uapi16_file_object::text).transpose()?;
+        let name = name.optional().map(text_in).transpose()?;
         self.inode_mut()?.set_user_name(name);
         self.texts.user_name.reset();
         Ok(())
@@ -3966,7 +3972,7 @@ impl uapi16_file_object {
     /// What uapi16_file_object_set_group_name() does: NULL takes the name
     /// away.
     fn set_group_name(&mut self, name: Text<'_>) -> Result<(), uapi16_error> {
-        let name = name.optional().map(uapi16_file_object::text).transpose()?;
+        let name = name.optional().map(text_in).transpose()?;
         self.inode_mut()?.set_group_name(name);
         self.texts.group_name.reset();
         Ok(())
@@ -4003,8 +4009,8 @@ impl uapi16_file_object {
 
     /// What uapi16_file_object_add_user_xattr() does.
     fn add_user_xattr(&mut self, name: Text<'_>, value: Bytes<'_>) -> Result<(), uapi16_error> {
-        let (name, value) = (uapi16_file_object::text(name)?, value.get()?.to_vec());
-        self.inode_mut()?.insert_user_xattr(name, value);
+        let (name, value) = (text_in(name)?, value.get()?.to_vec());
+        self.inode_mut()?.add_user_xattr(name, value);
         self.texts.xattr_names.reset();
         Ok(())
     }
@@ -4020,7 +4026,7 @@ impl uapi16_file_object {
     /// is looked up by its name, so that going through all of them does not
     /// look at each one for every other.
     fn user_xattr(&self, index: usize) -> Result<uapi16_xattr_t, uapi16_error> {
-        let inode = self.object.inode();
+        let inode = self.file.inode();
         // What a call is given comes first, then the process, and the
         // names are made after both.
         if index >= inode.user_xattrs().map_or(0, |xattrs| xattrs.len()) {
@@ -4033,7 +4039,7 @@ impl uapi16_file_object {
         };
         let name = self.texts.xattr_names.get_or_init(listed).get(index);
         let name = name.ok_or_else(uapi16_error::misuse)?;
-        let value = name.to_str().ok().and_then(|name| inode.user_xattr(name));
+        let value = name.to_str().ok().and_then(|name| inode.user_xattr_value(name));
         let value = value.unwrap_or_default();
         Ok(uapi16_xattr_t {
             name: name.as_ptr(),
@@ -4044,7 +4050,7 @@ impl uapi16_file_object {
 
     /// What uapi16_file_object_set_read_only() does.
     fn set_read_only(&mut self, read_only: ReadOnlyNumber) -> Result<(), uapi16_error> {
-        let read_only = uapi16_read_only_t::of_number(read_only)?;
+        let read_only = uapi16_read_only_t::rust_of(read_only)?;
         self.inode_mut()?.set_read_only(read_only);
         Ok(())
     }
@@ -4164,22 +4170,22 @@ impl uapi16_file_object {
             let uapi16_contents_object { contents, .. } = taken;
             contents
         });
-        self.object.set_contents(taken.collect());
+        self.file.set_contents(taken.collect());
         self.texts.sources.reset();
         Ok(())
     }
 
-    /// What uapi16_file_object_add_contents() does: the contents object the
-    /// caller hands over goes after those the object has. What a call is
+    /// What uapi16_file_object_add_contents_object() does: the contents object
+    /// the caller hands over goes after those the object has. What a call is
     /// given is checked first, then the process of the object and that of
     /// the contents object, and the contents object is taken only then.
-    fn add_contents(&mut self, contents: Handover<'_, uapi16_contents_object>) -> Result<(), uapi16_error> {
+    fn add_contents_object(&mut self, contents: Handover<'_, uapi16_contents_object>) -> Result<(), uapi16_error> {
         let given = contents.object().ok_or_else(uapi16_error::misuse)?;
         self.process.check()?;
         given.process.check()?;
         let taken = contents.take().ok_or_else(uapi16_error::misuse)?;
         let uapi16_contents_object { contents, .. } = taken;
-        self.object.add_contents(contents);
+        self.file.add_contents_object(contents);
         self.texts.sources.reset();
         Ok(())
     }
@@ -4191,7 +4197,7 @@ impl uapi16_file_object {
     /// none of them.
     fn source_texts(&self) -> &[SourceTexts] {
         let made = || {
-            let object = &self.object;
+            let object = &self.file;
             let text = |text: &str| CString::new(text).unwrap_or_default();
             if object.contents().is_empty() {
                 // The root's own name is the directory of the manifest,
@@ -4241,9 +4247,9 @@ impl uapi16_file_object {
         let plan = source.plan();
         let location = source.location();
         let (kind, literal, literal_size): (Kind, *const c_void, usize) = match location {
-            SourceLocation::File(_) | SourceLocation::NoFile => (Kind::UAPI16_SOURCE_FILE, ptr::null(), 0),
-            SourceLocation::Url(_) => (Kind::UAPI16_SOURCE_URL, ptr::null(), 0),
-            SourceLocation::Literal(bytes) => (Kind::UAPI16_SOURCE_LITERAL, bytes.as_ptr().cast(), bytes.len()),
+            SourceLocation::File(_) | SourceLocation::NoFile => (Kind::UAPI16_SOURCE_KIND_FILE, ptr::null(), 0),
+            SourceLocation::Url(_) => (Kind::UAPI16_SOURCE_KIND_URL, ptr::null(), 0),
+            SourceLocation::Literal(bytes) => (Kind::UAPI16_SOURCE_KIND_LITERAL, bytes.as_ptr().cast(), bytes.len()),
         };
         // The root's own name is the directory of the manifest, which is no
         // file, so the source has none.
@@ -4270,9 +4276,9 @@ impl uapi16_file_object {
             (plan.data_sha256.is_some(), Has::UAPI16_SOURCE_HAS_DATA_SHA256),
         ];
         let flags = [
-            (source.is_implied(), uapi16_source_flag_t::UAPI16_SOURCE_IMPLIED),
-            (plan.range, uapi16_source_flag_t::UAPI16_SOURCE_RANGE),
-            (plan.cut, uapi16_source_flag_t::UAPI16_SOURCE_CUT),
+            (source.is_implied(), uapi16_source_flag_t::UAPI16_SOURCE_FLAG_IMPLIED),
+            (plan.range, uapi16_source_flag_t::UAPI16_SOURCE_FLAG_RANGE),
+            (plan.cut, uapi16_source_flag_t::UAPI16_SOURCE_FLAG_CUT),
         ];
         let has = has.into_iter().filter(|&(there, _)| there);
         let flags = flags.into_iter().filter(|&(set, _)| set);
@@ -4281,10 +4287,10 @@ impl uapi16_file_object {
             index: source.index(),
             kind: kind as SourceKindNumber,
             flags: flags.fold(0, |flags, (_, flag)| flags | flag as u64),
-            refused: uapi16_refused_t::of(source.refused_by(&plan)) as RefusedNumber,
+            refused: uapi16_refused_t::of(source.refused_with(&plan)) as RefusedNumber,
             file: c_str(texts.and_then(|texts| texts.file.as_ref())),
             url: c_str(texts.and_then(|texts| texts.url.as_ref())),
-            http_headers: source.http_headers().len(),
+            n_http_headers: source.http_headers().len(),
             literal,
             literal_size,
             encoding: c_str(texts.and_then(|texts| texts.encoding.as_ref())),
@@ -4320,17 +4326,17 @@ impl uapi16_file_object {
     }
 
     /// What uapi16_file_object_source_http_header() stores: header field
-    /// number `header` of the URL of source number `index`.
-    fn source_http_header(&self, index: usize, header: usize) -> Result<uapi16_http_header_t, uapi16_error> {
+    /// number `index` of the URL of source number `source_index`.
+    fn source_http_header(&self, source_index: usize, index: usize) -> Result<uapi16_http_header_t, uapi16_error> {
         // What a call is given comes first, then the process, and the
         // strings are made after both.
-        let source = self.object.source(index, Accept::NONE);
-        if source.is_none_or(|source| header >= source.http_headers().len()) {
+        let source = self.file.source(source_index, Accept::NONE);
+        if source.is_none_or(|source| index >= source.http_headers().len()) {
             return Err(uapi16_error::misuse());
         }
         self.process.check()?;
-        let texts = self.source_texts().get(index);
-        let field = texts.and_then(|texts| texts.http_headers.get(header));
+        let texts = self.source_texts().get(source_index);
+        let field = texts.and_then(|texts| texts.http_headers.get(index));
         let (name, value) = field.ok_or_else(uapi16_error::misuse)?;
         Ok(uapi16_http_header_t {
             name: name.as_ptr(),
@@ -4339,7 +4345,7 @@ impl uapi16_file_object {
     }
 
     /// What uapi16_file_object_contents() does.
-    fn contents_count(&self) -> Result<usize, uapi16_error> {
+    fn contents(&self) -> Result<usize, uapi16_error> {
         Ok(self.file()?.contents().len())
     }
 
@@ -4347,7 +4353,7 @@ impl uapi16_file_object {
     /// object number `index`.
     fn contents_object(&self, index: usize) -> Result<uapi16_contents_object, uapi16_error> {
         // What a call is given comes first, then the process.
-        let contents = self.object.contents().get(index).ok_or_else(uapi16_error::misuse)?;
+        let contents = self.file.contents().get(index).ok_or_else(uapi16_error::misuse)?;
         self.process.check()?;
         Ok(uapi16_contents_object::of(contents.clone()))
     }
@@ -4355,7 +4361,7 @@ impl uapi16_file_object {
     /// What uapi16_file_object_set_fs_label() does: NULL takes the label
     /// away.
     fn set_fs_label(&mut self, label: Text<'_>) -> Result<(), uapi16_error> {
-        let label = label.optional().map(uapi16_file_object::text).transpose()?;
+        let label = label.optional().map(text_in).transpose()?;
         self.file_system_mut()?.set_label(label);
         self.texts.fs_label.reset();
         Ok(())
@@ -4371,7 +4377,7 @@ impl uapi16_file_object {
     /// none of them first, which is no partition either, see
     /// FileObject::gpt().
     fn change_gpt(&mut self, change: impl FnOnce(&mut GptPartition)) -> Result<(), uapi16_error> {
-        change(self.file_mut()?.gpt_or_default());
+        change(self.file_mut()?.gpt_or_insert_default());
         Ok(())
     }
 
@@ -4390,7 +4396,7 @@ impl uapi16_file_object {
     /// What uapi16_file_object_set_gpt_label() does: NULL takes the label
     /// away.
     fn set_gpt_label(&mut self, label: Text<'_>) -> Result<(), uapi16_error> {
-        let label = label.optional().map(uapi16_file_object::text).transpose()?;
+        let label = label.optional().map(text_in).transpose()?;
         self.change_gpt(|gpt| gpt.set_label(label))?;
         self.texts.gpt_label.reset();
         Ok(())
@@ -4487,7 +4493,7 @@ impl uapi16_file_object {
     /// What uapi16_file_object_add_feature() does with the feature with the
     /// number `feature`.
     fn add_feature(&mut self, feature: FeatureNumber) -> Result<(), uapi16_error> {
-        let feature = uapi16_feature_t::taken(feature)?;
+        let feature = uapi16_feature_t::added(feature)?;
         self.set_features(self.recorded_features() | feature)
     }
 
@@ -4495,14 +4501,14 @@ impl uapi16_file_object {
     /// the number `feature`. One that this library doesn't have is off
     /// anyway.
     fn remove_feature(&mut self, feature: FeatureNumber) -> Result<(), uapi16_error> {
-        let feature = uapi16_feature_t::dropped(feature)?;
+        let feature = uapi16_feature_t::removed(feature)?;
         let kept = self.recorded_features().without(feature.unwrap_or(Features::NONE));
         self.set_features(kept)
     }
 
     /// What uapi16_file_object_set_order() does.
     fn set_order(&mut self, order: OrderNumber) -> Result<(), uapi16_error> {
-        let order = Order::of_number(order)?;
+        let order = uapi16_order_t::rust_of(order)?;
         self.process.check()?;
         self.order = order;
         Ok(())
@@ -4512,27 +4518,27 @@ impl uapi16_file_object {
     fn order(&self) -> Result<uapi16_order_t, uapi16_error> {
         self.process.check()?;
         let order = self.order.ok_or_else(uapi16_error::absent)?;
-        Ok(Order::number(Some(order)))
+        Ok(uapi16_order_t::of(Some(order)))
     }
 
     /// Changes when the object may be used with `change`, in the process
     /// that made it. The root keeps its window where any other object
     /// does.
-    fn change_validity(&mut self, change: impl FnOnce(&mut ValidityWindow)) -> Result<(), uapi16_error> {
-        change(self.file_mut()?.validity_mut());
+    fn change_validity_window(&mut self, change: impl FnOnce(&mut ValidityWindow)) -> Result<(), uapi16_error> {
+        change(self.file_mut()?.validity_window_mut());
         Ok(())
     }
 
     /// When the object may be used, as its own fields say, in the process
     /// that made it. What it inherits is not in them.
-    fn validity(&self) -> Result<ValidityWindow, uapi16_error> {
-        Ok(self.file()?.validity())
+    fn validity_window(&self) -> Result<ValidityWindow, uapi16_error> {
+        Ok(self.file()?.validity_window())
     }
 
     /// What uapi16_file_object_set_validity() does.
     fn set_validity(&mut self, validity: ValidityNumber) -> Result<(), uapi16_error> {
-        let state = uapi16_validity_t::rust_of(validity)?;
-        self.change_validity(|window| window.set_state(state))
+        let validity = uapi16_validity_t::rust_of(validity)?;
+        self.change_validity_window(|window| window.set_validity(validity))
     }
 
     /// What uapi16_file_object_has_stated_feature() answers for: the
@@ -4546,8 +4552,8 @@ impl uapi16_file_object {
     /// states no feature of one, and no root is asked: that is every file
     /// object of a manifest but one.
     fn stated_features(&self) -> Features {
-        if self.only_the_root_has().is_none() {
-            return self.object.stated_features();
+        if self.root_only_field().is_none() {
+            return self.file.stated_features();
         }
         let mut root = RootObject::default();
         let identity = root.file_system_mut();
@@ -4557,7 +4563,7 @@ impl uapi16_file_object {
         identity.set_label(stated_label.map(|_| String::new()));
         identity.set_fat_serial(self.file_system.fat_serial());
         root.set_gpt_disk_uuid(self.gpt_disk_uuid);
-        self.object.stated_features() | root.stated_features()
+        self.file.stated_features() | root.stated_features()
     }
 
     /// What uapi16_file_object_retain_features() does. What only the root
@@ -4566,15 +4572,15 @@ impl uapi16_file_object {
     /// the object handed out stays where it is as long as its field does.
     fn retain_features(&mut self, features: Features) -> Result<(), uapi16_error> {
         self.process.check()?;
-        let had_contents = self.object.contents().len();
-        self.object.retain_features(features);
+        let had_contents = self.file.contents().len();
+        self.file.retain_features(features);
         let mut root = RootObject::default();
         *root.file_system_mut() = mem::take(&mut self.file_system);
         root.set_gpt_disk_uuid(self.gpt_disk_uuid);
         root.retain_features(features);
         self.file_system = mem::take(root.file_system_mut());
         self.gpt_disk_uuid = root.gpt_disk_uuid();
-        let inode = self.object.inode();
+        let inode = self.file.inode();
         if inode.user_name().is_none() {
             self.texts.user_name.reset();
         }
@@ -4590,30 +4596,30 @@ impl uapi16_file_object {
         if self.file_system.label().is_none() {
             self.texts.fs_label.reset();
         }
-        if self.object.gpt().and_then(GptPartition::label).is_none() {
+        if self.file.gpt().and_then(GptPartition::label).is_none() {
             self.texts.gpt_label.reset();
         }
         // The target of a symbolic link goes without its feature, and the
         // strings of its source with it.
-        if self.object.contents().len() != had_contents {
+        if self.file.contents().len() != had_contents {
             self.texts.sources.reset();
         }
         Ok(())
     }
 
-    /// What uapi16_file_object_check_validity() does. The validity of the
+    /// What uapi16_file_object_check_validity() does. The window of the
     /// root is that of its manifest, which a root file object checks. It
-    /// gets the validity and nothing else, so the check copies none of the
+    /// gets the window and nothing else, so the check copies none of the
     /// object's fields.
     fn check_validity(&self, now_usec: u64) -> Result<(), uapi16_error> {
         self.process.check()?;
         if self.is_root() {
             let mut root = RootObject::default();
-            root.set_validity(self.object.validity());
+            root.set_validity_window(self.file.validity_window());
             let checked = root.check_validity(now_usec);
-            checked.map_err(|e| uapi16_error::from(e).about(Name::ROOT))?;
+            checked.map_err(|e| uapi16_error::from(e).named(Name::ROOT))?;
         } else {
-            self.object.check_validity(now_usec)?;
+            self.file.check_validity(now_usec)?;
         }
         Ok(())
     }
@@ -4687,10 +4693,10 @@ impl uapi16_contents_object {
         Ok(&self.contents)
     }
 
-    /// Makes `source` the place the object names, in place of the one it
+    /// Makes `location` the place the object names, in place of the one it
     /// named. The strings of that one go with it.
-    fn set_source(&mut self, source: ContentsSource) -> Result<(), uapi16_error> {
-        self.contents_mut()?.set_source(source);
+    fn set_location(&mut self, location: ContentsLocation) -> Result<(), uapi16_error> {
+        self.contents_mut()?.set_location(location);
         self.texts.file.reset();
         self.texts.url.reset();
         Ok(())
@@ -4701,10 +4707,10 @@ impl uapi16_contents_object {
     /// manifest.
     fn set_file(&mut self, file: Text<'_>) -> Result<(), uapi16_error> {
         let Some(file) = file.optional() else {
-            return self.set_source(ContentsSource::Implied);
+            return self.set_location(ContentsLocation::Implied);
         };
-        let file = FilePath::of_text(file)?;
-        self.set_source(ContentsSource::File(file.to_owned()))
+        let file = FilePath::from_text(file)?;
+        self.set_location(ContentsLocation::File(file.to_owned()))
     }
 
     /// What uapi16_contents_object_file() stores.
@@ -4716,10 +4722,10 @@ impl uapi16_contents_object {
     /// away, and names no place, as it does for a file.
     fn set_url(&mut self, url: Text<'_>) -> Result<(), uapi16_error> {
         let Some(url) = url.optional() else {
-            return self.set_source(ContentsSource::Implied);
+            return self.set_location(ContentsLocation::Implied);
         };
-        let url = uapi16_file_object::text(url)?;
-        self.set_source(ContentsSource::Url(url))
+        let url = text_in(url)?;
+        self.set_location(ContentsLocation::Url(url))
     }
 
     /// What uapi16_contents_object_url() stores.
@@ -4731,10 +4737,10 @@ impl uapi16_contents_object {
     /// the literal away, and names no place, as it does for a file.
     fn set_literal(&mut self, data: Option<Bytes<'_>>) -> Result<(), uapi16_error> {
         let Some(data) = data else {
-            return self.set_source(ContentsSource::Implied);
+            return self.set_location(ContentsLocation::Implied);
         };
         let data = data.get()?.to_vec();
-        self.set_source(ContentsSource::Literal(data))
+        self.set_location(ContentsLocation::Literal(data))
     }
 
     /// What uapi16_contents_object_literal() stores.
@@ -4745,7 +4751,7 @@ impl uapi16_contents_object {
     /// What uapi16_contents_object_set_encoding() does: NULL takes the
     /// encoding away.
     fn set_encoding(&mut self, encoding: Text<'_>) -> Result<(), uapi16_error> {
-        let encoding = encoding.optional().map(uapi16_file_object::text).transpose()?;
+        let encoding = encoding.optional().map(text_in).transpose()?;
         self.contents_mut()?.set_encoding(encoding);
         self.texts.encoding.reset();
         Ok(())
@@ -4780,7 +4786,7 @@ impl uapi16_contents_object {
     /// only after both, into the copy the object keeps: a call that fails
     /// leaves no copy of it behind.
     fn add_http_header(&mut self, name: Text<'_>, value: Text<'_>) -> Result<(), uapi16_error> {
-        let name = uapi16_file_object::text(name)?;
+        let name = text_in(name)?;
         let value = value.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
         let contents = self.contents_mut()?;
         contents.add_http_header(name, value.to_owned());
@@ -4819,39 +4825,40 @@ impl uapi16_contents_object {
 }
 
 /// A signature object: a signature over the manifest up to the first
-/// signature object. Made by uapi16_signature_new() and by
-/// uapi16_reader_next_signature(), and freed by uapi16_signature_free().
+/// signature object. Made by uapi16_signature_object_new() and by
+/// uapi16_reader_next_signature(), and freed by
+/// uapi16_signature_object_free().
 ///
 /// A manifest can carry several. The library reads and writes them, and
 /// neither makes nor verifies a signature: that takes an OpenPGP or an X.509
 /// implementation.
 #[derive(Debug)]
-struct uapi16_signature {
+struct uapi16_signature_object {
     signature: SignatureObject,
     /// The mechanism as C takes it, from when a caller first asks for it.
     mechanism: OnceBox<Option<CString>>,
     process: Process,
 }
 
-impl Object for uapi16_signature {}
+impl Object for uapi16_signature_object {}
 
-impl uapi16_signature {
+impl uapi16_signature_object {
     /// The object of this process for the signature object `signature`.
-    fn of(signature: SignatureObject) -> uapi16_signature {
-        uapi16_signature {
+    fn of(signature: SignatureObject) -> uapi16_signature_object {
+        uapi16_signature_object {
             signature,
             mechanism: OnceBox::new(),
             process: Process::current(),
         }
     }
 
-    /// What uapi16_signature_new() does.
-    fn new(mechanism: Text<'_>) -> Result<uapi16_signature, uapi16_error> {
+    /// What uapi16_signature_object_new() does.
+    fn new(mechanism: Text<'_>) -> Result<uapi16_signature_object, uapi16_error> {
         let mechanism = mechanism.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
-        Ok(uapi16_signature::of(SignatureObject::new(mechanism)))
+        Ok(uapi16_signature_object::of(SignatureObject::new(mechanism)))
     }
 
-    /// What uapi16_signature_mechanism() stores.
+    /// What uapi16_signature_object_mechanism() stores.
     fn mechanism(&self) -> Result<*const c_char, uapi16_error> {
         Texts::stored(&self.mechanism, Some(self.signature()?.mechanism()))
     }
@@ -4893,10 +4900,10 @@ impl uapi16_signature {
 /// the root, then the file objects. It returns UAPI16_READ_END once it has
 /// read and checked the trailer: then the manifest is complete. Where
 /// signature objects follow the file objects, it returns
-/// UAPI16_READ_SIGNATURES first. A caller that wants them reads them with
-/// uapi16_reader_next_signature() then. A caller that does not goes on with
-/// uapi16_reader_next(), which passes over them. The signature objects are
-/// checked and not verified.
+/// UAPI16_READ_SIGNATURES_BEGIN first. A caller that wants them reads them
+/// with uapi16_reader_next_signature() then. A caller that does not goes on
+/// with uapi16_reader_next(), which passes over them. The signature objects
+/// are checked and not verified.
 ///
 /// The reader hands the signed part of the manifest to the callback of its
 /// caller as it reads it, see uapi16_reader_open().
@@ -4908,7 +4915,7 @@ impl uapi16_signature {
 #[derive(Debug)]
 struct uapi16_reader {
     /// The reader, of what the reader was opened on, with the callback of
-    /// the caller as its tap.
+    /// the caller as its tee.
     reader: Reader<Input, SignedPartFn>,
     /// The root of the manifest as the file object that
     /// uapi16_reader_root() hands out, once uapi16_reader_next() read it,
@@ -5037,7 +5044,7 @@ impl uapi16_reader {
     }
 
     /// What uapi16_reader_new() does: a reader that its caller feeds.
-    fn fed(callback: SignedPartFn) -> uapi16_reader {
+    fn new(callback: SignedPartFn) -> uapi16_reader {
         uapi16_reader::of(Input::Fed(Fed::default()), callback)
     }
 
@@ -5074,7 +5081,7 @@ impl uapi16_reader {
         // A fed reader has what it reads fed to it, and needs no buffer.
         let reader = match input {
             Input::Fed(_) => Reader::unbuffered(input, callback),
-            Input::Lent(_) | Input::Memory(_) => Reader::open_with_tap(input, callback),
+            Input::Lent(_) | Input::Memory(_) => Reader::open_with_tee(input, callback),
         };
         uapi16_reader {
             reader,
@@ -5090,7 +5097,7 @@ impl uapi16_reader {
     /// crate, which says so. The one that does not is that of a descriptor
     /// that does not block and has nothing right now: the reader lost
     /// nothing then, and reads on with the next call.
-    fn pull(&mut self) -> Result<Option<Record>, Unread> {
+    fn pull(&mut self) -> Result<Option<ReadObject>, Unread> {
         match self.reader.next() {
             Some(Ok(object)) => Ok(Some(object)),
             None => {
@@ -5120,7 +5127,7 @@ impl uapi16_reader {
                 Stage::End => return Ok(uapi16_read_t::UAPI16_READ_END),
                 // An error of the record of the root is about the root.
                 Stage::Root => match self.pull().map_err(Unread::of_root_record)? {
-                    Some(Record::Root(root)) => {
+                    Some(ReadObject::Root(root)) => {
                         self.root = uapi16_file_object::of_root(&root);
                         self.has_root = true;
                         self.stage = Stage::Files;
@@ -5129,13 +5136,13 @@ impl uapi16_reader {
                     other => unreachable!("a reader returns the root first, not {:?}", other),
                 },
                 Stage::Files => match self.pull()? {
-                    Some(Record::File(object)) => {
+                    Some(ReadObject::File(object)) => {
                         kept.store(uapi16_file_object::of_file(*object));
                         return Ok(uapi16_read_t::UAPI16_READ_FILE);
                     }
-                    Some(Record::Signature(signature)) => {
+                    Some(ReadObject::Signature(signature)) => {
                         self.stage = Stage::Signatures(Some(signature));
-                        return Ok(uapi16_read_t::UAPI16_READ_SIGNATURES);
+                        return Ok(uapi16_read_t::UAPI16_READ_SIGNATURES_BEGIN);
                     }
                     Some(other) => unreachable!("a reader returns the root once, not {:?}", other),
                     None => {}
@@ -5156,7 +5163,7 @@ impl uapi16_reader {
     /// uapi16_reader_next() does. It is not a valid call while file objects
     /// come. At the end of a manifest it says so, also for a manifest that
     /// has no signature objects.
-    fn next_signature(&mut self, kept: Refill<'_, uapi16_signature>) -> Result<uapi16_read_t, Unread> {
+    fn next_signature(&mut self, kept: Refill<'_, uapi16_signature_object>) -> Result<uapi16_read_t, Unread> {
         self.process.check()?;
         kept.object().map_or(Ok(()), |signature| signature.process.check())?;
         loop {
@@ -5169,7 +5176,7 @@ impl uapi16_reader {
             let signature = match signature {
                 Some(signature) => Some(signature),
                 None => match self.pull()? {
-                    Some(Record::Signature(signature)) => Some(signature),
+                    Some(ReadObject::Signature(signature)) => Some(signature),
                     // The reader refuses a file object after a signature
                     // object, and returns the root once, so neither comes
                     // here.
@@ -5177,7 +5184,7 @@ impl uapi16_reader {
                 },
             };
             if let Some(signature) = signature {
-                kept.store(uapi16_signature::of(signature));
+                kept.store(uapi16_signature_object::of(signature));
                 return Ok(uapi16_read_t::UAPI16_READ_SIGNATURE);
             }
         }
@@ -5233,7 +5240,7 @@ impl From<uapi16_error> for Unread {
 #[derive(Debug)]
 struct uapi16_writer {
     /// The writer, of the descriptor the caller lent to
-    /// uapi16_writer_begin(), with the callback of the caller as its tap,
+    /// uapi16_writer_begin(), with the callback of the caller as its tee,
     /// until uapi16_writer_finish() takes it, and what that came to after
     /// that.
     writer: Finishing<Writer<Lent<File>, SignedPartFn>, ()>,
@@ -5266,9 +5273,9 @@ impl uapi16_writer {
         root.map_or(Ok(()), |root| root.process.check())?;
         // A root that is refused here would have been the first record, as
         // one that the writer refuses.
-        let root = root.map_or_else(|| Ok(RootObject::default()), uapi16_file_object::as_root);
+        let root = root.map_or_else(|| Ok(RootObject::default()), uapi16_file_object::to_root);
         let root = root.map_err(|e| e.in_record(ROOT_RECORD))?;
-        let writer = Writer::begin_with_tap(out, &root, callback).map_err(|e| uapi16_error::from(e).of_root())?;
+        let writer = Writer::begin_with_tee(out, &root, callback).map_err(|e| uapi16_error::from(e).of_root())?;
         Ok(uapi16_writer {
             writer: Finishing::Open(writer),
             process: Process::current(),
@@ -5295,29 +5302,29 @@ impl uapi16_writer {
 
     /// The writer, unless it is finished: one that is takes nothing more.
     fn writer(&mut self) -> Result<&mut Writer<Lent<File>, SignedPartFn>, uapi16_error> {
-        self.writer.open()
+        self.writer.working()
     }
 
-    /// What uapi16_writer_file() does. The object is one of this process
+    /// What uapi16_writer_write_file() does. The object is one of this process
     /// as well, as every object a call is given. An object that is refused
     /// here is refused as the record it would have been, as one that the
     /// writer refuses.
-    fn file(&mut self, object: &uapi16_file_object) -> Result<(), uapi16_error> {
+    fn write_file(&mut self, object: &uapi16_file_object) -> Result<(), uapi16_error> {
         self.process.check()?;
         object.process.check()?;
         let writer = self.writer()?;
-        let file = object.as_file(writer.next_record())?;
-        let written = writer.file(file);
+        let file = object.as_file(writer.next_record_number())?;
+        let written = writer.write_file(file);
         let ended = writer.has_failed();
         self.written(written, ended)
     }
 
-    /// What uapi16_writer_signature() does.
-    fn signature(&mut self, signature: &uapi16_signature) -> Result<(), uapi16_error> {
+    /// What uapi16_writer_write_signature() does.
+    fn write_signature(&mut self, signature: &uapi16_signature_object) -> Result<(), uapi16_error> {
         self.process.check()?;
         signature.process.check()?;
         let writer = self.writer()?;
-        let written = writer.signature(&signature.signature);
+        let written = writer.write_signature(&signature.signature);
         let ended = writer.has_failed();
         self.written(written, ended)
     }
@@ -5352,22 +5359,22 @@ impl uapi16_writer {
 }
 
 /// Computes the SHA-256 hash of data that comes in pieces, such as the data
-/// of a file while it is copied into an image. Made by uapi16_sha256_new(),
-/// and freed by uapi16_sha256_free().
+/// of a file while it is copied into an image. Made by
+/// uapi16_sha256_context_new(), and freed by uapi16_sha256_context_free().
 #[derive(Debug)]
-struct uapi16_sha256 {
-    /// The computation, until uapi16_sha256_finish() takes it, and the
+struct uapi16_sha256_context {
+    /// The computation, until uapi16_sha256_context_finish() takes it, and the
     /// hash of all the data after that.
     context: Finishing<Sha256Context, [u8; Sha256::SIZE]>,
     process: Process,
 }
 
-impl Object for uapi16_sha256 {}
+impl Object for uapi16_sha256_context {}
 
-impl uapi16_sha256 {
+impl uapi16_sha256_context {
     /// A computation of this process that has taken no data yet.
-    fn new() -> uapi16_sha256 {
-        uapi16_sha256 {
+    fn new() -> uapi16_sha256_context {
+        uapi16_sha256_context {
             context: Finishing::Open(Sha256Context::new()),
             process: Process::current(),
         }
@@ -5377,27 +5384,27 @@ impl uapi16_sha256 {
     /// one that is takes nothing more.
     fn context(&mut self) -> Result<&mut Sha256Context, uapi16_error> {
         self.process.check()?;
-        self.context.open()
+        self.context.working()
     }
 
-    /// What uapi16_sha256_update() does.
+    /// What uapi16_sha256_context_update() does.
     fn update(&mut self, data: Bytes<'_>) -> Result<(), uapi16_error> {
         let data = data.get()?;
         self.context()?.update(data);
         Ok(())
     }
 
-    /// What uapi16_sha256_update_zeros() does.
+    /// What uapi16_sha256_context_update_zeros() does.
     fn update_zeros(&mut self, size: u64) -> Result<(), uapi16_error> {
         self.context()?.update_zeros(size);
         Ok(())
     }
 
-    /// What uapi16_sha256_finish() does: the hash of all the data, also
-    /// for a finish that comes again.
+    /// What uapi16_sha256_context_finish() does: the hash of all the data,
+    /// also for a finish that comes again.
     fn finish(&mut self) -> Result<[u8; Sha256::SIZE], uapi16_error> {
         self.process.check()?;
-        self.context.finish(|context| Ok(context.finalize().into()))
+        self.context.finish(|context| Ok(context.finish().into()))
     }
 }
 
@@ -5528,7 +5535,7 @@ unsafe extern "C" fn uapi16_manifest_options_free(
 /// uapi16_manifest_writer_finish() gives it its name, with the whole
 /// manifest in it. Until then nothing has the name, and a writer that is
 /// freed instead leaves nothing behind. The file holds the signed part from
-/// uapi16_manifest_writer_end_signed_part() on, see there.
+/// uapi16_manifest_writer_finish_signed_part() on, see there.
 ///
 /// The writer borrows `dir_fd` until it is freed: the caller keeps it open
 /// until then, and closes it itself.
@@ -5598,8 +5605,8 @@ unsafe extern "C" fn uapi16_manifest_writer_create_at(
 /// Makes a writer for a manifest that is written to the descriptor `fd`, and
 /// stores it in `ret_writer`. Nothing is written before
 /// uapi16_manifest_writer_finish(), or before
-/// uapi16_manifest_writer_end_signed_part(), which writes the signed part, and
-/// what that wrote stays on `fd` whatever comes after. The manifest is
+/// uapi16_manifest_writer_finish_signed_part(), which writes the signed part,
+/// and what that wrote stays on `fd` whatever comes after. The manifest is
 /// complete once uapi16_manifest_writer_finish() returns 0. The writer borrows
 /// `fd` until it is freed: the caller keeps it open until then, and closes it
 /// itself.
@@ -5698,8 +5705,8 @@ unsafe extern "C" fn uapi16_manifest_writer_add_object(
 /// one, after a `top_fd` that is negative fails with -EBADF.
 /// uapi16_manifest_writer_add_object() may come before and after, and a
 /// writer takes one walk: a second one fails with -EINVAL, as does one after
-/// uapi16_manifest_writer_end_signed_part(). The writer reads `top_fd` during
-/// the call only.
+/// uapi16_manifest_writer_finish_signed_part(). The writer reads `top_fd`
+/// during the call only.
 ///
 /// Symbolic links are recorded and never followed. Mount points are not
 /// crossed unless UAPI16_ADD_CROSS_MOUNTS is given: one that is a
@@ -5718,7 +5725,7 @@ unsafe extern "C" fn uapi16_manifest_writer_add_object(
 /// Where the features record UAPI16_FEATURE_FLAG_HIDDEN,
 /// UAPI16_FEATURE_FLAG_SYSTEM or UAPI16_FEATURE_FLAG_ARCHIVE, a tree on a
 /// file system without DOS attributes fails before anything is read, unless
-/// `flags` has UAPI16_ADD_AVAILABLE_FEATURES, which drops them.
+/// `flags` has UAPI16_ADD_ONLY_AVAILABLE_FEATURES, which drops them.
 ///
 /// A regular file whose data is hashed, or that is opened for its inode
 /// flags or its DOS attributes, is opened again through its handle: with
@@ -5810,7 +5817,7 @@ unsafe extern "C" fn uapi16_manifest_writer_add_tree(
 /// whatever comes after.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_manifest_writer_end_signed_part(
+unsafe extern "C" fn uapi16_manifest_writer_finish_signed_part(
     writer: *mut uapi16_manifest_writer,
     r#fn: uapi16_signed_part_fn_t,
     userdata: *mut c_void,
@@ -5829,8 +5836,8 @@ unsafe extern "C" fn uapi16_manifest_writer_end_signed_part(
             // SAFETY: by the rules of the caller `fn` is NULL or a callback
             // as uapi16_signed_part_fn_t says, which takes `userdata`
             // during the call.
-            let tap = unsafe { SignedPartFn::new(r#fn, userdata) };
-            writer.end_signed_part(tap)
+            let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
+            writer.finish_signed_part(callback)
         }
         _ => Err(uapi16_error::misuse()),
     };
@@ -5846,12 +5853,12 @@ unsafe extern "C" fn uapi16_manifest_writer_end_signed_part(
 /// is refused is not added. One that is the same as one added before is not
 /// added again. The writer keeps a copy: the caller can change the signature
 /// object, or free it. Fails with -EINVAL before
-/// uapi16_manifest_writer_end_signed_part().
+/// uapi16_manifest_writer_finish_signed_part().
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_writer_add_signature(
     writer: *mut uapi16_manifest_writer,
-    signature: *const uapi16_signature,
+    signature: *const uapi16_signature_object,
     reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
@@ -5870,7 +5877,7 @@ unsafe extern "C" fn uapi16_manifest_writer_add_signature(
 
 /// Writes the manifest, and stores a report of what it lists in `ret_report`,
 /// unless that is NULL: the signed part, where
-/// uapi16_manifest_writer_end_signed_part() did not write it, then the
+/// uapi16_manifest_writer_finish_signed_part() did not write it, then the
 /// signature objects of uapi16_manifest_writer_add_signature() and the
 /// trailer. With uapi16_manifest_writer_create_at() the file gets its name
 /// now, unless something took the name since, which is
@@ -5887,7 +5894,7 @@ unsafe extern "C" fn uapi16_manifest_writer_add_signature(
 /// later finish writes nothing and returns what this one returned, with a
 /// report of its own in `ret_report`. Every later add fails with
 /// UAPI16_ERROR_ENDED, and uapi16_manifest_writer_free() frees it. After
-/// uapi16_manifest_writer_end_signed_part() that failed, this returns its
+/// uapi16_manifest_writer_finish_signed_part() that failed, this returns its
 /// error, and after a walk that failed, UAPI16_ERROR_ENDED.
 #[no_mangle]
 #[must_use]
@@ -5913,7 +5920,7 @@ unsafe extern "C" fn uapi16_manifest_writer_finish(
 }
 
 /// Frees a writer. One that was not finished writes nothing more and leaves
-/// no file behind. What uapi16_manifest_writer_end_signed_part() wrote to
+/// no file behind. What uapi16_manifest_writer_finish_signed_part() wrote to
 /// the descriptor of uapi16_manifest_writer_open() stays there, and is no
 /// manifest: it has no trailer. NULL is fine. Returns NULL. The descriptor
 /// of the caller stays open.
@@ -6004,7 +6011,7 @@ unsafe extern "C" fn uapi16_manifest_report_entries_omitted(
 /// UAPI16_ADD_GRACEFUL may not read, and a UUID or a volume serial number of
 /// a file system that the kernel doesn't tell, see UAPI16_FEATURE_FS_UUID.
 /// One that the file system doesn't have is not counted, and neither is a
-/// field of a feature that UAPI16_ADD_AVAILABLE_FEATURES dropped.
+/// field of a feature that UAPI16_ADD_ONLY_AVAILABLE_FEATURES dropped.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_report_fields_omitted(
@@ -6018,7 +6025,7 @@ unsafe extern "C" fn uapi16_manifest_report_fields_omitted(
 }
 
 /// Whether the feature `feature` was asked for and
-/// UAPI16_ADD_AVAILABLE_FEATURES dropped it from the manifest, as a file
+/// UAPI16_ADD_ONLY_AVAILABLE_FEATURES dropped it from the manifest, as a file
 /// system of the walk can't provide it. The manifest does not declare it then,
 /// and no file object has its fields. false without the flag, for a feature
 /// this library doesn't have, for UAPI16_FEATURE_NONE and for NULL.
@@ -6069,7 +6076,7 @@ unsafe extern "C" fn uapi16_manifest_report_free(report: *mut uapi16_manifest_re
 /// what the piece belongs to, a record or what is between records, and
 /// never anything past the signed part. The pieces are in a buffer of the
 /// reader, never in memory of the caller. Once uapi16_reader_next() returned
-/// UAPI16_READ_SIGNATURES or UAPI16_READ_END, `fn` has had all of the
+/// UAPI16_READ_SIGNATURES_BEGIN or UAPI16_READ_END, `fn` has had all of the
 /// signed part.
 ///
 /// `fn` runs inside uapi16_reader_next(), on the thread that calls it, and
@@ -6081,7 +6088,7 @@ unsafe extern "C" fn uapi16_manifest_report_free(report: *mut uapi16_manifest_re
 /// nothing was lost, and a number below -4095 become -EIO, and the error
 /// says what `fn` returned. So `userdata` lives until the reader is freed
 /// or ended. `fn` may use the library on other objects, such as
-/// uapi16_sha256_update() on its hash, but not on the reader, its free
+/// uapi16_sha256_context_update() on its hash, but not on the reader, its free
 /// function included, nor on anything the reader owns, such as the root
 /// that uapi16_reader_root() returns, and it does not touch `*ret_object`
 /// of the uapi16_reader_next() that runs it, as the rules at the top say.
@@ -6091,9 +6098,9 @@ unsafe extern "C" fn uapi16_manifest_report_free(report: *mut uapi16_manifest_re
 /// Nothing the reader hands out is checked against a signature. What the
 /// objects say counts once a signature checked out over what `fn` got and
 /// uapi16_reader_next() returned UAPI16_READ_END: the reader can still
-/// refuse the manifest after UAPI16_READ_SIGNATURES, such as for a trailer
-/// that is none. A manifest that comes to UAPI16_READ_END without
-/// UAPI16_READ_SIGNATURES is not signed.
+/// refuse the manifest after UAPI16_READ_SIGNATURES_BEGIN, such as for a
+/// trailer that is none. A manifest that comes to UAPI16_READ_END without
+/// UAPI16_READ_SIGNATURES_BEGIN is not signed.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_reader_open(
@@ -6199,7 +6206,7 @@ unsafe extern "C" fn uapi16_reader_new(
     let made = if ret_reader.is_null() {
         Err(uapi16_error::misuse())
     } else {
-        Ok(uapi16_reader::fed(callback))
+        Ok(uapi16_reader::new(callback))
     };
     // SAFETY: by the rules of the caller `ret_reader` is NULL or valid for the
     // write of a pointer.
@@ -6296,7 +6303,7 @@ unsafe extern "C" fn uapi16_reader_root(
 /// - UAPI16_READ_ROOT: the root was read and checked. This comes first,
 ///   once, and uapi16_reader_root() has the root from now on.
 /// - UAPI16_READ_FILE: one file object, which is in `*ret_object`.
-/// - UAPI16_READ_SIGNATURES: the file objects have ended, and signature
+/// - UAPI16_READ_SIGNATURES_BEGIN: the file objects have ended, and signature
 ///   objects follow. The next call passes over them, and checks them.
 /// - UAPI16_READ_END: the trailer was read and checked, and the manifest is
 ///   complete. Every later call returns this again.
@@ -6363,15 +6370,16 @@ unsafe extern "C" fn uapi16_reader_next(
 ///   uapi16_reader_next().
 ///
 /// The signature objects come after the file objects: a call before
-/// uapi16_reader_next() returned UAPI16_READ_SIGNATURES or UAPI16_READ_END
-/// fails with -EINVAL. `ret_signature` points to NULL or to a signature object
-/// of the caller, and is used as uapi16_reader_next() uses its
-/// `ret_signature`. The object is freed with uapi16_signature_free().
+/// uapi16_reader_next() returned UAPI16_READ_SIGNATURES_BEGIN or
+/// UAPI16_READ_END fails with -EINVAL. `ret_signature` points to NULL or to a
+/// signature object of the caller, and is used as uapi16_reader_next() uses
+/// its `ret_signature`. The object is freed with
+/// uapi16_signature_object_free().
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_reader_next_signature(
     reader: *mut uapi16_reader,
-    ret_signature: *mut *mut uapi16_signature,
+    ret_signature: *mut *mut uapi16_signature_object,
     reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
@@ -6413,11 +6421,11 @@ unsafe extern "C" fn uapi16_reader_free(reader: *mut uapi16_reader) -> *mut uapi
 ///
 /// Unless `fn` is NULL, the writer hands what it writes of the signed part
 /// to `fn` with `userdata`: the record of the root, which this call writes,
-/// and the record of each file object, which uapi16_writer_file() writes.
-/// `fn` gets each record once it went out, whole, and no signature object
-/// and no trailer, which are no part of the signed part. So `fn` has all of
-/// the signed part before the first uapi16_writer_signature(): a signer
-/// finishes its digest then, and passes the signature it made to that
+/// and the record of each file object, which uapi16_writer_write_file()
+/// writes. `fn` gets each record once it went out, whole, and no signature
+/// object and no trailer, which are no part of the signed part. So `fn` has
+/// all of the signed part before the first uapi16_writer_write_signature(): a
+/// signer finishes its digest then, and passes the signature it made to that
 /// call. `fn` returns and has `userdata` live as uapi16_reader_open()
 /// says, here until the writer is freed or ended. It may use the library
 /// on other objects, but not on the writer, its free function included,
@@ -6471,7 +6479,7 @@ unsafe extern "C" fn uapi16_writer_begin(
 /// `fd`, and once the reader read the trailer, which says that the manifest
 /// is whole, the writer writes the signature objects that the reader read
 /// and the one of the signer, then the trailer. It writes signature objects
-/// and the trailer only: uapi16_writer_file() fails on it as after a
+/// and the trailer only: uapi16_writer_write_file() fails on it as after a
 /// signature object. This call writes nothing. The writer does not know
 /// how many records the signed part has, so its errors name no record. It
 /// borrows `fd` as uapi16_writer_begin() does.
@@ -6511,7 +6519,7 @@ unsafe extern "C" fn uapi16_writer_begin_signatures(
 /// it names is still refused. One that comes again later is not found.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_writer_file(
+unsafe extern "C" fn uapi16_writer_write_file(
     writer: *mut uapi16_writer,
     object: *const uapi16_file_object,
     reterr_error: *mut *mut uapi16_error,
@@ -6524,7 +6532,7 @@ unsafe extern "C" fn uapi16_writer_file(
     // that nothing changes during it.
     let (writer, object) = unsafe { (writer.as_mut(), object.as_ref()) };
     let written = match (writer, object) {
-        (Some(writer), Some(object)) if reterr_error.is_clear() => writer.file(object),
+        (Some(writer), Some(object)) if reterr_error.is_clear() => writer.write_file(object),
         _ => Err(uapi16_error::misuse()),
     };
     reterr_error.returned(written)
@@ -6536,9 +6544,9 @@ unsafe extern "C" fn uapi16_writer_file(
 /// writer wrote to its descriptor before the first call of this.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_writer_signature(
+unsafe extern "C" fn uapi16_writer_write_signature(
     writer: *mut uapi16_writer,
-    signature: *const uapi16_signature,
+    signature: *const uapi16_signature_object,
     reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
@@ -6549,7 +6557,7 @@ unsafe extern "C" fn uapi16_writer_signature(
     // that nothing changes during it.
     let (writer, signature) = unsafe { (writer.as_mut(), signature.as_ref()) };
     let written = match (writer, signature) {
-        (Some(writer), Some(signature)) if reterr_error.is_clear() => writer.signature(signature),
+        (Some(writer), Some(signature)) if reterr_error.is_clear() => writer.write_signature(signature),
         _ => Err(uapi16_error::misuse()),
     };
     reterr_error.returned(written)
@@ -6590,9 +6598,9 @@ unsafe extern "C" fn uapi16_writer_free(writer: *mut uapi16_writer) -> *mut uapi
 /// "openpgp" and "pkcs7".
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_signature_new(
+unsafe extern "C" fn uapi16_signature_object_new(
     mechanism: *const c_char,
-    ret_signature: *mut *mut uapi16_signature,
+    ret_signature: *mut *mut uapi16_signature_object,
 ) -> c_int {
     // SAFETY: by the rules of the caller `mechanism` is NULL or a string
     // that does not change during the call.
@@ -6600,33 +6608,33 @@ unsafe extern "C" fn uapi16_signature_new(
     let made = if ret_signature.is_null() {
         Err(uapi16_error::misuse())
     } else {
-        uapi16_signature::new(mechanism)
+        uapi16_signature_object::new(mechanism)
     };
     // SAFETY: by the rules of the caller `ret_signature` is NULL or valid for
     // the write of a pointer.
-    unsafe { uapi16_signature::returned(made, ret_signature, ErrorPlace::NONE) }
+    unsafe { uapi16_signature_object::returned(made, ret_signature, ErrorPlace::NONE) }
 }
 
 /// Stores how the signature was made in `ret_mechanism`: its mechanism. The
 /// string belongs to the object.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_signature_mechanism(
-    signature: *const uapi16_signature,
+unsafe extern "C" fn uapi16_signature_object_mechanism(
+    signature: *const uapi16_signature_object,
     ret_mechanism: *mut *const c_char,
 ) -> c_int {
     // SAFETY: by the rules of the caller `signature` is NULL or an object that
     // nothing changes during the call, and `ret_mechanism` is NULL or valid
     // for the write of what is stored there.
-    unsafe { uapi16_signature::read(signature, ret_mechanism, uapi16_signature::mechanism) }
+    unsafe { uapi16_signature_object::read(signature, ret_mechanism, uapi16_signature_object::mechanism) }
 }
 
 /// Sets what identifies the key, such as its fingerprint: the `size` bytes
 /// at `key`. A `key` of NULL takes it away.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_signature_set_key(
-    signature: *mut uapi16_signature,
+unsafe extern "C" fn uapi16_signature_object_set_key(
+    signature: *mut uapi16_signature_object,
     key: *const c_void,
     size: usize,
 ) -> c_int {
@@ -6648,8 +6656,8 @@ unsafe extern "C" fn uapi16_signature_set_key(
 /// to the object.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_signature_key(
-    signature: *const uapi16_signature,
+unsafe extern "C" fn uapi16_signature_object_key(
+    signature: *const uapi16_signature_object,
     ret_key: *mut *const c_void,
     ret_size: *mut usize,
 ) -> c_int {
@@ -6657,7 +6665,7 @@ unsafe extern "C" fn uapi16_signature_key(
     // nothing changes during the call, and each of `ret_key` and `ret_size` is
     // NULL or valid for the write of what is stored there.
     unsafe {
-        uapi16_signature::read_bytes(signature, ret_key, ret_size, |signature| {
+        uapi16_signature_object::read_bytes(signature, ret_key, ret_size, |signature| {
             signature.signature()?.key().ok_or_else(uapi16_error::absent)
         })
     }
@@ -6667,8 +6675,8 @@ unsafe extern "C" fn uapi16_signature_key(
 /// away.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_signature_set_data(
-    signature: *mut uapi16_signature,
+unsafe extern "C" fn uapi16_signature_object_set_data(
+    signature: *mut uapi16_signature_object,
     data: *const c_void,
     size: usize,
 ) -> c_int {
@@ -6690,8 +6698,8 @@ unsafe extern "C" fn uapi16_signature_set_data(
 /// object.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_signature_data(
-    signature: *const uapi16_signature,
+unsafe extern "C" fn uapi16_signature_object_data(
+    signature: *const uapi16_signature_object,
     ret_data: *mut *const c_void,
     ret_size: *mut usize,
 ) -> c_int {
@@ -6699,7 +6707,7 @@ unsafe extern "C" fn uapi16_signature_data(
     // nothing changes during the call, and each of `ret_data` and `ret_size`
     // is NULL or valid for the write of what is stored there.
     unsafe {
-        uapi16_signature::read_bytes(signature, ret_data, ret_size, |signature| {
+        uapi16_signature_object::read_bytes(signature, ret_data, ret_size, |signature| {
             signature.signature()?.data().ok_or_else(uapi16_error::absent)
         })
     }
@@ -6707,10 +6715,12 @@ unsafe extern "C" fn uapi16_signature_data(
 
 /// Frees a signature object. NULL is fine. Returns NULL.
 #[no_mangle]
-unsafe extern "C" fn uapi16_signature_free(signature: *mut uapi16_signature) -> *mut uapi16_signature {
+unsafe extern "C" fn uapi16_signature_object_free(
+    signature: *mut uapi16_signature_object,
+) -> *mut uapi16_signature_object {
     // SAFETY: by the rules of the caller `signature` is NULL or an object that
     // nothing uses any more.
-    unsafe { uapi16_signature::free(signature) }
+    unsafe { uapi16_signature_object::free(signature) }
 }
 
 /// Makes a file object for the regular file `name` that says nothing else
@@ -7106,8 +7116,8 @@ unsafe extern "C" fn uapi16_file_object_minor(object: *const uapi16_file_object,
 /// UAPI16_INODE_TOKEN_NONE takes the token away.
 /// uapi16_manifest_writer_add_object() takes the numbers of the caller as
 /// they are and gives the files the numbers the specification asks for.
-/// uapi16_writer_file() writes the token as it is, so its caller numbers the
-/// files itself: from 1, in the order they first come in the manifest.
+/// uapi16_writer_write_file() writes the token as it is, so its caller numbers
+/// the files itself: from 1, in the order they first come in the manifest.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_inode_token(
@@ -7335,7 +7345,8 @@ unsafe extern "C" fn uapi16_file_object_dos_attributes(
 /// any other pointer with the size 0. An object that is no symbolic link
 /// fails with -EINVAL: the data that a manifest carries for a regular file
 /// is a contents object like any other, see
-/// uapi16_contents_object_set_literal() and uapi16_file_object_add_contents().
+/// uapi16_contents_object_set_literal() and
+/// uapi16_file_object_add_contents_object().
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_symlink_target(
@@ -7425,18 +7436,19 @@ unsafe extern "C" fn uapi16_file_object_next_source(
     }
 }
 
-/// Stores in `ret_http_header` header field number `header`, counting from
-/// 0 in their order, of the URL of source number `index` of `object`, which
-/// is uapi16_source_t.index. An `index` that is no source and a `header`
-/// that is not below uapi16_source_t.http_headers fail with -EINVAL. The
-/// strings belong to the object, as those of a uapi16_source_t do, and the
-/// value is overwritten with zeroes when it goes.
+/// Stores in `ret_http_header` header field number `index`, counting from
+/// 0 in their order, of the URL of source number `source_index` of
+/// `object`, which is uapi16_source_t.index. A `source_index` that is no
+/// source and an `index` that is not below uapi16_source_t.n_http_headers
+/// fail with -EINVAL. The strings belong to the object, as those of a
+/// uapi16_source_t do, and the value is overwritten with zeroes when it
+/// goes.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_source_http_header(
     object: *const uapi16_file_object,
+    source_index: usize,
     index: usize,
-    header: usize,
     ret_http_header: *mut uapi16_http_header_t,
 ) -> c_int {
     // SAFETY: by the rules of the caller `object` is NULL or an object that
@@ -7444,7 +7456,7 @@ unsafe extern "C" fn uapi16_file_object_source_http_header(
     // valid for the write of what is stored there.
     unsafe {
         uapi16_file_object::read(object, ret_http_header, |object| {
-            object.source_http_header(index, header)
+            object.source_http_header(source_index, index)
         })
     }
 }
@@ -7454,7 +7466,7 @@ unsafe extern "C" fn uapi16_file_object_source_http_header(
 /// bit, which only UAPI16_ACCEPT_ENCODING_OTHER takes.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_accept_encoding(name: *const c_char, ret_accept: *mut uapi16_accept_flags_t) -> c_int {
+unsafe extern "C" fn uapi16_accept_from_encoding(name: *const c_char, ret_accept: *mut uapi16_accept_flags_t) -> c_int {
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
@@ -7463,7 +7475,7 @@ unsafe extern "C" fn uapi16_accept_encoding(name: *const c_char, ret_accept: *mu
     let ret_accept = unsafe { Place::new(ret_accept) };
     let stored = match (name.read().map(CStr::to_str), ret_accept.needed()) {
         (Some(Ok(name)), Ok(ret_accept)) => {
-            let bit = Accept::encoding(name).ok_or_else(uapi16_error::absent);
+            let bit = Accept::from_encoding(name).ok_or_else(uapi16_error::absent);
             bit.map(|bit| ret_accept.store(bit.bits()))
         }
         _ => Err(uapi16_error::misuse()),
@@ -7492,7 +7504,7 @@ extern "C" fn uapi16_refused_name(refused: RefusedNumber) -> *const c_char {
 /// -ECHILD. Where the call fails, nothing changes, and the caller keeps
 /// every contents object. What a reader filled in from the contents objects
 /// the object had goes with them, and what follows from the new ones is
-/// filled in as uapi16_file_object_add_contents() fills it in. A writer
+/// filled in as uapi16_file_object_add_contents_object() fills it in. A writer
 /// takes UAPI16_CONTENTS_MAX of them at most.
 #[no_mangle]
 #[must_use]
@@ -7518,7 +7530,7 @@ unsafe extern "C" fn uapi16_file_object_set_contents(
 /// Adds the contents object `*contents` after the contents objects of
 /// `object`, as one more place the data of the file can be taken from, and
 /// takes it: the file object frees it, and `*contents` is NULL after the
-/// call, as the add_contents() of the Rust API moves what it is given.
+/// call, as the add_contents_object() of the Rust API moves what it is given.
 /// Where the call fails, nothing changes, and the caller keeps the contents
 /// object. What follows from the contents objects is filled in as a reader
 /// fills it in, such as the size of the data where a contents object gives
@@ -7526,7 +7538,7 @@ unsafe extern "C" fn uapi16_file_object_set_contents(
 /// most.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_add_contents(
+unsafe extern "C" fn uapi16_file_object_add_contents_object(
     object: *mut uapi16_file_object,
     contents: *mut *mut uapi16_contents_object,
 ) -> c_int {
@@ -7539,7 +7551,7 @@ unsafe extern "C" fn uapi16_file_object_add_contents(
     // nothing else uses during the call.
     unsafe {
         uapi16_file_object::change(object, |object| {
-            object.add_contents(contents.ok_or_else(uapi16_error::misuse)?)
+            object.add_contents_object(contents.ok_or_else(uapi16_error::misuse)?)
         })
     }
 }
@@ -7553,7 +7565,7 @@ unsafe extern "C" fn uapi16_file_object_contents(object: *const uapi16_file_obje
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing changes during the call, and `ret_count` is NULL or valid for
     // the write of what is stored there.
-    unsafe { uapi16_file_object::read(object, ret_count, uapi16_file_object::contents_count) }
+    unsafe { uapi16_file_object::read(object, ret_count, uapi16_file_object::contents) }
 }
 
 /// Makes a copy of contents object number `index` of `object`, counting from 0
@@ -8060,7 +8072,7 @@ unsafe extern "C" fn uapi16_file_object_set_valid_since_usec(object: *mut uapi16
     // nothing else uses during the call.
     unsafe {
         uapi16_file_object::change(object, |object| {
-            object.change_validity(|window| window.set_since_usec(usec))
+            object.change_validity_window(|window| window.set_valid_since_usec(usec))
         })
     }
 }
@@ -8081,7 +8093,7 @@ unsafe extern "C" fn uapi16_file_object_valid_since_usec(
     // valid for the write of what is stored there.
     unsafe {
         uapi16_file_object::read(object, ret_valid_since_usec, |object| {
-            Ok(object.validity()?.since_usec())
+            Ok(object.validity_window()?.valid_since_usec())
         })
     }
 }
@@ -8097,7 +8109,7 @@ unsafe extern "C" fn uapi16_file_object_set_valid_until_usec(object: *mut uapi16
     // nothing else uses during the call.
     unsafe {
         uapi16_file_object::change(object, |object| {
-            object.change_validity(|window| window.set_until_usec(usec))
+            object.change_validity_window(|window| window.set_valid_until_usec(usec))
         })
     }
 }
@@ -8118,7 +8130,10 @@ unsafe extern "C" fn uapi16_file_object_valid_until_usec(
     // valid for the write of what is stored there.
     unsafe {
         uapi16_file_object::read(object, ret_valid_until_usec, |object| {
-            object.validity()?.until_usec().ok_or_else(uapi16_error::absent)
+            object
+                .validity_window()?
+                .valid_until_usec()
+                .ok_or_else(uapi16_error::absent)
         })
     }
 }
@@ -8153,7 +8168,7 @@ unsafe extern "C" fn uapi16_file_object_validity(
     // for the write of what is stored there.
     unsafe {
         uapi16_file_object::read(object, ret_validity, |object| {
-            Ok(uapi16_validity_t::of(object.validity()?.state()) as ValidityNumber)
+            Ok(uapi16_validity_t::of(object.validity_window()?.validity()) as ValidityNumber)
         })
     }
 }
@@ -8644,24 +8659,28 @@ unsafe extern "C" fn uapi16_contents_object_http_header(
 }
 
 /// Makes a computation that has taken no data yet, and stores it in
-/// `ret_sha256`. It is freed with uapi16_sha256_free().
+/// `ret_sha256`. It is freed with uapi16_sha256_context_free().
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_sha256_new(ret_sha256: *mut *mut uapi16_sha256) -> c_int {
+unsafe extern "C" fn uapi16_sha256_context_new(ret_sha256: *mut *mut uapi16_sha256_context) -> c_int {
     let made = if ret_sha256.is_null() {
         Err(uapi16_error::misuse())
     } else {
-        Ok(uapi16_sha256::new())
+        Ok(uapi16_sha256_context::new())
     };
     // SAFETY: by the rules of the caller `ret_sha256` is NULL or valid for the
     // write of a pointer.
-    unsafe { uapi16_sha256::returned(made, ret_sha256, ErrorPlace::NONE) }
+    unsafe { uapi16_sha256_context::returned(made, ret_sha256, ErrorPlace::NONE) }
 }
 
 /// Takes the `size` bytes at `data` as more of the data.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_sha256_update(sha256: *mut uapi16_sha256, data: *const c_void, size: usize) -> c_int {
+unsafe extern "C" fn uapi16_sha256_context_update(
+    sha256: *mut uapi16_sha256_context,
+    data: *const c_void,
+    size: usize,
+) -> c_int {
     // SAFETY: by the rules of the caller `sha256` is NULL or an object that
     // nothing else uses during the call.
     let sha256 = unsafe { sha256.as_mut() };
@@ -8678,7 +8697,7 @@ unsafe extern "C" fn uapi16_sha256_update(sha256: *mut uapi16_sha256, data: *con
 /// file that the caller did not read.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_sha256_update_zeros(sha256: *mut uapi16_sha256, size: u64) -> c_int {
+unsafe extern "C" fn uapi16_sha256_context_update_zeros(sha256: *mut uapi16_sha256_context, size: u64) -> c_int {
     // SAFETY: by the rules of the caller `sha256` is NULL or an object that
     // nothing else uses during the call.
     let sha256 = unsafe { sha256.as_mut() };
@@ -8693,8 +8712,8 @@ unsafe extern "C" fn uapi16_sha256_update_zeros(sha256: *mut uapi16_sha256, size
 /// -ESTALE.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_sha256_finish(
-    sha256: *mut uapi16_sha256,
+unsafe extern "C" fn uapi16_sha256_context_finish(
+    sha256: *mut uapi16_sha256_context,
     ret_digest: *mut uapi16_sha256_digest_t,
 ) -> c_int {
     // SAFETY: by the rules of the caller `sha256` is NULL or an object that
@@ -8712,10 +8731,10 @@ unsafe extern "C" fn uapi16_sha256_finish(
 
 /// Frees a computation. NULL is fine. Returns NULL.
 #[no_mangle]
-unsafe extern "C" fn uapi16_sha256_free(sha256: *mut uapi16_sha256) -> *mut uapi16_sha256 {
+unsafe extern "C" fn uapi16_sha256_context_free(sha256: *mut uapi16_sha256_context) -> *mut uapi16_sha256_context {
     // SAFETY: by the rules of the caller `sha256` is NULL or an object that
     // nothing uses any more.
-    unsafe { uapi16_sha256::free(sha256) }
+    unsafe { uapi16_sha256_context::free(sha256) }
 }
 
 /// Compares two names the way a manifest in code point order lists its file
@@ -8834,8 +8853,8 @@ unsafe extern "C" fn uapi16_error_hardlink_path(error: *const uapi16_error) -> *
     path.map_or(ptr::null(), CStr::as_ptr)
 }
 
-/// The feature the error is about: for UAPI16_ERROR_UNSUPPORTED the one
-/// that can't be read, and for a feature of partitions that feature.
+/// The feature the error is about: for UAPI16_ERROR_FEATURE_UNAVAILABLE the
+/// one that can't be read, and for a feature of partitions that feature.
 /// UAPI16_FEATURE_NONE if the error is about no feature.
 #[no_mangle]
 unsafe extern "C" fn uapi16_error_feature(error: *const uapi16_error) -> FeatureNumber {
@@ -8889,18 +8908,22 @@ unsafe extern "C" fn uapi16_error_field(error: *const uapi16_error) -> *const c_
     field.map_or(ptr::null(), CStr::as_ptr)
 }
 
-/// Stores in `ret_record` the number of the record the error is about,
+/// Stores in `ret_record_number` the number of the record the error is about,
 /// counting from 0, which is the record of the root. For a reader that is the
 /// record that failed, and for a writer of records the number the record it
 /// refused would have had. -ENODATA if the error is about no record, as no
 /// error of a manifest writer is.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_error_record(error: *const uapi16_error, ret_record: *mut u64) -> c_int {
+unsafe extern "C" fn uapi16_error_record_number(error: *const uapi16_error, ret_record_number: *mut u64) -> c_int {
     // SAFETY: by the rules of the caller `error` is NULL or an error that was
-    // not freed, which nothing changes, and `ret_record` is NULL or valid for
-    // the write of what is stored there.
-    unsafe { uapi16_error::read(error, ret_record, |error| error.record.ok_or_else(uapi16_error::absent)) }
+    // not freed, which nothing changes, and `ret_record_number` is NULL or
+    // valid for the write of what is stored there.
+    unsafe {
+        uapi16_error::read(error, ret_record_number, |error| {
+            error.record_number.ok_or_else(uapi16_error::absent)
+        })
+    }
 }
 
 /// For UAPI16_ERROR_MANIFEST and UAPI16_ERROR_TOO_LARGE, the rule of the
@@ -8921,7 +8944,7 @@ unsafe extern "C" fn uapi16_error_problem(error: *const uapi16_error) -> *const 
     // SAFETY: by the rules of the caller `error` is NULL or an error that was
     // not freed.
     let error = unsafe { error.as_ref() };
-    let problem = error.and_then(|error| error.problem).and_then(Problem::c_name);
+    let problem = error.and_then(|error| error.problem).and_then(ManifestProblem::c_name);
     problem.map_or(ptr::null(), CStr::as_ptr)
 }
 
@@ -9083,75 +9106,75 @@ mod tests {
         }
     }
 
-    /// What the getter `get` of C stores for the object `o` points to, or
+    /// What the getter `get` of C stores for the object `object` points to, or
     /// the errno it fails with.
     ///
     /// # Safety
     ///
     /// `get` is a getter of this module, which stores a `T` where it
-    /// returns 0. `o` is NULL, or an object that nothing changes during the
-    /// call.
-    unsafe fn got<O, T>(get: unsafe extern "C" fn(*const O, *mut T) -> c_int, o: *const O) -> Result<T, c_int> {
+    /// returns 0. `object` is NULL, or an object that nothing changes during
+    /// the call.
+    unsafe fn got<O, T>(get: unsafe extern "C" fn(*const O, *mut T) -> c_int, object: *const O) -> Result<T, c_int> {
         let mut value = MaybeUninit::uninit();
-        // SAFETY: `o` is as the caller says, and `value` is a place for a
+        // SAFETY: `object` is as the caller says, and `value` is a place for a
         // `T`.
-        match unsafe { get(o, value.as_mut_ptr()) } {
+        match unsafe { get(object, value.as_mut_ptr()) } {
             // SAFETY: a getter that returns 0 stored a `T`.
             0 => Ok(unsafe { value.assume_init() }),
             r => Err(-r),
         }
     }
 
-    /// The features the object `o` points to records, as
+    /// The features the object `object` points to records, as
     /// uapi16_file_object_has_feature() answers for each number from
     /// UAPI16_FEATURE_NONE to one past the last feature, lowest first.
     ///
     /// # Safety
     ///
-    /// `o` is NULL, or an object of the C API that nothing changes during
+    /// `object` is NULL, or an object of the C API that nothing changes during
     /// the call.
-    unsafe fn recorded(o: *const uapi16_file_object) -> Vec<FeatureNumber> {
+    unsafe fn recorded(object: *const uapi16_file_object) -> Vec<FeatureNumber> {
         let numbers = 0..=uapi16_feature_t::ALL.len() as FeatureNumber + 1;
         numbers
             .filter(|&feature| {
-                // SAFETY: `o` is as the caller says.
-                unsafe { uapi16_file_object_has_feature(o, feature) }
+                // SAFETY: `object` is as the caller says.
+                unsafe { uapi16_file_object_has_feature(object, feature) }
             })
             .collect()
     }
 
-    /// The same for the features whose fields the object `o` points to has,
-    /// as uapi16_file_object_has_stated_feature() answers for them.
+    /// The same for the features whose fields the object `object` points to
+    /// has, as uapi16_file_object_has_stated_feature() answers for them.
     ///
     /// # Safety
     ///
     /// As for [`recorded`].
-    unsafe fn stated(o: *const uapi16_file_object) -> Vec<FeatureNumber> {
+    unsafe fn stated(object: *const uapi16_file_object) -> Vec<FeatureNumber> {
         let numbers = 0..=uapi16_feature_t::ALL.len() as FeatureNumber + 1;
         numbers
             .filter(|&feature| {
-                // SAFETY: `o` is as the caller says.
-                unsafe { uapi16_file_object_has_stated_feature(o, feature) }
+                // SAFETY: `object` is as the caller says.
+                unsafe { uapi16_file_object_has_stated_feature(object, feature) }
             })
             .collect()
     }
 
-    /// A copy of the bytes the getter `get` of C stores for the object `o`
-    /// points to, or the errno it fails with.
+    /// A copy of the bytes the getter `get` of C stores for the object
+    /// `object` points to, or the errno it fails with.
     ///
     /// # Safety
     ///
     /// `get` is a getter of this module, which stores where `size` bytes of
-    /// the object are where it returns 0. `o` is NULL, or an object that
+    /// the object are where it returns 0. `object` is NULL, or an object that
     /// nothing changes during the call.
     unsafe fn got_bytes<O>(
         get: unsafe extern "C" fn(*const O, *mut *const c_void, *mut usize) -> c_int,
-        o: *const O,
+        object: *const O,
     ) -> Result<Vec<u8>, c_int> {
         let (mut data, mut size) = (ptr::null(), 0);
-        // SAFETY: `o` is as the caller says, and the two are places for a
+        // SAFETY: `object` is as the caller says, and the two are places for a
         // pointer and a size.
-        match unsafe { get(o, &mut data, &mut size) } {
+        match unsafe { get(object, &mut data, &mut size) } {
             // SAFETY: a getter that returns 0 stored where `size` bytes of
             // the object are, and nothing changed the object since.
             0 => Ok(unsafe { slice::from_raw_parts(data.cast(), size) }.to_vec()),
@@ -9194,18 +9217,18 @@ mod tests {
         contents
     }
 
-    /// Hands `contents` over to `o`, as a caller in C does with
-    /// uapi16_file_object_add_contents(). Where the call fails, it gives
-    /// the contents object back with the error.
+    /// Hands `contents` over to `object`, as a caller in C does with
+    /// uapi16_file_object_add_contents_object(). Where the call fails, it
+    /// gives the contents object back with the error.
     fn hand_over(
-        o: &mut uapi16_file_object,
+        object: &mut uapi16_file_object,
         contents: uapi16_contents_object,
     ) -> Result<(), Box<(uapi16_error, uapi16_contents_object)>> {
         let mut held = contents.into_raw();
         // SAFETY: `held` is a local that holds an object nothing else has,
         // and it is not used after the call took the object.
         let handed = unsafe { Handover::new(&mut held) }.unwrap();
-        match o.add_contents(handed) {
+        match object.add_contents_object(handed) {
             Ok(()) => {
                 assert!(held.is_null());
                 Ok(())
@@ -9216,19 +9239,19 @@ mod tests {
         }
     }
 
-    /// Hands the contents objects `contents` over to `o` at once, in place
-    /// of those it has, as a caller in C does with
+    /// Hands the contents objects `contents` over to `object` at once, in
+    /// place of those it has, as a caller in C does with
     /// uapi16_file_object_set_contents(). Where the call fails, it gives
     /// them back with the error, in their order.
     fn hand_over_all(
-        o: &mut uapi16_file_object,
+        object: &mut uapi16_file_object,
         contents: Vec<uapi16_contents_object>,
     ) -> Result<(), Box<(uapi16_error, Vec<uapi16_contents_object>)>> {
         let mut held: Vec<_> = contents.into_iter().map(Object::into_raw).collect();
         // SAFETY: `held` is a local that holds objects nothing else has,
         // each once, and none of them is used after the call took them.
         let handed = unsafe { Handovers::new(held.as_mut_ptr(), held.len()) }.unwrap();
-        match o.set_contents(handed) {
+        match object.set_contents(handed) {
             Ok(()) => {
                 assert!(held.iter().all(|c| c.is_null()));
                 Ok(())
@@ -9272,7 +9295,7 @@ mod tests {
         assert_eq!(uapi16_add_flag_t::UAPI16_ADD_NONE as u64, 0);
         assert_eq!(uapi16_add_flag_t::UAPI16_ADD_CROSS_MOUNTS as u64, 1);
         assert_eq!(uapi16_add_flag_t::UAPI16_ADD_GRACEFUL as u64, 2);
-        assert_eq!(uapi16_add_flag_t::UAPI16_ADD_AVAILABLE_FEATURES as u64, 4);
+        assert_eq!(uapi16_add_flag_t::UAPI16_ADD_ONLY_AVAILABLE_FEATURES as u64, 4);
         assert_eq!(UAPI16_INODE_TOKEN_NONE, 0);
         let kinds = [
             (UAPI16_ERROR_IO, 1),
@@ -9282,7 +9305,7 @@ mod tests {
             (UAPI16_ERROR_HARDLINK_MISMATCH, 5),
             (UAPI16_ERROR_UNWRITABLE_NAME, 6),
             (UAPI16_ERROR_NOT_DIRECTORY, 7),
-            (UAPI16_ERROR_UNSUPPORTED, 8),
+            (UAPI16_ERROR_FEATURE_UNAVAILABLE, 8),
             (UAPI16_ERROR_INVALID_ARGUMENT, 9),
             (UAPI16_ERROR_LOOP, 10),
             (UAPI16_ERROR_MISSING_PARENT, 11),
@@ -9311,12 +9334,12 @@ mod tests {
             assert_eq!(problem as u64, number, "{:?}", problem);
         }
         // Those of the sources.
-        assert_eq!(uapi16_source_kind_t::UAPI16_SOURCE_FILE as u64, 0);
-        assert_eq!(uapi16_source_kind_t::UAPI16_SOURCE_URL as u64, 1);
-        assert_eq!(uapi16_source_kind_t::UAPI16_SOURCE_LITERAL as u64, 2);
-        assert_eq!(uapi16_source_flag_t::UAPI16_SOURCE_IMPLIED as u64, 1 << 0);
-        assert_eq!(uapi16_source_flag_t::UAPI16_SOURCE_RANGE as u64, 1 << 1);
-        assert_eq!(uapi16_source_flag_t::UAPI16_SOURCE_CUT as u64, 1 << 2);
+        assert_eq!(uapi16_source_kind_t::UAPI16_SOURCE_KIND_FILE as u64, 0);
+        assert_eq!(uapi16_source_kind_t::UAPI16_SOURCE_KIND_URL as u64, 1);
+        assert_eq!(uapi16_source_kind_t::UAPI16_SOURCE_KIND_LITERAL as u64, 2);
+        assert_eq!(uapi16_source_flag_t::UAPI16_SOURCE_FLAG_IMPLIED as u64, 1 << 0);
+        assert_eq!(uapi16_source_flag_t::UAPI16_SOURCE_FLAG_RANGE as u64, 1 << 1);
+        assert_eq!(uapi16_source_flag_t::UAPI16_SOURCE_FLAG_CUT as u64, 1 << 2);
         let has = [
             (uapi16_source_has_t::UAPI16_SOURCE_HAS_FILE, 0),
             (uapi16_source_has_t::UAPI16_SOURCE_HAS_URL, 1),
@@ -9343,7 +9366,7 @@ mod tests {
             (uapi16_accept_flag_t::UAPI16_ACCEPT_FILE, 0),
             (uapi16_accept_flag_t::UAPI16_ACCEPT_URL, 1),
             (uapi16_accept_flag_t::UAPI16_ACCEPT_LITERAL, 2),
-            (uapi16_accept_flag_t::UAPI16_ACCEPT_UNVERIFIED, 3),
+            (uapi16_accept_flag_t::UAPI16_ACCEPT_UNVERIFIABLE, 3),
             (uapi16_accept_flag_t::UAPI16_ACCEPT_RANGE, 4),
             (uapi16_accept_flag_t::UAPI16_ACCEPT_CUT, 5),
             (uapi16_accept_flag_t::UAPI16_ACCEPT_URL_OTHER, 6),
@@ -9381,7 +9404,7 @@ mod tests {
         }
         assert_eq!(uapi16_read_t::UAPI16_READ_END as u64, 0);
         assert_eq!(uapi16_read_t::UAPI16_READ_FILE as u64, 1);
-        assert_eq!(uapi16_read_t::UAPI16_READ_SIGNATURES as u64, 2);
+        assert_eq!(uapi16_read_t::UAPI16_READ_SIGNATURES_BEGIN as u64, 2);
         assert_eq!(uapi16_read_t::UAPI16_READ_SIGNATURE as u64, 3);
         // What a manifest has of the two kinds of flags is what the kernel
         // has for them.
@@ -9424,7 +9447,7 @@ mod tests {
             ),
             (
                 ErrorKind::Tree(TreeProblem::FeatureUnavailable),
-                UAPI16_ERROR_UNSUPPORTED,
+                UAPI16_ERROR_FEATURE_UNAVAILABLE,
                 libc::EOPNOTSUPP,
             ),
             (
@@ -9439,7 +9462,7 @@ mod tests {
                 libc::ENOENT,
             ),
             (
-                ErrorKind::Manifest(Problem::RecordTooLarge),
+                ErrorKind::Manifest(ManifestProblem::RecordTooLarge),
                 UAPI16_ERROR_TOO_LARGE,
                 libc::E2BIG,
             ),
@@ -9466,10 +9489,10 @@ mod tests {
         }
         // Every rule of the specification but the one of the size of a
         // record is the one kind, with the name of the rule.
-        for &problem in Problem::ALL {
+        for &problem in ManifestProblem::ALL {
             let error = uapi16_error::from(of(ErrorKind::Manifest(problem)));
             let expected = match problem {
-                Problem::RecordTooLarge => (UAPI16_ERROR_TOO_LARGE, libc::E2BIG),
+                ManifestProblem::RecordTooLarge => (UAPI16_ERROR_TOO_LARGE, libc::E2BIG),
                 _ => (UAPI16_ERROR_MANIFEST, libc::EBADMSG),
             };
             assert_eq!((error.kind, error.errno), expected, "{:?}", problem);
@@ -9481,7 +9504,7 @@ mod tests {
         for (problem, errno) in [
             (NameProblem::NotUtf8, libc::EILSEQ),
             (NameProblem::TooLong, libc::ENAMETOOLONG),
-            (NameProblem::ContainsControlCharacter, libc::EINVAL),
+            (NameProblem::ControlCharacter, libc::EINVAL),
         ] {
             let error = of(ErrorKind::Tree(TreeProblem::UnwritableName)).because(problem);
             assert_eq!(
@@ -9514,14 +9537,14 @@ mod tests {
     }
 
     /// The header lists the names of the rules: every one of
-    /// [`Problem::ALL`], in its order, and no other.
+    /// [`ManifestProblem::ALL`], in its order, and no other.
     #[test]
     fn the_header_names_every_rule() {
         let header = include_str!("uapi16.h");
         let (_, names) = header.split_once(" * The names are ").unwrap();
         let (names, _) = names.split_once(".\n */\nconst char *uapi16_error_problem(").unwrap();
         let listed: Vec<&str> = names.split('"').skip(1).step_by(2).collect();
-        let rules: Vec<&str> = Problem::ALL.iter().map(|problem| problem.as_str()).collect();
+        let rules: Vec<&str> = ManifestProblem::ALL.iter().map(|problem| problem.as_str()).collect();
         assert_eq!(listed, rules);
     }
 
@@ -9537,16 +9560,16 @@ mod tests {
         let error = uapi16_error::from(error);
         assert_eq!(error.path.as_deref(), Some(c"a/second"));
         assert_eq!(error.hardlink_path.as_deref(), Some(c"a/first"));
-        assert_eq!((error.field, error.record, error.problem), (None, None, None));
+        assert_eq!((error.field, error.record_number, error.problem), (None, None, None));
 
-        let error =
-            Error::new(ErrorKind::Tree(TreeProblem::FeatureUnavailable), String::new()).about(Features::USER_XATTR);
+        let error = Error::new(ErrorKind::Tree(TreeProblem::FeatureUnavailable), String::new())
+            .about_feature(Features::USER_XATTR);
         let error = uapi16_error::from(error);
         assert_eq!(error.feature, Some(uapi16_feature_t::UAPI16_FEATURE_USER_XATTR));
 
         let error = Error::new(ErrorKind::Tree(TreeProblem::UnwritableName), String::new())
             .named("a")
-            .raw(OsStr::from_bytes(b"\xff"))
+            .raw_named(OsStr::from_bytes(b"\xff"))
             .because(NameProblem::NotUtf8);
         let error = uapi16_error::from(error);
         assert_eq!(error.raw_name.as_deref(), Some(&b"\xff"[..]));
@@ -9556,44 +9579,47 @@ mod tests {
         );
 
         let refused = || {
-            let error = Error::manifest(Problem::FieldNotPermitted, String::new());
+            let error = Error::manifest(ManifestProblem::FieldNotPermitted, String::new());
             uapi16_error::from(error.at(Field::InodeToken).in_record(7).named("x"))
         };
         let error = refused();
         assert_eq!(error.field, Some(Field::InodeToken));
-        assert_eq!(error.record, Some(7));
-        assert_eq!(error.problem, Some(Problem::FieldNotPermitted));
+        assert_eq!(error.record_number, Some(7));
+        assert_eq!(error.problem, Some(ManifestProblem::FieldNotPermitted));
         // The record as C gets it: 0 is the record of the root, and an
         // error about no record stores none.
         for number in [0, 7] {
-            let about = Error::manifest(Problem::FieldNotPermitted, String::new()).in_record(number);
+            let about = Error::manifest(ManifestProblem::FieldNotPermitted, String::new()).in_record(number);
             let e = uapi16_error::from(about).into_raw();
-            let mut record = 77u64;
-            // SAFETY: `e` is an error that is freed once, here, and `record`
-            // is a local.
+            let mut record_number = 77u64;
+            // SAFETY: `e` is an error that is freed once, here, and
+            // `record_number` is a local.
             unsafe {
-                assert_eq!(uapi16_error_record(e, &mut record), 0);
-                assert_eq!(record, number);
-                assert_eq!(uapi16_error_record(e, ptr::null_mut()), -libc::EINVAL);
-                assert_eq!(uapi16_error_record(ptr::null(), &mut record), -libc::EINVAL);
+                assert_eq!(uapi16_error_record_number(e, &mut record_number), 0);
+                assert_eq!(record_number, number);
+                assert_eq!(uapi16_error_record_number(e, ptr::null_mut()), -libc::EINVAL);
+                assert_eq!(
+                    uapi16_error_record_number(ptr::null(), &mut record_number),
+                    -libc::EINVAL
+                );
                 assert!(uapi16_error_free(e).is_null());
             }
         }
         let e = uapi16_error::misuse().into_raw();
-        let mut record = 77u64;
+        let mut record_number = 77u64;
         // SAFETY: as above.
         unsafe {
-            assert_eq!(uapi16_error_record(e, &mut record), -libc::ENODATA);
-            assert_eq!(record, 77);
+            assert_eq!(uapi16_error_record_number(e, &mut record_number), -libc::ENODATA);
+            assert_eq!(record_number, 77);
             assert!(uapi16_error_free(e).is_null());
         }
         assert_eq!(Field::InodeToken.c_name(), Some(c"inodeToken"));
-        assert_eq!(Problem::FieldNotPermitted.c_name(), Some(c"fieldNotPermitted"));
+        assert_eq!(ManifestProblem::FieldNotPermitted.c_name(), Some(c"fieldNotPermitted"));
         let again = |name: Option<&CStr>| name.map(CStr::as_ptr);
         assert_eq!(again(Field::InodeToken.c_name()), again(Field::InodeToken.c_name()));
         assert_eq!(
-            again(Problem::FieldNotPermitted.c_name()),
-            again(Problem::FieldNotPermitted.c_name())
+            again(ManifestProblem::FieldNotPermitted.c_name()),
+            again(ManifestProblem::FieldNotPermitted.c_name())
         );
 
         for c in uapi16_feature_t::ALL {
@@ -9636,9 +9662,12 @@ mod tests {
                 (uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, libc::EOPNOTSUPP)
             );
         };
-        assert_eq!(Name::of_text(text(c"")).unwrap(), Name::ROOT);
-        assert_eq!(Name::of_text(text(c"a/b")).unwrap().as_str(), "a/b");
-        assert_eq!(misuse(Name::of_text(Text(ptr::null(), PhantomData)).unwrap_err()), None);
+        assert_eq!(Name::from_text(text(c"")).unwrap(), Name::ROOT);
+        assert_eq!(Name::from_text(text(c"a/b")).unwrap().as_str(), "a/b");
+        assert_eq!(
+            misuse(Name::from_text(Text(ptr::null(), PhantomData)).unwrap_err()),
+            None
+        );
         for (name, problem) in [
             (c"a//b", uapi16_name_problem_t::UAPI16_NAME_PROBLEM_EMPTY_COMPONENT),
             (c"a/../b", uapi16_name_problem_t::UAPI16_NAME_PROBLEM_DOT_COMPONENT),
@@ -9647,32 +9676,32 @@ mod tests {
             (c"a\x01", uapi16_name_problem_t::UAPI16_NAME_PROBLEM_CONTROL_CHARACTER),
         ] {
             assert_eq!(
-                misuse(Name::of_text(text(name)).unwrap_err()),
+                misuse(Name::from_text(text(name)).unwrap_err()),
                 Some(problem),
                 "{:?}",
                 name
             );
         }
 
-        assert_eq!(AddFlags::of_bits(0).unwrap(), AddFlags::NONE);
+        assert_eq!(AddFlags::from_bits(0).unwrap(), AddFlags::NONE);
         assert_eq!(
-            AddFlags::of_bits(3).unwrap(),
+            AddFlags::from_bits(3).unwrap(),
             AddFlags::CROSS_MOUNTS | AddFlags::GRACEFUL
         );
         assert_eq!(
-            AddFlags::of_bits(7).unwrap(),
-            AddFlags::CROSS_MOUNTS | AddFlags::GRACEFUL | AddFlags::AVAILABLE_FEATURES
+            AddFlags::from_bits(7).unwrap(),
+            AddFlags::CROSS_MOUNTS | AddFlags::GRACEFUL | AddFlags::ONLY_AVAILABLE_FEATURES
         );
         for bits in [1 << 3, 1 << 63, u64::MAX] {
-            unknown(AddFlags::of_bits(bits).unwrap_err());
+            unknown(AddFlags::from_bits(bits).unwrap_err());
         }
-        assert_eq!(Order::of_number(1).unwrap(), Some(Order::CodePoint));
-        assert_eq!(Order::of_number(0).unwrap(), None);
+        assert_eq!(uapi16_order_t::rust_of(1).unwrap(), Some(Order::Codepoint));
+        assert_eq!(uapi16_order_t::rust_of(0).unwrap(), None);
         for number in [2, u64::MAX] {
-            unknown(Order::of_number(number).unwrap_err());
+            unknown(uapi16_order_t::rust_of(number).unwrap_err());
         }
-        for (c, rust) in Order::ALL {
-            assert_eq!(Order::number(rust), c);
+        for (c, rust) in uapi16_order_t::ALL {
+            assert_eq!(uapi16_order_t::of(rust), c);
         }
 
         for none in [-1, libc::AT_FDCWD, c_int::MIN] {
@@ -9810,7 +9839,7 @@ mod tests {
         // One at a time: a call that turns a feature on fails for one of a
         // later library, and one that turns it off does not, as it is off
         // anyway.
-        for (feature, taken, dropped) in [
+        for (feature, added, removed) in [
             (mode, Ok(Features::MODE), Ok(Some(Features::MODE))),
             (
                 last,
@@ -9823,8 +9852,8 @@ mod tests {
             (int_max + 1, Err(libc::EINVAL), Err(libc::EINVAL)),
             (FeatureNumber::MAX, Err(libc::EINVAL), Err(libc::EINVAL)),
         ] {
-            assert_eq!(uapi16_feature_t::taken(feature).map_err(|e| e.errno), taken);
-            assert_eq!(uapi16_feature_t::dropped(feature).map_err(|e| e.errno), dropped);
+            assert_eq!(uapi16_feature_t::added(feature).map_err(|e| e.errno), added);
+            assert_eq!(uapi16_feature_t::removed(feature).map_err(|e| e.errno), removed);
         }
 
         // New options record the default features. A list takes their
@@ -9918,13 +9947,13 @@ mod tests {
         assert_eq!((file.features, file.recorded_features()), (None, Features::NONE));
         file.add_feature(mtime).unwrap();
         assert_eq!(file.features, Some(Features::MTIME));
-        assert_eq!(file.only_the_root_has(), Some(Field::Features));
+        assert_eq!(file.root_only_field(), Some(Field::Features));
         file.remove_feature(mtime).unwrap();
         assert_eq!(file.features, None);
         file.set_features(Features::DEFAULT).unwrap();
         assert_eq!(file.features, Some(Features::DEFAULT));
         file.set_features(Features::NONE).unwrap();
-        assert_eq!((file.features, file.only_the_root_has()), (None, None));
+        assert_eq!((file.features, file.root_only_field()), (None, None));
     }
 
     /// The features asked for one at a time: whether a root records one,
@@ -10053,7 +10082,7 @@ mod tests {
         let name = |o: &uapi16_file_object| unsafe { CStr::from_ptr(o.name().unwrap()) }.to_owned();
         assert_eq!(name(&o).as_c_str(), c"dir/file");
         assert_eq!(o.name().unwrap(), o.name().unwrap());
-        assert_eq!(o.object.inode_type().st_mode(), libc::S_IFREG);
+        assert_eq!(o.file.inode_type().st_mode(), libc::S_IFREG);
         assert!(!o.is_root());
 
         o.set_name(text(c"dir/other")).unwrap();
@@ -10064,7 +10093,7 @@ mod tests {
 
         for (inode_type, st_mode) in InodeType::ST_MODES {
             o.set_type(st_mode | 0o777).unwrap();
-            assert_eq!(o.object.inode_type(), inode_type);
+            assert_eq!(o.file.inode_type(), inode_type);
             assert_eq!(inode_type.st_mode(), st_mode);
         }
         assert_eq!(o.set_type(0).unwrap_err().errno, libc::EINVAL);
@@ -10073,13 +10102,13 @@ mod tests {
 
         absent(o.inode().unwrap().mode().ok_or_else(uapi16_error::absent).unwrap_err());
         o.set_mode(libc::S_IFREG | 0o4755).unwrap();
-        assert_eq!(o.object.inode().mode().map(Mode::bits), Some(0o4755));
-        assert_eq!(o.object.inode_type(), InodeType::Regular);
+        assert_eq!(o.file.inode().mode().map(Mode::bits), Some(0o4755));
+        assert_eq!(o.file.inode_type(), InodeType::Regular);
         // A bit that is neither of the file type nor of the mode is refused.
         for no_mode in [(libc::S_IFMT | 0o7777) + 1, !libc::S_IFMT] {
             assert_eq!(o.set_mode(no_mode).unwrap_err().errno, libc::EINVAL);
         }
-        assert_eq!(o.object.inode().mode().map(Mode::bits), Some(0o4755));
+        assert_eq!(o.file.inode().mode().map(Mode::bits), Some(0o4755));
 
         absent(o.user_name().unwrap_err());
         absent(o.group_name().unwrap_err());
@@ -10093,17 +10122,17 @@ mod tests {
         assert_eq!((user, group), (c"root", c"wheel"));
         assert_eq!(o.user_name().unwrap(), o.user_name().unwrap());
         assert_eq!(o.set_user_name(text(c"\xff")).unwrap_err().errno, libc::EINVAL);
-        assert_eq!(o.object.inode().user_name(), Some("root"));
+        assert_eq!(o.file.inode().user_name(), Some("root"));
         // NULL takes the name away.
         o.set_user_name(Text(ptr::null(), PhantomData)).unwrap();
-        assert_eq!(o.object.inode().user_name(), None);
+        assert_eq!(o.file.inode().user_name(), None);
         absent(o.user_name().unwrap_err());
         o.set_user_name(text(c"root")).unwrap();
 
         o.set_inode_token(7).unwrap();
-        assert_eq!(o.object.inode_token().map(NonZeroU64::get), Some(7));
+        assert_eq!(o.file.inode_token().map(NonZeroU64::get), Some(7));
         o.set_inode_token(UAPI16_INODE_TOKEN_NONE).unwrap();
-        assert_eq!(o.object.inode_token(), None);
+        assert_eq!(o.file.inode_token(), None);
 
         // Extended attributes: none said, none there, and some, in the
         // order of their names.
@@ -10195,11 +10224,11 @@ mod tests {
         // each.
         for (c, rust) in uapi16_read_only_t::ALL {
             o.set_read_only(c as u64).unwrap();
-            assert_eq!(o.object.inode().read_only(), rust);
+            assert_eq!(o.file.inode().read_only(), rust);
             assert_eq!(uapi16_read_only_t::of(rust), c);
         }
         assert_eq!(o.set_read_only(3).unwrap_err().errno, libc::EINVAL);
-        assert_eq!(o.object.inode().read_only(), Some(true));
+        assert_eq!(o.file.inode().read_only(), Some(true));
 
         // The flags of the two kinds: what is stated, and what of it is
         // set. A flag that is not stated is taken away, and a bit of `set`
@@ -10243,7 +10272,7 @@ mod tests {
             assert_eq!(e.errno, errno, "{:x}", unknown);
             assert_eq!(o.dos_attributes().unwrap(), flags(0x02 | 0x20, 0x20));
         }
-        assert_eq!(o.object.inode().read_only(), Some(true));
+        assert_eq!(o.file.inode().read_only(), Some(true));
 
         // Where the data can be taken from. A regular file without contents
         // objects has it in the file of its own name. The object takes the
@@ -10251,19 +10280,19 @@ mod tests {
         // copies of them.
         let kinds = Accept::FILE | Accept::URL | Accept::LITERAL;
         let implied = |o: &uapi16_file_object| {
-            let sources: Vec<_> = o.object.sources(kinds).map(|source| source.is_implied()).collect();
+            let sources: Vec<_> = o.file.sources(kinds).map(|source| source.is_implied()).collect();
             sources == [true]
         };
         assert!(implied(&o));
-        assert_eq!(o.contents_count().unwrap(), 0);
+        assert_eq!(o.contents().unwrap(), 0);
         assert_eq!(o.contents_object(0).unwrap_err().errno, libc::EINVAL);
         let mut part = in_file(c"blobs/1");
         part.contents_mut().unwrap().set_offset(2);
         hand_over(&mut o, part).unwrap();
         hand_over(&mut o, in_file(c"blobs/2")).unwrap();
         assert!(!implied(&o));
-        assert_eq!(o.object.sources(kinds).count(), 2);
-        assert_eq!(o.contents_count().unwrap(), 2);
+        assert_eq!(o.file.sources(kinds).count(), 2);
+        assert_eq!(o.contents().unwrap(), 2);
         let named = |o: &uapi16_file_object, i| {
             let contents = o.contents_object(i).unwrap();
             // SAFETY: the name is a string of the contents object, which is
@@ -10290,11 +10319,11 @@ mod tests {
         // list takes them all away.
         let second = o.contents_object(1).unwrap();
         hand_over_all(&mut o, vec![in_file(c"blobs/3"), second]).unwrap();
-        assert_eq!(o.contents_count().unwrap(), 2);
+        assert_eq!(o.contents().unwrap(), 2);
         assert_eq!(named(&o, 0), (c"blobs/3".to_owned(), 0));
         assert_eq!(named(&o, 1), (c"blobs/2".to_owned(), 0));
         hand_over_all(&mut o, Vec::new()).unwrap();
-        assert_eq!(o.contents_count().unwrap(), 0);
+        assert_eq!(o.contents().unwrap(), 0);
         assert!(implied(&o));
         let empty = copy.set_file(text(c"")).unwrap_err();
         assert_eq!(
@@ -10304,11 +10333,11 @@ mod tests {
         o.set_type(libc::S_IFLNK).unwrap();
         o.set_symlink_target(Some(bytes(b"to\xff"))).unwrap();
         assert_eq!(o.symlink_target().unwrap(), b"to\xff");
-        let sources: Vec<_> = o.object.sources(kinds).map(|source| source.location()).collect();
+        let sources: Vec<_> = o.file.sources(kinds).map(|source| source.location()).collect();
         assert_eq!(sources, [SourceLocation::Literal(b"to\xff")]);
         let mut fifo = object(c"fifo");
         fifo.set_type(libc::S_IFIFO).unwrap();
-        assert_eq!(fifo.object.sources(kinds).count(), 0);
+        assert_eq!(fifo.file.sources(kinds).count(), 0);
 
         // The header fields of a contents object: a list takes the place of
         // those it has, in its order. A field that add_http_header()
@@ -10379,7 +10408,7 @@ mod tests {
         assert_eq!(plain.stated_features(), Features::MODE | Features::SIZE);
         plain.check_validity(0).unwrap();
         plain.as_file(None).unwrap();
-        assert_eq!(plain.as_root().unwrap_err().errno, libc::EINVAL);
+        assert_eq!(plain.to_root().unwrap_err().errno, libc::EINVAL);
     }
 
     /// The root is the object with the empty name, a directory. A setter
@@ -10393,13 +10422,13 @@ mod tests {
                 (e.kind, e.errno),
                 (uapi16_error_kind_t::UAPI16_ERROR_MANIFEST, libc::EBADMSG)
             );
-            assert_eq!(e.problem, Some(Problem::FieldNotPermitted));
+            assert_eq!(e.problem, Some(ManifestProblem::FieldNotPermitted));
             assert_eq!(e.field.and_then(Field::c_name), Some(field));
             e.path
         };
         let mut root = object(c"");
         assert!(root.is_root());
-        assert_eq!(root.object.inode_type().st_mode(), libc::S_IFDIR);
+        assert_eq!(root.file.inode_type().st_mode(), libc::S_IFDIR);
         root.set_type(libc::S_IFDIR).unwrap();
         assert_eq!(root.set_type(libc::S_IFREG).unwrap_err().errno, libc::EINVAL);
         assert_eq!(root.set_name(text(c"a")).unwrap_err().errno, libc::EINVAL);
@@ -10413,7 +10442,7 @@ mod tests {
             root.stated_features(),
             Features::MODE | Features::FS_LABEL | Features::FAT_SERIAL
         );
-        let written = root.as_root().unwrap();
+        let written = root.to_root().unwrap();
         assert_eq!(written.inode().mode().map(Mode::bits), Some(0o755));
         assert_eq!(written.file_system().label(), Some("label"));
         assert_eq!(written.file_system().fat_serial().map(FatSerial::get), Some(7));
@@ -10424,8 +10453,8 @@ mod tests {
             (c"size", |o| o.file_mut().unwrap().set_size(Some(1))),
             (c"sha256", |o| o.file_mut().unwrap().set_sha256(Some(Sha256::EMPTY))),
             (c"contents", |o| {
-                let literal = ContentsObject::new(ContentsSource::Literal(b"t".to_vec()));
-                o.file_mut().unwrap().add_contents(literal)
+                let literal = ContentsObject::new(ContentsLocation::Literal(b"t".to_vec()));
+                o.file_mut().unwrap().add_contents_object(literal)
             }),
             (c"inodeToken", |o| o.set_inode_token(1).unwrap()),
             (c"major", |o| o.file_mut().unwrap().set_major(Some(1))),
@@ -10434,17 +10463,17 @@ mod tests {
         for (field, set) in setters {
             let mut root = object(c"");
             set(&mut root);
-            assert_eq!(refused(root.as_root().unwrap_err(), field).as_deref(), Some(c""));
+            assert_eq!(refused(root.to_root().unwrap_err(), field).as_deref(), Some(c""));
         }
         // It says what a reader says of such a record.
         let mut sized = object(c"");
         sized.file_mut().unwrap().set_size(Some(1));
-        let e = sized.as_root().unwrap_err();
+        let e = sized.to_root().unwrap_err();
         assert_eq!(
             e.message.as_ref(),
             c"manifest object 0 (root): 'size' is not permitted on the root file object"
         );
-        assert_eq!(e.record, None);
+        assert_eq!(e.record_number, None);
 
         // The other way round, in a record and in none yet.
         let mut file = object(c"a/file");
@@ -10459,13 +10488,13 @@ mod tests {
             e.message.as_ref(),
             c"manifest object 3 (a/file): 'fsLabel' is only permitted on the root file object"
         );
-        assert_eq!(e.record, Some(3));
+        assert_eq!(e.record_number, Some(3));
         let e = file.as_file(None).unwrap_err();
         assert_eq!(
             e.message.as_ref(),
             c"file object (a/file): 'fsLabel' is only permitted on the root file object"
         );
-        assert_eq!(e.record, None);
+        assert_eq!(e.record_number, None);
         let mut file = object(c"a/file");
         file.file_system_mut()
             .unwrap()
@@ -10480,9 +10509,9 @@ mod tests {
         read.set_features(Features::UID);
         let mut handed_out = uapi16_file_object::of_root(&read);
         assert!(handed_out.is_root());
-        assert_eq!(handed_out.as_root().unwrap(), read);
+        assert_eq!(handed_out.to_root().unwrap(), read);
         read.set_order(None);
-        assert_eq!(uapi16_file_object::of_root(&read).as_root().unwrap(), read);
+        assert_eq!(uapi16_file_object::of_root(&read).to_root().unwrap(), read);
         // A manifest writer takes the root directory, its file system and
         // the window of the manifest, with the features of the options or
         // the default ones and any order, and no more: it refuses a root
@@ -10491,14 +10520,14 @@ mod tests {
             let out = File::options().write(true).open("/dev/null").unwrap();
             WriterStage::Adding(ManifestOptions::new().open(Output::NewFile(out)).unwrap())
         };
-        let e = stage().add_root(&handed_out.as_root().unwrap()).unwrap_err();
+        let e = stage().add_root(&handed_out.to_root().unwrap()).unwrap_err();
         assert_eq!(
             e.message.as_ref(),
             c"manifest object 0 (root): 'features' lists other features than the manifest writer records"
         );
         assert_eq!(refused(e, c"features").as_deref(), Some(c""));
         handed_out.set_features(Features::DEFAULT).unwrap();
-        let e = stage().add_root(&handed_out.as_root().unwrap()).unwrap_err();
+        let e = stage().add_root(&handed_out.to_root().unwrap()).unwrap_err();
         assert_eq!(
             e.message.as_ref(),
             c"manifest object 0 (root): 'gptDiskUuid' is not permitted on the root file object of a manifest writer"
@@ -10506,19 +10535,19 @@ mod tests {
         assert_eq!(refused(e, c"gptDiskUuid").as_deref(), Some(c""));
         type Window = fn(&mut ValidityWindow);
         let windows: [Window; 3] = [
-            |window| window.set_since_usec(1),
-            |window| window.set_until_usec(Some(2)),
-            |window| window.set_state(Validity::Revoked),
+            |window| window.set_valid_since_usec(1),
+            |window| window.set_valid_until_usec(Some(2)),
+            |window| window.set_validity(Validity::Revoked),
         ];
         for set in windows {
             let mut read = RootObject::default();
-            let mut window = read.validity();
+            let mut window = read.validity_window();
             set(&mut window);
-            read.set_validity(window);
+            read.set_validity_window(window);
             let handed_out = uapi16_file_object::of_root(&read);
-            stage().add_root(&handed_out.as_root().unwrap()).unwrap();
+            stage().add_root(&handed_out.to_root().unwrap()).unwrap();
         }
-        root.as_root().unwrap().check_tree_root(Features::DEFAULT).unwrap();
+        root.to_root().unwrap().check_tree_root(Features::DEFAULT).unwrap();
     }
 
     /// An error about the root names it: the empty string. A reader says so
@@ -10537,11 +10566,11 @@ mod tests {
             reader.unwrap().next(Kept::new().place()).unwrap_err().into_error()
         };
         let refused = open("{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"size\":1}");
-        assert_eq!(refused.problem, Some(Problem::FieldNotPermitted));
-        assert_eq!((refused.field, refused.record), (Some(Field::Size), Some(0)));
+        assert_eq!(refused.problem, Some(ManifestProblem::FieldNotPermitted));
+        assert_eq!((refused.field, refused.record_number), (Some(Field::Size), Some(0)));
         assert_eq!(refused.path.as_deref(), Some(c""));
         let no_directory = open("{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"type\":\"reg\"}");
-        assert_eq!(no_directory.problem, Some(Problem::RootNotDirectory));
+        assert_eq!(no_directory.problem, Some(ManifestProblem::RootNotDirectory));
         assert_eq!(no_directory.path.as_deref(), Some(c""));
         // A root with a name has that name.
         let named = open("{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"name\":\"x\"}");
@@ -10550,12 +10579,12 @@ mod tests {
         for no_root in ["{\"mediaType\":\"nope\"}", "nope"] {
             let e = open(no_root);
             assert_eq!(e.kind, uapi16_error_kind_t::UAPI16_ERROR_MANIFEST);
-            assert_eq!((e.path, e.record), (None, Some(0)));
+            assert_eq!((e.path, e.record_number), (None, Some(0)));
         }
         let mut revoked = RootObject::default();
-        let mut window = revoked.validity();
-        window.set_state(Validity::Revoked);
-        revoked.set_validity(window);
+        let mut window = revoked.validity_window();
+        window.set_validity(Validity::Revoked);
+        revoked.set_validity_window(window);
         let e = uapi16_file_object::of_root(&revoked).check_validity(0).unwrap_err();
         assert_eq!(e.kind, uapi16_error_kind_t::UAPI16_ERROR_REVOKED);
         assert_eq!(e.path.as_deref(), Some(c""));
@@ -10584,31 +10613,31 @@ mod tests {
                 .set_fat_serial(Some(FatSerial::new(7)));
             let unlisted = writer.add_object(&refused).unwrap_err();
             assert_eq!(unlisted.kind, uapi16_error_kind_t::UAPI16_ERROR_MANIFEST);
-            assert_eq!(unlisted.problem, Some(Problem::UnlistedFeature));
+            assert_eq!(unlisted.problem, Some(ManifestProblem::UnlistedFeature));
             assert_eq!(unlisted.field, Some(Field::FatSerial));
             // An error about the root names it: the empty string. It is
             // about no record: a manifest writer has none until it finishes.
             assert_eq!(unlisted.path.as_deref(), Some(c""));
-            assert_eq!(unlisted.record, None);
+            assert_eq!(unlisted.record_number, None);
             // A writer of records refuses the root as the record it would
             // have been, the first one, whoever finds what is wrong with it.
             // SAFETY: no writer is made, so nothing keeps `into`.
             let begun = unsafe { uapi16_writer::begin(descriptor(&into), Some(&refused), SignedPartFn::none()) };
             let begun = begun.unwrap_err();
-            assert_eq!(begun.problem, Some(Problem::UnlistedFeature));
+            assert_eq!(begun.problem, Some(ManifestProblem::UnlistedFeature));
             assert_eq!(begun.path.as_deref(), Some(c""));
-            assert_eq!(begun.record, Some(ROOT_RECORD));
+            assert_eq!(begun.record_number, Some(ROOT_RECORD));
             let mut with_size = object(c"");
             with_size.file_mut().unwrap().set_size(Some(1));
             // SAFETY: as above.
             let begun = unsafe { uapi16_writer::begin(descriptor(&into), Some(&with_size), SignedPartFn::none()) };
             let begun = begun.unwrap_err();
-            assert_eq!(begun.problem, Some(Problem::FieldNotPermitted));
-            assert_eq!(begun.record, Some(ROOT_RECORD));
+            assert_eq!(begun.problem, Some(ManifestProblem::FieldNotPermitted));
+            assert_eq!(begun.record_number, Some(ROOT_RECORD));
             let not_permitted = writer.add_object(&with_size).unwrap_err();
-            assert_eq!(not_permitted.problem, Some(Problem::FieldNotPermitted));
+            assert_eq!(not_permitted.problem, Some(ManifestProblem::FieldNotPermitted));
             assert_eq!(not_permitted.path.as_deref(), Some(c""));
-            assert_eq!(not_permitted.record, None);
+            assert_eq!(not_permitted.record_number, None);
 
             writer.add_object(&object(c"file")).unwrap();
             let mut root = object(c"");
@@ -10644,7 +10673,7 @@ mod tests {
     #[test]
     fn stated_features() {
         type Setter = fn(&mut uapi16_file_object);
-        let only_the_root_has: [(Features, Setter); 4] = [
+        let root_only_fields: [(Features, Setter); 4] = [
             (Features::FS_LABEL, |o| o.set_fs_label(text(c"label")).unwrap()),
             (Features::FS_UUID, |o| {
                 o.file_system_mut().unwrap().set_uuid(Some(Uuid::new([1; Uuid::SIZE])))
@@ -10657,7 +10686,7 @@ mod tests {
             }),
         ];
         for name in [c"", c"dir/file"] {
-            for chosen in 0..1usize << only_the_root_has.len() {
+            for chosen in 0..1usize << root_only_fields.len() {
                 for with_inode_attributes in [false, true] {
                     let mut o = object(name);
                     let mut expected = Features::NONE;
@@ -10667,7 +10696,7 @@ mod tests {
                         o.add_user_xattr(text(c"key"), bytes(b"value")).unwrap();
                         expected |= Features::MODE | Features::USER_XATTR;
                     }
-                    for (place, (feature, set)) in only_the_root_has.iter().enumerate() {
+                    for (place, (feature, set)) in root_only_fields.iter().enumerate() {
                         if chosen & (1 << place) != 0 {
                             set(&mut o);
                             expected |= *feature;
@@ -10676,7 +10705,7 @@ mod tests {
                     assert_eq!(o.stated_features(), expected);
                     assert_eq!(
                         o.stated_features(),
-                        o.object.stated_features() | o.root().stated_features()
+                        o.file.stated_features() | o.unchecked_root().stated_features()
                     );
                 }
             }
@@ -10685,7 +10714,7 @@ mod tests {
 
     /// The check of when an object may be used answers for the root what a
     /// whole root answers, with the same error, and without a copy of what
-    /// the object holds: for every validity, at times before, in and after
+    /// the object holds: for every window, at times before, in and after
     /// it, for a root with and without inode attributes and a label. A file
     /// is checked as itself.
     #[test]
@@ -10695,10 +10724,13 @@ mod tests {
         // Each with the times of TIMES at which it holds.
         let windows: [(Window, [bool; TIMES.len()]); 4] = [
             (|_| {}, [true, true, true, true]),
-            (|window| window.set_since_usec(10), [false, true, true, true]),
-            (|window| window.set_until_usec(Some(20)), [true, true, false, false]),
+            (|window| window.set_valid_since_usec(10), [false, true, true, true]),
             (
-                |window| window.set_state(Validity::Revoked),
+                |window| window.set_valid_until_usec(Some(20)),
+                [true, true, false, false],
+            ),
+            (
+                |window| window.set_validity(Validity::Revoked),
                 [false, false, false, false],
             ),
         ];
@@ -10709,10 +10741,10 @@ mod tests {
             set(&mut window);
             for with_fields in [false, true] {
                 let mut read = RootObject::default();
-                read.set_validity(window);
+                read.set_validity_window(window);
                 let mut root = uapi16_file_object::of_root(&read);
                 let mut file = object(c"dir/file");
-                file.object.set_validity(window);
+                file.file.set_validity_window(window);
                 if with_fields {
                     for o in [&mut root, &mut file] {
                         o.set_mode(0o755).unwrap();
@@ -10722,11 +10754,11 @@ mod tests {
                     }
                 }
                 for (now, valid) in TIMES.into_iter().zip(holds) {
-                    let whole = root.root().check_validity(now);
-                    let whole = whole.map_err(|e| uapi16_error::from(e).about(Name::ROOT));
+                    let whole = root.unchecked_root().check_validity(now);
+                    let whole = whole.map_err(|e| uapi16_error::from(e).named(Name::ROOT));
                     assert_eq!(root.check_validity(now).is_ok(), valid);
                     assert_eq!(said(root.check_validity(now)), said(whole));
-                    let itself = file.object.check_validity(now).map_err(uapi16_error::from);
+                    let itself = file.file.check_validity(now).map_err(uapi16_error::from);
                     assert_eq!(file.check_validity(now).is_ok(), valid);
                     assert_eq!(said(file.check_validity(now)), said(itself));
                 }
@@ -10766,9 +10798,9 @@ mod tests {
         let kept = Features::MODE | Features::USER_NAME | Features::SIZE;
         o.retain_features(kept).unwrap();
         assert_eq!(o.stated_features(), kept);
-        assert_eq!(o.object.inode().mode().map(Mode::bits), Some(0o644));
-        assert_eq!((o.object.inode().uid(), o.object.size()), (None, Some(3)));
-        assert_eq!(o.object.inode_token(), None);
+        assert_eq!(o.file.inode().mode().map(Mode::bits), Some(0o644));
+        assert_eq!((o.file.inode().uid(), o.file.size()), (None, Some(3)));
+        assert_eq!(o.file.inode_token(), None);
         // The name of the user stays where it was, and the name of the
         // group is gone, with the extended attributes.
         assert_eq!((o.name().unwrap(), o.user_name().unwrap()), (name, user));
@@ -10784,8 +10816,8 @@ mod tests {
         o.set_user_xattrs(xattrs(&[])).unwrap();
         o.retain_features(kept).unwrap();
         // What belongs to no feature stays.
-        assert_eq!(o.object.inode_type(), InodeType::Regular);
-        assert_eq!(o.object.contents().len(), 1);
+        assert_eq!(o.file.inode_type(), InodeType::Regular);
+        assert_eq!(o.file.contents().len(), 1);
 
         // No feature at all.
         o.retain_features(Features::NONE).unwrap();
@@ -10844,7 +10876,7 @@ mod tests {
         let mut data = b"head".to_vec();
         data.resize(data.len() + HOLE as usize, 0);
         data.extend_from_slice(b"tail");
-        let mut sha256 = uapi16_sha256::new();
+        let mut sha256 = uapi16_sha256_context::new();
         sha256.update(bytes(b"head")).unwrap();
         sha256.update_zeros(HOLE).unwrap();
         sha256.update_zeros(0).unwrap();
@@ -10852,7 +10884,7 @@ mod tests {
         let hash = Sha256::from(sha256.finish().unwrap());
         assert_eq!(hash, Sha256::digest(&data));
         assert_eq!(sha256.update_zeros(1).unwrap_err().errno, libc::ESTALE);
-        let mut sha256 = uapi16_sha256::new();
+        let mut sha256 = uapi16_sha256_context::new();
         if let Some(elsewhere) = Process::elsewhere() {
             sha256.process = elsewhere;
             assert_eq!(sha256.update_zeros(1).unwrap_err().errno, libc::ECHILD);
@@ -10900,7 +10932,7 @@ mod tests {
         at_url.add_http_header(text(c"Accept"), text(c"*/*")).unwrap();
         hand_over(&mut fetched, at_url).unwrap();
         let mut contents = in_file(c"blobs/1");
-        let mut sha256 = uapi16_sha256::new();
+        let mut sha256 = uapi16_sha256_context::new();
         // SAFETY: as above.
         let records = unsafe { uapi16_writer::begin(descriptor(&nowhere), None, SignedPartFn::none()) };
         let mut records = records.unwrap();
@@ -10961,7 +10993,7 @@ mod tests {
         child(file.set_mode(0o644).unwrap_err());
         child(file.set_name(text(c"b")).unwrap_err());
         child(file.user_xattrs().unwrap_err());
-        child(file.contents_count().unwrap_err());
+        child(file.contents().unwrap_err());
         // SAFETY: NULL is no places.
         let no_places = unsafe { Handovers::new(ptr::null_mut(), 0) }.unwrap();
         child(file.set_contents(no_places).unwrap_err());
@@ -11011,7 +11043,7 @@ mod tests {
         let mut no_contents: *mut uapi16_contents_object = ptr::null_mut();
         // SAFETY: `no_contents` is a local that holds NULL.
         let handed = unsafe { Handover::new(&mut no_contents) }.unwrap();
-        assert_eq!(file.add_contents(handed).unwrap_err().errno, libc::EINVAL);
+        assert_eq!(file.add_contents_object(handed).unwrap_err().errno, libc::EINVAL);
         let mut contents = contents;
         child(contents.set_file(text(c"d")).unwrap_err());
         child(contents.set_url(text(c"https://example.com/")).unwrap_err());
@@ -11031,7 +11063,7 @@ mod tests {
         assert_eq!(file.contents_object(0).unwrap_err().errno, libc::EINVAL);
         child(sha256.update(bytes(b"x")).unwrap_err());
         child(sha256.finish().unwrap_err());
-        child(records.file(&object(c"x")).unwrap_err());
+        child(records.write_file(&object(c"x")).unwrap_err());
         child(records.finish().unwrap_err());
         // The root of a reader fails for the process where it is asked its
         // order. Whether the manifest records a feature can't fail, and is
@@ -11051,14 +11083,14 @@ mod tests {
             foreign.process = elsewhere;
             child(to_descriptor.add_object(&file).unwrap_err());
             child(to_descriptor.add_object(&foreign).unwrap_err());
-            child(of_records.file(&file).unwrap_err());
+            child(of_records.write_file(&file).unwrap_err());
             // SAFETY: as above.
             let refused = unsafe { uapi16_writer::begin(descriptor(&nowhere), Some(&foreign), SignedPartFn::none()) };
             child(refused.unwrap_err());
-            let mut signature = uapi16_signature::new(text(c"openpgp")).unwrap();
+            let mut signature = uapi16_signature_object::new(text(c"openpgp")).unwrap();
             signature.process = elsewhere;
-            child(of_records.signature(&signature).unwrap_err());
-            of_records.file(&object(c"x")).unwrap();
+            child(of_records.write_signature(&signature).unwrap_err());
+            of_records.write_file(&object(c"x")).unwrap();
             to_descriptor.add_object(&object(c"x")).unwrap();
         }
         // What a call is given is looked at first: a number that is no
@@ -11225,10 +11257,10 @@ mod tests {
         match hidden.write_manifest(descriptor(&into), descriptor(&top), 0) {
             Ok(_) => eprintln!("skipping the features dropped: the temporary directory is on FAT"),
             Err(e) => {
-                assert_eq!(e.kind, uapi16_error_kind_t::UAPI16_ERROR_UNSUPPORTED);
-                let available = uapi16_add_flag_t::UAPI16_ADD_AVAILABLE_FEATURES as u64;
+                assert_eq!(e.kind, uapi16_error_kind_t::UAPI16_ERROR_FEATURE_UNAVAILABLE);
+                let only_available = uapi16_add_flag_t::UAPI16_ADD_ONLY_AVAILABLE_FEATURES as u64;
                 let made = hidden
-                    .write_manifest(descriptor(&into), descriptor(&top), available)
+                    .write_manifest(descriptor(&into), descriptor(&top), only_available)
                     .unwrap();
                 let hidden = uapi16_feature_t::UAPI16_FEATURE_FLAG_HIDDEN as FeatureNumber;
                 let later = uapi16_feature_t::ALL.len() as FeatureNumber + 1;
@@ -11254,7 +11286,7 @@ mod tests {
             let mut object = object(name);
             object.set_type(st_mode).unwrap();
             if let Some(data) = data {
-                let mut sha256 = uapi16_sha256::new();
+                let mut sha256 = uapi16_sha256_context::new();
                 sha256.update(bytes(data)).unwrap();
                 let hash = Sha256::from(sha256.finish().unwrap());
                 assert_eq!(Sha256::from(sha256.finish().unwrap()), hash);
@@ -11296,14 +11328,14 @@ mod tests {
         let mut record_writer = record_writer.unwrap();
         // An object that is refused is not written, and the writer goes
         // on as if it had not been given it.
-        let misplaced = record_writer.file(&objects[1]).unwrap_err();
-        assert_eq!(misplaced.problem, Some(Problem::Misplaced));
-        record_writer.file(&objects[2]).unwrap();
-        record_writer.file(&objects[1]).unwrap();
-        record_writer.file(&objects[0]).unwrap();
+        let misplaced = record_writer.write_file(&objects[1]).unwrap_err();
+        assert_eq!(misplaced.problem, Some(ManifestProblem::Misplaced));
+        record_writer.write_file(&objects[2]).unwrap();
+        record_writer.write_file(&objects[1]).unwrap();
+        record_writer.write_file(&objects[0]).unwrap();
         record_writer.finish().unwrap();
         record_writer.finish().unwrap();
-        assert_eq!(record_writer.file(&objects[0]).unwrap_err().errno, libc::ESTALE);
+        assert_eq!(record_writer.write_file(&objects[0]).unwrap_err().errno, libc::ESTALE);
         drop(record_writer);
         let written = read(records);
         assert_eq!(String::from_utf8_lossy(&written), String::from_utf8_lossy(&built));
@@ -11522,7 +11554,7 @@ mod tests {
             let mut names = Vec::new();
             loop {
                 match reader.next(kept.place()).unwrap() {
-                    UAPI16_READ_FILE => names.push(kept.get().unwrap().object.name().as_str().to_owned()),
+                    UAPI16_READ_FILE => names.push(kept.get().unwrap().file.name().as_str().to_owned()),
                     other => return (names, other),
                 }
             }
@@ -11551,7 +11583,7 @@ mod tests {
             let mut kept = Kept::new();
             assert_eq!(reader.next_signature(kept.place()).unwrap(), UAPI16_READ_END);
             assert!(kept.get().is_none());
-            kept.place().store(uapi16_signature::new(text(c"mine")).unwrap());
+            kept.place().store(uapi16_signature_object::new(text(c"mine")).unwrap());
             let mine = kept.0;
             for _ in 0..2 {
                 assert_eq!(reader.next_signature(kept.place()).unwrap(), UAPI16_READ_END);
@@ -11566,7 +11598,7 @@ mod tests {
             let file = manifest(&["openpgp", "pkcs7"], trailer);
             // SAFETY: as above.
             let mut reader = unsafe { reader_of(&file) };
-            assert_eq!(files(&mut reader).1, UAPI16_READ_SIGNATURES);
+            assert_eq!(files(&mut reader).1, UAPI16_READ_SIGNATURES_BEGIN);
             assert_eq!(next(&mut reader).unwrap(), UAPI16_READ_END);
         }
 
@@ -11576,7 +11608,7 @@ mod tests {
             let file = manifest(&["openpgp", "pkcs7"], trailer);
             // SAFETY: as above.
             let mut reader = unsafe { reader_of(&file) };
-            assert_eq!(files(&mut reader).1, UAPI16_READ_SIGNATURES);
+            assert_eq!(files(&mut reader).1, UAPI16_READ_SIGNATURES_BEGIN);
             let mut kept = Kept::new();
             for mechanism in ["openpgp", "pkcs7"] {
                 assert_eq!(reader.next_signature(kept.place()).unwrap(), UAPI16_READ_SIGNATURE);
@@ -11594,7 +11626,7 @@ mod tests {
             let file = manifest(&["openpgp", "pkcs7"], trailer);
             // SAFETY: as above.
             let mut reader = unsafe { reader_of(&file) };
-            assert_eq!(files(&mut reader).1, UAPI16_READ_SIGNATURES);
+            assert_eq!(files(&mut reader).1, UAPI16_READ_SIGNATURES_BEGIN);
             assert_eq!(next_signature(&mut reader).unwrap(), UAPI16_READ_SIGNATURE);
             assert_eq!(next(&mut reader).unwrap(), UAPI16_READ_END);
         }
@@ -11607,14 +11639,14 @@ mod tests {
             let file = manifest(&["openpgp"], late);
             // SAFETY: as above.
             let mut reader = unsafe { reader_of(&file) };
-            assert_eq!(files(&mut reader).1, UAPI16_READ_SIGNATURES);
+            assert_eq!(files(&mut reader).1, UAPI16_READ_SIGNATURES_BEGIN);
             let failed = if take {
                 assert_eq!(next_signature(&mut reader).unwrap(), UAPI16_READ_SIGNATURE);
                 next_signature(&mut reader).unwrap_err()
             } else {
                 next(&mut reader).unwrap_err()
             };
-            assert_eq!(failed.problem, Some(Problem::FileAfterSignature));
+            assert_eq!(failed.problem, Some(ManifestProblem::FileAfterSignature));
             assert_eq!(failed.kind, uapi16_error_kind_t::UAPI16_ERROR_MANIFEST);
             let ended = uapi16_error_kind_t::UAPI16_ERROR_ENDED;
             assert_eq!(next(&mut reader).unwrap_err().kind, ended);
@@ -11631,18 +11663,18 @@ mod tests {
         let mut names = Vec::new();
         let failed = loop {
             match reader.next(kept.place()) {
-                Ok(UAPI16_READ_FILE) => names.push(kept.get().unwrap().object.name().as_str().to_owned()),
+                Ok(UAPI16_READ_FILE) => names.push(kept.get().unwrap().file.name().as_str().to_owned()),
                 Ok(other) => panic!("{:?}", other),
                 Err(e) => break e.into_error(),
             }
         };
         assert_eq!(names, ["a", "a/b"]);
-        assert_eq!(failed.problem, Some(Problem::NoTrailer));
+        assert_eq!(failed.problem, Some(ManifestProblem::NoTrailer));
         let last = kept.0;
-        assert_eq!(kept.get().unwrap().object.name().as_str(), "a/b");
+        assert_eq!(kept.get().unwrap().file.name().as_str(), "a/b");
         assert_eq!(reader.next(kept.place()).unwrap_err().into_error().errno, libc::ESTALE);
         assert_eq!(kept.0, last);
-        assert_eq!(kept.get().unwrap().object.name().as_str(), "a/b");
+        assert_eq!(kept.get().unwrap().file.name().as_str(), "a/b");
     }
 
     /// A reader fills the object of a caller again as getline() fills its
@@ -11680,8 +11712,8 @@ mod tests {
             // SAFETY: `manifest` is open until the writer was dropped.
             let writer = unsafe { uapi16_writer::begin(descriptor(&manifest), Some(&root), SignedPartFn::none()) };
             let mut writer = writer.unwrap();
-            writer.file(&full).unwrap();
-            writer.file(&object(c"plain")).unwrap();
+            writer.write_file(&full).unwrap();
+            writer.write_file(&object(c"plain")).unwrap();
             writer.finish().unwrap();
         }
 
@@ -11702,7 +11734,7 @@ mod tests {
         };
         assert_eq!(fresh.len(), 2);
         let same = |a: &uapi16_file_object, b: &uapi16_file_object| {
-            assert_eq!(a.object, b.object);
+            assert_eq!(a.file, b.file);
             assert_eq!(a.file_system, b.file_system);
             assert_eq!(a.gpt_disk_uuid, b.gpt_disk_uuid);
         };
@@ -11741,14 +11773,14 @@ mod tests {
         assert_eq!(strings(plain).0.as_deref(), Some(c"plain"));
         assert_eq!(plain.user_name().unwrap_err().errno, libc::ENODATA);
         assert_eq!(plain.group_name().unwrap_err().errno, libc::ENODATA);
-        let inode = plain.object.inode();
+        let inode = plain.file.inode();
         assert_eq!(
             (inode.mode(), inode.uid(), inode.gid(), inode.mtime_nsec()),
             (None, None, None, None)
         );
-        assert_eq!((plain.object.size(), plain.object.sha256()), (None, None));
-        assert_eq!(plain.object.inode_token(), None);
-        assert!(plain.object.contents().is_empty());
+        assert_eq!((plain.file.size(), plain.file.sha256()), (None, None));
+        assert_eq!(plain.file.inode_token(), None);
+        assert!(plain.file.contents().is_empty());
         // What the manifest records and the object does not say is filled
         // in, as for an object of its own.
         assert_eq!(plain.user_xattrs().unwrap(), 0);
@@ -11790,8 +11822,8 @@ mod tests {
             // SAFETY: `attributes` is open until the writer was dropped.
             let writer = unsafe { uapi16_writer::begin(descriptor(&attributes), Some(&root), SignedPartFn::none()) };
             let mut writer = writer.unwrap();
-            writer.file(&named(c"a", c"one")).unwrap();
-            writer.file(&named(c"b", c"two")).unwrap();
+            writer.write_file(&named(c"a", c"one")).unwrap();
+            writer.write_file(&named(c"b", c"two")).unwrap();
             writer.finish().unwrap();
         }
         (&attributes).rewind().unwrap();
@@ -11843,7 +11875,7 @@ mod tests {
             assert!(open(&empty));
 
             let mut writer = uapi16_writer::begin(descriptor(&records), None, SignedPartFn::none()).unwrap();
-            let lent = writer.writer.open().unwrap().get_ref().as_raw_fd();
+            let lent = writer.writer.working().unwrap().get_ref().as_raw_fd();
             assert_eq!(lent, records.as_raw_fd());
             writer.finish().unwrap();
             assert!(open(&records));
@@ -11929,24 +11961,27 @@ mod tests {
             // SAFETY: `into` is open until the writer was dropped.
             let writer = unsafe { uapi16_writer::begin(descriptor(&into), None, SignedPartFn::none()) };
             let mut writer = writer.unwrap();
-            let lent = writer.writer.open().unwrap().get_ref().as_raw_fd();
+            let lent = writer.writer.working().unwrap().get_ref().as_raw_fd();
             assert_eq!(lent, into.as_raw_fd());
             for name in [c"a", c"b"] {
-                writer.file(&object(name)).unwrap();
+                writer.write_file(&object(name)).unwrap();
             }
             // An object that is refused would have been the next record,
             // whether the writer finds what is wrong with it or this does:
             // one that is out of order, and one with a field of the root.
-            let out_of_order = writer.file(&object(c"a")).unwrap_err();
-            assert_eq!(out_of_order.problem, Some(Problem::OutOfOrder));
+            let out_of_order = writer.write_file(&object(c"a")).unwrap_err();
+            assert_eq!(out_of_order.problem, Some(ManifestProblem::OutOfOrder));
             let mut labeled = object(c"c");
             labeled.set_fs_label(text(c"label")).unwrap();
-            let not_permitted = writer.file(&labeled).unwrap_err();
-            assert_eq!(not_permitted.problem, Some(Problem::FieldNotPermitted));
-            assert_eq!((out_of_order.record, not_permitted.record), (Some(3), Some(3)));
-            writer.file(&object(c"c")).unwrap();
+            let not_permitted = writer.write_file(&labeled).unwrap_err();
+            assert_eq!(not_permitted.problem, Some(ManifestProblem::FieldNotPermitted));
+            assert_eq!(
+                (out_of_order.record_number, not_permitted.record_number),
+                (Some(3), Some(3))
+            );
+            writer.write_file(&object(c"c")).unwrap();
             writer
-                .signature(&uapi16_signature::new(text(c"openpgp")).unwrap())
+                .write_signature(&uapi16_signature_object::new(text(c"openpgp")).unwrap())
                 .unwrap();
             writer.finish().unwrap();
         }
@@ -11960,7 +11995,7 @@ mod tests {
         let mut names = Vec::new();
         let mut places = Vec::new();
         while reader.next(kept.place()).unwrap() == UAPI16_READ_FILE {
-            names.push(kept.get().unwrap().object.name().as_str().to_owned());
+            names.push(kept.get().unwrap().file.name().as_str().to_owned());
             places.push(kept.0);
         }
         assert_eq!(names, ["a", "b", "c"]);
@@ -12026,7 +12061,7 @@ mod tests {
                 into.write_all(half.as_bytes()).unwrap();
             }
             assert!(matches!(reader.next(kept.place()), Err(Unread::Again)));
-            assert_eq!(kept.get().unwrap().object.name().as_str(), "a");
+            assert_eq!(kept.get().unwrap().file.name().as_str(), "a");
         }
         // As C sees it: -EAGAIN, and the place of the error stays NULL, so
         // that the next call takes it again.
@@ -12041,7 +12076,7 @@ mod tests {
         into.write_all(rest.as_bytes()).unwrap();
         drop(into);
         assert_eq!(reader.next(kept.place()).unwrap(), UAPI16_READ_FILE);
-        let read = &kept.get().unwrap().object;
+        let read = &kept.get().unwrap().file;
         assert_eq!((read.name().as_str(), read.size()), ("b", Some(7)));
         assert_eq!(reader.next(kept.place()).unwrap(), UAPI16_READ_END);
     }
@@ -12117,7 +12152,7 @@ mod tests {
                 loop {
                     let read = uapi16_reader_next(reader, &mut object, &mut error);
                     reads.push(read);
-                    if read == UAPI16_READ_SIGNATURES as c_int || read == UAPI16_READ_END as c_int {
+                    if read == UAPI16_READ_SIGNATURES_BEGIN as c_int || read == UAPI16_READ_END as c_int {
                         break;
                     }
                 }
@@ -12203,11 +12238,11 @@ mod tests {
         // calls it is dropped, and only the callback uses it meanwhile.
         unsafe {
             let taken = Box::into_raw(Box::<Taken>::default());
-            let tap = SignedPartFn::new(Some(take), taken.cast());
-            let mut writer = Writer::begin_with_tap(Vec::new(), &root, tap).unwrap();
-            writer.file(&file).unwrap();
+            let callback = SignedPartFn::new(Some(take), taken.cast());
+            let mut writer = Writer::begin_with_tee(Vec::new(), &root, callback).unwrap();
+            writer.write_file(&file).unwrap();
             let signed = writer.get_ref().clone();
-            writer.signature(&SignatureObject::new("pkcs7")).unwrap();
+            writer.write_signature(&SignatureObject::new("pkcs7")).unwrap();
             writer.finish().unwrap();
             assert_eq!(((*taken).bytes.as_slice(), (*taken).calls), (signed.as_slice(), 2));
             drop(Box::from_raw(taken));
@@ -12217,15 +12252,15 @@ mod tests {
                 returns: -libc::EINTR,
                 ..Taken::default()
             }));
-            let tap = SignedPartFn::new(Some(take), taken.cast());
-            let mut writer = Writer::begin_with_tap(Vec::new(), &root, tap).unwrap();
-            let e = uapi16_error::from(writer.file(&file).unwrap_err());
+            let callback = SignedPartFn::new(Some(take), taken.cast());
+            let mut writer = Writer::begin_with_tee(Vec::new(), &root, callback).unwrap();
+            let e = uapi16_error::from(writer.write_file(&file).unwrap_err());
             assert_eq!(
                 (e.kind, e.errno),
                 (uapi16_error_kind_t::UAPI16_ERROR_CALLBACK, libc::EIO)
             );
             assert!(writer.has_failed());
-            assert!(writer.file(&file).is_err());
+            assert!(writer.write_file(&file).is_err());
             assert_eq!((*taken).calls, 2);
             drop(writer);
             drop(Box::from_raw(taken));
@@ -12233,8 +12268,8 @@ mod tests {
             let taken = Box::into_raw(Box::<Taken>::default());
             let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
             writer.add_object(&file).unwrap();
-            let mut tap = SignedPartFn::new(Some(take), taken.cast());
-            let (signed, _) = writer.end_signed_part(&mut tap).unwrap();
+            let mut callback = SignedPartFn::new(Some(take), taken.cast());
+            let (signed, _) = writer.finish_signed_part(&mut callback).unwrap();
             let (manifest, _) = signed.finish().unwrap();
             assert_eq!((*taken).bytes, manifest[..manifest.len() - trailer.len()]);
             drop(Box::from_raw(taken));
@@ -12243,7 +12278,7 @@ mod tests {
 
     /// The writers of the C API that take a callback, through the pointers
     /// C passes: a writer of records, one behind a signed part, and a
-    /// sorting writer that ends its signed part with a callback, twice,
+    /// sorting writer that finishes its signed part with a callback, twice,
     /// takes a signature object, twice, and takes no walk after that. They
     /// write to a pipe, so this test needs no file system, and runs under
     /// Miri as well.
@@ -12268,15 +12303,15 @@ mod tests {
             assert_eq!(uapi16_manifest_options_new(ptr::null_mut()), -libc::EINVAL);
             assert_eq!(uapi16_manifest_options_new(&mut options), 0);
             assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut object, ptr::null_mut()), 0);
-            assert_eq!(uapi16_signature_new(c"pkcs7".as_ptr(), &mut pkcs7), 0);
+            assert_eq!(uapi16_signature_object_new(c"pkcs7".as_ptr(), &mut pkcs7), 0);
             let fd = into.as_raw_fd();
 
             let taken = Box::into_raw(Box::<Taken>::default());
             let mut writer = ptr::null_mut();
             let begun = uapi16_writer_begin(fd, ptr::null(), Some(take), taken.cast(), &mut writer, ptr::null_mut());
             assert_eq!(begun, 0);
-            assert_eq!(uapi16_writer_file(writer, object, ptr::null_mut()), 0);
-            assert_eq!(uapi16_writer_signature(writer, pkcs7, ptr::null_mut()), 0);
+            assert_eq!(uapi16_writer_write_file(writer, object, ptr::null_mut()), 0);
+            assert_eq!(uapi16_writer_write_signature(writer, pkcs7, ptr::null_mut()), 0);
             assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
             uapi16_writer_free(writer);
             assert_eq!(((*taken).bytes.as_slice(), (*taken).calls), (signed.as_bytes(), 2));
@@ -12284,7 +12319,7 @@ mod tests {
 
             let mut behind = ptr::null_mut();
             assert_eq!(uapi16_writer_begin_signatures(fd, &mut behind, ptr::null_mut()), 0);
-            assert_eq!(uapi16_writer_signature(behind, pkcs7, ptr::null_mut()), 0);
+            assert_eq!(uapi16_writer_write_signature(behind, pkcs7, ptr::null_mut()), 0);
             assert_eq!(uapi16_writer_finish(behind, ptr::null_mut()), 0);
             uapi16_writer_free(behind);
 
@@ -12303,8 +12338,13 @@ mod tests {
             uapi16_error_free(error);
             let mut reports = [ptr::null_mut(); 2];
             for report in &mut reports {
-                let ended =
-                    uapi16_manifest_writer_end_signed_part(sorting, Some(take), taken.cast(), report, ptr::null_mut());
+                let ended = uapi16_manifest_writer_finish_signed_part(
+                    sorting,
+                    Some(take),
+                    taken.cast(),
+                    report,
+                    ptr::null_mut(),
+                );
                 assert_eq!(ended, 0);
                 let mut files = 0;
                 assert_eq!(uapi16_manifest_report_files(*report, &mut files), 0);
@@ -12328,7 +12368,7 @@ mod tests {
             for report in reports {
                 uapi16_manifest_report_free(report);
             }
-            uapi16_signature_free(pkcs7);
+            uapi16_signature_object_free(pkcs7);
             uapi16_file_object_free(object);
             uapi16_manifest_options_free(options);
         }
@@ -12354,7 +12394,7 @@ mod tests {
     /// end of the record it reads, and the decoder holds that.
     #[test]
     fn fed_readers_have_no_buffer() {
-        let fed = uapi16_reader::fed(SignedPartFn::none());
+        let fed = uapi16_reader::new(SignedPartFn::none());
         assert_eq!(fed.reader.buffer_capacity(), 0);
     }
 
@@ -12519,7 +12559,7 @@ mod tests {
             for name in [c"a", c"b"] {
                 let mut file: *mut uapi16_file_object = ptr::null_mut();
                 assert_eq!(uapi16_file_object_new(name.as_ptr(), &mut file, ptr::null_mut()), 0);
-                assert_eq!(uapi16_writer_file(writer, file, ptr::null_mut()), 0);
+                assert_eq!(uapi16_writer_write_file(writer, file, ptr::null_mut()), 0);
                 uapi16_file_object_free(file);
             }
             assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
@@ -12610,7 +12650,7 @@ mod tests {
             ] {
                 let mut object = object(name);
                 object.set_type(st_mode).unwrap();
-                said.push(writer.file(&object).err().and_then(|e| e.problem));
+                said.push(writer.write_file(&object).err().and_then(|e| e.problem));
             }
             writer.finish().unwrap();
             said
@@ -12631,12 +12671,12 @@ mod tests {
                 // A name that comes twice, with another one in between.
                 None,
                 // The directory again, right after its objects.
-                Some(Problem::DuplicateName),
+                Some(ManifestProblem::DuplicateName),
                 None,
                 // The same name again, right away.
-                Some(Problem::DuplicateName),
+                Some(ManifestProblem::DuplicateName),
                 // Not right after the object of its directory.
-                Some(Problem::Misplaced),
+                Some(ManifestProblem::Misplaced),
             ]
         );
         // The manifest declares no order, and a reader takes it as it is.
@@ -12649,7 +12689,7 @@ mod tests {
             let mut kept = Kept::new();
             let mut names = Vec::new();
             while reader.next(kept.place()).unwrap() == uapi16_read_t::UAPI16_READ_FILE {
-                names.push(kept.get().unwrap().object.name().as_str().to_owned());
+                names.push(kept.get().unwrap().file.name().as_str().to_owned());
             }
             assert_eq!(names, ["b", "b/z", "b/y", "b/z", "a"]);
         }
@@ -12663,12 +12703,12 @@ mod tests {
                 [
                     None,
                     None,
-                    Some(Problem::OutOfOrder),
-                    Some(Problem::DuplicateName),
-                    Some(Problem::DuplicateName),
-                    Some(Problem::OutOfOrder),
-                    Some(Problem::OutOfOrder),
-                    Some(Problem::OutOfOrder),
+                    Some(ManifestProblem::OutOfOrder),
+                    Some(ManifestProblem::DuplicateName),
+                    Some(ManifestProblem::DuplicateName),
+                    Some(ManifestProblem::OutOfOrder),
+                    Some(ManifestProblem::OutOfOrder),
+                    Some(ManifestProblem::OutOfOrder),
                 ]
             );
         }
@@ -12677,7 +12717,7 @@ mod tests {
             .set_order(uapi16_order_t::UAPI16_ORDER_CODEPOINT as OrderNumber)
             .unwrap();
         let sorted = tempfile(&out);
-        assert_eq!(write(Some(&unordered), &sorted)[2], Some(Problem::OutOfOrder));
+        assert_eq!(write(Some(&unordered), &sorted)[2], Some(ManifestProblem::OutOfOrder));
 
         // A writer that sorts takes a root without an order, and declares
         // the code point order all the same.
@@ -12895,9 +12935,9 @@ mod tests {
             assert_eq!(uapi16_error_kind(e), uapi16_error_kind_t::UAPI16_ERROR_ENDED as u64);
             assert!(uapi16_error_field(e).is_null() && uapi16_error_problem(e).is_null());
             // It is about no record, and says so without storing one.
-            let mut record = 77u64;
-            assert_eq!(uapi16_error_record(e, &mut record), -libc::ENODATA);
-            assert_eq!(record, 77);
+            let mut record_number = 77u64;
+            assert_eq!(uapi16_error_record_number(e, &mut record_number), -libc::ENODATA);
+            assert_eq!(record_number, 77);
             assert!(uapi16_error_free(e).is_null());
         }
         // What is no error at all is kept as well, and not read through.
@@ -13173,43 +13213,46 @@ mod tests {
             assert_eq!(got(uapi16_contents_object_http_headers, c), Ok(0));
             assert!(uapi16_contents_object_free(c).is_null());
 
-            assert_eq!(uapi16_sha256_new(ptr::null_mut()), -libc::EINVAL);
-            let mut sha256: *mut uapi16_sha256 = ptr::null_mut();
-            assert_eq!(uapi16_sha256_new(&mut sha256), 0);
-            assert_eq!(uapi16_sha256_update(sha256, c"hello".as_ptr().cast(), 5), 0);
-            assert_eq!(uapi16_sha256_finish(sha256, ptr::null_mut()), -libc::EINVAL);
-            assert_eq!(uapi16_sha256_finish(sha256, &mut read), 0);
+            assert_eq!(uapi16_sha256_context_new(ptr::null_mut()), -libc::EINVAL);
+            let mut sha256: *mut uapi16_sha256_context = ptr::null_mut();
+            assert_eq!(uapi16_sha256_context_new(&mut sha256), 0);
+            assert_eq!(uapi16_sha256_context_update(sha256, c"hello".as_ptr().cast(), 5), 0);
+            assert_eq!(uapi16_sha256_context_finish(sha256, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_sha256_context_finish(sha256, &mut read), 0);
             assert_eq!(read.bytes, *Sha256::digest(b"hello").as_bytes());
             read.bytes = [0; UAPI16_SHA256_SIZE];
-            assert_eq!(uapi16_sha256_finish(sha256, &mut read), 0);
+            assert_eq!(uapi16_sha256_context_finish(sha256, &mut read), 0);
             assert_eq!(read.bytes, *Sha256::digest(b"hello").as_bytes());
-            assert_eq!(uapi16_sha256_update(sha256, c"x".as_ptr().cast(), 1), -libc::ESTALE);
-            assert!(uapi16_sha256_free(sha256).is_null());
-
-            let mut signature: *mut uapi16_signature = ptr::null_mut();
-            assert_eq!(uapi16_signature_new(ptr::null(), &mut signature), -libc::EINVAL);
             assert_eq!(
-                uapi16_signature_new(c"openpgp".as_ptr(), ptr::null_mut()),
+                uapi16_sha256_context_update(sha256, c"x".as_ptr().cast(), 1),
+                -libc::ESTALE
+            );
+            assert!(uapi16_sha256_context_free(sha256).is_null());
+
+            let mut signature: *mut uapi16_signature_object = ptr::null_mut();
+            assert_eq!(uapi16_signature_object_new(ptr::null(), &mut signature), -libc::EINVAL);
+            assert_eq!(
+                uapi16_signature_object_new(c"openpgp".as_ptr(), ptr::null_mut()),
                 -libc::EINVAL
             );
-            assert_eq!(uapi16_signature_new(c"openpgp".as_ptr(), &mut signature), 0);
+            assert_eq!(uapi16_signature_object_new(c"openpgp".as_ptr(), &mut signature), 0);
             assert_eq!(
-                CStr::from_ptr(got(uapi16_signature_mechanism, signature).unwrap()),
+                CStr::from_ptr(got(uapi16_signature_object_mechanism, signature).unwrap()),
                 c"openpgp"
             );
-            assert_eq!(got_bytes(uapi16_signature_key, signature), Err(libc::ENODATA));
-            assert_eq!(uapi16_signature_set_key(signature, c"id".as_ptr().cast(), 2), 0);
-            assert_eq!(got_bytes(uapi16_signature_key, signature), Ok(b"id".to_vec()));
-            assert_eq!(uapi16_signature_set_key(signature, ptr::null(), 2), 0);
-            assert_eq!(got_bytes(uapi16_signature_key, signature), Err(libc::ENODATA));
-            assert_eq!(got_bytes(uapi16_signature_data, signature), Err(libc::ENODATA));
-            assert_eq!(uapi16_signature_set_data(signature, c"".as_ptr().cast(), 0), 0);
+            assert_eq!(got_bytes(uapi16_signature_object_key, signature), Err(libc::ENODATA));
+            assert_eq!(uapi16_signature_object_set_key(signature, c"id".as_ptr().cast(), 2), 0);
+            assert_eq!(got_bytes(uapi16_signature_object_key, signature), Ok(b"id".to_vec()));
+            assert_eq!(uapi16_signature_object_set_key(signature, ptr::null(), 2), 0);
+            assert_eq!(got_bytes(uapi16_signature_object_key, signature), Err(libc::ENODATA));
+            assert_eq!(got_bytes(uapi16_signature_object_data, signature), Err(libc::ENODATA));
+            assert_eq!(uapi16_signature_object_set_data(signature, c"".as_ptr().cast(), 0), 0);
             // Bytes that are there and empty are not NULL.
             let (mut data, mut data_size) = (ptr::null(), 9usize);
-            assert_eq!(uapi16_signature_data(signature, &mut data, &mut data_size), 0);
+            assert_eq!(uapi16_signature_object_data(signature, &mut data, &mut data_size), 0);
             assert!(!data.is_null() && data_size == 0);
-            assert_eq!(got(uapi16_signature_mechanism, ptr::null()), Err(libc::EINVAL));
-            assert!(uapi16_signature_free(signature).is_null());
+            assert_eq!(got(uapi16_signature_object_mechanism, ptr::null()), Err(libc::EINVAL));
+            assert!(uapi16_signature_object_free(signature).is_null());
 
             assert_eq!(uapi16_name_compare(c"a/x".as_ptr(), c"a-b".as_ptr()), -1);
             assert_eq!(uapi16_name_compare(c"a-b".as_ptr(), c"a/x".as_ptr()), 1);
@@ -13372,20 +13415,26 @@ mod tests {
             assert_eq!(uapi16_contents_object_new(&mut c), 0);
             assert_eq!(uapi16_contents_object_set_literal(c, c"hi".as_ptr().cast(), 2), 0);
             // A call that is not valid takes nothing.
-            assert_eq!(uapi16_file_object_add_contents(ptr::null_mut(), &mut c), -libc::EINVAL);
-            assert_eq!(uapi16_file_object_add_contents(o, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(
+                uapi16_file_object_add_contents_object(ptr::null_mut(), &mut c),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_add_contents_object(o, ptr::null_mut()),
+                -libc::EINVAL
+            );
             let mut none: *mut uapi16_contents_object = ptr::null_mut();
-            assert_eq!(uapi16_file_object_add_contents(o, &mut none), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_add_contents_object(o, &mut none), -libc::EINVAL);
             assert!(!c.is_null());
             assert_eq!(got_bytes(uapi16_contents_object_literal, c), Ok(b"hi".to_vec()));
             // One that is takes it.
-            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
             assert!(c.is_null());
             assert_eq!(got(uapi16_file_object_contents, o), Ok(1));
             assert_eq!(uapi16_file_object_contents_object(o, 0, &mut c), 0);
             assert_eq!(got_bytes(uapi16_contents_object_literal, c), Ok(b"hi".to_vec()));
             // The copy goes as well.
-            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
             assert_eq!(got(uapi16_file_object_contents, o), Ok(2));
 
             // A list takes the place of all of them, in its order, and leaves
@@ -13445,11 +13494,11 @@ mod tests {
             assert_eq!(uapi16_file_object_set_contents(o, ptr::null_mut(), 3), 0);
             assert_eq!(got(uapi16_file_object_contents, o), Ok(0));
             assert_eq!(uapi16_contents_object_new(&mut c), 0);
-            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
             assert_eq!(uapi16_file_object_set_contents(o, NonNull::dangling().as_ptr(), 0), 0);
             assert_eq!(got(uapi16_file_object_contents, o), Ok(0));
             assert_eq!(uapi16_contents_object_new(&mut c), 0);
-            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
             assert!(uapi16_file_object_free(o).is_null());
         }
     }
@@ -13497,8 +13546,11 @@ mod tests {
             );
             let s = source.assume_init_read();
             assert_eq!(cursor, 1);
-            assert_eq!((s.index, s.kind), (0, uapi16_source_kind_t::UAPI16_SOURCE_FILE as u64));
-            assert_eq!(s.flags, uapi16_source_flag_t::UAPI16_SOURCE_IMPLIED as u64);
+            assert_eq!(
+                (s.index, s.kind),
+                (0, uapi16_source_kind_t::UAPI16_SOURCE_KIND_FILE as u64)
+            );
+            assert_eq!(s.flags, uapi16_source_flag_t::UAPI16_SOURCE_FLAG_IMPLIED as u64);
             assert_eq!(s.refused, uapi16_refused_t::UAPI16_REFUSED_NONE as u64);
             let has = Has::UAPI16_SOURCE_HAS_FILE as u64
                 | Has::UAPI16_SOURCE_HAS_STORED_SIZE as u64
@@ -13532,7 +13584,7 @@ mod tests {
             assert_eq!(uapi16_contents_object_set_file(c, c"blob".as_ptr(), ptr::null_mut()), 0);
             assert_eq!(uapi16_contents_object_set_original_size(c, 9), 0);
             assert_eq!(uapi16_contents_object_set_offset(c, 2), 0);
-            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
             assert_eq!(uapi16_contents_object_new(&mut c), 0);
             assert_eq!(uapi16_contents_object_set_url(c, c"ftp://example.com/x".as_ptr()), 0);
             assert_eq!(uapi16_contents_object_set_encoding(c, c"gzip".as_ptr()), 0);
@@ -13544,12 +13596,12 @@ mod tests {
                 uapi16_contents_object_add_http_header(c, c"B".as_ptr(), c"2".as_ptr()),
                 0
             );
-            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
             assert_eq!(uapi16_contents_object_new(&mut c), 0);
             assert_eq!(uapi16_contents_object_set_literal(c, c"hello".as_ptr().cast(), 5), 0);
-            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
             assert_eq!(uapi16_contents_object_new(&mut c), 0);
-            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
 
             // All of them in their order, with a struct of the size of the
             // library and one that is larger, whose rest is cleared.
@@ -13572,9 +13624,9 @@ mod tests {
                 larger.more = [0xff; 24];
             }
             let (file_kind, url_kind, literal_kind) = (
-                uapi16_source_kind_t::UAPI16_SOURCE_FILE as u64,
-                uapi16_source_kind_t::UAPI16_SOURCE_URL as u64,
-                uapi16_source_kind_t::UAPI16_SOURCE_LITERAL as u64,
+                uapi16_source_kind_t::UAPI16_SOURCE_KIND_FILE as u64,
+                uapi16_source_kind_t::UAPI16_SOURCE_KIND_URL as u64,
+                uapi16_source_kind_t::UAPI16_SOURCE_KIND_LITERAL as u64,
             );
             assert_eq!(
                 seen,
@@ -13599,7 +13651,7 @@ mod tests {
             );
             assert_eq!(CStr::from_ptr(s.url), c"ftp://example.com/x");
             assert_eq!(CStr::from_ptr(s.encoding), c"gzip");
-            assert_eq!(s.http_headers, 2);
+            assert_eq!(s.n_http_headers, 2);
             // A URL of another scheme than http and https comes first.
             assert_eq!(s.refused, uapi16_refused_t::UAPI16_REFUSED_URL_SCHEME as u64);
             assert_eq!(
@@ -13710,12 +13762,12 @@ mod tests {
             let full = || uapi16_source_t {
                 mask: (1 << 14) - 1,
                 index: 1,
-                kind: uapi16_source_kind_t::UAPI16_SOURCE_URL as u64,
-                flags: uapi16_source_flag_t::UAPI16_SOURCE_CUT as u64,
+                kind: uapi16_source_kind_t::UAPI16_SOURCE_KIND_URL as u64,
+                flags: uapi16_source_flag_t::UAPI16_SOURCE_FLAG_CUT as u64,
                 refused: uapi16_refused_t::UAPI16_REFUSED_PART as u64,
                 file: c"file".as_ptr(),
                 url: c"url".as_ptr(),
-                http_headers: 2,
+                n_http_headers: 2,
                 literal: c"literal".as_ptr().cast(),
                 literal_size: 7,
                 encoding: c"gzip".as_ptr(),
@@ -13742,7 +13794,7 @@ mod tests {
             // Where the last field of each bit ends.
             let ends = [
                 (Has::UAPI16_SOURCE_HAS_FILE, end!(file)),
-                (Has::UAPI16_SOURCE_HAS_URL, end!(http_headers)),
+                (Has::UAPI16_SOURCE_HAS_URL, end!(n_http_headers)),
                 (Has::UAPI16_SOURCE_HAS_LITERAL, end!(literal_size)),
                 (Has::UAPI16_SOURCE_HAS_ENCODING, end!(encoding)),
                 (Has::UAPI16_SOURCE_HAS_ENCODED_SIZE, end!(encoded_size)),
@@ -13789,13 +13841,16 @@ mod tests {
 
             // The bits of the codings, and the names of the refusals.
             let mut bit = 77u64;
-            assert_eq!(uapi16_accept_encoding(c"GZip".as_ptr(), &mut bit), 0);
+            assert_eq!(uapi16_accept_from_encoding(c"GZip".as_ptr(), &mut bit), 0);
             assert_eq!(bit, uapi16_accept_flag_t::UAPI16_ACCEPT_GZIP as u64);
             bit = 77;
-            assert_eq!(uapi16_accept_encoding(c"xz".as_ptr(), &mut bit), -libc::ENODATA);
-            assert_eq!(uapi16_accept_encoding(c"\xff".as_ptr(), &mut bit), -libc::EINVAL);
-            assert_eq!(uapi16_accept_encoding(ptr::null(), &mut bit), -libc::EINVAL);
-            assert_eq!(uapi16_accept_encoding(c"gzip".as_ptr(), ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_accept_from_encoding(c"xz".as_ptr(), &mut bit), -libc::ENODATA);
+            assert_eq!(uapi16_accept_from_encoding(c"\xff".as_ptr(), &mut bit), -libc::EINVAL);
+            assert_eq!(uapi16_accept_from_encoding(ptr::null(), &mut bit), -libc::EINVAL);
+            assert_eq!(
+                uapi16_accept_from_encoding(c"gzip".as_ptr(), ptr::null_mut()),
+                -libc::EINVAL
+            );
             assert_eq!(bit, 77);
             assert_eq!(CStr::from_ptr(uapi16_refused_name(0)), c"none");
             assert_eq!(CStr::from_ptr(uapi16_refused_name(6)), c"unverifiable");
@@ -13835,7 +13890,12 @@ mod tests {
             ("dcb", uapi16_accept_flag_t::UAPI16_ACCEPT_DCB),
             ("dcz", uapi16_accept_flag_t::UAPI16_ACCEPT_DCZ),
         ] {
-            assert_eq!(Accept::encoding(name).map(Accept::bits), Some(c as u64), "{}", name);
+            assert_eq!(
+                Accept::from_encoding(name).map(Accept::bits),
+                Some(c as u64),
+                "{}",
+                name
+            );
         }
         // The first struct is the one of this library.
         assert_eq!(SourcePlace::SIZE_VER0, size_of::<uapi16_source_t>());
@@ -13858,8 +13918,8 @@ mod tests {
         sync::<uapi16_file_object>();
         send::<uapi16_reader>();
         send::<uapi16_writer>();
-        send::<uapi16_signature>();
-        send::<uapi16_sha256>();
+        send::<uapi16_signature_object>();
+        send::<uapi16_sha256_context>();
     }
 
     /// NULL takes the UUID of a file system away, as None does in Rust.
@@ -13891,7 +13951,7 @@ mod tests {
         let bytes = crate::testing::sequence(&["{not json}"]);
         let rust = Reader::open(&bytes[..]).next().unwrap().unwrap_err();
         let said = rust.to_string();
-        let with_nul = Error::manifest(Problem::NotJson, "a\0b".to_string());
+        let with_nul = Error::manifest(ManifestProblem::NotJson, "a\0b".to_string());
         // SAFETY: the places are locals, and each error is made once, freed
         // once, and not used after that.
         unsafe {
@@ -14082,10 +14142,10 @@ mod tests {
             assert_eq!(gpt_type_uuid(o), Err(libc::ENODATA));
             assert_eq!(uapi16_file_object_set_gpt_flags(o, ptr::null()), 0);
             assert_eq!(gpt_flags(o), Err(libc::ENODATA));
-            assert!((*o).object.gpt().is_some());
+            assert!((*o).file.gpt().is_some());
             assert_eq!(uapi16_file_object_set_gpt_named_flags(o, flags(0, all)), 0);
             assert_eq!(named(o), Ok(flags(0, 0)));
-            assert!((*o).object.gpt().is_none());
+            assert!((*o).file.gpt().is_none());
             assert_eq!(stated(o), [false; 6]);
 
             // A call that is not valid fails, and stores nothing.
@@ -14131,7 +14191,7 @@ mod tests {
             assert_eq!(gpt_flags(o), Ok(1));
             assert_eq!(named(o), Ok(flags(no_auto, 0)));
             assert_eq!(uapi16_file_object_retain_features(o, kept.as_ptr(), 0), 0);
-            assert!((*o).object.gpt().is_none());
+            assert!((*o).file.gpt().is_none());
             assert_eq!(named(o), Ok(flags(0, 0)));
 
             // The UUID of the disk.
@@ -14193,9 +14253,9 @@ mod tests {
         let good = uapi16_validity_t::UAPI16_VALIDITY_GOOD as ValidityNumber;
         let revoked = uapi16_validity_t::UAPI16_VALIDITY_REVOKED as ValidityNumber;
         let mut window = ValidityWindow::default();
-        window.set_since_usec(10);
-        window.set_until_usec(Some(20));
-        window.set_state(Validity::Revoked);
+        window.set_valid_since_usec(10);
+        window.set_valid_until_usec(Some(20));
+        window.set_validity(Validity::Revoked);
         let bytes = crate::testing::sequence(&[
             r#"{"mediaType":"application/vnd.uapi.16.manifest","validity":"revoked"}"#,
             r#"{"name":"d","type":"dir","validUntilUSec":100}"#,
@@ -14226,7 +14286,7 @@ mod tests {
                 assert_eq!(uapi16_file_object_set_valid_since_usec(o, 10), 0);
                 assert_eq!(uapi16_file_object_set_valid_until_usec(o, 20), 0);
                 assert_eq!(uapi16_file_object_set_validity(o, revoked), 0);
-                assert_eq!((*o).object.validity(), window);
+                assert_eq!((*o).file.validity_window(), window);
                 assert_eq!((since(o), until(o), state(o)), (Ok(10), Ok(20), Ok(revoked)));
                 assert_eq!(
                     uapi16_file_object_check_validity(o, 15, ptr::null_mut()),
@@ -14256,7 +14316,7 @@ mod tests {
                 // 0 takes the start away, and the object says nothing again.
                 assert_eq!(uapi16_file_object_set_valid_since_usec(o, 0), 0);
                 assert_eq!(since(o), Ok(0));
-                assert_eq!((*o).object.validity(), ValidityWindow::default());
+                assert_eq!((*o).file.validity_window(), ValidityWindow::default());
 
                 // A state that this library doesn't have can be one of a
                 // later library. It fails, and changes nothing. So does a call
@@ -14436,7 +14496,7 @@ mod tests {
                 );
                 assert_eq!(uapi16_file_object_set_type(directory, libc::S_IFDIR), 0);
                 assert_eq!(set(directory, field), 0);
-                assert_eq!(uapi16_writer_file(writer, directory, &mut e), -libc::EBADMSG);
+                assert_eq!(uapi16_writer_write_file(writer, directory, &mut e), -libc::EBADMSG);
                 assert_eq!(CStr::from_ptr(uapi16_error_field(e)), field);
                 e = uapi16_error_free(e);
                 uapi16_file_object_free(directory);
@@ -14445,7 +14505,7 @@ mod tests {
             let mut other: *mut uapi16_file_object = ptr::null_mut();
             assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut other, ptr::null_mut()), 0);
             assert_eq!(uapi16_file_object_set_gpt_disk_uuid(other, &uuid(9)), 0);
-            assert_eq!(uapi16_writer_file(writer, other, &mut e), -libc::EBADMSG);
+            assert_eq!(uapi16_writer_write_file(writer, other, &mut e), -libc::EBADMSG);
             assert_eq!(CStr::from_ptr(uapi16_error_field(e)), c"gptDiskUuid");
             uapi16_error_free(e);
             uapi16_file_object_free(other);
@@ -14463,7 +14523,7 @@ mod tests {
             assert_eq!(uapi16_file_object_set_gpt_named_flags(files[1], flags(both, 0)), 0);
             assert_eq!(uapi16_file_object_set_gpt_label(files[3], c"".as_ptr()), 0);
             for file in &mut files {
-                assert_eq!(uapi16_writer_file(writer, *file, ptr::null_mut()), 0);
+                assert_eq!(uapi16_writer_write_file(writer, *file, ptr::null_mut()), 0);
                 *file = uapi16_file_object_free(*file);
             }
             assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
@@ -14536,19 +14596,19 @@ mod tests {
         }
     }
 
-    /// The first source of the file object `o`, of any kind.
+    /// The first source of the file object `object`, of any kind.
     ///
     /// # Safety
     ///
-    /// `o` is an object, which has a source.
-    unsafe fn first_source(o: *const uapi16_file_object) -> uapi16_source_t {
+    /// `object` is an object, which has a source.
+    unsafe fn first_source(object: *const uapi16_file_object) -> uapi16_source_t {
         let mut source = MaybeUninit::<uapi16_source_t>::uninit();
         let mut cursor = 0;
         let kinds = Accept::FILE.bits() | Accept::URL.bits() | Accept::LITERAL.bits();
         let size = size_of::<uapi16_source_t>();
-        // SAFETY: `o` is an object, as the caller says, and the source and
-        // the cursor are locals.
-        let found = unsafe { uapi16_file_object_next_source(o, kinds, &mut cursor, source.as_mut_ptr(), size) };
+        // SAFETY: `object` is an object, as the caller says, and the source
+        // and the cursor are locals.
+        let found = unsafe { uapi16_file_object_next_source(object, kinds, &mut cursor, source.as_mut_ptr(), size) };
         assert_eq!(found, 1);
         // SAFETY: the call filled the source.
         unsafe { source.assume_init() }
@@ -14667,7 +14727,7 @@ mod tests {
                 uapi16_contents_object_set_file(blob, c"blobs/1".as_ptr(), ptr::null_mut()),
                 0
             );
-            assert_eq!(uapi16_file_object_add_contents(p, &mut blob), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(p, &mut blob), 0);
             assert_eq!(uapi16_file_object_set_name(p, first_source(p).file, ptr::null_mut()), 0);
             assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, p).unwrap()), c"blobs/1");
             assert_eq!(uapi16_file_object_set_contents(p, ptr::null_mut(), 0), 0);
@@ -14681,7 +14741,7 @@ mod tests {
                 uapi16_contents_object_add_http_header(blob, c"Authorization".as_ptr(), c"Bearer t".as_ptr()),
                 0
             );
-            assert_eq!(uapi16_file_object_add_contents(p, &mut blob), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(p, &mut blob), 0);
             let encoding = first_source(p).encoding;
             assert_eq!(uapi16_file_object_set_name(p, encoding, ptr::null_mut()), 0);
             assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, p).unwrap()), c"gzip");
@@ -14777,25 +14837,25 @@ mod tests {
             assert_eq!(slice::from_raw_parts(data.cast::<u8>(), size), b"iteral");
             assert!(uapi16_contents_object_free(c).is_null());
 
-            let mut s: *mut uapi16_signature = ptr::null_mut();
-            assert_eq!(uapi16_signature_new(c"openpgp".as_ptr(), &mut s), 0);
-            assert_eq!(uapi16_signature_set_key(s, c"key".as_ptr().cast(), 3), 0);
-            assert_eq!(uapi16_signature_key(s, &mut data, &mut size), 0);
+            let mut s: *mut uapi16_signature_object = ptr::null_mut();
+            assert_eq!(uapi16_signature_object_new(c"openpgp".as_ptr(), &mut s), 0);
+            assert_eq!(uapi16_signature_object_set_key(s, c"key".as_ptr().cast(), 3), 0);
+            assert_eq!(uapi16_signature_object_key(s, &mut data, &mut size), 0);
             assert_eq!(
-                uapi16_signature_set_key(s, data.cast::<u8>().add(1).cast(), size - 1),
+                uapi16_signature_object_set_key(s, data.cast::<u8>().add(1).cast(), size - 1),
                 0
             );
-            assert_eq!(uapi16_signature_key(s, &mut data, &mut size), 0);
+            assert_eq!(uapi16_signature_object_key(s, &mut data, &mut size), 0);
             assert_eq!(slice::from_raw_parts(data.cast::<u8>(), size), b"ey");
-            assert_eq!(uapi16_signature_set_data(s, c"data".as_ptr().cast(), 4), 0);
-            assert_eq!(uapi16_signature_data(s, &mut data, &mut size), 0);
+            assert_eq!(uapi16_signature_object_set_data(s, c"data".as_ptr().cast(), 4), 0);
+            assert_eq!(uapi16_signature_object_data(s, &mut data, &mut size), 0);
             assert_eq!(
-                uapi16_signature_set_data(s, data.cast::<u8>().add(1).cast(), size - 1),
+                uapi16_signature_object_set_data(s, data.cast::<u8>().add(1).cast(), size - 1),
                 0
             );
-            assert_eq!(uapi16_signature_data(s, &mut data, &mut size), 0);
+            assert_eq!(uapi16_signature_object_data(s, &mut data, &mut size), 0);
             assert_eq!(slice::from_raw_parts(data.cast::<u8>(), size), b"ata");
-            assert!(uapi16_signature_free(s).is_null());
+            assert!(uapi16_signature_object_free(s).is_null());
         }
     }
 }

@@ -2,9 +2,9 @@
 //! The rules for the file objects of a manifest one after the other: which
 //! fields each of them may have, and where it may come.
 
-use crate::decode::{Subject, Vacant};
-use crate::error::{Error, Field, Problem};
+use crate::error::{Error, Field, ManifestProblem};
 use crate::name::NamePair;
+use crate::record_decoder::{Subject, Vacant};
 use crate::{Features, FileObject, InodeType, Order, RootObject};
 
 /// The check of the file objects of a manifest one after the other: what
@@ -86,7 +86,7 @@ impl SequenceCheck {
         let target = object.contents().iter().any(|contents| contents.literal().is_some());
         if self.features.contains(Features::SYMLINK) && object.inode_type() == InodeType::Symlink && !target {
             return Err(Error::manifest(
-                Problem::NoTarget,
+                ManifestProblem::NoTarget,
                 format!(
                     "{}: the manifest records the targets of symbolic links, but this one has none",
                     subject
@@ -109,7 +109,7 @@ impl SequenceCheck {
             return Ok(());
         };
         Err(Error::manifest(
-            Problem::UnlistedFeature,
+            ManifestProblem::UnlistedFeature,
             format!(
                 "{}: '{}' is a field of the feature '{}', which the manifest does not record",
                 subject,
@@ -133,7 +133,7 @@ impl SequenceCheck {
         if !pair.second_is_in_open_directory(self.last_type) {
             let directory = object.name().parent().unwrap_or_default().as_str();
             return Err(Error::manifest(
-                Problem::Misplaced,
+                ManifestProblem::Misplaced,
                 format!(
                     "{}: does not come right after the object of its directory '{}'",
                     subject,
@@ -146,13 +146,13 @@ impl SequenceCheck {
         // name comes twice.
         if pair.second_is_first_or_above() {
             return Err(Error::manifest(
-                Problem::DuplicateName,
+                ManifestProblem::DuplicateName,
                 format!("{}: the name is listed twice", subject),
             ));
         }
-        if self.order == Some(Order::CodePoint) && pair.ordering().is_ge() {
+        if self.order == Some(Order::Codepoint) && pair.ordering().is_ge() {
             return Err(Error::manifest(
-                Problem::OutOfOrder,
+                ManifestProblem::OutOfOrder,
                 format!(
                     "{}: comes after '{}', which it sorts before in the code point ordering",
                     subject,
@@ -172,7 +172,7 @@ mod tests {
     use super::*;
     use crate::error::ErrorKind;
     use crate::testing::full_tree_names;
-    use crate::{ContentsObject, ContentsSource, FatSerial, Mode, Name, NameBuf, Uuid};
+    use crate::{ContentsLocation, ContentsObject, FatSerial, Mode, Name, NameBuf, Uuid};
     use std::num::NonZeroU64;
 
     /// Gives an object a field.
@@ -186,7 +186,7 @@ mod tests {
 
     /// Admits the objects `names`, directories where they end in a slash,
     /// and returns the problem of the first one that is not admitted.
-    fn first_problem(order: Option<Order>, names: &[&str]) -> Option<(usize, Problem)> {
+    fn first_problem(order: Option<Order>, names: &[&str]) -> Option<(usize, ManifestProblem)> {
         let mut check = SequenceCheck::new(Features::DEFAULT, order);
         for (i, name) in names.iter().enumerate() {
             let object = match name.strip_suffix('/') {
@@ -223,7 +223,7 @@ mod tests {
         ] {
             assert_eq!(
                 first_problem(None, names),
-                Some((at, Problem::Misplaced)),
+                Some((at, ManifestProblem::Misplaced)),
                 "{:?}",
                 names
             );
@@ -241,7 +241,7 @@ mod tests {
         ] {
             assert_eq!(
                 first_problem(None, names),
-                Some((at, Problem::DuplicateName)),
+                Some((at, ManifestProblem::DuplicateName)),
                 "{:?}",
                 names
             );
@@ -249,44 +249,52 @@ mod tests {
         // Without an order a name that comes again later is not found.
         assert_eq!(first_problem(None, &["a", "b", "a"]), None);
         assert_eq!(
-            first_problem(Some(Order::CodePoint), &["a", "b", "a"]),
-            Some((2, Problem::OutOfOrder))
+            first_problem(Some(Order::Codepoint), &["a", "b", "a"]),
+            Some((2, ManifestProblem::OutOfOrder))
         );
     }
 
     #[test]
-    fn code_point_order() {
-        let order = Some(Order::CodePoint);
+    fn codepoint_order() {
+        let order = Some(Order::Codepoint);
         assert_eq!(first_problem(order, &["a/", "a/x", "a-b", "a0", "b/", "b/c"]), None);
         assert_eq!(
             first_problem(order, &["a-b", "a/", "a/x"]),
-            Some((1, Problem::OutOfOrder))
+            Some((1, ManifestProblem::OutOfOrder))
         );
-        assert_eq!(first_problem(order, &["b", "a"]), Some((1, Problem::OutOfOrder)));
+        assert_eq!(
+            first_problem(order, &["b", "a"]),
+            Some((1, ManifestProblem::OutOfOrder))
+        );
         assert_eq!(first_problem(order, &["\u{ff61}", "\u{1f600}"]), None);
         assert_eq!(
             first_problem(order, &["\u{1f600}", "\u{ff61}"]),
-            Some((1, Problem::OutOfOrder))
+            Some((1, ManifestProblem::OutOfOrder))
         );
     }
 
     /// What the specification says of an object of the name `name` right
     /// after one of the name `last` and the type `last_type`, with the
     /// components of the names compared one by one.
-    fn by_the_definition(last: &Name, last_type: InodeType, name: &Name, order: Option<Order>) -> Option<Problem> {
+    fn by_the_definition(
+        last: &Name,
+        last_type: InodeType,
+        name: &Name,
+        order: Option<Order>,
+    ) -> Option<ManifestProblem> {
         let last: Vec<&str> = last.components().collect();
         let name: Vec<&str> = name.components().collect();
         let directory = &name[..name.len() - 1];
         // The directories that are open: the root, those the last object
         // is in, and the last object itself if it is a directory.
         if !(last.starts_with(directory) && (last_type == InodeType::Directory || directory.len() < last.len())) {
-            return Some(Problem::Misplaced);
+            return Some(ManifestProblem::Misplaced);
         }
         // The name of the last object, or of a directory it is in.
         if last.starts_with(&name) {
-            return Some(Problem::DuplicateName);
+            return Some(ManifestProblem::DuplicateName);
         }
-        (order == Some(Order::CodePoint) && last >= name).then_some(Problem::OutOfOrder)
+        (order == Some(Order::Codepoint) && last >= name).then_some(ManifestProblem::OutOfOrder)
     }
 
     /// Every object of a name of a few components may come after every
@@ -294,7 +302,7 @@ mod tests {
     #[test]
     fn checks_by_the_definition() {
         let names = full_tree_names(&["a", "ab", "a b", "a-b", "a.b", "\u{e9}"], 3);
-        for order in [None, Some(Order::CodePoint)] {
+        for order in [None, Some(Order::Codepoint)] {
             for last in &names {
                 for last_type in [InodeType::Regular, InodeType::Directory] {
                     // The root is a directory.
@@ -328,7 +336,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             (e.kind(), e.field()),
-            (ErrorKind::Manifest(Problem::UnlistedFeature), Some(Field::MTimeNSec))
+            (
+                ErrorKind::Manifest(ManifestProblem::UnlistedFeature),
+                Some(Field::MtimeNsec)
+            )
         );
         assert_eq!(
             e.to_string(),
@@ -367,7 +378,7 @@ mod tests {
             ),
             (
                 InodeType::Symlink,
-                |o| o.put_contents(vec![ContentsObject::new(ContentsSource::Literal(b"t".to_vec()))]),
+                |o| o.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(b"t".to_vec()))]),
                 Field::Contents,
             ),
         ];
@@ -381,7 +392,7 @@ mod tests {
         let e = check
             .check_fields(&link, Vacant::NONE, Subject::new(&link, 2))
             .unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::NoTarget));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::NoTarget));
         assert!(e.to_string().starts_with("manifest object 2 (l): "), "{}", e);
         let quiet = SequenceCheck::new(Features::SIZE, None);
         assert!(quiet.check_fields(&link, Vacant::NONE, Subject::new(&link, 2)).is_ok());
@@ -392,7 +403,7 @@ mod tests {
         let e = none.check_root_fields(&root).unwrap_err();
         assert_eq!(
             (e.kind(), e.field()),
-            (ErrorKind::Manifest(Problem::UnlistedFeature), Some(Field::Uid))
+            (ErrorKind::Manifest(ManifestProblem::UnlistedFeature), Some(Field::Uid))
         );
         assert_eq!(
             e.to_string(),
@@ -427,10 +438,10 @@ mod tests {
             (|o| o.set_size(Some(1)), Field::Size),
             (|o| o.set_major(Some(1)), Field::Major),
             (|o| o.set_inode_token(NonZeroU64::new(1)), Field::InodeToken),
-            (|o| o.gpt_or_default().label = Some("l".into()), Field::GptLabel),
-            (|o| o.gpt_or_default().flags = Some(0), Field::GptFlags),
+            (|o| o.gpt_or_insert_default().label = Some("l".into()), Field::GptLabel),
+            (|o| o.gpt_or_insert_default().flags = Some(0), Field::GptFlags),
             (
-                |o| o.gpt_or_default().grow_file_system = Some(false),
+                |o| o.gpt_or_insert_default().flag_grow_file_system = Some(false),
                 Field::GptFlagGrowFileSystem,
             ),
         ];

@@ -20,16 +20,16 @@ use std::num::NonZeroU64;
 use serde_core::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use crate::base64::Base64;
-use crate::error::{Error, Field, Problem};
+use crate::error::{Error, Field, ManifestProblem};
 use crate::hex::Hex;
 use crate::object::{
-    ContentsObject, ContentsSource, DosFlags, FatSerial, FileObject, FileSystemIdentity, FlagSet, GptPartition,
+    ContentsLocation, ContentsObject, DosFlags, FatSerial, FileObject, FileSystemIdentity, FlagSet, GptPartition,
     InodeAttributes, InodeFlags, InodeType, Mode, RootObject, SignatureObject, Uuid, Validity,
 };
 use crate::strict::{FieldTable, Key, Members, Skip, Strict};
 use crate::wipe::WipedString;
 use crate::{
-    Features, FilePath, Name, NameBuf, Order, Sha256, MAX_CONTENTS, MEDIA_TYPE, SIGNATURE_MEDIA_TYPE,
+    Features, FilePath, Name, NameBuf, Order, Sha256, MANIFEST_MEDIA_TYPE, MAX_CONTENTS, SIGNATURE_MEDIA_TYPE,
     TRAILER_MEDIA_TYPE, USER_NAMESPACE,
 };
 
@@ -145,7 +145,7 @@ impl<'a> Subject<'a> {
     pub(crate) fn root() -> Subject<'static> {
         Subject {
             record_number: Some(ROOT_RECORD),
-            name: Some(ROOT_NAME),
+            name: Some(ROOT_IN_MESSAGES),
         }
     }
 }
@@ -188,7 +188,7 @@ impl SizeHashConflict {
     fn into_error(self, subject: Subject<'_>, hash: Field, size: Field) -> Error {
         match self {
             SizeHashConflict::EmptyHashWithSize => Error::manifest(
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
                 format!(
                     "{}: '{}' is the hash of no data, but '{}' is not 0",
                     subject, hash, size
@@ -196,7 +196,7 @@ impl SizeHashConflict {
             )
             .at(hash),
             SizeHashConflict::ZeroSizeWithHash => Error::manifest(
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
                 format!(
                     "{}: '{}' is 0, but '{}' is not the hash of no data",
                     subject, size, hash
@@ -207,14 +207,14 @@ impl SizeHashConflict {
     }
 }
 
-impl Field {
+impl FieldTable {
     /// The fields of a file object this crate reads, the most common
     /// first.
     const FILE_OBJECT: FieldTable = FieldTable::new(&[
         Field::Name,
         Field::Size,
         Field::Sha256,
-        Field::MTimeNSec,
+        Field::MtimeNsec,
         Field::Mode,
         Field::Type,
         Field::Uid,
@@ -248,12 +248,12 @@ impl Field {
         Field::FsLabel,
         Field::Order,
         Field::Features,
-        Field::ValidSinceUSec,
-        Field::ValidUntilUSec,
+        Field::ValidSinceUsec,
+        Field::ValidUntilUsec,
         Field::Validity,
     ]);
     /// The fields of a contents object.
-    const CONTENTS: FieldTable = FieldTable::new(&[
+    const CONTENTS_OBJECT: FieldTable = FieldTable::new(&[
         Field::File,
         Field::Url,
         Field::Literal,
@@ -266,9 +266,9 @@ impl Field {
         Field::HttpHeaders,
     ]);
     /// The fields of the value of an extended attribute.
-    const EXTENDED_ATTRIBUTE: FieldTable = FieldTable::new(&[Field::Text, Field::Base64]);
+    const XATTR_VALUE: FieldTable = FieldTable::new(&[Field::Text, Field::Base64]);
     /// The fields of a signature object.
-    const SIGNATURE: FieldTable = FieldTable::new(&[Field::Mechanism, Field::Key, Field::Data]);
+    const SIGNATURE_OBJECT: FieldTable = FieldTable::new(&[Field::Mechanism, Field::Key, Field::Data]);
 }
 
 /// An object as far as its record was read: what does not go into a
@@ -291,7 +291,7 @@ struct Draft {
     features: Option<Features>,
     /// The first field the record has that only the root file object may
     /// have.
-    root_only: Option<Field>,
+    root_only_field: Option<Field>,
     /// The fields the record states that the object holds as none.
     vacant: Vacant,
 }
@@ -342,7 +342,7 @@ impl Draft {
             gpt_disk_uuid: None,
             order: None,
             features: None,
-            root_only: None,
+            root_only_field: None,
             vacant: Vacant::NONE,
         }
     }
@@ -358,7 +358,7 @@ impl Draft {
     /// The fields of a partition, which are made when the first of them is
     /// read.
     fn gpt(&mut self) -> &mut GptPartition {
-        self.object.gpt_or_default()
+        self.object.gpt_or_insert_default()
     }
 
     /// The first field the draft has that only the file objects after the
@@ -398,7 +398,7 @@ impl Draft {
         }
         match self.file_only_field() {
             Some(field) => Err(Error::manifest(
-                Problem::FieldNotPermitted,
+                ManifestProblem::FieldNotPermitted,
                 format!(
                     "{}: '{}' is not permitted on the root file object",
                     Subject::root(),
@@ -419,7 +419,7 @@ impl Draft {
             gpt_disk_uuid: self.gpt_disk_uuid,
             order: self.order,
             features: self.features.unwrap_or(Features::DEFAULT),
-            validity: self.object.validity(),
+            validity_window: self.object.validity_window(),
         }
     }
 
@@ -436,9 +436,9 @@ impl Draft {
         object.put_inode_type(self.inode_type.unwrap_or(InodeType::Regular));
         let subject = Subject::new(object, record_number);
         object.check_permitted_fields(self.vacant, subject)?;
-        if let Some(field) = self.root_only {
+        if let Some(field) = self.root_only_field {
             return Err(Error::manifest(
-                Problem::FieldNotPermitted,
+                ManifestProblem::FieldNotPermitted,
                 format!("{}: '{}' is only permitted on the root file object", subject, field),
             )
             .at(field));
@@ -448,7 +448,7 @@ impl Draft {
         // none, so nothing would say where its data is.
         if self.vacant.contents && object.inode_type() == InodeType::Regular {
             return Err(Error::manifest(
-                Problem::InvalidContents,
+                ManifestProblem::InvalidContents,
                 format!(
                     "{}: 'contents' of a regular file has no entries, and implies no file",
                     subject
@@ -478,7 +478,7 @@ impl FileObject {
     /// `vacant` that the record of the object states count as well.
     pub(crate) fn check_permitted_fields(&self, vacant: Vacant, subject: Subject<'_>) -> Result<(), Error> {
         let inode_type = self.inode_type();
-        let not_permitted = |message: String| Error::manifest(Problem::FieldNotPermitted, message);
+        let not_permitted = |message: String| Error::manifest(ManifestProblem::FieldNotPermitted, message);
         if self.size().is_some() && !inode_type.has_data() {
             return Err(
                 not_permitted(format!("{}: 'size' is not permitted on a {}", subject, inode_type)).at(Field::Size),
@@ -628,7 +628,7 @@ impl FileObject {
                 (Some(stated), _) => {
                     if contents.offset.checked_add(stated).is_none_or(|end| end > total) {
                         return Err(Error::manifest(
-                            Problem::Contradiction,
+                            ManifestProblem::Contradiction,
                             format!(
                                 "{}: offset {} plus size {} exceeds the contents size {}",
                                 subject, contents.offset, stated, total
@@ -641,7 +641,7 @@ impl FileObject {
                 (None, Some(given)) => {
                     if given != rest {
                         return Err(Error::manifest(
-                            Problem::Contradiction,
+                            ManifestProblem::Contradiction,
                             format!("{}: contents objects give the sizes {} and {}", subject, given, rest),
                         )
                         .at(Field::Contents));
@@ -653,7 +653,7 @@ impl FileObject {
             match (original.sha256.filter(|_| whole), data.sha256) {
                 (Some(hash), Some(known)) if hash != known => {
                     return Err(Error::manifest(
-                        Problem::Contradiction,
+                        ManifestProblem::Contradiction,
                         format!("{}: object and contents hashes differ", subject),
                     )
                     .at(Field::Sha256));
@@ -707,7 +707,7 @@ impl FileObject {
             }
             if Sha256::digest(part) != sha256 {
                 return Err(Error::manifest(
-                    Problem::Contradiction,
+                    ManifestProblem::Contradiction,
                     format!(
                         "{}: the data in literal contents does not match '{}'",
                         subject,
@@ -739,13 +739,13 @@ impl FileObject {
         let one_each = [
             (
                 Field::GptFlagNoAuto,
-                gpt.and_then(GptPartition::stated_no_auto),
+                gpt.and_then(GptPartition::stated_flag_no_auto),
                 Features::GPT_FLAG_NO_AUTO,
                 GptPartition::FLAG_NO_AUTO,
             ),
             (
                 Field::GptFlagGrowFileSystem,
-                gpt.and_then(GptPartition::stated_grow_file_system),
+                gpt.and_then(GptPartition::stated_flag_grow_file_system),
                 Features::GPT_FLAG_GROW_FILE_SYSTEM,
                 GptPartition::FLAG_GROW_FILE_SYSTEM,
             ),
@@ -783,7 +783,7 @@ impl FileObject {
                     feature.names().next().unwrap_or_default()
                 );
             }
-            return Err(Error::manifest(Problem::Contradiction, message).at(at));
+            return Err(Error::manifest(ManifestProblem::Contradiction, message).at(at));
         }
         Ok(())
     }
@@ -800,7 +800,7 @@ impl FileObject {
         match u32::try_from(id) {
             Ok(id) if FileObject::is_valid_id(id) => Ok(id),
             _ => Err(Error::manifest(
-                Problem::FieldOutOfRange,
+                ManifestProblem::FieldOutOfRange,
                 format!("{}: {} {} is out of range", subject, field, id),
             )
             .at(field)),
@@ -816,7 +816,7 @@ impl FileObject {
     pub(crate) fn check_number(field: Field, number: u64, subject: Subject<'_>) -> Result<u64, Error> {
         if number == u64::MAX {
             return Err(Error::manifest(
-                Problem::FieldOutOfRange,
+                ManifestProblem::FieldOutOfRange,
                 format!("{}: {} {} is out of range", subject, field, number),
             )
             .at(field));
@@ -843,7 +843,7 @@ impl FileObject {
     pub(crate) fn check_owner_name(field: Field, name: &str, subject: Subject<'_>) -> Result<(), Error> {
         if !FileObject::is_owner_name(name) {
             return Err(Error::manifest(
-                Problem::WrongFieldType,
+                ManifestProblem::WrongFieldType,
                 format!("{}: {} '{}' is not a valid name", subject, field, name.escape_debug()),
             )
             .at(field));
@@ -862,7 +862,7 @@ impl FileObject {
     pub(crate) fn check_xattr_name(name: &str, subject: Subject<'_>) -> Result<(), Error> {
         if !FileObject::is_xattr_name(name) {
             return Err(Error::manifest(
-                Problem::InvalidExtendedAttributes,
+                ManifestProblem::InvalidExtendedAttributes,
                 format!("{}: invalid extended attribute name '{}'", subject, name.escape_debug()),
             )
             .at(Field::ExtendedAttributes));
@@ -887,7 +887,7 @@ impl InodeAttributes {
     fn check_read_only(&self, subject: Subject<'_>) -> Result<(), Error> {
         match (self.stated_read_only(), self.mode()) {
             (Some(read_only), Some(mode)) if read_only == mode.is_writable() => Err(Error::manifest(
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
                 format!("{}: 'readOnly' and 'mode' contradict each other", subject),
             )
             .at(Field::ReadOnly)),
@@ -912,7 +912,7 @@ impl ContentsObject {
         let mut data = self.data();
         // A literal is as large as the data as it is stored, and without
         // an encoding that is the data.
-        if let ContentsSource::Literal(literal) = &self.source {
+        if let ContentsLocation::Literal(literal) = &self.location {
             let len = literal.len() as u64;
             let original = data.original.size.filter(|_| self.encoding.is_none());
             if let Some(size) = [data.encoded.size, original]
@@ -921,7 +921,7 @@ impl ContentsObject {
                 .find(|&size| size != len)
             {
                 return Err(Error::manifest(
-                    Problem::Contradiction,
+                    ManifestProblem::Contradiction,
                     format!("{}: literal contents are {} bytes, not {}", subject, len, size),
                 )
                 .at(Field::Literal));
@@ -943,7 +943,7 @@ impl ContentsObject {
             match (encoded.size, original.size) {
                 (Some(a), Some(b)) if a != b => {
                     return Err(Error::manifest(
-                        Problem::Contradiction,
+                        ManifestProblem::Contradiction,
                         format!("{}: encoded and original size differ without an encoding", subject),
                     )
                     .at(Field::EncodedSize));
@@ -955,7 +955,7 @@ impl ContentsObject {
             match (encoded.sha256, original.sha256) {
                 (Some(a), Some(b)) if a != b => {
                     return Err(Error::manifest(
-                        Problem::Contradiction,
+                        ManifestProblem::Contradiction,
                         format!("{}: encoded and original hash differ without an encoding", subject),
                     )
                     .at(Field::EncodedSha256));
@@ -981,7 +981,7 @@ impl ContentsObject {
                     None => Field::OriginalSha256,
                 };
                 return Err(Error::manifest(
-                    Problem::Contradiction,
+                    ManifestProblem::Contradiction,
                     format!("{}: literal contents do not match '{}'", subject, given),
                 )
                 .at(Field::Literal));
@@ -994,7 +994,7 @@ impl ContentsObject {
     /// `url`, which belongs to the file object `subject` names.
     fn headers_without_url(subject: Subject<'_>) -> Error {
         Error::manifest(
-            Problem::InvalidContents,
+            ManifestProblem::InvalidContents,
             format!("{}: 'httpHeaders' is only permitted with 'url'", subject),
         )
         .at(Field::HttpHeaders)
@@ -1052,7 +1052,7 @@ impl ContentsObject {
         });
         if !absolute {
             return Err(Error::manifest(
-                Problem::InvalidContents,
+                ManifestProblem::InvalidContents,
                 format!(
                     "{}: contents URL '{}' is not an absolute URI",
                     subject,
@@ -1079,7 +1079,7 @@ impl ContentsObject {
             return Ok(());
         };
         Err(Error::manifest(
-            Problem::InvalidContents,
+            ManifestProblem::InvalidContents,
             format!("{}: encoding '{}' {}", subject, encoding.escape_debug(), wrong),
         )
         .at(Field::Encoding))
@@ -1111,7 +1111,8 @@ impl ContentsObject {
                 continue;
             };
             return Err(
-                Error::manifest(Problem::InvalidContents, format!("{}: {}", subject, problem)).at(Field::HttpHeaders),
+                Error::manifest(ManifestProblem::InvalidContents, format!("{}: {}", subject, problem))
+                    .at(Field::HttpHeaders),
             );
         }
         Ok(())
@@ -1140,9 +1141,9 @@ impl GptPartition {
     /// Checks `label` as a partition label: it has no control characters
     /// and no more UTF-16 units than the partition table has room for.
     pub(crate) fn check_label(label: &str, subject: Subject<'_>) -> Result<(), Error> {
-        if label.chars().any(char::is_control) || label.encode_utf16().nth(GptPartition::LABEL_MAX).is_some() {
+        if label.chars().any(char::is_control) || label.encode_utf16().nth(GptPartition::MAX_LABEL_LEN).is_some() {
             return Err(Error::manifest(
-                Problem::WrongFieldType,
+                ManifestProblem::WrongFieldType,
                 format!(
                     "{}: '{}' is not a valid GPT partition label",
                     subject,
@@ -1161,7 +1162,7 @@ impl FileSystemIdentity {
     pub(crate) fn check_label(label: &str, subject: Subject<'_>) -> Result<(), Error> {
         if !FileSystemIdentity::is_valid_label(label) {
             return Err(Error::manifest(
-                Problem::WrongFieldType,
+                ManifestProblem::WrongFieldType,
                 format!(
                     "{}: '{}' is not a valid file system label",
                     subject,
@@ -1178,7 +1179,7 @@ impl FileSystemIdentity {
 /// root file object.
 pub(crate) const ROOT_RECORD: u64 = 0;
 /// What a message calls the root file object, which has no name.
-const ROOT_NAME: &str = "root";
+const ROOT_IN_MESSAGES: &str = "root";
 
 /// Reads one record, member by member, into the object it holds.
 pub(crate) struct RecordDecoder<'a> {
@@ -1223,13 +1224,13 @@ impl Candidate {
         Ok((self.draft.object, self.draft.vacant))
     }
 
-    /// Annotates `e` as an error about the record: with its number, and
+    /// Annotates `error` as an error about the record: with its number, and
     /// with the name of the object as the record states it.
-    fn annotate(&self, e: Error) -> Error {
-        let e = e.in_record(self.record_number);
+    fn annotate(&self, error: Error) -> Error {
+        let error = error.in_record(self.record_number);
         match self.draft.stated_name() {
-            Some(name) => e.named(name),
-            None => e,
+            Some(name) => error.named(name),
+            None => error,
         }
     }
 }
@@ -1268,12 +1269,12 @@ impl<'a, T> From<Value<'a, T>> for StringMember<'a> {
 impl MediaType {
     /// What the `mediaType` `value` says the record is. None is a media
     /// type that is not a string.
-    fn of<T>(value: Value<'_, T>) -> Option<MediaType> {
+    fn from_value<T>(value: Value<'_, T>) -> Option<MediaType> {
         let Value::String(media_type) = value else {
             return None;
         };
         Some(match media_type.as_ref() {
-            MEDIA_TYPE => MediaType::Manifest,
+            MANIFEST_MEDIA_TYPE => MediaType::Manifest,
             SIGNATURE_MEDIA_TYPE => MediaType::Signature,
             TRAILER_MEDIA_TYPE => MediaType::Trailer,
             _ => MediaType::Other,
@@ -1393,7 +1394,7 @@ impl<'a> RecordDecoder<'a> {
         match read {
             Ok(Value::Part(object)) => Ok(object),
             Ok(_) => Err(Error::manifest(
-                Problem::NotObject,
+                ManifestProblem::NotObject,
                 format!("manifest record {} is not a JSON object", record_number),
             )
             .in_record(record_number)),
@@ -1408,7 +1409,7 @@ impl<'a> RecordDecoder<'a> {
         let (media_type, draft) = decoder.object(text, FileObjectRecord)?;
         let Some(media_type) = media_type else {
             return Err(Error::manifest(
-                Problem::InvalidMediaType,
+                ManifestProblem::InvalidMediaType,
                 format!("manifest object {} has a mediaType that is not a string", record_number),
             )
             .in_record(record_number));
@@ -1427,7 +1428,7 @@ impl<'a> RecordDecoder<'a> {
         let (media_type, candidate) = RecordDecoder::read(text, ROOT_RECORD)?;
         if media_type != MediaType::Manifest {
             return Err(Error::manifest(
-                Problem::InvalidMediaType,
+                ManifestProblem::InvalidMediaType,
                 "the first object of the manifest is not of the manifest media type".into(),
             )
             .in_record(ROOT_RECORD));
@@ -1456,13 +1457,13 @@ impl<'a> RecordDecoder<'a> {
 
     /// Notes the error `problem` in `field`, which `message` describes,
     /// unless an error was noted before.
-    fn note_error(&mut self, problem: Problem, field: Field, message: impl FnOnce() -> String) {
+    fn note_problem(&mut self, problem: ManifestProblem, field: Field, message: impl FnOnce() -> String) {
         self.note(|| Error::manifest(problem, message()).at(field));
     }
 
     /// The value `checked` holds, or None after noting its error, unless an
     /// error was noted before.
-    fn note_err<T>(&mut self, checked: Result<T, Error>) -> Option<T> {
+    fn ok_or_note<T>(&mut self, checked: Result<T, Error>) -> Option<T> {
         checked
             .map_err(|e| {
                 self.first_error.get_or_insert(e);
@@ -1485,7 +1486,7 @@ impl<'a> RecordDecoder<'a> {
     fn part<T>(
         &mut self,
         value: Value<'a, T>,
-        problem: Problem,
+        problem: ManifestProblem,
         field: Field,
         message: impl FnOnce() -> String,
     ) -> Option<T> {
@@ -1493,7 +1494,7 @@ impl<'a> RecordDecoder<'a> {
             Value::Part(part) => Some(part),
             Value::Null => None,
             _ => {
-                self.note_error(problem, field, message);
+                self.note_problem(problem, field, message);
                 None
             }
         }
@@ -1502,7 +1503,7 @@ impl<'a> RecordDecoder<'a> {
     /// The string `value` is. Any other value is an error, which is noted.
     fn string<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<Cow<'a, str>> {
         let Value::String(value) = value else {
-            self.note_error(Problem::WrongFieldType, field, || {
+            self.note_problem(ManifestProblem::WrongFieldType, field, || {
                 format!("manifest field '{}' is not a string", field)
             });
             return None;
@@ -1513,7 +1514,7 @@ impl<'a> RecordDecoder<'a> {
     /// The boolean `value` is. Any other value is an error, which is noted.
     fn bool<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<bool> {
         let Value::Bool(value) = value else {
-            self.note_error(Problem::WrongFieldType, field, || {
+            self.note_problem(ManifestProblem::WrongFieldType, field, || {
                 format!("manifest field '{}' is not a boolean", field)
             });
             return None;
@@ -1527,7 +1528,7 @@ impl<'a> RecordDecoder<'a> {
     /// string of digits too.
     fn unsigned<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<u64> {
         let Value::Unsigned(value) = value else {
-            self.note_error(Problem::WrongFieldType, field, || {
+            self.note_problem(ManifestProblem::WrongFieldType, field, || {
                 format!("manifest field '{}' is not an unsigned integer", field)
             });
             return None;
@@ -1537,11 +1538,11 @@ impl<'a> RecordDecoder<'a> {
 
     /// The hash `value` is. Anything but the hex digits of one is an error,
     /// which is noted.
-    fn digest<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<Sha256> {
+    fn sha256<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<Sha256> {
         let text = self.string(field, value)?;
         let digest = text.parse().ok();
         if digest.is_none() {
-            self.note_error(Problem::WrongFieldType, field, || {
+            self.note_problem(ManifestProblem::WrongFieldType, field, || {
                 format!("manifest field '{}' is not a SHA-256 hash", field)
             });
         }
@@ -1554,7 +1555,7 @@ impl<'a> RecordDecoder<'a> {
         let bits = self.unsigned(field, value)?;
         let mode = u32::try_from(bits).ok().and_then(|bits| Mode::new(bits).ok());
         if mode.is_none() {
-            self.note_error(Problem::FieldOutOfRange, field, || {
+            self.note_problem(ManifestProblem::FieldOutOfRange, field, || {
                 format!("manifest field '{}' is out of range: {}", field, bits)
             });
         }
@@ -1564,21 +1565,21 @@ impl<'a> RecordDecoder<'a> {
     /// The user or group ID `value` is.
     fn id<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<u32> {
         let id = self.unsigned(field, value)?;
-        self.note_err(FileObject::check_id(field, id, self.subject()))
+        self.ok_or_note(FileObject::check_id(field, id, self.subject()))
     }
 
     /// The size, the time or the device number `value` is, which is any
     /// unsigned integer but the largest, see [`FileObject::check_number`].
     fn number<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<u64> {
         let number = self.unsigned(field, value)?;
-        self.note_err(FileObject::check_number(field, number, self.subject()))
+        self.ok_or_note(FileObject::check_number(field, number, self.subject()))
     }
 
     /// The name of a user or of a group `value` is.
     fn user_or_group_name<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<String> {
         let name = self.string(field, value)?;
         let checked = FileObject::check_owner_name(field, &name, self.subject());
-        self.note_err(checked).map(|()| name.into_owned())
+        self.ok_or_note(checked).map(|()| name.into_owned())
     }
 
     /// The UUID `value` is.
@@ -1587,7 +1588,7 @@ impl<'a> RecordDecoder<'a> {
         let uuid = text.parse().ok();
         if uuid.is_none() {
             let subject = self.subject();
-            self.note_error(Problem::WrongFieldType, field, || {
+            self.note_problem(ManifestProblem::WrongFieldType, field, || {
                 format!("{}: {} '{}' is not a UUID", subject, field, text.escape_debug())
             });
         }
@@ -1598,7 +1599,7 @@ impl<'a> RecordDecoder<'a> {
     fn gpt_label<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<String> {
         let label = self.string(field, value)?;
         let checked = GptPartition::check_label(&label, self.subject());
-        self.note_err(checked).map(|()| label.into_owned())
+        self.ok_or_note(checked).map(|()| label.into_owned())
     }
 
     /// The FAT volume serial number `value` is, `1234-ABCD`.
@@ -1607,7 +1608,7 @@ impl<'a> RecordDecoder<'a> {
         let serial = text.parse().ok();
         if serial.is_none() {
             let subject = self.subject();
-            self.note_error(Problem::WrongFieldType, field, || {
+            self.note_problem(ManifestProblem::WrongFieldType, field, || {
                 format!(
                     "{}: {} '{}' is not a FAT volume serial number",
                     subject,
@@ -1623,7 +1624,7 @@ impl<'a> RecordDecoder<'a> {
     fn fs_label<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<String> {
         let label = self.string(field, value)?;
         let checked = FileSystemIdentity::check_label(&label, self.subject());
-        self.note_err(checked).map(|()| label.into_owned())
+        self.ok_or_note(checked).map(|()| label.into_owned())
     }
 
     /// The order `value`, the value of `order`, declares. A value the
@@ -1646,7 +1647,9 @@ impl<'a> RecordDecoder<'a> {
                             let subject = self.subject();
                             self.note(|| {
                                 let message = format!("{}: {}: '{}'", subject, reason, name.escape_debug());
-                                Error::manifest(Problem::InvalidName, message).at(field).because(reason)
+                                Error::manifest(ManifestProblem::InvalidName, message)
+                                    .at(field)
+                                    .because(reason)
                             });
                             draft.invalid_name = Some(name.into_owned());
                         }
@@ -1658,7 +1661,7 @@ impl<'a> RecordDecoder<'a> {
                     draft.inode_type = name.parse().ok();
                     if draft.inode_type.is_none() {
                         let subject = self.subject();
-                        self.note_error(Problem::UnknownType, field, || {
+                        self.note_problem(ManifestProblem::UnknownType, field, || {
                             format!("{}: unknown inode type '{}'", subject, name.escape_debug())
                         });
                     }
@@ -1672,7 +1675,7 @@ impl<'a> RecordDecoder<'a> {
             Field::GroupName => object.inode_mut().set_group_name(self.user_or_group_name(field, value)),
             Field::Major => object.set_major(self.number(field, value)),
             Field::Minor => object.set_minor(self.number(field, value)),
-            Field::MTimeNSec => object.inode_mut().set_mtime_nsec(self.number(field, value)),
+            Field::MtimeNsec => object.inode_mut().set_mtime_nsec(self.number(field, value)),
             // The token 0 is that of a file with one name, which the object
             // holds as no token. The field is there all the same.
             Field::InodeToken => {
@@ -1684,8 +1687,8 @@ impl<'a> RecordDecoder<'a> {
             Field::GptUuid => draft.gpt().uuid = self.uuid(field, value),
             Field::GptTypeUuid => draft.gpt().type_uuid = self.uuid(field, value),
             Field::GptFlags => draft.gpt().flags = self.unsigned(field, value),
-            Field::GptFlagNoAuto => draft.gpt().no_auto = self.bool(field, value),
-            Field::GptFlagGrowFileSystem => draft.gpt().grow_file_system = self.bool(field, value),
+            Field::GptFlagNoAuto => draft.gpt().flag_no_auto = self.bool(field, value),
+            Field::GptFlagGrowFileSystem => draft.gpt().flag_grow_file_system = self.bool(field, value),
             Field::ReadOnly => object.inode_mut().set_read_only(self.bool(field, value)),
             Field::FlagHidden | Field::FlagSystem | Field::FlagArchive => {
                 if let (Some(flag), Some(set)) = (DosFlags::from_field(field), self.bool(field, value)) {
@@ -1702,35 +1705,35 @@ impl<'a> RecordDecoder<'a> {
                 }
             }
             Field::FatSerial => {
-                draft.root_only.get_or_insert(field);
+                draft.root_only_field.get_or_insert(field);
                 draft.file_system.fat_serial = self.fat_serial(field, value);
             }
             Field::FsUuid => {
-                draft.root_only.get_or_insert(field);
+                draft.root_only_field.get_or_insert(field);
                 draft.file_system.uuid = self.uuid(field, value);
             }
             Field::FsLabel => {
-                draft.root_only.get_or_insert(field);
+                draft.root_only_field.get_or_insert(field);
                 draft.file_system.label = self.fs_label(field, value);
             }
             Field::GptDiskUuid => {
-                draft.root_only.get_or_insert(field);
+                draft.root_only_field.get_or_insert(field);
                 draft.gpt_disk_uuid = self.uuid(field, value);
             }
             Field::Order => {
-                draft.root_only.get_or_insert(field);
+                draft.root_only_field.get_or_insert(field);
                 draft.order = self.order(field, value);
             }
-            Field::Sha256 => object.put_sha256(self.digest(field, value)),
-            Field::ValidSinceUSec => {
-                object.validity_mut().since_usec = self.unsigned(field, value).unwrap_or_default();
+            Field::Sha256 => object.put_sha256(self.sha256(field, value)),
+            Field::ValidSinceUsec => {
+                object.validity_window_mut().valid_since_usec = self.unsigned(field, value).unwrap_or_default();
             }
-            Field::ValidUntilUSec => object.validity_mut().until_usec = self.number(field, value),
+            Field::ValidUntilUsec => object.validity_window_mut().valid_until_usec = self.number(field, value),
             // A value the specification does not have yet is good.
             Field::Validity => {
                 let validity = self.string(field, value);
                 if validity.is_some_and(|validity| validity == Validity::Revoked.as_str()) {
-                    object.validity_mut().state = Validity::Revoked;
+                    object.validity_window_mut().validity = Validity::Revoked;
                 }
             }
             _ => {}
@@ -1758,7 +1761,7 @@ impl<'a> Part<'a> for FileObjectRecord {
         let subject = decoder.subject();
         let mut media_type = Some(MediaType::Absent);
         let mut draft = Draft::new();
-        let mut members = Members::new(map, &Field::FILE_OBJECT, &mut decoder.json);
+        let mut members = Members::new(map, &FieldTable::FILE_OBJECT, &mut decoder.json);
         while let Some(key) = members.next_key(&mut decoder.json)? {
             let Key::Field(field) = key else {
                 members.skip(&mut decoder.json)?;
@@ -1769,14 +1772,14 @@ impl<'a> Part<'a> for FileObjectRecord {
             match field {
                 Field::ExtendedAttributes => {
                     let value = members.value(decoder.seed(XattrNamespaces))?;
-                    let user = decoder.part(value, Problem::InvalidExtendedAttributes, field, || {
+                    let user = decoder.part(value, ManifestProblem::InvalidExtendedAttributes, field, || {
                         format!("{}: 'extendedAttributes' is not an object", subject)
                     });
                     draft.object.inode_mut().set_user_xattrs(user.flatten());
                 }
                 Field::Contents => {
-                    let value = members.value(decoder.seed(ContentsArray))?;
-                    let contents = decoder.part(value, Problem::WrongFieldType, field, || {
+                    let value = members.value(decoder.seed(ContentsList))?;
+                    let contents = decoder.part(value, ManifestProblem::WrongFieldType, field, || {
                         format!("manifest field '{}' is not an array", field)
                     });
                     // An empty array holds no contents object, and the field
@@ -1787,15 +1790,15 @@ impl<'a> Part<'a> for FileObjectRecord {
                 Field::Features => {
                     let value = members.value(decoder.seed(FeatureNames))?;
                     if !matches!(value, Value::Null) {
-                        draft.root_only.get_or_insert(field);
+                        draft.root_only_field.get_or_insert(field);
                     }
-                    draft.features = decoder.part(value, Problem::WrongFieldType, field, || {
+                    draft.features = decoder.part(value, ManifestProblem::WrongFieldType, field, || {
                         format!("{}: '{}' is not an array of strings", subject, field)
                     });
                 }
                 _ => match members.value(decoder.seed(Scalar))? {
                     Value::Null => {}
-                    value if field == Field::MediaType => media_type = MediaType::of(value),
+                    value if field == Field::MediaType => media_type = MediaType::from_value(value),
                     value => decoder.file_field(field, value, &mut draft),
                 },
             }
@@ -1819,7 +1822,7 @@ impl<'a> Part<'a> for FeatureNames {
         let mut names = HashSet::new();
         while let Some(value) = seq.next_element_seed(decoder.seed(Scalar))? {
             let Value::String(name) = value else {
-                decoder.note_error(Problem::WrongFieldType, field, || {
+                decoder.note_problem(ManifestProblem::WrongFieldType, field, || {
                     format!("{}: '{}' is not an array of strings", subject, field)
                 });
                 continue;
@@ -1828,7 +1831,7 @@ impl<'a> Part<'a> for FeatureNames {
                 features |= feature;
             }
             if names.contains(&name) {
-                decoder.note_error(Problem::FieldOutOfRange, field, || {
+                decoder.note_problem(ManifestProblem::FieldOutOfRange, field, || {
                     format!("{}: '{}' lists '{}' twice", subject, field, name.escape_debug())
                 });
             }
@@ -1859,7 +1862,7 @@ impl<'a> Part<'a> for XattrNamespaces {
             }
             // A namespace that is null says nothing about its attributes.
             let value = members.value(decoder.seed(UserXattrs))?;
-            user = decoder.part(value, Problem::InvalidExtendedAttributes, field, || {
+            user = decoder.part(value, ManifestProblem::InvalidExtendedAttributes, field, || {
                 format!(
                     "{}: extended attribute namespace '{}' is not an object",
                     subject, namespace
@@ -1885,11 +1888,14 @@ impl<'a> Part<'a> for UserXattrs {
         while let Some(name) = members.next_name(&mut decoder.json)? {
             let value = members.value(decoder.seed(XattrValue))?;
             // An attribute that is null is not there.
-            if matches!(value, Value::Null) || decoder.note_err(FileObject::check_xattr_name(&name, subject)).is_none()
+            if matches!(value, Value::Null)
+                || decoder
+                    .ok_or_note(FileObject::check_xattr_name(&name, subject))
+                    .is_none()
             {
                 continue;
             }
-            let Some((text, base64)) = decoder.part(value, Problem::InvalidExtendedAttributes, field, || {
+            let Some((text, base64)) = decoder.part(value, ManifestProblem::InvalidExtendedAttributes, field, || {
                 format!(
                     "{}: value of extended attribute '{}' is not an object",
                     subject,
@@ -1901,7 +1907,7 @@ impl<'a> Part<'a> for UserXattrs {
             let value = match (text, base64) {
                 (StringMember::String(text), StringMember::Absent) => Some(text.into_owned().into_bytes()),
                 (StringMember::NotString, StringMember::Absent) => {
-                    decoder.note_error(Problem::WrongFieldType, Field::Text, || {
+                    decoder.note_problem(ManifestProblem::WrongFieldType, Field::Text, || {
                         format!("manifest field '{}' is not a string", Field::Text)
                     });
                     None
@@ -1909,7 +1915,7 @@ impl<'a> Part<'a> for UserXattrs {
                 (StringMember::Absent, StringMember::String(base64)) => {
                     let value = Base64::decode(&base64);
                     if value.is_none() {
-                        decoder.note_error(Problem::InvalidExtendedAttributes, field, || {
+                        decoder.note_problem(ManifestProblem::InvalidExtendedAttributes, field, || {
                             format!(
                                 "{}: extended attribute '{}' is not valid Base64",
                                 subject,
@@ -1920,13 +1926,13 @@ impl<'a> Part<'a> for UserXattrs {
                     value
                 }
                 (StringMember::Absent, StringMember::NotString) => {
-                    decoder.note_error(Problem::WrongFieldType, Field::Base64, || {
+                    decoder.note_problem(ManifestProblem::WrongFieldType, Field::Base64, || {
                         format!("manifest field '{}' is not a string", Field::Base64)
                     });
                     None
                 }
                 _ => {
-                    decoder.note_error(Problem::InvalidExtendedAttributes, field, || {
+                    decoder.note_problem(ManifestProblem::InvalidExtendedAttributes, field, || {
                         format!(
                             "{}: extended attribute '{}' needs exactly one of 'text' and 'base64'",
                             subject,
@@ -1953,7 +1959,7 @@ impl<'a> Part<'a> for XattrValue {
 
     fn object<A: MapAccess<'a>>(self, decoder: &mut RecordDecoder<'a>, map: A) -> Parsed<'a, Self::Value, A::Error> {
         let (mut text, mut base64) = (StringMember::Absent, StringMember::Absent);
-        let mut members = Members::new(map, &Field::EXTENDED_ATTRIBUTE, &mut decoder.json);
+        let mut members = Members::new(map, &FieldTable::XATTR_VALUE, &mut decoder.json);
         while let Some(key) = members.next_key(&mut decoder.json)? {
             match key {
                 Key::Field(Field::Text) => text = members.value(decoder.seed(Scalar))?.into(),
@@ -1966,9 +1972,9 @@ impl<'a> Part<'a> for XattrValue {
 }
 
 /// `contents`: the contents objects of a file object.
-struct ContentsArray;
+struct ContentsList;
 
-impl<'a> Part<'a> for ContentsArray {
+impl<'a> Part<'a> for ContentsList {
     type Value = Vec<ContentsObject>;
 
     fn array<A: SeqAccess<'a>>(self, decoder: &mut RecordDecoder<'a>, mut seq: A) -> Parsed<'a, Self::Value, A::Error> {
@@ -1980,7 +1986,7 @@ impl<'a> Part<'a> for ContentsArray {
             let contents = match value {
                 Value::Part(contents) => contents,
                 _ => {
-                    decoder.note_error(Problem::InvalidContents, Field::Contents, || {
+                    decoder.note_problem(ManifestProblem::InvalidContents, Field::Contents, || {
                         format!("{}: contents entry is not an object", subject)
                     });
                     ContentsObject::default()
@@ -2013,7 +2019,7 @@ impl<'a> Part<'a> for ContentsElement {
         let mut places = 0;
         // Whether it has httpHeaders, which may hold no header field.
         let mut headers = false;
-        let mut members = Members::new(map, &Field::CONTENTS, &mut decoder.json);
+        let mut members = Members::new(map, &FieldTable::CONTENTS_OBJECT, &mut decoder.json);
         while let Some(key) = members.next_key(&mut decoder.json)? {
             let Key::Field(field) = key else {
                 members.skip(&mut decoder.json)?;
@@ -2022,7 +2028,7 @@ impl<'a> Part<'a> for ContentsElement {
             // A field that is null is a field that is not there.
             if field == Field::HttpHeaders {
                 let value = members.value(decoder.seed(HeaderFields))?;
-                let fields = decoder.part(value, Problem::InvalidContents, field, || {
+                let fields = decoder.part(value, ManifestProblem::InvalidContents, field, || {
                     format!("{}: '{}' is not an object", subject, field)
                 });
                 headers = fields.is_some();
@@ -2038,16 +2044,16 @@ impl<'a> Part<'a> for ContentsElement {
                     if let Some(file) = decoder.string(field, value) {
                         let path = FilePath::new(file.as_ref())
                             .map_err(|reason| Error::invalid_file_reference(subject, reason, &file));
-                        if let Some(path) = decoder.note_err(path) {
-                            contents.source = ContentsSource::File(path.to_owned());
+                        if let Some(path) = decoder.ok_or_note(path) {
+                            contents.location = ContentsLocation::File(path.to_owned());
                             places += 1;
                         }
                     }
                 }
                 Field::Url => {
                     if let Some(url) = decoder.string(field, value) {
-                        if decoder.note_err(ContentsObject::check_url(&url, subject)).is_some() {
-                            contents.source = ContentsSource::Url(url.into_owned());
+                        if decoder.ok_or_note(ContentsObject::check_url(&url, subject)).is_some() {
+                            contents.location = ContentsLocation::Url(url.into_owned());
                             places += 1;
                         }
                     }
@@ -2056,10 +2062,10 @@ impl<'a> Part<'a> for ContentsElement {
                     if let Some(literal) = decoder.string(field, value) {
                         match Base64::decode(&literal) {
                             Some(literal) => {
-                                contents.source = ContentsSource::Literal(literal);
+                                contents.location = ContentsLocation::Literal(literal);
                                 places += 1;
                             }
-                            None => decoder.note_error(Problem::InvalidContents, field, || {
+                            None => decoder.note_problem(ManifestProblem::InvalidContents, field, || {
                                 format!("{}: literal contents are not Base64", subject)
                             }),
                         }
@@ -2069,7 +2075,7 @@ impl<'a> Part<'a> for ContentsElement {
                     if let Some(encoding) = decoder.string(field, value) {
                         let encoding = encoding.to_ascii_lowercase();
                         if decoder
-                            .note_err(ContentsObject::check_encoding(&encoding, subject))
+                            .ok_or_note(ContentsObject::check_encoding(&encoding, subject))
                             .is_some()
                         {
                             contents.encoding = Some(encoding);
@@ -2077,9 +2083,9 @@ impl<'a> Part<'a> for ContentsElement {
                     }
                 }
                 Field::EncodedSize => contents.encoded_size = decoder.number(field, value),
-                Field::EncodedSha256 => contents.encoded_sha256 = decoder.digest(field, value),
+                Field::EncodedSha256 => contents.encoded_sha256 = decoder.sha256(field, value),
                 Field::OriginalSize => contents.original_size = decoder.number(field, value),
-                Field::OriginalSha256 => contents.original_sha256 = decoder.digest(field, value),
+                Field::OriginalSha256 => contents.original_sha256 = decoder.sha256(field, value),
                 Field::Offset => contents.offset = decoder.unsigned(field, value).unwrap_or_default(),
                 _ => {}
             }
@@ -2089,7 +2095,7 @@ impl<'a> Part<'a> for ContentsElement {
         if decoder.first_error.is_none() {
             let checked = if places > 1 {
                 Err(Error::manifest(
-                    Problem::InvalidContents,
+                    ManifestProblem::InvalidContents,
                     format!("{}: only one of file, url and literal may be set", subject),
                 ))
             } else if headers && contents.url().is_none() {
@@ -2124,7 +2130,7 @@ impl<'a> Part<'a> for HeaderFields {
                 // A header field that is null is not there.
                 Value::Null => {}
                 Value::String(value) => headers.push((name.into_owned(), WipedString::from(value.into_owned()))),
-                _ => decoder.note_error(Problem::InvalidContents, field, || {
+                _ => decoder.note_problem(ManifestProblem::InvalidContents, field, || {
                     format!(
                         "{}: the value of HTTP header field '{}' is not a string",
                         subject,
@@ -2133,7 +2139,7 @@ impl<'a> Part<'a> for HeaderFields {
                 }),
             }
         }
-        decoder.note_err(ContentsObject::check_headers(&headers, subject));
+        decoder.ok_or_note(ContentsObject::check_headers(&headers, subject));
         Ok(Value::Part(headers))
     }
 }
@@ -2158,7 +2164,7 @@ impl<'a> Part<'a> for SignatureRecord {
             key: StringMember::Absent,
             data: StringMember::Absent,
         };
-        let mut members = Members::new(map, &Field::SIGNATURE, &mut decoder.json);
+        let mut members = Members::new(map, &FieldTable::SIGNATURE_OBJECT, &mut decoder.json);
         while let Some(key) = members.next_key(&mut decoder.json)? {
             let found = match key {
                 Key::Field(Field::Mechanism) => &mut signature.mechanism,
@@ -2194,14 +2200,14 @@ impl SignatureMembers<'_> {
     fn into_signature(self, record_number: u64) -> Result<SignatureObject, Error> {
         let not_a_string = |field: Field| {
             Error::manifest(
-                Problem::WrongFieldType,
+                ManifestProblem::WrongFieldType,
                 format!("manifest field '{}' is not a string", field),
             )
             .at(field)
         };
         let StringMember::String(mechanism) = self.mechanism else {
             return Err(Error::manifest(
-                Problem::InvalidSignature,
+                ManifestProblem::InvalidSignature,
                 format!("manifest signature object {} has no 'mechanism' string", record_number),
             )
             .at(Field::Mechanism));
@@ -2213,7 +2219,7 @@ impl SignatureMembers<'_> {
                 Some(key) => Some(key),
                 None => {
                     return Err(Error::manifest(
-                        Problem::InvalidSignature,
+                        ManifestProblem::InvalidSignature,
                         format!("manifest signature object {}: 'key' is not hex", record_number),
                     )
                     .at(Field::Key));
@@ -2227,7 +2233,7 @@ impl SignatureMembers<'_> {
                 Some(data) => Some(data),
                 None => {
                     return Err(Error::manifest(
-                        Problem::InvalidSignature,
+                        ManifestProblem::InvalidSignature,
                         format!("manifest signature object {}: 'data' is not Base64", record_number),
                     )
                     .at(Field::Data));
@@ -2301,7 +2307,7 @@ mod tests {
         assert_eq!(gpt.label.as_deref(), Some("root"));
         assert_eq!((gpt.uuid, gpt.type_uuid), (Some(uuid), Some(uuid)));
         assert_eq!(gpt.flags, Some(GptPartition::FLAG_NO_AUTO));
-        assert_eq!((gpt.no_auto, gpt.grow_file_system), (Some(true), Some(false)));
+        assert_eq!((gpt.flag_no_auto, gpt.flag_grow_file_system), (Some(true), Some(false)));
         assert_eq!(o.inode().read_only(), Some(false));
         assert_eq!(o.sha256(), HELLO.parse().ok());
         assert_eq!(o.contents().len(), 2);
@@ -2309,8 +2315,14 @@ mod tests {
         assert_eq!(o.contents()[1].file().map(FilePath::as_str), Some("blob"));
         assert_eq!((o.contents()[1].offset, o.contents()[1].original_size), (2, Some(7)));
         assert_eq!(o.contents()[1].original_sha256, WORLD.parse().ok());
-        assert_eq!((o.validity().since_usec, o.validity().until_usec), (10, Some(20)));
-        assert_eq!(o.validity().state, Validity::Revoked);
+        assert_eq!(
+            (
+                o.validity_window().valid_since_usec,
+                o.validity_window().valid_until_usec
+            ),
+            (10, Some(20))
+        );
+        assert_eq!(o.validity_window().validity, Validity::Revoked);
 
         // The fields of the other inode types.
         let o = object(r#"{"name":"null","type":"chr","major":1,"minor":3,"mode":438}"#);
@@ -2362,7 +2374,7 @@ mod tests {
         );
         assert_eq!(root.inode.read_only(), Some(false));
         assert_eq!(root.gpt_disk_uuid, Some(uuid));
-        assert_eq!(root.validity.until_usec, Some(20));
+        assert_eq!(root.validity_window.valid_until_usec, Some(20));
         // Saying that it has no name or that it is a directory says
         // nothing.
         let root = r#"{"mediaType":"application/vnd.uapi.16.manifest","type":"dir","name":null}"#;
@@ -2406,7 +2418,7 @@ mod tests {
             assert_eq!(
                 (e.kind(), e.record_number(), e.name(), e.field()),
                 (
-                    ErrorKind::Manifest(Problem::FieldNotPermitted),
+                    ErrorKind::Manifest(ManifestProblem::FieldNotPermitted),
                     Some(ROOT_RECORD),
                     None,
                     Some(field)
@@ -2428,9 +2440,9 @@ mod tests {
         // A name and a type that is not a directory have errors of their
         // own, and readOnly has to agree with mode on the root too.
         for (member, problem) in [
-            (r#""name":"x""#, Problem::RootHasName),
-            (r#""type":"reg""#, Problem::RootNotDirectory),
-            (r#""mode":420,"readOnly":true"#, Problem::Contradiction),
+            (r#""name":"x""#, ManifestProblem::RootHasName),
+            (r#""type":"reg""#, ManifestProblem::RootNotDirectory),
+            (r#""mode":420,"readOnly":true"#, ManifestProblem::Contradiction),
         ] {
             let e = RecordDecoder::root(&root(member)).unwrap_err();
             assert_eq!(e.kind(), ErrorKind::Manifest(problem), "{}", member);
@@ -2477,12 +2489,12 @@ mod tests {
         }
         for value in ["1e400", "-1e400", &"9".repeat(400), &deep(500), &nested(MAX_NESTING)] {
             let e = refused(&format!(r#"{{"name":"x","xUnknown":{}}}"#, value));
-            assert_eq!(e.kind(), ErrorKind::Manifest(Problem::NotJson), "{}", value);
+            assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::NotJson), "{}", value);
         }
         let e = refused(&format!(r#"{{"name":"x","size":{}}}"#, largest));
         assert_eq!(
             (e.kind(), e.field()),
-            (ErrorKind::Manifest(Problem::WrongFieldType), Some(Field::Size))
+            (ErrorKind::Manifest(ManifestProblem::WrongFieldType), Some(Field::Size))
         );
         // Integers are numbers of up to 64 bits. A size is any of them but
         // the largest, see below.
@@ -2507,7 +2519,7 @@ mod tests {
             let e = refused(&format!(r#"{{"name":"x","size":{}}}"#, text));
             assert_eq!(
                 (e.kind(), e.field()),
-                (ErrorKind::Manifest(Problem::WrongFieldType), Some(Field::Size)),
+                (ErrorKind::Manifest(ManifestProblem::WrongFieldType), Some(Field::Size)),
                 "{}",
                 text
             );
@@ -2526,7 +2538,7 @@ mod tests {
             let e = refused(&format!(r#"{{"name":"x","mode":{}}}"#, text));
             assert_eq!(
                 (e.kind(), e.field()),
-                (ErrorKind::Manifest(Problem::WrongFieldType), Some(Field::Mode)),
+                (ErrorKind::Manifest(ManifestProblem::WrongFieldType), Some(Field::Mode)),
                 "{}",
                 text
             );
@@ -2550,7 +2562,7 @@ mod tests {
             let e = refused(record);
             assert_eq!(
                 (e.kind(), e.field()),
-                (ErrorKind::Manifest(Problem::FieldOutOfRange), Some(field)),
+                (ErrorKind::Manifest(ManifestProblem::FieldOutOfRange), Some(field)),
                 "{}",
                 record
             );
@@ -2559,7 +2571,7 @@ mod tests {
         // largest, which C takes for none of the field.
         let largest = [
             (r#"{"name":"x","size":18446744073709551615}"#, Field::Size),
-            (r#"{"mTimeNSec":18446744073709551615,"name":"x"}"#, Field::MTimeNSec),
+            (r#"{"mTimeNSec":18446744073709551615,"name":"x"}"#, Field::MtimeNsec),
             (
                 r#"{"major":18446744073709551615,"minor":0,"name":"x","type":"blk"}"#,
                 Field::Major,
@@ -2578,7 +2590,7 @@ mod tests {
             ),
             (
                 r#"{"name":"x","validUntilUSec":18446744073709551615}"#,
-                Field::ValidUntilUSec,
+                Field::ValidUntilUsec,
             ),
         ];
         for (record, field) in largest {
@@ -2586,7 +2598,7 @@ mod tests {
             assert_eq!(
                 (e.kind(), e.field(), e.to_string()),
                 (
-                    ErrorKind::Manifest(Problem::FieldOutOfRange),
+                    ErrorKind::Manifest(ManifestProblem::FieldOutOfRange),
                     Some(field),
                     format!("manifest object 1: {} 18446744073709551615 is out of range", field)
                 ),
@@ -2607,7 +2619,7 @@ mod tests {
             let e = refused(record);
             assert_eq!(
                 (e.kind(), e.field()),
-                (ErrorKind::Manifest(Problem::FieldNotPermitted), Some(field)),
+                (ErrorKind::Manifest(ManifestProblem::FieldNotPermitted), Some(field)),
                 "{}",
                 record
             );
@@ -2623,7 +2635,7 @@ mod tests {
             assert_eq!(
                 (e.kind(), e.field(), e.to_string()),
                 (
-                    ErrorKind::Manifest(Problem::InvalidContents),
+                    ErrorKind::Manifest(ManifestProblem::InvalidContents),
                     Some(Field::Contents),
                     "manifest object 1 (x): 'contents' of a regular file has no entries, and implies no file"
                         .to_string()
@@ -2646,8 +2658,8 @@ mod tests {
         ] {
             assert_eq!(
                 object(&format!(r#"{{"name":"x","validity":"{}"}}"#, text))
-                    .validity()
-                    .state,
+                    .validity_window()
+                    .validity,
                 validity,
                 "{:?}",
                 text
@@ -2665,16 +2677,16 @@ mod tests {
             );
         }
         // A partition label has room for 36 UTF-16 units.
-        let label = "x".repeat(GptPartition::LABEL_MAX);
+        let label = "x".repeat(GptPartition::MAX_LABEL_LEN);
         let o = object(&format!(r#"{{"name":"x","gptLabel":"{}"}}"#, label));
         assert_eq!(o.gpt().unwrap().label, Some(label));
-        let pairs = "\u{1f600}".repeat(GptPartition::LABEL_MAX / 2);
+        let pairs = "\u{1f600}".repeat(GptPartition::MAX_LABEL_LEN / 2);
         assert!(object(&format!(r#"{{"name":"x","gptLabel":"{}"}}"#, pairs))
             .gpt()
             .is_some());
         for label in [
             format!("{}x", pairs),
-            "x".repeat(GptPartition::LABEL_MAX + 1),
+            "x".repeat(GptPartition::MAX_LABEL_LEN + 1),
             "a\tb".into(),
             "a\u{85}b".into(),
         ] {
@@ -2682,14 +2694,19 @@ mod tests {
                 r#"{{"name":"x","gptLabel":{}}}"#,
                 serde_json::Value::from(label.as_str())
             ));
-            assert_eq!(e.kind(), ErrorKind::Manifest(Problem::WrongFieldType), "{:?}", label);
+            assert_eq!(
+                e.kind(),
+                ErrorKind::Manifest(ManifestProblem::WrongFieldType),
+                "{:?}",
+                label
+            );
         }
         // The longest name, and one byte more. A component is not limited
         // on its own.
         let name = "x".repeat(Name::MAX_LEN);
         assert_eq!(object(&format!(r#"{{"name":"{}"}}"#, name)).name(), name.as_str());
         let e = refused(&format!(r#"{{"name":"{}x"}}"#, name));
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::InvalidName));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::InvalidName));
         assert_eq!(e.name_problem(), Some(NameProblem::TooLong));
         assert_eq!(
             e.to_string(),
@@ -2699,7 +2716,7 @@ mod tests {
         // well: its directory cannot be listed, so it could only come out
         // of place.
         let e = refused(r#"{"name":"Uapi16Manifest/x"}"#);
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::InvalidName));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::InvalidName));
         assert_eq!(e.name_problem(), Some(NameProblem::Reserved));
         assert_eq!(
             e.to_string(),
@@ -2709,12 +2726,17 @@ mod tests {
         // says why it is not one. A file that belongs to the manifest is
         // one, which no file object can be.
         for (file, reason) in [
-            ("../x", NameProblem::ContainsDotComponent),
+            ("../x", NameProblem::DotComponent),
             ("a//b", NameProblem::EmptyComponent),
             ("", NameProblem::Empty),
         ] {
             let e = refused(&format!(r#"{{"name":"x","contents":[{{"file":"{}"}}]}}"#, file));
-            assert_eq!(e.kind(), ErrorKind::Manifest(Problem::InvalidContents), "{}", file);
+            assert_eq!(
+                e.kind(),
+                ErrorKind::Manifest(ManifestProblem::InvalidContents),
+                "{}",
+                file
+            );
             assert_eq!(
                 (e.field(), e.name_problem()),
                 (Some(Field::File), Some(reason)),
@@ -2736,8 +2758,8 @@ mod tests {
         let (root, object) = (&m.root, &m.objects[0]);
         for inode in [&root.inode, object.inode()] {
             assert_eq!(inode.read_only(), Some(false));
-            assert!(inode.marks().contains(Field::ReadOnly));
-            assert!(!inode.is_read_only());
+            assert!(inode.own_filled_in().contains(Field::ReadOnly));
+            assert!(!inode.is_dos_read_only());
         }
         assert!(root.check_consistency().is_ok());
         let subject = Subject::new(object, 1);
@@ -2763,7 +2785,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             (e.kind(), e.field()),
-            (ErrorKind::Manifest(Problem::Contradiction), Some(Field::ReadOnly))
+            (
+                ErrorKind::Manifest(ManifestProblem::Contradiction),
+                Some(Field::ReadOnly)
+            )
         );
     }
 
@@ -2787,7 +2812,7 @@ mod tests {
             object.put_contents(vec![contents]);
             object
         };
-        let hello = || ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()));
+        let hello = || ContentsObject::new(ContentsLocation::Literal(b"hello".to_vec()));
         assert_eq!(
             check(&file(None, hello())).unwrap(),
             SizeAndHash {
@@ -2797,7 +2822,7 @@ mod tests {
         );
         let mut beyond = hello();
         beyond.offset = 7;
-        let mut headers = ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
+        let mut headers = ContentsObject::new(ContentsLocation::File(FilePathBuf::new("a").unwrap()));
         headers.http_headers = vec![("A".to_string(), "b".into())];
         let mut empty = file(Some(3), hello());
         empty.put_contents(Vec::new());
@@ -2837,22 +2862,22 @@ mod tests {
     #[test]
     fn set_contents_with_an_offset_beyond_the_data() {
         let file = |offset: u64, original_size: u64| {
-            let mut contents = ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
+            let mut contents = ContentsObject::new(ContentsLocation::File(FilePathBuf::new("a").unwrap()));
             contents.set_offset(offset);
             contents.set_original_size(Some(original_size));
             contents
         };
-        let mut headers = ContentsObject::new(ContentsSource::Implied);
+        let mut headers = ContentsObject::new(ContentsLocation::Implied);
         headers
             .set_http_headers(vec![("A".to_string(), "b".to_string())])
             .unwrap();
         headers.set_original_size(Some(0));
         headers.set_offset(1);
-        let mut encoded = ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()));
+        let mut encoded = ContentsObject::new(ContentsLocation::Literal(b"hello".to_vec()));
         encoded.set_encoding(Some("gzip".to_string()));
         encoded.set_original_size(Some(3));
         encoded.set_offset(4);
-        let whole = ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
+        let whole = ContentsObject::new(ContentsLocation::File(FilePathBuf::new("a").unwrap()));
         for (size, contents) in [
             (None, vec![file(6, 5)]),
             (Some(1), vec![file(6, 5)]),
@@ -2884,7 +2909,7 @@ mod tests {
     #[test]
     fn filled_in_again() {
         let hash = Sha256::digest(b"hello");
-        let mut whole = ContentsObject::new(ContentsSource::File(FilePathBuf::new("blob").unwrap()));
+        let mut whole = ContentsObject::new(ContentsLocation::File(FilePathBuf::new("blob").unwrap()));
         whole.set_original_size(Some(5));
         whole.set_original_sha256(Some(hash));
         let mut object = FileObject::new(NameBuf::new("x").unwrap());
@@ -3033,7 +3058,7 @@ mod tests {
             };
             assert_eq!(
                 (e.kind(), e.field()),
-                (ErrorKind::Manifest(Problem::Contradiction), Some(at)),
+                (ErrorKind::Manifest(ManifestProblem::Contradiction), Some(at)),
                 "{}",
                 record
             );
@@ -3067,14 +3092,14 @@ mod tests {
             let e = refused(record);
             assert_eq!(
                 (e.kind(), e.field()),
-                (ErrorKind::Manifest(Problem::FieldNotPermitted), Some(field)),
+                (ErrorKind::Manifest(ManifestProblem::FieldNotPermitted), Some(field)),
                 "{}",
                 record
             );
         }
         assert_eq!(
             refused(r#"{"name":"x","flagHidden":"x"}"#).kind(),
-            ErrorKind::Manifest(Problem::WrongFieldType)
+            ErrorKind::Manifest(ManifestProblem::WrongFieldType)
         );
         let root = RecordDecoder::root(concat!(
             r#"{"mediaType":"application/vnd.uapi.16.manifest","flagImmutable":true,"fatSerial":"1234-abcd","#,
@@ -3090,7 +3115,7 @@ mod tests {
         let identity = &root.file_system;
         assert_eq!(identity.fat_serial, Some(FatSerial(0x1234_abcd)));
         assert_eq!(identity.label.as_deref(), Some("ESP"));
-        assert_eq!(root.order, Some(Order::CodePoint));
+        assert_eq!(root.order, Some(Order::Codepoint));
         // A feature the specification does not have is passed over.
         assert_eq!(root.features, Features::FLAG_IMMUTABLE | Features::SIZE);
         // An order the specification does not have is none.
@@ -3124,7 +3149,7 @@ mod tests {
             let e = refused(record);
             assert_eq!(
                 (e.kind(), e.field()),
-                (ErrorKind::Manifest(Problem::FieldNotPermitted), Some(field)),
+                (ErrorKind::Manifest(ManifestProblem::FieldNotPermitted), Some(field)),
                 "{}",
                 record
             );
@@ -3157,7 +3182,12 @@ mod tests {
                 r#"{{"name":"x","extendedAttributes":{{"user":{{"e":{{"text":"{}"}}}}}}}}"#,
                 text
             ));
-            assert_eq!(e.kind(), ErrorKind::Manifest(Problem::InvalidString), "{}", text);
+            assert_eq!(
+                e.kind(),
+                ErrorKind::Manifest(ManifestProblem::InvalidString),
+                "{}",
+                text
+            );
         }
     }
 
@@ -3233,7 +3263,10 @@ mod tests {
                 let e = refused(&format!(r#"{{"name":"x","contents":[{},{}]}}"#, first, second));
                 assert_eq!(
                     (e.kind(), e.field()),
-                    (ErrorKind::Manifest(Problem::Contradiction), Some(Field::Contents)),
+                    (
+                        ErrorKind::Manifest(ManifestProblem::Contradiction),
+                        Some(Field::Contents)
+                    ),
                     "{} {}",
                     first,
                     second
@@ -3254,21 +3287,26 @@ mod tests {
             ),
         ] {
             let e = refused(&record);
-            assert_eq!(e.kind(), ErrorKind::Manifest(Problem::Contradiction), "{}", record);
+            assert_eq!(
+                e.kind(),
+                ErrorKind::Manifest(ManifestProblem::Contradiction),
+                "{}",
+                record
+            );
         }
     }
 
-    /// add_contents() adds one contents object at a time, after those the
-    /// object has, and the object is then what set_contents() makes of all
+    /// add_contents_object() adds one contents object at a time, after those
+    /// the object has, and the object is then what set_contents() makes of all
     /// of them: what is filled in, the marks of it and the features the
     /// object states, also where the contents objects contradict each
     /// other, and for a symbolic link.
     #[test]
-    fn add_contents_fills_in_what_set_contents_does() {
+    fn add_contents_object_fills_in_what_set_contents_does() {
         let hello: Option<Sha256> = HELLO.parse().ok();
         let world: Option<Sha256> = WORLD.parse().ok();
-        let literal = || ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()));
-        let file = || ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
+        let literal = || ContentsObject::new(ContentsLocation::Literal(b"hello".to_vec()));
+        let file = || ContentsObject::new(ContentsLocation::File(FilePathBuf::new("a").unwrap()));
         let whole = || ContentsObject {
             original_size: Some(5),
             original_sha256: hello,
@@ -3304,7 +3342,7 @@ mod tests {
                 added.set_inode_type(inode_type);
                 added.set_size(Some(5));
                 for one in contents {
-                    added.add_contents(one.clone());
+                    added.add_contents_object(one.clone());
                 }
                 assert_eq!(added, set, "{:?}", contents);
                 assert_eq!(added.stated_features(), set.stated_features(), "{:?}", contents);
@@ -3321,8 +3359,8 @@ mod tests {
     fn set_contents_fills_in_what_a_reader_does() {
         let hello: Option<Sha256> = HELLO.parse().ok();
         let world: Option<Sha256> = WORLD.parse().ok();
-        let literal = || ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()));
-        let file = || ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
+        let literal = || ContentsObject::new(ContentsLocation::Literal(b"hello".to_vec()));
+        let file = || ContentsObject::new(ContentsLocation::File(FilePathBuf::new("a").unwrap()));
         let set = |size: Option<u64>, sha256: Option<Sha256>, contents: Vec<ContentsObject>| {
             let mut object = FileObject::new(NameBuf::new("x").unwrap());
             object.set_size(size);
@@ -3344,7 +3382,10 @@ mod tests {
         ));
         assert_eq!(
             (e.kind(), e.field()),
-            (ErrorKind::Manifest(Problem::Contradiction), Some(Field::Literal))
+            (
+                ErrorKind::Manifest(ManifestProblem::Contradiction),
+                Some(Field::Literal)
+            )
         );
         // Contents objects that agree give what a reader gives.
         let he = Sha256::digest(b"he");
@@ -3427,7 +3468,7 @@ mod tests {
                     vec![ContentsObject {
                         http_headers: vec![("A".into(), "b".into())],
                         original_size: Some(5),
-                        ..ContentsObject::new(ContentsSource::Url("https://example.com/x".into()))
+                        ..ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()))
                     }],
                 ),
             ),
@@ -3464,7 +3505,12 @@ mod tests {
             ),
         ] {
             let e = refused(&record);
-            assert_eq!(e.kind(), ErrorKind::Manifest(Problem::Contradiction), "{}", record);
+            assert_eq!(
+                e.kind(),
+                ErrorKind::Manifest(ManifestProblem::Contradiction),
+                "{}",
+                record
+            );
             let object = set(None, None, contents);
             assert_eq!((object.size(), object.sha256()), (None, None), "{}", record);
             assert!(object.filled_in().is_empty(), "{}", record);
@@ -3476,8 +3522,8 @@ mod tests {
         // A contents object with a value a reader refuses: a URL that is no
         // absolute URI, an encoding without a name, and a name that is not
         // one of an HTTP header field.
-        let relative = || ContentsObject::new(ContentsSource::Url("example.com/x".into()));
-        let https = || ContentsObject::new(ContentsSource::Url("https://example.com/x".into()));
+        let relative = || ContentsObject::new(ContentsLocation::Url("example.com/x".into()));
+        let https = || ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()));
         for (record, contents, field) in [
             (
                 r#"{"name":"x","contents":[{"url":"example.com/x","originalSize":5}]}"#,
@@ -3509,7 +3555,7 @@ mod tests {
             let e = refused(record);
             assert_eq!(
                 (e.kind(), e.field()),
-                (ErrorKind::Manifest(Problem::InvalidContents), Some(field)),
+                (ErrorKind::Manifest(ManifestProblem::InvalidContents), Some(field)),
                 "{}",
                 record
             );
@@ -3619,7 +3665,7 @@ mod tests {
             let e = refused(&format!(r#"{{"name":"x","contents":[{}]}}"#, refused_headers));
             assert_eq!(
                 e.kind(),
-                ErrorKind::Manifest(Problem::InvalidContents),
+                ErrorKind::Manifest(ManifestProblem::InvalidContents),
                 "{}",
                 refused_headers
             );
@@ -3652,7 +3698,10 @@ mod tests {
             let e = refused(&format!(r#"{{"name":"x","contents":[{{"literal":"{}"}}]}}"#, text));
             assert_eq!(
                 (e.kind(), e.field()),
-                (ErrorKind::Manifest(Problem::InvalidContents), Some(Field::Literal)),
+                (
+                    ErrorKind::Manifest(ManifestProblem::InvalidContents),
+                    Some(Field::Literal)
+                ),
                 "{:?}",
                 text
             );
@@ -3674,7 +3723,10 @@ mod tests {
         let e = refused(&many(MAX_CONTENTS + 1));
         assert_eq!(
             (e.kind(), e.field()),
-            (ErrorKind::Manifest(Problem::InvalidContents), Some(Field::Contents))
+            (
+                ErrorKind::Manifest(ManifestProblem::InvalidContents),
+                Some(Field::Contents)
+            )
         );
         assert_eq!(e.to_string(), "manifest object 1: more than 256 contents entries");
         // Too many is what is wrong, whatever is wrong with one of them,
@@ -3725,7 +3777,7 @@ mod tests {
             let e = read_whole(&sequence(&[ROOT, &record, TRAILER])).unwrap_err();
             assert_eq!(
                 (e.kind(), e.field()),
-                (ErrorKind::Manifest(Problem::InvalidSignature), Some(field)),
+                (ErrorKind::Manifest(ManifestProblem::InvalidSignature), Some(field)),
                 "{}",
                 member
             );
@@ -3808,7 +3860,7 @@ mod tests {
             | Field::GroupName
             | Field::Major
             | Field::Minor
-            | Field::MTimeNSec
+            | Field::MtimeNsec
             | Field::InodeToken
             | Field::ExtendedAttributes
             | Field::GptLabel
@@ -3834,9 +3886,9 @@ mod tests {
             | Field::Features
             | Field::Contents
             | Field::Sha256
-            | Field::ValidSinceUSec
-            | Field::ValidUntilUSec
-            | Field::Validity => &Field::FILE_OBJECT,
+            | Field::ValidSinceUsec
+            | Field::ValidUntilUsec
+            | Field::Validity => &FieldTable::FILE_OBJECT,
             Field::File
             | Field::Url
             | Field::Literal
@@ -3846,9 +3898,9 @@ mod tests {
             | Field::OriginalSize
             | Field::OriginalSha256
             | Field::Offset
-            | Field::HttpHeaders => &Field::CONTENTS,
-            Field::Text | Field::Base64 => &Field::EXTENDED_ATTRIBUTE,
-            Field::Mechanism | Field::Key | Field::Data => &Field::SIGNATURE,
+            | Field::HttpHeaders => &FieldTable::CONTENTS_OBJECT,
+            Field::Text | Field::Base64 => &FieldTable::XATTR_VALUE,
+            Field::Mechanism | Field::Key | Field::Data => &FieldTable::SIGNATURE_OBJECT,
         }
     }
 
@@ -3857,10 +3909,10 @@ mod tests {
     #[test]
     fn fields_are_read_by_their_names() {
         let tables = [
-            &Field::FILE_OBJECT,
-            &Field::CONTENTS,
-            &Field::EXTENDED_ATTRIBUTE,
-            &Field::SIGNATURE,
+            &FieldTable::FILE_OBJECT,
+            &FieldTable::CONTENTS_OBJECT,
+            &FieldTable::XATTR_VALUE,
+            &FieldTable::SIGNATURE_OBJECT,
         ];
         let mut names = HashSet::new();
         for table in tables {
@@ -3927,7 +3979,12 @@ mod tests {
             .map(|&(record, key)| (record, key, refused(record)))
             .chain([(root, r#""order""#, RecordDecoder::root(root).unwrap_err())]);
         for (record, key, e) in errors {
-            assert_eq!(e.kind(), ErrorKind::Manifest(Problem::DuplicateKey), "{}", record);
+            assert_eq!(
+                e.kind(),
+                ErrorKind::Manifest(ManifestProblem::DuplicateKey),
+                "{}",
+                record
+            );
             let behind = record.rfind(key).unwrap() + key.len();
             let message = format!("has a key twice in an object: duplicate key at byte {}", behind);
             assert!(e.to_string().ends_with(&message), "{}: {}", record, e);
@@ -3962,9 +4019,9 @@ mod tests {
         let followers = [":1}", " :1}", r#","c":1}"#, "}", " \n }"];
         for (front, twice, behind) in places {
             let keys = [
-                (twice, Problem::DuplicateKey, "duplicate key"),
-                (r#""\uFDD0""#, Problem::InvalidString, "noncharacter in string"),
-                (r#""a\u0000""#, Problem::InvalidString, "NUL in string"),
+                (twice, ManifestProblem::DuplicateKey, "duplicate key"),
+                (r#""\uFDD0""#, ManifestProblem::InvalidString, "noncharacter in string"),
+                (r#""a\u0000""#, ManifestProblem::InvalidString, "NUL in string"),
             ];
             for (key, problem, message) in keys {
                 for follower in followers {
@@ -3979,8 +4036,8 @@ mod tests {
     }
 
     /// refused.jsonl holds manifests a reader refuses, one to a line: its
-    /// records, the problem by the name [`Problem::as_str`] gives it, the
-    /// number of the record and the name of the object the error is about,
+    /// records, the problem by the name [`ManifestProblem::as_str`] gives it,
+    /// the number of the record and the name of the object the error is about,
     /// the field, and what the error says. The test holds the reader to all
     /// of it.
     #[test]
@@ -4018,10 +4075,10 @@ mod tests {
             // An invalid name breaks the rule that Name::new() gives, and
             // so does an invalid contents file reference. Nothing else is
             // about a name.
-            if found == Problem::InvalidName {
+            if found == ManifestProblem::InvalidName {
                 assert_eq!(e.name_problem(), Name::new(e.name().unwrap()).err(), "{}", line);
             } else {
-                let file_reference = found == Problem::InvalidContents && e.field() == Some(Field::File);
+                let file_reference = found == ManifestProblem::InvalidContents && e.field() == Some(Field::File);
                 assert_eq!(e.name_problem().is_some(), file_reference, "{}", line);
             }
             let others = (e.hardlink_name(), e.raw_name(), e.feature());
@@ -4033,8 +4090,12 @@ mod tests {
         // separator or that make a record too large, which error.rs's
         // problem_names test pins. A NUL byte in a record is a NUL
         // character in the string a vector gives the record in.
-        let elsewhere = [Problem::NotUtf8, Problem::NoRecordSeparator, Problem::RecordTooLarge];
-        for problem in Problem::ALL
+        let elsewhere = [
+            ManifestProblem::NotUtf8,
+            ManifestProblem::NoRecordSeparator,
+            ManifestProblem::RecordTooLarge,
+        ];
+        for problem in ManifestProblem::ALL
             .iter()
             .copied()
             .filter(|problem| !elsewhere.contains(problem))

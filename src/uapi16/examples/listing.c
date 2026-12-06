@@ -119,7 +119,7 @@ static int add(uapi16_manifest_writer *writer, const struct record *record,
                                                     reterr_error);
                 if (r < 0)
                         return r;
-                r = uapi16_file_object_add_contents(o, &contents);
+                r = uapi16_file_object_add_contents_object(o, &contents);
                 if (r < 0)
                         return r;
         }

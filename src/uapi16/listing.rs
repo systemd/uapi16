@@ -44,22 +44,22 @@
 //! [`Encoder`], and whoever drives this sends it on. That is the shape of
 //! the reader's [`Decoder`], which is fed and stepped by its caller.
 //!
-//! [`Decoder`]: crate::reader::Decoder
+//! [`Decoder`]: crate::decoder::Decoder
 
 use std::cmp::Ordering;
 use std::io;
 use std::iter;
 use std::ops::ControlFlow;
 
-use crate::error::{Error, ErrorKind, Field, Problem, TreeProblem};
+use crate::encoder::Encoder;
+use crate::error::{Error, ErrorKind, Field, ManifestProblem, TreeProblem};
 use crate::hardlink::{GroupKey, HardlinkTable, Likeness, Noted, Seen};
 use crate::object::{FileObject, FileSystemIdentity, InodeAttributes, InodeType, RootObject, ValidityWindow};
-use crate::record::{RecordReader, RecordWriter};
+use crate::packed::{PackedReader, PackedWriter};
 use crate::scratch::Scratch;
-use crate::sort::{Merge, Sorter, MAX_BODY};
+use crate::sort::{Merge, Sorter, MAX_BODY_SIZE};
 use crate::sys::OwnFiles;
-use crate::tree::{Failure, Status, Subject};
-use crate::writer::Encoder;
+use crate::tree::{Failure, Status, TreeSubject};
 use crate::{Features, Name, NameBuf, Order, Sha256, MAX_CONTENTS};
 
 /// What separates the components of a name.
@@ -69,18 +69,18 @@ const SEPARATOR: u8 = b'/';
 const KEY_SEPARATOR: u8 = 0;
 
 /// The record is of a file of a tree that is not a directory.
-const WALKED: u8 = 1 << 0;
+const MARK_WALKED: u8 = 1 << 0;
 /// The file has more names than one and gets an `inodeToken`: the key of
 /// its inode is in front of its object.
-const LINKED: u8 = 1 << 1;
+const MARK_LINKED: u8 = 1 << 1;
 /// The size statx() gave of the file is in front of its object, which has
 /// none, as the manifest does not record sizes.
-const SIZED: u8 = 1 << 2;
+const MARK_SIZED: u8 = 1 << 2;
 /// The record is of the root of a tree: its inode attributes, the identity
 /// of its file system and its window instead of an object.
-const ROOT: u8 = 1 << 3;
+const MARK_ROOT: u8 = 1 << 3;
 /// Every mark a record can have.
-const MARKS: u8 = WALKED | LINKED | SIZED | ROOT;
+const MARKS: u8 = MARK_WALKED | MARK_LINKED | MARK_SIZED | MARK_ROOT;
 
 /// The features that give a field a directory does not have a meaning: it
 /// is not read-only, it has no extended attributes, or a flag of it is
@@ -107,12 +107,12 @@ fn damaged() -> io::Error {
 impl RootObject {
     /// The root file object of the manifest of a listing: that of a root
     /// with the inode attributes `inode` in the file system `file_system`,
-    /// with the window `validity`, in a manifest that records `features` in
+    /// with the window `window`, in a manifest that records `features` in
     /// the order `order`.
     fn listed(
         inode: InodeAttributes,
         file_system: FileSystemIdentity,
-        validity: ValidityWindow,
+        window: ValidityWindow,
         features: Features,
         order: Order,
     ) -> RootObject {
@@ -122,7 +122,7 @@ impl RootObject {
             gpt_disk_uuid: None,
             order: Some(order),
             features,
-            validity,
+            validity_window: window,
         }
     }
 }
@@ -138,14 +138,14 @@ impl Order {
             // The order of the names takes the end of a name before the
             // separator and the separator before any other byte. A name
             // has no NUL, so the keys have a NUL for the separator.
-            Order::CodePoint => key.extend(name.map(|byte| if byte == SEPARATOR { KEY_SEPARATOR } else { byte })),
+            Order::Codepoint => key.extend(name.map(|byte| if byte == SEPARATOR { KEY_SEPARATOR } else { byte })),
         }
     }
 
     /// The name the key `key` was made of.
     fn name_of(self, key: &[u8]) -> io::Result<NameBuf> {
         let name: Vec<u8> = match self {
-            Order::CodePoint => key
+            Order::Codepoint => key
                 .iter()
                 .map(|&byte| if byte == KEY_SEPARATOR { SEPARATOR } else { byte })
                 .collect(),
@@ -184,42 +184,42 @@ enum Added {
 impl Added {
     /// What the record with the key `key` and the body `body` is of, in a
     /// sort for the order `order`.
-    fn decode(order: Order, key: &[u8], body: &[u8]) -> io::Result<Added> {
+    fn unpack(order: Order, key: &[u8], body: &[u8]) -> io::Result<Added> {
         let name = order.name_of(key)?;
-        let mut record = RecordReader(body);
+        let mut record = PackedReader(body);
         let marks = record.u8()?;
         let has = |mark: u8| marks & mark != 0;
         // The marks of a file of a tree go together, and the root has
         // none of them. Only the root has the name of the root.
-        let consistent = if has(ROOT) {
-            marks == ROOT && name.is_root()
+        let consistent = if has(MARK_ROOT) {
+            marks == MARK_ROOT && name.is_root()
         } else {
-            !name.is_root() && (has(WALKED) || !(has(LINKED) || has(SIZED)))
+            !name.is_root() && (has(MARK_WALKED) || !(has(MARK_LINKED) || has(MARK_SIZED)))
         };
         if marks & !MARKS != 0 || !consistent {
             return Err(damaged());
         }
-        if has(ROOT) {
-            let inode = InodeAttributes::from_record(&mut record)?;
-            let file_system = FileSystemIdentity::from_record(&mut record)?;
-            let validity = ValidityWindow::from_record(&mut record)?;
+        if has(MARK_ROOT) {
+            let inode = InodeAttributes::unpack(&mut record)?;
+            let file_system = FileSystemIdentity::unpack(&mut record)?;
+            let window = ValidityWindow::unpack(&mut record)?;
             if !record.is_empty() {
                 return Err(damaged());
             }
-            return Ok(Added::Root(Box::new((inode, file_system, validity))));
+            return Ok(Added::Root(Box::new((inode, file_system, window))));
         }
-        let walked = if has(WALKED) {
-            let key = if has(LINKED) {
-                Some(GroupKey::decode(&record.array()?)?)
+        let walked = if has(MARK_WALKED) {
+            let key = if has(MARK_LINKED) {
+                Some(GroupKey::unpack(&record.array()?)?)
             } else {
                 None
             };
-            let size = if has(SIZED) { Some(record.u64()?) } else { None };
+            let size = if has(MARK_SIZED) { Some(record.u64()?) } else { None };
             Some(Walked { key, size })
         } else {
             None
         };
-        let object = FileObject::from_record(name, &mut record)?;
+        let object = FileObject::unpack(name, &mut record)?;
         Ok(Added::File(Box::new(object), walked))
     }
 
@@ -243,7 +243,7 @@ impl Added {
     fn window(&self) -> ValidityWindow {
         match self {
             Added::Root(root) => root.2,
-            Added::File(object, _) => object.validity(),
+            Added::File(object, _) => object.validity_window(),
         }
     }
 
@@ -251,7 +251,7 @@ impl Added {
     fn set_window(&mut self, window: ValidityWindow) {
         match self {
             Added::Root(root) => root.2 = window,
-            Added::File(object, _) => object.set_validity(window),
+            Added::File(object, _) => object.set_validity_window(window),
         }
     }
 
@@ -264,9 +264,9 @@ impl Added {
     /// comes to a name twice only where its directory changed while it was
     /// listed. Two file objects of a caller are one if they are equal.
     /// Everything else is two different files.
-    fn or(mut self, later: Added) -> Result<Added, Error> {
+    fn collapse(mut self, later: Added) -> Result<Added, Error> {
         let duplicate = |name: &Name, what: &str| {
-            let message = format!("{}: was added twice, {}", Subject(name), what);
+            let message = format!("{}: was added twice, {}", TreeSubject(name), what);
             Error::new(ErrorKind::Tree(TreeProblem::Duplicate), message).named(name.as_str())
         };
         if self.is_directory() && later.is_directory() {
@@ -391,10 +391,10 @@ impl Listing {
         let name = object.name();
         if name.is_root() {
             let message = "a file object has no name".to_owned();
-            return Err(Error::manifest(Problem::NoName, message).at(Field::Name));
+            return Err(Error::manifest(ManifestProblem::NoName, message).at(Field::Name));
         }
         if object.contents().len() > MAX_CONTENTS {
-            return Err(Error::too_many_contents(Subject(name)).named(name.as_str()));
+            return Err(Error::too_many_contents(TreeSubject(name)).named(name.as_str()));
         }
         Ok(())
     }
@@ -404,11 +404,11 @@ impl Listing {
     ///
     /// A body that would be longer than the sort takes is not put
     /// together. It is of a file object whose record is larger than a
-    /// record of a manifest may be, see [`MAX_BODY`], and is refused as
+    /// record of a manifest may be, see [`MAX_BODY_SIZE`], and is refused as
     /// that.
-    fn fill(&mut self, name: &Name, marks: u8, write: impl FnOnce(&mut RecordWriter<'_>)) -> Result<(), Error> {
+    fn fill(&mut self, name: &Name, marks: u8, write: impl FnOnce(&mut PackedWriter<'_>)) -> Result<(), Error> {
         self.body.clear();
-        let mut record = RecordWriter::new(&mut self.body, MAX_BODY);
+        let mut record = PackedWriter::new(&mut self.body, MAX_BODY_SIZE);
         record.u8(marks);
         write(&mut record);
         if record.is_cut() {
@@ -438,11 +438,15 @@ impl Listing {
     /// `file_system` is the identity of its file system. It has no window,
     /// which a walk does not read, and everything else a root file object
     /// says is what the listing was made with.
-    pub(crate) fn add_root(&mut self, inode: &InodeAttributes, file_system: &FileSystemIdentity) -> Result<(), Error> {
-        self.fill(Name::ROOT, ROOT, |record| {
-            inode.to_record(record);
-            file_system.to_record(record);
-            ValidityWindow::default().to_record(record);
+    pub(crate) fn add_walked_root(
+        &mut self,
+        inode: &InodeAttributes,
+        file_system: &FileSystemIdentity,
+    ) -> Result<(), Error> {
+        self.fill(Name::ROOT, MARK_ROOT, |record| {
+            inode.pack(record);
+            file_system.pack(record);
+            ValidityWindow::default().pack(record);
         })?;
         self.push(Name::ROOT)
     }
@@ -460,19 +464,19 @@ impl Listing {
     /// [`Listing::add_given`].
     pub(crate) fn add_given_root(&mut self, root: &RootObject) -> Result<(), Error> {
         root.check_tree_root(self.features)?;
-        let (inode, file_system, validity) = (root.inode(), root.file_system(), root.validity());
-        self.fill(Name::ROOT, ROOT, |record| {
-            inode.to_record(record);
-            file_system.to_record(record);
-            validity.to_record(record);
+        let (inode, file_system, window) = (root.inode(), root.file_system(), root.validity_window());
+        self.fill(Name::ROOT, MARK_ROOT, |record| {
+            inode.pack(record);
+            file_system.pack(record);
+            window.pack(record);
         })?;
-        RootObject::listed(inode.clone(), file_system.clone(), validity, self.features, self.order).check_alone()?;
+        RootObject::listed(inode.clone(), file_system.clone(), window, self.features, self.order).check_alone()?;
         self.push(Name::ROOT)
     }
 
     /// Adds a file of a tree that is not its root: `object` is its file
     /// object, without an `inodeToken`, `status` what statx() said of it,
-    /// and `data` the hash of its data, if it was hashed.
+    /// and `data_hash` the hash of its data, if it was hashed.
     ///
     /// A file with more names than one that is not a directory is a hard
     /// link, where the manifest records hard links. It is held against the
@@ -482,13 +486,13 @@ impl Listing {
         &mut self,
         object: &FileObject,
         status: &Status,
-        data: Option<Sha256>,
+        data_hash: Option<Sha256>,
     ) -> Result<(), Error> {
         let name = object.name();
         debug_assert!(object.inode_token().is_none(), "the listing hands out the tokens");
         Listing::check(object)?;
         if object.inode_type() == InodeType::Directory {
-            self.fill(name, 0, |record| object.to_record(record))?;
+            self.fill(name, 0, |record| object.pack(record))?;
             return self.push(name);
         }
         let linked = status.nlink > 1 && self.features.contains(Features::HARDLINK);
@@ -497,23 +501,23 @@ impl Listing {
         // none where the manifest records no sizes.
         let sizeless = object.inode_type() == InodeType::Regular && object.size().is_none();
         let size = sizeless.then_some(status.size);
-        let marks = [(key.is_some(), LINKED), (size.is_some(), SIZED)];
+        let marks = [(key.is_some(), MARK_LINKED), (size.is_some(), MARK_SIZED)];
         let marks = marks
             .into_iter()
             .filter(|(there, _)| *there)
-            .fold(WALKED, |marks, (_, mark)| marks | mark);
+            .fold(MARK_WALKED, |marks, (_, mark)| marks | mark);
         self.fill(name, marks, |record| {
             if let Some(key) = &key {
-                record.raw(&key.encode());
+                record.raw(&key.pack());
             }
             if let Some(size) = size {
                 record.u64(size);
             }
-            object.to_record(record);
+            object.pack(record);
         })?;
         if let Some(key) = &key {
             // The hash is in the object where the manifest records it.
-            let likeness = Likeness::walked(Seen::of(status), data.or(object.sha256()), object);
+            let likeness = Likeness::walked(Seen::from_status(status), data_hash.or(object.sha256()), object);
             let noted = self.links.note(&mut self.scratch, key, name, &likeness)?;
             noted.check(name)?;
         }
@@ -534,7 +538,7 @@ impl Listing {
     pub(crate) fn add_given(&mut self, object: &FileObject) -> Result<(), Error> {
         let name = object.name();
         Listing::check(object)?;
-        self.fill(name, 0, |record| object.to_record(record))?;
+        self.fill(name, 0, |record| object.pack(record))?;
         object.check_alone(self.features, self.order)?;
         if let Some(token) = object
             .inode_token()
@@ -562,12 +566,12 @@ impl Listing {
     /// manifest's own.
     ///
     /// The manifest does not record the features `dropped`, which a file
-    /// system can't provide, see [`AddFlags::AVAILABLE_FEATURES`]: it does
-    /// not declare them, and their fields are taken away from every file
+    /// system can't provide, see [`AddFlags::ONLY_AVAILABLE_FEATURES`]: it
+    /// does not declare them, and their fields are taken away from every file
     /// object as it is written, the root's among them, also from those
     /// that were added before they were dropped and from those of a caller.
     ///
-    /// [`AddFlags::AVAILABLE_FEATURES`]: crate::AddFlags::AVAILABLE_FEATURES
+    /// [`AddFlags::ONLY_AVAILABLE_FEATURES`]: crate::AddFlags::ONLY_AVAILABLE_FEATURES
     pub(crate) fn finish(self, dropped: Features) -> Writing {
         Writing {
             features: self.features.without(dropped),
@@ -705,11 +709,11 @@ impl Writing {
                 self.next = self.held.take();
                 return Ok(ControlFlow::Continue(0));
             }
-            self.encoder(text)?;
+            self.started_encoder(text)?;
             return Ok(ControlFlow::Break(()));
         };
         let taken = key.len() + body.len();
-        let added = Added::decode(self.order, key, body)?;
+        let added = Added::unpack(self.order, key, body)?;
         self.held = match self.held.take() {
             None => Some(added),
             Some(first) => match first.name().cmp(added.name()) {
@@ -717,7 +721,7 @@ impl Writing {
                     self.next = Some(first);
                     Some(added)
                 }
-                Ordering::Equal => Some(first.or(added)?),
+                Ordering::Equal => Some(first.collapse(added)?),
                 // The sort hands the names out in their order.
                 Ordering::Greater => return Err(damaged().into()),
             },
@@ -727,7 +731,7 @@ impl Writing {
 
     /// What puts the records together. Before the first record this starts
     /// the manifest with a plain root file object, as no root was added.
-    fn encoder(&mut self, text: &mut String) -> Result<&mut Encoder, Error> {
+    fn started_encoder(&mut self, text: &mut String) -> Result<&mut Encoder, Error> {
         match self.encoder {
             Some(ref mut encoder) => Ok(encoder),
             None => {
@@ -735,7 +739,7 @@ impl Writing {
                 // whatever a directory that is made up says. It has no
                 // UUID and no volume serial number, which a root need not
                 // have.
-                self.make_up(Name::ROOT, SAID_BY_ABSENCE.union(Features::FS_LABEL))?;
+                self.check_made_up(Name::ROOT, SAID_BY_ABSENCE.union(Features::FS_LABEL))?;
                 self.start(
                     InodeAttributes::default(),
                     FileSystemIdentity::default(),
@@ -748,15 +752,15 @@ impl Writing {
 
     /// Starts the manifest: appends the root file object, for a root with
     /// the inode attributes `inode` in the file system `file_system`, and
-    /// the window `validity` of the manifest.
+    /// the window `window` of the manifest.
     fn start(
         &mut self,
         inode: InodeAttributes,
         file_system: FileSystemIdentity,
-        validity: ValidityWindow,
+        window: ValidityWindow,
         text: &mut String,
     ) -> Result<&mut Encoder, Error> {
-        let mut root = RootObject::listed(inode, file_system, validity, self.features, self.order);
+        let mut root = RootObject::listed(inode, file_system, window, self.features, self.order);
         if self.dropped != Features::NONE {
             root.retain_features(Features::ALL.without(self.dropped));
         }
@@ -768,13 +772,13 @@ impl Writing {
     /// Checks that the directory `name`, which was not added, can be made
     /// up as one that says nothing: the manifest records none of
     /// `features`, which give what a directory does not say a meaning.
-    fn make_up(&self, name: &Name, features: Features) -> Result<(), Error> {
+    fn check_made_up(&self, name: &Name, features: Features) -> Result<(), Error> {
         let Some(feature) = (self.features & features).names().next() else {
             return Ok(());
         };
         let message = format!(
             "{}: the directory was not added, and one that is made up for it cannot say what '{}' records",
-            Subject(name),
+            TreeSubject(name),
             feature
         );
         Err(Error::new(ErrorKind::Tree(TreeProblem::MissingParent), message).named(name.as_str()))
@@ -793,7 +797,7 @@ impl Writing {
         if in_last && !self.last_is_directory {
             let message = format!(
                 "{}: is not a directory, and files were added below it",
-                Subject(&self.last)
+                TreeSubject(&self.last)
             );
             return Err(Error::new(ErrorKind::Tree(TreeProblem::NotDirectory), message).named(self.last.as_str()));
         }
@@ -814,7 +818,7 @@ impl Writing {
         if self.dropped != Features::NONE {
             object.retain_features(Features::ALL.without(self.dropped));
         }
-        self.encoder(text)?.file(&object, text)?;
+        self.started_encoder(text)?.append_file(&object, text)?;
         match object.inode_type() {
             InodeType::Regular => self.totals.files += 1,
             InodeType::Directory => self.totals.directories += 1,
@@ -836,15 +840,15 @@ impl Writing {
                 if self.encoder.is_some() {
                     return Err(damaged().into());
                 }
-                let (inode, file_system, validity) = *root;
-                return self.start(inode, file_system, validity, text).map(drop);
+                let (inode, file_system, window) = *root;
+                return self.start(inode, file_system, window, text).map(drop);
             }
             Added::File(object, walked) => (object, walked),
         };
-        self.encoder(text)?;
+        self.started_encoder(text)?;
         if let Some(parent) = self.missing_parent(object.name())? {
             self.next = Some(Added::File(object, walked));
-            self.make_up(&parent, SAID_BY_ABSENCE)?;
+            self.check_made_up(&parent, SAID_BY_ABSENCE)?;
             let mut directory = FileObject::new(parent);
             directory.set_inode_type(InodeType::Directory);
             return self.put(directory, text);
@@ -891,9 +895,9 @@ impl Writing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hardlink::Limits as TableLimits;
-    use crate::object::{ContentsObject, ContentsSource, Mode};
-    use crate::sort::Limits as SortLimits;
+    use crate::hardlink::TableLimits;
+    use crate::object::{ContentsLocation, ContentsObject, Mode};
+    use crate::sort::SortLimits;
     use crate::sys::ScratchFile;
     use crate::testing::{name, path, read_whole, write_whole, OpenFile, TempDir, Whole};
     use crate::tree::{DeviceNumber, Identity, MountId, Timestamp};
@@ -909,7 +913,7 @@ mod tests {
     /// What a test adds to a listing.
     #[derive(Clone, Debug)]
     enum Add {
-        Root(Box<RootObject>),
+        WalkedRoot(Box<RootObject>),
         Walked(Box<FileObject>, Status, Option<Sha256>),
         Given(Box<FileObject>),
     }
@@ -933,8 +937,8 @@ mod tests {
             Memory::Little => (
                 Sorter::with_limits(SortLimits {
                     memory: 1,
-                    run_buffer: 1,
-                    write_buffer: 1,
+                    run_buffer_size: 1,
+                    write_buffer_size: 1,
                     runs: 2,
                     hole: 1,
                 }),
@@ -945,13 +949,13 @@ mod tests {
                 }),
             ),
         };
-        Listing::with_parts(features, Order::CodePoint, scratch, sorter, links)
+        Listing::with_parts(features, Order::Codepoint, scratch, sorter, links)
     }
 
     /// Adds `add` to `listing`.
     fn add(listing: &mut Listing, add: &Add) -> Result<(), Error> {
         match add {
-            Add::Root(root) => listing.add_root(&root.inode, &root.file_system),
+            Add::WalkedRoot(root) => listing.add_walked_root(&root.inode, &root.file_system),
             Add::Walked(object, status, data) => listing.add_walked(object, status, *data),
             Add::Given(object) => listing.add_given(object),
         }
@@ -1057,7 +1061,7 @@ mod tests {
         let mut object = FileObject::new(name(link_name));
         object.set_inode_type(InodeType::Symlink);
         object.set_size(Some(status.size));
-        object.put_contents(vec![ContentsObject::new(ContentsSource::Literal(target.into()))]);
+        object.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(target.into()))]);
         Add::Walked(Box::new(object), status, None)
     }
 
@@ -1074,7 +1078,7 @@ mod tests {
     fn root(mode: u32) -> Add {
         let mut root = RootObject::default();
         root.inode.set_mode(Some(Mode::from_st_mode(mode)));
-        Add::Root(Box::new(root))
+        Add::WalkedRoot(Box::new(root))
     }
 
     /// The file object of `add`, which is not the root, as the manifest
@@ -1098,11 +1102,11 @@ mod tests {
     /// The manifest a writer writes for `root` and `objects`, in the code
     /// point order.
     fn expected(root: &Add, objects: Vec<FileObject>) -> String {
-        let Add::Root(root) = root else {
+        let Add::WalkedRoot(root) = root else {
             panic!("{:?}", root);
         };
         let mut root = (**root).clone();
-        root.order = Some(Order::CodePoint);
+        root.order = Some(Order::Codepoint);
         root.features = Features::DEFAULT;
         let whole = Whole {
             root,
@@ -1203,7 +1207,7 @@ mod tests {
             }
         );
         let whole = read_whole(text.as_bytes()).unwrap();
-        assert_eq!(whole.root.order(), Some(Order::CodePoint));
+        assert_eq!(whole.root.order(), Some(Order::Codepoint));
         assert_eq!(whole.objects.len(), 12);
         for seed in 0..300 {
             let order = shuffled(adds.len(), seed);
@@ -1263,7 +1267,7 @@ mod tests {
         // A reader takes it, and the tokens count up in its order: 1 to
         // 400, each on two names.
         let whole = read_whole(sorted.as_bytes()).unwrap();
-        assert_eq!(whole.root.order(), Some(Order::CodePoint));
+        assert_eq!(whole.root.order(), Some(Order::Codepoint));
         let tokens: Vec<u64> = whole
             .objects
             .iter()
@@ -1351,7 +1355,7 @@ mod tests {
         // The signed part ends with the last file object.
         assert_eq!(
             read_whole(text.as_bytes()).unwrap_err().kind(),
-            ErrorKind::Manifest(Problem::NoTrailer)
+            ErrorKind::Manifest(ManifestProblem::NoTrailer)
         );
         for budget in [0, 1, u64::MAX] {
             let after = writing.step(budget, &mut text).unwrap_err();
@@ -1373,7 +1377,7 @@ mod tests {
             cached_pages: 1,
         });
         let features = Features::DEFAULT;
-        let mut listing = Listing::with_parts(features, Order::CodePoint, scratch, Sorter::new(), table);
+        let mut listing = Listing::with_parts(features, Order::Codepoint, scratch, Sorter::new(), table);
         // Hard links are added until the table begins to double, which it
         // does a page at a time with this budget. The sort has room.
         let mut adds = Vec::new();
@@ -1433,7 +1437,7 @@ mod tests {
             } else {
                 HardlinkTable::new()
             };
-            let mut listing = Listing::with_parts(features, Order::CodePoint, scratch, Sorter::new(), table);
+            let mut listing = Listing::with_parts(features, Order::Codepoint, scratch, Sorter::new(), table);
             for one in &adds {
                 add(&mut listing, one).unwrap();
             }
@@ -1538,7 +1542,7 @@ mod tests {
             let memory = if seed % 2 == 0 { Memory::Little } else { Memory::All };
             let (text, _) = manifest(Features::DEFAULT, &shuffled, memory).unwrap();
             let whole = read_whole(text.as_bytes()).unwrap();
-            assert_eq!(whole.root.order(), Some(Order::CodePoint));
+            assert_eq!(whole.root.order(), Some(Order::Codepoint));
             let listed: Vec<&str> = whole.objects.iter().map(|object| object.name().as_str()).collect();
             assert_eq!(listed, names);
         }
@@ -1567,7 +1571,7 @@ mod tests {
         let tmp = TempDir::new("listing-options");
         let scratch = Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
         let features = Features::DEFAULT | Features::MTIME;
-        let listing = Listing::new(features, Order::CodePoint, scratch);
+        let listing = Listing::new(features, Order::Codepoint, scratch);
         let (text, _, _, _) = write(listing, u64::MAX).unwrap();
         let whole = read_whole(text.as_bytes()).unwrap();
         assert_eq!(whole.root.features(), features);
@@ -1609,7 +1613,7 @@ mod tests {
         let without = Features::DEFAULT.without(Features::HARDLINK);
         assert_eq!(tokens(without, &adds[..3]), named(&[("a", 0), ("b", 0), ("c", 0)]));
         let refused = manifest(without, &adds, Memory::All).unwrap_err();
-        assert_eq!(refused.kind(), ErrorKind::Manifest(Problem::UnlistedFeature));
+        assert_eq!(refused.kind(), ErrorKind::Manifest(ManifestProblem::UnlistedFeature));
         assert_eq!(refused.name(), Some("d"));
     }
 
@@ -1767,7 +1771,7 @@ mod tests {
         };
         let bytes = |object: &FileObject| {
             let mut bytes = Vec::new();
-            object.to_record(&mut RecordWriter::new(&mut bytes, MAX_BODY));
+            object.pack(&mut PackedWriter::new(&mut bytes, MAX_BODY_SIZE));
             bytes
         };
         let features = Features::DEFAULT;
@@ -1777,19 +1781,24 @@ mod tests {
         let mut unsized_object = object.clone();
         unsized_object.set_size(None);
         let once = Status { nlink: 1, ..status };
-        let key = GroupKey::Walked(status.identity).encode();
+        let key = GroupKey::Walked(status.identity).pack();
         let size = status.size.to_le_bytes();
         let unlinked = features.without(Features::HARDLINK);
         let cases: [(Features, &FileObject, Status, Vec<&[u8]>); 5] = [
-            (features, &object, once, vec![&[WALKED]]),
-            (features, &object, status, vec![&[WALKED | LINKED], &key]),
-            (unlinked, &object, status, vec![&[WALKED]]),
-            (features, &unsized_object, once, vec![&[WALKED | SIZED], &size]),
+            (features, &object, once, vec![&[MARK_WALKED]]),
+            (features, &object, status, vec![&[MARK_WALKED | MARK_LINKED], &key]),
+            (unlinked, &object, status, vec![&[MARK_WALKED]]),
+            (
+                features,
+                &unsized_object,
+                once,
+                vec![&[MARK_WALKED | MARK_SIZED], &size],
+            ),
             (
                 features,
                 &unsized_object,
                 status,
-                vec![&[WALKED | LINKED | SIZED], &key, &size],
+                vec![&[MARK_WALKED | MARK_LINKED | MARK_SIZED], &key, &size],
             ),
         ];
         for (features, object, status, front) in cases {
@@ -1802,7 +1811,7 @@ mod tests {
         };
         link.set_size(None);
         let add = Add::Walked(link.clone(), link_status, None);
-        assert_eq!(record(features, &add), [vec![WALKED], bytes(&link)].concat());
+        assert_eq!(record(features, &add), [vec![MARK_WALKED], bytes(&link)].concat());
         for add in [directory("d", 0o755, 42), given("g", 0), given("h", 7)] {
             let (Add::Walked(object, ..) | Add::Given(object)) = &add else {
                 unreachable!()
@@ -1820,54 +1829,60 @@ mod tests {
     #[test]
     fn file_objects_of_a_caller_that_are_refused() {
         type Give = fn(&mut FileObject);
-        let cases: [(Give, Problem); 9] = [
+        let cases: [(Give, ManifestProblem); 9] = [
             (
                 |o| {
-                    o.put_contents(vec![ContentsObject::new(ContentsSource::Literal(vec![
+                    o.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(vec![
                         0;
                         MAX_RECORD_SIZE
                     ]))])
                 },
-                Problem::RecordTooLarge,
+                ManifestProblem::RecordTooLarge,
             ),
             (
                 |o| o.inode_mut().set_user_name(Some("u\u{fdd0}".into())),
-                Problem::InvalidString,
+                ManifestProblem::InvalidString,
             ),
             (
                 |o| {
                     o.put_contents(vec![ContentsObject {
                         http_headers: vec![("A".into(), "b".into()), ("A".into(), "c".into())],
-                        ..ContentsObject::new(ContentsSource::Url("https://example.com/x".into()))
+                        ..ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()))
                     }]);
                 },
-                Problem::DuplicateKey,
+                ManifestProblem::DuplicateKey,
             ),
             (
                 |o| {
                     o.put_contents(vec![ContentsObject {
                         http_headers: vec![("A".into(), "b".into())],
-                        ..ContentsObject::new(ContentsSource::File(path("a")))
+                        ..ContentsObject::new(ContentsLocation::File(path("a")))
                     }]);
                 },
-                Problem::InvalidContents,
+                ManifestProblem::InvalidContents,
             ),
-            (|o| o.inode_mut().set_uid(Some(65535)), Problem::FieldOutOfRange),
-            (|o| o.set_inode_type(InodeType::Fifo), Problem::FieldNotPermitted),
+            (|o| o.inode_mut().set_uid(Some(65535)), ManifestProblem::FieldOutOfRange),
+            (
+                |o| o.set_inode_type(InodeType::Fifo),
+                ManifestProblem::FieldNotPermitted,
+            ),
             (
                 |o| {
                     o.inode_mut().set_mode(Some(Mode::from_st_mode(0o644)));
                     o.inode_mut().set_read_only(Some(true));
                 },
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
             ),
-            (|o| o.inode_mut().set_read_only(Some(false)), Problem::UnlistedFeature),
+            (
+                |o| o.inode_mut().set_read_only(Some(false)),
+                ManifestProblem::UnlistedFeature,
+            ),
             (
                 |o| {
                     o.set_inode_type(InodeType::Symlink);
                     o.set_size(None);
                 },
-                Problem::NoTarget,
+                ManifestProblem::NoTarget,
             ),
         ];
         let features = Features::DEFAULT | Features::MODE;
@@ -1894,14 +1909,14 @@ mod tests {
         }
         // A literal that is not the data its hash is of, and a contents
         // object that refers to the root.
-        let contents: [(Give, Problem, Field); 1] = [(
+        let contents: [(Give, ManifestProblem, Field); 1] = [(
             |o| {
                 o.put_contents(vec![ContentsObject {
                     original_sha256: Some(Sha256::digest(b"abc")),
-                    ..ContentsObject::new(ContentsSource::Literal(b"xyz".to_vec()))
+                    ..ContentsObject::new(ContentsLocation::Literal(b"xyz".to_vec()))
                 }]);
             },
-            Problem::Contradiction,
+            ManifestProblem::Contradiction,
             Field::Literal,
         )];
         for (give, problem, field) in contents {
@@ -1926,7 +1941,7 @@ mod tests {
         second.set_size(None);
         second.inode_mut().set_uid(Some(65535));
         let e = listing.add_given(&second).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::FieldOutOfRange), "{}", e);
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::FieldOutOfRange), "{}", e);
         assert!(e.to_string().starts_with("file object (n): "), "{}", e);
         let (text, _, _, _) = write(listing, u64::MAX).unwrap();
         assert_eq!(text, expected);
@@ -1952,7 +1967,7 @@ mod tests {
         assert_eq!(whole.objects[1], plain("a/b"));
         assert_eq!(whole.root, {
             let mut root = RootObject::default();
-            root.set_order(Some(Order::CodePoint));
+            root.set_order(Some(Order::Codepoint));
             root
         });
         assert_eq!((totals.files, totals.directories), (3, 5));
@@ -2049,7 +2064,7 @@ mod tests {
         };
         dated.inode_mut().set_mtime_nsec(Some(1));
         let e = manifest(Features::DEFAULT, &[Add::Given(dated.clone())], Memory::All).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::UnlistedFeature));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::UnlistedFeature));
         assert_eq!(e.name(), Some("dated"));
         manifest(Features::DEFAULT | Features::MTIME, &[Add::Given(dated)], Memory::All).unwrap();
         // An object without a name is not the root. It is refused when it
@@ -2064,7 +2079,12 @@ mod tests {
             for token in [0, 5] {
                 nameless.set_inode_token(NonZeroU64::new(token));
                 let e = listing.add_given(&nameless).unwrap_err();
-                assert_eq!(e.kind(), ErrorKind::Manifest(Problem::NoName), "{:?}", inode_type);
+                assert_eq!(
+                    e.kind(),
+                    ErrorKind::Manifest(ManifestProblem::NoName),
+                    "{:?}",
+                    inode_type
+                );
                 assert_eq!((e.name(), e.field()), (None, Some(Field::Name)));
             }
         }
@@ -2085,7 +2105,7 @@ mod tests {
                 unreachable!()
             };
             large.set_size(Some(size as u64));
-            large.put_contents(vec![ContentsObject::new(ContentsSource::Literal(vec![b'a'; size]))]);
+            large.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(vec![b'a'; size]))]);
             Add::Given(large)
         };
         // Three bytes of a literal are four in a record, and the size of a
@@ -2103,12 +2123,12 @@ mod tests {
                 (read.name().as_str(), read.size(), read.contents().len()),
                 ("large", Some(fits as u64), 1)
             );
-            assert!(read.contents()[0].source == ContentsSource::Literal(vec![b'a'; fits]));
+            assert!(read.contents()[0].location == ContentsLocation::Literal(vec![b'a'; fits]));
             // The next larger one is refused when it is added.
             let tmp = TempDir::new("listing-large");
             let mut listing = listing(Features::DEFAULT, memory, &tmp);
             let e = add(&mut listing, &literal(fits + 3)).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Manifest(Problem::RecordTooLarge));
+            assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::RecordTooLarge));
             assert_eq!(e.name(), Some("large"));
         }
         // What is larger than the sort takes is refused when it is added,
@@ -2116,9 +2136,9 @@ mod tests {
         // may have, however small. Neither takes memory beyond that.
         let tmp = TempDir::new("listing-largest");
         let mut listing = listing(Features::DEFAULT, Memory::All, &tmp);
-        for size in [MAX_BODY, 3 * MAX_BODY] {
+        for size in [MAX_BODY_SIZE, 3 * MAX_BODY_SIZE] {
             let e = add(&mut listing, &literal(size)).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Manifest(Problem::RecordTooLarge));
+            assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::RecordTooLarge));
             assert_eq!(e.name(), Some("large"));
             assert!(listing.body.capacity() <= BODY_KEPT, "{}", listing.body.capacity());
         }
@@ -2127,7 +2147,7 @@ mod tests {
         };
         many.put_contents(vec![ContentsObject::default(); MAX_CONTENTS + 1]);
         let e = listing.add_given(&many).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::InvalidContents));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::InvalidContents));
         assert_eq!((e.name(), e.field()), (Some("many"), Some(Field::Contents)));
         // An object that is taken gives back what it needed, too.
         add(&mut listing, &literal(fits)).unwrap();
@@ -2194,10 +2214,14 @@ mod tests {
         first.inode.set_mtime_nsec(Some(7));
         first.file_system.label = Some("ESP".into());
         first.file_system.uuid = Some(crate::Uuid::new([9; 16]));
-        let adds = [Add::Root(Box::new(first.clone())), root(0o755), file("f", b"", 70, 1)];
+        let adds = [
+            Add::WalkedRoot(Box::new(first.clone())),
+            root(0o755),
+            file("f", b"", 70, 1),
+        ];
         let (text, totals) = manifest(features, &adds, Memory::Little).unwrap();
         let whole = read_whole(text.as_bytes()).unwrap();
-        first.order = Some(Order::CodePoint);
+        first.order = Some(Order::Codepoint);
         first.features = features;
         assert_eq!(whole.root, first);
         assert_eq!((totals.directories, totals.files), (1, 1));
@@ -2239,7 +2263,7 @@ mod tests {
         let tmp = TempDir::new("listing-measure");
         let scratch = Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
         let before = resident();
-        let mut listing = Listing::new(Features::DEFAULT, Order::CodePoint, scratch);
+        let mut listing = Listing::new(Features::DEFAULT, Order::Codepoint, scratch);
         let started = Instant::now();
         let hash = Sha256::digest(b"data");
         let mut most = 0;
@@ -2371,14 +2395,14 @@ mod tests {
         let tmp = TempDir::new("listing-own");
         let scratch_in = || Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
         let (mut scratch, mut other) = (scratch_in(), scratch_in());
-        let _file = scratch.file().unwrap();
+        let _file = scratch.hand_out().unwrap();
         let made = OpenFile::made_in(&tmp.0);
         assert_eq!(made.len(), 1);
-        let _other_file = other.file().unwrap();
+        let _other_file = other.hand_out().unwrap();
         let both = OpenFile::made_in(&tmp.0);
         let others: Vec<_> = both.iter().filter(|file| file.inode != made[0].inode).collect();
         assert_eq!(others.len(), 1);
-        let listing = Listing::new(Features::DEFAULT, Order::CodePoint, scratch);
+        let listing = Listing::new(Features::DEFAULT, Order::Codepoint, scratch);
         let own = listing.own_files();
         assert!(own.contains(&made[0].status).unwrap() && !own.contains(&others[0].status).unwrap());
         assert!(other.own_files().contains(&others[0].status).unwrap());
@@ -2391,8 +2415,8 @@ mod tests {
     fn the_writing_keeps_the_own_files_open() {
         let tmp = TempDir::new("listing-kept");
         let mut scratch = Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
-        drop(scratch.file().unwrap());
-        let listing = Listing::new(Features::DEFAULT, Order::CodePoint, scratch);
+        drop(scratch.hand_out().unwrap());
+        let listing = Listing::new(Features::DEFAULT, Order::Codepoint, scratch);
         let open = OpenFile::made_in(&tmp.0);
         assert_eq!(open.len(), 1);
         let writing = listing.finish(Features::NONE);
@@ -2506,7 +2530,7 @@ mod tests {
             first_pages: 1,
             cached_pages,
         });
-        let mut faulted = Listing::with_parts(Features::DEFAULT, Order::CodePoint, scratch, Sorter::new(), table);
+        let mut faulted = Listing::with_parts(Features::DEFAULT, Order::Codepoint, scratch, Sorter::new(), table);
         // The same adds without a fault, with everything in memory.
         let mut clean = listing(Features::DEFAULT, Memory::All, &clean_tmp);
         let (mut failed, mut refused) = (0, 0);

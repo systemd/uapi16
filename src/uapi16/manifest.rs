@@ -13,13 +13,13 @@ use std::path::Path;
 #[cfg(feature = "capi")]
 use std::sync::Arc;
 
+use crate::encoder::Encoder;
 use crate::error::{Error, ErrorKind, TreeProblem};
 use crate::listing::{Listing, Totals, Writing};
 use crate::scratch::Scratch;
 use crate::sys::NewFile;
 use crate::tree::Failure;
 use crate::walk::{Add, AddFlags, Omitted, Walker, STEP_BUDGET};
-use crate::writer::Encoder;
 use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD_SIZE};
 
 /// How to write the manifest of a tree of files on the host: the features
@@ -32,19 +32,19 @@ use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD
 /// [`ManifestOptions::open`] to any [`Write`]. Both give a
 /// [`ManifestWriter`], which takes the files the manifest lists, a tree of
 /// them with [`ManifestWriter::add_tree`], and whose
-/// [`ManifestWriter::finish`] writes it. A signer ends the signed part with
-/// [`ManifestWriter::end_signed_part`] instead, and adds its signature
-/// objects to the [`SignedManifestWriter`] that gives.
+/// [`ManifestWriter::finish`] writes it. A signer finishes the signed part
+/// with [`ManifestWriter::finish_signed_part`] instead, and adds its
+/// signature objects to the [`SignedManifestWriter`] that gives.
 ///
 /// Every feature that systemd-manifest make records can be asked for.
 /// [`Features::USER_XATTR`] reads the extended attributes of every file but
 /// symbolic links, which have none. A file whose attributes make its record
 /// larger than [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE) is
-/// [`Problem::RecordTooLarge`](crate::Problem::RecordTooLarge), naming the
-/// file: the walk fails where the attributes alone take more than that, and
-/// [`ManifestWriter::finish`] otherwise. [`Features::READ_ONLY`] takes the
-/// read-only attribute of a regular file on FAT, and the access mode of
-/// anything else. The root has no DOS attributes. The label, the UUID and
+/// [`ManifestProblem::RecordTooLarge`](crate::ManifestProblem::RecordTooLarge),
+/// naming the file: the walk fails where the attributes alone take more than
+/// that, and [`ManifestWriter::finish`] otherwise. [`Features::READ_ONLY`]
+/// takes the read-only attribute of a regular file on FAT, and the access mode
+/// of anything else. The root has no DOS attributes. The label, the UUID and
 /// the volume serial number of the file system are read from the directory
 /// that is the root, and an empty label gives none.
 ///
@@ -158,7 +158,7 @@ impl ManifestOptions {
     /// [`ManifestWriter::finish`] or [`SignedManifestWriter::finish`], with
     /// the whole manifest in it. Until then nothing has the name, and a
     /// writer that is dropped instead leaves nothing behind. The file holds
-    /// the signed part from [`ManifestWriter::end_signed_part`] on, see
+    /// the signed part from [`ManifestWriter::finish_signed_part`] on, see
     /// there.
     ///
     /// A name with more than one component names a file in a directory
@@ -191,7 +191,7 @@ impl ManifestOptions {
 
     /// A manifest that is written to `out`. Nothing is written to `out`
     /// before [`ManifestWriter::finish`], or before
-    /// [`ManifestWriter::end_signed_part`], which writes the signed part,
+    /// [`ManifestWriter::finish_signed_part`], which writes the signed part,
     /// and what that wrote stays there, whatever comes after. The manifest
     /// is complete once `finish()` returns. A manifest that `finish()` fails
     /// to write is incomplete, and readers refuse it, unless all it lacks is
@@ -231,13 +231,13 @@ impl ManifestOptions {
             "'{}' is a feature of partitions and does not apply to a tree of files",
             feature.names().next().unwrap_or_default()
         );
-        Err(Error::new(ErrorKind::Tree(TreeProblem::FeatureNotForTrees), message).about(feature))
+        Err(Error::new(ErrorKind::Tree(TreeProblem::FeatureNotForTrees), message).about_feature(feature))
     }
 
     /// The walker of a manifest that keeps in `scratch` what does not fit
     /// into memory.
     fn walker(&self, scratch: Scratch) -> Walker {
-        let listing = Listing::new(self.features, Order::CodePoint, scratch);
+        let listing = Listing::new(self.features, Order::Codepoint, scratch);
         Walker::new(self.features, listing)
     }
 
@@ -322,7 +322,7 @@ impl Default for ManifestOptions {
 /// An add that fails leaves the writer as it was, as if the add had not
 /// been. A walk that fails is the one exception, see
 /// [`ManifestWriter::add_tree`]. A writer that is dropped before
-/// [`ManifestWriter::finish`] or [`ManifestWriter::end_signed_part`] writes
+/// [`ManifestWriter::finish`] or [`ManifestWriter::finish_signed_part`] writes
 /// nothing.
 ///
 /// `Tree` says whether a tree was walked into the writer: [`NoTree`] for
@@ -433,8 +433,8 @@ impl<W: fmt::Debug> std::error::Error for AddTreeError<W> {}
 
 impl<W> From<AddTreeError<W>> for Error {
     /// What the call failed with. The writer goes.
-    fn from(e: AddTreeError<W>) -> Error {
-        e.error
+    fn from(error: AddTreeError<W>) -> Error {
+        error.error
     }
 }
 
@@ -478,7 +478,8 @@ impl<W: Write> ManifestWriter<W> {
     /// Where the features record [`Features::FLAG_HIDDEN`],
     /// [`Features::FLAG_SYSTEM`] or [`Features::FLAG_ARCHIVE`], a tree on a
     /// file system without DOS attributes fails before anything is read,
-    /// unless `flags` has [`AddFlags::AVAILABLE_FEATURES`], which drops them.
+    /// unless `flags` has [`AddFlags::ONLY_AVAILABLE_FEATURES`], which drops
+    /// them.
     ///
     /// A file below `top` is listed as what it is: a regular file, a
     /// directory, a symbolic link, a device node, a FIFO or a socket.
@@ -549,7 +550,8 @@ impl<W: Write> ManifestWriter<W> {
     /// A feature the options ask for and that a file system of the walk
     /// can't provide, such as the DOS attributes of a file system that is
     /// not FAT, is [`TreeProblem::FeatureUnavailable`], unless `flags` has
-    /// [`AddFlags::AVAILABLE_FEATURES`], which drops it from the manifest.
+    /// [`AddFlags::ONLY_AVAILABLE_FEATURES`], which drops it from the
+    /// manifest.
     ///
     /// A file that changes while it is read is [`TreeProblem::Changed`],
     /// where the change shows: its size, its modification time, its change
@@ -638,29 +640,30 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// manifest records the features of the options and declares the code
     /// point order, whatever order the root declares. A root with other
     /// features than those of the options or the default ones, which a root
-    /// that lists none has, is refused with [`Problem::FieldNotPermitted`],
-    /// and so is one with a GPT disk UUID, which a tree has none of. So the
-    /// root that a [`Reader`](crate::Reader) read goes in as it is where the
-    /// options record its features. A root is checked as
+    /// that lists none has, is refused with
+    /// [`ManifestProblem::FieldNotPermitted`], and so is one with a GPT disk
+    /// UUID, which a tree has none of. So the root that a
+    /// [`Reader`](crate::Reader) read goes in as it is where the options
+    /// record its features. A root is checked as
     /// [`ManifestWriter::add_object`] checks a file object: one with a field
     /// of a feature the manifest does not record is refused. A root that is
-    /// refused is not added, and the writer is as it was. The first root
-    /// that is added says what the root is like, as for every directory,
-    /// and the window comes from the root that has one. So a root with a
-    /// window that is added after [`ManifestWriter::add_tree`] keeps what
-    /// the walk read of the root.
+    /// refused is not added, and the writer is as it was. The first root that
+    /// is added says what the root is like, as for every directory, and the
+    /// window comes from the root that has one. So a root with a window that
+    /// is added after [`ManifestWriter::add_tree`] keeps what the walk read of
+    /// the root.
     ///
-    /// [`Problem::FieldNotPermitted`]: crate::Problem::FieldNotPermitted
+    /// [`ManifestProblem::FieldNotPermitted`]: crate::ManifestProblem::FieldNotPermitted
     pub fn add_root(&mut self, root: &RootObject) -> Result<(), Error> {
         self.run(Add::Root(root))
     }
 
     /// The file object `object`, which a caller made. It is held to what
-    /// [`Writer::file`](crate::Writer::file) holds a file object to here,
-    /// but for where it comes, which [`ManifestWriter::finish`] checks. An
-    /// object that is refused is not added, and the writer is as it was.
-    /// Its `inodeToken` says which of the other file objects of a caller it
-    /// shares an inode with, and the manifest numbers them in its own
+    /// [`Writer::write_file`](crate::Writer::write_file) holds a file object
+    /// to here, but for where it comes, which [`ManifestWriter::finish`]
+    /// checks. An object that is refused is not added, and the writer is as it
+    /// was. Its `inodeToken` says which of the other file objects of a caller
+    /// it shares an inode with, and the manifest numbers them in its own
     /// order. Those file objects have to have the fields the specification
     /// wants the names of one inode to share. One that doesn't fails the add
     /// with [`TreeProblem::HardlinkMismatch`], and [`Error::hardlink_name`]
@@ -680,7 +683,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     }
 
     /// Writes the manifest and returns what it was written to and what it
-    /// lists: [`ManifestWriter::end_signed_part`] without a tap, and
+    /// lists: [`ManifestWriter::finish_signed_part`] without a tee, and
     /// [`SignedManifestWriter::finish`] without signature objects. With
     /// [`ManifestOptions::create_at`] the file gets its name now, unless
     /// something else took it since, which is an [`ErrorKind::Io`] error of
@@ -693,16 +696,16 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// not a directory below which files were added, which is
     /// [`TreeProblem::NotDirectory`], a record that is larger than
     /// [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE), which is
-    /// [`Problem::RecordTooLarge`](crate::Problem::RecordTooLarge), and
-    /// what [`Writer::file`](crate::Writer::file) refuses of a file object
-    /// of a caller where it comes.
+    /// [`ManifestProblem::RecordTooLarge`](crate::ManifestProblem::RecordTooLarge),
+    /// and what [`Writer::write_file`](crate::Writer::write_file) refuses of a
+    /// file object of a caller where it comes.
     pub fn finish(self) -> Result<(W, ManifestReport), Error> {
-        let (signed, _) = self.end_signed_part(&mut io::sink())?;
+        let (signed, _) = self.finish_signed_part(&mut io::sink())?;
         signed.finish()
     }
 
     /// Writes the signed part of the manifest, the root and the file
-    /// objects, and hands it to `tap` as it goes, in pieces of at most
+    /// objects, and hands it to `tee` as it goes, in pieces of at most
     /// [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE) bytes. Returns a writer
     /// that takes the signature objects of the manifest, and the report of
     /// what the manifest lists, which is the one
@@ -711,13 +714,13 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// that [`ManifestReport::entries_omitted`] says a graceful walk left
     /// something out of.
     ///
-    /// A signer takes the digest of the signed part in `tap`, makes its
+    /// A signer takes the digest of the signed part in `tee`, makes its
     /// signatures over it, and adds their signature objects with
     /// [`SignedManifestWriter::add_signature`].
     /// [`SignedManifestWriter::finish`] writes them and the trailer.
     ///
     /// What fails here is what [`ManifestWriter::finish`] fails with but for
-    /// the name of a new file, and a tap that fails, with an error of the
+    /// the name of a new file, and a tee that fails, with an error of the
     /// kind [`ErrorKind::Callback`]. Either ends the writer, and gives up
     /// the file of [`ManifestOptions::create_at`]. The writer gives its
     /// scratch files back here, and keeps no more than it needs for the
@@ -738,9 +741,9 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// let mut writer = ManifestOptions::new().open(Vec::new())?;
     /// writer.add_object(&FileObject::new(NameBuf::new("a")?))?;
     /// let mut digest = Sha256Context::new();
-    /// let (mut writer, report) = writer.end_signed_part(&mut digest)?;
+    /// let (mut writer, report) = writer.finish_signed_part(&mut digest)?;
     /// assert_eq!(report.files(), 1);
-    /// let digest = digest.finalize();
+    /// let digest = digest.finish();
     /// let mut signature = SignatureObject::new("pkcs7");
     /// // A signer makes the data of the signature from the digest.
     /// signature.set_data(Some(digest.as_bytes().to_vec()));
@@ -748,7 +751,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// let (manifest, _) = writer.finish()?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn end_signed_part(self, tap: &mut impl Write) -> Result<(SignedManifestWriter<W>, ManifestReport), Error> {
+    pub fn finish_signed_part(self, tee: &mut impl Write) -> Result<(SignedManifestWriter<W>, ManifestReport), Error> {
         let ManifestWriter {
             walker,
             mut out,
@@ -759,7 +762,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
         // closed with it: the scratch files the adds were done with stay
         // open until the signed part is written.
         let (mut writing, omitted) = walker.finish();
-        let written = Self::write_signed_part(&mut writing, &mut out, &new_file, tap);
+        let written = Self::write_signed_part(&mut writing, &mut out, &new_file, tee);
         let encoder = writing.take_encoder();
         // The signed part is written, or it failed. Either way the scratch
         // files go back before they are closed, which empties them: a file
@@ -789,14 +792,14 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
         Ok((signed, report))
     }
 
-    /// What [`ManifestWriter::end_signed_part`] does with what writes the
+    /// What [`ManifestWriter::finish_signed_part`] does with what writes the
     /// manifest, `writing`: writes the signed part to `out`, a step at a
-    /// time, and hands it to `tap`. Returns what the manifest lists.
+    /// time, and hands it to `tee`. Returns what the manifest lists.
     fn write_signed_part(
         writing: &mut Writing,
         out: &mut W,
         new_file: &Option<NewFile>,
-        tap: &mut impl Write,
+        tee: &mut impl Write,
     ) -> Result<Totals, Error> {
         let mut text = String::new();
         loop {
@@ -805,7 +808,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
             // A step appends records until its budget is spent, so it can
             // have more than one record holds.
             for piece in text.as_bytes().chunks(MAX_RECORD_SIZE) {
-                tap.write_all(piece).map_err(Error::callback)?;
+                tee.write_all(piece).map_err(Error::callback)?;
             }
             text.clear();
             if let ControlFlow::Break(totals) = step {
@@ -853,12 +856,12 @@ fn failed(new_file: &Option<NewFile>, error: io::Error) -> io::Error {
 }
 
 /// A [`ManifestWriter`] that wrote the signed part of its manifest, see
-/// [`ManifestWriter::end_signed_part`]: it takes the signature objects,
+/// [`ManifestWriter::finish_signed_part`]: it takes the signature objects,
 /// and [`SignedManifestWriter::finish`] writes them and the trailer object
 /// behind the signed part.
 ///
 /// A writer that is dropped before [`SignedManifestWriter::finish`] leaves
-/// what [`ManifestWriter::end_signed_part`] wrote to the writer of
+/// what [`ManifestWriter::finish_signed_part`] wrote to the writer of
 /// [`ManifestOptions::open`], which is no manifest: it has no trailer. The
 /// file of [`ManifestOptions::create_at`] goes away with it, as it never
 /// got its name.
@@ -876,7 +879,7 @@ fn failed(new_file: &Option<NewFile>, error: io::Error) -> io::Error {
 /// ```compile_fail
 /// # use uapi16::{FileObject, ManifestOptions, NameBuf};
 /// let writer = ManifestOptions::new().open(Vec::new())?;
-/// let (mut writer, _) = writer.end_signed_part(&mut std::io::sink())?;
+/// let (mut writer, _) = writer.finish_signed_part(&mut std::io::sink())?;
 /// writer.add_object(&FileObject::new(NameBuf::new("a")?))?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -913,12 +916,12 @@ impl<W: Write> SignedManifestWriter<W> {
     /// [`SignedManifestWriter::finish`] writes behind the signed part. It is
     /// put together now, so one that makes a record larger than
     /// [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE) fails here with
-    /// [`Problem::RecordTooLarge`](crate::Problem::RecordTooLarge), and one
-    /// whose mechanism has a NUL or a noncharacter with
-    /// [`Problem::InvalidString`](crate::Problem::InvalidString), naming the
-    /// record it would have been. One that is refused is not added, and the
-    /// writer is as it was. One that is the same as one added before is not
-    /// added again.
+    /// [`ManifestProblem::RecordTooLarge`](crate::ManifestProblem::RecordTooLarge),
+    /// and one whose mechanism has a NUL or a noncharacter with
+    /// [`ManifestProblem::InvalidString`](crate::ManifestProblem::InvalidString),
+    /// naming the record it would have been. One that is refused is not added,
+    /// and the writer is as it was. One that is the same as one added before
+    /// is not added again.
     pub fn add_signature(&mut self, signature: &SignatureObject) -> Result<(), Error> {
         if self.signatures.contains(signature) {
             return Ok(());
@@ -933,7 +936,7 @@ impl<W: Write> SignedManifestWriter<W> {
     /// Writes the signature objects that were added and the trailer object
     /// behind the signed part, flushes what the manifest was written to,
     /// and returns it with the report of
-    /// [`ManifestWriter::end_signed_part`]. With
+    /// [`ManifestWriter::finish_signed_part`]. With
     /// [`ManifestOptions::create_at`] the file gets its name now, as
     /// [`ManifestWriter::finish`] says, and a write that fails gives the
     /// file up.
@@ -1007,7 +1010,7 @@ impl ManifestReport {
             bytes: totals.bytes,
             entries_omitted: omitted.entries,
             fields_omitted: omitted.fields,
-            features_dropped: omitted.features,
+            features_dropped: omitted.features_dropped,
         }
     }
 
@@ -1055,15 +1058,16 @@ impl ManifestReport {
     /// number of a file system that the kernel doesn't tell, see
     /// [`ManifestOptions`]. One that the file system doesn't have is not
     /// counted, and neither is a field of a feature that
-    /// [`AddFlags::AVAILABLE_FEATURES`] dropped.
+    /// [`AddFlags::ONLY_AVAILABLE_FEATURES`] dropped.
     pub fn fields_omitted(&self) -> u64 {
         self.fields_omitted
     }
 
     /// The features that were asked for and that
-    /// [`AddFlags::AVAILABLE_FEATURES`] dropped from the manifest, as a file
-    /// system of the walk can't provide them. The manifest does not declare
-    /// them, and no file object has their fields. None without the flag.
+    /// [`AddFlags::ONLY_AVAILABLE_FEATURES`] dropped from the manifest, as a
+    /// file system of the walk can't provide them. The manifest does not
+    /// declare them, and no file object has their fields. None without the
+    /// flag.
     pub fn features_dropped(&self) -> Features {
         self.features_dropped
     }
@@ -1072,7 +1076,7 @@ impl ManifestReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Problem;
+    use crate::error::ManifestProblem;
     use crate::sys::{FsKind, FsUuid};
     use crate::testing::{self, read_whole, sequence, OpenFile, TempDir, TRAILER};
     use crate::tree::{Entry, InodeId, Status};
@@ -1102,10 +1106,10 @@ mod tests {
         names
     }
 
-    /// The errno of the I/O error `e`.
-    fn errno(e: &Error) -> Option<i32> {
-        assert_eq!(e.kind(), ErrorKind::Io, "{}", e);
-        e.io_error().and_then(io::Error::raw_os_error)
+    /// The errno of the I/O error `error`.
+    fn errno(error: &Error) -> Option<i32> {
+        assert_eq!(error.kind(), ErrorKind::Io, "{}", error);
+        error.io_error().and_then(io::Error::raw_os_error)
     }
 
     impl ManifestOptions {
@@ -1572,7 +1576,7 @@ mod tests {
         let whole = read_whole(&out.data).unwrap();
         let names: Vec<&str> = whole.objects.iter().map(|object| object.name().as_str()).collect();
         assert_eq!(names, ["a", "a/file", "a/linked-too", "link", "linked"]);
-        assert_eq!(whole.root.order(), Some(Order::CodePoint));
+        assert_eq!(whole.root.order(), Some(Order::Codepoint));
         assert_eq!((report.files(), report.directories(), report.others()), (4, 2, 0));
     }
 
@@ -1612,14 +1616,14 @@ mod tests {
     }
 
     /// The signed part of a sorting writer is the manifest up to its last
-    /// file object. end_signed_part() writes it, and hands it to the tap in
+    /// file object. finish_signed_part() writes it, and hands it to the tee in
     /// pieces no larger than a record, and the report it gives is the one
     /// of the manifest. The writer it gives takes signature objects, each
     /// once, and refuses one whose record would be too large, naming the
     /// record it would have been. Its finish() writes them and the trailer
-    /// behind the signed part, which a reader hands its tap the same bytes
+    /// behind the signed part, which a reader hands its tee the same bytes
     /// of. Without signature objects the manifest is what finish() writes
-    /// alone. A tap that fails ends the writer, and one that would block is
+    /// alone. A tee that fails ends the writer, and one that would block is
     /// no error that says to come again. One that is interrupted is asked
     /// again, as write_all() does.
     #[test]
@@ -1640,11 +1644,11 @@ mod tests {
         let signed_part = &plain[..plain.len() - trailer.len()];
         let records = 1 + read_whole(&plain).unwrap().objects.len() as u64;
 
-        let mut tap = Counted::default();
-        let (mut signed, report) = writer().end_signed_part(&mut tap).unwrap();
+        let mut tee = Counted::default();
+        let (mut signed, report) = writer().finish_signed_part(&mut tee).unwrap();
         assert_eq!(report, plain_report);
-        assert!(tap.data == signed_part);
-        assert!(tap.largest <= MAX_RECORD_SIZE, "{}", tap.largest);
+        assert!(tee.data == signed_part);
+        assert!(tee.largest <= MAX_RECORD_SIZE, "{}", tee.largest);
         let mut first = SignatureObject::new("pkcs7");
         first.set_data(Some(Sha256::digest(signed_part).as_bytes().to_vec()));
         let second = SignatureObject::new("openpgp");
@@ -1653,12 +1657,12 @@ mod tests {
         signed.add_signature(&first).unwrap();
         signed.add_signature(&first).unwrap();
         let e = signed.add_signature(&large).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::RecordTooLarge));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::RecordTooLarge));
         assert_eq!(e.record_number(), Some(records + 1));
         signed.add_signature(&second).unwrap();
         let (out, finished) = signed.finish().unwrap();
         assert_eq!(finished, report);
-        let mut reader = Reader::open_with_tap(&out[..], Vec::new());
+        let mut reader = Reader::open_with_tee(&out[..], Vec::new());
         let signatures: Vec<SignatureObject> = reader
             .by_ref()
             .filter_map(|object| match object.unwrap() {
@@ -1669,34 +1673,34 @@ mod tests {
         assert_eq!(signatures, [first, second]);
         assert!(reader.into_parts().1 == signed_part);
 
-        let (signed, _) = writer().end_signed_part(&mut io::sink()).unwrap();
+        let (signed, _) = writer().finish_signed_part(&mut io::sink()).unwrap();
         assert!(signed.finish().unwrap().0 == plain);
 
         for kind in [io::ErrorKind::Other, io::ErrorKind::WouldBlock] {
-            let e = writer().end_signed_part(&mut Refusing(kind)).unwrap_err();
+            let e = writer().finish_signed_part(&mut Refusing(kind)).unwrap_err();
             assert_eq!(e.kind(), ErrorKind::Callback);
             assert_eq!(e.io_error().map(io::Error::kind), Some(io::ErrorKind::Other));
         }
     }
 
     /// A step of the signed part that is larger than a record goes to the
-    /// tap in pieces no larger than one: a record a few bytes short of
+    /// tee in pieces no larger than one: a record a few bytes short of
     /// MAX_RECORD_SIZE goes out in the same step as a small one, which the
-    /// writer writes in one write. What the tap gets is the signed part all
+    /// writer writes in one write. What the tee gets is the signed part all
     /// the same.
     #[test]
     fn hands_over_a_large_step_in_pieces() {
         let large = |size: usize| {
             let mut object = FileObject::new(testing::name("b"));
             object.set_size(Some(size as u64));
-            let contents = crate::ContentsObject::new(crate::ContentsSource::Literal(vec![7; size]));
+            let contents = crate::ContentsObject::new(crate::ContentsLocation::Literal(vec![7; size]));
             object.put_contents(vec![contents]);
             object
         };
         let record = |object: &FileObject| {
             let mut writer = crate::Writer::begin(Vec::new(), &RootObject::default()).unwrap();
             let before = writer.get_ref().len();
-            writer.file(object).map(|()| writer.get_ref().len() - before)
+            writer.write_file(object).map(|()| writer.get_ref().len() - before)
         };
         let mut size = MAX_RECORD_SIZE / 4 * 3;
         while record(&large(size)).is_err() {
@@ -1712,13 +1716,13 @@ mod tests {
         ] {
             writer.add_object(&object).unwrap();
         }
-        let mut tap = Counted::default();
-        let (signed, _) = writer.end_signed_part(&mut tap).unwrap();
+        let mut tee = Counted::default();
+        let (signed, _) = writer.finish_signed_part(&mut tee).unwrap();
         let (out, _) = signed.finish().unwrap();
         assert!(out.largest > MAX_RECORD_SIZE, "{}", out.largest);
-        assert!(tap.largest <= MAX_RECORD_SIZE, "{}", tap.largest);
+        assert!(tee.largest <= MAX_RECORD_SIZE, "{}", tee.largest);
         let trailer = sequence(&[TRAILER]);
-        assert!(tap.data == out.data[..out.data.len() - trailer.len()]);
+        assert!(tee.data == out.data[..out.data.len() - trailer.len()]);
     }
 
     /// A writer takes one walk, with adds before and after it, and lists
@@ -1811,7 +1815,7 @@ mod tests {
         let root = read_whole(&out).unwrap().root;
         assert_eq!(
             (root.features(), root.order()),
-            (Features::DEFAULT, Some(Order::CodePoint))
+            (Features::DEFAULT, Some(Order::Codepoint))
         );
         let (out, _) = ManifestOptions::new()
             .features(Features::DEFAULT | Features::MTIME)
@@ -2231,13 +2235,13 @@ mod tests {
         let e = writer.add_object(&refused).unwrap_err();
         assert_eq!(
             (e.kind(), e.name()),
-            (ErrorKind::Manifest(Problem::FieldOutOfRange), Some("x"))
+            (ErrorKind::Manifest(ManifestProblem::FieldOutOfRange), Some("x"))
         );
         let literal = crate::ContentsObject {
             original_sha256: Some(Sha256::digest(b"abc")),
-            ..crate::ContentsObject::new(crate::ContentsSource::Literal(b"xyz".to_vec()))
+            ..crate::ContentsObject::new(crate::ContentsLocation::Literal(b"xyz".to_vec()))
         };
-        let contents = [(literal, Problem::Contradiction, crate::Field::Literal)];
+        let contents = [(literal, ManifestProblem::Contradiction, crate::Field::Literal)];
         for (contents, problem, field) in contents {
             let mut refused = FileObject::new(testing::name("x"));
             refused.set_size(Some(3));
@@ -2313,7 +2317,7 @@ mod tests {
         assert_eq!(whole.root.file_system(), &labeled("ESP"));
         assert_eq!(
             (whole.root.features(), whole.root.order()),
-            (features, Some(Order::CodePoint))
+            (features, Some(Order::Codepoint))
         );
         assert_eq!((whole.objects.len(), report.files(), report.directories()), (1, 1, 1));
         // Roots that are refused: the label is recorded and the
@@ -2327,17 +2331,22 @@ mod tests {
             (
                 &inode,
                 &unlabeled,
-                Problem::UnlistedFeature,
-                Some(crate::Field::MTimeNSec),
+                ManifestProblem::UnlistedFeature,
+                Some(crate::Field::MtimeNsec),
             ),
-            (&owned, &unlabeled, Problem::FieldOutOfRange, Some(crate::Field::Uid)),
+            (
+                &owned,
+                &unlabeled,
+                ManifestProblem::FieldOutOfRange,
+                Some(crate::Field::Uid),
+            ),
             (
                 &mode(0o755),
                 &labeled("a\0b"),
-                Problem::InvalidString,
+                ManifestProblem::InvalidString,
                 Some(crate::Field::FsLabel),
             ),
-            (&large, &unlabeled, Problem::RecordTooLarge, None),
+            (&large, &unlabeled, ManifestProblem::RecordTooLarge, None),
         ];
         let mut writer = options.open(Vec::new()).unwrap();
         for (inode, file_system, problem, field) in refused {
@@ -2372,7 +2381,7 @@ mod tests {
         let fits = MAX_RECORD_SIZE - (root_record(&writer.finish().unwrap().0) - 1);
         let mut writer = options.open(Vec::new()).unwrap();
         let e = writer.add_root(&root_with(&sized(fits + 1), &unlabeled)).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::RecordTooLarge));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::RecordTooLarge));
         writer.add_root(&root_with(&sized(fits), &unlabeled)).unwrap();
         assert_eq!(root_record(&writer.finish().unwrap().0), MAX_RECORD_SIZE);
     }
@@ -2391,18 +2400,18 @@ mod tests {
         let tree = tree("manifest-windows");
         let until = |usec| {
             let mut window = ValidityWindow::default();
-            window.set_until_usec(Some(usec));
+            window.set_valid_until_usec(Some(usec));
             window
         };
         let expiring = |usec| {
             let mut root = RootObject::default();
-            root.set_validity(until(usec));
+            root.set_validity_window(until(usec));
             root
         };
         let directory = |name, usec| {
             let mut object = FileObject::new(testing::name(name));
             object.set_inode_type(InodeType::Directory);
-            object.set_validity(until(usec));
+            object.set_validity_window(until(usec));
             object
         };
         // The root and the directory "a" of a manifest.
@@ -2420,9 +2429,9 @@ mod tests {
         writer.add_object(&directory("a", 1000)).unwrap();
         let (root, a) = root_and_a(&writer.finish().unwrap().0);
         assert!(root.inode().eq_ignore_filled_in(walked_root.inode()));
-        assert_eq!(root.validity(), until(2000));
+        assert_eq!(root.validity_window(), until(2000));
         let mut expected = walked_a;
-        expected.set_validity(until(1000));
+        expected.set_validity_window(until(1000));
         assert_eq!(a, expected);
         // Before the walk, the root of the caller says what the root is
         // like, with its window.
@@ -2431,7 +2440,7 @@ mod tests {
         let writer = writer.add_tree(open_path(&tree.0), AddFlags::NONE).unwrap();
         let (root, _) = root_and_a(&writer.finish().unwrap().0);
         assert!(root.inode().eq_ignore_filled_in(&InodeAttributes::default()));
-        assert_eq!(root.validity(), until(2000));
+        assert_eq!(root.validity_window(), until(2000));
         // One window twice is one, and two different ones are two
         // different directories.
         let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
@@ -2441,7 +2450,10 @@ mod tests {
         writer.add_object(&directory("a", 1000)).unwrap();
         writer.add_object(&directory("a", 1000)).unwrap();
         let (root, a) = root_and_a(&writer.finish().unwrap().0);
-        assert_eq!((root.validity(), a.validity()), (until(2000), until(1000)));
+        assert_eq!(
+            (root.validity_window(), a.validity_window()),
+            (until(2000), until(1000))
+        );
         let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
         writer.add_root(&expiring(2000)).unwrap();
         writer.add_root(&expiring(3000)).unwrap();
@@ -2469,7 +2481,12 @@ mod tests {
             let e = writer.add_root(root).unwrap_err();
             assert_eq!(
                 (e.kind(), e.field(), e.name(), e.record_number()),
-                (ErrorKind::Manifest(Problem::FieldNotPermitted), Some(field), None, None),
+                (
+                    ErrorKind::Manifest(ManifestProblem::FieldNotPermitted),
+                    Some(field),
+                    None,
+                    None
+                ),
                 "{}",
                 e
             );
@@ -2478,14 +2495,17 @@ mod tests {
         assert_eq!(
             (e.kind(), e.field()),
             (
-                ErrorKind::Manifest(Problem::FieldOutOfRange),
-                Some(crate::Field::ValidUntilUSec)
+                ErrorKind::Manifest(ManifestProblem::FieldOutOfRange),
+                Some(crate::Field::ValidUntilUsec)
             ),
             "{}",
             e
         );
         let (out, _) = writer.finish().unwrap();
-        assert_eq!(read_whole(&out).unwrap().root.validity(), ValidityWindow::default());
+        assert_eq!(
+            read_whole(&out).unwrap().root.validity_window(),
+            ValidityWindow::default()
+        );
     }
 
     /// The manifest records the features of the options and declares the
@@ -2508,11 +2528,11 @@ mod tests {
         };
         let expected = written(&root_with(&mtime, &FileSystemIdentity::default()));
         let read = read_whole(&expected).unwrap().root;
-        assert_eq!((read.features(), read.order()), (features, Some(Order::CodePoint)));
+        assert_eq!((read.features(), read.order()), (features, Some(Order::Codepoint)));
         assert_eq!(read.inode().mtime_nsec(), Some(1));
         assert_eq!(written(&read), expected);
         for listed in [Features::DEFAULT, features] {
-            for order in [None, Some(Order::CodePoint)] {
+            for order in [None, Some(Order::Codepoint)] {
                 let mut root = read.clone();
                 root.set_features(listed);
                 root.set_order(order);
@@ -2527,7 +2547,7 @@ mod tests {
             assert_eq!(
                 (e.kind(), e.field(), e.name(), e.record_number()),
                 (
-                    ErrorKind::Manifest(Problem::FieldNotPermitted),
+                    ErrorKind::Manifest(ManifestProblem::FieldNotPermitted),
                     Some(crate::Field::Features),
                     None,
                     None
@@ -2677,8 +2697,10 @@ mod tests {
             // declared, as that it has none is an answer.
             let asked = Features::DEFAULT | Features::FS_UUID | Features::FAT_SERIAL;
             options.features(asked);
-            let available = AddFlags::AVAILABLE_FEATURES;
-            let (out, report) = options.write_manifest(Vec::new(), open_path(tree), available).unwrap();
+            let only_available = AddFlags::ONLY_AVAILABLE_FEATURES;
+            let (out, report) = options
+                .write_manifest(Vec::new(), open_path(tree), only_available)
+                .unwrap();
             let root: RootObject = read_whole(&out).unwrap().root;
             let unknown = [
                 (kind.can_have_uuid() && told.is_none(), Features::FS_UUID),
@@ -2747,8 +2769,10 @@ mod tests {
                 );
                 // That it has neither is an answer, which drops nothing
                 // where only what the file system provides is recorded.
-                let available = AddFlags::AVAILABLE_FEATURES;
-                let (out, report) = options.write_manifest(Vec::new(), open_path(&tree), available).unwrap();
+                let only_available = AddFlags::ONLY_AVAILABLE_FEATURES;
+                let (out, report) = options
+                    .write_manifest(Vec::new(), open_path(&tree), only_available)
+                    .unwrap();
                 let root: RootObject = read_whole(&out).unwrap().root;
                 assert_eq!(
                     (report.features_dropped(), root.features(), root.file_system()),
@@ -2864,7 +2888,7 @@ mod tests {
                 let mut object = FileObject::new(testing::name(&format!("large/{:02}", i)));
                 let data = vec![i; 1 << 20];
                 object.set_size(Some(data.len() as u64));
-                object.put_contents(vec![crate::ContentsObject::new(crate::ContentsSource::Literal(data))]);
+                object.put_contents(vec![crate::ContentsObject::new(crate::ContentsLocation::Literal(data))]);
                 object
             })
             .collect()
@@ -2948,8 +2972,10 @@ mod tests {
         let features = Features::DEFAULT | dos | Features::FS_UUID | Features::FAT_SERIAL | Features::FS_LABEL;
         let mut options = ManifestOptions::new();
         options.features(features);
-        let available = AddFlags::AVAILABLE_FEATURES;
-        let (out, report) = options.write_manifest(Vec::new(), open_path(&tree), available).unwrap();
+        let only_available = AddFlags::ONLY_AVAILABLE_FEATURES;
+        let (out, report) = options
+            .write_manifest(Vec::new(), open_path(&tree), only_available)
+            .unwrap();
         let root: RootObject = read_whole(&out).unwrap().root;
         let dropped = if labelled { Features::NONE } else { Features::FS_LABEL };
         assert_eq!((report.features_dropped(), report.fields_omitted()), (dropped, 0));
@@ -3145,13 +3171,13 @@ mod tests {
         NameTaken,
         WalkFailed,
         Dropped,
-        /// end_signed_part(), and then finish().
+        /// finish_signed_part(), and then finish().
         Signed,
-        /// end_signed_part() with a tap that fails.
-        TapFailed,
+        /// finish_signed_part() with a tee that fails.
+        TeeFailed,
     }
 
-    /// A tap that takes nothing, and fails with an error of the kind `0`.
+    /// A tee that takes nothing, and fails with an error of the kind `0`.
     struct Refusing(io::ErrorKind);
 
     impl Write for Refusing {
@@ -3166,10 +3192,10 @@ mod tests {
 
     /// finish() gives the scratch files of its writer back before it closes
     /// them, which empties them, also where it fails, and so do an
-    /// add_tree() whose walk fails, and end_signed_part(), before the
-    /// signature objects come, and where its tap fails. A finish() that
+    /// add_tree() whose walk fails, and finish_signed_part(), before the
+    /// signature objects come, and where its tee fails. A finish() that
     /// fails before the new file has its name empties it as well, and so do
-    /// a walk and a tap that fail. A writer that is dropped closes its files
+    /// a walk and a tee that fail. A writer that is dropped closes its files
     /// as they are. A writer of open(), which has no new file, gives its
     /// scratch files back as one of create_at() does. It keeps them in the
     /// temporary directory, where other tests have theirs. So the test binary
@@ -3227,7 +3253,7 @@ mod tests {
             (true, End::WalkFailed),
             (true, End::Dropped),
             (true, End::Signed),
-            (true, End::TapFailed),
+            (true, End::TeeFailed),
             (false, End::Finished),
             (false, End::WalkFailed),
             (false, End::Signed),
@@ -3304,15 +3330,17 @@ mod tests {
                 }
                 End::Dropped => drop(writer),
                 End::Signed => {
-                    let (signed, _) = writer.end_signed_part(&mut io::sink()).unwrap();
+                    let (signed, _) = writer.finish_signed_part(&mut io::sink()).unwrap();
                     assert!(sizes().iter().all(|&size| size == 0), "{:?}: {:?}", case, sizes());
                     // The new file has the signed part, and gets the rest.
                     assert!(manifest.as_ref().is_none_or(|manifest| size(manifest) > 0));
                     drop(signed.finish().unwrap());
                     assert!(manifest.as_ref().is_none_or(|manifest| size(manifest) > 0));
                 }
-                End::TapFailed => {
-                    let e = writer.end_signed_part(&mut Refusing(io::ErrorKind::Other)).unwrap_err();
+                End::TeeFailed => {
+                    let e = writer
+                        .finish_signed_part(&mut Refusing(io::ErrorKind::Other))
+                        .unwrap_err();
                     assert_eq!(e.kind(), ErrorKind::Callback);
                     assert_eq!(manifest.as_ref().map(size), Some(0));
                 }

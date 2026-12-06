@@ -24,7 +24,7 @@ use crate::object::{
     DosFlags, FatSerial, FileObject, FileSystemIdentity, FlagSet, FlagStates, InodeAttributes, InodeFlags, RootObject,
     Uuid,
 };
-use crate::sys::{DosAttributes, FsKind, FsLabel, FsUuid, Readable, UserDatabase, UserXattrs};
+use crate::sys::{DosAttributes, FsKind, FsLabel, FsUuid, Readable, UserDatabase, XattrReader};
 use crate::tree::{DeviceNumber, Entry, Failure, MountId, Place, Unreadable};
 use crate::Features;
 
@@ -115,7 +115,7 @@ impl OwnerNames {
 /// see [`Entry::reopen`], unless the caller did so already, and leaves it
 /// open for the caller. Nothing else is opened, and nothing is opened for
 /// its extended attributes: they are read through the file where it is
-/// open, and through its handle where it is not, see [`UserXattrs`]. An
+/// open, and through its handle where it is not, see [`XattrReader`]. An
 /// automount point is not opened at all, see [`Entry::is_automount`], so
 /// what takes the open file can't be read of it.
 #[derive(Debug)]
@@ -126,7 +126,7 @@ pub(crate) struct FeatureReader {
     /// The DOS attributes the features record.
     dos_flags: DosFlags,
     names: OwnerNames,
-    xattrs: UserXattrs,
+    xattrs: XattrReader,
     /// Whether the files of a file system have DOS attributes, for the
     /// file systems that were asked so far. A file system is a device as
     /// one mount shows it.
@@ -150,7 +150,7 @@ impl FeatureReader {
             inode_flags: InodeFlags::recorded_by(features),
             dos_flags: DosFlags::recorded_by(features),
             names: OwnerNames::new(),
-            xattrs: UserXattrs::new(),
+            xattrs: XattrReader::new(),
             dos_attributes: Cache::new(FeatureReader::FILE_SYSTEMS),
             dropped: Features::NONE,
         }
@@ -219,19 +219,19 @@ impl FeatureReader {
     /// of a descriptor of a caller, which has no name to be opened by.
     /// Returns how many fields were left out: the names of owners that have
     /// none, and the UUID and the volume serial number of a file system
-    /// that has one that the kernel doesn't tell. Where `available` says so
-    /// it drops the feature of such a UUID or volume serial number instead
-    /// of counting it, see [`FeatureReader::drop_feature`].
+    /// that has one that the kernel doesn't tell. Where `only_available` says
+    /// so it drops the feature of such a UUID or volume serial number
+    /// instead of counting it, see [`FeatureReader::drop_feature`].
     pub(crate) fn read_root(
         &mut self,
         entry: &Entry<'_>,
         opened: &mut Option<Readable>,
         root: &mut RootObject,
-        available: bool,
+        only_available: bool,
     ) -> Result<u64, Failure> {
         debug_assert_eq!(entry.status().file_type, FileType::Directory);
         self.read_inode_flags(entry, None, opened, &mut root.inode)?;
-        let identity = self.read_identity(entry, opened, &mut root.file_system, available)?;
+        let identity = self.read_identity(entry, opened, &mut root.file_system, only_available)?;
         let names = self.read_inode(entry, opened, None, &mut root.inode)?;
         Ok(identity + names)
     }
@@ -435,8 +435,8 @@ impl FeatureReader {
     /// see [`FeatureReader::uuid`] and [`FeatureReader::fat_serial`], and
     /// so are both of an automount point, which is not opened. One the file
     /// system doesn't have leaves nothing out. Returns how many of the two
-    /// were left out. Where `available` says so, the feature of one that
-    /// the kernel doesn't tell is dropped instead, see
+    /// were left out. Where `only_available` says so, the feature of one
+    /// that the kernel doesn't tell is dropped instead, see
     /// [`FeatureReader::drop_feature`], but not of an automount point,
     /// which is not opened. That a file system has none is an answer, and
     /// drops nothing.
@@ -445,7 +445,7 @@ impl FeatureReader {
         entry: &Entry<'_>,
         opened: &mut Option<Readable>,
         identity: &mut FileSystemIdentity,
-        available: bool,
+        only_available: bool,
     ) -> Result<u64, Failure> {
         if (self.features & FeatureReader::IDENTITY) == Features::NONE {
             return Ok(0);
@@ -464,7 +464,7 @@ impl FeatureReader {
                 };
                 let (serial, left_out) = FeatureReader::fat_serial(kind, answer);
                 identity.fat_serial = serial;
-                if available && left_out {
+                if only_available && left_out {
                     self.drop_feature(Features::FAT_SERIAL);
                 } else {
                     omitted += u64::from(left_out);
@@ -484,7 +484,7 @@ impl FeatureReader {
                 let answer = if kind.can_have_uuid() { root.fs_uuid()? } else { None };
                 let (uuid, left_out) = FeatureReader::uuid(kind, answer);
                 identity.uuid = uuid;
-                if available && left_out {
+                if only_available && left_out {
                     self.drop_feature(Features::FS_UUID);
                 } else {
                     omitted += u64::from(left_out);
@@ -874,7 +874,7 @@ mod tests {
         // A writer takes the objects for a manifest of these features, and
         // writes the flags that are set.
         let (file, _, _) = read(all, &top, c"file").unwrap();
-        let records = written(&root, |writer| writer.file(&file).unwrap());
+        let records = written(&root, |writer| writer.write_file(&file).unwrap());
         let of_file = flags_of(c"file");
         let fields: Vec<String> = [
             (IFlags::APPEND, "flagAppendOnly"),
@@ -1066,7 +1066,7 @@ mod tests {
         fs::rename(dir.join("named"), dir.join("renamed")).unwrap();
         fs::write(dir.join("named"), b"").unwrap();
         let (object, _, _) = read_entry(&mut FeatureReader::new(features), &entry, &top, c"named").unwrap();
-        assert_eq!(object.inode().user_xattr("of the named file"), Some(&b"5"[..]));
+        assert_eq!(object.inode().user_xattr_value("of the named file"), Some(&b"5"[..]));
         assert_eq!(read_attributes(c"named"), attributes(&[]));
         // A writer takes the object, and writes its attributes.
         let root = RootObject {
@@ -1074,7 +1074,7 @@ mod tests {
             ..RootObject::default()
         };
         let (file, _, _) = read(features, &top, c"file").unwrap();
-        let records = written(&root, |writer| writer.file(&file).unwrap());
+        let records = written(&root, |writer| writer.write_file(&file).unwrap());
         assert!(records[1].contains(r#""first":{"text":"1"}"#), "{}", records[1]);
         // A manifest lists all attributes of a file or none, so a name it
         // cannot hold fails: one that is not UTF-8, and one with a control
@@ -1166,7 +1166,7 @@ mod tests {
         }
         let script = concat!(
             r#"mount -t tmpfs tmpfs /proc && "#,
-            r#"exec "$1" --exact optional::tests::extended_attributes_without_procfs --nocapture"#
+            r#"exec "$1" --exact feature_reader::tests::extended_attributes_without_procfs --nocapture"#
         );
         for reopens in [testing::has_empty_path(), false] {
             let mut command = Command::new("unshare");
@@ -1195,13 +1195,13 @@ mod tests {
         let top = open_dir(dir);
         let features = Features::USER_XATTR;
         let object = read_open(features, &top, c"dir").unwrap();
-        assert_eq!(object.inode().user_xattr("of the directory"), Some(&b"2"[..]));
+        assert_eq!(object.inode().user_xattr_value("of the directory"), Some(&b"2"[..]));
         // That of a caller, opened through its handle.
         let own = Entry::of(top.as_fd()).unwrap().reopen(None).unwrap();
         assert!(rustix::fs::fcntl_getfl(own.as_fd()).is_ok_and(|flags| !flags.contains(OFlags::PATH)));
         let file = read_open(features, &top, c"file");
         if reopens {
-            assert_eq!(file.unwrap().inode().user_xattr("of the file"), Some(&b"1"[..]));
+            assert_eq!(file.unwrap().inode().user_xattr_value("of the file"), Some(&b"1"[..]));
         } else {
             let errno = match &file {
                 Err(Failure::Io(e)) => e.raw_os_error(),
@@ -1263,7 +1263,7 @@ mod tests {
             r#"d=$1; "#,
             r#"fuse-overlayfs -o "lowerdir=$d/lower,upperdir=$d/upper,workdir=$d/work,timeout=0" "$d/merged" "#,
             r#"|| exit 77; "#,
-            r#""$2" --exact optional::tests::extended_attributes_of_a_file_that_is_gone --nocapture; status=$?; "#,
+            r#""$2" --exact feature_reader::tests::extended_attributes_of_a_file_that_is_gone --nocapture; status=$?; "#,
             r#"umount "$d/merged"; exit $status"#
         );
         let output = Command::new("unshare")
@@ -1373,7 +1373,7 @@ mod tests {
                 r#"if [ "$tries" -gt 100 ] || ! kill -0 "$server" 2> /dev/null; then "#,
                 r#"kill "$server" 2> /dev/null; exit 77; fi; "#,
                 r#"sleep 0.05; done; "#,
-                r#"{}=$server "$2" --exact optional::tests::extended_attributes_behind_a_dead_server --nocapture; "#,
+                r#"{}=$server "$2" --exact feature_reader::tests::extended_attributes_behind_a_dead_server --nocapture; "#,
                 r#"status=$?; kill "$server" 2> /dev/null; exit $status"#
             ),
             DEAD_SERVER
@@ -1527,7 +1527,7 @@ mod tests {
             features: both,
             ..RootObject::default()
         };
-        written(&root, |writer| writer.file(&object).unwrap());
+        written(&root, |writer| writer.write_file(&object).unwrap());
     }
 
     /// What a file system says of its label, as a manifest records it: an
@@ -1621,10 +1621,10 @@ mod tests {
         if rustix::fs::statfs("/proc").is_ok_and(|proc| proc.f_type == rustix::fs::PROC_SUPER_MAGIC) {
             let process = root_entry(Path::new("/proc/self"));
             assert_eq!(process.reopen(None).unwrap().fs_kind().unwrap(), FsKind::Anonymous);
-            let read = |features, available| {
+            let read = |features, only_available| {
                 let mut root = RootObject::default();
                 let mut reader = FeatureReader::new(features);
-                let read = reader.read_root(&process, &mut None, &mut root, available);
+                let read = reader.read_root(&process, &mut None, &mut root, only_available);
                 read.map(|omitted| (root, omitted, reader.dropped()))
             };
             assert_eq!(
@@ -1639,8 +1639,8 @@ mod tests {
                 Features::FAT_SERIAL,
                 Features::FS_UUID | Features::FAT_SERIAL,
             ] {
-                for available in [false, true] {
-                    let (root, omitted, dropped) = read(features, available).unwrap();
+                for only_available in [false, true] {
+                    let (root, omitted, dropped) = read(features, only_available).unwrap();
                     assert_eq!(
                         (root.file_system(), omitted, dropped),
                         (&FileSystemIdentity::default(), 0, Features::NONE),

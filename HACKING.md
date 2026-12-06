@@ -74,14 +74,15 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 - A call that fails changes nothing and stores nothing, but for one that
   can't be undone: a read or a write that failed, a callback that failed
   and a walk that failed end their object, and
-  uapi16_manifest_writer_end_signed_part() that failed finishes it.
+  uapi16_manifest_writer_finish_signed_part() that failed finishes it.
 - A call that comes again with the same arguments is idempotent, but for
-  one that takes an object over. uapi16_file_object_add_contents()
-  leaves NULL where the contents object was, so a second call with the
-  same place fails with -EINVAL and adds nothing.
-  uapi16_file_object_set_contents() leaves NULL in each of its places,
-  so a second call with the same places fails with -EINVAL and changes
-  nothing. FileObject::add_contents() can come again only with a clone,
+  one that takes an object over.
+  uapi16_file_object_add_contents_object() leaves NULL where the
+  contents object was, so a second call with the same place fails with
+  -EINVAL and adds nothing. uapi16_file_object_set_contents() leaves
+  NULL in each of its places, so a second call with the same places
+  fails with -EINVAL and changes nothing.
+  FileObject::add_contents_object() can come again only with a clone,
   which it adds. The other add calls replace what has the same name, and
   stay idempotent: uapi16_contents_object_add_http_header(),
   uapi16_file_object_add_user_xattr(),

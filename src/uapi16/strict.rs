@@ -61,14 +61,14 @@ impl StringRules {
         StringRules(self.0 & !rules.0)
     }
 
-    /// Whether the string `s` keeps to these rules.
-    pub(crate) fn admits(self, s: &str) -> bool {
-        self.broken_in(s).is_none()
+    /// Whether `string` keeps to these rules.
+    pub(crate) fn admits(self, string: &str) -> bool {
+        self.broken_in(string).is_none()
     }
 
-    /// Which of these rules the string `s` breaks first, if one, as a
-    /// reader tells it.
-    fn broken_in(self, s: &str) -> Option<&'static str> {
+    /// Which of these rules `string` breaks first, if one, as a reader
+    /// tells it.
+    fn broken_in(self, string: &str) -> Option<&'static str> {
         if self == StringRules::NONE {
             return None;
         }
@@ -78,19 +78,20 @@ impl StringRules {
         // ASCII strings, which most are, and by a fold without an early
         // end, which the compiler turns into vector instructions. A look at
         // every character takes about fifteen instructions for each.
-        let lead = !s.is_ascii() && s.bytes().fold(false, |lead, b| lead | (b >= NONCHARACTER_LEAD));
+        let lead = !string.is_ascii() && string.bytes().fold(false, |lead, b| lead | (b >= NONCHARACTER_LEAD));
         if lead {
-            s.chars().find_map(|c| self.broken_by(c))
+            string.chars().find_map(|c| self.broken_by(c))
         } else {
-            (self.contains(StringRules::NO_NUL) && s.contains(NUL)).then_some(NUL_IN_STRING)
+            (self.contains(StringRules::NO_NUL) && string.contains(NUL)).then_some(NUL_IN_STRING)
         }
     }
 
-    /// Whether a string holding `c` breaks one of these rules, and which.
-    fn broken_by(self, c: char) -> Option<&'static str> {
-        if c == NUL && self.contains(StringRules::NO_NUL) {
+    /// Whether a string holding `character` breaks one of these rules,
+    /// and which.
+    fn broken_by(self, character: char) -> Option<&'static str> {
+        if character == NUL && self.contains(StringRules::NO_NUL) {
             Some(NUL_IN_STRING)
-        } else if self.contains(StringRules::NO_NONCHARACTERS) && is_noncharacter(c) {
+        } else if self.contains(StringRules::NO_NONCHARACTERS) && is_noncharacter(character) {
             Some(NONCHARACTER_IN_STRING)
         } else {
             None
@@ -120,18 +121,18 @@ const NONCHARACTER_LEAD: u8 = match char::from_u32(*NONCHARACTER_BLOCK.start()) 
     None => panic!("the lowest noncharacter is a character"),
 };
 
-/// Whether `c` is a noncharacter, a code point Unicode keeps for use
-/// inside a program.
-fn is_noncharacter(c: char) -> bool {
-    let code = u32::from(c);
+/// Whether `character` is a noncharacter, a code point Unicode keeps for
+/// use inside a program.
+fn is_noncharacter(character: char) -> bool {
+    let code = u32::from(character);
     NONCHARACTER_BLOCK.contains(&code) || code & PLANE_END == PLANE_END
 }
 
-/// Whether `b` is what RFC 8259 calls whitespace: space, tab, newline
+/// Whether `byte` is what RFC 8259 calls whitespace: space, tab, newline
 /// and carriage return. Form feed is not, unlike for
 /// `u8::is_ascii_whitespace`.
-pub(crate) const fn is_whitespace(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | b'\r')
+pub(crate) const fn is_whitespace(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
 }
 
 /// Where and why a record is not JSON as a manifest has it.
@@ -251,23 +252,23 @@ pub(crate) struct Strict<'de> {
 }
 
 impl Strict<'_> {
-    /// Checks the string or the key `s` against the [`StringRules`] of a
-    /// manifest.
-    pub(crate) fn check_string<E: de::Error>(&mut self, s: &str) -> Result<(), E> {
-        self.check(s, STRING_RULES)
+    /// Checks the string or the key `string` against the [`StringRules`] of
+    /// a manifest.
+    pub(crate) fn check_string<E: de::Error>(&mut self, string: &str) -> Result<(), E> {
+        self.check(string, STRING_RULES)
     }
 
-    /// Checks `s`, a string or a key the text has as it is, without an
+    /// Checks `string`, a string or a key the text has as it is, without an
     /// escape, against the [`StringRules`] of a manifest. serde_json
     /// refuses a control character in a string, so only an escape can put
     /// a NUL into one.
-    pub(crate) fn check_unescaped<E: de::Error>(&mut self, s: &str) -> Result<(), E> {
-        self.check(s, STRING_RULES.without(StringRules::NO_NUL))
+    pub(crate) fn check_unescaped<E: de::Error>(&mut self, string: &str) -> Result<(), E> {
+        self.check(string, STRING_RULES.without(StringRules::NO_NUL))
     }
 
-    /// Checks `s` against `rules`.
-    fn check<E: de::Error>(&mut self, s: &str, rules: StringRules) -> Result<(), E> {
-        match rules.broken_in(s) {
+    /// Checks `string` against `rules`.
+    fn check<E: de::Error>(&mut self, string: &str, rules: StringRules) -> Result<(), E> {
+        match rules.broken_in(string) {
             Some(message) => Err(self.break_rule(ParseErrorKind::StringRule, message)),
             None => Ok(()),
         }
@@ -529,12 +530,12 @@ impl<'de> Visitor<'de> for Skip<'_, 'de> {
         Ok(())
     }
 
-    fn visit_borrowed_str<E: de::Error>(self, s: &'de str) -> Result<(), E> {
-        self.0.check_unescaped(s)
+    fn visit_borrowed_str<E: de::Error>(self, string: &'de str) -> Result<(), E> {
+        self.0.check_unescaped(string)
     }
 
-    fn visit_str<E: de::Error>(self, s: &str) -> Result<(), E> {
-        self.0.check_string(s)
+    fn visit_str<E: de::Error>(self, string: &str) -> Result<(), E> {
+        self.0.check_string(string)
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
@@ -613,12 +614,16 @@ mod tests {
         NONCHARACTER_BLOCK.chain(ends).filter_map(char::from_u32).collect()
     }
 
-    /// `c` written with `\u` escapes, two of them for a surrogate pair.
-    fn escaped(c: char) -> String {
-        c.encode_utf16(&mut [0; 2]).iter().fold(String::new(), |mut out, unit| {
-            write!(out, "\\u{:04x}", unit).expect("a String takes any write");
-            out
-        })
+    /// `character` written with `\u` escapes, two of them for a surrogate
+    /// pair.
+    fn escaped(character: char) -> String {
+        character
+            .encode_utf16(&mut [0; 2])
+            .iter()
+            .fold(String::new(), |mut out, unit| {
+                write!(out, "\\u{:04x}", unit).expect("a String takes any write");
+                out
+            })
     }
 
     /// The rules are checked character by character only in strings
@@ -757,17 +762,17 @@ mod tests {
     const MANY_MEMBERS: usize = 100;
 
     /// The members `"<prefix>0":0` to `"<prefix><n - 1>":<n - 1>`.
-    fn members(prefix: &str, n: usize) -> String {
-        (0..n)
+    fn members(prefix: &str, count: usize) -> String {
+        (0..count)
             .map(|i| format!("\"{}{}\":{}", prefix, i, i))
             .collect::<Vec<_>>()
             .join(",")
     }
 
-    /// The error of a key twice, right behind the `n`th time `key` is in
+    /// The error of a key twice, right behind the `count`th time `key` is in
     /// `text`, counted from 1.
-    fn duplicate(text: &str, key: &str, n: usize) -> ParseError {
-        let (at, _) = text.match_indices(key).nth(n - 1).unwrap();
+    fn duplicate(text: &str, key: &str, count: usize) -> ParseError {
+        let (at, _) = text.match_indices(key).nth(count - 1).unwrap();
         ParseError {
             offset: at + key.len(),
             message: DUPLICATE_KEY.into(),
