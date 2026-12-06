@@ -8,7 +8,7 @@
  * A release that adds functions adds a node for them, which names the
  * node before it:
  *
- *     LIBUAPI16_0.1.1 {
+ *     LIBUAPI16_0.2.0 {
  *     global:
  *             uapi16_...;
  *     } LIBUAPI16_0.1.0;
@@ -97,7 +97,7 @@ local:
         *;
 };
 
-LIBUAPI16_0.1.1 {
+LIBUAPI16_0.2.0 {
 global:
         uapi16_manifest_options_new;
         uapi16_manifest_options_set_features;
