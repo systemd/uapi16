@@ -1,0 +1,402 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="456" viewBox="0 0 880 456" role="img" aria-labelledby="title desc">
+<title id="title">The order of the names in a manifest</title>
+<desc id="desc">Six names are sorted twice: by their bytes, which puts EFI-old and EFI.bak between EFI and the files in it, and by the keys the sort uses, which have a 0 byte for every separator, so that a directory is followed by everything in it.</desc>
+<defs><pattern id="hatch" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)"><rect class="holebg" width="6" height="6"/><line class="hatchline" x1="0" y1="0" x2="0" y2="6"/></pattern></defs>
+<style>
+
+text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+.mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+.card { fill: #ffffff; stroke: rgba(11,11,11,0.12); }
+.panel { fill: #f5f5f5; stroke: #dcdcdc; }
+.slot { fill: #ffffff; stroke: #c4c4c4; }
+.ink { fill: #191919; }
+.muted { fill: #666666; }
+.on { fill: #ffffff; }
+.on4 { fill: #0b0b0b; }
+.neutral { fill: #6b6b6b; }
+.outline { fill: none; stroke: #191919; stroke-width: 2; }
+.alert { fill: none; stroke: #ec4647; stroke-width: 2; }
+.dash { fill: none; stroke: #8f8f8f; stroke-dasharray: 4 3; }
+.line { fill: none; stroke: #8f8f8f; stroke-width: 1.5; }
+.hatchline { stroke: #b4b4b4; stroke-width: 2; }
+.hole { fill: url(#hatch); stroke: #c8c8c8; }
+.holebg { fill: #f5f5f5; }
+.mark { fill: #ec4647; }
+.s1 { fill: #257de0; }
+.s2 { fill: #f47230; }
+.s3 { fill: #00b894; }
+.s4 { fill: #f2a600; }
+.s5 { fill: #ee7fac; }
+.s6 { fill: #008a17; }
+.s7 { fill: #6a4ce2; }
+.s8 { fill: #ec4647; }
+@media (prefers-color-scheme: dark) {
+  .card { fill: #191919; stroke: rgba(255,255,255,0.14); }
+  .panel { fill: #232323; stroke: #3a3a3a; }
+  .slot { fill: #191919; stroke: #4a4a4a; }
+  .ink { fill: #efefef; }
+  .muted { fill: #9c9c9c; }
+  .neutral { fill: #5c5c5c; }
+  .outline { stroke: #efefef; }
+  .alert { stroke: #eb6263; }
+  .dash { stroke: #6f6f6f; }
+  .line { stroke: #6f6f6f; }
+  .hatchline { stroke: #4e4e4e; }
+  .hole { stroke: #444444; }
+  .holebg { fill: #232323; }
+  .mark { fill: #eb6263; }
+  .s1 { fill: #338ced; }
+  .s2 { fill: #e76624; }
+  .s3 { fill: #00a888; }
+  .s4 { fill: #d28e05; }
+  .s5 { fill: #e24d8b; }
+  .s6 { fill: #0aac23; }
+  .s7 { fill: #9887ef; }
+  .s8 { fill: #eb6263; }
+}
+
+.a { animation-duration: 21.30s; animation-iteration-count: infinite; animation-timing-function: ease-in-out; animation-fill-mode: both; }
+#e0 { animation-name: k0; }
+@keyframes k0 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 1; }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e1 { animation-name: k1; }
+@keyframes k1 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 1; }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e2 { animation-name: k2; }
+@keyframes k2 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 1; }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e3 { animation-name: k3; }
+@keyframes k3 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 1; }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e4 { animation-name: k4; }
+@keyframes k4 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 1; }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e5 { animation-name: k5; }
+@keyframes k5 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 1; }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e6 { animation-name: k6; }
+@keyframes k6 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  2.817% { opacity: 0; }
+  4.225% { opacity: 1; }
+  18.545% { opacity: 1; }
+  19.718% { opacity: 0; }
+  97.183% { opacity: 0; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e7 { animation-name: k7; }
+@keyframes k7 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  19.718% { opacity: 0; }
+  21.127% { opacity: 1; }
+  45.305% { opacity: 1; }
+  46.479% { opacity: 0; }
+  97.183% { opacity: 0; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e8 { animation-name: k8; }
+@keyframes k8 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  19.718% { opacity: 0; }
+  20.657% { opacity: 1; transform: translate(0.0px,0.0px); }
+  24.883% { transform: translate(288.0px,152.0px); }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(288.0px,152.0px); }
+}
+#e9 { animation-name: k9; }
+@keyframes k9 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  19.718% { opacity: 0; }
+  20.657% { opacity: 1; }
+  21.362% { transform: translate(0.0px,0.0px); }
+  25.587% { transform: translate(288.0px,152.0px); }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(288.0px,152.0px); }
+}
+#e10 { animation-name: k10; }
+@keyframes k10 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  19.718% { opacity: 0; }
+  20.657% { opacity: 1; }
+  22.066% { transform: translate(0.0px,0.0px); }
+  26.291% { transform: translate(288.0px,0.0px); }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(288.0px,0.0px); }
+}
+#e11 { animation-name: k11; }
+@keyframes k11 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  19.718% { opacity: 0; }
+  20.657% { opacity: 1; }
+  22.770% { transform: translate(0.0px,0.0px); }
+  26.995% { transform: translate(288.0px,-114.0px); }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(288.0px,-114.0px); }
+}
+#e12 { animation-name: k12; }
+@keyframes k12 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  19.718% { opacity: 0; }
+  20.657% { opacity: 1; }
+  23.474% { transform: translate(0.0px,0.0px); }
+  27.700% { transform: translate(288.0px,-114.0px); }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(288.0px,-114.0px); }
+}
+#e13 { animation-name: k13; }
+@keyframes k13 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  19.718% { opacity: 0; }
+  20.657% { opacity: 1; }
+  24.178% { transform: translate(0.0px,0.0px); }
+  28.404% { transform: translate(288.0px,-76.0px); }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(288.0px,-76.0px); }
+}
+#e14 { animation-name: k14; }
+@keyframes k14 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  30.516% { opacity: 0; }
+  31.925% { opacity: 1; }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e15 { animation-name: k15; }
+@keyframes k15 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  30.516% { opacity: 0; }
+  31.925% { opacity: 1; }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e16 { animation-name: k16; }
+@keyframes k16 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  46.479% { opacity: 0; }
+  47.887% { opacity: 1; }
+  67.840% { opacity: 1; }
+  69.014% { opacity: 0; }
+  97.183% { opacity: 0; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e17 { animation-name: k17; }
+@keyframes k17 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  46.479% { opacity: 0; }
+  47.887% { opacity: 1; }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e18 { animation-name: k18; }
+@keyframes k18 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  46.479% { opacity: 0; }
+  47.887% { opacity: 1; }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e19 { animation-name: k19; }
+@keyframes k19 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  47.418% { opacity: 0; }
+  48.826% { opacity: 1; }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e20 { animation-name: k20; }
+@keyframes k20 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  47.418% { opacity: 0; }
+  48.826% { opacity: 1; }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e21 { animation-name: k21; }
+@keyframes k21 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  48.357% { opacity: 0; }
+  49.765% { opacity: 1; }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e22 { animation-name: k22; }
+@keyframes k22 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  48.357% { opacity: 0; }
+  49.765% { opacity: 1; }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e23 { animation-name: k23; }
+@keyframes k23 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  49.296% { opacity: 0; }
+  50.704% { opacity: 1; }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e24 { animation-name: k24; }
+@keyframes k24 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  49.296% { opacity: 0; }
+  50.704% { opacity: 1; }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e25 { animation-name: k25; }
+@keyframes k25 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  69.014% { opacity: 0; }
+  70.423% { opacity: 1; }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e26 { animation-name: k26; }
+@keyframes k26 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  69.014% { opacity: 0; }
+  69.953% { opacity: 1; transform: translate(0.0px,0.0px); }
+  74.178% { transform: translate(576.0px,76.0px); }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(576.0px,76.0px); }
+}
+#e27 { animation-name: k27; }
+@keyframes k27 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  69.014% { opacity: 0; }
+  69.953% { opacity: 1; }
+  70.657% { transform: translate(0.0px,0.0px); }
+  74.883% { transform: translate(576.0px,152.0px); }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(576.0px,152.0px); }
+}
+#e28 { animation-name: k28; }
+@keyframes k28 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  69.014% { opacity: 0; }
+  69.953% { opacity: 1; }
+  71.362% { transform: translate(0.0px,0.0px); }
+  75.587% { transform: translate(576.0px,76.0px); }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(576.0px,76.0px); }
+}
+#e29 { animation-name: k29; }
+@keyframes k29 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  69.014% { opacity: 0; }
+  69.953% { opacity: 1; }
+  72.066% { transform: translate(0.0px,0.0px); }
+  76.291% { transform: translate(576.0px,-114.0px); }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(576.0px,-114.0px); }
+}
+#e30 { animation-name: k30; }
+@keyframes k30 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  69.014% { opacity: 0; }
+  69.953% { opacity: 1; }
+  72.770% { transform: translate(0.0px,0.0px); }
+  76.995% { transform: translate(576.0px,-38.0px); }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(576.0px,-38.0px); }
+}
+#e31 { animation-name: k31; }
+@keyframes k31 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  2.347% { opacity: 0; }
+  69.014% { opacity: 0; }
+  69.953% { opacity: 1; }
+  73.474% { transform: translate(0.0px,0.0px); }
+  77.700% { transform: translate(576.0px,-152.0px); }
+  97.183% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(576.0px,-152.0px); }
+}
+@media (prefers-reduced-motion: reduce) { .a { animation-delay: -17.30s !important; animation-play-state: paused !important; } }
+</style>
+<rect class="card" x="0.5" y="0.5" width="879" height="455" rx="8"/>
+<text x="24.0" y="34.0" class="ink" font-size="17" font-weight="600">The order of the names: the separator sorts before any other byte</text>
+<text x="24.0" y="66.0" class="muted" font-size="12">added, in any order</text>
+<text x="312.0" y="66.0" class="muted" font-size="12">sorted by their bytes</text>
+<text x="600.0" y="66.0" class="muted" font-size="12">sorted by their keys</text>
+<g id="e0" class="a"><rect class="slot" x="24.0" y="76.0" width="256.0" height="30.0" rx="4"/><text x="34.0" y="96.0" class="ink mono" font-size="13">EFI/BOOT/BOOTX64.EFI</text></g>
+<g id="e1" class="a"><rect class="slot" x="24.0" y="114.0" width="256.0" height="30.0" rx="4"/><text x="34.0" y="134.0" class="ink mono" font-size="13">loader</text></g>
+<g id="e2" class="a"><rect class="slot" x="24.0" y="152.0" width="256.0" height="30.0" rx="4"/><text x="34.0" y="172.0" class="ink mono" font-size="13">EFI.bak</text></g>
+<g id="e3" class="a"><rect class="slot" x="24.0" y="190.0" width="256.0" height="30.0" rx="4"/><text x="34.0" y="210.0" class="ink mono" font-size="13">EFI</text></g>
+<g id="e4" class="a"><rect class="slot" x="24.0" y="228.0" width="256.0" height="30.0" rx="4"/><text x="34.0" y="248.0" class="ink mono" font-size="13">EFI-old</text></g>
+<g id="e5" class="a"><rect class="slot" x="24.0" y="266.0" width="256.0" height="30.0" rx="4"/><text x="34.0" y="286.0" class="ink mono" font-size="13">EFI/BOOT</text></g>
+<g id="e17" class="a"><text x="34.0" y="322.0" class="ink mono" font-size="13">-</text></g>
+<g id="e18" class="a"><text x="134.0" y="322.0" class="ink mono" font-size="13">0x2d</text></g>
+<g id="e19" class="a"><text x="34.0" y="342.0" class="ink mono" font-size="13">.</text></g>
+<g id="e20" class="a"><text x="134.0" y="342.0" class="ink mono" font-size="13">0x2e</text></g>
+<g id="e21" class="a"><text x="34.0" y="362.0" class="ink mono" font-size="13">/</text></g>
+<g id="e22" class="a"><text x="134.0" y="362.0" class="ink mono" font-size="13">0x2f</text></g>
+<g id="e23" class="a"><text x="34.0" y="382.0" class="mark mono" font-size="13" font-weight="700">/ in a key</text></g>
+<g id="e24" class="a"><text x="134.0" y="382.0" class="mark mono" font-size="13" font-weight="700">0x00</text></g>
+<g id="e8" class="a"><rect class="slot" x="24.0" y="76.0" width="256.0" height="30.0" rx="4"/><text x="34.0" y="96.0" class="ink mono" font-size="13">EFI/BOOT/BOOTX64.EFI</text></g>
+<g id="e9" class="a"><rect class="slot" x="24.0" y="114.0" width="256.0" height="30.0" rx="4"/><text x="34.0" y="134.0" class="ink mono" font-size="13">loader</text></g>
+<g id="e10" class="a"><rect class="slot" x="24.0" y="152.0" width="256.0" height="30.0" rx="4"/><text x="34.0" y="172.0" class="ink mono" font-size="13">EFI.bak</text></g>
+<g id="e11" class="a"><rect class="slot" x="24.0" y="190.0" width="256.0" height="30.0" rx="4"/><text x="34.0" y="210.0" class="ink mono" font-size="13">EFI</text></g>
+<g id="e12" class="a"><rect class="slot" x="24.0" y="228.0" width="256.0" height="30.0" rx="4"/><text x="34.0" y="248.0" class="ink mono" font-size="13">EFI-old</text></g>
+<g id="e13" class="a"><rect class="slot" x="24.0" y="266.0" width="256.0" height="30.0" rx="4"/><text x="34.0" y="286.0" class="ink mono" font-size="13">EFI/BOOT</text></g>
+<g id="e26" class="a"><rect class="slot" x="24.0" y="76.0" width="256.0" height="30.0" rx="4"/><text x="34.0" y="96.0" class="ink mono" font-size="13">EFI<tspan class="mark" font-weight="700">/</tspan>BOOT<tspan class="mark" font-weight="700">/</tspan>BOOTX64.EFI</text></g>
+<g id="e27" class="a"><rect class="slot" x="24.0" y="114.0" width="256.0" height="30.0" rx="4"/><text x="34.0" y="134.0" class="ink mono" font-size="13">loader</text></g>
+<g id="e28" class="a"><rect class="slot" x="24.0" y="152.0" width="256.0" height="30.0" rx="4"/><text x="34.0" y="172.0" class="ink mono" font-size="13">EFI.bak</text></g>
+<g id="e29" class="a"><rect class="slot" x="24.0" y="190.0" width="256.0" height="30.0" rx="4"/><text x="34.0" y="210.0" class="ink mono" font-size="13">EFI</text></g>
+<g id="e30" class="a"><rect class="slot" x="24.0" y="228.0" width="256.0" height="30.0" rx="4"/><text x="34.0" y="248.0" class="ink mono" font-size="13">EFI-old</text></g>
+<g id="e31" class="a"><rect class="slot" x="24.0" y="266.0" width="256.0" height="30.0" rx="4"/><text x="34.0" y="286.0" class="ink mono" font-size="13">EFI<tspan class="mark" font-weight="700">/</tspan>BOOT</text></g>
+<g id="e14" class="a"><rect class="alert" x="309.0" y="111.0" width="262.0" height="36.0" rx="6"/></g>
+<g id="e15" class="a"><rect class="alert" x="309.0" y="149.0" width="262.0" height="36.0" rx="6"/></g>
+<g id="e6" class="a"><text x="24.0" y="417.0" class="ink" font-size="14">Names come in any order. The manifest lists them sorted, and every directory</text><text x="24.0" y="436.0" class="ink" font-size="14">right before what is in it.</text></g>
+<g id="e7" class="a"><text x="24.0" y="417.0" class="ink" font-size="14">Sorted by their bytes, EFI-old and EFI.bak land between EFI and the files in it:</text><text x="24.0" y="436.0" class="ink" font-size="14">'-' is 0x2d and '.' is 0x2e, both smaller than '/', which is 0x2f.</text></g>
+<g id="e16" class="a"><text x="24.0" y="417.0" class="ink" font-size="14">So the key a record is sorted by has a 0 byte where its name has a '/'. No name has</text><text x="24.0" y="436.0" class="ink" font-size="14">a 0 byte, so the separator sorts before any other byte, and the end of a name before it.</text></g>
+<g id="e25" class="a"><text x="24.0" y="417.0" class="ink" font-size="14">Sorted by their keys, a directory comes right before everything in it, and</text><text x="24.0" y="436.0" class="ink" font-size="14">names that only begin like it come after: component by component, as name.rs orders.</text></g>
+</svg>

@@ -1,0 +1,484 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="540" viewBox="0 0 880 540" role="img" aria-labelledby="title desc">
+<title id="title">The merge hands the records out in order</title>
+<desc id="desc">Three runs in the scratch file and two records in memory are merged. Each run is read through a buffer of its own, and what was read leaves a hole in the scratch file. The next record is always the smallest of what the runs have next; with equal keys the earlier run goes first, and what was in memory goes last.</desc>
+<defs><pattern id="hatch" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)"><rect class="holebg" width="6" height="6"/><line class="hatchline" x1="0" y1="0" x2="0" y2="6"/></pattern></defs>
+<style>
+
+text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+.mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+.card { fill: #ffffff; stroke: rgba(11,11,11,0.12); }
+.panel { fill: #f5f5f5; stroke: #dcdcdc; }
+.slot { fill: #ffffff; stroke: #c4c4c4; }
+.ink { fill: #191919; }
+.muted { fill: #666666; }
+.on { fill: #ffffff; }
+.on4 { fill: #0b0b0b; }
+.neutral { fill: #6b6b6b; }
+.outline { fill: none; stroke: #191919; stroke-width: 2; }
+.alert { fill: none; stroke: #ec4647; stroke-width: 2; }
+.dash { fill: none; stroke: #8f8f8f; stroke-dasharray: 4 3; }
+.line { fill: none; stroke: #8f8f8f; stroke-width: 1.5; }
+.hatchline { stroke: #b4b4b4; stroke-width: 2; }
+.hole { fill: url(#hatch); stroke: #c8c8c8; }
+.holebg { fill: #f5f5f5; }
+.mark { fill: #ec4647; }
+.s1 { fill: #257de0; }
+.s2 { fill: #f47230; }
+.s3 { fill: #00b894; }
+.s4 { fill: #f2a600; }
+.s5 { fill: #ee7fac; }
+.s6 { fill: #008a17; }
+.s7 { fill: #6a4ce2; }
+.s8 { fill: #ec4647; }
+@media (prefers-color-scheme: dark) {
+  .card { fill: #191919; stroke: rgba(255,255,255,0.14); }
+  .panel { fill: #232323; stroke: #3a3a3a; }
+  .slot { fill: #191919; stroke: #4a4a4a; }
+  .ink { fill: #efefef; }
+  .muted { fill: #9c9c9c; }
+  .neutral { fill: #5c5c5c; }
+  .outline { stroke: #efefef; }
+  .alert { stroke: #eb6263; }
+  .dash { stroke: #6f6f6f; }
+  .line { stroke: #6f6f6f; }
+  .hatchline { stroke: #4e4e4e; }
+  .hole { stroke: #444444; }
+  .holebg { fill: #232323; }
+  .mark { fill: #eb6263; }
+  .s1 { fill: #338ced; }
+  .s2 { fill: #e76624; }
+  .s3 { fill: #00a888; }
+  .s4 { fill: #d28e05; }
+  .s5 { fill: #e24d8b; }
+  .s6 { fill: #0aac23; }
+  .s7 { fill: #9887ef; }
+  .s8 { fill: #eb6263; }
+}
+
+.a { animation-duration: 29.93s; animation-iteration-count: infinite; animation-timing-function: ease-in-out; animation-fill-mode: both; }
+#e0 { animation-name: k0; }
+@keyframes k0 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  3.609% { opacity: 0; }
+  4.612% { opacity: 1; }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e1 { animation-name: k1; }
+@keyframes k1 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 1; }
+  2.005% { transform: translate(0.0px,0.0px); }
+  4.678% { transform: translate(74.0px,-240.0px); }
+  14.202% { transform: translate(74.0px,-240.0px); }
+  16.541% { transform: translate(-4.0px,-300.0px); }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(-4.0px,-300.0px); }
+}
+#e2 { animation-name: k2; }
+@keyframes k2 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  3.943% { opacity: 0; }
+  4.946% { opacity: 1; }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e3 { animation-name: k3; }
+@keyframes k3 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 1; }
+  2.339% { transform: translate(0.0px,0.0px); }
+  5.013% { transform: translate(76.0px,-240.0px); }
+  16.708% { transform: translate(76.0px,-240.0px); }
+  17.711% { transform: translate(24.0px,-240.0px); }
+  24.227% { transform: translate(24.0px,-240.0px); }
+  26.566% { transform: translate(60.0px,-300.0px); }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(60.0px,-300.0px); }
+}
+#e4 { animation-name: k4; }
+@keyframes k4 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  28.939% { opacity: 0; }
+  29.942% { opacity: 1; }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e5 { animation-name: k5; }
+@keyframes k5 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 1; }
+  27.736% { transform: translate(0.0px,0.0px); }
+  29.741% { transform: translate(-22.0px,-240.0px); }
+  68.713% { transform: translate(-22.0px,-240.0px); }
+  70.468% { transform: translate(438.0px,-300.0px); }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(438.0px,-300.0px); }
+}
+#e6 { animation-name: k6; }
+@keyframes k6 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  29.273% { opacity: 0; }
+  30.276% { opacity: 1; }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e7 { animation-name: k7; }
+@keyframes k7 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 1; }
+  28.070% { transform: translate(0.0px,0.0px); }
+  30.075% { transform: translate(-20.0px,-240.0px); }
+  70.593% { transform: translate(-20.0px,-240.0px); }
+  71.345% { transform: translate(-76.0px,-240.0px); }
+  76.232% { transform: translate(-76.0px,-240.0px); }
+  77.987% { transform: translate(498.0px,-300.0px); }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(498.0px,-300.0px); }
+}
+#e8 { animation-name: k8; }
+@keyframes k8 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  5.280% { opacity: 0; }
+  6.282% { opacity: 1; }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e9 { animation-name: k9; }
+@keyframes k9 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 1; }
+  3.676% { transform: translate(0.0px,0.0px); }
+  6.349% { transform: translate(-144.0px,-196.0px); }
+  32.581% { transform: translate(-144.0px,-196.0px); }
+  34.921% { transform: translate(-61.0px,-300.0px); }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(-61.0px,-300.0px); }
+}
+#e10 { animation-name: k10; }
+@keyframes k10 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  5.614% { opacity: 0; }
+  6.617% { opacity: 1; }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e11 { animation-name: k11; }
+@keyframes k11 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 1; }
+  4.010% { transform: translate(0.0px,0.0px); }
+  6.683% { transform: translate(-142.0px,-196.0px); }
+  35.088% { transform: translate(-142.0px,-196.0px); }
+  36.090% { transform: translate(-190.0px,-196.0px); }
+  37.594% { transform: translate(-190.0px,-196.0px); }
+  39.933% { transform: translate(-60.0px,-300.0px); }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(-60.0px,-300.0px); }
+}
+#e12 { animation-name: k12; }
+@keyframes k12 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  42.306% { opacity: 0; }
+  43.308% { opacity: 1; }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e13 { animation-name: k13; }
+@keyframes k13 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 1; }
+  41.103% { transform: translate(0.0px,0.0px); }
+  43.108% { transform: translate(-244.0px,-196.0px); }
+  57.435% { transform: translate(-244.0px,-196.0px); }
+  59.190% { transform: translate(51.0px,-300.0px); }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(51.0px,-300.0px); }
+}
+#e14 { animation-name: k14; }
+@keyframes k14 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  42.640% { opacity: 0; }
+  43.642% { opacity: 1; }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e15 { animation-name: k15; }
+@keyframes k15 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 1; }
+  41.437% { transform: translate(0.0px,0.0px); }
+  43.442% { transform: translate(-242.0px,-196.0px); }
+  59.315% { transform: translate(-242.0px,-196.0px); }
+  60.067% { transform: translate(-306.0px,-196.0px); }
+  72.473% { transform: translate(-306.0px,-196.0px); }
+  74.227% { transform: translate(209.0px,-300.0px); }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(209.0px,-300.0px); }
+}
+#e16 { animation-name: k16; }
+@keyframes k16 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  6.951% { opacity: 0; }
+  7.953% { opacity: 1; }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e17 { animation-name: k17; }
+@keyframes k17 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 1; }
+  5.347% { transform: translate(0.0px,0.0px); }
+  8.020% { transform: translate(-370.0px,-152.0px); }
+  19.215% { transform: translate(-370.0px,-152.0px); }
+  21.554% { transform: translate(-397.0px,-300.0px); }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(-397.0px,-300.0px); }
+}
+#e18 { animation-name: k18; }
+@keyframes k18 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  7.285% { opacity: 0; }
+  8.287% { opacity: 1; }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e19 { animation-name: k19; }
+@keyframes k19 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 1; }
+  5.681% { transform: translate(0.0px,0.0px); }
+  8.354% { transform: translate(-368.0px,-152.0px); }
+  21.721% { transform: translate(-368.0px,-152.0px); }
+  22.723% { transform: translate(-432.0px,-152.0px); }
+  50.585% { transform: translate(-432.0px,-152.0px); }
+  52.339% { transform: translate(-196.0px,-300.0px); }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(-196.0px,-300.0px); }
+}
+#e20 { animation-name: k20; }
+@keyframes k20 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  54.419% { opacity: 0; }
+  55.422% { opacity: 1; }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e21 { animation-name: k21; }
+@keyframes k21 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 1; }
+  53.216% { transform: translate(0.0px,0.0px); }
+  55.221% { transform: translate(-490.0px,-152.0px); }
+  64.954% { transform: translate(-490.0px,-152.0px); }
+  66.708% { transform: translate(-77.0px,-300.0px); }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(-77.0px,-300.0px); }
+}
+#e22 { animation-name: k22; }
+@keyframes k22 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  54.754% { opacity: 0; }
+  55.756% { opacity: 1; }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e23 { animation-name: k23; }
+@keyframes k23 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 1; }
+  53.551% { transform: translate(0.0px,0.0px); }
+  55.556% { transform: translate(-488.0px,-152.0px); }
+  66.834% { transform: translate(-488.0px,-152.0px); }
+  67.586% { transform: translate(-536.0px,-152.0px); }
+  79.992% { transform: translate(-536.0px,-152.0px); }
+  81.746% { transform: translate(101.0px,-300.0px); }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(101.0px,-300.0px); }
+}
+#e24 { animation-name: k24; }
+@keyframes k24 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 1; }
+  45.948% { transform: translate(0.0px,0.0px); }
+  48.287% { transform: translate(185.0px,-192.0px); }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(185.0px,-192.0px); }
+}
+#e25 { animation-name: k25; }
+@keyframes k25 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 1; }
+  48.454% { transform: translate(0.0px,0.0px); }
+  49.457% { transform: translate(-52.0px,0.0px); }
+  61.195% { transform: translate(-52.0px,0.0px); }
+  62.949% { transform: translate(306.0px,-192.0px); }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(306.0px,-192.0px); }
+}
+#e26 { animation-name: k26; }
+@keyframes k26 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  12.698% { opacity: 0; }
+  13.701% { opacity: 1; }
+  17.711% { transform: translate(0.0px,0.0px); }
+  18.713% { transform: translate(0.0px,88.0px); }
+  22.723% { transform: translate(0.0px,88.0px); }
+  23.726% { transform: translate(0.0px,0.0px); }
+  31.078% { transform: translate(0.0px,0.0px); }
+  32.080% { transform: translate(0.0px,44.0px); }
+  44.444% { transform: translate(0.0px,44.0px); }
+  45.447% { transform: translate(0.0px,132.0px); }
+  49.457% { transform: translate(0.0px,132.0px); }
+  50.209% { transform: translate(0.0px,88.0px); }
+  56.307% { transform: translate(0.0px,88.0px); }
+  57.059% { transform: translate(0.0px,44.0px); }
+  60.067% { transform: translate(0.0px,44.0px); }
+  60.819% { transform: translate(0.0px,132.0px); }
+  63.826% { transform: translate(0.0px,132.0px); }
+  64.578% { transform: translate(0.0px,88.0px); }
+  67.586% { transform: translate(0.0px,88.0px); }
+  68.338% { transform: translate(0.0px,0.0px); }
+  71.345% { transform: translate(0.0px,0.0px); }
+  72.097% { transform: translate(0.0px,44.0px); }
+  75.104% { transform: translate(0.0px,44.0px); }
+  75.856% { transform: translate(0.0px,0.0px); }
+  78.864% { transform: translate(0.0px,0.0px); }
+  79.616% { transform: translate(0.0px,88.0px); }
+  82.623% { opacity: 1; }
+  83.626% { opacity: 0; }
+  97.995% { opacity: 0; }
+  100.000% { opacity: 0; transform: translate(0.0px,88.0px); }
+}
+#e27 { animation-name: k27; }
+@keyframes k27 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  2.005% { opacity: 0; }
+  3.008% { opacity: 1; }
+  11.863% { opacity: 1; }
+  12.698% { opacity: 0; }
+  97.995% { opacity: 0; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e28 { animation-name: k28; }
+@keyframes k28 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  12.698% { opacity: 0; }
+  13.701% { opacity: 1; }
+  21.888% { opacity: 1; }
+  22.723% { opacity: 0; }
+  97.995% { opacity: 0; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e29 { animation-name: k29; }
+@keyframes k29 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  22.723% { opacity: 0; }
+  23.726% { opacity: 1; }
+  43.609% { opacity: 1; }
+  44.444% { opacity: 0; }
+  97.995% { opacity: 0; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e30 { animation-name: k30; }
+@keyframes k30 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  44.444% { opacity: 0; }
+  45.447% { opacity: 1; }
+  62.991% { opacity: 1; }
+  63.826% { opacity: 0; }
+  97.995% { opacity: 0; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e31 { animation-name: k31; }
+@keyframes k31 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  63.826% { opacity: 0; }
+  64.829% { opacity: 1; }
+  81.788% { opacity: 1; }
+  82.623% { opacity: 0; }
+  97.995% { opacity: 0; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e32 { animation-name: k32; }
+@keyframes k32 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.671% { opacity: 0; }
+  82.623% { opacity: 0; }
+  83.626% { opacity: 1; }
+  97.995% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+@media (prefers-reduced-motion: reduce) { .a { animation-delay: -25.33s !important; animation-play-state: paused !important; } }
+</style>
+<rect class="card" x="0.5" y="0.5" width="879" height="539" rx="8"/>
+<text x="24.0" y="34.0" class="ink" font-size="17" font-weight="600">The merge: the next record is the smallest of those the runs have next</text>
+<text x="24.0" y="64.0" class="muted" font-size="12">out: the file objects of the manifest, in order</text>
+<rect class="panel" x="24.0" y="118.0" width="560.0" height="196.0" rx="6"/>
+<text x="36.0" y="152.0" class="muted" font-size="12">run 1</text>
+<rect class="slot" x="98.0" y="127.0" width="140.0" height="40.0" rx="6"/>
+<text x="36.0" y="196.0" class="muted" font-size="12">run 2</text>
+<rect class="slot" x="98.0" y="171.0" width="140.0" height="40.0" rx="6"/>
+<text x="36.0" y="240.0" class="muted" font-size="12">run 3</text>
+<rect class="slot" x="98.0" y="215.0" width="140.0" height="40.0" rx="6"/>
+<text x="36.0" y="284.0" class="muted" font-size="12">memory</text>
+<text x="572.0" y="154.0" class="muted" font-size="12" text-anchor="end">a buffer of each run:</text>
+<text x="572.0" y="170.0" class="muted" font-size="12" text-anchor="end">two records here,</text>
+<text x="572.0" y="186.0" class="muted" font-size="12" text-anchor="end">64 KiB in the library</text>
+<text x="24.0" y="356.0" class="muted" font-size="12">the scratch file</text>
+<rect class="panel" x="24.0" y="364.0" width="832.0" height="46.0" rx="6"/>
+<text x="133.0" y="428.0" class="muted" font-size="12" text-anchor="middle">run 1</text>
+<text x="355.0" y="428.0" class="muted" font-size="12" text-anchor="middle">run 2</text>
+<text x="579.0" y="428.0" class="muted" font-size="12" text-anchor="middle">run 3</text>
+<g id="e0" class="a"><rect class="hole" x="28.0" y="372.0" width="48.0" height="30.0" rx="4"/></g>
+<g id="e2" class="a"><rect class="hole" x="78.0" y="372.0" width="44.0" height="30.0" rx="4"/></g>
+<g id="e4" class="a"><rect class="hole" x="124.0" y="372.0" width="52.0" height="30.0" rx="4"/></g>
+<g id="e6" class="a"><rect class="hole" x="178.0" y="372.0" width="60.0" height="30.0" rx="4"/></g>
+<g id="e8" class="a"><rect class="hole" x="246.0" y="372.0" width="44.0" height="30.0" rx="4"/></g>
+<g id="e10" class="a"><rect class="hole" x="292.0" y="372.0" width="52.0" height="30.0" rx="4"/></g>
+<g id="e12" class="a"><rect class="hole" x="346.0" y="372.0" width="60.0" height="30.0" rx="4"/></g>
+<g id="e14" class="a"><rect class="hole" x="408.0" y="372.0" width="56.0" height="30.0" rx="4"/></g>
+<g id="e16" class="a"><rect class="hole" x="472.0" y="372.0" width="60.0" height="30.0" rx="4"/></g>
+<g id="e18" class="a"><rect class="hole" x="534.0" y="372.0" width="56.0" height="30.0" rx="4"/></g>
+<g id="e20" class="a"><rect class="hole" x="592.0" y="372.0" width="44.0" height="30.0" rx="4"/></g>
+<g id="e22" class="a"><rect class="hole" x="638.0" y="372.0" width="48.0" height="30.0" rx="4"/></g>
+<g id="e1" class="a"><rect class="s1" x="28.0" y="372.0" width="48.0" height="30.0" rx="4"/><text x="52.0" y="391.5" class="on" font-size="13" font-weight="600" text-anchor="middle">a</text></g>
+<g id="e3" class="a"><rect class="s1" x="78.0" y="372.0" width="44.0" height="30.0" rx="4"/><text x="100.0" y="391.5" class="on" font-size="13" font-weight="600" text-anchor="middle">c₁</text></g>
+<g id="e5" class="a"><rect class="s1" x="124.0" y="372.0" width="52.0" height="30.0" rx="4"/><text x="150.0" y="391.5" class="on" font-size="13" font-weight="600" text-anchor="middle">m</text></g>
+<g id="e7" class="a"><rect class="s1" x="178.0" y="372.0" width="60.0" height="30.0" rx="4"/><text x="208.0" y="391.5" class="on" font-size="13" font-weight="600" text-anchor="middle">x</text></g>
+<g id="e9" class="a"><rect class="s2" x="246.0" y="372.0" width="44.0" height="30.0" rx="4"/><text x="268.0" y="391.5" class="on" font-size="13" font-weight="600" text-anchor="middle">c₂</text></g>
+<g id="e11" class="a"><rect class="s2" x="292.0" y="372.0" width="52.0" height="30.0" rx="4"/><text x="318.0" y="391.5" class="on" font-size="13" font-weight="600" text-anchor="middle">c₃</text></g>
+<g id="e13" class="a"><rect class="s2" x="346.0" y="372.0" width="60.0" height="30.0" rx="4"/><text x="376.0" y="391.5" class="on" font-size="13" font-weight="600" text-anchor="middle">f</text></g>
+<g id="e15" class="a"><rect class="s2" x="408.0" y="372.0" width="56.0" height="30.0" rx="4"/><text x="436.0" y="391.5" class="on" font-size="13" font-weight="600" text-anchor="middle">q</text></g>
+<g id="e17" class="a"><rect class="s3" x="472.0" y="372.0" width="60.0" height="30.0" rx="4"/><text x="502.0" y="391.5" class="on" font-size="13" font-weight="600" text-anchor="middle">b</text></g>
+<g id="e19" class="a"><rect class="s3" x="534.0" y="372.0" width="56.0" height="30.0" rx="4"/><text x="562.0" y="391.5" class="on" font-size="13" font-weight="600" text-anchor="middle">e</text></g>
+<g id="e21" class="a"><rect class="s3" x="592.0" y="372.0" width="44.0" height="30.0" rx="4"/><text x="614.0" y="391.5" class="on" font-size="13" font-weight="600" text-anchor="middle">k</text></g>
+<g id="e23" class="a"><rect class="s3" x="638.0" y="372.0" width="48.0" height="30.0" rx="4"/><text x="662.0" y="391.5" class="on" font-size="13" font-weight="600" text-anchor="middle">z</text></g>
+<g id="e24" class="a"><rect class="neutral" x="102.0" y="264.0" width="48.0" height="30.0" rx="4"/><text x="126.0" y="283.5" class="on" font-size="13" font-weight="600" text-anchor="middle">c₄</text></g>
+<g id="e25" class="a"><rect class="neutral" x="154.0" y="264.0" width="52.0" height="30.0" rx="4"/><text x="180.0" y="283.5" class="on" font-size="13" font-weight="600" text-anchor="middle">h</text></g>
+<g id="e26" class="a"><path class="ink" d="M82.0 142.5l9.0 4.5l-9.0 4.5z"/></g>
+<g id="e27" class="a"><text x="24.0" y="501.0" class="ink" font-size="14">Each run is read through a buffer of its own. What was read is given back</text><text x="24.0" y="520.0" class="ink" font-size="14">to the file system: it leaves a hole in the scratch file.</text></g>
+<g id="e28" class="a"><text x="24.0" y="501.0" class="ink" font-size="14">The next record is the smallest of what the runs have next, which a heap of</text><text x="24.0" y="520.0" class="ink" font-size="14">the runs finds, and of what is left in memory.</text></g>
+<g id="e29" class="a"><text x="24.0" y="501.0" class="ink" font-size="14">Equal keys: the record of the earlier run goes first, so records with the same key</text><text x="24.0" y="520.0" class="ink" font-size="14">go out in the order they came. An empty buffer reads the next part of its run.</text></g>
+<g id="e30" class="a"><text x="24.0" y="520.0" class="ink" font-size="14">What was in memory came last of all: with equal keys, the runs go first.</text></g>
+<g id="e31" class="a"><text x="24.0" y="501.0" class="ink" font-size="14">The merge hands out one record at a time, and reads a run only when its buffer</text><text x="24.0" y="520.0" class="ink" font-size="14">runs empty.</text></g>
+<g id="e32" class="a"><text x="24.0" y="501.0" class="ink" font-size="14">Every record was written to the scratch file once and read from it once,</text><text x="24.0" y="520.0" class="ink" font-size="14">and the file gave its room back while the merge went on.</text></g>
+</svg>
