@@ -66,7 +66,7 @@ pub(crate) struct Encoder {
     /// encoder that starts behind a signed part it did not put together,
     /// see [`Encoder::behind_signed_part`]: it does not know how many
     /// records that has, and its errors name no record.
-    pub(crate) next_record: Option<u64>,
+    pub(crate) next_record_number: Option<u64>,
     stage: Stage,
     /// The check of the file objects so far, which the next one is checked
     /// against.
@@ -113,7 +113,7 @@ impl Encoder {
     /// `root` first.
     pub(crate) fn start(root: &RootObject) -> Result<Encoder, Error> {
         let mut encoder = Encoder {
-            next_record: Some(ROOT_RECORD),
+            next_record_number: Some(ROOT_RECORD),
             stage: Stage::Files,
             sequence_check: SequenceCheck::new(root.features, root.order),
             record: Vec::new(),
@@ -138,7 +138,7 @@ impl Encoder {
     /// together depends on.
     pub(crate) fn behind_signed_part() -> Encoder {
         Encoder {
-            next_record: None,
+            next_record_number: None,
             stage: Stage::Signatures,
             sequence_check: SequenceCheck::new(Features::DEFAULT, None),
             record: Vec::new(),
@@ -147,14 +147,14 @@ impl Encoder {
 
     /// Counts the record that was put together, where the encoder counts.
     fn advance(&mut self) {
-        if let Some(next_record) = &mut self.next_record {
-            *next_record += 1;
+        if let Some(next_record_number) = &mut self.next_record_number {
+            *next_record_number += 1;
         }
     }
 
     /// Puts together the record of the file object `object`.
     pub(crate) fn encode_file(&mut self, object: &FileObject) -> Result<(), Error> {
-        let record_number = self.next_record;
+        let record_number = self.next_record_number;
         if self.stage == Stage::Done {
             return Err(Error::data_after_trailer(record_number));
         }
@@ -196,7 +196,7 @@ impl Encoder {
 
     /// Puts together the record of the signature object `signature`.
     pub(crate) fn encode_signature(&mut self, signature: &SignatureObject) -> Result<(), Error> {
-        let record_number = self.next_record;
+        let record_number = self.next_record_number;
         if self.stage == Stage::Done {
             return Err(Error::data_after_trailer(record_number));
         }
@@ -219,7 +219,7 @@ impl Encoder {
 
     /// Puts together the record of the trailer object.
     pub(crate) fn encode_trailer(&mut self) -> Result<(), Error> {
-        let record_number = self.next_record;
+        let record_number = self.next_record_number;
         if self.stage == Stage::Done {
             return Err(Error::data_after_trailer(record_number));
         }
@@ -465,7 +465,7 @@ impl Fields for RootObject {
         fields.display(Field::FatSerial, identity.fat_serial)?;
         let listed = (self.features != Features::DEFAULT).then_some(self.features);
         fields.put(Field::Features, listed.map(FeatureNames).as_ref())?;
-        for field in inode.flags().set_fields() {
+        for field in inode.flags().fields_set() {
             fields.bool(field, Some(true))?;
         }
         fields.string(Field::FsLabel, identity.label.as_deref())?;
@@ -586,8 +586,8 @@ impl FileObject {
     /// and of the inode flags. In the order of their names the two kinds
     /// mix, so the fields of the two, each kind in that order, are merged.
     fn write_flags<M: SerializeMap>(&self, fields: &mut FieldWriter<M>) -> Result<(), M::Error> {
-        let mut dos = self.dos_flags().set_fields();
-        let mut inode = self.inode().flags().set_fields();
+        let mut dos = self.dos_flags().fields_set();
+        let mut inode = self.inode().flags().fields_set();
         let (mut next_dos, mut next_inode) = (dos.next(), inode.next());
         loop {
             let field = match (next_dos, next_inode) {
@@ -747,7 +747,7 @@ impl<K: Serialize, V: Serialize, I: Iterator<Item = (K, V)> + Clone> Serialize f
 
 impl<F: FlagSet> FlagStates<F> {
     /// The fields of the flags that are set, in the order of their names.
-    fn set_fields(self) -> impl Iterator<Item = Field> {
+    fn fields_set(self) -> impl Iterator<Item = Field> {
         F::FIELDS
             .iter()
             .filter(move |&&(flag, _, _)| self.get(flag) == Some(true))

@@ -438,7 +438,11 @@ impl Listing {
     /// `file_system` is the identity of its file system. It has no window,
     /// which a walk does not read, and everything else a root file object
     /// says is what the listing was made with.
-    pub(crate) fn add_root(&mut self, inode: &InodeAttributes, file_system: &FileSystemIdentity) -> Result<(), Error> {
+    pub(crate) fn add_walked_root(
+        &mut self,
+        inode: &InodeAttributes,
+        file_system: &FileSystemIdentity,
+    ) -> Result<(), Error> {
         self.fill(Name::ROOT, ROOT, |record| {
             inode.pack(record);
             file_system.pack(record);
@@ -735,7 +739,7 @@ impl Writing {
                 // whatever a directory that is made up says. It has no
                 // UUID and no volume serial number, which a root need not
                 // have.
-                self.make_up(Name::ROOT, SAID_BY_ABSENCE.union(Features::FS_LABEL))?;
+                self.check_made_up(Name::ROOT, SAID_BY_ABSENCE.union(Features::FS_LABEL))?;
                 self.start(
                     InodeAttributes::default(),
                     FileSystemIdentity::default(),
@@ -768,7 +772,7 @@ impl Writing {
     /// Checks that the directory `name`, which was not added, can be made
     /// up as one that says nothing: the manifest records none of
     /// `features`, which give what a directory does not say a meaning.
-    fn make_up(&self, name: &Name, features: Features) -> Result<(), Error> {
+    fn check_made_up(&self, name: &Name, features: Features) -> Result<(), Error> {
         let Some(feature) = (self.features & features).names().next() else {
             return Ok(());
         };
@@ -844,7 +848,7 @@ impl Writing {
         self.encoder(text)?;
         if let Some(parent) = self.missing_parent(object.name())? {
             self.next = Some(Added::File(object, walked));
-            self.make_up(&parent, SAID_BY_ABSENCE)?;
+            self.check_made_up(&parent, SAID_BY_ABSENCE)?;
             let mut directory = FileObject::new(parent);
             directory.set_inode_type(InodeType::Directory);
             return self.put(directory, text);
@@ -909,7 +913,7 @@ mod tests {
     /// What a test adds to a listing.
     #[derive(Clone, Debug)]
     enum Add {
-        Root(Box<RootObject>),
+        WalkedRoot(Box<RootObject>),
         Walked(Box<FileObject>, Status, Option<Sha256>),
         Given(Box<FileObject>),
     }
@@ -951,7 +955,7 @@ mod tests {
     /// Adds `add` to `listing`.
     fn add(listing: &mut Listing, add: &Add) -> Result<(), Error> {
         match add {
-            Add::Root(root) => listing.add_root(&root.inode, &root.file_system),
+            Add::WalkedRoot(root) => listing.add_walked_root(&root.inode, &root.file_system),
             Add::Walked(object, status, data) => listing.add_walked(object, status, *data),
             Add::Given(object) => listing.add_given(object),
         }
@@ -1074,7 +1078,7 @@ mod tests {
     fn root(mode: u32) -> Add {
         let mut root = RootObject::default();
         root.inode.set_mode(Some(Mode::from_st_mode(mode)));
-        Add::Root(Box::new(root))
+        Add::WalkedRoot(Box::new(root))
     }
 
     /// The file object of `add`, which is not the root, as the manifest
@@ -1098,7 +1102,7 @@ mod tests {
     /// The manifest a writer writes for `root` and `objects`, in the code
     /// point order.
     fn expected(root: &Add, objects: Vec<FileObject>) -> String {
-        let Add::Root(root) = root else {
+        let Add::WalkedRoot(root) = root else {
             panic!("{:?}", root);
         };
         let mut root = (**root).clone();
@@ -2205,7 +2209,11 @@ mod tests {
         first.inode.set_mtime_nsec(Some(7));
         first.file_system.label = Some("ESP".into());
         first.file_system.uuid = Some(crate::Uuid::new([9; 16]));
-        let adds = [Add::Root(Box::new(first.clone())), root(0o755), file("f", b"", 70, 1)];
+        let adds = [
+            Add::WalkedRoot(Box::new(first.clone())),
+            root(0o755),
+            file("f", b"", 70, 1),
+        ];
         let (text, totals) = manifest(features, &adds, Memory::Little).unwrap();
         let whole = read_whole(text.as_bytes()).unwrap();
         first.order = Some(Order::Codepoint);
