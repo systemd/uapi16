@@ -291,7 +291,7 @@ struct Draft {
     features: Option<Features>,
     /// The first field the record has that only the root file object may
     /// have.
-    root_only: Option<Field>,
+    root_only_field: Option<Field>,
     /// The fields the record states that the object holds as none.
     vacant: Vacant,
 }
@@ -342,7 +342,7 @@ impl Draft {
             gpt_disk_uuid: None,
             order: None,
             features: None,
-            root_only: None,
+            root_only_field: None,
             vacant: Vacant::NONE,
         }
     }
@@ -436,7 +436,7 @@ impl Draft {
         object.put_inode_type(self.inode_type.unwrap_or(InodeType::Regular));
         let subject = Subject::new(object, record_number);
         object.check_permitted_fields(self.vacant, subject)?;
-        if let Some(field) = self.root_only {
+        if let Some(field) = self.root_only_field {
             return Err(Error::manifest(
                 ManifestProblem::FieldNotPermitted,
                 format!("{}: '{}' is only permitted on the root file object", subject, field),
@@ -1705,23 +1705,23 @@ impl<'a> RecordDecoder<'a> {
                 }
             }
             Field::FatSerial => {
-                draft.root_only.get_or_insert(field);
+                draft.root_only_field.get_or_insert(field);
                 draft.file_system.fat_serial = self.fat_serial(field, value);
             }
             Field::FsUuid => {
-                draft.root_only.get_or_insert(field);
+                draft.root_only_field.get_or_insert(field);
                 draft.file_system.uuid = self.uuid(field, value);
             }
             Field::FsLabel => {
-                draft.root_only.get_or_insert(field);
+                draft.root_only_field.get_or_insert(field);
                 draft.file_system.label = self.fs_label(field, value);
             }
             Field::GptDiskUuid => {
-                draft.root_only.get_or_insert(field);
+                draft.root_only_field.get_or_insert(field);
                 draft.gpt_disk_uuid = self.uuid(field, value);
             }
             Field::Order => {
-                draft.root_only.get_or_insert(field);
+                draft.root_only_field.get_or_insert(field);
                 draft.order = self.order(field, value);
             }
             Field::Sha256 => object.put_sha256(self.sha256(field, value)),
@@ -1790,7 +1790,7 @@ impl<'a> Part<'a> for FileObjectRecord {
                 Field::Features => {
                     let value = members.value(decoder.seed(FeatureNames))?;
                     if !matches!(value, Value::Null) {
-                        draft.root_only.get_or_insert(field);
+                        draft.root_only_field.get_or_insert(field);
                     }
                     draft.features = decoder.part(value, ManifestProblem::WrongFieldType, field, || {
                         format!("{}: '{}' is not an array of strings", subject, field)

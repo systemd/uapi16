@@ -297,7 +297,7 @@ pub(crate) struct Omitted {
     pub(crate) fields: u64,
     /// The features that were dropped from the manifest, as a file system
     /// can't provide them, see [`AddFlags::ONLY_AVAILABLE_FEATURES`].
-    pub(crate) features: Features,
+    pub(crate) features_dropped: Features,
 }
 
 impl Default for Omitted {
@@ -306,7 +306,7 @@ impl Default for Omitted {
         Omitted {
             entries: 0,
             fields: 0,
-            features: Features::NONE,
+            features_dropped: Features::NONE,
         }
     }
 }
@@ -346,7 +346,7 @@ struct Reading<'a> {
     hash: Option<DataHash>,
     hashed: u64,
     /// The hash of the data, once it was read.
-    data: Option<Sha256>,
+    data_hash: Option<Sha256>,
     /// Whether the status of the file is taken again before its object goes
     /// to the listing, because more than its status was read of it.
     check: bool,
@@ -587,12 +587,12 @@ impl Walker {
     /// [`Listing::finish`], and nothing is closed: the files of the
     /// manifest's own stay open with what writes the manifest.
     pub(crate) fn finish(self) -> (Writing, Omitted) {
-        let features = self.feature_reader.dropped();
+        let features_dropped = self.feature_reader.dropped();
         let omitted = Omitted {
-            features,
+            features_dropped,
             ..self.omitted
         };
-        (self.listing.finish(features), omitted)
+        (self.listing.finish(features_dropped), omitted)
     }
 
     /// The buffer the data of regular files is read through.
@@ -890,7 +890,7 @@ impl Walker {
             opened,
             hash,
             hashed: 0,
-            data: None,
+            data_hash: None,
             check,
             omitted,
             then,
@@ -911,7 +911,7 @@ impl Walker {
             let budget = *left;
             let read = match hash.read(self.buffer(), budget) {
                 Ok(ControlFlow::Continue(hash)) => ControlFlow::Continue(hash),
-                Ok(ControlFlow::Break(data)) => ControlFlow::Break(Some(data)),
+                Ok(ControlFlow::Break(data_hash)) => ControlFlow::Break(Some(data_hash)),
                 // As for data the walk may not open, see Walker::reading().
                 // Its status is compared once more, as for a file of which
                 // more than that was read.
@@ -930,12 +930,12 @@ impl Walker {
                     *left = 0;
                     return Ok(Next::Read(reading));
                 }
-                ControlFlow::Break(Some(data)) => {
+                ControlFlow::Break(Some(data_hash)) => {
                     *left = left.saturating_sub(size.saturating_sub(reading.hashed).max(TURN));
-                    reading.data = Some(data);
+                    reading.data_hash = Some(data_hash);
                     if let EntryObject::File(object) = &mut reading.object {
                         if self.features.contains(Features::SHA256) {
-                            object.set_sha256(Some(data));
+                            object.set_sha256(Some(data_hash));
                         }
                     }
                 }
@@ -958,7 +958,7 @@ impl Walker {
             entry,
             object,
             opened,
-            data,
+            data_hash,
             omitted,
             then,
             ..
@@ -969,7 +969,7 @@ impl Walker {
                 NameBuf::default()
             }
             EntryObject::File(object) => {
-                self.listing.add_walked(&object, entry.status(), data)?;
+                self.listing.add_walked(&object, entry.status(), data_hash)?;
                 object.into_name()
             }
         };
@@ -1568,7 +1568,7 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureUnavailable), "{}", e);
         let (whole, _, omitted) = walked(dir, features, only_available | AddFlags::GRACEFUL).unwrap();
         assert_eq!(names(&whole), ["plain"]);
-        assert_eq!((omitted.entries, omitted.features), (1, Features::NONE));
+        assert_eq!((omitted.entries, omitted.features_dropped), (1, Features::NONE));
         assert_eq!(whole.root.features(), features);
     }
 
@@ -1613,7 +1613,7 @@ mod tests {
         if !labelled {
             dropped |= Features::FS_LABEL;
         }
-        assert_eq!((omitted.features, omitted.fields), (dropped, 0));
+        assert_eq!((omitted.features_dropped, omitted.fields), (dropped, 0));
         assert_eq!(whole.root.features(), features.without(dropped));
         assert!(whole.root.features().contains(Features::FAT_SERIAL));
         assert_eq!(whole.root.file_system().fat_serial(), None);
@@ -1624,7 +1624,7 @@ mod tests {
         assert!(object(&whole, "dir/file").sha256().is_some());
         // Without what it can't provide nothing is dropped.
         let (whole, _, omitted) = walked(dir, Features::DEFAULT, AddFlags::ONLY_AVAILABLE_FEATURES).unwrap();
-        assert_eq!(omitted.features, Features::NONE);
+        assert_eq!(omitted.features_dropped, Features::NONE);
         assert_eq!(whole.root.features(), Features::DEFAULT);
     }
 
@@ -1942,7 +1942,7 @@ mod tests {
             if self.entries.last().map(String::as_str) != Some(name) {
                 self.entries.push(name.to_owned());
             }
-            let read = reading.hashed > 0 || reading.data.is_some();
+            let read = reading.hashed > 0 || reading.data_hash.is_some();
             if read && self.data.last().map(String::as_str) != Some(name) {
                 self.data.push(name.to_owned());
             }
@@ -2060,7 +2060,7 @@ mod tests {
                 return false;
             };
             let in_root = task.walk.as_ref().is_some_and(|walk| walk.levels.len() == 1);
-            if !in_root || reading.hashed == 0 || reading.data.is_some() {
+            if !in_root || reading.hashed == 0 || reading.data_hash.is_some() {
                 return false;
             }
             let other = order
@@ -2635,7 +2635,7 @@ mod tests {
         for flags in [AddFlags::NONE, AddFlags::ONLY_AVAILABLE_FEATURES] {
             let (whole, _, omitted) = walked(point, identified, flags).unwrap();
             assert!(whole.root.file_system().is_empty());
-            assert_eq!((omitted.fields, omitted.features), (2, Features::NONE));
+            assert_eq!((omitted.fields, omitted.features_dropped), (2, Features::NONE));
             assert_eq!(whole.root.features(), identified);
         }
         assert!(entry().is_automount(), "something was mounted on {}", point.display());

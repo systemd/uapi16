@@ -17,7 +17,7 @@ use crate::record_decoder::ROOT_RECORD;
 #[derive(Debug)]
 struct FailedWrite {
     record_number: Option<u64>,
-    said: String,
+    message: String,
 }
 
 impl FailedWrite {
@@ -27,32 +27,32 @@ impl FailedWrite {
     /// The write of the record with the number `record_number`, which
     /// failed with `error`.
     fn new(record_number: Option<u64>, error: &io::Error) -> FailedWrite {
-        let said = match record_number {
+        let message = match record_number {
             Some(record_number) => format!("the write of record {} failed earlier: {}", record_number, error),
             None => format!("the write of a record failed earlier: {}", error),
         };
-        FailedWrite { record_number, said }
+        FailedWrite { record_number, message }
     }
 
     /// The record with the number `record_number`, which went out, and
     /// which the tee failed to take with `error`. Only a writer that knows
     /// the number has a tee that takes something.
     fn tee(record_number: Option<u64>, error: &io::Error) -> FailedWrite {
-        let said = match record_number {
+        let message = match record_number {
             Some(record_number) => format!(
                 "record {} went out, and handing it over failed earlier: {}",
                 record_number, error
             ),
             None => format!("a record went out, and handing it over failed earlier: {}", error),
         };
-        FailedWrite { record_number, said }
+        FailedWrite { record_number, message }
     }
 
     /// The error of a call that comes after the write: an I/O error of
     /// [`FailedWrite::ERRNO`] about the record of the write, which says
     /// what the write failed with.
     fn error(&self) -> Error {
-        Error::new(ErrorKind::Io, self.said.clone())
+        Error::new(ErrorKind::Io, self.message.clone())
             .caused_by(io::Error::from(FailedWrite::ERRNO))
             .in_record(self.record_number)
     }

@@ -1010,7 +1010,7 @@ impl ManifestReport {
             bytes: totals.bytes,
             entries_omitted: omitted.entries,
             fields_omitted: omitted.fields,
-            features_dropped: omitted.features,
+            features_dropped: omitted.features_dropped,
         }
     }
 

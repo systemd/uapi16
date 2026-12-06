@@ -13,11 +13,11 @@ use crate::{MAX_RECORD_SIZE, RECORD_END, RECORD_SEPARATOR};
 
 /// The most bytes a record has behind its record separator, which counts
 /// as a part of the record.
-const MAX_RECORD_TEXT: usize = MAX_RECORD_SIZE - size_of_val(&RECORD_SEPARATOR);
+const MAX_RECORD_TEXT_SIZE: usize = MAX_RECORD_SIZE - size_of_val(&RECORD_SEPARATOR);
 /// The most the read of one record takes from the input: the bytes of a
 /// record as large as a record can be behind its separator, and the
 /// separator behind them.
-const READ_LIMIT: usize = MAX_RECORD_TEXT + size_of_val(&RECORD_SEPARATOR);
+const READ_LIMIT: usize = MAX_RECORD_TEXT_SIZE + size_of_val(&RECORD_SEPARATOR);
 /// The byte no record may have.
 const NUL: u8 = 0;
 
@@ -57,7 +57,7 @@ fn tee_record(tee: &mut impl Write, record: &[u8]) -> Result<(), Error> {
 /// Splits the input into the records of a JSON text sequence as it is
 /// fed: each one starts with a record separator and goes up to the next
 /// one. It holds one record without its separator, at most
-/// [`MAX_RECORD_TEXT`] bytes, and takes no more of the input for it than
+/// [`MAX_RECORD_TEXT_SIZE`] bytes, and takes no more of the input for it than
 /// [`READ_LIMIT`].
 #[derive(Default)]
 struct RecordSplitter {
@@ -96,12 +96,12 @@ impl RecordSplitter {
         // The separator is not kept, and neither is the byte of a record
         // too large that reaches the limit.
         let kept = took - usize::from(separated);
-        let kept = &window[..kept.min(MAX_RECORD_TEXT - self.record.len())];
+        let kept = &window[..kept.min(MAX_RECORD_TEXT_SIZE - self.record.len())];
         // The buffer grows the way a Vec grows, but not beyond the largest
         // record.
         let len = self.record.len() + kept.len();
         if len > self.record.capacity() {
-            let capacity = (2 * self.record.capacity()).max(len).min(MAX_RECORD_TEXT);
+            let capacity = (2 * self.record.capacity()).max(len).min(MAX_RECORD_TEXT_SIZE);
             self.record.reserve_exact(capacity - self.record.len());
         }
         self.record.extend_from_slice(kept);
@@ -1314,12 +1314,12 @@ mod tests {
                 match decoder.process(&mut io::sink()).unwrap() {
                     Step::Input if taken == bytes.len() => decoder.feed_end(),
                     Step::Input => taken += decoder.feed(&bytes[taken..][..size.min(bytes.len() - taken)]),
-                    Step::Object(_) => assert_eq!(decoder.splitter.record.len(), MAX_RECORD_TEXT),
+                    Step::Object(_) => assert_eq!(decoder.splitter.record.len(), MAX_RECORD_TEXT_SIZE),
                     Step::Root(_) => {}
                     Step::End => break,
                 }
                 assert!(
-                    decoder.splitter.record.capacity() <= MAX_RECORD_TEXT,
+                    decoder.splitter.record.capacity() <= MAX_RECORD_TEXT_SIZE,
                     "{} at a time",
                     size
                 );
@@ -1420,7 +1420,7 @@ mod tests {
                 assert_eq!(decoder.feed(&bytes[taken..]), 0);
                 assert_eq!(decoder.process(&mut io::sink()).unwrap(), Step::End);
                 assert!(
-                    decoder.splitter.record.capacity() <= MAX_RECORD_TEXT,
+                    decoder.splitter.record.capacity() <= MAX_RECORD_TEXT_SIZE,
                     "{} at a time",
                     size
                 );
