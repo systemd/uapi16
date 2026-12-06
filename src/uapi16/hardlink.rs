@@ -10,33 +10,68 @@
 //! number of its pages and no more, however large the tree is.
 //!
 //! The table is made of pages of 4 KiB, each with room for a fixed number
-//! of groups. A group goes into the page its key hashes to, and into the
+//! of groups. A group goes into the page its key belongs into, and into the
 //! next page that has room if that one is full, which is then marked as
 //! having overflowed. A lookup goes on to the next page only from a page
 //! with that mark. Nothing is ever removed, so there is nothing to mark as
-//! removed. Once three quarters of the room are taken the table doubles:
-//! its pages are read one after the other and every group is placed again
-//! in a table of twice the pages. The old pages are only read for that, so
-//! a doubling that fails keeps them, and the table is as it was before it
-//! began. On disk the pages go through a small cache, each page in the one
-//! place of the cache its number gives it. The number of places is prime,
-//! so the two pages a page splits into when the table doubles never push
-//! each other out.
+//! removed. The last page passes groups on to pages behind it, which no key
+//! belongs into yet, and not back to the first one. So a group is always in
+//! the page its key belongs into or in one behind it.
 //!
-//! A table on disk doubles into a second scratch file, and gives the file
-//! of the old pages back once it has. A doubling that fails gives back the
-//! second file instead, and a move to disk that fails both of its files. A
-//! scratch file that is given back is not closed: it is emptied and stays
-//! open for as long as trees are walked for the manifest, see
-//! [`OwnFiles`](crate::sys::OwnFiles). Otherwise a walk of the directory
-//! the scratch files are in could come to what a file system still shows of
-//! a file that was just closed. The scratch space hands such a file out
-//! again before it makes a new one, see
-//! [`Scratch::hand_out`](crate::scratch::Scratch::hand_out). So a table on
-//! disk takes turns between two files for its pages, however often it doubles,
-//! and has one descriptor more than it uses, for the file that is empty.
-//! Where something else was handed that file meanwhile, as the sort can
-//! be, the next doubling makes one more.
+//! The table grows a page at a time, by linear hashing. Its level is a
+//! number of pages, a power of two. A key belongs into the page that the
+//! hash of the key gives modulo twice the level, or modulo the level where
+//! the first is a page that is not split yet. Once one more group would
+//! take three quarters of the room of the level, a round begins, which
+//! splits the pages of the level one after the other. A page is split into
+//! itself and the page that is as far behind it as the level, and each of
+//! its groups goes to the one of the two its hash gives modulo twice the
+//! level. That page is new, or one of the pages behind the last one that
+//! groups were passed on to. Once all of them are split, the level is twice
+//! what it was and the round is over. Every group that comes while a round
+//! goes on splits two pages before it goes in. So a round is over after
+//! half as many groups as the level has pages, and no group waits for more
+//! than two splits. The pages that are not split yet stay a little over
+//! three quarters full at most, which keeps the runs of full pages short.
+//!
+//! A split takes every group out of the page it splits and out of the
+//! pages behind it that groups pass, up to the first page from it on
+//! without a mark, and places them all again. The pages before it stay as
+//! they are. The split changes the page of no key but some of those whose
+//! page is the one it splits, and a group only ever goes forward from its
+//! page, so the groups before that page are those that would be there
+//! without the split, and so are their marks. A group of a page before it
+//! that went on into the pages taken out goes back into them, since the
+//! pages it passes are as full as they were. So every mark stays as it
+//! would be in a table built from scratch: a page is marked only where a
+//! group passes it, and only a full page is.
+//!
+//! Lookups and tokens work between any two splits, so a round that goes on
+//! when no more names come is never finished. A split, and a group that
+//! goes past the page its key belongs into, change several pages at once.
+//! They read every page they change first, then write the pages that are
+//! new to the scratch file, and only then change the others, which can't
+//! fail. So one that fails leaves the table as it was, and the splits before
+//! it stay. A page behind the pages the scratch file holds is empty, and is
+//! never read.
+//!
+//! On disk the pages go through a small cache, each page in the one place of
+//! the cache its number gives it. The number of places is prime, so the two
+//! pages of a split, which are a power of two apart, never push each other
+//! out. A page that a change of several pages changed, and whose place holds
+//! another page that changed, waits beside the cache until the next such
+//! change writes it out.
+//!
+//! A table on disk keeps its pages in one scratch file, which grows by the
+//! pages that splits add and is never copied, and the first names of its
+//! groups in another. A move to disk that fails gives both back. A scratch
+//! file that is given back is not closed: it is emptied and stays open for
+//! as long as trees are walked for the manifest, see
+//! [`OwnFiles`](crate::sys::OwnFiles). Otherwise a walk of the directory the
+//! scratch files are in could come to what a file system still shows of a
+//! file that was just closed. The scratch space hands such a file out again
+//! before it makes a new one, see
+//! [`Scratch::hand_out`](crate::scratch::Scratch::hand_out).
 //!
 //! A group is kept until the manifest is complete, also once as many of
 //! its names came as its inode has. That costs room: the scratch file
@@ -48,6 +83,7 @@
 //! one token.
 
 use std::collections::hash_map::RandomState;
+use std::collections::BTreeMap;
 use std::hash::BuildHasher;
 use std::io;
 use std::mem;
@@ -91,21 +127,27 @@ const TOKEN_AT: usize = KEY_SIZE;
 const NO_TOKEN: u64 = 0;
 
 /// How large the table and the first names of its groups get, with the
-/// pages a doubling needs for a while, before they move to scratch files.
+/// pages a round adds, before they move to scratch files.
 const MEMORY_LIMIT: usize = 8 * 1024 * 1024;
-/// How many pages the table starts with.
+/// How many pages the table starts with: a power of two.
 const FIRST_PAGES: u64 = 16;
 /// How many pages of a table on disk are kept in memory: a prime.
 const CACHED_PAGES: usize = 251;
-/// How many pages are read at a time when a table on disk doubles.
-const CHUNK_PAGES: usize = 256;
+/// How many pages every group that comes while a round goes on splits
+/// before it goes in.
+const PACE: u64 = 2;
+/// How many pages a split, or a group that goes past the page its key
+/// belongs into, reads and changes at most. With keys whose hashes are
+/// random they take a few, and more than a dozen is rare.
+const MOST_CHANGED_PAGES: usize = 64;
 /// How many bytes of names are gathered before they are written out.
 const NAMES_BUFFER_SIZE: usize = 64 * 1024;
 /// What a page costs that the table reads from its scratch file or writes
-/// to it to hand out a token, in bytes of the budget of whoever asks for
-/// the token: as many as the page has. So a step that asks a table on disk
-/// for tokens reads and writes about what its budget says, as a step does
-/// that asks for none.
+/// to it, in bytes of a budget: as many as the page has. A token costs
+/// whoever asks for it the pages it takes, and a split costs the pages it
+/// takes and a page at least. So a step that asks a table on disk for
+/// tokens reads and writes about what its budget says, as a step does that
+/// asks for none.
 const PAGE_COST: u64 = PAGE_SIZE as u64;
 
 /// An error for a scratch file that does not hold what was written to it.
@@ -114,6 +156,12 @@ fn damaged() -> io::Error {
         io::ErrorKind::InvalidData,
         "a scratch file of the hard links was changed",
     )
+}
+
+/// An error for a run of full pages that is longer than one change of the
+/// table can take, which keys whose hashes are random do not make.
+fn too_full() -> io::Error {
+    io::Error::other("the table of hard links has too many full pages in a row")
 }
 
 /// Writes the parts of a group one behind the other.
@@ -653,47 +701,86 @@ impl Page {
         // A page has room for fewer groups than two bytes count.
         page[0..2].copy_from_slice(&(count as u16 + 1).to_le_bytes());
     }
+
+    /// Empties the page `page`: it holds no group and has no mark.
+    fn clear(page: &mut [u8]) {
+        page.fill(0);
+    }
 }
 
-/// The pages of a table in a scratch file, with those of them that memory
-/// holds. A page that is asked for takes the place its number gives it, and
-/// the page that was there is written out first if it changed.
+/// Faults that tests make in the reads and writes of the scratch files of
+/// a table: every read and write of a thread is counted, and the one a test
+/// picks fails, once. A write that fails writes the first half of what it
+/// was to write before it fails, as a write that is cut short does.
+#[cfg(test)]
+mod faults {
+    use std::cell::Cell;
+    use std::io;
+
+    use crate::sys::ScratchFile;
+
+    thread_local! {
+        /// How many reads and writes the thread made.
+        static MADE: Cell<u64> = const { Cell::new(0) };
+        /// Which read or write fails, by the count it has, and the errno it
+        /// fails with.
+        static FAILING: Cell<Option<(u64, i32)>> = const { Cell::new(None) };
+    }
+
+    /// How many reads and writes the thread made.
+    pub(super) fn made() -> u64 {
+        MADE.get()
+    }
+
+    /// Makes the read or write that is `ahead` of those the thread made,
+    /// 1 for the next one, fail with `errno`. With `ahead` 0 none fails.
+    pub(super) fn fail(ahead: u64, errno: i32) {
+        FAILING.set((ahead > 0).then(|| (MADE.get() + ahead, errno)));
+    }
+
+    /// Counts a read or a write that is about to be made, and fails if it
+    /// is the one that fails.
+    pub(super) fn reached() -> io::Result<()> {
+        let made = MADE.get() + 1;
+        MADE.set(made);
+        match FAILING.get() {
+            Some((failing, errno)) if failing == made => {
+                FAILING.set(None);
+                Err(io::Error::from_raw_os_error(errno))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// [`reached`] for a write of `data` at `offset` in `file`. Where it
+    /// fails, half of `data` was written.
+    pub(super) fn reached_writing(file: &ScratchFile, data: &[u8], offset: u64) -> io::Result<()> {
+        reached().inspect_err(|_| {
+            let _ = file.write_all_at(&data[..data.len() / 2], offset);
+        })
+    }
+}
+
+/// The scratch file the pages of a table on disk are in, which is read and
+/// written a page at a time. It holds a number of pages, and a page behind
+/// them is empty and is never read. So a page can be written there before
+/// it counts, and one that was written there but never counted is as good
+/// as not there.
 #[derive(Debug)]
-struct DiskPages {
+struct PageFile {
     file: ScratchFile,
-    /// How many pages the file has.
-    pages: u64,
-    /// The pages memory holds, one after the other.
-    cache: Vec<u8>,
-    /// The number of the page in each place, [`DiskPages::NONE`] for
-    /// none.
-    numbers: Vec<u64>,
-    /// Whether the page in each place changed since it was read.
-    changed: Vec<bool>,
+    /// How many pages the file holds.
+    held: u64,
     /// How many pages were read from the file and written to it.
     transfers: u64,
 }
 
-impl DiskPages {
-    /// The number of no page.
-    const NONE: u64 = u64::MAX;
-
-    /// The table of `pages` pages in `file`, with `cached` of them in
-    /// memory at a time.
-    fn new(file: ScratchFile, pages: u64, cached: usize) -> DiskPages {
-        DiskPages::with_cache(file, pages, vec![0; cached * PAGE_SIZE])
-    }
-
-    /// The table of `pages` pages in `file`, with as many of them in
-    /// memory at a time as `cache` has room for, which holds none yet.
-    fn with_cache(file: ScratchFile, pages: u64, cache: Vec<u8>) -> DiskPages {
-        let cached = cache.len() / PAGE_SIZE;
-        DiskPages {
+impl PageFile {
+    /// The file `file`, which holds no page yet.
+    fn new(file: ScratchFile) -> PageFile {
+        PageFile {
             file,
-            pages,
-            cache,
-            numbers: vec![DiskPages::NONE; cached],
-            changed: vec![false; cached],
+            held: 0,
             transfers: 0,
         }
     }
@@ -703,47 +790,182 @@ impl DiskPages {
         number * PAGE_SIZE as u64
     }
 
+    /// How many pages the file holds.
+    fn held(&self) -> u64 {
+        self.held
+    }
+
+    /// Reads the page `number`, which the file holds, into `page`.
+    fn read(&mut self, number: u64, page: &mut [u8]) -> io::Result<()> {
+        #[cfg(test)]
+        faults::reached()?;
+        self.file.read_exact_at(page, PageFile::offset(number))?;
+        self.transfers += 1;
+        Ok(())
+    }
+
+    /// Writes `page` as the page `number`, one the file holds or one behind
+    /// them, which it holds once [`PageFile::hold`] says so.
+    fn write(&mut self, number: u64, page: &[u8]) -> io::Result<()> {
+        #[cfg(test)]
+        faults::reached_writing(&self.file, page, PageFile::offset(number))?;
+        self.file.write_all_at(page, PageFile::offset(number))?;
+        self.transfers += 1;
+        Ok(())
+    }
+
+    /// The file holds `count` pages from now on, or as many as it held if
+    /// those are more. The pages behind those it held were written.
+    fn hold(&mut self, count: u64) {
+        self.held = self.held.max(count);
+    }
+}
+
+/// The pages of a table on disk, in their scratch file, with those of them
+/// that memory holds. A page that is asked for takes the place in the cache
+/// its number gives it, and the page that was there is written out first if
+/// it changed. A page that a change of several pages changed, and whose
+/// place holds another page that changed, waits beside the cache instead
+/// until the next such change writes it out.
+#[derive(Debug)]
+struct DiskPages {
+    file: PageFile,
+    /// The pages memory holds, one after the other.
+    cache: Vec<u8>,
+    /// The number of the page in each place, [`DiskPages::NONE`] for
+    /// none.
+    numbers: Vec<u64>,
+    /// Whether the page in each place changed since it was read.
+    changed: Vec<bool>,
+    /// The pages that changed and wait beside the cache, with their
+    /// numbers.
+    waiting: Vec<(u64, Vec<u8>)>,
+}
+
+impl DiskPages {
+    /// The number of no page.
+    const NONE: u64 = u64::MAX;
+
+    /// The pages in `file`, with `cached` of them in memory at a time.
+    fn new(file: PageFile, cached: usize) -> DiskPages {
+        DiskPages {
+            file,
+            cache: vec![0; cached * PAGE_SIZE],
+            numbers: vec![DiskPages::NONE; cached],
+            changed: vec![false; cached],
+            waiting: Vec::new(),
+        }
+    }
+
+    /// The place the page `number` takes in the cache.
+    fn place_of(&self, number: u64) -> usize {
+        // The remainder is less than the number of places.
+        (number % self.numbers.len() as u64) as usize
+    }
+
+    /// Where the page `number` waits beside the cache, if it does.
+    fn waiting_at(&self, number: u64) -> Option<usize> {
+        self.waiting.iter().position(|(waiting, _)| *waiting == number)
+    }
+
     /// Writes the page in the place `place` out, if it changed.
     fn write_out(&mut self, place: usize) -> io::Result<()> {
         if self.changed[place] {
             let page = &self.cache[place * PAGE_SIZE..(place + 1) * PAGE_SIZE];
-            self.file.write_all_at(page, DiskPages::offset(self.numbers[place]))?;
+            self.file.write(self.numbers[place], page)?;
             self.changed[place] = false;
-            self.transfers += 1;
         }
         Ok(())
     }
 
-    /// Writes every page that changed out.
+    /// Writes the pages out that wait beside the cache.
+    fn write_waiting(&mut self) -> io::Result<()> {
+        while let Some((number, page)) = self.waiting.last() {
+            self.file.write(*number, page)?;
+            self.waiting.pop();
+        }
+        Ok(())
+    }
+
+    /// Writes every page that changed out: those that wait beside the
+    /// cache, and those in it. The tests do, before they change the file.
+    #[cfg(test)]
     fn flush(&mut self) -> io::Result<()> {
+        self.write_waiting()?;
         (0..self.numbers.len()).try_for_each(|place| self.write_out(place))
     }
 
-    /// Hands the memory the pages are kept in over, to the table this one
-    /// doubles into, once every page that changed was written out: memory
-    /// holds none of these pages from then on, and the memory comes back
-    /// where the doubling fails, see [`Store::take_back_cache`].
-    fn lend_cache(&mut self) -> io::Result<Vec<u8>> {
-        self.flush()?;
-        self.numbers.fill(DiskPages::NONE);
-        Ok(mem::take(&mut self.cache))
-    }
-
-    /// The place of the page `number` in memory, read from the file if it
-    /// is not there.
+    /// The place of the page `number`, which the file holds and which does
+    /// not wait beside the cache, read from the file if memory does not
+    /// hold it.
     fn load(&mut self, number: u64) -> io::Result<usize> {
-        // The remainder is less than the number of places.
-        let place = (number % self.numbers.len() as u64) as usize;
+        if number >= self.file.held() {
+            return Err(damaged());
+        }
+        let place = self.place_of(number);
         if self.numbers[place] != number {
             self.write_out(place)?;
             // The place holds no page until the read went through.
             self.numbers[place] = DiskPages::NONE;
             let page = &mut self.cache[place * PAGE_SIZE..(place + 1) * PAGE_SIZE];
-            self.file.read_exact_at(page, DiskPages::offset(number))?;
+            self.file.read(number, page)?;
             self.numbers[place] = number;
-            self.transfers += 1;
         }
         Ok(place)
+    }
+
+    /// The page `number`, which the file holds, to look at.
+    fn page(&mut self, number: u64) -> io::Result<&[u8]> {
+        if let Some(index) = self.waiting_at(number) {
+            return Ok(&self.waiting[index].1);
+        }
+        let place = self.load(number)?;
+        Ok(&self.cache[place * PAGE_SIZE..(place + 1) * PAGE_SIZE])
+    }
+
+    /// The page `number`, which the file holds, to change.
+    fn page_mut(&mut self, number: u64) -> io::Result<&mut [u8]> {
+        if let Some(index) = self.waiting_at(number) {
+            return Ok(&mut self.waiting[index].1);
+        }
+        let place = self.load(number)?;
+        self.changed[place] = true;
+        Ok(&mut self.cache[place * PAGE_SIZE..(place + 1) * PAGE_SIZE])
+    }
+
+    /// Copies the page `number` as it is into `page`, without taking it
+    /// into the cache: one behind the pages the file holds is empty.
+    fn copy(&mut self, number: u64, page: &mut [u8]) -> io::Result<()> {
+        if let Some(index) = self.waiting_at(number) {
+            page.copy_from_slice(&self.waiting[index].1);
+        } else if number >= self.file.held() {
+            Page::clear(page);
+        } else if self.numbers[self.place_of(number)] == number {
+            let place = self.place_of(number);
+            page.copy_from_slice(&self.cache[place * PAGE_SIZE..(place + 1) * PAGE_SIZE]);
+        } else {
+            self.file.read(number, page)?;
+        }
+        Ok(())
+    }
+
+    /// Puts `page` in as the page `number`, which the file holds and which
+    /// changed, where that writes nothing: into its place in the cache,
+    /// where that holds it or a page that did not change, and beside the
+    /// cache otherwise.
+    fn put(&mut self, number: u64, page: Vec<u8>) {
+        if let Some(index) = self.waiting_at(number) {
+            self.waiting[index].1 = page;
+            return;
+        }
+        let place = self.place_of(number);
+        if self.numbers[place] == number || !self.changed[place] {
+            self.cache[place * PAGE_SIZE..(place + 1) * PAGE_SIZE].copy_from_slice(&page);
+            self.numbers[place] = number;
+            self.changed[place] = true;
+        } else {
+            self.waiting.push((number, page));
+        }
     }
 }
 
@@ -757,22 +979,11 @@ enum Store {
 }
 
 impl Store {
-    /// Takes back the memory this table lent to the pages it doubled into,
-    /// `doubled`, which are given up: the doubling did not finish. Their
-    /// scratch file goes back to `scratch`. A table in memory lent nothing
-    /// and doubled into no file.
-    fn take_back_cache(&mut self, doubled: Store, scratch: &mut Scratch) {
-        if let (Store::Disk(pages), Store::Disk(doubled)) = (self, doubled) {
-            pages.cache = doubled.cache;
-            scratch.take_back(doubled.file);
-        }
-    }
-
     /// Gives the pages up: their scratch file goes back to `scratch`, if
     /// they are in one.
     fn give_back(self, scratch: &mut Scratch) {
         if let Store::Disk(pages) = self {
-            scratch.take_back(pages.file);
+            scratch.take_back(pages.file.file);
         }
     }
 
@@ -781,15 +992,15 @@ impl Store {
     fn transfers(&self) -> u64 {
         match self {
             Store::Memory(_) => 0,
-            Store::Disk(disk) => disk.transfers,
+            Store::Disk(disk) => disk.file.transfers,
         }
     }
 
-    /// How many pages there are: none, or a power of two.
+    /// How many pages there are.
     fn pages(&self) -> u64 {
         match self {
             Store::Memory(pages) => (pages.len() / PAGE_SIZE) as u64,
-            Store::Disk(disk) => disk.pages,
+            Store::Disk(disk) => disk.file.held(),
         }
     }
 
@@ -800,10 +1011,7 @@ impl Store {
                 let at = usize::try_from(number).map_err(|_| damaged())? * PAGE_SIZE;
                 pages.get(at..at + PAGE_SIZE).ok_or_else(damaged)
             }
-            Store::Disk(disk) => {
-                let place = disk.load(number)?;
-                Ok(&disk.cache[place * PAGE_SIZE..(place + 1) * PAGE_SIZE])
-            }
+            Store::Disk(disk) => disk.page(number),
         }
     }
 
@@ -814,33 +1022,152 @@ impl Store {
                 let at = usize::try_from(number).map_err(|_| damaged())? * PAGE_SIZE;
                 pages.get_mut(at..at + PAGE_SIZE).ok_or_else(damaged)
             }
-            Store::Disk(disk) => {
-                let place = disk.load(number)?;
-                disk.changed[place] = true;
-                Ok(&mut disk.cache[place * PAGE_SIZE..(place + 1) * PAGE_SIZE])
+            Store::Disk(disk) => disk.page_mut(number),
+        }
+    }
+
+    /// Copies the page `number` as it is into `page`, without changing what
+    /// memory holds of the pages: one behind all the pages is empty.
+    fn copy(&mut self, number: u64, page: &mut [u8]) -> io::Result<()> {
+        if number >= self.pages() {
+            Page::clear(page);
+            return Ok(());
+        }
+        match self {
+            Store::Memory(pages) => {
+                let at = usize::try_from(number).map_err(|_| damaged())? * PAGE_SIZE;
+                page.copy_from_slice(pages.get(at..at + PAGE_SIZE).ok_or_else(damaged)?);
+                Ok(())
+            }
+            Store::Disk(disk) => disk.copy(number, page),
+        }
+    }
+
+    /// Writes the pages out that a change of several pages before left
+    /// waiting beside the cache.
+    fn write_waiting(&mut self) -> io::Result<()> {
+        match self {
+            Store::Memory(_) => Ok(()),
+            Store::Disk(disk) => disk.write_waiting(),
+        }
+    }
+
+    /// Makes room in memory for `count` more pages behind all the others,
+    /// if they are in memory, at once and not a page at a time.
+    fn reserve(&mut self, count: u64) {
+        if let Store::Memory(pages) = self {
+            let more = usize::try_from(count).unwrap_or(usize::MAX).saturating_mul(PAGE_SIZE);
+            if pages.capacity() - pages.len() < more {
+                pages.reserve_exact(more);
             }
         }
     }
 
-    /// Puts the group `slot` into the page `home`, or into the next page
-    /// behind it that has room.
-    fn place(&mut self, home: u64, slot: &[u8]) -> io::Result<()> {
+    /// Takes the pages that `changes` changed. The pages behind all the
+    /// others come first, which on disk are written to the scratch file
+    /// and count only once all of them are there. The others change in
+    /// memory, in the cache or beside it, which can't fail. So where this
+    /// fails, no page changed.
+    fn take(&mut self, changes: Changes) -> io::Result<()> {
         let pages = self.pages();
+        let (new, old): (Vec<_>, Vec<_>) = changes
+            .pages
+            .into_iter()
+            .filter(|(_, (_, changed))| *changed)
+            .map(|(number, (page, _))| (number, page))
+            .partition(|(number, _)| *number >= pages);
+        // The new pages follow the others, without a gap: a group goes
+        // from one page to the next.
+        if !new
+            .iter()
+            .map(|(number, _)| *number)
+            .eq(pages..pages + new.len() as u64)
+        {
+            return Err(damaged());
+        }
+        match self {
+            Store::Memory(table) => {
+                let mut places = Vec::with_capacity(old.len());
+                for (number, _) in &old {
+                    places.push(usize::try_from(*number).map_err(|_| damaged())? * PAGE_SIZE);
+                }
+                let more = new.len() * PAGE_SIZE;
+                if table.capacity() - table.len() < more {
+                    table.reserve_exact(more);
+                }
+                for (at, (_, page)) in places.into_iter().zip(&old) {
+                    table[at..at + PAGE_SIZE].copy_from_slice(page);
+                }
+                for (_, page) in &new {
+                    table.extend_from_slice(page);
+                }
+            }
+            Store::Disk(disk) => {
+                for (number, page) in &new {
+                    disk.file.write(*number, page)?;
+                }
+                disk.file.hold(pages + new.len() as u64);
+                for (number, page) in old {
+                    disk.put(number, page);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Pages that change together, in a split or where a group goes past the
+/// page its key belongs into: copies of the pages as they are, which change
+/// here and go back to the table all at once, see [`Store::take`]. Each
+/// page is copied the first time it is asked for.
+#[derive(Debug, Default)]
+struct Changes {
+    /// The pages by their numbers, each with whether it changed.
+    pages: BTreeMap<u64, (Vec<u8>, bool)>,
+}
+
+impl Changes {
+    /// The copy of the page `number` of `store`, and whether it changed.
+    fn copy_of(&mut self, store: &mut Store, number: u64) -> io::Result<&mut (Vec<u8>, bool)> {
+        if !self.pages.contains_key(&number) {
+            if self.pages.len() >= MOST_CHANGED_PAGES {
+                return Err(too_full());
+            }
+            let mut page = vec![0; PAGE_SIZE];
+            store.copy(number, &mut page)?;
+            self.pages.insert(number, (page, false));
+        }
+        self.pages.get_mut(&number).ok_or_else(damaged)
+    }
+
+    /// The page `number` of `store`, to look at.
+    fn page(&mut self, store: &mut Store, number: u64) -> io::Result<&[u8]> {
+        Ok(&self.copy_of(store, number)?.0)
+    }
+
+    /// The page `number` of `store`, to change.
+    fn page_mut(&mut self, store: &mut Store, number: u64) -> io::Result<&mut [u8]> {
+        let (page, changed) = self.copy_of(store, number)?;
+        *changed = true;
+        Ok(page)
+    }
+
+    /// Puts the group `slot` into the page `home` or into the next page
+    /// behind it that has room, marking the pages it passes, in the copies
+    /// of the pages of `store`.
+    fn place(&mut self, store: &mut Store, home: u64, slot: &[u8]) -> io::Result<()> {
         let mut number = home;
-        for _ in 0..pages {
-            let page = self.page(number)?;
-            let (count, overflowed) = Page::state(page)?;
+        loop {
+            let (count, overflowed) = Page::state(self.page(store, number)?)?;
             if count < SLOTS {
-                Page::push(self.page_mut(number)?, count, slot);
+                Page::push(self.page_mut(store, number)?, count, slot);
                 return Ok(());
             }
             if !overflowed {
-                Page::set_overflowed(self.page_mut(number)?);
+                Page::set_overflowed(self.page_mut(store, number)?);
             }
-            number = (number + 1) % pages;
+            number += 1;
         }
-        // A table doubles long before every page is full.
-        Err(damaged())
     }
 }
 
@@ -883,7 +1210,7 @@ impl Names {
             }
             Names::Disk { file, written, pending } => {
                 if pending.len() + bytes.len() > NAMES_BUFFER_SIZE {
-                    file.write_all_at(pending, *written)?;
+                    Names::write(file, pending, *written)?;
                     *written += pending.len() as u64;
                     pending.clear();
                 }
@@ -918,7 +1245,7 @@ impl Names {
                             .ok_or_else(damaged)?,
                     );
                 }
-                None => file.read_exact_at(&mut bytes, at.offset)?,
+                None => Names::read(file, &mut bytes, at.offset)?,
             },
         }
         let name = String::from_utf8(bytes).map_err(|_| damaged())?;
@@ -927,6 +1254,42 @@ impl Names {
             return Ok(NameBuf::default());
         }
         NameBuf::new(name).map_err(|_| damaged())
+    }
+
+    /// Takes back the name that was added last, at `at`, whose group did
+    /// not go in.
+    fn forget(&mut self, at: NameAt) {
+        match self {
+            Names::Memory(names) => {
+                if let Ok(start) = usize::try_from(at.offset) {
+                    names.truncate(start);
+                }
+            }
+            Names::Disk { written, pending, .. } => {
+                if let Some(start) = at
+                    .offset
+                    .checked_sub(*written)
+                    .and_then(|start| usize::try_from(start).ok())
+                {
+                    pending.truncate(start);
+                }
+            }
+        }
+    }
+
+    /// Writes `bytes` at `offset` in the scratch file of the names, `file`.
+    fn write(file: &ScratchFile, bytes: &[u8], offset: u64) -> io::Result<()> {
+        #[cfg(test)]
+        faults::reached_writing(file, bytes, offset)?;
+        file.write_all_at(bytes, offset)
+    }
+
+    /// Fills `bytes` from `offset` in the scratch file of the names,
+    /// `file`.
+    fn read(file: &ScratchFile, bytes: &mut [u8], offset: u64) -> io::Result<()> {
+        #[cfg(test)]
+        faults::reached()?;
+        file.read_exact_at(bytes, offset)
     }
 }
 
@@ -939,13 +1302,10 @@ enum Growth {
     /// scratch files as they are: so many bytes of the pages, and then of
     /// the names, are there.
     Moving {
-        pages: ScratchFile,
+        pages: PageFile,
         names: ScratchFile,
         written: usize,
     },
-    /// The groups of the pages it had are placed in twice the pages: those
-    /// of so many of the old pages are.
-    Doubling { old: Store, placed: u64 },
 }
 
 /// What it comes to that a name of a group was noted.
@@ -988,8 +1348,11 @@ impl Noted {
 /// it is on disk.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TableLimits {
-    /// How many bytes the pages and the names take in memory at most,
-    /// while a table doubles as well.
+    /// About how many bytes the pages and the names take in memory, while a
+    /// round goes on as well. A change of several pages holds copies of up
+    /// to 64 pages on top, and a page that groups are passed on to behind
+    /// the others can make the pages move in memory once, old and new side
+    /// by side for a moment.
     pub(crate) memory: usize,
     /// How many pages the table starts with, a power of two.
     pub(crate) first_pages: u64,
@@ -1003,6 +1366,14 @@ pub(crate) struct TableLimits {
 pub(crate) struct HardlinkTable {
     store: Store,
     names: Names,
+    /// The level, a power of two once the table has pages, see the
+    /// documentation of this module.
+    level: u64,
+    /// How many pages of the level the round that goes on split.
+    split: u64,
+    /// How many groups the table held when the round that goes on began
+    /// with its first split, if one does.
+    round: Option<u64>,
     /// How many groups the table holds.
     groups: u64,
     /// How many groups have a token.
@@ -1011,8 +1382,6 @@ pub(crate) struct HardlinkTable {
     /// written to it to hand out tokens.
     token_transfers: u64,
     growth: Growth,
-    /// What the pages of a table on disk are read into when it doubles.
-    chunk: Vec<u8>,
     /// What hashes the keys. Its keys are random, so that a tree cannot
     /// pick inode numbers that all go to one page.
     hasher: RandomState,
@@ -1034,44 +1403,96 @@ impl HardlinkTable {
         HardlinkTable {
             store: Store::Memory(Vec::new()),
             names: Names::Memory(Vec::new()),
+            level: 0,
+            split: 0,
+            round: None,
             groups: 0,
             tokens: 0,
             token_transfers: 0,
             growth: Growth::None,
-            chunk: Vec::new(),
             hasher: RandomState::new(),
             limits,
         }
     }
 
-    /// The page the key `key` belongs into, in a table of `pages` pages
-    /// whose keys `hasher` hashes.
-    fn home(hasher: &RandomState, key: &[u8], pages: u64) -> u64 {
-        hasher.hash_one(key) % pages
+    /// The page the key `key` belongs into, in a table whose keys `hasher`
+    /// hashes, at the level `level` with `split` of its pages split.
+    fn address(hasher: &RandomState, key: &[u8], level: u64, split: u64) -> u64 {
+        let wide = hasher.hash_one(key) & (2 * level - 1);
+        if wide < level + split {
+            wide
+        } else {
+            wide - level
+        }
     }
 
-    /// Whether one more group takes the table over three quarters of its
-    /// room.
+    /// The page the key `key` belongs into.
+    fn home(&self, key: &[u8]) -> u64 {
+        HardlinkTable::address(&self.hasher, key, self.level, self.split)
+    }
+
+    /// Whether one more group takes the table over three quarters of the
+    /// room of its level.
     fn is_full(&self) -> bool {
-        (self.groups + 1) * 4 > self.store.pages() * SLOTS as u64 * 3
+        (self.groups + 1) * 4 > self.level * SLOTS as u64 * 3
+    }
+
+    /// How many pages of the level are split before the table takes
+    /// another group: in a round [`PACE`] for every group the round took
+    /// and for the next one, but no more than the level has. Outside a
+    /// round none, but where one more group takes the table over three
+    /// quarters of its room: then a round begins with the next split.
+    fn splits_due(&self) -> u64 {
+        let began = match self.round {
+            Some(began) => began,
+            None if self.is_full() => self.groups,
+            None => return 0,
+        };
+        (PACE * (self.groups + 1 - began)).min(self.level)
+    }
+
+    /// Whether the table, which is in memory, moves to disk before it takes
+    /// another group: its pages and the first names of its groups, with
+    /// room for one more name, would take more memory than its limit. While
+    /// a round goes on memory holds the pages of the level and twice as
+    /// many as well for a while, as it makes room for those the round adds.
+    fn must_move(&self) -> bool {
+        let Store::Memory(pages) = &self.store else {
+            return false;
+        };
+        let in_pages = if self.round.is_some() || self.is_full() {
+            usize::try_from(self.level)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(3 * PAGE_SIZE)
+        } else {
+            pages.len()
+        };
+        let needed = self
+            .names
+            .in_memory()
+            .saturating_add(Name::MAX_LEN)
+            .saturating_add(in_pages);
+        !pages.is_empty() && needed > self.limits.memory
     }
 
     /// Does a part of what is to do before the table takes another group,
-    /// and returns whether it is done: the table has room, and what does
-    /// not fit into memory is on disk. `budget` is about how many bytes are
-    /// read and written for it now. A doubling of a table on disk that
-    /// begins writes out the pages memory holds of it first, whatever the
-    /// budget, which are a megabyte at most. The scratch files it takes
-    /// come from `scratch`, and those it is done with go back to it.
+    /// and returns whether it is done: the pages that are due are split,
+    /// see the documentation of this module, and what does not fit into
+    /// memory is on disk. `budget` is about how many bytes are read and
+    /// written for it now. A split costs a page of it at least, and once it
+    /// began it goes on beyond the budget until it is done. The scratch
+    /// files of a move to disk come from `scratch`, and go back to it where
+    /// the move fails.
     ///
     /// A caller that works in steps calls this until it returns true
     /// before it notes a name. [`HardlinkTable::note`] does all that is
     /// left of it at once.
     ///
     /// Where a scratch file cannot be made, read or written this fails, and
-    /// the table is as it was. That holds for a doubling that fails half
-    /// way, as on a disk that is full: it keeps the pages it had, and the
-    /// next call begins it again.
+    /// the table is as it was before the split that failed. The splits
+    /// before it stay, and the next call tries that split again. A move to
+    /// disk that fails is given up, the table is in memory as it was, and
+    /// the next call begins the move again.
     pub(crate) fn make_room(&mut self, scratch: &mut Scratch, budget: u64) -> io::Result<bool> {
         // A table without groups takes no room before the first one comes,
         // which a tree without hard links never has.
@@ -1081,14 +1502,15 @@ impl HardlinkTable {
         self.grow(scratch, budget)
     }
 
-    /// Does a part of what [`HardlinkTable::make_room`] began and did not
-    /// finish, and returns whether it is done. `budget` is about how many
-    /// bytes are read and written for it now. A scratch file it is done
-    /// with goes back to `scratch`.
+    /// Does a part of a move to disk that [`HardlinkTable::make_room`]
+    /// began and did not finish, and returns whether it is done. `budget`
+    /// is about how many bytes are written for it now. A move that fails
+    /// gives its scratch files back to `scratch`.
     ///
-    /// Unlike [`HardlinkTable::make_room`] this begins nothing. It is what
-    /// is left to do once no more names come and the groups get their
-    /// tokens. [`HardlinkTable::token`] does all that is left of it at
+    /// A round of splits needs no finishing: the table finds every group
+    /// between any two splits. So this is all that is left to do once no
+    /// more names come and the groups get their tokens, and it begins
+    /// nothing. [`HardlinkTable::token`] does all that is left of it at
     /// once.
     pub(crate) fn settle(&mut self, scratch: &mut Scratch, budget: u64) -> io::Result<bool> {
         let mut left = budget;
@@ -1104,188 +1526,183 @@ impl HardlinkTable {
             if !self.advance(scratch, &mut left)? {
                 return Ok(false);
             }
-            if !self.begin(scratch)? {
+            if self.store.pages() == 0 {
+                // The first group: the first pages.
+                let size = usize::try_from(self.limits.first_pages).map_err(|_| damaged())? * PAGE_SIZE;
+                self.store = Store::Memory(vec![0; size]);
+                self.level = self.limits.first_pages;
+            }
+            if self.must_move() {
+                self.begin_move(scratch)?;
+                continue;
+            }
+            if self.split >= self.splits_due() {
                 return Ok(true);
             }
+            if left == 0 {
+                return Ok(false);
+            }
+            left = left.saturating_sub(self.split_once()?);
         }
     }
 
-    /// Begins what is to do before the table takes another group, and
-    /// returns whether there was something: a table that does not fit into
-    /// memory any more moves to disk, and one that is full doubles.
-    fn begin(&mut self, scratch: &mut Scratch) -> io::Result<bool> {
-        if self.store.pages() == 0 {
-            // The first group: the first pages.
-            let size = usize::try_from(self.limits.first_pages).map_err(|_| damaged())? * PAGE_SIZE;
-            self.store = Store::Memory(vec![0; size]);
-        }
-        let full = self.is_full();
-        // In memory there has to be room for one more name, and while the
-        // table doubles for the pages it has and for twice as many new
-        // ones.
-        let in_pages = match &self.store {
-            Store::Memory(pages) => pages.len(),
-            Store::Disk(_) => 0,
+    /// Begins to move the table, which is in memory, to disk, into two
+    /// scratch files from `scratch`: one for its pages and one for the
+    /// first names of its groups.
+    fn begin_move(&mut self, scratch: &mut Scratch) -> io::Result<()> {
+        let pages = scratch.hand_out()?;
+        let names = match scratch.hand_out() {
+            Ok(names) => names,
+            Err(e) => {
+                // The first file goes back: the table took neither.
+                scratch.take_back(pages);
+                return Err(e);
+            }
         };
-        let needed = self.names.in_memory() + Name::MAX_LEN + if full { in_pages * 3 } else { in_pages };
-        if in_pages > 0 && needed > self.limits.memory {
-            let pages = scratch.hand_out()?;
-            let names = match scratch.hand_out() {
-                Ok(names) => names,
-                Err(e) => {
-                    // The first file goes back: the table took neither.
-                    scratch.take_back(pages);
-                    return Err(e);
-                }
-            };
-            self.growth = Growth::Moving {
-                pages,
-                names,
-                written: 0,
-            };
-        } else if full {
-            let doubled = match &mut self.store {
-                Store::Memory(old) => Store::Memory(vec![0; old.len() * 2]),
-                Store::Disk(old) => {
-                    // The pages are read from the file from here on, and
-                    // what held some of them holds those of the new table
-                    // while it doubles.
-                    let file = scratch.hand_out()?;
-                    let sized = file.set_len(DiskPages::offset(old.pages * 2));
-                    match sized.and_then(|()| old.lend_cache()) {
-                        Ok(cache) => Store::Disk(DiskPages::with_cache(file, old.pages * 2, cache)),
-                        Err(e) => {
-                            // The file goes back, and the table is as it
-                            // was: it doubles into none.
-                            scratch.take_back(file);
-                            return Err(e);
-                        }
-                    }
-                }
-            };
-            let old = mem::replace(&mut self.store, doubled);
-            self.growth = Growth::Doubling { old, placed: 0 };
-        } else {
-            return Ok(false);
-        }
-        Ok(true)
+        self.growth = Growth::Moving {
+            pages: PageFile::new(pages),
+            names,
+            written: 0,
+        };
+        Ok(())
     }
 
-    /// Goes on with what began until it is finished or `left` is used up,
-    /// and returns whether it is finished. `left` is how many bytes may
-    /// still be read and written. The scratch file of the pages a doubling
-    /// is done with goes back to `scratch`, and so do the files of a
-    /// doubling or of a move to disk that fails.
+    /// Goes on with a move to disk that began until it is finished or
+    /// `left` is used up, and returns whether it is finished. `left` is how
+    /// many bytes may still be written. The files of a move that fails go
+    /// back to `scratch`, and the table is in memory as it was.
     fn advance(&mut self, scratch: &mut Scratch, left: &mut u64) -> io::Result<bool> {
         loop {
-            match mem::replace(&mut self.growth, Growth::None) {
-                Growth::None => return Ok(true),
-                Growth::Moving { pages, names, written } => {
-                    let (Store::Memory(table), Names::Memory(first)) = (&self.store, &self.names) else {
-                        return Err(damaged());
-                    };
-                    if *left == 0 {
-                        self.growth = Growth::Moving { pages, names, written };
-                        return Ok(false);
-                    }
-                    // A page at least, as for a table that doubles.
-                    let most = usize::try_from(*left).unwrap_or(usize::MAX).max(PAGE_SIZE);
-                    let (moved, done) = match written.checked_sub(table.len()) {
-                        None => {
-                            let end = table.len().min(written.saturating_add(most));
-                            (pages.write_all_at(&table[written..end], written as u64), end)
-                        }
-                        Some(at) => {
-                            let end = first.len().min(at.saturating_add(most));
-                            (names.write_all_at(&first[at..end], at as u64), table.len() + end)
-                        }
-                    };
-                    if let Err(e) = moved {
-                        // The move is given up, and both of its files go
-                        // back: the table is in memory as it was.
-                        scratch.take_back(names);
-                        scratch.take_back(pages);
-                        return Err(e);
-                    }
-                    *left = left.saturating_sub((done - written) as u64);
-                    if done < table.len() + first.len() {
-                        self.growth = Growth::Moving {
-                            pages,
-                            names,
-                            written: done,
-                        };
-                        continue;
-                    }
-                    let count = (table.len() / PAGE_SIZE) as u64;
-                    let named = first.len() as u64;
-                    self.store = Store::Disk(DiskPages::new(pages, count, self.limits.cached_pages));
-                    self.names = Names::Disk {
-                        file: names,
-                        written: named,
-                        pending: Vec::with_capacity(NAMES_BUFFER_SIZE),
-                    };
-                }
-                Growth::Doubling { old, placed } => {
-                    if *left == 0 {
-                        self.growth = Growth::Doubling { old, placed };
-                        return Ok(false);
-                    }
-                    let now = (*left / PAGE_SIZE as u64)
-                        .clamp(1, CHUNK_PAGES as u64)
-                        .min(old.pages() - placed);
-                    if let Err(e) = self.place_again(&old, placed, now) {
-                        // Some of the groups are in the new pages, and the
-                        // old ones have them all. So the table goes back to
-                        // those, with the memory they lent the new ones,
-                        // whose scratch file goes back.
-                        let doubled = mem::replace(&mut self.store, old);
-                        self.store.take_back_cache(doubled, scratch);
-                        return Err(e);
-                    }
-                    *left = left.saturating_sub(now * PAGE_SIZE as u64);
-                    // Once every page is placed the old ones are given up:
-                    // their scratch file goes back, which empties it, and
-                    // the next doubling is handed it again, see the
-                    // documentation of this module.
-                    if placed + now < old.pages() {
-                        self.growth = Growth::Doubling {
-                            old,
-                            placed: placed + now,
-                        };
-                    } else {
-                        old.give_back(scratch);
-                    }
-                }
+            let Growth::Moving {
+                mut pages,
+                names,
+                written,
+            } = mem::replace(&mut self.growth, Growth::None)
+            else {
+                return Ok(true);
+            };
+            let (Store::Memory(table), Names::Memory(first)) = (&self.store, &self.names) else {
+                return Err(damaged());
+            };
+            if *left == 0 {
+                self.growth = Growth::Moving { pages, names, written };
+                return Ok(false);
             }
+            // A page at least, as for a split, and whole pages of the
+            // table.
+            let most = usize::try_from(*left).unwrap_or(usize::MAX).max(PAGE_SIZE);
+            let (moved, done) = match written.checked_sub(table.len()) {
+                None => {
+                    let end = table.len().min(written.saturating_add(most - most % PAGE_SIZE));
+                    let moved = (written..end)
+                        .step_by(PAGE_SIZE)
+                        .try_for_each(|at| pages.write((at / PAGE_SIZE) as u64, &table[at..at + PAGE_SIZE]));
+                    (moved, end)
+                }
+                Some(at) => {
+                    let end = first.len().min(at.saturating_add(most));
+                    (Names::write(&names, &first[at..end], at as u64), table.len() + end)
+                }
+            };
+            if let Err(e) = moved {
+                // The move is given up, and both of its files go back: the
+                // table is in memory as it was.
+                scratch.take_back(names);
+                scratch.take_back(pages.file);
+                return Err(e);
+            }
+            *left = left.saturating_sub((done - written) as u64);
+            if done < table.len() + first.len() {
+                self.growth = Growth::Moving {
+                    pages,
+                    names,
+                    written: done,
+                };
+                continue;
+            }
+            pages.hold((table.len() / PAGE_SIZE) as u64);
+            let named = first.len() as u64;
+            self.store = Store::Disk(DiskPages::new(pages, self.limits.cached_pages));
+            self.names = Names::Disk {
+                file: names,
+                written: named,
+                pending: Vec::with_capacity(NAMES_BUFFER_SIZE),
+            };
         }
     }
 
-    /// Places the groups of the pages `first` to `first + count` of `old`
-    /// in the table, which has twice the pages of `old`.
-    fn place_again(&mut self, old: &Store, first: u64, count: u64) -> io::Result<()> {
-        // At most CHUNK_PAGES pages are placed at a time.
-        let size = usize::try_from(count).map_err(|_| damaged())? * PAGE_SIZE;
-        let chunk = match old {
-            Store::Memory(pages) => {
-                let at = usize::try_from(first).map_err(|_| damaged())? * PAGE_SIZE;
-                pages.get(at..at + size).ok_or_else(damaged)?
-            }
-            Store::Disk(disk) => {
-                self.chunk.resize(CHUNK_PAGES * PAGE_SIZE, 0);
-                disk.file
-                    .read_exact_at(&mut self.chunk[..size], DiskPages::offset(first))?;
-                &self.chunk[..size]
-            }
-        };
-        let pages = self.store.pages();
-        for page in chunk.chunks_exact(PAGE_SIZE) {
-            for index in 0..Page::count(page)? {
-                let slot = Page::slot(page, index);
-                let home = HardlinkTable::home(&self.hasher, &slot[..KEY_SIZE], pages);
-                self.store.place(home, slot)?;
-            }
+    /// Splits the next page of the round that goes on, see the
+    /// documentation of this module, and returns what that read and wrote,
+    /// in bytes of a budget: a page at least. Where it fails the table is
+    /// as it was.
+    fn split_once(&mut self) -> io::Result<u64> {
+        let before = self.store.transfers();
+        // What a change before could not put into the cache goes out
+        // first, so that no more than one change waits.
+        self.store.write_waiting()?;
+        let split = self.split;
+        let mut changes = Changes::default();
+        // The page and the pages behind it that groups pass, up to the first
+        // page from it on without a mark. Those before it stay as they are,
+        // see the documentation of this module.
+        let mut last = split;
+        while Page::state(changes.page(&mut self.store, last)?)?.1 {
+            last += 1;
         }
-        Ok(())
+        // Every group of these pages comes out, in the order of the pages,
+        // and goes in again where its key belongs into once this page is
+        // split.
+        let mut taken = Vec::new();
+        for number in split..=last {
+            let page = changes.page_mut(&mut self.store, number)?;
+            for index in 0..Page::count(page)? {
+                taken.extend_from_slice(Page::slot(page, index));
+            }
+            Page::clear(page);
+        }
+        for slot in taken.chunks_exact(SLOT_SIZE) {
+            let home = HardlinkTable::address(&self.hasher, &slot[..KEY_SIZE], self.level, split + 1);
+            changes.place(&mut self.store, home, slot)?;
+        }
+        // The page the split adds is there, also where no group went into
+        // it.
+        let added = self.level + split;
+        if added >= self.store.pages() {
+            changes.page_mut(&mut self.store, added)?;
+        }
+        // Memory takes room for the rest of the round at once.
+        self.store.reserve(self.level - split);
+        self.store.take(changes)?;
+        // Nothing fails from here on: the split counts, and the first one
+        // of a round begins it.
+        self.round.get_or_insert(self.groups);
+        self.split += 1;
+        if self.split == self.level {
+            self.level *= 2;
+            self.split = 0;
+            self.round = None;
+        }
+        Ok((self.store.transfers() - before).max(1) * PAGE_COST)
+    }
+
+    /// Puts the group `slot` into the page its key belongs into, or into the
+    /// next page behind it that has room. Where that is the page itself,
+    /// which is the most common, only that page changes, in the cache. A
+    /// group that goes past it marks the pages it passes as well, and a page
+    /// behind all the others can be new: those pages change as those of a
+    /// split do. Where this fails, the table is as it was.
+    fn place(&mut self, slot: &[u8]) -> io::Result<()> {
+        let home = self.home(&slot[..KEY_SIZE]);
+        let (count, _) = Page::state(self.store.page(home)?)?;
+        if count < SLOTS {
+            // The page is in memory now, so this reads and writes nothing.
+            Page::push(self.store.page_mut(home)?, count, slot);
+            return Ok(());
+        }
+        self.store.write_waiting()?;
+        let mut changes = Changes::default();
+        changes.place(&mut self.store, home, slot)?;
+        self.store.take(changes)
     }
 
     /// Where the group of the key `key` is: its page and its slot there.
@@ -1294,8 +1711,8 @@ impl HardlinkTable {
         if pages == 0 {
             return Ok(None);
         }
-        let mut number = HardlinkTable::home(&self.hasher, key, pages);
-        for _ in 0..pages {
+        let mut number = self.home(key);
+        while number < pages {
             let page = self.store.page(number)?;
             let (count, overflowed) = Page::state(page)?;
             if let Some(index) = (0..count).find(|&index| Page::slot(page, index)[..KEY_SIZE] == key[..]) {
@@ -1304,9 +1721,10 @@ impl HardlinkTable {
             if !overflowed {
                 return Ok(None);
             }
-            number = (number + 1) % pages;
+            number += 1;
         }
-        Ok(None)
+        // The last page passed a group on to a page that is not there.
+        Err(damaged())
     }
 
     /// Notes that the file `name` is a name of the group `key`, a file
@@ -1314,6 +1732,10 @@ impl HardlinkTable {
     /// other one is held against the first: it is a name of the same
     /// file, or it is not, and then the first name comes back for the
     /// error.
+    ///
+    /// Where this fails, the table is as it was before the split or the
+    /// step that failed, see [`HardlinkTable::make_room`], and a group that
+    /// did not go in did not take its name either.
     pub(crate) fn note(
         &mut self,
         scratch: &mut Scratch,
@@ -1321,8 +1743,7 @@ impl HardlinkTable {
         name: &Name,
         likeness: &Likeness,
     ) -> io::Result<Noted> {
-        // Every group is where a lookup finds it once what began is
-        // finished.
+        // A move to disk that began is finished first.
         while !self.settle(scratch, u64::MAX)? {}
         let key = key.pack();
         if let Some((number, index)) = self.find(&key)? {
@@ -1332,17 +1753,38 @@ impl HardlinkTable {
             }
             return Ok(Noted::Differs(self.names.get(group.name)?));
         }
+        let empty = self.groups == 0;
+        if let Err(e) = self.add(scratch, key, name, likeness) {
+            if empty {
+                // A table without groups takes no room, also after a first
+                // group that did not go in.
+                let mut none = HardlinkTable::with_limits(self.limits);
+                none.hasher = self.hasher.clone();
+                mem::replace(self, none).give_back(scratch);
+            }
+            return Err(e);
+        }
+        Ok(Noted::First)
+    }
+
+    /// Adds the group of the key `key` with its first name, `name`, which
+    /// is a file that is `likeness`: after the room it needs, its name, and
+    /// then the group, which takes its name back if it does not go in.
+    fn add(&mut self, scratch: &mut Scratch, key: [u8; KEY_SIZE], name: &Name, likeness: &Likeness) -> io::Result<()> {
         while !self.grow(scratch, u64::MAX)? {}
+        let at = self.names.push(name)?;
         let group = Group {
             key,
             token: NO_TOKEN,
-            name: self.names.push(name)?,
+            name: at,
             likeness: *likeness,
         };
-        let home = HardlinkTable::home(&self.hasher, &key, self.store.pages());
-        self.store.place(home, &group.pack())?;
+        if let Err(e) = self.place(&group.pack()) {
+            self.names.forget(at);
+            return Err(e);
+        }
         self.groups += 1;
-        Ok(Noted::First)
+        Ok(())
     }
 
     /// The `inodeToken` of the group `key`, which has to be there. A group
@@ -1353,8 +1795,8 @@ impl HardlinkTable {
     /// A table on disk reads the page of the group from its scratch file
     /// where memory does not hold it, and writes out the page that makes
     /// room for it if that one changed. [`HardlinkTable::token_cost`] says
-    /// what that comes to. What is left to finish of what made room is
-    /// finished first, with `scratch`, see [`HardlinkTable::settle`].
+    /// what that comes to. A move to disk that began is finished first,
+    /// with `scratch`, see [`HardlinkTable::settle`].
     pub(crate) fn token(&mut self, scratch: &mut Scratch, key: &GroupKey) -> io::Result<NonZeroU64> {
         while !self.settle(scratch, u64::MAX)? {}
         let before = self.store.transfers();
@@ -1393,18 +1835,14 @@ impl HardlinkTable {
     }
 
     /// Gives the table up, with every scratch file it has: those of its
-    /// pages and of its names, and those of a move to disk or of a doubling
-    /// that is not finished. They go back to `scratch`, which empties them.
-    /// Whoever has the table calls this where the manifest is written or
-    /// given up. A table that is dropped leaves its files as they are.
+    /// pages and of its names, and those of a move to disk that is not
+    /// finished. They go back to `scratch`, which empties them. Whoever has
+    /// the table calls this where the manifest is written or given up. A
+    /// table that is dropped leaves its files as they are.
     pub(crate) fn give_back(self, scratch: &mut Scratch) {
-        match self.growth {
-            Growth::None => {}
-            Growth::Moving { pages, names, .. } => {
-                scratch.take_back(names);
-                scratch.take_back(pages);
-            }
-            Growth::Doubling { old, .. } => old.give_back(scratch),
+        if let Growth::Moving { pages, names, .. } = self.growth {
+            scratch.take_back(names);
+            scratch.take_back(pages.file);
         }
         self.store.give_back(scratch);
         if let Names::Disk { file, .. } = self.names {
@@ -1490,16 +1928,33 @@ mod tests {
         Likeness::walked(Seen::from_status(&status), Some(Sha256::digest(data)), &object)
     }
 
+    /// How many pages `table` split so far: all of every level before, from
+    /// its first pages on, and those of the round that goes on.
+    fn splits_made(table: &HardlinkTable) -> u64 {
+        match table.level {
+            0 => 0,
+            level => level - table.limits.first_pages + table.split,
+        }
+    }
+
     /// Checks every page of `table` and every group in it: each group is
     /// found from the page its key belongs into, every page it passes on
     /// the way there is marked, a page that is marked is full, a page is
     /// marked only where a group passes it, and no key is there twice. The
-    /// table is not doubling: while it does, its groups are in two tables.
+    /// level and the round are what they can be as well.
     fn check_table(table: &mut HardlinkTable) {
-        assert!(matches!(table.growth, Growth::None), "{:?}", table.growth);
         let pages = table.store.pages();
-        // The pages as the table has them, in memory or in its scratch
-        // file and its cache.
+        if pages > 0 {
+            assert!(table.level.is_power_of_two(), "{}", table.level);
+            assert!(
+                table.split < table.level && table.level + table.split <= pages,
+                "{:?}",
+                table
+            );
+            assert!(table.split == 0 || table.round.is_some(), "{:?}", table);
+        }
+        // The pages as the table has them: in memory, or in its scratch
+        // file, its cache and beside it.
         let all: Vec<Vec<u8>> = (0..pages)
             .map(|number| table.store.page(number).unwrap().to_vec())
             .collect();
@@ -1511,10 +1966,16 @@ mod tests {
                 Group::unpack(slot).unwrap();
                 let key: [u8; KEY_SIZE] = slot[..KEY_SIZE].try_into().unwrap();
                 assert!(keys.insert(key), "{:?} twice", GroupKey::unpack(&key));
-                let mut on_the_way = HardlinkTable::home(&table.hasher, &key, pages);
-                while on_the_way != number {
+                let home = table.home(&key);
+                assert!(
+                    home <= number,
+                    "{:?} in page {}, home {}",
+                    GroupKey::unpack(&key),
+                    number,
+                    home
+                );
+                for on_the_way in home..number {
                     passed[on_the_way as usize] = true;
-                    on_the_way = (on_the_way + 1) % pages;
                 }
                 assert_eq!(table.find(&key).unwrap(), Some((number, index)));
             }
@@ -1527,13 +1988,12 @@ mod tests {
         assert_eq!(keys.len() as u64, table.groups);
     }
 
-    /// What [`check_table`] checks holds after every group that goes in:
-    /// in memory, on disk with few of its pages in memory and on disk with
-    /// all of them, while the table doubles in memory and on disk.
+    /// What [`check_table`] checks holds after every split and after every
+    /// group that goes in, from a table of one page on: in memory, on disk
+    /// with few of its pages in memory and on disk with all of them.
     #[test]
     fn whole_after_every_change() {
-        /// How many groups each table gets: one on disk doubles there four
-        /// times.
+        /// How many groups each table gets: it splits pages in six rounds.
         const GROUPS: u64 = 700;
         let in_memory = TableLimits {
             memory: usize::MAX,
@@ -1550,6 +2010,11 @@ mod tests {
             let mut table = HardlinkTable::with_limits(limits);
             let likeness = likeness(1, b"1");
             for index in 0..GROUPS {
+                // Room is made a split at a time, with the smallest budget.
+                while !table.make_room(&mut scratch, 1).unwrap() {
+                    check_table(&mut table);
+                }
+                check_table(&mut table);
                 let key = match index % 3 {
                     0 => GroupKey::Given(NonZeroU64::new(index + 1).unwrap()),
                     _ => walked(index),
@@ -1559,7 +2024,7 @@ mod tests {
                 check_table(&mut table);
             }
             assert_eq!(matches!(table.store, Store::Disk(_)), on_disk);
-            assert!(table.store.pages() >= 64);
+            assert!(table.level >= 64, "{}", table.level);
         }
     }
 
@@ -1622,34 +2087,34 @@ mod tests {
     }
 
     /// The operations of a run that `numbers` makes up: `count` names and
-    /// tokens in any order. Keys come again, of the same file and of
-    /// another one, a first name comes again, and the keys of the tokens of
-    /// a caller mix with those of files of trees. Some names are long, so
-    /// that they leave memory early. Then every group is asked for its
-    /// token, in an order of its own.
-    fn operations(numbers: &mut Numbers, count: u64) -> Vec<Operation> {
-        /// How many keys there are to pick from.
-        const KEYS: u64 = 1500;
+    /// tokens in any order, of keys from `keys` there are. Keys come again,
+    /// of the same file and of another one, a first name comes again, and
+    /// the keys of the tokens of a caller mix with those of files of trees.
+    /// Names are up to 2000 bytes long, so that they fill their scratch file
+    /// as well. Then every group is asked for its token, in an order of its
+    /// own.
+    fn operations(numbers: &mut Numbers, count: u64, keys: u64) -> Vec<Operation> {
         let walked_files = [likeness(1, b"1"), likeness(1, b"2"), likeness(2, b"1")];
         let mut other = FileObject::new(name("a"));
         other.set_size(Some(5));
         let given_files = [Likeness::given(&FileObject::new(name("a"))), Likeness::given(&other)];
         let mut noted = Vec::new();
+        let mut seen = HashSet::new();
         let mut done = Vec::new();
         for _ in 0..count {
-            let number = numbers.below(KEYS);
+            let number = numbers.below(keys);
             let key = match number % 4 {
                 0 => GroupKey::Given(NonZeroU64::new(number + 1).unwrap()),
                 _ => walked(number),
             };
-            if numbers.below(5) == 0 && noted.contains(&key) {
+            if numbers.below(5) == 0 && seen.contains(&key) {
                 done.push(Operation::Token(key));
                 continue;
             }
             // One of three names of the key, and mostly the same file.
             let first = name(&format!(
                 "{}/{}-{}",
-                "d".repeat((number % 50) as usize * 8 + 1),
+                "d".repeat((number % 50) as usize * 40 + 1),
                 number,
                 numbers.below(3)
             ));
@@ -1661,7 +2126,7 @@ mod tests {
                 GroupKey::Given(_) => given_files[file.min(1)],
                 GroupKey::Walked(_) => walked_files[file],
             };
-            if !noted.contains(&key) {
+            if seen.insert(key) {
                 noted.push(key);
             }
             done.push(Operation::Note(key, first, likeness));
@@ -1689,12 +2154,16 @@ mod tests {
         })
     }
 
-    /// What `model` answers to `operation`.
-    fn answer(model: &mut Model, operation: &Operation) -> Answer {
-        match operation {
-            Operation::Note(key, first, likeness) => Answer::Noted(model.note(key, first, likeness)),
-            Operation::Token(key) => Answer::Token(model.token(key)),
-        }
+    /// What a model answers to every one of `operations`.
+    fn answers(operations: &[Operation]) -> Vec<Answer> {
+        let mut model = Model::default();
+        operations
+            .iter()
+            .map(|operation| match operation {
+                Operation::Note(key, first, likeness) => Answer::Noted(model.note(key, first, likeness)),
+                Operation::Token(key) => Answer::Token(model.token(key)),
+            })
+            .collect()
     }
 
     /// A table answers as a model of it does to every name and every
@@ -1712,13 +2181,344 @@ mod tests {
                 first_pages: 1,
                 cached_pages: 1 + (seed / 3 % 3) as usize,
             });
-            let mut model = Model::default();
-            for (index, operation) in operations(&mut numbers, 2000).iter().enumerate() {
+            let operations = operations(&mut numbers, 2000, 1500);
+            for ((index, operation), expected) in operations.iter().enumerate().zip(answers(&operations)) {
                 let answered = apply(&mut table, &mut scratch, operation).unwrap();
-                assert_eq!(answered, answer(&mut model, operation), "seed {} at {}", seed, index);
+                assert_eq!(answered, expected, "seed {} at {}", seed, index);
             }
             check_table(&mut table);
         }
+    }
+
+    /// What `table` holds, read past its cache and its faults: where its
+    /// pages are, every page and every first name as the table has them,
+    /// and its level, its round and its counts. Two tables that hold the
+    /// same have the same state.
+    fn state(table: &HardlinkTable) -> Sha256 {
+        let mut hash = Sha256Context::new();
+        let numbers = [
+            u64::from(matches!(table.store, Store::Disk(_))),
+            table.level,
+            table.split,
+            table.round.unwrap_or(u64::MAX),
+            table.groups,
+            table.tokens,
+        ];
+        for number in numbers {
+            hash.update(&number.to_le_bytes());
+        }
+        match &table.store {
+            Store::Memory(pages) => hash.update(pages),
+            Store::Disk(disk) => {
+                let mut page = vec![0; PAGE_SIZE];
+                for number in 0..disk.file.held() {
+                    let place = disk.place_of(number);
+                    if let Some(index) = disk.waiting_at(number) {
+                        hash.update(&disk.waiting[index].1);
+                    } else if disk.numbers[place] == number {
+                        hash.update(&disk.cache[place * PAGE_SIZE..(place + 1) * PAGE_SIZE]);
+                    } else {
+                        disk.file
+                            .file
+                            .read_exact_at(&mut page, PageFile::offset(number))
+                            .unwrap();
+                        hash.update(&page);
+                    }
+                }
+            }
+        }
+        match &table.names {
+            Names::Memory(names) => hash.update(names),
+            Names::Disk { file, written, pending } => {
+                let mut names = vec![0; usize::try_from(*written).unwrap()];
+                file.read_exact_at(&mut names, 0).unwrap();
+                hash.update(&names);
+                hash.update(pending);
+            }
+        }
+        hash.finish()
+    }
+
+    /// How a run drives a table through its operations.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Driver {
+        /// Room for every name is made first with the smallest budget, a
+        /// split or a page of a move at a time, as the listing does.
+        Steps,
+        /// A name makes all the room it needs itself, which is room for a
+        /// group that is new.
+        Notes,
+        /// Room is made as with [`Driver::Steps`], but only for the names
+        /// that make a new group. So the table splits its pages where it
+        /// does with [`Driver::Notes`], and the states between two splits
+        /// can be noted.
+        FirstSteps,
+    }
+
+    /// What a run of [`run`] came to.
+    #[derive(Debug, Default)]
+    struct Ran {
+        /// What the table answered to every operation.
+        answers: Vec<Answer>,
+        /// How many reads and writes the run made before each operation.
+        starts: Vec<u64>,
+        /// How many reads and writes the run made.
+        made: u64,
+        /// The states of the table before the calls of the one operation the
+        /// run was asked to note them for, by whether the table was on disk
+        /// and how many pages it split, see [`state`].
+        states: HashMap<(bool, u64), Sha256>,
+        /// Whether a read or a write failed.
+        failed: bool,
+    }
+
+    /// Operations, and what the tables they run on are like.
+    struct Workload<'a> {
+        /// What the directories of the scratch files of the tables are
+        /// named for.
+        test: &'a str,
+        limits: TableLimits,
+        /// What hashes the keys of every table, the same for all, so that
+        /// runs read and write the same pages in the same order.
+        hasher: RandomState,
+        operations: Vec<Operation>,
+        /// What the model answers to the operations.
+        answers: Vec<Answer>,
+    }
+
+    impl Workload<'_> {
+        /// The operations `operations` on tables with the limits `limits`,
+        /// whose scratch files are in directories named for `test`.
+        fn new(test: &str, limits: TableLimits, operations: Vec<Operation>) -> Workload<'_> {
+            Workload {
+                test,
+                limits,
+                hasher: RandomState::new(),
+                answers: answers(&operations),
+                operations,
+            }
+        }
+
+        /// Runs the operations on a table, as `driver` says. The states of
+        /// the table before every call for the operation `noting` are noted.
+        ///
+        /// Where `failing` names a read or a write of the run, counted from
+        /// 1, that one fails with the errno it gives, once. Then the error
+        /// has to come back from the call that made it, the table has to be
+        /// whole, and its state has to be the one `reference` noted before
+        /// that call or before the split that failed. After that the call is
+        /// made again.
+        fn run(
+            &self,
+            driver: Driver,
+            failing: Option<(u64, i32)>,
+            reference: Option<&Ran>,
+            noting: Option<usize>,
+        ) -> Ran {
+            let (_tmp, mut scratch) = scratch(self.test);
+            let mut table = HardlinkTable::with_limits(self.limits);
+            table.hasher = self.hasher.clone();
+            let mut ran = Ran::default();
+            let first = faults::made();
+            let (at, errno) = failing.unwrap_or((0, 0));
+            faults::fail(at, errno);
+            for (index, operation) in self.operations.iter().enumerate() {
+                ran.starts.push(faults::made() - first);
+                let new = self.answers[index] == Answer::Noted(Noted::First);
+                let mut room = match operation {
+                    Operation::Note(..) => driver == Driver::Notes || (driver == Driver::FirstSteps && !new),
+                    Operation::Token(_) => true,
+                };
+                let answer = loop {
+                    if noting == Some(index) {
+                        let now = state(&table);
+                        let at = (matches!(table.store, Store::Disk(_)), splits_made(&table));
+                        assert_eq!(*ran.states.entry(at).or_insert(now), now, "{:?}", at);
+                    }
+                    let result = if room {
+                        apply(&mut table, &mut scratch, operation).map(Some)
+                    } else {
+                        table.make_room(&mut scratch, 1).map(|done| {
+                            room = done;
+                            None
+                        })
+                    };
+                    let e = match result {
+                        Ok(Some(answer)) => break answer,
+                        Ok(None) => continue,
+                        Err(e) => e,
+                    };
+                    assert!(failing.is_some() && !ran.failed, "at {}: {}", index, e);
+                    assert_eq!(e.raw_os_error(), Some(errno), "at {}: {}", index, e);
+                    ran.failed = true;
+                    if let Some(reference) = reference {
+                        let at = (matches!(table.store, Store::Disk(_)), splits_made(&table));
+                        let state = state(&table);
+                        assert_eq!(reference.states.get(&at), Some(&state), "at {} {:?}: {}", index, at, e);
+                    }
+                    check_table(&mut table);
+                };
+                ran.answers.push(answer);
+            }
+            ran.made = faults::made() - first;
+            faults::fail(0, 0);
+            ran
+        }
+
+        /// Fails the read or the write `at` of a run as `driver` drives it,
+        /// where `ran` is such a run without a failure, and checks what
+        /// [`Workload::run`] checks. `noted` keeps the states that runs
+        /// noted for an operation, for the next failure in it.
+        fn fail_at(&self, driver: Driver, ran: &Ran, at: u64, noted: &mut HashMap<usize, Ran>) {
+            let errno = [libc::EIO, libc::ENOSPC, libc::EFBIG][(at % 3) as usize];
+            // The operation the read or the write is made for, and the
+            // states of the table before its calls, or between its splits,
+            // where the table splits as it does in this run.
+            let operation = ran.starts.partition_point(|&start| start < at) - 1;
+            let stepping = match driver {
+                Driver::Notes => Driver::FirstSteps,
+                _ => driver,
+            };
+            let states = noted
+                .entry(operation)
+                .or_insert_with(|| self.run(stepping, None, None, Some(operation)));
+            let failed = self.run(driver, Some((at, errno)), Some(states), None);
+            assert!(failed.failed, "{:?} at {}", driver, at);
+            assert!(failed.answers == self.answers, "{:?} at {}", driver, at);
+        }
+    }
+
+    /// A read or a write of the scratch files of a table that fails, at any
+    /// point, fails the call that made it with its error, and leaves the
+    /// table whole and as it was before that call, or before the split that
+    /// failed, with the splits before it. Made again, the call goes
+    /// through, and the table answers every operation of the run as it does
+    /// without the failure, and as the model does. The tables start with a
+    /// page, move to disk at once and split pages in four rounds there, with
+    /// one to three pages in memory. For one seed every read and write of
+    /// the run fails once, for both drivers. For more seeds some do.
+    #[test]
+    fn failures_everywhere() {
+        /// How many seeds there are.
+        const SEEDS: u64 = 4;
+        /// How many reads and writes fail for a seed but the first.
+        const SAMPLES: u64 = 60;
+        let mut failures = 0;
+        for seed in 0..SEEDS {
+            let mut numbers = Numbers(seed);
+            let limits = TableLimits {
+                memory: 1,
+                first_pages: 1,
+                cached_pages: 1 + (seed % 3) as usize,
+            };
+            let workload = Workload::new("hardlink-everywhere", limits, operations(&mut numbers, 250, 300));
+            for driver in [Driver::Steps, Driver::Notes] {
+                let ran = workload.run(driver, None, None, None);
+                assert!(ran.answers == workload.answers, "{}", seed);
+                assert!(ran.made > 0 && !ran.failed);
+                let points: Vec<u64> = match seed {
+                    0 => (1..=ran.made).collect(),
+                    _ => (0..SAMPLES).map(|_| 1 + numbers.below(ran.made)).collect(),
+                };
+                let mut noted = HashMap::new();
+                for at in points {
+                    workload.fail_at(driver, &ran, at, &mut noted);
+                    failures += 1;
+                }
+            }
+        }
+        eprintln!("failures_everywhere: {} reads and writes failed", failures);
+    }
+
+    /// A group that comes while a round goes on splits two pages before it
+    /// goes in, and no more. So a name reads and writes a few pages, however
+    /// large the table is: 64 at most, while the last round splits 512
+    /// pages. That holds with one page in memory, with a few and with
+    /// many.
+    #[test]
+    fn notes_stay_within_two_splits() {
+        /// The level the table grows to.
+        const LEVEL: u64 = 1024;
+        /// How many pages a name reads and writes at most.
+        const MOST: u64 = 64;
+        for cached_pages in [1, 3, CACHED_PAGES] {
+            let (_tmp, mut scratch) = scratch("hardlink-bounded");
+            let mut table = HardlinkTable::with_limits(TableLimits {
+                memory: 1,
+                first_pages: 1,
+                cached_pages,
+            });
+            let likeness = likeness(1, b"1");
+            let (mut most, mut in_rounds, mut inode) = (0, 0, 0);
+            while table.level < LEVEL {
+                let (splits, transfers) = (splits_made(&table), table.store.transfers());
+                let in_round = table.round.is_some() || table.is_full();
+                table.note(&mut scratch, &walked(inode), &name("n"), &likeness).unwrap();
+                inode += 1;
+                let splits = splits_made(&table) - splits;
+                assert!(splits <= PACE, "{} splits for one name", splits);
+                if in_round {
+                    most = most.max(table.store.transfers() - transfers);
+                    in_rounds += 1;
+                }
+            }
+            assert!(most <= MOST, "{} pages for one name, {} in memory", most, cached_pages);
+            assert!(in_rounds >= LEVEL / 4, "{}", in_rounds);
+            eprintln!(
+                "notes_stay_within_two_splits: {} pages in memory, {} names in rounds, {} pages at most",
+                cached_pages, in_rounds, most
+            );
+        }
+    }
+
+    /// The variable that tells [`soak`] for how many seconds to run.
+    const SOAK: &str = "UAPI16_TEST_HARDLINK_SOAK";
+
+    /// Runs made-up operations on tables with made-up limits, one seed
+    /// after the other, for as many seconds as [`SOAK`] says: each against
+    /// the model, and again with a read or a write that fails, as
+    /// [`failures_everywhere`] does.
+    #[test]
+    #[ignore = "runs for as long as UAPI16_TEST_HARDLINK_SOAK says"]
+    fn soak() {
+        let Some(seconds) = env::var(SOAK).ok().and_then(|seconds| seconds.parse::<u64>().ok()) else {
+            eprintln!("skipping: {} says for how many seconds to run", SOAK);
+            return;
+        };
+        let started = Instant::now();
+        // Seeds of their own for every soak, which the line at the end
+        // names. A seed makes the operations and the limits of a run again,
+        // but not the keys of its hasher.
+        let first = RandomState::new().hash_one(0_u64);
+        let (mut seed, mut failures, mut largest) = (first, 0, 0);
+        while started.elapsed().as_secs() < seconds {
+            let mut numbers = Numbers(seed);
+            let limits = TableLimits {
+                memory: [usize::MAX, 8 * PAGE_SIZE, 1][numbers.below(3) as usize],
+                first_pages: [1, 2, 16][numbers.below(3) as usize],
+                cached_pages: [1, 2, 3, 251][numbers.below(4) as usize],
+            };
+            let (count, keys) = (100 + numbers.below(3000), 50 + numbers.below(2000));
+            let workload = Workload::new("hardlink-soak", limits, operations(&mut numbers, count, keys));
+            let driver = [Driver::Steps, Driver::Notes, Driver::FirstSteps][numbers.below(3) as usize];
+            let ran = workload.run(driver, None, None, None);
+            assert!(ran.answers == workload.answers, "seed {}", seed);
+            if ran.made > 0 {
+                let at = 1 + numbers.below(ran.made);
+                workload.fail_at(driver, &ran, at, &mut HashMap::new());
+                failures += 1;
+            }
+            largest = largest.max(count);
+            seed = seed.wrapping_add(1);
+        }
+        println!(
+            "soak: {} seeds from {}, {} s, {} reads or writes failed, up to {} operations a run",
+            seed.wrapping_sub(first),
+            first,
+            started.elapsed().as_secs(),
+            failures,
+            largest
+        );
     }
 
     /// A key is in the table as it comes back from it, and no two keys
@@ -1981,8 +2781,8 @@ mod tests {
     /// The first name of a group makes the group. Another name of the same
     /// file is one of the group, and one of another file gets the first
     /// name back. That holds for groups in memory and for groups on disk,
-    /// while the table doubles many times over, with only a few of its
-    /// pages in memory. Groups of files of a tree and groups of file
+    /// while the table grows many times over, with only a few of its pages
+    /// in memory. Groups of files of a tree and groups of file
     /// objects of a caller are apart.
     #[test]
     fn groups() {
@@ -2019,11 +2819,14 @@ mod tests {
             }
         }
         assert_eq!(table.groups, count);
-        let Store::Disk(disk) = &table.store else {
-            panic!("{:?}", table.store);
-        };
-        assert!(disk.pages.is_power_of_two() && disk.pages * SLOTS as u64 * 3 >= count * 4);
+        assert!(matches!(table.store, Store::Disk(_)), "{:?}", table.store);
+        // Three quarters of the room of the level are taken at most, and
+        // the groups that came while the round that goes on did.
+        let in_round = table.round.map_or(0, |began| count - began);
+        assert!(table.level.is_power_of_two() && (count - in_round) * 4 <= table.level * SLOTS as u64 * 3);
+        assert!(table.split <= PACE * in_round);
         assert!(matches!(table.names, Names::Disk { .. }));
+        check_table(&mut table);
         // The same token for a number and for an inode number are two
         // groups.
         assert!(model.contains_key(&walked(2)) && model.contains_key(&GroupKey::Given(NonZeroU64::new(1).unwrap())));
@@ -2032,34 +2835,36 @@ mod tests {
     }
 
     /// A table stays in memory until its pages and the first names of its
-    /// groups, with the pages a doubling takes for a while, would take
-    /// more than their limit. Then it moves to scratch files as it is, and
-    /// only then is a scratch file made.
+    /// groups, with the pages a round takes for a while, would take more
+    /// than their limit. Then it moves to scratch files as it is, and only
+    /// then is a scratch file made. The round goes on there.
     #[test]
     fn moves_to_disk_once() {
         let (_tmp, mut scratch) = scratch("hardlink-move");
         let mut table = HardlinkTable::new();
         let likeness = likeness(1, b"1");
-        // A table of half the limit cannot double in memory any more, and
-        // it is full at three quarters of its slots.
+        // A table of half the limit cannot grow in memory any more, and a
+        // round begins at three quarters of its slots.
         let in_memory = (MEMORY_LIMIT / 2 / PAGE_SIZE * SLOTS * 3 / 4) as u64;
         for index in 0..in_memory {
             let noted = table.note(&mut scratch, &walked(index), &name("n"), &likeness).unwrap();
             assert_eq!(noted, Noted::First);
             assert!(matches!(table.store, Store::Memory(_)), "{}", index);
         }
-        let Store::Memory(pages) = &table.store else {
-            unreachable!();
-        };
-        assert_eq!(pages.len(), MEMORY_LIMIT / 2);
+        assert_eq!(table.level as usize * PAGE_SIZE, MEMORY_LIMIT / 2);
+        assert!(table.round.is_none() && table.is_full());
         table
             .note(&mut scratch, &walked(in_memory), &name("n"), &likeness)
             .unwrap();
         let Store::Disk(disk) = &table.store else {
             panic!("{:?}", table.growth);
         };
-        assert_eq!(disk.pages as usize * PAGE_SIZE, MEMORY_LIMIT);
         assert_eq!(disk.cache.len(), CACHED_PAGES * PAGE_SIZE);
+        // The group that began the round split two pages, on disk.
+        assert_eq!(
+            (table.level as usize * PAGE_SIZE, table.split),
+            (MEMORY_LIMIT / 2, PACE)
+        );
         // Long names move a table earlier.
         let mut table = HardlinkTable::new();
         let long = name(&"n".repeat(Name::MAX_LEN));
@@ -2106,8 +2911,8 @@ mod tests {
     }
 
     /// The groups get their tokens in the order they are asked for them,
-    /// from 1 on, and keep them, while the table doubles as well. A group
-    /// that is not in the table has none.
+    /// from 1 on, and keep them, while the table grows as well. A group that
+    /// is not in the table has none.
     #[test]
     fn tokens() {
         let (_tmp, mut scratch) = scratch("hardlink-tokens");
@@ -2140,8 +2945,11 @@ mod tests {
 
     /// Room is made a part at a time, with as much reading and writing as
     /// the budget of each step allows, and the groups are all there once
-    /// it is made. Without a budget nothing is done, and where there is
-    /// room nothing is to do.
+    /// it is made. No group waits for more than two splits, and with a
+    /// budget of a page at most each split takes a step of its own. The
+    /// group that moves the table to disk waits for the move, which writes
+    /// a page a step with the smallest budget. Without a budget nothing is
+    /// done, and where there is room nothing is to do.
     #[test]
     fn makes_room_in_steps() {
         for (budget, memory) in [
@@ -2156,29 +2964,39 @@ mod tests {
                 cached_pages: 3,
             });
             let likeness = likeness(1, b"1");
-            let (mut steps, mut most) = (0, 0);
+            let (mut steps, mut moved) = (0, 0);
             for index in 0..3000 {
+                let (splits, pages) = (splits_made(&table), table.store.pages());
+                let in_memory = matches!(table.store, Store::Memory(_));
                 let mut now = 0;
                 while !table.make_room(&mut scratch, budget).unwrap() {
                     assert!(!table.make_room(&mut scratch, 0).unwrap());
                     now += 1;
                 }
                 assert!(table.make_room(&mut scratch, 0).unwrap());
-                (steps, most) = (steps + now, most.max(now));
+                let splits = splits_made(&table) - splits;
+                assert!(splits <= PACE, "{} splits", splits);
+                if in_memory && matches!(table.store, Store::Disk(_)) {
+                    // A page of the move a step, and then the splits.
+                    assert!(
+                        budget > PAGE_SIZE as u64 || now >= pages,
+                        "{} steps for {} pages",
+                        now,
+                        pages
+                    );
+                    moved += 1;
+                } else if budget <= PAGE_SIZE as u64 {
+                    assert_eq!(now, splits.saturating_sub(1), "{} {}", budget, index);
+                } else {
+                    assert_eq!(now, 0, "{} {}", budget, index);
+                }
+                steps += now;
                 let noted = table.note(&mut scratch, &walked(index), &name("n"), &likeness).unwrap();
                 assert_eq!(noted, Noted::First);
             }
-            // The last doubling alone took a step for every page the
-            // budget pays for, and a part of a page is paid in full.
-            let pages_a_step = budget.div_ceil(PAGE_SIZE as u64);
-            assert!(
-                most + 1 >= table.store.pages() / 2 / pages_a_step,
-                "{} {}",
-                budget,
-                most
-            );
-            assert!(steps > most);
+            assert_eq!(moved, u64::from(memory != usize::MAX));
             assert_eq!(matches!(table.store, Store::Memory(_)), memory == usize::MAX);
+            assert!(steps > 0 || budget > PAGE_SIZE as u64, "{}", steps);
             for index in 0..3000 {
                 let again = table.note(&mut scratch, &walked(index), &name("m"), &likeness).unwrap();
                 assert_eq!(again, Noted::Again, "{}", index);
@@ -2193,57 +3011,63 @@ mod tests {
             table.note(&mut scratch, &walked(index), &name("n"), &likeness).unwrap();
         }
         assert_eq!(table.groups, 3000);
+        check_table(&mut table);
     }
 
-    /// Once no more names come, what was begun to make room is finished a
-    /// part at a time as well, and nothing else begins: a table that is
-    /// full stays as large as it is. A table without groups never took
-    /// room.
+    /// Once no more names come, nothing is left to finish but a move to
+    /// disk that began, which settles a page at a time as well. A round
+    /// that goes on stays as it is: the table finds every group and hands
+    /// out its token between any two splits. A table without groups never
+    /// took room.
     #[test]
     fn settles_in_steps() {
         let (_tmp, mut scratch) = scratch("hardlink-settles");
         let mut table = small();
         let likeness = likeness(1, b"1");
         let mut count = 0;
-        // Up to the group before one that doubles a table of many pages
-        // on disk.
-        while !(table.store.pages() >= 64 && table.is_full()) {
+        // Up to the group whose room begins to move the table to disk,
+        // which writes a page with the smallest budget.
+        loop {
+            if !table.make_room(&mut scratch, 1).unwrap() {
+                if matches!(table.growth, Growth::Moving { .. }) {
+                    break;
+                }
+                while !table.make_room(&mut scratch, u64::MAX).unwrap() {}
+            }
             table.note(&mut scratch, &walked(count), &name("n"), &likeness).unwrap();
             count += 1;
         }
-        assert!(matches!(table.store, Store::Disk(_)));
         let pages = table.store.pages();
-        // Full as it is, there is nothing to finish.
-        assert!(table.settle(&mut scratch, 0).unwrap() && table.settle(&mut scratch, u64::MAX).unwrap());
-        assert_eq!(table.store.pages(), pages);
-        // The table begins to double and gets as far as its first page.
-        assert!(!table.make_room(&mut scratch, 1).unwrap());
-        assert_eq!(table.store.pages(), 2 * pages);
         let mut steps = 0;
         while !table.settle(&mut scratch, 1).unwrap() {
             assert!(!table.settle(&mut scratch, 0).unwrap());
             steps += 1;
         }
-        // A page a step, but for the first one and the last one.
-        assert_eq!(steps, pages - 2);
-        assert!(matches!(table.growth, Growth::None));
-        assert_eq!(table.store.pages(), 2 * pages);
-        // Every group is there, and gets its token whatever was left to
-        // finish.
+        // A page a step, and the names with the last one.
+        assert_eq!(steps, pages - 1);
+        assert!(matches!(table.store, Store::Disk(_)) && matches!(table.growth, Growth::None));
+        // The round that begins with the next split stays as it is, with
+        // one split.
+        assert!(
+            table.round.is_none() && table.is_full() && table.split == 0,
+            "{:?}",
+            table
+        );
+        assert!(!table.make_room(&mut scratch, 1).unwrap());
+        assert!(table.round.is_some() && table.split == 1, "{:?}", table);
+        assert!(table.settle(&mut scratch, 0).unwrap() && table.settle(&mut scratch, u64::MAX).unwrap());
+        assert_eq!(table.split, 1);
+        check_table(&mut table);
+        // Every group is there, and gets its token.
         for index in 0..count {
             assert_eq!(table.token(&mut scratch, &walked(index)).unwrap().get(), index + 1);
         }
-        let with_tokens = count;
-        while !table.is_full() {
-            table.note(&mut scratch, &walked(count), &name("n"), &likeness).unwrap();
-            count += 1;
-        }
-        let pages = table.store.pages();
-        assert!(!table.make_room(&mut scratch, 1).unwrap());
-        let token = table.token(&mut scratch, &walked(count - 1)).unwrap();
-        assert_eq!(token.get(), with_tokens + 1);
-        assert!(matches!(table.growth, Growth::None));
-        assert_eq!(table.store.pages(), 2 * pages);
+        assert_eq!(table.split, 1);
+        // A group that comes goes on with the round.
+        table.note(&mut scratch, &walked(count), &name("n"), &likeness).unwrap();
+        assert_eq!(table.split, PACE);
+        assert_eq!(table.token(&mut scratch, &walked(count)).unwrap().get(), count + 1);
+        check_table(&mut table);
         let mut none = HardlinkTable::new();
         assert!(none.make_room(&mut scratch, u64::MAX).unwrap() && none.settle(&mut scratch, u64::MAX).unwrap());
         assert_eq!(none.store.pages(), 0);
@@ -2321,13 +3145,18 @@ mod tests {
         for index in 0..GROUPS {
             table.note(&mut scratch, &walked(index), &name("n"), &likeness).unwrap();
         }
+        // What the names left changed in the cache, or waiting beside it,
+        // is written out first, so that every token reads its page.
+        let Store::Disk(disk) = &mut table.store else {
+            unreachable!()
+        };
+        disk.flush().unwrap();
         // Two groups of two pages, each in the page its key belongs into,
         // so that one page is read to find it.
-        let pages = table.store.pages();
         let mut at_home = Vec::new();
         for index in 0..GROUPS {
             let key = walked(index).pack();
-            let home = HardlinkTable::home(&table.hasher, &key, pages);
+            let home = table.home(&key);
             let found = table.find(&key).unwrap().unwrap().0;
             if found == home && at_home.iter().all(|&(_, other)| other != home) {
                 at_home.push((index, home));
@@ -2355,83 +3184,50 @@ mod tests {
         assert_eq!(cost(one), PAGE);
     }
 
-    /// A table that has doubled on disk gives back the scratch file of its
-    /// old pages. That file is emptied, and it stays open and one of the
-    /// files of the manifest's own, with the inode it had. The next
-    /// doubling goes into it. So the table takes turns between two files
-    /// for its pages and makes no file after its first doubling on disk,
-    /// however often it doubles: it has three files open while it doubles
-    /// and between doublings. A table that is dropped leaves them as they
-    /// are, and all of them are closed once the scratch space is dropped.
+    /// A table on disk keeps its pages in the one scratch file it moved
+    /// them to, round after round. The file grows by the pages that splits
+    /// add and holds as many pages as the table has, and no other file is
+    /// made for them, nor emptied. With its names that are two files, which
+    /// are files of the manifest's own. A table that is dropped leaves them
+    /// as they are, and they are closed once the scratch space is dropped.
     #[test]
-    fn doubled_tables_take_turns_between_two_files() {
-        /// How many times the table doubles on disk here.
-        const DOUBLINGS: usize = 6;
-        /// The files the table has: two for its pages, and the names.
-        const FILES: usize = 3;
+    fn keeps_its_pages_in_one_file() {
+        /// How many rounds the table goes through on disk here.
+        const ROUNDS: usize = 6;
+        /// The files of a table on disk: its pages and its names.
+        const FILES: usize = 2;
         let (tmp, mut scratch) = scratch("hardlink-kept");
         let mut table = small();
         let likeness = likeness(1, b"1");
-        // The file among `files` that holds the pages of the table.
-        let pages_of = |files: &[OpenFile], table: &HardlinkTable| {
-            let size = DiskPages::offset(table.store.pages());
-            let pages: Vec<_> = files.iter().filter(|file| file.size == size).collect();
-            assert_eq!(pages.len(), 1, "{:?}", files);
-            pages[0].inode
-        };
-        let inodes = |files: &[OpenFile]| -> HashSet<InodeId> { files.iter().map(|file| file.inode).collect() };
-        let mut count = 0;
-        let mut doublings = 0;
-        // The file of the pages and the empty one after the last doubling.
-        let mut last: Option<(InodeId, InodeId)> = None;
-        while doublings < DOUBLINGS {
-            let before = table.store.pages();
-            if let Some((pages, empty)) = last.filter(|_| table.is_full()) {
-                // The doubling begins, into the file that was empty.
-                assert!(!table.make_room(&mut scratch, 0).unwrap());
-                let files = OpenFile::made_in(&tmp.0);
-                assert_eq!(files.len(), FILES, "{:?}", files);
-                assert!(files.iter().all(|file| file.size > 0), "{:?}", files);
-                assert_eq!(pages_of(&files, &table), empty);
-                assert!(inodes(&files).contains(&pages));
-            }
+        let (mut count, mut rounds) = (0, 0);
+        // The file of the pages, once the table is on disk.
+        let mut pages_file: Option<InodeId> = None;
+        while rounds < ROUNDS {
+            let level = table.level;
             table.note(&mut scratch, &walked(count), &name("n"), &likeness).unwrap();
             count += 1;
-            if !matches!(table.store, Store::Disk(_)) {
-                assert!(OpenFile::made_in(&tmp.0).is_empty());
-                continue;
-            }
-            if table.store.pages() == before {
-                continue;
-            }
-            // The table moved to disk and doubled there, or doubled there.
-            doublings += 1;
             let files = OpenFile::made_in(&tmp.0);
-            // The pages, the names, and the file of the pages the table
-            // had, which is the one that is empty.
+            let Store::Disk(disk) = &table.store else {
+                assert!(files.is_empty(), "{:?}", files);
+                continue;
+            };
             assert_eq!(files.len(), FILES, "{:?}", files);
-            let empty: Vec<_> = files
-                .iter()
-                .filter(|file| file.size == 0)
-                .map(|file| file.inode)
-                .collect();
-            assert_eq!(empty.len(), 1, "{:?}", files);
-            let pages = pages_of(&files, &table);
-            // The two files of the pages changed places, and no file was
-            // made.
-            if let Some((had, was_empty)) = last {
-                assert_eq!((pages, empty[0]), (was_empty, had), "{:?}", files);
-            }
-            last = Some((pages, empty[0]));
+            let size = PageFile::offset(disk.file.held());
+            let pages: Vec<_> = files.iter().filter(|file| file.size == size).collect();
+            assert_eq!(pages.len(), 1, "{:?}", files);
+            assert_eq!(*pages_file.get_or_insert(pages[0].inode), pages[0].inode);
             let own = scratch.own_files();
             assert!(files.iter().all(|file| own.contains(&file.status).unwrap()));
+            if table.level != level {
+                rounds += 1;
+            }
         }
         // A table that is dropped leaves its files as they are. Nothing but
         // the scratch space empties one, and all are closed with it.
         drop(table);
         let files = OpenFile::made_in(&tmp.0);
         assert_eq!(files.len(), FILES);
-        assert_eq!(files.iter().filter(|file| file.size == 0).count(), 1, "{:?}", files);
+        assert!(files.iter().all(|file| file.size > 0), "{:?}", files);
         let own = scratch.own_files();
         assert!(files.iter().all(|file| own.contains(&file.status).unwrap()));
         drop(scratch);
@@ -2450,18 +3246,19 @@ mod tests {
                 };
                 // Every page is marked as one that overflowed, full or
                 // not.
-                for page in 0..disk.pages {
-                    let at = DiskPages::offset(page) + size_of::<u16>() as u64;
-                    disk.file.write_all_at(&OVERFLOWED.to_le_bytes(), at).unwrap();
+                for page in 0..disk.file.held() {
+                    let at = PageFile::offset(page) + size_of::<u16>() as u64;
+                    disk.file.file.write_all_at(&OVERFLOWED.to_le_bytes(), at).unwrap();
                 }
             }),
             ("counts", |table| {
                 let Store::Disk(disk) = &mut table.store else {
                     unreachable!()
                 };
-                for page in 0..disk.pages {
+                for page in 0..disk.file.held() {
                     disk.file
-                        .write_all_at(&[0xff; HEADER_SIZE], DiskPages::offset(page))
+                        .file
+                        .write_all_at(&[0xff; HEADER_SIZE], PageFile::offset(page))
                         .unwrap();
                 }
             }),
@@ -2469,16 +3266,16 @@ mod tests {
                 let Store::Disk(disk) = &mut table.store else {
                     unreachable!()
                 };
-                for page in 0..disk.pages {
-                    let at = DiskPages::offset(page) + (HEADER_SIZE + KEY_SIZE) as u64;
-                    disk.file.write_all_at(&[0xff; SLOT_SIZE - KEY_SIZE], at).unwrap();
+                for page in 0..disk.file.held() {
+                    let at = PageFile::offset(page) + (HEADER_SIZE + KEY_SIZE) as u64;
+                    disk.file.file.write_all_at(&[0xff; SLOT_SIZE - KEY_SIZE], at).unwrap();
                 }
             }),
             ("a shorter file", |table| {
                 let Store::Disk(disk) = &mut table.store else {
                     unreachable!()
                 };
-                disk.file.set_len(0).unwrap();
+                disk.file.file.set_len(0).unwrap();
             }),
             ("names", |table| {
                 let Names::Disk { file, .. } = &mut table.names else {
@@ -2549,8 +3346,8 @@ mod tests {
         let mut table = HardlinkTable::new();
         let likeness = likeness(1, b"1");
         let inodes = names / 2;
-        // By then the table is on disk, has doubled there and has every
-        // buffer it ever takes.
+        // By then the table is on disk, has grown there and has every buffer
+        // it ever takes.
         let settled = 20_000.min(inodes - 1);
         let started = Instant::now();
         let (mut before, mut most) = (0, 0);
@@ -2583,11 +3380,11 @@ mod tests {
             started.elapsed().as_secs_f64(),
             before / 1024,
             most / 1024,
-            DiskPages::offset(disk.pages) >> 20,
+            PageFile::offset(disk.file.held()) >> 20,
             written >> 20,
         );
-        // A table in memory would have grown by megabytes for every
-        // doubling since.
+        // A table in memory would have grown by megabytes for every round
+        // since.
         const SLACK: u64 = 2 * 1024 * 1024;
         assert!(most <= before + SLACK, "{} -> {}", before, most);
     }
@@ -2684,7 +3481,7 @@ mod tests {
         let mut table = small();
         let likeness = likeness(1, b"1");
         let mut count = 0;
-        // Up to the group before one that doubles a table on disk.
+        // Up to a table on disk that is three quarters full.
         while !(matches!(table.store, Store::Disk(_)) && table.is_full()) {
             table.note(&mut scratch, &walked(count), &name("n"), &likeness).unwrap();
             count += 1;
@@ -2695,7 +3492,8 @@ mod tests {
             };
             disk.flush().unwrap();
             disk.numbers.fill(DiskPages::NONE);
-            disk.file.set_len(len.unwrap_or(DiskPages::offset(disk.pages))).unwrap();
+            let len = len.unwrap_or(PageFile::offset(disk.file.held()));
+            disk.file.file.set_len(len).unwrap();
         };
         shorten(&mut table, Some(0));
         let failed = table.note(&mut scratch, &walked(0), &name("n"), &likeness).unwrap_err();
@@ -2708,15 +3506,15 @@ mod tests {
         assert_eq!(noted, Noted::First);
     }
 
-    /// A table that cannot finish doubling, because the second half of the
-    /// pages it doubles into or of the pages it had cannot be read, fails
-    /// with that error and keeps the pages it had: every group is there
-    /// with its first name, and the next group doubles the table. The file
-    /// it could not double into is given back, which empties it and leaves
-    /// it open, and the next doubling goes into it again: no file is made
-    /// for it.
+    /// A split that fails, because a page it needs can't be read or a page
+    /// it adds can't be written, fails with that error and leaves the table
+    /// as it was before it: the splits before it stay, and so does every
+    /// group with its first name. Made again, the split goes through, and
+    /// no file is made for any of it. Here the file ends before the page
+    /// that is split next, and then every read and write of the split fails
+    /// once, one after the other.
     #[test]
-    fn failed_doublings() {
+    fn failed_splits() {
         let (likeness, other) = (likeness(1, b"1"), likeness(1, b"2"));
         let first = |index: u64| name(&format!("n{}", index));
         let all_there = |table: &mut HardlinkTable, scratch: &mut Scratch, count: u64| {
@@ -2726,75 +3524,72 @@ mod tests {
                 assert_eq!((again, differs), (Noted::Again, Noted::Differs(first(index))));
             }
         };
-        for old_pages in [false, true] {
-            let (tmp, mut scratch) = scratch("hardlink-doubling");
-            let mut table = small();
-            let mut count = 0;
-            // Up to the group before one that doubles a table on disk.
-            while !(matches!(table.store, Store::Disk(_)) && table.is_full()) {
-                table
-                    .note(&mut scratch, &walked(count), &first(count), &likeness)
-                    .unwrap();
-                count += 1;
-            }
-            let pages = table.store.pages();
-            let (half, end) = (DiskPages::offset(pages / 2), DiskPages::offset(pages));
-            // The doubling begins. The pages it had come back once it
-            // failed.
-            assert!(!table.make_room(&mut scratch, 0).unwrap());
-            let mut kept = vec![0; usize::try_from(end - half).unwrap()];
-            if old_pages {
-                let Growth::Doubling {
-                    old: Store::Disk(had), ..
-                } = &mut table.growth
-                else {
-                    unreachable!()
-                };
-                had.file.read_exact_at(&mut kept, half).unwrap();
-                had.file.set_len(half).unwrap();
-            } else {
-                let Store::Disk(doubled) = &mut table.store else {
-                    unreachable!()
-                };
-                doubled.file.set_len(end).unwrap();
-            }
-            let e = loop {
-                match table.make_room(&mut scratch, PAGE_SIZE as u64) {
-                    Ok(done) => assert!(!done),
-                    Err(e) => break e,
-                }
-            };
-            assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
-            assert!(matches!(table.growth, Growth::None));
-            assert_eq!(table.store.pages(), pages);
-            // The pages, the names, and the file the table could not
-            // double into, which is the one it moved to and is empty again.
-            let files = OpenFile::made_in(&tmp.0);
-            assert_eq!(files.len(), 3, "{:?}", files);
-            assert_eq!(files.iter().filter(|file| file.size == 0).count(), 1, "{:?}", files);
-            let own = scratch.own_files();
-            assert!(files.iter().all(|file| own.contains(&file.status).unwrap()));
-            let made: HashSet<InodeId> = files.iter().map(|file| file.inode).collect();
-            if old_pages {
-                let Store::Disk(had) = &mut table.store else {
-                    unreachable!()
-                };
-                had.file.set_len(end).unwrap();
-                had.file.write_all_at(&kept, half).unwrap();
-            }
-            all_there(&mut table, &mut scratch, count);
+        let (tmp, mut scratch) = scratch("hardlink-split");
+        let mut table = small();
+        let mut count = 0;
+        // Into a round on disk, a few splits in.
+        while !(matches!(table.store, Store::Disk(_)) && table.level >= 16 && table.split >= 4) {
             table
                 .note(&mut scratch, &walked(count), &first(count), &likeness)
                 .unwrap();
             count += 1;
-            assert_eq!(table.store.pages(), 2 * pages);
-            let files = OpenFile::made_in(&tmp.0);
-            assert_eq!(files.iter().map(|file| file.inode).collect::<HashSet<_>>(), made);
-            all_there(&mut table, &mut scratch, count);
-            for index in 0..count {
-                assert_eq!(table.token(&mut scratch, &walked(index)).unwrap().get(), index + 1);
+        }
+        let made: HashSet<InodeId> = OpenFile::made_in(&tmp.0).iter().map(|file| file.inode).collect();
+        let Store::Disk(disk) = &mut table.store else {
+            unreachable!()
+        };
+        disk.flush().unwrap();
+        disk.numbers.fill(DiskPages::NONE);
+        let (split, pages) = (table.split, table.store.pages());
+        let before = state(&table);
+        // The file ends before the page that is split next.
+        let Store::Disk(disk) = &mut table.store else {
+            unreachable!()
+        };
+        let mut kept = vec![0; usize::try_from(PageFile::offset(pages - split)).unwrap()];
+        disk.file
+            .file
+            .read_exact_at(&mut kept, PageFile::offset(split))
+            .unwrap();
+        disk.file.file.set_len(PageFile::offset(split)).unwrap();
+        let e = table.make_room(&mut scratch, 1).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
+        let Store::Disk(disk) = &mut table.store else {
+            unreachable!()
+        };
+        disk.file.file.write_all_at(&kept, PageFile::offset(split)).unwrap();
+        assert_eq!(state(&table), before);
+        // Every read and write of the split fails once, the next one each
+        // time, until the split goes through.
+        let mut failed = 0;
+        loop {
+            let errno = [libc::EIO, libc::ENOSPC][failed % 2];
+            faults::fail(failed as u64 + 1, errno);
+            match table.make_room(&mut scratch, 1) {
+                Err(e) => {
+                    assert_eq!(e.raw_os_error(), Some(errno), "{}", failed);
+                    assert_eq!(state(&table), before, "{}", failed);
+                    failed += 1;
+                }
+                Ok(_) => break,
             }
         }
+        faults::fail(0, 0);
+        // A page read at least, and the page the split adds written.
+        assert!(failed >= 2, "{}", failed);
+        assert_eq!(table.split, split + 1);
+        check_table(&mut table);
+        all_there(&mut table, &mut scratch, count);
+        table
+            .note(&mut scratch, &walked(count), &first(count), &likeness)
+            .unwrap();
+        count += 1;
+        all_there(&mut table, &mut scratch, count);
+        for index in 0..count {
+            assert_eq!(table.token(&mut scratch, &walked(index)).unwrap().get(), index + 1);
+        }
+        let files = OpenFile::made_in(&tmp.0);
+        assert_eq!(files.iter().map(|file| file.inode).collect::<HashSet<_>>(), made);
     }
 
     /// The variable that tells the test binary, run again by
@@ -2826,16 +3621,15 @@ mod tests {
 
     /// A table gives back the scratch files it took and can't use, and
     /// takes them again once it can: the first file of a move to disk
-    /// whose second file can't be made, both files of a move that can't be
-    /// written, and the file of a doubling that can't be made as long as
-    /// it has to be. Each of them fails the name that is noted and leaves
-    /// the table as it was. So a table whose move and whose every doubling
-    /// failed once has three files in the end, its pages, its names and
-    /// the file its next doubling goes into, and it made no other. The
-    /// test binary runs this test again in a process of its own, which
-    /// ignores SIGXFSZ, has few descriptors and sets its own limit with
-    /// prlimit(1). It is skipped where that can't be done, and where a
-    /// write past the limit does not fail.
+    /// whose second file can't be made, and both files of a move that
+    /// can't be written. A split that can't write the page it adds fails
+    /// the name that is noted as well, and leaves the table as it was before
+    /// it. So a table whose move and whose splits failed has two files in
+    /// the end, its pages and its names, and it made no other. The test
+    /// binary runs this test again in a process of its own, which ignores
+    /// SIGXFSZ, has few descriptors and sets its own limit with prlimit(1).
+    /// It is skipped where that can't be done, and where a write past the
+    /// limit does not fail.
     #[test]
     fn gives_back_the_files_it_cannot_use() {
         if env::var_os(UNUSABLE_FILES).is_some() {
@@ -2859,14 +3653,14 @@ mod tests {
 
     /// The checks of [`gives_back_the_files_it_cannot_use`].
     fn check_unusable_files() {
-        /// How many groups the table gets: it doubles on disk four times.
+        /// How many groups the table gets: it splits pages in four rounds
+        /// on disk.
         const GROUPS: u64 = 200;
-        /// How many names fail once: the one that moves the table to disk,
-        /// and the one that begins each of its doublings.
+        /// How many names fail once at least: the one that moves the table
+        /// to disk, and one of each round, whose splits add pages.
         const FAILURES: u64 = 5;
-        /// The files of a table on disk: its pages, its names, and the
-        /// file its next doubling goes into.
-        const FILES: usize = 3;
+        /// The files of a table on disk: its pages and its names.
+        const FILES: usize = 2;
         let Some(hard) = hard_write_limit().filter(|hard| write_limit(hard)) else {
             eprintln!("skipping: prlimit(1) can't set the limit of this process");
             return;
@@ -2923,17 +3717,18 @@ mod tests {
             }
         }
         assert!(write_limit(&hard));
-        assert_eq!(failed, FAILURES);
+        assert!(failed >= FAILURES, "{}", failed);
         let files = OpenFile::made_in(&tmp.0);
         assert_eq!(files.len(), FILES, "{:?}", files);
+        check_table(&mut table);
     }
 
     /// The variable that tells the test binary, run again inside the
-    /// namespaces of [`doublings_on_a_full_file_system`], where the tmpfs
-    /// is mounted.
+    /// namespaces of [`splits_on_a_full_file_system`], where the tmpfs is
+    /// mounted.
     const FULL_DIR: &str = "UAPI16_TEST_HARDLINK_FULL_DIR";
 
-    /// How much room the tmpfs of [`doublings_on_a_full_file_system`] has,
+    /// How much room the tmpfs of [`splits_on_a_full_file_system`] has,
     /// in bytes: more than the files of the table take, and little to fill.
     const FULL_ROOM: u64 = 1024 * 1024;
 
@@ -2976,48 +3771,41 @@ mod tests {
         }
     }
 
-    /// A table that doubles on disk writes out the pages memory holds once
-    /// the file it doubles into is as long as it has to be. On a file
-    /// system that is full the length takes no room, and the pages find
-    /// none unless their file has them already. The name that is noted
-    /// fails with ENOSPC then and leaves the table as it was, and the file
-    /// the doubling took is given back: it is empty, and the doubling goes
-    /// into it once there is room, so that no file is made for it. The
-    /// table here holds every page in memory. So its first doubling on disk
-    /// fails nothing, as the file of its pages has them since the table
-    /// moved to disk, and each later one fails once, as the file it doubled
-    /// into before has none of them. The test binary runs this test again
-    /// in a user and a mount namespace from unshare(1), with its directory
-    /// on a tmpfs of a fixed size, which is full for every name once the
-    /// table is on disk. It is skipped where unshare can't make the
-    /// namespaces or no tmpfs can be mounted in them.
+    /// A split that adds a page needs room for it. On a file system that
+    /// is full, the name that is noted fails with ENOSPC then and leaves the
+    /// table as it was, and the split goes through once there is room. The
+    /// table never has more than two files, its pages and its names. It
+    /// holds every page in memory here, and its names are short and stay
+    /// there, so it writes to a file only where it moves to disk and where
+    /// a page is added. The test binary runs this test again in a user and
+    /// a mount namespace from unshare(1), with its directory on a tmpfs of
+    /// a fixed size, which is full for every name once the table is on
+    /// disk. It is skipped where unshare can't make the namespaces or no
+    /// tmpfs can be mounted in them.
     #[test]
-    fn doublings_on_a_full_file_system() {
+    fn splits_on_a_full_file_system() {
         if let Some(dir) = env::var_os(FULL_DIR) {
             return check_full_file_system(Path::new(&dir));
         }
         let tmp = TempDir::new("hardlink-full");
         let room = format!("size={}", FULL_ROOM);
-        let test = "hardlink::tests::doublings_on_a_full_file_system";
+        let test = "hardlink::tests::splits_on_a_full_file_system";
         tmp.rerun_on("tmpfs", Some(&room), test, FULL_DIR);
     }
 
-    /// The checks of [`doublings_on_a_full_file_system`], with the scratch
+    /// The checks of [`splits_on_a_full_file_system`], with the scratch
     /// files in `dir`, where the tmpfs is mounted.
     fn check_full_file_system(dir: &Path) {
-        /// How many groups the table gets: it doubles on disk four times.
+        /// How many groups the table gets: it splits pages in four rounds
+        /// on disk.
         const GROUPS: u64 = 200;
-        /// How many names fail once: the one that begins each doubling on
-        /// disk but the first.
-        const FAILURES: u64 = 3;
-        /// The files of a table on disk: its pages, its names, and the
-        /// file its next doubling goes into.
-        const FILES: usize = 3;
+        /// How many names fail once at least: one of each round, whose
+        /// splits add pages.
+        const FAILURES: u64 = 4;
+        /// The files of a table on disk: its pages and its names.
+        const FILES: usize = 2;
         let directory = ScratchFile::open_directory(dir).unwrap();
         let mut scratch = Scratch::beside(directory.into());
-        // Every page of the table is in memory, and its names are short
-        // and stay there. So it writes to a file only where it moves to
-        // disk and where it doubles.
         let mut table = HardlinkTable::with_limits(TableLimits {
             memory: 1,
             first_pages: 1,
@@ -3038,47 +3826,46 @@ mod tests {
             if let Err(e) = table.note(&mut scratch, &walked(index), &name("n"), &likeness) {
                 assert_eq!(e.raw_os_error(), Some(libc::ENOSPC), "{}", index);
                 assert!(matches!(table.growth, Growth::None) && table.store.pages() == pages);
-                // The pages, and two files that are empty: the names, which
-                // memory holds, and the file the doubling took.
+                // The pages, and the names, which memory holds.
                 let mut sizes: Vec<u64> = OpenFile::made_in(dir).iter().map(|file| file.size).collect();
                 sizes.sort_unstable();
-                assert_eq!(sizes, [0, 0, DiskPages::offset(pages)], "{}", index);
+                assert_eq!(sizes, [0, PageFile::offset(pages)], "{}", index);
                 filler.empty();
                 let noted = table.note(&mut scratch, &walked(index), &name("n"), &likeness);
                 assert_eq!(noted.unwrap(), Noted::First);
-                // The doubling went into that file: none was made for it.
                 assert_eq!(OpenFile::made_in(dir).len(), FILES, "{}", index);
                 failed += 1;
             }
         }
-        assert_eq!(failed, FAILURES);
+        assert!(failed >= FAILURES, "{}", failed);
         // Every group is there.
         for index in 0..GROUPS {
             let again = table.note(&mut scratch, &walked(index), &name("again"), &likeness);
             assert_eq!(again.unwrap(), Noted::Again, "{}", index);
         }
+        check_table(&mut table);
     }
 
     /// A table that is given up gives every scratch file it has back, also
-    /// those of a move to disk and of a doubling there that are under way:
-    /// each is empty then, and the scratch space hands it out again before
-    /// it makes a new one.
+    /// those of a move to disk that is under way, and those of a table on
+    /// disk in the middle of a round: each is empty then, and the scratch
+    /// space hands it out again before it makes a new one.
     #[test]
     fn gives_its_files_back() {
+        /// The files of a move, and of a table on disk: those of the pages
+        /// and of the names.
+        const FILES: usize = 2;
         let likeness = likeness(1, b"1");
-        // A move has the file of the pages and that of the names, and a
-        // doubling on disk those of the old pages, of the new ones and of
-        // the names.
-        for (doubling, files) in [(false, 2), (true, 3)] {
+        for moving in [true, false] {
             let (tmp, mut scratch) = scratch("hardlink-given-back");
             let mut table = small();
             let under_way = |table: &HardlinkTable| match &table.growth {
-                Growth::None => false,
-                Growth::Moving { .. } => !doubling,
-                Growth::Doubling { old, .. } => doubling && matches!(old, Store::Disk(_)),
+                Growth::Moving { .. } => moving,
+                Growth::None => !moving && matches!(table.store, Store::Disk(_)) && table.split > 0,
             };
-            // Names until the step that makes room for the next one
-            // begins the one or the other and does not finish it.
+            // Names until the step that makes room for the next one begins
+            // the move and does not finish it, or until a round on disk is
+            // under way.
             let mut count = 0;
             while !under_way(&table) {
                 if table.make_room(&mut scratch, 1).unwrap() {
@@ -3087,12 +3874,12 @@ mod tests {
                 }
             }
             let open = OpenFile::made_in(&tmp.0);
-            assert_eq!(open.len(), files, "{:?}", open);
+            assert_eq!(open.len(), FILES, "{:?}", open);
             assert!(open.iter().any(|file| file.size > 0), "{:?}", open);
             table.give_back(&mut scratch);
-            let _handed_out: Vec<ScratchFile> = (0..files).map(|_| scratch.hand_out().unwrap()).collect();
+            let _handed_out: Vec<ScratchFile> = (0..FILES).map(|_| scratch.hand_out().unwrap()).collect();
             let open = OpenFile::made_in(&tmp.0);
-            assert_eq!(open.len(), files, "{:?}", open);
+            assert_eq!(open.len(), FILES, "{:?}", open);
             assert!(open.iter().all(|file| file.size == 0), "{:?}", open);
         }
     }

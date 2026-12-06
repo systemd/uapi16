@@ -36,13 +36,13 @@
 //! whether they are done. What a step does is bounded, though not always
 //! by its budget: the records the sort holds in memory, 32 MiB and at most
 //! one record more, are sorted in one go before they are written as a run
-//! and once nothing more is added, a merge of many runs reads what the
-//! buffers of the runs need on top of its budget, see the module sort, and
-//! a table of the hard links on disk that begins to double writes out the
-//! pages memory holds of it first, see the module hardlink. And neither
-//! writes anywhere: the manifest is appended to a string, through the
-//! [`Encoder`], and whoever drives this sends it on. That is the shape of
-//! the reader's [`Decoder`], which is fed and stepped by its caller.
+//! and once nothing more is added, and a merge of many runs reads what the
+//! buffers of the runs need on top of its budget, see the module sort. The
+//! table of the hard links splits two pages at most before an add, see the
+//! module hardlink. And neither writes anywhere: the manifest is appended
+//! to a string, through the [`Encoder`], and whoever drives this sends it
+//! on. That is the shape of the reader's [`Decoder`], which is fed and
+//! stepped by its caller.
 //!
 //! [`Decoder`]: crate::decoder::Decoder
 
@@ -367,10 +367,11 @@ impl Listing {
     }
 
     /// Does a part of what is to do before the next add, and returns
-    /// whether it is done: the table of the hard links doubles or moves to
-    /// disk, and the sort writes a run. `budget` is about how many bytes are
-    /// read and written for each of the two now: a step is bounded, but not
-    /// held to its budget, see the documentation of this module.
+    /// whether it is done: the table of the hard links splits pages or
+    /// moves to disk, and the sort writes a run. `budget` is about how
+    /// many bytes are read and written for each of the two now: a step is
+    /// bounded, but not held to its budget, see the documentation of this
+    /// module.
     ///
     /// A caller that works in steps calls this until it returns true
     /// before it adds. An add does all that is left of it at once.
@@ -608,10 +609,10 @@ pub(crate) struct Writing {
     links: HardlinkTable,
     merge: Merge,
     /// The scratch space of the listing, which nothing is made in any
-    /// more. It takes back the file the table of the hard links is done
-    /// with, and keeps the files of the manifest's own open, also those the
-    /// listing was done with, until the manifest is written or given up:
-    /// they are closed with this, and none before.
+    /// more. It takes back the files of a move of the table of the hard
+    /// links to disk that fails, and keeps the files of the manifest's own
+    /// open, also those the listing was done with, until the manifest is
+    /// written or given up: they are closed with this, and none before.
     scratch: Scratch,
     /// What puts the records together, once the root file object went
     /// out.
@@ -1369,10 +1370,10 @@ mod tests {
     }
 
     /// What the table of the hard links was at when the last name came is
-    /// finished a part at a time as well, before the first record goes
-    /// out.
+    /// not finished: a round of splits that goes on stays as it is, and the
+    /// first record goes out after the steps the sort takes.
     #[test]
-    fn settles_the_table_in_steps() {
+    fn leaves_the_round_of_the_table_as_it_is() {
         let tmp = TempDir::new("listing-settles");
         let scratch = Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
         let table = HardlinkTable::with_limits(TableLimits {
@@ -1382,8 +1383,8 @@ mod tests {
         });
         let features = Features::DEFAULT;
         let mut listing = Listing::with_parts(features, Order::Codepoint, scratch, Sorter::new(), table);
-        // Hard links are added until the table begins to double, which it
-        // does a page at a time with this budget. The sort has room.
+        // Hard links are added until the table owes a split for the next
+        // one that it does not make with this budget. The sort has room.
         let mut adds = Vec::new();
         while adds.len() < 500 || listing.make_room(1).unwrap() {
             let inode = adds.len() as u64;
@@ -1397,8 +1398,8 @@ mod tests {
             steps += 1;
         }
         // Two records are taken before the first one goes out, and the
-        // table has dozens of pages.
-        assert!(steps > 3 + 16, "{}", steps);
+        // table has nothing to do.
+        assert!(steps <= 3, "{}", steps);
         while writing.step(u64::MAX, &mut text).unwrap().is_continue() {}
         end(&mut writing, &mut text);
         let (expected, _) = manifest(features, &adds, Memory::All).unwrap();

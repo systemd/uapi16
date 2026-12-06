@@ -3159,23 +3159,20 @@ mod tests {
     }
 
     /// A writer has every scratch file it made open for as long as it is
-    /// there, also the ones it is done with. The table of the hard links
-    /// gives back the file of its old pages once it has doubled on disk.
-    /// That file is empty and open from then on, and the next doubling goes
-    /// into it. So the table has three scratch files however often it
-    /// doubles. A writer that is dropped closes all of them, and so does
-    /// finish().
+    /// there. The table of the hard links keeps its pages in the one file
+    /// it moved them to, which grows as the table does. So the table has two
+    /// scratch files however large it gets, its pages and its names. A
+    /// writer that is dropped closes all of them, and so does finish().
     #[test]
     fn keeps_its_scratch_files_open() {
         /// Far more hard links than move the table of the hard links to
-        /// disk and double it there.
+        /// disk and make it grow there.
         const MOST: u64 = 500_000;
         /// How many hard links are added before the scratch files are
         /// looked at again.
         const BATCH: u64 = 1000;
-        /// The scratch files of a table on disk: its pages, its names, and
-        /// the pages it had, which is the file it doubles into next.
-        const FILES: usize = 3;
+        /// The scratch files of a table on disk: its pages and its names.
+        const FILES: usize = 2;
         let tmp = TempDir::new("manifest-kept");
         let dir = &tmp.0;
         for finish in [false, true] {
@@ -3187,20 +3184,19 @@ mod tests {
             let new_file = OpenFile::made_in(dir);
             let scratch_files = || open_but(dir, &new_file);
             assert!(scratch_files().is_empty());
-            // Until the table is on disk and has doubled there twice: the
-            // file that is empty is another one after each doubling.
+            // Until the table on disk has four times the pages it moved
+            // there with, all of them in one file, the largest one.
             let mut token = 0;
-            let mut emptied: Vec<InodeId> = Vec::new();
+            let mut pages: Option<(InodeId, u64)> = None;
             let files = loop {
                 let files = scratch_files();
                 assert!(files.len() <= FILES, "{:?}", files);
-                let empty: Vec<_> = files.iter().filter(|file| file.size == 0).collect();
-                assert!(empty.len() <= 1, "{:?}", files);
-                if let Some(empty) = empty.first().filter(|empty| emptied.last() != Some(&empty.inode)) {
-                    emptied.push(empty.inode);
-                }
-                if emptied.len() == 2 {
-                    break files;
+                if let Some(largest) = files.iter().max_by_key(|file| file.size) {
+                    let (inode, moved) = *pages.get_or_insert((largest.inode, largest.size));
+                    assert_eq!(largest.inode, inode, "{:?}", files);
+                    if largest.size >= 4 * moved {
+                        break files;
+                    }
                 }
                 assert!(token < MOST, "{:?}", files);
                 for _ in 0..BATCH {
@@ -3210,9 +3206,7 @@ mod tests {
                     }
                 }
             };
-            // The pages and the names of the table, and the file of the
-            // pages it had before, which the second doubling made no new
-            // file for.
+            // The pages and the names of the table, and no other file.
             assert_eq!(files.len(), FILES, "{:?}", files);
             if finish {
                 writer.finish().unwrap();
