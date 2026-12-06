@@ -60,7 +60,7 @@ use crate::error::{Error, ErrorKind, Field, TreeProblem};
 use crate::object::{FileObject, FlagSet, InodeFlags};
 use crate::scratch::Scratch;
 use crate::sys::ScratchFile;
-use crate::tree::{DeviceNumber, Failure, Identity, MountId, Status, Subject, Timestamp};
+use crate::tree::{DeviceNumber, Failure, Identity, MountId, Status, Timestamp, TreeSubject};
 use crate::{Mode, Name, NameBuf, Sha256};
 
 /// The size of a page of the table.
@@ -973,7 +973,7 @@ impl Noted {
             Noted::Differs(first) => {
                 let message = format!(
                     "{}: is a name of the inode of '{}', but does not show the same file",
-                    Subject(name),
+                    TreeSubject(name),
                     first.as_str().escape_debug()
                 );
                 Err(Error::new(ErrorKind::Tree(TreeProblem::HardlinkMismatch), message)
@@ -987,7 +987,7 @@ impl Noted {
 /// How large a table gets in memory and how much of it memory holds once
 /// it is on disk.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Limits {
+pub(crate) struct TableLimits {
     /// How many bytes the pages and the names take in memory at most,
     /// while a table doubles as well.
     pub(crate) memory: usize,
@@ -1016,13 +1016,13 @@ pub(crate) struct HardlinkTable {
     /// What hashes the keys. Its keys are random, so that a tree cannot
     /// pick inode numbers that all go to one page.
     hasher: RandomState,
-    limits: Limits,
+    limits: TableLimits,
 }
 
 impl HardlinkTable {
     /// A table without groups, which takes no room yet.
     pub(crate) fn new() -> HardlinkTable {
-        HardlinkTable::with_limits(Limits {
+        HardlinkTable::with_limits(TableLimits {
             memory: MEMORY_LIMIT,
             first_pages: FIRST_PAGES,
             cached_pages: CACHED_PAGES,
@@ -1030,7 +1030,7 @@ impl HardlinkTable {
     }
 
     /// A table that takes as much memory as `limits` says.
-    pub(crate) fn with_limits(limits: Limits) -> HardlinkTable {
+    pub(crate) fn with_limits(limits: TableLimits) -> HardlinkTable {
         HardlinkTable {
             store: Store::Memory(Vec::new()),
             names: Names::Memory(Vec::new()),
@@ -1437,7 +1437,7 @@ mod tests {
     /// A table that leaves memory and doubles after a few groups, and that
     /// holds few of its pages in memory then.
     fn small() -> HardlinkTable {
-        HardlinkTable::with_limits(Limits {
+        HardlinkTable::with_limits(TableLimits {
             memory: 8 * PAGE_SIZE,
             first_pages: 1,
             cached_pages: 3,
@@ -1919,7 +1919,7 @@ mod tests {
             (3 * PAGE_SIZE as u64 + 1, usize::MAX),
         ] {
             let (_tmp, mut scratch) = scratch("hardlink-steps");
-            let mut table = HardlinkTable::with_limits(Limits {
+            let mut table = HardlinkTable::with_limits(TableLimits {
                 memory,
                 first_pages: 1,
                 cached_pages: 3,
@@ -2049,7 +2049,7 @@ mod tests {
         assert!(matches!(in_memory.store, Store::Memory(_)));
         assert_eq!(in_memory.token_cost(), 0);
         for cached_pages in [1, EVERY_PAGE] {
-            let mut table = HardlinkTable::with_limits(Limits {
+            let mut table = HardlinkTable::with_limits(TableLimits {
                 memory: 8 * PAGE_SIZE,
                 first_pages: 1,
                 cached_pages,
@@ -2082,7 +2082,7 @@ mod tests {
         }
         /// The bytes of a page.
         const PAGE: u64 = PAGE_SIZE as u64;
-        let mut table = HardlinkTable::with_limits(Limits {
+        let mut table = HardlinkTable::with_limits(TableLimits {
             memory: 8 * PAGE_SIZE,
             first_pages: 1,
             cached_pages: 1,
@@ -2653,7 +2653,7 @@ mod tests {
         // Every page of the table is in memory, and its names are short
         // and stay there. So it writes to a file only where it moves to
         // disk and where it doubles.
-        let mut table = HardlinkTable::with_limits(Limits {
+        let mut table = HardlinkTable::with_limits(TableLimits {
             memory: 1,
             first_pages: 1,
             cached_pages: 64,
@@ -2787,7 +2787,7 @@ mod tests {
         // Every page of the table is in memory, and its names are short
         // and stay there. So it writes to a file only where it moves to
         // disk and where it doubles.
-        let mut table = HardlinkTable::with_limits(Limits {
+        let mut table = HardlinkTable::with_limits(TableLimits {
             memory: 1,
             first_pages: 1,
             cached_pages: 64,

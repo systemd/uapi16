@@ -124,7 +124,7 @@ struct Run {
 
 /// A run that is being written.
 #[derive(Debug)]
-struct Spill {
+struct RunWriter {
     /// How many of the records, in order, are in the file.
     written: usize,
     /// Where the next ones go in the file.
@@ -135,7 +135,7 @@ struct Spill {
 
 /// How much memory a sort takes, and how it merges.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Limits {
+pub(crate) struct SortLimits {
     /// How many bytes of records gather in memory.
     pub(crate) memory: usize,
     /// How many bytes of each run memory holds in a merge.
@@ -149,7 +149,7 @@ pub(crate) struct Limits {
     pub(crate) hole: u64,
 }
 
-impl Limits {
+impl SortLimits {
     /// How many bytes of a run a merge holds in memory: what the limits
     /// say, and the header and the key of a record at least.
     fn buffer_size(&self) -> usize {
@@ -175,14 +175,14 @@ pub(crate) struct Sorter {
     file: Option<ScratchFile>,
     /// The runs, in the order they were written.
     runs: Vec<Run>,
-    spill: Option<Spill>,
-    limits: Limits,
+    run_writer: Option<RunWriter>,
+    limits: SortLimits,
 }
 
 impl Sorter {
     /// A sort without records, which takes no room yet.
     pub(crate) fn new() -> Sorter {
-        Sorter::with_limits(Limits {
+        Sorter::with_limits(SortLimits {
             memory: MEMORY_LIMIT,
             run_buffer: RUN_BUFFER,
             write_buffer: WRITE_BUFFER,
@@ -192,13 +192,13 @@ impl Sorter {
     }
 
     /// A sort that takes as much memory as `limits` says.
-    pub(crate) fn with_limits(limits: Limits) -> Sorter {
+    pub(crate) fn with_limits(limits: SortLimits) -> Sorter {
         Sorter {
             records: Vec::new(),
             starts: Vec::new(),
             file: None,
             runs: Vec::new(),
-            spill: None,
+            run_writer: None,
             limits,
         }
     }
@@ -231,7 +231,7 @@ impl Sorter {
     /// it at once. A scratch file that cannot be made or written fails
     /// this and leaves the sort as it was.
     pub(crate) fn make_room(&mut self, scratch: &mut Scratch, budget: u64) -> io::Result<bool> {
-        if self.spill.is_none() {
+        if self.run_writer.is_none() {
             if !self.is_full() {
                 return Ok(true);
             }
@@ -243,7 +243,7 @@ impl Sorter {
                 self.file = Some(scratch.hand_out()?);
             }
             Sorter::sort(&self.records, &mut self.starts);
-            self.spill = Some(Spill {
+            self.run_writer = Some(RunWriter {
                 written: 0,
                 at: self.runs.last().map_or(0, |run| run.end),
                 pending: Vec::with_capacity(self.limits.write_buffer),
@@ -257,10 +257,10 @@ impl Sorter {
     /// its end or `left` is used up, and returns whether it is written.
     /// `left` is how many bytes may still be written.
     fn write_run(&mut self, left: &mut u64) -> io::Result<bool> {
-        let (Some(spill), Some(file)) = (&mut self.spill, &self.file) else {
+        let (Some(run_writer), Some(file)) = (&mut self.run_writer, &self.file) else {
             return Err(damaged());
         };
-        while spill.written < self.starts.len() {
+        while run_writer.written < self.starts.len() {
             if *left == 0 {
                 return Ok(false);
             }
@@ -268,26 +268,26 @@ impl Sorter {
             let most = usize::try_from(*left)
                 .unwrap_or(usize::MAX)
                 .min(self.limits.write_buffer);
-            spill.pending.clear();
-            let mut gathered = spill.written;
-            while gathered < self.starts.len() && (spill.pending.len() < most || gathered == spill.written) {
+            run_writer.pending.clear();
+            let mut gathered = run_writer.written;
+            while gathered < self.starts.len() && (run_writer.pending.len() < most || gathered == run_writer.written) {
                 let (key, body) = record_at(&self.records, self.starts[gathered]);
                 let start = self.starts[gathered] as usize;
-                spill
+                run_writer
                     .pending
                     .extend_from_slice(&self.records[start..start + HEADER_SIZE + key.len() + body.len()]);
                 gathered += 1;
             }
-            file.write_all_at(&spill.pending, spill.at)?;
-            spill.at += spill.pending.len() as u64;
-            spill.written = gathered;
-            *left = left.saturating_sub(spill.pending.len() as u64);
+            file.write_all_at(&run_writer.pending, run_writer.at)?;
+            run_writer.at += run_writer.pending.len() as u64;
+            run_writer.written = gathered;
+            *left = left.saturating_sub(run_writer.pending.len() as u64);
         }
         self.runs.push(Run {
             start: self.runs.last().map_or(0, |run| run.end),
-            end: spill.at,
+            end: run_writer.at,
         });
-        self.spill = None;
+        self.run_writer = None;
         self.records.clear();
         self.records.shrink_to(self.limits.memory);
         self.starts.clear();
@@ -363,7 +363,7 @@ impl RunFile {
     const AHEAD: u64 = 128 * 1024 * 1024 * 1024;
 
     /// The scratch file `scratch`, whose runs are merged as `limits` says.
-    fn new(scratch: ScratchFile, limits: &Limits) -> RunFile {
+    fn new(scratch: ScratchFile, limits: &SortLimits) -> RunFile {
         RunFile {
             block: scratch.block_size().ok().and_then(NonZeroU64::new),
             scratch,
@@ -450,7 +450,7 @@ impl Passes {
     /// The passes over the runs `runs`, which follow each other in the
     /// scratch file, of a sort that merges as `limits` says. There are none
     /// where the runs are few enough for one merge.
-    fn new(runs: Vec<Run>, limits: &Limits) -> Passes {
+    fn new(runs: Vec<Run>, limits: &SortLimits) -> Passes {
         Passes {
             // No pass is under way: the first one begins with the first
             // merge that is asked for.
@@ -523,7 +523,12 @@ impl Passes {
     /// and returns the runs that are left once they are over: few enough
     /// for one merge, in the order of their records. `left` is how many
     /// bytes may still be read from the runs.
-    fn advance(&mut self, file: &mut Option<RunFile>, limits: &Limits, left: &mut u64) -> io::Result<Option<Vec<Run>>> {
+    fn advance(
+        &mut self,
+        file: &mut Option<RunFile>,
+        limits: &SortLimits,
+        left: &mut u64,
+    ) -> io::Result<Option<Vec<Run>>> {
         loop {
             let mut merge = match self.merge.take() {
                 Some(merge) => merge,
@@ -557,7 +562,7 @@ struct PassMerge {
 impl PassMerge {
     /// A merge of the runs `runs` into a run that starts at `start` in the
     /// scratch file.
-    fn new(runs: &[Run], start: u64, limits: &Limits) -> PassMerge {
+    fn new(runs: &[Run], start: u64, limits: &SortLimits) -> PassMerge {
         PassMerge {
             runs: RunMerge::new(runs, limits),
             made: Run { start, end: start },
@@ -569,7 +574,7 @@ impl PassMerge {
     /// `left` is used up, and returns the run once they are. `left` is how
     /// many bytes may still be read from the runs. Each record is read and
     /// written once.
-    fn advance(&mut self, file: &mut Option<RunFile>, limits: &Limits, left: &mut u64) -> io::Result<Option<Run>> {
+    fn advance(&mut self, file: &mut Option<RunFile>, limits: &SortLimits, left: &mut u64) -> io::Result<Option<Run>> {
         if !self.runs.open(file, left)? {
             return Ok(None);
         }
@@ -737,7 +742,7 @@ struct RunMerge {
 
 impl RunMerge {
     /// A merge of the runs `runs`, each read as `limits` says.
-    fn new(runs: &[Run], limits: &Limits) -> RunMerge {
+    fn new(runs: &[Run], limits: &SortLimits) -> RunMerge {
         let size = limits.buffer_size();
         RunMerge {
             readers: runs.iter().map(|run| RunReader::new(*run, size)).collect(),
@@ -855,7 +860,7 @@ pub(crate) struct Merge {
     sorter: Option<Sorter>,
     /// The scratch file of the runs, if the sort wrote one.
     file: Option<RunFile>,
-    limits: Limits,
+    limits: SortLimits,
     /// The passes over the runs, once the sort is wound up and until they
     /// are over.
     passes: Option<Passes>,
@@ -895,7 +900,7 @@ impl Merge {
         };
         // The sort stays where it is until it is wound up, also where its
         // run can't be written: it has the scratch file of the runs.
-        if (sorter.spill.is_some() && !sorter.write_run(left)?) || *left == 0 {
+        if (sorter.run_writer.is_some() && !sorter.write_run(left)?) || *left == 0 {
             return Ok(false);
         }
         Sorter::sort(&sorter.records, &mut sorter.starts);
@@ -1051,7 +1056,7 @@ mod tests {
     /// them at once through buffers of the smallest size, and gives back
     /// every block it has read.
     fn small(memory: usize, runs: usize) -> Sorter {
-        Sorter::with_limits(Limits {
+        Sorter::with_limits(SortLimits {
             memory,
             run_buffer: 1,
             write_buffer: 64,
@@ -1175,7 +1180,7 @@ mod tests {
     fn memory() {
         let (_tmp, mut scratch) = scratch("sort-memory");
         let limit = 1024 * 1024;
-        let mut sorter = Sorter::with_limits(Limits {
+        let mut sorter = Sorter::with_limits(SortLimits {
             memory: limit,
             run_buffer: RUN_BUFFER,
             write_buffer: WRITE_BUFFER,
@@ -1211,7 +1216,7 @@ mod tests {
     /// makes of them shows which ones it took.
     fn merges(count: usize, most: usize) -> Vec<Vec<usize>> {
         let runs = (0..count as u64).map(|start| Run { start, end: start + 1 });
-        let limits = Limits {
+        let limits = SortLimits {
             memory: MEMORY_LIMIT,
             run_buffer: RUN_BUFFER,
             write_buffer: WRITE_BUFFER,
@@ -1395,7 +1400,7 @@ mod tests {
     fn buffers_of_the_runs() {
         let (_tmp, mut scratch) = scratch("sort-buffers");
         for (memory, most, passes) in [(1024 * 1024, 16, false), (256 * 1024, 8, true), (16 * 1024, 4, true)] {
-            let mut sorter = Sorter::with_limits(Limits {
+            let mut sorter = Sorter::with_limits(SortLimits {
                 memory,
                 run_buffer: RUN_BUFFER,
                 write_buffer: WRITE_BUFFER,
@@ -1452,10 +1457,13 @@ mod tests {
         let (mut expected, mut failed) = (Vec::new(), 0);
         for index in 0u64..1500 {
             loop {
-                let moved = sorter.spill.as_mut().map(|spill| mem::replace(&mut spill.at, NOWHERE));
+                let moved = sorter
+                    .run_writer
+                    .as_mut()
+                    .map(|run_writer| mem::replace(&mut run_writer.at, NOWHERE));
                 if let Some(at) = moved {
                     assert!(sorter.make_room(&mut scratch, 100).is_err());
-                    sorter.spill.as_mut().unwrap().at = at;
+                    sorter.run_writer.as_mut().unwrap().at = at;
                     failed += 1;
                 }
                 if sorter.make_room(&mut scratch, 100).unwrap() {
@@ -1492,7 +1500,7 @@ mod tests {
         while sorter.make_room(&mut scratch, 1).unwrap() {
             sorter.push(&mut scratch, b"key", b"").unwrap();
         }
-        sorter.spill.as_mut().unwrap().at = NOWHERE;
+        sorter.run_writer.as_mut().unwrap().at = NOWHERE;
         let mut merge = sorter.finish();
         assert!(merge.prepare(u64::MAX).is_err());
         assert!(merge.sorter.as_ref().is_some_and(|sorter| sorter.file.is_some()));
@@ -1551,9 +1559,9 @@ mod tests {
             sorter.push(&mut scratch, b"key", b"").unwrap();
         }
         assert!(!sorter.make_room(&mut scratch, 0).unwrap());
-        assert!(sorter.spill.is_none() && sorter.file.is_none());
+        assert!(sorter.run_writer.is_none() && sorter.file.is_none());
         assert!(!sorter.make_room(&mut scratch, 1).unwrap());
-        assert!(sorter.spill.is_some() && sorter.file.is_some());
+        assert!(sorter.run_writer.is_some() && sorter.file.is_some());
         let mut sorter = small(2000, MOST_RUNS);
         for index in 0u64..2000 {
             let _ = sorter.make_room(&mut scratch, 1).unwrap();
@@ -1566,10 +1574,10 @@ mod tests {
         while sorter.make_room(&mut scratch, 1).unwrap() {
             sorter.push(&mut scratch, b"more", b"").unwrap();
         }
-        assert!(sorter.spill.is_some());
+        assert!(sorter.run_writer.is_some());
         let written = |merge: &Merge| {
-            let spill = merge.sorter.as_ref()?.spill.as_ref()?;
-            Some(spill.written)
+            let run_writer = merge.sorter.as_ref()?.run_writer.as_ref()?;
+            Some(run_writer.written)
         };
         let mut merge = sorter.finish();
         let (begun, mut steps) = (written(&merge).unwrap(), 0);
@@ -1656,7 +1664,7 @@ mod tests {
             eprintln!("skipping: blocks of {} bytes are too large for a record", block);
             return;
         }
-        let mut sorter = Sorter::with_limits(Limits {
+        let mut sorter = Sorter::with_limits(SortLimits {
             memory: 6 * usize::try_from(block).unwrap(),
             run_buffer: 1,
             write_buffer: 1,
@@ -2058,7 +2066,7 @@ mod tests {
     fn sort_records(count: u64, memory: usize, most: usize) {
         let (tmp, mut scratch) = scratch("sort-measure");
         let before = resident();
-        let mut sorter = Sorter::with_limits(Limits {
+        let mut sorter = Sorter::with_limits(SortLimits {
             memory,
             run_buffer: RUN_BUFFER,
             write_buffer: WRITE_BUFFER,

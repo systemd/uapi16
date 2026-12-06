@@ -364,19 +364,19 @@ impl Failure {
     pub(crate) fn into_error(self, name: &Name) -> Error {
         let message = match self {
             Failure::Io(e) => {
-                let message = format!("{}: {}", Subject(name), e);
+                let message = format!("{}: {}", TreeSubject(name), e);
                 return Error::new(ErrorKind::Io, message).named(name.as_str()).caused_by(e);
             }
             Failure::NoMountId => {
                 let message = "the kernel is too old: statx() reports no mount ID, uapi16 needs Linux 5.10 or newer";
                 return Error::new(ErrorKind::Tree(TreeProblem::FeatureUnavailable), message.into());
             }
-            Failure::Changed => format!("{}: changed while it was read", Subject(name)),
-            Failure::WrongSize => format!("{}: its data does not end at its size", Subject(name)),
+            Failure::Changed => format!("{}: changed while it was read", TreeSubject(name)),
+            Failure::WrongSize => format!("{}: its data does not end at its size", TreeSubject(name)),
             Failure::Unavailable(feature, why) => {
                 let message = format!(
                     "{}: '{}' cannot be read: {}",
-                    Subject(name),
+                    TreeSubject(name),
                     feature.names().next().unwrap_or_default(),
                     why
                 );
@@ -398,9 +398,9 @@ impl From<io::Error> for Failure {
 
 /// A file of a tree as a message names it: by its name in the manifest,
 /// and the root of the tree, which has none, as what it is.
-pub(crate) struct Subject<'a>(pub(crate) &'a Name);
+pub(crate) struct TreeSubject<'a>(pub(crate) &'a Name);
 
-impl fmt::Display for Subject<'_> {
+impl fmt::Display for TreeSubject<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.0.is_root() {
             return f.write_str("the root of the tree");

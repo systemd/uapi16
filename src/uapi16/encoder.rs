@@ -715,7 +715,7 @@ impl Serialize for XattrNamespaces<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut namespaces = serializer.serialize_map(Some(1))?;
         let attributes = self.0.iter().map(|(name, value)| (name, XattrValue(value)));
-        namespaces.serialize_entry(USER_NAMESPACE, &Entries(attributes))?;
+        namespaces.serialize_entry(USER_NAMESPACE, &Members(attributes))?;
         namespaces.end()
     }
 }
@@ -737,9 +737,9 @@ impl Serialize for XattrValue<'_> {
 
 /// The keys and the values of a JSON object, which an iterator hands out
 /// once.
-struct Entries<I>(I);
+struct Members<I>(I);
 
-impl<K: Serialize, V: Serialize, I: Iterator<Item = (K, V)> + Clone> Serialize for Entries<I> {
+impl<K: Serialize, V: Serialize, I: Iterator<Item = (K, V)> + Clone> Serialize for Members<I> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_map(self.0.clone())
     }
@@ -900,7 +900,7 @@ impl Fields for ContentsObject {
         fields.string(Field::Encoding, self.encoding.as_deref())?;
         fields.string(Field::File, self.file().map(FilePath::as_str))?;
         let headers = Some(self.sorted_headers()).filter(|headers| !headers.is_empty());
-        let headers = headers.map(|headers| Entries(headers.into_iter().map(|(name, value)| (name, value.as_str()))));
+        let headers = headers.map(|headers| Members(headers.into_iter().map(|(name, value)| (name, value.as_str()))));
         fields.put(Field::HttpHeaders, headers.as_ref())?;
         fields.display(Field::Literal, self.literal().map(Base64))?;
         // The specification implies an offset of 0.

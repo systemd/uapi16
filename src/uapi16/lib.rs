@@ -148,6 +148,7 @@ mod decoder;
 mod digest;
 mod encoder;
 mod error;
+mod feature_reader;
 mod features;
 mod hardlink;
 mod hex;
@@ -165,7 +166,6 @@ mod name;
 #[allow(unsafe_code)]
 mod nss;
 mod object;
-mod optional;
 mod packed;
 mod reader;
 mod record_decoder;

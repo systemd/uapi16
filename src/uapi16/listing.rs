@@ -59,7 +59,7 @@ use crate::packed::{PackedReader, PackedWriter};
 use crate::scratch::Scratch;
 use crate::sort::{Merge, Sorter, MAX_BODY};
 use crate::sys::OwnFiles;
-use crate::tree::{Failure, Status, Subject};
+use crate::tree::{Failure, Status, TreeSubject};
 use crate::{Features, Name, NameBuf, Order, Sha256, MAX_CONTENTS};
 
 /// What separates the components of a name.
@@ -266,7 +266,7 @@ impl Added {
     /// Everything else is two different files.
     fn collapse(mut self, later: Added) -> Result<Added, Error> {
         let duplicate = |name: &Name, what: &str| {
-            let message = format!("{}: was added twice, {}", Subject(name), what);
+            let message = format!("{}: was added twice, {}", TreeSubject(name), what);
             Error::new(ErrorKind::Tree(TreeProblem::Duplicate), message).named(name.as_str())
         };
         if self.is_directory() && later.is_directory() {
@@ -394,7 +394,7 @@ impl Listing {
             return Err(Error::manifest(ManifestProblem::NoName, message).at(Field::Name));
         }
         if object.contents().len() > MAX_CONTENTS {
-            return Err(Error::too_many_contents(Subject(name)).named(name.as_str()));
+            return Err(Error::too_many_contents(TreeSubject(name)).named(name.as_str()));
         }
         Ok(())
     }
@@ -778,7 +778,7 @@ impl Writing {
         };
         let message = format!(
             "{}: the directory was not added, and one that is made up for it cannot say what '{}' records",
-            Subject(name),
+            TreeSubject(name),
             feature
         );
         Err(Error::new(ErrorKind::Tree(TreeProblem::MissingParent), message).named(name.as_str()))
@@ -797,7 +797,7 @@ impl Writing {
         if in_last && !self.last_is_directory {
             let message = format!(
                 "{}: is not a directory, and files were added below it",
-                Subject(&self.last)
+                TreeSubject(&self.last)
             );
             return Err(Error::new(ErrorKind::Tree(TreeProblem::NotDirectory), message).named(self.last.as_str()));
         }
@@ -895,9 +895,9 @@ impl Writing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hardlink::Limits as TableLimits;
+    use crate::hardlink::TableLimits;
     use crate::object::{ContentsLocation, ContentsObject, Mode};
-    use crate::sort::Limits as SortLimits;
+    use crate::sort::SortLimits;
     use crate::sys::ScratchFile;
     use crate::testing::{name, path, read_whole, write_whole, OpenFile, TempDir, Whole};
     use crate::tree::{DeviceNumber, Identity, MountId, Timestamp};

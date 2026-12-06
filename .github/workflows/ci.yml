@@ -271,7 +271,7 @@ jobs:
           echo "UAPI16_TEST_FAT_DIR=$fat" >> "$GITHUB_ENV"
 
       - name: Test the DOS attributes and the volume serial number
-        run: cargo test --locked --lib -- --exact ioctl::tests::fat optional::tests::fat
+        run: cargo test --locked --lib -- --exact ioctl::tests::fat feature_reader::tests::fat
 
       - name: Sort on FAT
         # The scratch file of a sort on a file system that has no O_TMPFILE
