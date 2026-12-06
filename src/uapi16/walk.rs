@@ -2723,7 +2723,7 @@ mod tests {
         let mut refused = FileObject::new(testing::name("refused"));
         refused.inode_mut().set_uid(Some(65535));
         let e = build.run(Add::Object(&refused)).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(crate::Problem::FieldOutOfRange));
+        assert_eq!(e.kind(), ErrorKind::Manifest(crate::ManifestProblem::FieldOutOfRange));
         all(&mut build);
         assert_eq!(build.finish().unwrap().0, whole);
         // Nothing is left to do of the add of a file object or of a root
@@ -2736,7 +2736,7 @@ mod tests {
         for add in refused_adds {
             let mut task = Walker::begin(add);
             let e = build.walker.step(&mut task, STEP_BUDGET).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Manifest(crate::Problem::FieldOutOfRange));
+            assert_eq!(e.kind(), ErrorKind::Manifest(crate::ManifestProblem::FieldOutOfRange));
             assert!(matches!(task.next, Next::Failed));
             for budget in [0, 1, STEP_BUDGET] {
                 assert!(build.walker.step(&mut task, budget).unwrap().is_break());

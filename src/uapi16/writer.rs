@@ -12,7 +12,7 @@ use serde_core::ser::{Serialize, SerializeMap, Serializer};
 
 use crate::base64::Base64;
 use crate::decode::{Subject, Vacant, ROOT_RECORD};
-use crate::error::{Error, Field, Problem};
+use crate::error::{Error, Field, ManifestProblem};
 use crate::hex::Hex;
 use crate::object::{
     ContentsObject, FileObject, FileSystemIdentity, FilledIn, FlagSet, FlagStates, GptPartition, InodeAttributes,
@@ -356,7 +356,7 @@ impl Field {
             return Ok(());
         }
         Err(Error::manifest(
-            Problem::InvalidString,
+            ManifestProblem::InvalidString,
             format!("{}: '{}' has a NUL or a noncharacter in a string", subject, self),
         )
         .at(self))
@@ -408,7 +408,7 @@ impl RootObject {
             return Ok(());
         };
         let message = format!("{}: '{}' {}", Subject::root(), field, why);
-        Err(Error::manifest(Problem::FieldNotPermitted, message).at(field))
+        Err(Error::manifest(ManifestProblem::FieldNotPermitted, message).at(field))
     }
 
     /// Checks every string the record of the root file object has, in the
@@ -794,7 +794,7 @@ impl ContentsObject {
             Field::HttpHeaders.check_string(name, subject)?;
             if previous == Some(name) {
                 return Err(Error::manifest(
-                    Problem::DuplicateKey,
+                    ManifestProblem::DuplicateKey,
                     format!(
                         "{}: HTTP header field '{}' is given twice",
                         subject,
@@ -1110,7 +1110,7 @@ mod tests {
         // it says.
         let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
         let e = writer.write_file(&object).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::UnlistedFeature));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::UnlistedFeature));
     }
 
     /// Checks that the keys of every object in `value` are in the order of
@@ -1308,19 +1308,22 @@ mod tests {
             e.to_string(),
             "manifest object 1 (l): 'flagNoDump' is not permitted on a lnk"
         );
-        assert_eq!(kind(e), (Problem::FieldNotPermitted, Some(1), Some(Field::FlagNoDump)));
+        assert_eq!(
+            kind(e),
+            (ManifestProblem::FieldNotPermitted, Some(1), Some(Field::FlagNoDump))
+        );
         // Every other file object has a name, and comes before the
         // signatures.
         let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
         let e = writer.write_file(&FileObject::new(NameBuf::default())).unwrap_err();
-        assert_eq!(kind(e), (Problem::NoName, Some(1), Some(Field::Name)));
+        assert_eq!(kind(e), (ManifestProblem::NoName, Some(1), Some(Field::Name)));
         writer.write_file(&FileObject::new(name("a"))).unwrap();
         writer.write_signature(&SignatureObject::new("pkcs7")).unwrap();
         let e = writer.write_file(&FileObject::new(name("b"))).unwrap_err();
-        assert_eq!(kind(e), (Problem::FileAfterSignature, Some(3), None));
+        assert_eq!(kind(e), (ManifestProblem::FileAfterSignature, Some(3), None));
         // As for a reader, that comes before a missing name.
         let e = writer.write_file(&FileObject::new(NameBuf::default())).unwrap_err();
-        assert_eq!(kind(e), (Problem::FileAfterSignature, Some(3), None));
+        assert_eq!(kind(e), (ManifestProblem::FileAfterSignature, Some(3), None));
         writer.write_signature(&SignatureObject::new("openpgp")).unwrap();
         let bytes = writer.finish().unwrap();
         let m = read_whole(&bytes).unwrap();
@@ -1332,9 +1335,9 @@ mod tests {
         let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
         writer.write_file(&FileObject::new(name("b"))).unwrap();
         let e = writer.write_file(&FileObject::new(name("a"))).unwrap_err();
-        assert_eq!(kind(e), (Problem::OutOfOrder, Some(2), None));
+        assert_eq!(kind(e), (ManifestProblem::OutOfOrder, Some(2), None));
         let e = writer.write_file(&FileObject::new(name("c/d"))).unwrap_err();
-        assert_eq!(kind(e), (Problem::Misplaced, Some(2), None));
+        assert_eq!(kind(e), (ManifestProblem::Misplaced, Some(2), None));
         writer.write_file(&directory("c")).unwrap();
         writer.write_file(&FileObject::new(name("c/d"))).unwrap();
         let m = read_whole(&writer.finish().unwrap()).unwrap();
@@ -1346,7 +1349,7 @@ mod tests {
         writer.write_file(&FileObject::new(name("b"))).unwrap();
         writer.write_file(&directory("c")).unwrap();
         let e = writer.write_file(&FileObject::new(name("b"))).unwrap_err();
-        assert_eq!(kind(e), (Problem::OutOfOrder, Some(3), None));
+        assert_eq!(kind(e), (ManifestProblem::OutOfOrder, Some(3), None));
         let mut writer = Writer::begin(Vec::new(), &unordered_root()).unwrap();
         for written in ["b", "a", "b"] {
             writer.write_file(&FileObject::new(name(written))).unwrap();
@@ -1360,7 +1363,7 @@ mod tests {
         writer.write_file(&FileObject::new(name("a"))).unwrap();
         drop(writer);
         let e = read_whole(&unfinished).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::NoTrailer));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::NoTrailer));
     }
 
     /// What is wrong with the root file object is wrong with record 0, as
@@ -1380,7 +1383,7 @@ mod tests {
         assert_eq!(
             refused(&root),
             (
-                Problem::FieldOutOfRange,
+                ManifestProblem::FieldOutOfRange,
                 Some(0),
                 Some(Field::Uid),
                 "manifest object 0 (root): uid 4294967295 is out of range".to_string()
@@ -1395,7 +1398,7 @@ mod tests {
         assert_eq!(
             refused(&root),
             (
-                Problem::FieldOutOfRange,
+                ManifestProblem::FieldOutOfRange,
                 Some(0),
                 Some(Field::MTimeNSec),
                 "manifest object 0 (root): mTimeNSec 18446744073709551615 is out of range".to_string()
@@ -1406,7 +1409,7 @@ mod tests {
         assert_eq!(
             refused(&root),
             (
-                Problem::FieldOutOfRange,
+                ManifestProblem::FieldOutOfRange,
                 Some(0),
                 Some(Field::ValidUntilUSec),
                 "manifest object 0 (root): validUntilUSec 18446744073709551615 is out of range".to_string()
@@ -1416,13 +1419,13 @@ mod tests {
         // longest and of those it has had the shortest.
         let mut root = RootObject::default();
         root.inode.set_mtime_nsec(Some(1));
-        assert_eq!(refused(&root).0, Problem::UnlistedFeature);
+        assert_eq!(refused(&root).0, ManifestProblem::UnlistedFeature);
         let mut root = RootObject::default();
         root.file_system.fat_serial = Some(FatSerial(0x1234_abcd));
         assert_eq!(
             refused(&root),
             (
-                Problem::UnlistedFeature,
+                ManifestProblem::UnlistedFeature,
                 Some(0),
                 Some(Field::FatSerial),
                 concat!(
@@ -1442,7 +1445,7 @@ mod tests {
         assert_eq!(
             refused(&root),
             (
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
                 Some(0),
                 Some(Field::ReadOnly),
                 "manifest object 0 (root): 'readOnly' and 'mode' contradict each other".to_string()
@@ -1578,7 +1581,7 @@ mod tests {
         let contradiction = |e: Error| (e.kind(), e.field(), e.record_number(), e.to_string());
         let given = sequence(&[root, r#"{"mode":292,"name":"x","readOnly":false}"#, TRAILER]);
         let expected = (
-            ErrorKind::Manifest(Problem::Contradiction),
+            ErrorKind::Manifest(ManifestProblem::Contradiction),
             Some(Field::ReadOnly),
             Some(1),
             "manifest object 1 (x): 'readOnly' and 'mode' contradict each other".to_string(),
@@ -1595,7 +1598,7 @@ mod tests {
             r#""readOnly":false}"#
         );
         let expected = (
-            ErrorKind::Manifest(Problem::Contradiction),
+            ErrorKind::Manifest(ManifestProblem::Contradiction),
             Some(Field::ReadOnly),
             Some(0),
             "manifest object 0 (root): 'readOnly' and 'mode' contradict each other".to_string(),
@@ -1690,7 +1693,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             (e.kind(), e.field()),
-            (ErrorKind::Manifest(Problem::Contradiction), Some(Field::ReadOnly))
+            (
+                ErrorKind::Manifest(ManifestProblem::Contradiction),
+                Some(Field::ReadOnly)
+            )
         );
     }
 
@@ -1743,7 +1749,10 @@ mod tests {
         let e = writer.write_file(&set).unwrap_err();
         assert_eq!(
             (e.kind(), e.field()),
-            (ErrorKind::Manifest(Problem::UnlistedFeature), Some(Field::FlagHidden))
+            (
+                ErrorKind::Manifest(ManifestProblem::UnlistedFeature),
+                Some(Field::FlagHidden)
+            )
         );
         let mut writer = Writer::begin(Vec::new(), &m.root).unwrap();
         writer.write_file(&set).unwrap();
@@ -1821,7 +1830,7 @@ mod tests {
         let e = write_whole(&m).unwrap_err();
         assert_eq!(
             (e.kind(), e.record_number(), e.name()),
-            (ErrorKind::Manifest(Problem::RecordTooLarge), Some(1), Some("a"))
+            (ErrorKind::Manifest(ManifestProblem::RecordTooLarge), Some(1), Some("a"))
         );
     }
 
@@ -1845,7 +1854,7 @@ mod tests {
             r#"{"features":["device","fs-label","gid","hardlink","mode","read-only","sha256","size","symlink","#,
             r#""uid","user-name"],"mediaType":"application/vnd.uapi.16.manifest"}"#
         );
-        let cases: Vec<(String, Give, Problem)> = vec![
+        let cases: Vec<(String, Give, ManifestProblem)> = vec![
             // A record too large, before a string the JSON parser refuses.
             (
                 format!(
@@ -1858,7 +1867,7 @@ mod tests {
                     o.put_contents(vec![ContentsObject::new(literal)]);
                     o.inode_mut().set_user_name(Some(format!("u{}", noncharacter())));
                 },
-                Problem::RecordTooLarge,
+                ManifestProblem::RecordTooLarge,
             ),
             // A string the JSON parser refuses, before any value.
             (
@@ -1867,7 +1876,7 @@ mod tests {
                     o.inode_mut().set_uid(Some(65535));
                     o.inode_mut().set_user_name(Some("u\u{fdd0}".into()));
                 },
-                Problem::InvalidString,
+                ManifestProblem::InvalidString,
             ),
             // A key the JSON parser finds twice in an object, header fields
             // of the same name, before any value.
@@ -1881,7 +1890,7 @@ mod tests {
                     }]);
                     o.inode_mut().set_uid(Some(65535));
                 },
-                Problem::DuplicateKey,
+                ManifestProblem::DuplicateKey,
             ),
             // Too many contents objects, before what is wrong with one of
             // them.
@@ -1896,7 +1905,7 @@ mod tests {
                         .collect());
                     o.contents_mut()[0].original_size = Some(5);
                 },
-                Problem::InvalidContents,
+                ManifestProblem::InvalidContents,
             ),
             // The fields of a contents object against each other, before
             // the value of a field behind it.
@@ -1909,7 +1918,7 @@ mod tests {
                     }]);
                     o.inode_mut().set_uid(Some(65535));
                 },
-                Problem::InvalidContents,
+                ManifestProblem::InvalidContents,
             ),
             // A literal against its hash, before the value of a field
             // behind it.
@@ -1925,7 +1934,7 @@ mod tests {
                     }]);
                     o.inode_mut().set_uid(Some(65535));
                 },
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
             ),
             // A value, before a missing name.
             (
@@ -1934,7 +1943,7 @@ mod tests {
                     o.set_name(NameBuf::default());
                     o.inode_mut().set_uid(Some(65535));
                 },
-                Problem::FieldOutOfRange,
+                ManifestProblem::FieldOutOfRange,
             ),
             // A value, before a field the inode type does not permit.
             (
@@ -1944,7 +1953,7 @@ mod tests {
                     o.set_size(Some(1));
                     o.inode_mut().set_uid(Some(65535));
                 },
-                Problem::FieldOutOfRange,
+                ManifestProblem::FieldOutOfRange,
             ),
             // A field the inode type does not permit, before fields that
             // contradict each other.
@@ -1956,7 +1965,7 @@ mod tests {
                     o.inode_mut().set_mode(Some(Mode::new(0o644).unwrap()));
                     o.inode_mut().set_read_only(Some(true));
                 },
-                Problem::FieldNotPermitted,
+                ManifestProblem::FieldNotPermitted,
             ),
             // Fields that contradict each other, before a field of a
             // feature the manifest does not record.
@@ -1967,7 +1976,7 @@ mod tests {
                     o.inode_mut().set_mode(Some(Mode::new(0o644).unwrap()));
                     o.inode_mut().set_read_only(Some(true));
                 },
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
             ),
             // A value, before a field of a feature the manifest does not
             // record.
@@ -1977,7 +1986,7 @@ mod tests {
                     o.inode_mut().set_mtime_nsec(Some(1));
                     o.inode_mut().set_uid(Some(65535));
                 },
-                Problem::FieldOutOfRange,
+                ManifestProblem::FieldOutOfRange,
             ),
         ];
         for (record, give, problem) in cases {
@@ -2006,7 +2015,7 @@ mod tests {
         let e = read_whole(&sequence(&[root_text, SIGNATURE, &record, TRAILER])).unwrap_err();
         assert_eq!(
             (e.kind(), e.record_number()),
-            (ErrorKind::Manifest(Problem::InvalidString), Some(2))
+            (ErrorKind::Manifest(ManifestProblem::InvalidString), Some(2))
         );
         let mut writer = Writer::begin(Vec::new(), &root).unwrap();
         writer.write_signature(&SignatureObject::new("pkcs7")).unwrap();
@@ -2016,7 +2025,7 @@ mod tests {
         assert_eq!((w.kind(), w.record_number()), (e.kind(), e.record_number()));
         // A file object after a signature object, before a missing name.
         let e = read_whole(&sequence(&[root_text, SIGNATURE, r#"{"uid":65535}"#, TRAILER])).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::FileAfterSignature));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::FileAfterSignature));
         let mut writer = Writer::begin(Vec::new(), &root).unwrap();
         writer.write_signature(&SignatureObject::new("pkcs7")).unwrap();
         let mut nameless = FileObject::new(NameBuf::default());
@@ -2032,7 +2041,10 @@ mod tests {
         let e = read_whole(&sequence(&[given, TRAILER])).unwrap_err();
         assert_eq!(
             (e.kind(), e.field()),
-            (ErrorKind::Manifest(Problem::WrongFieldType), Some(Field::FsLabel))
+            (
+                ErrorKind::Manifest(ManifestProblem::WrongFieldType),
+                Some(Field::FsLabel)
+            )
         );
         let mut root = RootObject {
             features: Features::FS_LABEL,
@@ -2084,19 +2096,31 @@ mod tests {
                 ..GptPartition::default()
             })
         }
-        let cases: [(Give, Problem, Field); 28] = [
+        let cases: [(Give, ManifestProblem, Field); 28] = [
             // The largest integer, which C takes for none of a size, a time
             // or a device number. Without an encoding the encoded size does
             // not go out next to the original one, so a reader finds the
             // original one.
-            (|o| o.set_size(Some(u64::MAX)), Problem::FieldOutOfRange, Field::Size),
+            (
+                |o| o.set_size(Some(u64::MAX)),
+                ManifestProblem::FieldOutOfRange,
+                Field::Size,
+            ),
             (
                 |o| o.inode_mut().set_mtime_nsec(Some(u64::MAX)),
-                Problem::FieldOutOfRange,
+                ManifestProblem::FieldOutOfRange,
                 Field::MTimeNSec,
             ),
-            (|o| o.set_major(Some(u64::MAX)), Problem::FieldOutOfRange, Field::Major),
-            (|o| o.set_minor(Some(u64::MAX)), Problem::FieldOutOfRange, Field::Minor),
+            (
+                |o| o.set_major(Some(u64::MAX)),
+                ManifestProblem::FieldOutOfRange,
+                Field::Major,
+            ),
+            (
+                |o| o.set_minor(Some(u64::MAX)),
+                ManifestProblem::FieldOutOfRange,
+                Field::Minor,
+            ),
             (
                 |o| {
                     o.put_contents(vec![ContentsObject {
@@ -2104,7 +2128,7 @@ mod tests {
                         ..encoded("gzip")
                     }])
                 },
-                Problem::FieldOutOfRange,
+                ManifestProblem::FieldOutOfRange,
                 Field::EncodedSize,
             ),
             (
@@ -2114,7 +2138,7 @@ mod tests {
                         ..encoded("gzip")
                     }])
                 },
-                Problem::FieldOutOfRange,
+                ManifestProblem::FieldOutOfRange,
                 Field::OriginalSize,
             ),
             (
@@ -2125,106 +2149,118 @@ mod tests {
                         ..ContentsObject::new(ContentsSource::File(path("x")))
                     }])
                 },
-                Problem::FieldOutOfRange,
+                ManifestProblem::FieldOutOfRange,
                 Field::OriginalSize,
             ),
             (
                 |o| o.validity_window_mut().set_valid_until_usec(Some(u64::MAX)),
-                Problem::FieldOutOfRange,
+                ManifestProblem::FieldOutOfRange,
                 Field::ValidUntilUSec,
             ),
             (
                 |o| o.inode_mut().set_uid(Some(u32::MAX)),
-                Problem::FieldOutOfRange,
+                ManifestProblem::FieldOutOfRange,
                 Field::Uid,
             ),
             (
                 |o| o.inode_mut().set_gid(Some(u32::MAX)),
-                Problem::FieldOutOfRange,
+                ManifestProblem::FieldOutOfRange,
                 Field::Gid,
             ),
             // -1 as a 16-bit ID is no ID either.
             (
                 |o| o.inode_mut().set_uid(Some(65535)),
-                Problem::FieldOutOfRange,
+                ManifestProblem::FieldOutOfRange,
                 Field::Uid,
             ),
             (
                 |o| o.inode_mut().set_gid(Some(65535)),
-                Problem::FieldOutOfRange,
+                ManifestProblem::FieldOutOfRange,
                 Field::Gid,
             ),
             (
                 |o| o.inode_mut().set_user_name(Some("u\u{fdd0}".into())),
-                Problem::InvalidString,
+                ManifestProblem::InvalidString,
                 Field::UserName,
             ),
             (
                 |o| o.inode_mut().set_user_name(Some("u\0".into())),
-                Problem::InvalidString,
+                ManifestProblem::InvalidString,
                 Field::UserName,
             ),
             (
                 |o| o.inode_mut().set_group_name(Some("a:b".into())),
-                Problem::WrongFieldType,
+                ManifestProblem::WrongFieldType,
                 Field::GroupName,
             ),
-            (|o| xattr(o, "a\0b"), Problem::InvalidString, Field::ExtendedAttributes),
             (
-                |o| xattr(o, ""),
-                Problem::InvalidExtendedAttributes,
+                |o| xattr(o, "a\0b"),
+                ManifestProblem::InvalidString,
                 Field::ExtendedAttributes,
             ),
-            (|o| o.set_gpt(gpt("x\0")), Problem::InvalidString, Field::GptLabel),
-            (|o| o.set_gpt(gpt("a\tb")), Problem::WrongFieldType, Field::GptLabel),
+            (
+                |o| xattr(o, ""),
+                ManifestProblem::InvalidExtendedAttributes,
+                Field::ExtendedAttributes,
+            ),
+            (
+                |o| o.set_gpt(gpt("x\0")),
+                ManifestProblem::InvalidString,
+                Field::GptLabel,
+            ),
+            (
+                |o| o.set_gpt(gpt("a\tb")),
+                ManifestProblem::WrongFieldType,
+                Field::GptLabel,
+            ),
             // A URL that is no absolute URI and an encoding without a name,
             // which a reader refuses. A URL of any scheme and the encoding
             // that stands for none it takes, as a reader does.
             (
                 |o| o.put_contents(vec![ContentsObject::new(ContentsSource::Url("example.com/x".into()))]),
-                Problem::InvalidContents,
+                ManifestProblem::InvalidContents,
                 Field::Url,
             ),
             (
                 |o| o.put_contents(vec![encoded("")]),
-                Problem::InvalidContents,
+                ManifestProblem::InvalidContents,
                 Field::Encoding,
             ),
             (
                 |o| o.put_contents(vec![encoded("Identity")]),
-                Problem::InvalidContents,
+                ManifestProblem::InvalidContents,
                 Field::Encoding,
             ),
             // A reader lowers the case of an encoding, a manifest has it in
             // lower case.
             (
                 |o| o.put_contents(vec![encoded("GZIP")]),
-                Problem::InvalidContents,
+                ManifestProblem::InvalidContents,
                 Field::Encoding,
             ),
             (
                 |o| o.put_contents(vec![encoded("gzip\u{ffff}")]),
-                Problem::InvalidString,
+                ManifestProblem::InvalidString,
                 Field::Encoding,
             ),
             (
                 |o| o.put_contents(vec![headers(&[("bad name", "b")])]),
-                Problem::InvalidContents,
+                ManifestProblem::InvalidContents,
                 Field::HttpHeaders,
             ),
             (
                 |o| o.put_contents(vec![headers(&[("A", "b"), ("a", "c")])]),
-                Problem::InvalidContents,
+                ManifestProblem::InvalidContents,
                 Field::HttpHeaders,
             ),
             (
                 |o| o.put_contents(vec![headers(&[("A", "b\nc")])]),
-                Problem::InvalidContents,
+                ManifestProblem::InvalidContents,
                 Field::HttpHeaders,
             ),
             (
                 |o| o.put_contents(vec![ContentsObject::default(); MAX_CONTENTS + 1]),
-                Problem::InvalidContents,
+                ManifestProblem::InvalidContents,
                 Field::Contents,
             ),
         ];
@@ -2249,7 +2285,7 @@ mod tests {
         assert_eq!(
             (e.kind(), e.field(), e.to_string()),
             (
-                ErrorKind::Manifest(Problem::InvalidContents),
+                ErrorKind::Manifest(ManifestProblem::InvalidContents),
                 Some(Field::File),
                 "manifest object 1: contents file reference: name is empty: ''".to_string()
             )
@@ -2262,13 +2298,16 @@ mod tests {
         let e = writer.write_file(&object).unwrap_err();
         assert_eq!(
             (e.kind(), e.field()),
-            (ErrorKind::Manifest(Problem::UnlistedFeature), Some(Field::ReadOnly))
+            (
+                ErrorKind::Manifest(ManifestProblem::UnlistedFeature),
+                Some(Field::ReadOnly)
+            )
         );
         // The label of the file system, which only the root has.
         for (label, problem) in [
-            ("a\u{ffff}", Problem::InvalidString),
-            ("a\0b", Problem::InvalidString),
-            ("a\u{1}b", Problem::WrongFieldType),
+            ("a\u{ffff}", ManifestProblem::InvalidString),
+            ("a\0b", ManifestProblem::InvalidString),
+            ("a\u{1}b", ManifestProblem::WrongFieldType),
         ] {
             let mut root = RootObject {
                 features: Features::DEFAULT | Features::FS_LABEL,
@@ -2291,7 +2330,7 @@ mod tests {
         assert_eq!(
             (e.kind(), e.field(), e.record_number()),
             (
-                ErrorKind::Manifest(Problem::InvalidString),
+                ErrorKind::Manifest(ManifestProblem::InvalidString),
                 Some(Field::Mechanism),
                 Some(1)
             )
@@ -2333,14 +2372,14 @@ mod tests {
         fn hello() -> ContentsObject {
             ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()))
         }
-        let cases: [(Give, Problem, Option<Field>); 22] = [
+        let cases: [(Give, ManifestProblem, Option<Field>); 22] = [
             // Fields the inode type does not permit.
             (
                 |o| {
                     o.set_inode_type(InodeType::Fifo);
                     o.set_size(Some(1));
                 },
-                Problem::FieldNotPermitted,
+                ManifestProblem::FieldNotPermitted,
                 Some(Field::Size),
             ),
             (
@@ -2348,7 +2387,7 @@ mod tests {
                     o.set_inode_type(InodeType::CharDevice);
                     o.put_contents(vec![file()]);
                 },
-                Problem::FieldNotPermitted,
+                ManifestProblem::FieldNotPermitted,
                 Some(Field::Contents),
             ),
             (
@@ -2356,16 +2395,20 @@ mod tests {
                     o.set_inode_type(InodeType::Socket);
                     o.set_sha256(EMPTY.parse().ok());
                 },
-                Problem::FieldNotPermitted,
+                ManifestProblem::FieldNotPermitted,
                 Some(Field::Contents),
             ),
-            (|o| o.set_major(Some(1)), Problem::FieldNotPermitted, Some(Field::Major)),
+            (
+                |o| o.set_major(Some(1)),
+                ManifestProblem::FieldNotPermitted,
+                Some(Field::Major),
+            ),
             (
                 |o| {
                     o.set_inode_type(InodeType::Symlink);
                     o.inode_mut().set_mode(Some(Mode::new(0o777).unwrap()));
                 },
-                Problem::FieldNotPermitted,
+                ManifestProblem::FieldNotPermitted,
                 Some(Field::Mode),
             ),
             (
@@ -2373,7 +2416,7 @@ mod tests {
                     o.set_inode_type(InodeType::Directory);
                     o.set_inode_token(NonZeroU64::new(1));
                 },
-                Problem::FieldNotPermitted,
+                ManifestProblem::FieldNotPermitted,
                 Some(Field::InodeToken),
             ),
             (
@@ -2381,7 +2424,7 @@ mod tests {
                     o.set_inode_type(InodeType::Directory);
                     o.set_gpt(partition(0));
                 },
-                Problem::FieldNotPermitted,
+                ManifestProblem::FieldNotPermitted,
                 Some(Field::GptFlags),
             ),
             (
@@ -2389,7 +2432,7 @@ mod tests {
                     o.set_inode_type(InodeType::Symlink);
                     o.set_flag_hidden(Some(true));
                 },
-                Problem::FieldNotPermitted,
+                ManifestProblem::FieldNotPermitted,
                 Some(Field::FlagHidden),
             ),
             // readOnly against mode and against gptFlags, both ways, and
@@ -2399,7 +2442,7 @@ mod tests {
                     o.inode_mut().set_read_only(Some(true));
                     o.inode_mut().set_mode(Some(Mode::new(0o644).unwrap()));
                 },
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
                 Some(Field::ReadOnly),
             ),
             (
@@ -2407,7 +2450,7 @@ mod tests {
                     o.inode_mut().set_read_only(Some(true));
                     o.set_gpt(partition(0));
                 },
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
                 Some(Field::GptFlags),
             ),
             (
@@ -2415,13 +2458,13 @@ mod tests {
                     o.inode_mut().set_read_only(Some(false));
                     o.set_gpt(partition(GptPartition::FLAG_READ_ONLY));
                 },
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
                 Some(Field::GptFlags),
             ),
             // The manifest records gptFlags, so none is 0.
             (
                 |o| o.inode_mut().set_read_only(Some(true)),
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
                 Some(Field::ReadOnly),
             ),
             (
@@ -2429,7 +2472,7 @@ mod tests {
                     o.set_gpt(partition(GptPartition::FLAG_NO_AUTO));
                     o.gpt_mut().unwrap().no_auto = Some(false);
                 },
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
                 Some(Field::GptFlags),
             ),
             // The size 0 against the hash, and the other way around.
@@ -2438,7 +2481,7 @@ mod tests {
                     o.set_size(Some(0));
                     o.set_sha256(HELLO.parse().ok());
                 },
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
                 Some(Field::Size),
             ),
             (
@@ -2446,7 +2489,7 @@ mod tests {
                     o.set_size(Some(5));
                     o.set_sha256(EMPTY.parse().ok());
                 },
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
                 Some(Field::Sha256),
             ),
             // httpHeaders without a URL, and a part beyond the data.
@@ -2457,7 +2500,7 @@ mod tests {
                         ..file()
                     }]);
                 },
-                Problem::InvalidContents,
+                ManifestProblem::InvalidContents,
                 Some(Field::HttpHeaders),
             ),
             (
@@ -2469,7 +2512,7 @@ mod tests {
                         ..file()
                     }]);
                 },
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
                 Some(Field::Offset),
             ),
             // A literal against the hashes of its contents object, without
@@ -2482,7 +2525,7 @@ mod tests {
                         ..hello()
                     }]);
                 },
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
                 Some(Field::Literal),
             ),
             (
@@ -2492,7 +2535,7 @@ mod tests {
                         ..hello()
                     }]);
                 },
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
                 Some(Field::Literal),
             ),
             (
@@ -2503,7 +2546,7 @@ mod tests {
                         ..hello()
                     }]);
                 },
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
                 Some(Field::Literal),
             ),
             (
@@ -2511,7 +2554,7 @@ mod tests {
                     o.set_sha256(WORLD.parse().ok());
                     o.put_contents(vec![hello()]);
                 },
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
                 Some(Field::Literal),
             ),
             (
@@ -2520,7 +2563,7 @@ mod tests {
                     o.set_sha256(HELLO.parse().ok());
                     o.put_contents(vec![hello()]);
                 },
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
                 Some(Field::Literal),
             ),
         ];
@@ -2559,7 +2602,7 @@ mod tests {
         hash_first.set_contents(hello());
         let facts = |e: Error| (e.kind(), e.field(), e.record_number(), e.to_string());
         let expected = (
-            ErrorKind::Manifest(Problem::Contradiction),
+            ErrorKind::Manifest(ManifestProblem::Contradiction),
             Some(Field::Literal),
             Some(1),
             "manifest object 1 (x): the data in literal contents does not match 'sha256'".to_string(),
@@ -2624,7 +2667,7 @@ mod tests {
         let e = encoder.append_file(&directory("a"), &mut text).unwrap_err();
         assert_eq!(
             (e.kind(), e.record_number()),
-            (ErrorKind::Manifest(Problem::DuplicateName), Some(3))
+            (ErrorKind::Manifest(ManifestProblem::DuplicateName), Some(3))
         );
         assert_eq!(text, appended);
         encoder.finish(&mut text).unwrap();
@@ -2640,7 +2683,7 @@ mod tests {
         ] {
             assert_eq!(
                 (e.kind(), e.record_number()),
-                (ErrorKind::Manifest(Problem::DataAfterTrailer), Some(4))
+                (ErrorKind::Manifest(ManifestProblem::DataAfterTrailer), Some(4))
             );
         }
         assert_eq!(text.len(), appended);

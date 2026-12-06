@@ -40,11 +40,11 @@ use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD
 /// [`Features::USER_XATTR`] reads the extended attributes of every file but
 /// symbolic links, which have none. A file whose attributes make its record
 /// larger than [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE) is
-/// [`Problem::RecordTooLarge`](crate::Problem::RecordTooLarge), naming the
-/// file: the walk fails where the attributes alone take more than that, and
-/// [`ManifestWriter::finish`] otherwise. [`Features::READ_ONLY`] takes the
-/// read-only attribute of a regular file on FAT, and the access mode of
-/// anything else. The root has no DOS attributes. The label, the UUID and
+/// [`ManifestProblem::RecordTooLarge`](crate::ManifestProblem::RecordTooLarge),
+/// naming the file: the walk fails where the attributes alone take more than
+/// that, and [`ManifestWriter::finish`] otherwise. [`Features::READ_ONLY`]
+/// takes the read-only attribute of a regular file on FAT, and the access mode
+/// of anything else. The root has no DOS attributes. The label, the UUID and
 /// the volume serial number of the file system are read from the directory
 /// that is the root, and an empty label gives none.
 ///
@@ -640,19 +640,20 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// manifest records the features of the options and declares the code
     /// point order, whatever order the root declares. A root with other
     /// features than those of the options or the default ones, which a root
-    /// that lists none has, is refused with [`Problem::FieldNotPermitted`],
-    /// and so is one with a GPT disk UUID, which a tree has none of. So the
-    /// root that a [`Reader`](crate::Reader) read goes in as it is where the
-    /// options record its features. A root is checked as
+    /// that lists none has, is refused with
+    /// [`ManifestProblem::FieldNotPermitted`], and so is one with a GPT disk
+    /// UUID, which a tree has none of. So the root that a
+    /// [`Reader`](crate::Reader) read goes in as it is where the options
+    /// record its features. A root is checked as
     /// [`ManifestWriter::add_object`] checks a file object: one with a field
     /// of a feature the manifest does not record is refused. A root that is
-    /// refused is not added, and the writer is as it was. The first root
-    /// that is added says what the root is like, as for every directory,
-    /// and the window comes from the root that has one. So a root with a
-    /// window that is added after [`ManifestWriter::add_tree`] keeps what
-    /// the walk read of the root.
+    /// refused is not added, and the writer is as it was. The first root that
+    /// is added says what the root is like, as for every directory, and the
+    /// window comes from the root that has one. So a root with a window that
+    /// is added after [`ManifestWriter::add_tree`] keeps what the walk read of
+    /// the root.
     ///
-    /// [`Problem::FieldNotPermitted`]: crate::Problem::FieldNotPermitted
+    /// [`ManifestProblem::FieldNotPermitted`]: crate::ManifestProblem::FieldNotPermitted
     pub fn add_root(&mut self, root: &RootObject) -> Result<(), Error> {
         self.run(Add::Root(root))
     }
@@ -695,8 +696,8 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// not a directory below which files were added, which is
     /// [`TreeProblem::NotDirectory`], a record that is larger than
     /// [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE), which is
-    /// [`Problem::RecordTooLarge`](crate::Problem::RecordTooLarge), and
-    /// what [`Writer::write_file`](crate::Writer::write_file) refuses of a
+    /// [`ManifestProblem::RecordTooLarge`](crate::ManifestProblem::RecordTooLarge),
+    /// and what [`Writer::write_file`](crate::Writer::write_file) refuses of a
     /// file object of a caller where it comes.
     pub fn finish(self) -> Result<(W, ManifestReport), Error> {
         let (signed, _) = self.finish_signed_part(&mut io::sink())?;
@@ -915,12 +916,12 @@ impl<W: Write> SignedManifestWriter<W> {
     /// [`SignedManifestWriter::finish`] writes behind the signed part. It is
     /// put together now, so one that makes a record larger than
     /// [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE) fails here with
-    /// [`Problem::RecordTooLarge`](crate::Problem::RecordTooLarge), and one
-    /// whose mechanism has a NUL or a noncharacter with
-    /// [`Problem::InvalidString`](crate::Problem::InvalidString), naming the
-    /// record it would have been. One that is refused is not added, and the
-    /// writer is as it was. One that is the same as one added before is not
-    /// added again.
+    /// [`ManifestProblem::RecordTooLarge`](crate::ManifestProblem::RecordTooLarge),
+    /// and one whose mechanism has a NUL or a noncharacter with
+    /// [`ManifestProblem::InvalidString`](crate::ManifestProblem::InvalidString),
+    /// naming the record it would have been. One that is refused is not added,
+    /// and the writer is as it was. One that is the same as one added before
+    /// is not added again.
     pub fn add_signature(&mut self, signature: &SignatureObject) -> Result<(), Error> {
         if self.signatures.contains(signature) {
             return Ok(());
@@ -1075,7 +1076,7 @@ impl ManifestReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Problem;
+    use crate::error::ManifestProblem;
     use crate::sys::{FsKind, FsUuid};
     use crate::testing::{self, read_whole, sequence, OpenFile, TempDir, TRAILER};
     use crate::tree::{Entry, InodeId, Status};
@@ -1656,7 +1657,7 @@ mod tests {
         signed.add_signature(&first).unwrap();
         signed.add_signature(&first).unwrap();
         let e = signed.add_signature(&large).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::RecordTooLarge));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::RecordTooLarge));
         assert_eq!(e.record_number(), Some(records + 1));
         signed.add_signature(&second).unwrap();
         let (out, finished) = signed.finish().unwrap();
@@ -2234,13 +2235,13 @@ mod tests {
         let e = writer.add_object(&refused).unwrap_err();
         assert_eq!(
             (e.kind(), e.name()),
-            (ErrorKind::Manifest(Problem::FieldOutOfRange), Some("x"))
+            (ErrorKind::Manifest(ManifestProblem::FieldOutOfRange), Some("x"))
         );
         let literal = crate::ContentsObject {
             original_sha256: Some(Sha256::digest(b"abc")),
             ..crate::ContentsObject::new(crate::ContentsSource::Literal(b"xyz".to_vec()))
         };
-        let contents = [(literal, Problem::Contradiction, crate::Field::Literal)];
+        let contents = [(literal, ManifestProblem::Contradiction, crate::Field::Literal)];
         for (contents, problem, field) in contents {
             let mut refused = FileObject::new(testing::name("x"));
             refused.set_size(Some(3));
@@ -2330,17 +2331,22 @@ mod tests {
             (
                 &inode,
                 &unlabeled,
-                Problem::UnlistedFeature,
+                ManifestProblem::UnlistedFeature,
                 Some(crate::Field::MTimeNSec),
             ),
-            (&owned, &unlabeled, Problem::FieldOutOfRange, Some(crate::Field::Uid)),
+            (
+                &owned,
+                &unlabeled,
+                ManifestProblem::FieldOutOfRange,
+                Some(crate::Field::Uid),
+            ),
             (
                 &mode(0o755),
                 &labeled("a\0b"),
-                Problem::InvalidString,
+                ManifestProblem::InvalidString,
                 Some(crate::Field::FsLabel),
             ),
-            (&large, &unlabeled, Problem::RecordTooLarge, None),
+            (&large, &unlabeled, ManifestProblem::RecordTooLarge, None),
         ];
         let mut writer = options.open(Vec::new()).unwrap();
         for (inode, file_system, problem, field) in refused {
@@ -2375,7 +2381,7 @@ mod tests {
         let fits = MAX_RECORD_SIZE - (root_record(&writer.finish().unwrap().0) - 1);
         let mut writer = options.open(Vec::new()).unwrap();
         let e = writer.add_root(&root_with(&sized(fits + 1), &unlabeled)).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::RecordTooLarge));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::RecordTooLarge));
         writer.add_root(&root_with(&sized(fits), &unlabeled)).unwrap();
         assert_eq!(root_record(&writer.finish().unwrap().0), MAX_RECORD_SIZE);
     }
@@ -2475,7 +2481,12 @@ mod tests {
             let e = writer.add_root(root).unwrap_err();
             assert_eq!(
                 (e.kind(), e.field(), e.name(), e.record_number()),
-                (ErrorKind::Manifest(Problem::FieldNotPermitted), Some(field), None, None),
+                (
+                    ErrorKind::Manifest(ManifestProblem::FieldNotPermitted),
+                    Some(field),
+                    None,
+                    None
+                ),
                 "{}",
                 e
             );
@@ -2484,7 +2495,7 @@ mod tests {
         assert_eq!(
             (e.kind(), e.field()),
             (
-                ErrorKind::Manifest(Problem::FieldOutOfRange),
+                ErrorKind::Manifest(ManifestProblem::FieldOutOfRange),
                 Some(crate::Field::ValidUntilUSec)
             ),
             "{}",
@@ -2536,7 +2547,7 @@ mod tests {
             assert_eq!(
                 (e.kind(), e.field(), e.name(), e.record_number()),
                 (
-                    ErrorKind::Manifest(Problem::FieldNotPermitted),
+                    ErrorKind::Manifest(ManifestProblem::FieldNotPermitted),
                     Some(crate::Field::Features),
                     None,
                     None

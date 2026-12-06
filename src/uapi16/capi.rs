@@ -95,7 +95,7 @@ use std::sync::Arc;
 use rustix::fs::IFlags;
 
 use crate::decode::{Subject, ROOT_RECORD};
-use crate::error::{Error, ErrorKind, Field, Problem, TreeProblem, ValidityProblem};
+use crate::error::{Error, ErrorKind, Field, ManifestProblem, TreeProblem, ValidityProblem};
 use crate::ioctl::DosAttributes;
 use crate::name::NamePair;
 use crate::reader::Object as Record;
@@ -1336,7 +1336,7 @@ impl<const N: usize> Constants<N> {
 static FIELD_NAMES: Constants<{ u8::MAX as usize + 1 }> = Constants::new();
 /// The names of the rules of the specification, each at the number of its
 /// rule.
-static PROBLEM_NAMES: Constants<{ Problem::ALL.len() }> = Constants::new();
+static PROBLEM_NAMES: Constants<{ ManifestProblem::ALL.len() }> = Constants::new();
 /// The names of the features, each at the place of its feature in
 /// [`uapi16_feature_t::ALL`].
 static FEATURE_NAMES: Constants<{ uapi16_feature_t::ALL.len() }> = Constants::new();
@@ -1348,7 +1348,7 @@ impl Field {
     }
 }
 
-impl Problem {
+impl ManifestProblem {
     /// The name of the rule, which never changes, as C takes it.
     fn c_name(self) -> Option<&'static CStr> {
         PROBLEM_NAMES.get(self as usize, self.as_str())
@@ -3317,7 +3317,7 @@ struct uapi16_error {
     /// The record it is about, counting from 0.
     record_number: Option<u64>,
     /// The rule of the specification that is broken.
-    problem: Option<Problem>,
+    problem: Option<ManifestProblem>,
     /// What the error says, see [`uapi16_error_message`].
     message: Cow<'static, CStr>,
 }
@@ -3498,7 +3498,9 @@ impl uapi16_error {
                 TreeProblem::Loop => (uapi16_error_kind_t::UAPI16_ERROR_LOOP, libc::ELOOP),
                 TreeProblem::MissingParent => (uapi16_error_kind_t::UAPI16_ERROR_MISSING_PARENT, libc::ENOENT),
             },
-            ErrorKind::Manifest(Problem::RecordTooLarge) => (uapi16_error_kind_t::UAPI16_ERROR_TOO_LARGE, libc::E2BIG),
+            ErrorKind::Manifest(ManifestProblem::RecordTooLarge) => {
+                (uapi16_error_kind_t::UAPI16_ERROR_TOO_LARGE, libc::E2BIG)
+            }
             ErrorKind::Manifest(_) => (uapi16_error_kind_t::UAPI16_ERROR_MANIFEST, libc::EBADMSG),
             ErrorKind::NotValid(problem) => match problem {
                 ValidityProblem::Revoked => (uapi16_error_kind_t::UAPI16_ERROR_REVOKED, libc::EKEYREVOKED),
@@ -3793,7 +3795,7 @@ impl uapi16_file_object {
             Subject::new(&self.object, record_number)
         };
         let message = format!("{}: '{}' {}", subject, field, rule);
-        let error = Error::manifest(Problem::FieldNotPermitted, message)
+        let error = Error::manifest(ManifestProblem::FieldNotPermitted, message)
             .at(field)
             .named(self.object.name().as_str());
         let error = uapi16_error::from(error);
@@ -8943,7 +8945,7 @@ unsafe extern "C" fn uapi16_error_problem(error: *const uapi16_error) -> *const 
     // SAFETY: by the rules of the caller `error` is NULL or an error that was
     // not freed.
     let error = unsafe { error.as_ref() };
-    let problem = error.and_then(|error| error.problem).and_then(Problem::c_name);
+    let problem = error.and_then(|error| error.problem).and_then(ManifestProblem::c_name);
     problem.map_or(ptr::null(), CStr::as_ptr)
 }
 
@@ -9461,7 +9463,7 @@ mod tests {
                 libc::ENOENT,
             ),
             (
-                ErrorKind::Manifest(Problem::RecordTooLarge),
+                ErrorKind::Manifest(ManifestProblem::RecordTooLarge),
                 UAPI16_ERROR_TOO_LARGE,
                 libc::E2BIG,
             ),
@@ -9488,10 +9490,10 @@ mod tests {
         }
         // Every rule of the specification but the one of the size of a
         // record is the one kind, with the name of the rule.
-        for &problem in Problem::ALL {
+        for &problem in ManifestProblem::ALL {
             let error = uapi16_error::from(of(ErrorKind::Manifest(problem)));
             let expected = match problem {
-                Problem::RecordTooLarge => (UAPI16_ERROR_TOO_LARGE, libc::E2BIG),
+                ManifestProblem::RecordTooLarge => (UAPI16_ERROR_TOO_LARGE, libc::E2BIG),
                 _ => (UAPI16_ERROR_MANIFEST, libc::EBADMSG),
             };
             assert_eq!((error.kind, error.errno), expected, "{:?}", problem);
@@ -9536,14 +9538,14 @@ mod tests {
     }
 
     /// The header lists the names of the rules: every one of
-    /// [`Problem::ALL`], in its order, and no other.
+    /// [`ManifestProblem::ALL`], in its order, and no other.
     #[test]
     fn the_header_names_every_rule() {
         let header = include_str!("uapi16.h");
         let (_, names) = header.split_once(" * The names are ").unwrap();
         let (names, _) = names.split_once(".\n */\nconst char *uapi16_error_problem(").unwrap();
         let listed: Vec<&str> = names.split('"').skip(1).step_by(2).collect();
-        let rules: Vec<&str> = Problem::ALL.iter().map(|problem| problem.as_str()).collect();
+        let rules: Vec<&str> = ManifestProblem::ALL.iter().map(|problem| problem.as_str()).collect();
         assert_eq!(listed, rules);
     }
 
@@ -9578,17 +9580,17 @@ mod tests {
         );
 
         let refused = || {
-            let error = Error::manifest(Problem::FieldNotPermitted, String::new());
+            let error = Error::manifest(ManifestProblem::FieldNotPermitted, String::new());
             uapi16_error::from(error.at(Field::InodeToken).in_record(7).named("x"))
         };
         let error = refused();
         assert_eq!(error.field, Some(Field::InodeToken));
         assert_eq!(error.record_number, Some(7));
-        assert_eq!(error.problem, Some(Problem::FieldNotPermitted));
+        assert_eq!(error.problem, Some(ManifestProblem::FieldNotPermitted));
         // The record as C gets it: 0 is the record of the root, and an
         // error about no record stores none.
         for number in [0, 7] {
-            let about = Error::manifest(Problem::FieldNotPermitted, String::new()).in_record(number);
+            let about = Error::manifest(ManifestProblem::FieldNotPermitted, String::new()).in_record(number);
             let e = uapi16_error::from(about).into_raw();
             let mut record = 77u64;
             // SAFETY: `e` is an error that is freed once, here, and `record`
@@ -9610,12 +9612,12 @@ mod tests {
             assert!(uapi16_error_free(e).is_null());
         }
         assert_eq!(Field::InodeToken.c_name(), Some(c"inodeToken"));
-        assert_eq!(Problem::FieldNotPermitted.c_name(), Some(c"fieldNotPermitted"));
+        assert_eq!(ManifestProblem::FieldNotPermitted.c_name(), Some(c"fieldNotPermitted"));
         let again = |name: Option<&CStr>| name.map(CStr::as_ptr);
         assert_eq!(again(Field::InodeToken.c_name()), again(Field::InodeToken.c_name()));
         assert_eq!(
-            again(Problem::FieldNotPermitted.c_name()),
-            again(Problem::FieldNotPermitted.c_name())
+            again(ManifestProblem::FieldNotPermitted.c_name()),
+            again(ManifestProblem::FieldNotPermitted.c_name())
         );
 
         for c in uapi16_feature_t::ALL {
@@ -10415,7 +10417,7 @@ mod tests {
                 (e.kind, e.errno),
                 (uapi16_error_kind_t::UAPI16_ERROR_MANIFEST, libc::EBADMSG)
             );
-            assert_eq!(e.problem, Some(Problem::FieldNotPermitted));
+            assert_eq!(e.problem, Some(ManifestProblem::FieldNotPermitted));
             assert_eq!(e.field.and_then(Field::c_name), Some(field));
             e.path
         };
@@ -10559,11 +10561,11 @@ mod tests {
             reader.unwrap().next(Kept::new().place()).unwrap_err().into_error()
         };
         let refused = open("{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"size\":1}");
-        assert_eq!(refused.problem, Some(Problem::FieldNotPermitted));
+        assert_eq!(refused.problem, Some(ManifestProblem::FieldNotPermitted));
         assert_eq!((refused.field, refused.record_number), (Some(Field::Size), Some(0)));
         assert_eq!(refused.path.as_deref(), Some(c""));
         let no_directory = open("{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"type\":\"reg\"}");
-        assert_eq!(no_directory.problem, Some(Problem::RootNotDirectory));
+        assert_eq!(no_directory.problem, Some(ManifestProblem::RootNotDirectory));
         assert_eq!(no_directory.path.as_deref(), Some(c""));
         // A root with a name has that name.
         let named = open("{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"name\":\"x\"}");
@@ -10606,7 +10608,7 @@ mod tests {
                 .set_fat_serial(Some(FatSerial::new(7)));
             let unlisted = writer.add_object(&refused).unwrap_err();
             assert_eq!(unlisted.kind, uapi16_error_kind_t::UAPI16_ERROR_MANIFEST);
-            assert_eq!(unlisted.problem, Some(Problem::UnlistedFeature));
+            assert_eq!(unlisted.problem, Some(ManifestProblem::UnlistedFeature));
             assert_eq!(unlisted.field, Some(Field::FatSerial));
             // An error about the root names it: the empty string. It is
             // about no record: a manifest writer has none until it finishes.
@@ -10617,7 +10619,7 @@ mod tests {
             // SAFETY: no writer is made, so nothing keeps `into`.
             let begun = unsafe { uapi16_writer::begin(descriptor(&into), Some(&refused), SignedPartFn::none()) };
             let begun = begun.unwrap_err();
-            assert_eq!(begun.problem, Some(Problem::UnlistedFeature));
+            assert_eq!(begun.problem, Some(ManifestProblem::UnlistedFeature));
             assert_eq!(begun.path.as_deref(), Some(c""));
             assert_eq!(begun.record_number, Some(ROOT_RECORD));
             let mut with_size = object(c"");
@@ -10625,10 +10627,10 @@ mod tests {
             // SAFETY: as above.
             let begun = unsafe { uapi16_writer::begin(descriptor(&into), Some(&with_size), SignedPartFn::none()) };
             let begun = begun.unwrap_err();
-            assert_eq!(begun.problem, Some(Problem::FieldNotPermitted));
+            assert_eq!(begun.problem, Some(ManifestProblem::FieldNotPermitted));
             assert_eq!(begun.record_number, Some(ROOT_RECORD));
             let not_permitted = writer.add_object(&with_size).unwrap_err();
-            assert_eq!(not_permitted.problem, Some(Problem::FieldNotPermitted));
+            assert_eq!(not_permitted.problem, Some(ManifestProblem::FieldNotPermitted));
             assert_eq!(not_permitted.path.as_deref(), Some(c""));
             assert_eq!(not_permitted.record_number, None);
 
@@ -11322,7 +11324,7 @@ mod tests {
         // An object that is refused is not written, and the writer goes
         // on as if it had not been given it.
         let misplaced = record_writer.write_file(&objects[1]).unwrap_err();
-        assert_eq!(misplaced.problem, Some(Problem::Misplaced));
+        assert_eq!(misplaced.problem, Some(ManifestProblem::Misplaced));
         record_writer.write_file(&objects[2]).unwrap();
         record_writer.write_file(&objects[1]).unwrap();
         record_writer.write_file(&objects[0]).unwrap();
@@ -11639,7 +11641,7 @@ mod tests {
             } else {
                 next(&mut reader).unwrap_err()
             };
-            assert_eq!(failed.problem, Some(Problem::FileAfterSignature));
+            assert_eq!(failed.problem, Some(ManifestProblem::FileAfterSignature));
             assert_eq!(failed.kind, uapi16_error_kind_t::UAPI16_ERROR_MANIFEST);
             let ended = uapi16_error_kind_t::UAPI16_ERROR_ENDED;
             assert_eq!(next(&mut reader).unwrap_err().kind, ended);
@@ -11662,7 +11664,7 @@ mod tests {
             }
         };
         assert_eq!(names, ["a", "a/b"]);
-        assert_eq!(failed.problem, Some(Problem::NoTrailer));
+        assert_eq!(failed.problem, Some(ManifestProblem::NoTrailer));
         let last = kept.0;
         assert_eq!(kept.get().unwrap().object.name().as_str(), "a/b");
         assert_eq!(reader.next(kept.place()).unwrap_err().into_error().errno, libc::ESTALE);
@@ -11963,11 +11965,11 @@ mod tests {
             // whether the writer finds what is wrong with it or this does:
             // one that is out of order, and one with a field of the root.
             let out_of_order = writer.write_file(&object(c"a")).unwrap_err();
-            assert_eq!(out_of_order.problem, Some(Problem::OutOfOrder));
+            assert_eq!(out_of_order.problem, Some(ManifestProblem::OutOfOrder));
             let mut labeled = object(c"c");
             labeled.set_fs_label(text(c"label")).unwrap();
             let not_permitted = writer.write_file(&labeled).unwrap_err();
-            assert_eq!(not_permitted.problem, Some(Problem::FieldNotPermitted));
+            assert_eq!(not_permitted.problem, Some(ManifestProblem::FieldNotPermitted));
             assert_eq!(
                 (out_of_order.record_number, not_permitted.record_number),
                 (Some(3), Some(3))
@@ -12664,12 +12666,12 @@ mod tests {
                 // A name that comes twice, with another one in between.
                 None,
                 // The directory again, right after its objects.
-                Some(Problem::DuplicateName),
+                Some(ManifestProblem::DuplicateName),
                 None,
                 // The same name again, right away.
-                Some(Problem::DuplicateName),
+                Some(ManifestProblem::DuplicateName),
                 // Not right after the object of its directory.
-                Some(Problem::Misplaced),
+                Some(ManifestProblem::Misplaced),
             ]
         );
         // The manifest declares no order, and a reader takes it as it is.
@@ -12696,12 +12698,12 @@ mod tests {
                 [
                     None,
                     None,
-                    Some(Problem::OutOfOrder),
-                    Some(Problem::DuplicateName),
-                    Some(Problem::DuplicateName),
-                    Some(Problem::OutOfOrder),
-                    Some(Problem::OutOfOrder),
-                    Some(Problem::OutOfOrder),
+                    Some(ManifestProblem::OutOfOrder),
+                    Some(ManifestProblem::DuplicateName),
+                    Some(ManifestProblem::DuplicateName),
+                    Some(ManifestProblem::OutOfOrder),
+                    Some(ManifestProblem::OutOfOrder),
+                    Some(ManifestProblem::OutOfOrder),
                 ]
             );
         }
@@ -12710,7 +12712,7 @@ mod tests {
             .set_order(uapi16_order_t::UAPI16_ORDER_CODEPOINT as OrderNumber)
             .unwrap();
         let sorted = tempfile(&out);
-        assert_eq!(write(Some(&unordered), &sorted)[2], Some(Problem::OutOfOrder));
+        assert_eq!(write(Some(&unordered), &sorted)[2], Some(ManifestProblem::OutOfOrder));
 
         // A writer that sorts takes a root without an order, and declares
         // the code point order all the same.
@@ -13944,7 +13946,7 @@ mod tests {
         let bytes = crate::testing::sequence(&["{not json}"]);
         let rust = Reader::open(&bytes[..]).next().unwrap().unwrap_err();
         let said = rust.to_string();
-        let with_nul = Error::manifest(Problem::NotJson, "a\0b".to_string());
+        let with_nul = Error::manifest(ManifestProblem::NotJson, "a\0b".to_string());
         // SAFETY: the places are locals, and each error is made once, freed
         // once, and not used after that.
         unsafe {

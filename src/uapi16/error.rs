@@ -13,7 +13,7 @@ use crate::{Features, NameBuf, NameProblem, MAX_CONTENTS, MAX_RECORD_SIZE};
 /// What is wrong with a manifest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum Problem {
+pub enum ManifestProblem {
     /// A record is not valid JSON.
     NotJson,
     /// An object of a record has a key twice, which the specification does
@@ -90,78 +90,78 @@ pub enum Problem {
     InvalidExtendedAttributes,
 }
 
-impl Problem {
+impl ManifestProblem {
     /// Every problem, in the order of the variants. A problem added to the
     /// enum is added here too, which a test of this crate checks.
-    pub const ALL: &'static [Problem] = &[
-        Problem::NotJson,
-        Problem::DuplicateKey,
-        Problem::InvalidString,
-        Problem::NotObject,
-        Problem::NotUtf8,
-        Problem::ContainsNulByte,
-        Problem::NoRecordSeparator,
-        Problem::RecordTooLarge,
-        Problem::NoObjects,
-        Problem::NoTrailer,
-        Problem::DataAfterTrailer,
-        Problem::FileAfterSignature,
-        Problem::InvalidMediaType,
-        Problem::RootHasName,
-        Problem::RootNotDirectory,
-        Problem::NoName,
-        Problem::InvalidName,
-        Problem::DuplicateName,
-        Problem::Misplaced,
-        Problem::OutOfOrder,
-        Problem::UnlistedFeature,
-        Problem::NoTarget,
-        Problem::UnknownType,
-        Problem::WrongFieldType,
-        Problem::FieldOutOfRange,
-        Problem::FieldNotPermitted,
-        Problem::Contradiction,
-        Problem::InvalidContents,
-        Problem::InvalidSignature,
-        Problem::InvalidExtendedAttributes,
+    pub const ALL: &'static [ManifestProblem] = &[
+        ManifestProblem::NotJson,
+        ManifestProblem::DuplicateKey,
+        ManifestProblem::InvalidString,
+        ManifestProblem::NotObject,
+        ManifestProblem::NotUtf8,
+        ManifestProblem::ContainsNulByte,
+        ManifestProblem::NoRecordSeparator,
+        ManifestProblem::RecordTooLarge,
+        ManifestProblem::NoObjects,
+        ManifestProblem::NoTrailer,
+        ManifestProblem::DataAfterTrailer,
+        ManifestProblem::FileAfterSignature,
+        ManifestProblem::InvalidMediaType,
+        ManifestProblem::RootHasName,
+        ManifestProblem::RootNotDirectory,
+        ManifestProblem::NoName,
+        ManifestProblem::InvalidName,
+        ManifestProblem::DuplicateName,
+        ManifestProblem::Misplaced,
+        ManifestProblem::OutOfOrder,
+        ManifestProblem::UnlistedFeature,
+        ManifestProblem::NoTarget,
+        ManifestProblem::UnknownType,
+        ManifestProblem::WrongFieldType,
+        ManifestProblem::FieldOutOfRange,
+        ManifestProblem::FieldNotPermitted,
+        ManifestProblem::Contradiction,
+        ManifestProblem::InvalidContents,
+        ManifestProblem::InvalidSignature,
+        ManifestProblem::InvalidExtendedAttributes,
     ];
 
     /// The name of the problem, such as `noTrailer`, for a caller that
     /// passes it on, in the errors of an interface for example. The names
     /// are stable and do not follow the names of the variants:
-    /// [`Problem::RootHasName`] is `firstHasName`.
+    /// [`ManifestProblem::RootHasName`] is `firstHasName`.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Problem::NotJson => "notJson",
-            Problem::DuplicateKey => "duplicateKey",
-            Problem::InvalidString => "invalidString",
-            Problem::NotObject => "notObject",
-            Problem::NotUtf8 => "notUtf8",
-            Problem::ContainsNulByte => "nulByte",
-            Problem::NoRecordSeparator => "recordSeparator",
-            Problem::RecordTooLarge => "recordTooLarge",
-            Problem::NoObjects => "empty",
-            Problem::NoTrailer => "noTrailer",
-            Problem::DataAfterTrailer => "dataAfterTrailer",
-            Problem::FileAfterSignature => "fileAfterSignature",
-            Problem::InvalidMediaType => "mediaType",
-            Problem::RootHasName => "firstHasName",
-            Problem::RootNotDirectory => "firstNotDirectory",
-            Problem::NoName => "noName",
-            Problem::InvalidName => "invalidName",
-            Problem::DuplicateName => "duplicateName",
-            Problem::Misplaced => "misplaced",
-            Problem::OutOfOrder => "outOfOrder",
-            Problem::UnlistedFeature => "unlistedFeature",
-            Problem::NoTarget => "noTarget",
-            Problem::UnknownType => "unknownType",
-            Problem::WrongFieldType => "fieldType",
-            Problem::FieldOutOfRange => "fieldRange",
-            Problem::FieldNotPermitted => "fieldNotPermitted",
-            Problem::Contradiction => "contradiction",
-            Problem::InvalidContents => "contents",
-            Problem::InvalidSignature => "signature",
-            Problem::InvalidExtendedAttributes => "extendedAttributes",
+            ManifestProblem::NotJson => "notJson",
+            ManifestProblem::DuplicateKey => "duplicateKey",
+            ManifestProblem::InvalidString => "invalidString",
+            ManifestProblem::NotObject => "notObject",
+            ManifestProblem::NotUtf8 => "notUtf8",
+            ManifestProblem::ContainsNulByte => "nulByte",
+            ManifestProblem::NoRecordSeparator => "recordSeparator",
+            ManifestProblem::RecordTooLarge => "recordTooLarge",
+            ManifestProblem::NoObjects => "empty",
+            ManifestProblem::NoTrailer => "noTrailer",
+            ManifestProblem::DataAfterTrailer => "dataAfterTrailer",
+            ManifestProblem::FileAfterSignature => "fileAfterSignature",
+            ManifestProblem::InvalidMediaType => "mediaType",
+            ManifestProblem::RootHasName => "firstHasName",
+            ManifestProblem::RootNotDirectory => "firstNotDirectory",
+            ManifestProblem::NoName => "noName",
+            ManifestProblem::InvalidName => "invalidName",
+            ManifestProblem::DuplicateName => "duplicateName",
+            ManifestProblem::Misplaced => "misplaced",
+            ManifestProblem::OutOfOrder => "outOfOrder",
+            ManifestProblem::UnlistedFeature => "unlistedFeature",
+            ManifestProblem::NoTarget => "noTarget",
+            ManifestProblem::UnknownType => "unknownType",
+            ManifestProblem::WrongFieldType => "fieldType",
+            ManifestProblem::FieldOutOfRange => "fieldRange",
+            ManifestProblem::FieldNotPermitted => "fieldNotPermitted",
+            ManifestProblem::Contradiction => "contradiction",
+            ManifestProblem::InvalidContents => "contents",
+            ManifestProblem::InvalidSignature => "signature",
+            ManifestProblem::InvalidExtendedAttributes => "extendedAttributes",
         }
     }
 }
@@ -248,7 +248,7 @@ impl TreeProblem {
 #[non_exhaustive]
 pub enum ErrorKind {
     /// The manifest is malformed.
-    Manifest(Problem),
+    Manifest(ManifestProblem),
     /// A file object is revoked or outside its validity window.
     NotValid(ValidityProblem),
     /// The files being added to a manifest cannot be described as asked.
@@ -502,7 +502,7 @@ impl Error {
     }
 
     /// A manifest that is malformed.
-    pub(crate) fn manifest(problem: Problem, message: String) -> Error {
+    pub(crate) fn manifest(problem: ManifestProblem, message: String) -> Error {
         Error::new(ErrorKind::Manifest(problem), message)
     }
 
@@ -599,18 +599,18 @@ impl Error {
     pub(crate) fn not_json(record_number: u64, error: ParseError) -> Error {
         let (problem, message) = match error.kind {
             ParseErrorKind::Syntax => (
-                Problem::NotJson,
+                ManifestProblem::NotJson,
                 format!("manifest record {} is not valid JSON: {}", record_number, error),
             ),
             ParseErrorKind::DuplicateKey => (
-                Problem::DuplicateKey,
+                ManifestProblem::DuplicateKey,
                 format!(
                     "manifest record {} has a key twice in an object: {}",
                     record_number, error
                 ),
             ),
             ParseErrorKind::StringRule => (
-                Problem::InvalidString,
+                ManifestProblem::InvalidString,
                 format!("manifest record {} has an invalid string: {}", record_number, error),
             ),
         };
@@ -621,13 +621,13 @@ impl Error {
 
     /// The root file object, which has a name.
     pub(crate) fn root_has_name() -> Error {
-        Error::manifest(Problem::RootHasName, "the root file object has a name".into()).at(Field::Name)
+        Error::manifest(ManifestProblem::RootHasName, "the root file object has a name".into()).at(Field::Name)
     }
 
     /// The root file object, which is not a directory.
     pub(crate) fn root_not_directory() -> Error {
         Error::manifest(
-            Problem::RootNotDirectory,
+            ManifestProblem::RootNotDirectory,
             "the root file object is not a directory".into(),
         )
         .at(Field::Type)
@@ -636,14 +636,14 @@ impl Error {
     /// A file object after the root file object, which `subject` names,
     /// that has no name.
     pub(crate) fn no_name(subject: Subject<'_>) -> Error {
-        Error::manifest(Problem::NoName, format!("{} has no name", subject)).at(Field::Name)
+        Error::manifest(ManifestProblem::NoName, format!("{} has no name", subject)).at(Field::Name)
     }
 
     /// A file object in the record with the number `record_number`, where
     /// that is known, behind a signature object.
     pub(crate) fn file_after_signature(record_number: impl Into<Option<u64>>) -> Error {
         Error::manifest(
-            Problem::FileAfterSignature,
+            ManifestProblem::FileAfterSignature,
             "manifest contains a file object after a signature object".into(),
         )
         .in_record(record_number)
@@ -653,7 +653,7 @@ impl Error {
     /// known, behind the trailer object.
     pub(crate) fn data_after_trailer(record_number: impl Into<Option<u64>>) -> Error {
         Error::manifest(
-            Problem::DataAfterTrailer,
+            ManifestProblem::DataAfterTrailer,
             "manifest contains data after the trailer object".into(),
         )
         .in_record(record_number)
@@ -663,7 +663,7 @@ impl Error {
     /// counted.
     pub(crate) fn record_too_large() -> Error {
         Error::manifest(
-            Problem::RecordTooLarge,
+            ManifestProblem::RecordTooLarge,
             format!("manifest record exceeds {} bytes", MAX_RECORD_SIZE),
         )
     }
@@ -672,7 +672,7 @@ impl Error {
     /// [`MAX_CONTENTS`] contents objects.
     pub(crate) fn too_many_contents(subject: impl fmt::Display) -> Error {
         Error::manifest(
-            Problem::InvalidContents,
+            ManifestProblem::InvalidContents,
             format!("{}: more than {} contents entries", subject, MAX_CONTENTS),
         )
         .at(Field::Contents)
@@ -682,7 +682,7 @@ impl Error {
     /// `offset` is beyond the size `total` of its data.
     pub(crate) fn offset_beyond_data(subject: Subject<'_>, offset: u64, total: u64) -> Error {
         Error::manifest(
-            Problem::InvalidContents,
+            ManifestProblem::InvalidContents,
             format!(
                 "{}: contents offset {} is beyond the data size {}",
                 subject, offset, total
@@ -695,7 +695,7 @@ impl Error {
     /// is `file`, which is no name of a file for the reason `reason`.
     pub(crate) fn invalid_file_reference(subject: Subject<'_>, reason: NameProblem, file: &str) -> Error {
         Error::manifest(
-            Problem::InvalidContents,
+            ManifestProblem::InvalidContents,
             format!(
                 "{}: contents file reference: {}: '{}'",
                 subject,
@@ -711,7 +711,7 @@ impl Error {
     /// `field`, which it cannot have, see [`FileObject::unpermitted_flag`].
     pub(crate) fn unpermitted_flag(object: &FileObject, field: Field, subject: Subject<'_>) -> Error {
         Error::manifest(
-            Problem::FieldNotPermitted,
+            ManifestProblem::FieldNotPermitted,
             format!("{}: '{}' is not permitted on a {}", subject, field, object.inode_type()),
         )
         .at(field)
@@ -754,9 +754,9 @@ impl Error {
 
     /// Which rule of a name the name breaks: for
     /// [`TreeProblem::UnwritableName`] the name [`Error::raw_name`] gives,
-    /// for [`Problem::InvalidName`] the name of the record, and for
-    /// [`Problem::InvalidContents`] in [`Field::File`] the file a contents
-    /// object refers to.
+    /// for [`ManifestProblem::InvalidName`] the name of the record, and for
+    /// [`ManifestProblem::InvalidContents`] in [`Field::File`] the file a
+    /// contents object refers to.
     pub fn name_problem(&self) -> Option<NameProblem> {
         self.0.name_problem
     }
@@ -867,11 +867,11 @@ mod tests {
         );
         assert_eq!(io::Error::from(e).raw_os_error(), Some(libc::ENOSPC));
         // Any other error is carried by an I/O error.
-        let e = Error::manifest(Problem::NoTrailer, "incomplete".to_string());
+        let e = Error::manifest(ManifestProblem::NoTrailer, "incomplete".to_string());
         let io = io::Error::from(e);
         assert_eq!(io.kind(), io::ErrorKind::InvalidData);
         let inner = io.get_ref().and_then(|e| e.downcast_ref::<Error>()).unwrap();
-        assert_eq!(inner.kind(), ErrorKind::Manifest(Problem::NoTrailer));
+        assert_eq!(inner.kind(), ErrorKind::Manifest(ManifestProblem::NoTrailer));
         assert_eq!(io.to_string(), "incomplete");
     }
 
@@ -902,12 +902,12 @@ mod tests {
 
     #[test]
     fn what_an_error_is_about() {
-        let e = Error::manifest(Problem::WrongFieldType, "message".to_string())
+        let e = Error::manifest(ManifestProblem::WrongFieldType, "message".to_string())
             .at(Field::MTimeNSec)
             .in_record(3)
             .in_record(4)
             .named("a/b");
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::WrongFieldType));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::WrongFieldType));
         assert_eq!(
             (e.record_number(), e.name(), e.field()),
             (Some(3), Some("a/b"), Some(Field::MTimeNSec))
@@ -920,12 +920,12 @@ mod tests {
             (e.hardlink_name(), e.raw_name(), e.name_problem(), e.feature()),
             (None, None, None, None)
         );
-        let e = Error::manifest(Problem::InvalidName, String::new()).because(NameProblem::TooLong);
+        let e = Error::manifest(ManifestProblem::InvalidName, String::new()).because(NameProblem::TooLong);
         assert_eq!(e.name_problem(), Some(NameProblem::TooLong));
         let text = "{";
         let json = serde_json::from_str::<serde_json::Value>(text).unwrap_err();
         let e = Error::not_json(7, Strict::default().error(text, &json));
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::NotJson));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::NotJson));
         assert_eq!(e.record_number(), Some(7));
         assert_eq!(
             e.to_string(),
@@ -940,25 +940,25 @@ mod tests {
     #[test]
     fn problem_names() {
         for (problem, name) in [
-            (Problem::NotUtf8, "notUtf8"),
-            (Problem::NoRecordSeparator, "recordSeparator"),
-            (Problem::RecordTooLarge, "recordTooLarge"),
+            (ManifestProblem::NotUtf8, "notUtf8"),
+            (ManifestProblem::NoRecordSeparator, "recordSeparator"),
+            (ManifestProblem::RecordTooLarge, "recordTooLarge"),
         ] {
             assert_eq!(problem.as_str(), name);
         }
     }
 
-    /// Where `problem` is in [`Problem::ALL`]. As a constant it does not
-    /// build for a problem that ALL lacks.
-    const fn position_in_all(problem: Problem) -> usize {
+    /// Where `problem` is in [`ManifestProblem::ALL`]. As a constant it does
+    /// not build for a problem that ALL lacks.
+    const fn position_in_all(problem: ManifestProblem) -> usize {
         let mut position = 0;
-        while position < Problem::ALL.len() {
-            if Problem::ALL[position] as usize == problem as usize {
+        while position < ManifestProblem::ALL.len() {
+            if ManifestProblem::ALL[position] as usize == problem as usize {
                 return position;
             }
             position += 1;
         }
-        panic!("Problem::ALL lacks a problem");
+        panic!("ManifestProblem::ALL lacks a problem");
     }
 
     /// ALL holds every problem once, in the order of the variants, and no
@@ -967,43 +967,46 @@ mod tests {
     /// its arm, a constant, does not build until ALL has the problem.
     #[test]
     fn all_problems() {
-        let position = |problem: Problem| match problem {
-            Problem::NotJson => const { position_in_all(Problem::NotJson) },
-            Problem::DuplicateKey => const { position_in_all(Problem::DuplicateKey) },
-            Problem::InvalidString => const { position_in_all(Problem::InvalidString) },
-            Problem::NotObject => const { position_in_all(Problem::NotObject) },
-            Problem::NotUtf8 => const { position_in_all(Problem::NotUtf8) },
-            Problem::ContainsNulByte => const { position_in_all(Problem::ContainsNulByte) },
-            Problem::NoRecordSeparator => const { position_in_all(Problem::NoRecordSeparator) },
-            Problem::RecordTooLarge => const { position_in_all(Problem::RecordTooLarge) },
-            Problem::NoObjects => const { position_in_all(Problem::NoObjects) },
-            Problem::NoTrailer => const { position_in_all(Problem::NoTrailer) },
-            Problem::DataAfterTrailer => const { position_in_all(Problem::DataAfterTrailer) },
-            Problem::FileAfterSignature => const { position_in_all(Problem::FileAfterSignature) },
-            Problem::InvalidMediaType => const { position_in_all(Problem::InvalidMediaType) },
-            Problem::RootHasName => const { position_in_all(Problem::RootHasName) },
-            Problem::RootNotDirectory => const { position_in_all(Problem::RootNotDirectory) },
-            Problem::NoName => const { position_in_all(Problem::NoName) },
-            Problem::InvalidName => const { position_in_all(Problem::InvalidName) },
-            Problem::DuplicateName => const { position_in_all(Problem::DuplicateName) },
-            Problem::Misplaced => const { position_in_all(Problem::Misplaced) },
-            Problem::OutOfOrder => const { position_in_all(Problem::OutOfOrder) },
-            Problem::UnlistedFeature => const { position_in_all(Problem::UnlistedFeature) },
-            Problem::NoTarget => const { position_in_all(Problem::NoTarget) },
-            Problem::UnknownType => const { position_in_all(Problem::UnknownType) },
-            Problem::WrongFieldType => const { position_in_all(Problem::WrongFieldType) },
-            Problem::FieldOutOfRange => const { position_in_all(Problem::FieldOutOfRange) },
-            Problem::FieldNotPermitted => const { position_in_all(Problem::FieldNotPermitted) },
-            Problem::Contradiction => const { position_in_all(Problem::Contradiction) },
-            Problem::InvalidContents => const { position_in_all(Problem::InvalidContents) },
-            Problem::InvalidSignature => const { position_in_all(Problem::InvalidSignature) },
-            Problem::InvalidExtendedAttributes => const { position_in_all(Problem::InvalidExtendedAttributes) },
+        let position = |problem: ManifestProblem| match problem {
+            ManifestProblem::NotJson => const { position_in_all(ManifestProblem::NotJson) },
+            ManifestProblem::DuplicateKey => const { position_in_all(ManifestProblem::DuplicateKey) },
+            ManifestProblem::InvalidString => const { position_in_all(ManifestProblem::InvalidString) },
+            ManifestProblem::NotObject => const { position_in_all(ManifestProblem::NotObject) },
+            ManifestProblem::NotUtf8 => const { position_in_all(ManifestProblem::NotUtf8) },
+            ManifestProblem::ContainsNulByte => const { position_in_all(ManifestProblem::ContainsNulByte) },
+            ManifestProblem::NoRecordSeparator => const { position_in_all(ManifestProblem::NoRecordSeparator) },
+            ManifestProblem::RecordTooLarge => const { position_in_all(ManifestProblem::RecordTooLarge) },
+            ManifestProblem::NoObjects => const { position_in_all(ManifestProblem::NoObjects) },
+            ManifestProblem::NoTrailer => const { position_in_all(ManifestProblem::NoTrailer) },
+            ManifestProblem::DataAfterTrailer => const { position_in_all(ManifestProblem::DataAfterTrailer) },
+            ManifestProblem::FileAfterSignature => const { position_in_all(ManifestProblem::FileAfterSignature) },
+            ManifestProblem::InvalidMediaType => const { position_in_all(ManifestProblem::InvalidMediaType) },
+            ManifestProblem::RootHasName => const { position_in_all(ManifestProblem::RootHasName) },
+            ManifestProblem::RootNotDirectory => const { position_in_all(ManifestProblem::RootNotDirectory) },
+            ManifestProblem::NoName => const { position_in_all(ManifestProblem::NoName) },
+            ManifestProblem::InvalidName => const { position_in_all(ManifestProblem::InvalidName) },
+            ManifestProblem::DuplicateName => const { position_in_all(ManifestProblem::DuplicateName) },
+            ManifestProblem::Misplaced => const { position_in_all(ManifestProblem::Misplaced) },
+            ManifestProblem::OutOfOrder => const { position_in_all(ManifestProblem::OutOfOrder) },
+            ManifestProblem::UnlistedFeature => const { position_in_all(ManifestProblem::UnlistedFeature) },
+            ManifestProblem::NoTarget => const { position_in_all(ManifestProblem::NoTarget) },
+            ManifestProblem::UnknownType => const { position_in_all(ManifestProblem::UnknownType) },
+            ManifestProblem::WrongFieldType => const { position_in_all(ManifestProblem::WrongFieldType) },
+            ManifestProblem::FieldOutOfRange => const { position_in_all(ManifestProblem::FieldOutOfRange) },
+            ManifestProblem::FieldNotPermitted => const { position_in_all(ManifestProblem::FieldNotPermitted) },
+            ManifestProblem::Contradiction => const { position_in_all(ManifestProblem::Contradiction) },
+            ManifestProblem::InvalidContents => const { position_in_all(ManifestProblem::InvalidContents) },
+            ManifestProblem::InvalidSignature => const { position_in_all(ManifestProblem::InvalidSignature) },
+            ManifestProblem::InvalidExtendedAttributes => {
+                const { position_in_all(ManifestProblem::InvalidExtendedAttributes) }
+            }
         };
-        for (i, &problem) in Problem::ALL.iter().enumerate() {
+        for (i, &problem) in ManifestProblem::ALL.iter().enumerate() {
             assert_eq!((position(problem), problem as usize), (i, i), "{:?}", problem);
         }
-        let names: std::collections::HashSet<&str> = Problem::ALL.iter().map(|problem| problem.as_str()).collect();
-        assert_eq!(names.len(), Problem::ALL.len());
+        let names: std::collections::HashSet<&str> =
+            ManifestProblem::ALL.iter().map(|problem| problem.as_str()).collect();
+        assert_eq!(names.len(), ManifestProblem::ALL.len());
     }
 
     /// Every problem of the files being added, in the order of the
