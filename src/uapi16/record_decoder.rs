@@ -2032,7 +2032,7 @@ impl<'a> Part<'a> for ContentsElement {
                     format!("{}: '{}' is not an object", subject, field)
                 });
                 headers = fields.is_some();
-                contents.http_headers = fields.unwrap_or_default();
+                contents.http_headers = fields.unwrap_or_default().into();
                 continue;
             }
             let value = members.value(decoder.seed(Scalar))?;
@@ -2823,7 +2823,7 @@ mod tests {
         let mut beyond = hello();
         beyond.offset = 7;
         let mut headers = ContentsObject::new(ContentsLocation::File(FilePathBuf::new("a").unwrap()));
-        headers.http_headers = vec![("A".to_string(), "b".into())];
+        headers.http_headers = vec![("A".to_string(), "b".into())].into();
         let mut empty = file(Some(3), hello());
         empty.put_contents(Vec::new());
         empty.set_sha256(EMPTY.parse().ok());
@@ -3466,7 +3466,7 @@ mod tests {
                     None,
                     None,
                     vec![ContentsObject {
-                        http_headers: vec![("A".into(), "b".into())],
+                        http_headers: vec![("A".into(), "b".into())].into(),
                         original_size: Some(5),
                         ..ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()))
                     }],
@@ -3545,7 +3545,7 @@ mod tests {
             (
                 r#"{"name":"x","contents":[{"url":"https://example.com/x","httpHeaders":{"bad name":"b"},"originalSize":5}]}"#,
                 ContentsObject {
-                    http_headers: vec![("bad name".into(), "b".into())],
+                    http_headers: vec![("bad name".into(), "b".into())].into(),
                     original_size: Some(5),
                     ..https()
                 },

@@ -1277,7 +1277,10 @@ mod tests {
         (literal.encoded_size, literal.original_size) = (Some(5), Some(5));
         literal.filled_in.insert(Field::EncodedSize);
         literal.filled_in.insert(Field::OriginalSize);
-        expected[1].contents_mut()[1].http_headers.sort();
+        let headers = &mut expected[1].contents_mut()[1].http_headers;
+        let mut sorted = headers.to_vec();
+        sorted.sort();
+        *headers = sorted.into();
         for object in &mut expected {
             // A flag that is cleared goes out as no field at all, and the
             // reader fills it in.
@@ -1888,7 +1891,7 @@ mod tests {
                     .into(),
                 |o| {
                     o.put_contents(vec![ContentsObject {
-                        http_headers: vec![("A".into(), "b".into()), ("A".into(), "c".into())],
+                        http_headers: vec![("A".into(), "b".into()), ("A".into(), "c".into())].into(),
                         ..ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()))
                     }]);
                     o.inode_mut().set_uid(Some(65535));
@@ -1916,7 +1919,7 @@ mod tests {
                 r#"{"contents":[{"file":"a","httpHeaders":{"A":"b"}}],"name":"x","uid":65535}"#.into(),
                 |o| {
                     o.put_contents(vec![ContentsObject {
-                        http_headers: vec![("A".into(), "b".into())],
+                        http_headers: vec![("A".into(), "b".into())].into(),
                         ..ContentsObject::new(ContentsLocation::File(path("a")))
                     }]);
                     o.inode_mut().set_uid(Some(65535));
@@ -2075,7 +2078,8 @@ mod tests {
                 http_headers: headers
                     .iter()
                     .map(|&(name, value)| (name.into(), value.into()))
-                    .collect(),
+                    .collect::<Vec<_>>()
+                    .into(),
                 ..ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()))
             }
         }
@@ -2499,7 +2503,7 @@ mod tests {
             (
                 |o| {
                     o.put_contents(vec![ContentsObject {
-                        http_headers: vec![("A".into(), "b".into())],
+                        http_headers: vec![("A".into(), "b".into())].into(),
                         ..file()
                     }]);
                 },

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! The objects of a manifest.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
 use std::num::NonZeroU64;
-use std::ops::{BitAnd, BitOr, Not};
+use std::ops::{BitAnd, BitOr, Deref, Not};
 use std::os::unix::fs::FileTypeExt;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1448,7 +1449,7 @@ pub struct ContentsObject {
     pub(crate) location: ContentsLocation,
     /// The header fields. A value can carry a credential, so it is
     /// overwritten with zeroes when it goes away.
-    pub(crate) http_headers: Vec<(String, WipedString)>,
+    pub(crate) http_headers: HeaderList,
     pub(crate) encoding: Option<String>,
     pub(crate) encoded_size: Option<u64>,
     pub(crate) encoded_sha256: Option<Sha256>,
@@ -1543,7 +1544,7 @@ impl ContentsObject {
             let message = format!("HTTP header field '{}' is given twice", name.escape_debug());
             return Err(Error::new(ErrorKind::InvalidArgument, message).at(Field::HttpHeaders));
         }
-        self.http_headers = headers;
+        self.http_headers = HeaderList::from(headers);
         Ok(())
     }
 
@@ -1559,12 +1560,7 @@ impl ContentsObject {
     /// whatever its case, the name `name` and the value `value` where the
     /// object has it already. The value it had is overwritten with zeroes.
     pub fn add_http_header(&mut self, name: String, value: String) {
-        let value = WipedString::from(value);
-        let mut fields = self.http_headers.iter_mut();
-        match fields.find(|(had, _)| had.eq_ignore_ascii_case(&name)) {
-            Some(field) => *field = (name, value),
-            None => self.http_headers.push((name, value)),
-        }
+        self.http_headers.add(name, WipedString::from(value));
     }
 
     /// `encoding`: the HTTP content coding the data is stored in, in
@@ -1683,6 +1679,74 @@ impl ContentsObject {
         if filled_in.contains(Field::OriginalSha256) {
             self.original_sha256 = None;
         }
+    }
+}
+
+/// The header fields of a contents object, in their order, and where the
+/// field of each name is, whatever its case. They compare and show as the
+/// fields alone.
+#[derive(Clone, Default)]
+pub(crate) struct HeaderList {
+    fields: Vec<(String, WipedString)>,
+    /// Where in `fields` the field of each name is, by the name in lower
+    /// case, so that an add does not go through all of them. The first add
+    /// makes it, and every add keeps it in step from then on: fields that
+    /// no add changes, such as those a reader reads, go without.
+    positions: Option<HashMap<String, usize>>,
+}
+
+impl HeaderList {
+    /// Adds the field `name` with the value `value` after the others, or
+    /// gives the field of that name, whatever its case, the name `name` and
+    /// the value `value` where there is one. The value it had is
+    /// overwritten with zeroes.
+    fn add(&mut self, name: String, value: WipedString) {
+        let positions = self.positions.get_or_insert_with(|| {
+            let mut positions = HashMap::with_capacity(self.fields.len());
+            for (at, (name, _)) in self.fields.iter().enumerate() {
+                // The first field of a name is the one an add finds.
+                positions.entry(name.to_ascii_lowercase()).or_insert(at);
+            }
+            positions
+        });
+        match positions.entry(name.to_ascii_lowercase()) {
+            Entry::Occupied(at) => self.fields[*at.get()] = (name, value),
+            Entry::Vacant(at) => {
+                at.insert(self.fields.len());
+                self.fields.push((name, value));
+            }
+        }
+    }
+}
+
+impl From<Vec<(String, WipedString)>> for HeaderList {
+    fn from(fields: Vec<(String, WipedString)>) -> HeaderList {
+        HeaderList {
+            fields,
+            positions: None,
+        }
+    }
+}
+
+impl Deref for HeaderList {
+    type Target = [(String, WipedString)];
+
+    fn deref(&self) -> &[(String, WipedString)] {
+        &self.fields
+    }
+}
+
+impl PartialEq for HeaderList {
+    fn eq(&self, other: &HeaderList) -> bool {
+        self.fields == other.fields
+    }
+}
+
+impl Eq for HeaderList {}
+
+impl fmt::Debug for HeaderList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.fields, f)
     }
 }
 
@@ -4548,6 +4612,40 @@ mod tests {
         assert_eq!(headers, [("X-A", "")]);
     }
 
+    /// An add finds the field of a name among many, whatever its case:
+    /// among fields that were added one at a time, among fields that were
+    /// set, and in a copy. Fields compare and show as a list of them,
+    /// whether they were added or set.
+    #[test]
+    fn header_fields_by_name() {
+        let url = || ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()));
+        let fields: Vec<(String, String)> = (0..300).map(|i| (format!("X-Field-{i}"), i.to_string())).collect();
+        let mut added = url();
+        for (name, value) in &fields {
+            added.add_http_header(name.clone(), value.clone());
+        }
+        let mut set = url();
+        set.set_http_headers(fields.clone()).unwrap();
+        assert_eq!(added, set);
+        let listed = |contents: &ContentsObject| format!("{:?}", contents.http_headers.to_vec());
+        assert_eq!(format!("{:?}", added.http_headers), listed(&added));
+        assert_eq!(format!("{:?}", set.http_headers), listed(&set));
+        let mut copy = added.clone();
+        let mut expected: Vec<(&str, &str)> = fields.iter().map(|(name, value)| (&**name, &**value)).collect();
+        expected[7] = ("x-FIELD-7", "a");
+        expected[299] = ("x-field-299", "b");
+        expected.push(("X-Field-300", "c"));
+        for contents in [&mut added, &mut set, &mut copy] {
+            contents.add_http_header("x-FIELD-7".into(), "a".into());
+            contents.add_http_header("X-Field-300".into(), "c".into());
+            contents.add_http_header("x-field-299".into(), "b".into());
+            let headers: Vec<(&str, &str)> = contents.http_headers().collect();
+            assert_eq!(headers, expected);
+        }
+        assert_eq!(added, set);
+        assert_eq!(added, copy);
+    }
+
     /// Only a symbolic link has a target: the literal the manifest carries
     /// whole for it, which set_symlink_target() gives it and None takes
     /// away. An object of another type takes none, and stays as it was.
@@ -4791,7 +4889,7 @@ mod tests {
         }
         let contents = ContentsObject {
             location: ContentsLocation::Literal(b"hello".to_vec()),
-            http_headers: Vec::new(),
+            http_headers: HeaderList::default(),
             encoding: None,
             encoded_size: Some(5),
             encoded_sha256: None,
@@ -4863,7 +4961,7 @@ mod tests {
             &contents,
             &[
                 |c| c.location = ContentsLocation::Url("https://example.com/x".into()),
-                |c| c.http_headers = vec![("A".into(), "b".into())],
+                |c| c.http_headers = vec![("A".into(), "b".into())].into(),
                 |c| c.encoding = Some("gzip".into()),
                 |c| c.encoded_size = None,
                 |c| c.encoded_sha256 = Some(Sha256::EMPTY),

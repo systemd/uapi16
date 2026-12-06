@@ -667,7 +667,8 @@ pub(crate) mod testing {
                 http_headers: vec![
                     ("X-Foo".into(), "bar".into()),
                     ("Authorization".into(), "Bearer x".into()),
-                ],
+                ]
+                .into(),
                 ..ContentsObject::new(ContentsLocation::Url("https://example.com/blob".into()))
             },
             ContentsObject::new(ContentsLocation::Literal(b"hello".to_vec())),
