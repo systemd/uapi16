@@ -117,45 +117,45 @@ fn damaged() -> io::Error {
 }
 
 /// Writes the parts of a group one behind the other.
-struct Encoder<'a> {
+struct SlotWriter<'a> {
     bytes: &'a mut [u8],
     at: usize,
 }
 
-impl Encoder<'_> {
-    fn bytes(&mut self, bytes: &[u8]) {
+impl SlotWriter<'_> {
+    fn raw(&mut self, bytes: &[u8]) {
         self.bytes[self.at..self.at + bytes.len()].copy_from_slice(bytes);
         self.at += bytes.len();
     }
 
     fn u8(&mut self, value: u8) {
-        self.bytes(&[value]);
+        self.raw(&[value]);
     }
 
     fn u16(&mut self, value: u16) {
-        self.bytes(&value.to_le_bytes());
+        self.raw(&value.to_le_bytes());
     }
 
     fn u32(&mut self, value: u32) {
-        self.bytes(&value.to_le_bytes());
+        self.raw(&value.to_le_bytes());
     }
 
     fn u64(&mut self, value: u64) {
-        self.bytes(&value.to_le_bytes());
+        self.raw(&value.to_le_bytes());
     }
 
     fn i64(&mut self, value: i64) {
-        self.bytes(&value.to_le_bytes());
+        self.raw(&value.to_le_bytes());
     }
 }
 
 /// Reads the parts of a group one behind the other. What is read comes
 /// from a scratch file, so nothing about it is taken for granted.
-struct Decoder<'a> {
+struct SlotReader<'a> {
     bytes: &'a [u8],
 }
 
-impl Decoder<'_> {
+impl SlotReader<'_> {
     fn array<const SIZE: usize>(&mut self) -> io::Result<[u8; SIZE]> {
         let (array, rest) = self.bytes.split_first_chunk().ok_or_else(damaged)?;
         self.bytes = rest;
@@ -210,39 +210,39 @@ impl GroupKey {
     /// The key as the table has it: what kind of key it is, whether a
     /// file is in a subvolume, and the numbers. No key starts with a zero,
     /// which is how an empty slot starts.
-    pub(crate) fn encode(&self) -> [u8; KEY_SIZE] {
+    pub(crate) fn pack(&self) -> [u8; KEY_SIZE] {
         let mut key = [0; KEY_SIZE];
-        let mut encoder = Encoder { bytes: &mut key, at: 0 };
+        let mut writer = SlotWriter { bytes: &mut key, at: 0 };
         match self {
             GroupKey::Walked(identity) => {
                 let (kind, mount) = match identity.mount {
                     MountId::Unique(mount) => (GroupKey::WALKED_UNIQUE, mount),
                     MountId::Reusable(mount) => (GroupKey::WALKED_REUSABLE, mount),
                 };
-                encoder.u8(kind);
-                encoder.u8(u8::from(identity.subvolume.is_some()));
-                encoder.bytes(&[0; 6]);
-                encoder.u64(mount);
-                encoder.u32(identity.device.major);
-                encoder.u32(identity.device.minor);
-                encoder.u64(identity.inode);
-                encoder.u64(identity.subvolume.unwrap_or_default());
+                writer.u8(kind);
+                writer.u8(u8::from(identity.subvolume.is_some()));
+                writer.raw(&[0; 6]);
+                writer.u64(mount);
+                writer.u32(identity.device.major);
+                writer.u32(identity.device.minor);
+                writer.u64(identity.inode);
+                writer.u64(identity.subvolume.unwrap_or_default());
             }
             GroupKey::Given(token) => {
-                encoder.u8(GroupKey::GIVEN);
-                encoder.bytes(&[0; 7]);
-                encoder.u64(token.get());
+                writer.u8(GroupKey::GIVEN);
+                writer.raw(&[0; 7]);
+                writer.u64(token.get());
             }
         }
         key
     }
 
     /// The key `key` is the form of in the table.
-    pub(crate) fn decode(key: &[u8; KEY_SIZE]) -> io::Result<GroupKey> {
-        let mut decoder = Decoder { bytes: key };
-        let (kind, in_subvolume) = (decoder.u8()?, decoder.u8()?);
-        let _: [u8; 6] = decoder.array()?;
-        let number = decoder.u64()?;
+    pub(crate) fn unpack(key: &[u8; KEY_SIZE]) -> io::Result<GroupKey> {
+        let mut reader = SlotReader { bytes: key };
+        let (kind, in_subvolume) = (reader.u8()?, reader.u8()?);
+        let _: [u8; 6] = reader.array()?;
+        let number = reader.u64()?;
         let mount = match kind {
             GroupKey::WALKED_UNIQUE => MountId::Unique(number),
             GroupKey::WALKED_REUSABLE => MountId::Reusable(number),
@@ -250,10 +250,10 @@ impl GroupKey {
             _ => return Err(damaged()),
         };
         let device = DeviceNumber {
-            major: decoder.u32()?,
-            minor: decoder.u32()?,
+            major: reader.u32()?,
+            minor: reader.u32()?,
         };
-        let (inode, subvolume) = (decoder.u64()?, decoder.u64()?);
+        let (inode, subvolume) = (reader.u64()?, reader.u64()?);
         let subvolume = match in_subvolume {
             0 => None,
             1 => Some(subvolume),
@@ -333,33 +333,33 @@ impl Seen {
     }
 
     /// Writes this into `bytes`, as a slot of the table has it.
-    fn encode(&self, bytes: &mut [u8; SEEN_SIZE]) {
+    fn pack(&self, bytes: &mut [u8; SEEN_SIZE]) {
         let file_type = Seen::FILE_TYPES
             .iter()
             .find(|(file_type, _)| *file_type == self.file_type)
             .map_or(0, |&(_, number)| number);
         let btime = self.btime.unwrap_or(Seen::NO_TIME);
-        let mut encoder = Encoder { bytes, at: 0 };
-        encoder.u8(if self.btime.is_some() { Seen::HAS_BTIME } else { 0 });
-        encoder.u8(file_type);
+        let mut writer = SlotWriter { bytes, at: 0 };
+        writer.u8(if self.btime.is_some() { Seen::HAS_BTIME } else { 0 });
+        writer.u8(file_type);
         // A mode has twelve bits.
-        encoder.u16(self.mode.bits() as u16);
-        encoder.u32(self.uid);
-        encoder.u32(self.gid);
-        encoder.u32(self.rdev.major);
-        encoder.u32(self.rdev.minor);
-        encoder.u64(self.size);
-        encoder.i64(self.mtime.seconds);
-        encoder.u32(self.mtime.nanoseconds);
-        encoder.i64(btime.seconds);
-        encoder.u32(btime.nanoseconds);
-        debug_assert_eq!(encoder.at, SEEN_SIZE);
+        writer.u16(self.mode.bits() as u16);
+        writer.u32(self.uid);
+        writer.u32(self.gid);
+        writer.u32(self.rdev.major);
+        writer.u32(self.rdev.minor);
+        writer.u64(self.size);
+        writer.i64(self.mtime.seconds);
+        writer.u32(self.mtime.nanoseconds);
+        writer.i64(btime.seconds);
+        writer.u32(btime.nanoseconds);
+        debug_assert_eq!(writer.at, SEEN_SIZE);
     }
 
-    /// What `bytes` holds, which [`Seen::encode`] wrote.
-    fn decode(bytes: &[u8; SEEN_SIZE]) -> io::Result<Seen> {
-        let mut decoder = Decoder { bytes };
-        let (marks, file_type) = (decoder.u8()?, decoder.u8()?);
+    /// What `bytes` holds, which [`Seen::pack`] wrote.
+    fn unpack(bytes: &[u8; SEEN_SIZE]) -> io::Result<Seen> {
+        let mut reader = SlotReader { bytes };
+        let (marks, file_type) = (reader.u8()?, reader.u8()?);
         if marks & !Seen::HAS_BTIME != 0 {
             return Err(damaged());
         }
@@ -368,20 +368,20 @@ impl Seen {
             .find(|(_, number)| *number == file_type)
             .map(|&(file_type, _)| file_type)
             .ok_or_else(damaged)?;
-        let mode = Mode::new(u32::from(decoder.u16()?)).map_err(|_| damaged())?;
-        let (uid, gid) = (decoder.u32()?, decoder.u32()?);
+        let mode = Mode::new(u32::from(reader.u16()?)).map_err(|_| damaged())?;
+        let (uid, gid) = (reader.u32()?, reader.u32()?);
         let rdev = DeviceNumber {
-            major: decoder.u32()?,
-            minor: decoder.u32()?,
+            major: reader.u32()?,
+            minor: reader.u32()?,
         };
-        let size = decoder.u64()?;
+        let size = reader.u64()?;
         let mtime = Timestamp {
-            seconds: decoder.i64()?,
-            nanoseconds: decoder.u32()?,
+            seconds: reader.i64()?,
+            nanoseconds: reader.u32()?,
         };
         let btime = Timestamp {
-            seconds: decoder.i64()?,
-            nanoseconds: decoder.u32()?,
+            seconds: reader.i64()?,
+            nanoseconds: reader.u32()?,
         };
         let btime = match (marks & Seen::HAS_BTIME != 0, btime) {
             (true, btime) => Some(btime),
@@ -516,10 +516,10 @@ impl Likeness {
     }
 
     /// Writes this into `bytes`, as a slot of the table has it.
-    fn encode(&self, bytes: &mut [u8; LIKENESS_SIZE]) {
+    fn pack(&self, bytes: &mut [u8; LIKENESS_SIZE]) {
         let mut seen = [0; SEEN_SIZE];
         if let Some(of_file) = &self.seen {
-            of_file.encode(&mut seen);
+            of_file.pack(&mut seen);
         }
         let marks = [
             (self.seen.is_some(), Likeness::HAS_SEEN),
@@ -529,24 +529,24 @@ impl Likeness {
             .into_iter()
             .filter(|(there, _)| *there)
             .fold(0, |marks, (_, mark)| marks | mark);
-        let mut encoder = Encoder { bytes, at: 0 };
-        encoder.u8(marks);
-        encoder.bytes(&seen);
-        encoder.bytes(self.data.unwrap_or(Sha256::EMPTY).as_bytes());
-        encoder.bytes(self.fields.as_bytes());
-        debug_assert_eq!(encoder.at, LIKENESS_SIZE);
+        let mut writer = SlotWriter { bytes, at: 0 };
+        writer.u8(marks);
+        writer.raw(&seen);
+        writer.raw(self.data.unwrap_or(Sha256::EMPTY).as_bytes());
+        writer.raw(self.fields.as_bytes());
+        debug_assert_eq!(writer.at, LIKENESS_SIZE);
     }
 
-    /// What `bytes` holds, which [`Likeness::encode`] wrote.
-    fn decode(bytes: &[u8; LIKENESS_SIZE]) -> io::Result<Likeness> {
-        let mut decoder = Decoder { bytes };
-        let marks = decoder.u8()?;
+    /// What `bytes` holds, which [`Likeness::pack`] wrote.
+    fn unpack(bytes: &[u8; LIKENESS_SIZE]) -> io::Result<Likeness> {
+        let mut reader = SlotReader { bytes };
+        let marks = reader.u8()?;
         if marks & !(Likeness::HAS_SEEN | Likeness::HAS_DATA) != 0 {
             return Err(damaged());
         }
-        let seen = Seen::decode(&decoder.array()?)?;
-        let data = Sha256::from(decoder.array()?);
-        let fields = Sha256::from(decoder.array()?);
+        let seen = Seen::unpack(&reader.array()?)?;
+        let data = Sha256::from(reader.array()?);
+        let fields = Sha256::from(reader.array()?);
         Ok(Likeness {
             seen: (marks & Likeness::HAS_SEEN != 0).then_some(seen),
             data: (marks & Likeness::HAS_DATA != 0).then_some(data),
@@ -573,31 +573,31 @@ struct Group {
 }
 
 impl Group {
-    fn encode(&self) -> [u8; SLOT_SIZE] {
+    fn pack(&self) -> [u8; SLOT_SIZE] {
         let mut slot = [0; SLOT_SIZE];
         let mut likeness = [0; LIKENESS_SIZE];
-        self.likeness.encode(&mut likeness);
-        let mut encoder = Encoder {
+        self.likeness.pack(&mut likeness);
+        let mut writer = SlotWriter {
             bytes: &mut slot,
             at: 0,
         };
-        encoder.bytes(&self.key);
-        encoder.u64(self.token);
-        encoder.u64(self.name.offset);
-        encoder.u16(self.name.len);
-        encoder.bytes(&likeness);
+        writer.raw(&self.key);
+        writer.u64(self.token);
+        writer.u64(self.name.offset);
+        writer.u16(self.name.len);
+        writer.raw(&likeness);
         slot
     }
 
-    fn decode(slot: &[u8]) -> io::Result<Group> {
-        let mut decoder = Decoder { bytes: slot };
-        let key = decoder.array()?;
-        let token = decoder.u64()?;
+    fn unpack(slot: &[u8]) -> io::Result<Group> {
+        let mut reader = SlotReader { bytes: slot };
+        let key = reader.array()?;
+        let token = reader.u64()?;
         let name = NameAt {
-            offset: decoder.u64()?,
-            len: decoder.u16()?,
+            offset: reader.u64()?,
+            len: reader.u16()?,
         };
-        let likeness = Likeness::decode(&decoder.array()?)?;
+        let likeness = Likeness::unpack(&reader.array()?)?;
         Ok(Group {
             key,
             token,
@@ -1324,9 +1324,9 @@ impl HardlinkTable {
         // Every group is where a lookup finds it once what began is
         // finished.
         while !self.settle(scratch, u64::MAX)? {}
-        let key = key.encode();
+        let key = key.pack();
         if let Some((number, index)) = self.find(&key)? {
-            let group = Group::decode(Page::slot(self.store.page(number)?, index))?;
+            let group = Group::unpack(Page::slot(self.store.page(number)?, index))?;
             if group.likeness.same_file(likeness) {
                 return Ok(Noted::Again);
             }
@@ -1340,7 +1340,7 @@ impl HardlinkTable {
             likeness: *likeness,
         };
         let home = HardlinkTable::home(&self.hasher, &key, self.store.pages());
-        self.store.place(home, &group.encode())?;
+        self.store.place(home, &group.pack())?;
         self.groups += 1;
         Ok(Noted::First)
     }
@@ -1374,7 +1374,7 @@ impl HardlinkTable {
 
     /// What [`HardlinkTable::token`] does, once nothing is left to finish.
     fn token_of(&mut self, key: &GroupKey) -> io::Result<NonZeroU64> {
-        let (number, index) = self.find(&key.encode())?.ok_or_else(damaged)?;
+        let (number, index) = self.find(&key.pack())?.ok_or_else(damaged)?;
         let at = HEADER_SIZE + index * SLOT_SIZE + TOKEN_AT;
         let page = self.store.page(number)?;
         let token = u64::from_le_bytes(*page[at..].first_chunk().ok_or_else(damaged)?);
@@ -1516,10 +1516,10 @@ mod tests {
         let encoded: Vec<_> = keys
             .iter()
             .chain([&GroupKey::Walked(device)])
-            .map(GroupKey::encode)
+            .map(GroupKey::pack)
             .collect();
         for (key, encoded) in keys.iter().zip(&encoded) {
-            assert_eq!(GroupKey::decode(encoded).unwrap(), *key);
+            assert_eq!(GroupKey::unpack(encoded).unwrap(), *key);
             assert_ne!(encoded[0], 0);
         }
         for (index, one) in encoded.iter().enumerate() {
@@ -1534,7 +1534,7 @@ mod tests {
         let mut no_token = encoded[7];
         no_token[8..16].fill(0);
         for bytes in [no_kind, unknown_kind, subvolume, no_token] {
-            assert_eq!(GroupKey::decode(&bytes).unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert_eq!(GroupKey::unpack(&bytes).unwrap_err().kind(), io::ErrorKind::InvalidData);
         }
     }
 
@@ -1560,16 +1560,16 @@ mod tests {
         ];
         for likeness in &all {
             let mut bytes = [0xff; LIKENESS_SIZE];
-            likeness.encode(&mut bytes);
-            assert_eq!(Likeness::decode(&bytes).unwrap(), *likeness);
+            likeness.pack(&mut bytes);
+            assert_eq!(Likeness::unpack(&bytes).unwrap(), *likeness);
         }
         // Marks nobody has, a type of file there is none of, a mode with
         // more than its twelve bits, and a birth time that is not there
         // and is not zero.
         let mut bytes = [0; LIKENESS_SIZE];
-        all[0].encode(&mut bytes);
+        all[0].pack(&mut bytes);
         let mut without_btime = [0; LIKENESS_SIZE];
-        all[1].encode(&mut without_btime);
+        all[1].pack(&mut without_btime);
         let changed = [
             (bytes, 0, 0x80),
             (bytes, 0, 0x04),
@@ -1584,7 +1584,7 @@ mod tests {
         {
             bytes[at] |= bits;
             assert_eq!(
-                Likeness::decode(&bytes).unwrap_err().kind(),
+                Likeness::unpack(&bytes).unwrap_err().kind(),
                 io::ErrorKind::InvalidData,
                 "{}",
                 at
@@ -1594,8 +1594,8 @@ mod tests {
         for status in [status(), other] {
             let seen = Seen::of(&status);
             let mut bytes = [0xff; SEEN_SIZE];
-            seen.encode(&mut bytes);
-            assert_eq!(Seen::decode(&bytes).unwrap(), seen);
+            seen.pack(&mut bytes);
+            assert_eq!(Seen::unpack(&bytes).unwrap(), seen);
         }
     }
 
@@ -2095,7 +2095,7 @@ mod tests {
         let pages = table.store.pages();
         let mut at_home = Vec::new();
         for index in 0..GROUPS {
-            let key = walked(index).encode();
+            let key = walked(index).pack();
             let home = HardlinkTable::home(&table.hasher, &key, pages);
             let found = table.find(&key).unwrap().unwrap().0;
             if found == home && at_home.iter().all(|&(_, other)| other != home) {

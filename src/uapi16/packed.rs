@@ -30,7 +30,7 @@ fn damaged() -> io::Error {
 
 /// Writes the fields of an object one behind the other. Numbers are
 /// little-endian, and what has no fixed length has its length in front.
-pub(crate) struct RecordWriter<'a> {
+pub(crate) struct PackedWriter<'a> {
     /// What the bytes are appended to.
     out: &'a mut Vec<u8>,
     /// How long that may get.
@@ -39,12 +39,12 @@ pub(crate) struct RecordWriter<'a> {
     cut: bool,
 }
 
-impl<'a> RecordWriter<'a> {
+impl<'a> PackedWriter<'a> {
     /// A writer that appends to `bytes` until they are `limit` bytes long.
     /// What does not fit then is left out, all of it, and so is everything
     /// that comes after it.
-    pub(crate) fn new(out: &'a mut Vec<u8>, limit: usize) -> RecordWriter<'a> {
-        RecordWriter { out, limit, cut: false }
+    pub(crate) fn new(out: &'a mut Vec<u8>, limit: usize) -> PackedWriter<'a> {
+        PackedWriter { out, limit, cut: false }
     }
 
     /// Whether something was left out because it did not fit. The bytes
@@ -100,9 +100,9 @@ impl<'a> RecordWriter<'a> {
 
 /// Reads the fields of an object back, and takes nothing about them for
 /// granted.
-pub(crate) struct RecordReader<'a>(pub(crate) &'a [u8]);
+pub(crate) struct PackedReader<'a>(pub(crate) &'a [u8]);
 
-impl<'a> RecordReader<'a> {
+impl<'a> PackedReader<'a> {
     pub(crate) fn array<const SIZE: usize>(&mut self) -> io::Result<[u8; SIZE]> {
         let (array, rest) = self.0.split_first_chunk().ok_or_else(damaged)?;
         self.0 = rest;
@@ -156,7 +156,7 @@ impl<'a> RecordReader<'a> {
         &mut self,
         mask: u16,
         bit: u16,
-        read: impl FnOnce(&mut RecordReader<'a>) -> io::Result<T>,
+        read: impl FnOnce(&mut PackedReader<'a>) -> io::Result<T>,
     ) -> io::Result<Option<T>> {
         if mask & bit == 0 {
             return Ok(None);
@@ -196,27 +196,27 @@ impl InodeType {
         InodeType::Socket,
     ];
 
-    fn to_record(self, record: &mut RecordWriter<'_>) {
+    fn pack(self, record: &mut PackedWriter<'_>) {
         let number = InodeType::NUMBERED.iter().position(|&numbered| numbered == self);
         // Every inode type has a number that fits into a byte.
         record.u8(number.unwrap_or_default() as u8);
     }
 
-    fn from_record(record: &mut RecordReader<'_>) -> io::Result<InodeType> {
+    fn unpack(record: &mut PackedReader<'_>) -> io::Result<InodeType> {
         let number = usize::from(record.u8()?);
         InodeType::NUMBERED.get(number).copied().ok_or_else(damaged)
     }
 }
 
 impl ValidityWindow {
-    pub(crate) fn to_record(self, record: &mut RecordWriter<'_>) {
+    pub(crate) fn pack(self, record: &mut PackedWriter<'_>) {
         record.u64(self.valid_since_usec);
         record.u8(u8::from(self.valid_until_usec.is_some()));
         record.u64(self.valid_until_usec.unwrap_or_default());
         record.u8(u8::from(self.validity == Validity::Revoked));
     }
 
-    pub(crate) fn from_record(record: &mut RecordReader<'_>) -> io::Result<ValidityWindow> {
+    pub(crate) fn unpack(record: &mut PackedReader<'_>) -> io::Result<ValidityWindow> {
         let valid_since_usec = record.u64()?;
         let valid_until_usec = match (record.u8()?, record.u64()?) {
             (0, 0) => None,
@@ -253,9 +253,9 @@ impl GptPartition {
     ];
     const KNOWN: u16 = (1 << 11) - 1;
 
-    fn to_record(&self, record: &mut RecordWriter<'_>) {
+    fn pack(&self, record: &mut PackedWriter<'_>) {
         let filled_in = |at: usize| self.filled_in.contains(GptPartition::FILLED_IN[at].0);
-        record.u16(RecordWriter::mask([
+        record.u16(PackedWriter::mask([
             (self.label.is_some(), GptPartition::LABEL),
             (self.uuid.is_some(), GptPartition::UUID),
             (self.type_uuid.is_some(), GptPartition::TYPE_UUID),
@@ -282,7 +282,7 @@ impl GptPartition {
         }
     }
 
-    fn from_record(record: &mut RecordReader<'_>) -> io::Result<GptPartition> {
+    fn unpack(record: &mut PackedReader<'_>) -> io::Result<GptPartition> {
         let mask = record.mask(GptPartition::KNOWN)?;
         let flag = |there: u16, set: u16| match (mask & there != 0, mask & set != 0) {
             (true, set) => Ok(Some(set)),
@@ -299,10 +299,10 @@ impl GptPartition {
             }
         }
         Ok(GptPartition {
-            label: record.optional(mask, GptPartition::LABEL, RecordReader::string)?,
+            label: record.optional(mask, GptPartition::LABEL, PackedReader::string)?,
             uuid: record.optional(mask, GptPartition::UUID, |record| record.array().map(Uuid::new))?,
             type_uuid: record.optional(mask, GptPartition::TYPE_UUID, |record| record.array().map(Uuid::new))?,
-            flags: record.optional(mask, GptPartition::FLAGS, RecordReader::u64)?,
+            flags: record.optional(mask, GptPartition::FLAGS, PackedReader::u64)?,
             flag_no_auto: flag(GptPartition::NO_AUTO, GptPartition::NO_AUTO_SET)?,
             flag_grow_file_system: flag(GptPartition::GROW_FILE_SYSTEM, GptPartition::GROW_FILE_SYSTEM_SET)?,
             filled_in,
@@ -324,7 +324,7 @@ impl ContentsObject {
     const ORIGINAL_SHA256: u16 = 1 << 4;
     const KNOWN: u16 = (1 << 5) - 1;
 
-    fn to_record(&self, record: &mut RecordWriter<'_>) {
+    fn pack(&self, record: &mut PackedWriter<'_>) {
         match &self.location {
             ContentsLocation::Implied => record.u8(ContentsObject::LOCATION_IMPLIED),
             ContentsLocation::File(path) => {
@@ -345,7 +345,7 @@ impl ContentsObject {
             record.bytes(name.as_bytes());
             record.bytes(value.as_bytes());
         }
-        record.u16(RecordWriter::mask([
+        record.u16(PackedWriter::mask([
             (self.encoding.is_some(), ContentsObject::ENCODING),
             (self.encoded_size.is_some(), ContentsObject::ENCODED_SIZE),
             (self.encoded_sha256.is_some(), ContentsObject::ENCODED_SHA256),
@@ -371,7 +371,7 @@ impl ContentsObject {
         record.u32(self.filled_in.bits());
     }
 
-    fn from_record(record: &mut RecordReader<'_>) -> io::Result<ContentsObject> {
+    fn unpack(record: &mut PackedReader<'_>) -> io::Result<ContentsObject> {
         let location = match record.u8()? {
             ContentsObject::LOCATION_IMPLIED => ContentsLocation::Implied,
             ContentsObject::LOCATION_FILE => ContentsLocation::File(record.file_path()?),
@@ -385,14 +385,14 @@ impl ContentsObject {
             http_headers.push((record.string()?, WipedString::from(record.string()?)));
         }
         let mask = record.mask(ContentsObject::KNOWN)?;
-        let sha256 = |record: &mut RecordReader<'_>| record.array().map(Sha256::from);
+        let sha256 = |record: &mut PackedReader<'_>| record.array().map(Sha256::from);
         Ok(ContentsObject {
             location,
             http_headers,
-            encoding: record.optional(mask, ContentsObject::ENCODING, RecordReader::string)?,
-            encoded_size: record.optional(mask, ContentsObject::ENCODED_SIZE, RecordReader::u64)?,
+            encoding: record.optional(mask, ContentsObject::ENCODING, PackedReader::string)?,
+            encoded_size: record.optional(mask, ContentsObject::ENCODED_SIZE, PackedReader::u64)?,
             encoded_sha256: record.optional(mask, ContentsObject::ENCODED_SHA256, sha256)?,
-            original_size: record.optional(mask, ContentsObject::ORIGINAL_SIZE, RecordReader::u64)?,
+            original_size: record.optional(mask, ContentsObject::ORIGINAL_SIZE, PackedReader::u64)?,
             original_sha256: record.optional(mask, ContentsObject::ORIGINAL_SHA256, sha256)?,
             offset: record.u64()?,
             filled_in: FilledIn::from_bits(record.u32()?),
@@ -416,8 +416,8 @@ impl InodeAttributes {
 
     /// Writes the inode attributes, which a file object and the root file
     /// object both have.
-    pub(crate) fn to_record(&self, record: &mut RecordWriter<'_>) {
-        record.u16(RecordWriter::mask([
+    pub(crate) fn pack(&self, record: &mut PackedWriter<'_>) {
+        record.u16(PackedWriter::mask([
             (self.mode().is_some(), InodeAttributes::MODE),
             (self.uid().is_some(), InodeAttributes::UID),
             (self.gid().is_some(), InodeAttributes::GID),
@@ -459,18 +459,18 @@ impl InodeAttributes {
     }
 
     /// Reads the inode attributes back.
-    pub(crate) fn from_record(record: &mut RecordReader<'_>) -> io::Result<InodeAttributes> {
+    pub(crate) fn unpack(record: &mut PackedReader<'_>) -> io::Result<InodeAttributes> {
         let mask = record.mask(InodeAttributes::KNOWN)?;
-        let mode = record.optional(mask, InodeAttributes::MODE, RecordReader::u16)?;
+        let mode = record.optional(mask, InodeAttributes::MODE, PackedReader::u16)?;
         let mode = mode
             .map(|mode| Mode::new(u32::from(mode)))
             .transpose()
             .map_err(|_| damaged())?;
-        let uid = record.optional(mask, InodeAttributes::UID, RecordReader::u32)?;
-        let gid = record.optional(mask, InodeAttributes::GID, RecordReader::u32)?;
-        let user_name = record.optional(mask, InodeAttributes::USER_NAME, RecordReader::string)?;
-        let group_name = record.optional(mask, InodeAttributes::GROUP_NAME, RecordReader::string)?;
-        let mtime_nsec = record.optional(mask, InodeAttributes::MTIME, RecordReader::u64)?;
+        let uid = record.optional(mask, InodeAttributes::UID, PackedReader::u32)?;
+        let gid = record.optional(mask, InodeAttributes::GID, PackedReader::u32)?;
+        let user_name = record.optional(mask, InodeAttributes::USER_NAME, PackedReader::string)?;
+        let group_name = record.optional(mask, InodeAttributes::GROUP_NAME, PackedReader::string)?;
+        let mtime_nsec = record.optional(mask, InodeAttributes::MTIME, PackedReader::u64)?;
         let user_xattrs = record.optional(mask, InodeAttributes::XATTRS, |record| {
             let mut xattrs = BTreeMap::new();
             for _ in 0..record.u32()? {
@@ -495,7 +495,7 @@ impl InodeAttributes {
         let flags = record.optional(mask, InodeAttributes::FLAGS, |record| {
             record.flags(InodeFlags::from_bits)
         })?;
-        let filled_in = record.optional(mask, InodeAttributes::FILLED_IN, RecordReader::u32)?;
+        let filled_in = record.optional(mask, InodeAttributes::FILLED_IN, PackedReader::u32)?;
         if flags == Some(FlagStates::default()) || filled_in == Some(0) {
             return Err(damaged());
         }
@@ -526,8 +526,8 @@ impl FileSystemIdentity {
 
     /// Writes the identity of a file system, which the root of a tree
     /// has.
-    pub(crate) fn to_record(&self, record: &mut RecordWriter<'_>) {
-        record.u16(RecordWriter::mask([
+    pub(crate) fn pack(&self, record: &mut PackedWriter<'_>) {
+        record.u16(PackedWriter::mask([
             (self.uuid.is_some(), FileSystemIdentity::UUID),
             (self.label.is_some(), FileSystemIdentity::LABEL),
             (self.fat_serial.is_some(), FileSystemIdentity::FAT_SERIAL),
@@ -548,7 +548,7 @@ impl FileSystemIdentity {
     }
 
     /// Reads the identity of a file system back.
-    pub(crate) fn from_record(record: &mut RecordReader<'_>) -> io::Result<FileSystemIdentity> {
+    pub(crate) fn unpack(record: &mut PackedReader<'_>) -> io::Result<FileSystemIdentity> {
         let mask = record.mask(FileSystemIdentity::KNOWN)?;
         // A label that was filled in is there.
         let mut filled_in = FilledIn::default();
@@ -560,7 +560,7 @@ impl FileSystemIdentity {
         }
         Ok(FileSystemIdentity {
             uuid: record.optional(mask, FileSystemIdentity::UUID, |record| record.array().map(Uuid::new))?,
-            label: record.optional(mask, FileSystemIdentity::LABEL, RecordReader::string)?,
+            label: record.optional(mask, FileSystemIdentity::LABEL, PackedReader::string)?,
             fat_serial: record.optional(mask, FileSystemIdentity::FAT_SERIAL, |record| {
                 record.u32().map(FatSerial::new)
             })?,
@@ -589,9 +589,9 @@ impl FileObject {
     /// An object with more contents objects than a manifest may have does
     /// not come back from what this writes. No writer takes it, and
     /// whoever keeps objects refuses it before.
-    pub(crate) fn to_record(&self, record: &mut RecordWriter<'_>) {
-        self.inode_type().to_record(record);
-        record.u16(RecordWriter::mask([
+    pub(crate) fn pack(&self, record: &mut PackedWriter<'_>) {
+        self.inode_type().pack(record);
+        record.u16(PackedWriter::mask([
             (self.size().is_some(), FileObject::SIZE),
             (self.sha256().is_some(), FileObject::SHA256),
             (self.inode_token().is_some(), FileObject::INODE_TOKEN),
@@ -619,38 +619,38 @@ impl FileObject {
             record.u64(number);
         }
         if let Some(gpt) = self.gpt() {
-            gpt.to_record(record);
+            gpt.pack(record);
         }
         if !self.contents().is_empty() {
             record.u32(u32::try_from(self.contents().len()).unwrap_or(u32::MAX));
             for contents in self.contents() {
-                contents.to_record(record);
+                contents.pack(record);
             }
         }
         if self.dos_flags() != FlagStates::default() {
             record.flags(&self.dos_flags(), DosFlags::bits);
         }
         if self.validity_window() != ValidityWindow::default() {
-            self.validity_window().to_record(record);
+            self.validity_window().pack(record);
         }
         if !self.marks().is_empty() {
             record.u32(self.marks().bits());
         }
-        self.inode().to_record(record);
+        self.inode().pack(record);
     }
 
     /// Reads the object with the name `name` back, from all of `record`.
-    pub(crate) fn from_record(name: NameBuf, record: &mut RecordReader<'_>) -> io::Result<FileObject> {
-        let inode_type = InodeType::from_record(record)?;
+    pub(crate) fn unpack(name: NameBuf, record: &mut PackedReader<'_>) -> io::Result<FileObject> {
+        let inode_type = InodeType::unpack(record)?;
         let mask = record.mask(FileObject::KNOWN)?;
-        let size = record.optional(mask, FileObject::SIZE, RecordReader::u64)?;
+        let size = record.optional(mask, FileObject::SIZE, PackedReader::u64)?;
         let sha256 = record.optional(mask, FileObject::SHA256, |record| record.array().map(Sha256::from))?;
         let inode_token = record.optional(mask, FileObject::INODE_TOKEN, |record| {
             NonZeroU64::new(record.u64()?).ok_or_else(damaged)
         })?;
-        let major = record.optional(mask, FileObject::MAJOR, RecordReader::u64)?;
-        let minor = record.optional(mask, FileObject::MINOR, RecordReader::u64)?;
-        let gpt = record.optional(mask, FileObject::GPT, GptPartition::from_record)?;
+        let major = record.optional(mask, FileObject::MAJOR, PackedReader::u64)?;
+        let minor = record.optional(mask, FileObject::MINOR, PackedReader::u64)?;
+        let gpt = record.optional(mask, FileObject::GPT, GptPartition::unpack)?;
         let contents = record.optional(mask, FileObject::CONTENTS, |record| {
             // A contents object is much larger in memory than its bytes
             // are, and no object that was kept has more of them than
@@ -661,13 +661,13 @@ impl FileObject {
             }
             let mut contents = Vec::with_capacity(count);
             for _ in 0..count {
-                contents.push(ContentsObject::from_record(record)?);
+                contents.push(ContentsObject::unpack(record)?);
             }
             Ok(contents)
         })?;
         let dos_flags = record.optional(mask, FileObject::DOS_FLAGS, |record| record.flags(DosFlags::from_bits))?;
-        let validity = record.optional(mask, FileObject::VALIDITY, ValidityWindow::from_record)?;
-        let filled_in = record.optional(mask, FileObject::FILLED_IN, RecordReader::u32)?;
+        let validity = record.optional(mask, FileObject::VALIDITY, ValidityWindow::unpack)?;
+        let filled_in = record.optional(mask, FileObject::FILLED_IN, PackedReader::u32)?;
         // What is there says something: nothing is written that an
         // object without it would not say as well.
         if contents.as_ref().is_some_and(Vec::is_empty)
@@ -687,7 +687,7 @@ impl FileObject {
         object.set_minor(minor);
         object.set_gpt(gpt);
         object.set_dos_flags(dos_flags.unwrap_or_default());
-        *object.inode_mut() = InodeAttributes::from_record(record)?;
+        *object.inode_mut() = InodeAttributes::unpack(record)?;
         object.set_validity_window(validity.unwrap_or_default());
         // What a reader filled in comes last: a setter takes the mark of
         // its field away.
@@ -707,15 +707,15 @@ mod tests {
     /// The bytes of `object`.
     fn bytes(object: &FileObject) -> Vec<u8> {
         let mut bytes = Vec::new();
-        let mut record = RecordWriter::new(&mut bytes, usize::MAX);
-        object.to_record(&mut record);
+        let mut record = PackedWriter::new(&mut bytes, usize::MAX);
+        object.pack(&mut record);
         assert!(!record.is_cut());
         bytes
     }
 
     /// The object of the bytes `bytes`, named as `object` is.
     fn read(object: &FileObject, bytes: &[u8]) -> io::Result<FileObject> {
-        FileObject::from_record(object.name().to_owned(), &mut RecordReader(bytes))
+        FileObject::unpack(object.name().to_owned(), &mut PackedReader(bytes))
     }
 
     /// Objects that differ from one another in one thing each, from one
@@ -817,21 +817,21 @@ mod tests {
         let whole = bytes(&object);
         for limit in [0, 1, 4, whole.len() / 2, whole.len() - 1] {
             let mut bytes = Vec::new();
-            let mut record = RecordWriter::new(&mut bytes, limit);
-            object.to_record(&mut record);
+            let mut record = PackedWriter::new(&mut bytes, limit);
+            object.pack(&mut record);
             assert!(record.is_cut(), "{}", limit);
             assert!(bytes.len() <= limit && whole.starts_with(&bytes), "{}", limit);
         }
         for limit in [whole.len(), whole.len() + 1] {
             let mut bytes = Vec::new();
-            let mut record = RecordWriter::new(&mut bytes, limit);
-            object.to_record(&mut record);
+            let mut record = PackedWriter::new(&mut bytes, limit);
+            object.pack(&mut record);
             assert!(!record.is_cut() && bytes == whole, "{}", limit);
         }
         // Something small still fits behind something that did not, and
         // is left out all the same.
         let mut bytes = Vec::new();
-        let mut record = RecordWriter::new(&mut bytes, 4);
+        let mut record = PackedWriter::new(&mut bytes, 4);
         record.u16(1);
         record.u32(2);
         record.u8(3);
@@ -839,7 +839,7 @@ mod tests {
         assert_eq!(bytes, [1, 0]);
         // Bytes that are longer than the limit to begin with take nothing.
         let mut bytes = vec![0; 8];
-        let mut record = RecordWriter::new(&mut bytes, 4);
+        let mut record = PackedWriter::new(&mut bytes, 4);
         record.u8(1);
         assert!(record.is_cut());
         assert_eq!(bytes.len(), 8);
@@ -895,12 +895,12 @@ mod tests {
         ];
         for identity in &identities {
             let mut bytes = Vec::new();
-            identity.to_record(&mut RecordWriter::new(&mut bytes, usize::MAX));
-            let mut reader = RecordReader(&bytes);
-            assert_eq!(FileSystemIdentity::from_record(&mut reader).unwrap(), *identity);
+            identity.pack(&mut PackedWriter::new(&mut bytes, usize::MAX));
+            let mut reader = PackedReader(&bytes);
+            assert_eq!(FileSystemIdentity::unpack(&mut reader).unwrap(), *identity);
             assert!(reader.is_empty());
             for len in 0..bytes.len() {
-                assert!(FileSystemIdentity::from_record(&mut RecordReader(&bytes[..len])).is_err());
+                assert!(FileSystemIdentity::unpack(&mut PackedReader(&bytes[..len])).is_err());
             }
         }
     }
