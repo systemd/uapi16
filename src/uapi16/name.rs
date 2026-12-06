@@ -20,7 +20,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::str::{self, FromStr};
 
 use crate::strict::StringRules;
-use crate::{InodeType, FILENAME, STRING_RULES};
+use crate::{InodeType, FILE_NAME, STRING_RULES};
 
 /// What separates the components of a name.
 const SEPARATOR: char = '/';
@@ -32,7 +32,7 @@ const SEPARATOR_BYTE: u8 = SEPARATOR as u8;
 /// it. A name has neither.
 const CURRENT: &str = ".";
 const PARENT: &str = "..";
-/// What follows [`FILENAME`] in the name of a file that belongs to the
+/// What follows [`FILE_NAME`] in the name of a file that belongs to the
 /// manifest, such as its signature or a compressed copy.
 const SUFFIX_SEPARATOR: char = '.';
 /// The same as the one byte it is in UTF-8.
@@ -364,7 +364,7 @@ impl Name {
     /// in a manifest, and neither is a file below a directory of such a
     /// name.
     pub fn is_reserved(name: &str) -> bool {
-        name.strip_prefix(FILENAME)
+        name.strip_prefix(FILE_NAME)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(SUFFIX_SEPARATOR) || rest.starts_with(SEPARATOR))
     }
 
@@ -373,7 +373,7 @@ impl Name {
     /// be UTF-8.
     pub(crate) fn is_reserved_component(component: &[u8]) -> bool {
         component
-            .strip_prefix(FILENAME.as_bytes())
+            .strip_prefix(FILE_NAME.as_bytes())
             .is_some_and(|rest| rest.is_empty() || rest.first() == Some(&SUFFIX_SEPARATOR_BYTE))
     }
 
@@ -1126,7 +1126,7 @@ mod tests {
         }
         let first = name.split(SEPARATOR).next().unwrap_or_default();
         if first
-            .strip_prefix(FILENAME)
+            .strip_prefix(FILE_NAME)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(SUFFIX_SEPARATOR))
         {
             reasons.push(NameProblem::Reserved);

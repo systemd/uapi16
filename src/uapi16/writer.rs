@@ -21,8 +21,8 @@ use crate::object::{
 use crate::sequence::SequenceCheck;
 use crate::wipe::WipedString;
 use crate::{
-    Features, FilePath, Order, Sha256, MAX_CONTENTS, MAX_RECORD_SIZE, MEDIA_TYPE, RECORD_END, RECORD_SEPARATOR,
-    SIGNATURE_MEDIA_TYPE, STRING_RULES, TRAILER_MEDIA_TYPE, USER_NAMESPACE,
+    Features, FilePath, Order, Sha256, MANIFEST_MEDIA_TYPE, MAX_CONTENTS, MAX_RECORD_SIZE, RECORD_END,
+    RECORD_SEPARATOR, SIGNATURE_MEDIA_TYPE, STRING_RULES, TRAILER_MEDIA_TYPE, USER_NAMESPACE,
 };
 
 /// The most room for a record that an [`Encoder`] keeps from one record to
@@ -474,7 +474,7 @@ impl Fields for RootObject {
         fields.display(Field::GptDiskUuid, self.gpt_disk_uuid)?;
         fields.string(Field::GroupName, inode.group_name())?;
         fields.unsigned(Field::MTimeNSec, inode.mtime_nsec())?;
-        fields.string(Field::MediaType, Some(MEDIA_TYPE))?;
+        fields.string(Field::MediaType, Some(MANIFEST_MEDIA_TYPE))?;
         fields.unsigned(Field::Mode, inode.mode().map(|mode| u64::from(mode.bits())))?;
         fields.string(Field::Order, self.order.map(Order::as_str))?;
         fields.bool(Field::ReadOnly, inode.read_only().filter(|&read_only| read_only))?;
