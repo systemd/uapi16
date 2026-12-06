@@ -149,10 +149,9 @@ impl Read for Fed {
     }
 }
 
-impl<T: Write> Reader<Fed, T> {
+impl Reader<Fed> {
     /// A reader of a manifest that its caller feeds, such as one whose
-    /// bytes come in the callbacks of a download, which hands the signed
-    /// part to `tee`, see [`Reader::open_with_tee`]. [`Reader::feed`] gives
+    /// bytes come in the callbacks of a download. [`Reader::feed`] gives
     /// it the bytes and [`Reader::feed_end`] says that they ended. Where it
     /// needs more of them, [`Reader::next`] returns an error of the kind
     /// [`WouldBlock`](io::ErrorKind::WouldBlock), after which it reads on
@@ -169,7 +168,7 @@ impl<T: Write> Reader<Fed, T> {
     ///     "\x1e{\"name\":\"a\",\"size\":3}\n",
     ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
     /// );
-    /// let mut reader = Reader::new(io::sink());
+    /// let mut reader = Reader::new();
     /// let mut names = Vec::new();
     /// // The bytes come in pieces of 5, as a download might hand them over.
     /// for mut piece in manifest.as_bytes().chunks(5) {
@@ -194,7 +193,23 @@ impl<T: Write> Reader<Fed, T> {
     /// assert_eq!(names, ["a"]);
     /// # Ok::<(), uapi16::Error>(())
     /// ```
-    pub fn new(tee: T) -> Reader<Fed, T> {
+    pub fn new() -> Reader<Fed> {
+        Reader::new_with_tee(io::sink())
+    }
+}
+
+impl Default for Reader<Fed> {
+    /// [`Reader::new`].
+    fn default() -> Reader<Fed> {
+        Reader::new()
+    }
+}
+
+impl<T: Write> Reader<Fed, T> {
+    /// A reader of a manifest that its caller feeds, as [`Reader::new`]
+    /// makes one, that hands the signed part of the manifest to `tee`, see
+    /// [`Reader::open_with_tee`].
+    pub fn new_with_tee(tee: T) -> Reader<Fed, T> {
         // The reader feeds the decoder what it is fed itself, so a buffer
         // would hold nothing.
         Reader::unbuffered(Fed::default(), tee)
@@ -1146,7 +1161,7 @@ mod tests {
     /// inside a record is not complete, and nothing may follow its trailer.
     #[test]
     fn fed_readers() {
-        assert_eq!(Reader::new(io::sink()).buffer_capacity(), 0);
+        assert_eq!(Reader::new().buffer_capacity(), 0);
         assert_eq!(Reader::open(&b""[..]).buffer_capacity(), READ_SIZE);
         let long = format!(r#"{{"name":"long","size":0,"pad":"{}"}}"#, "p".repeat(3 * READ_SIZE));
         let signed = sequence(&[
@@ -1159,7 +1174,7 @@ mod tests {
         let bytes = [&signed[..], &sequence(&[SIGNATURE, TRAILER])].concat();
         let whole = read_whole(&bytes).unwrap();
         for size in PIECES.into_iter().chain([bytes.len()]) {
-            let mut reader = Reader::new(Vec::new());
+            let mut reader = Reader::new_with_tee(Vec::new());
             let (objects, e) = feed_in_pieces(&mut reader, &bytes, size);
             assert!(e.is_none(), "{} at a time: {:?}", size, e);
             assert!(matches!(&objects[0], Object::Root(root) if **root == whole.root));
@@ -1172,7 +1187,7 @@ mod tests {
 
         // What it takes of a record ends with the record, and it takes none
         // until it needs more.
-        let mut reader = Reader::new(io::sink());
+        let mut reader = Reader::new();
         let root = sequence(&[ROOT]);
         assert_eq!(reader.feed(&bytes).unwrap(), 1);
         assert_eq!(reader.feed(&bytes[1..]).unwrap(), 0);
@@ -1181,7 +1196,7 @@ mod tests {
         assert_eq!(reader.feed(&bytes[1..]).unwrap(), root.len());
         assert!(matches!(reader.next(), Some(Ok(Object::Root(_)))));
         // The end of the manifest comes once the input ended.
-        let mut reader = Reader::new(io::sink());
+        let mut reader = Reader::new();
         let manifest = manifest(&[]);
         let (objects, e) = feed_in_pieces(&mut reader, &manifest, manifest.len());
         assert!(e.is_none() && objects.len() == 1);
@@ -1198,7 +1213,7 @@ mod tests {
                 false,
             ),
         ] {
-            let mut reader = Reader::new(io::sink());
+            let mut reader = Reader::new();
             let (_, e) = feed_in_pieces(&mut reader, bytes, 7);
             assert_eq!(e.unwrap().kind(), ErrorKind::Manifest(problem));
             assert!(reader.next().is_none());
