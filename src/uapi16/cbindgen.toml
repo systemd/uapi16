@@ -293,9 +293,9 @@ static inline void uapi16_writer_freep(uapi16_writer **writer) {
                 *writer = uapi16_writer_free(*writer);
 }
 
-static inline void uapi16_signature_freep(uapi16_signature **signature) {
+static inline void uapi16_signature_object_freep(uapi16_signature_object **signature) {
         if (*signature)
-                *signature = uapi16_signature_free(*signature);
+                *signature = uapi16_signature_object_free(*signature);
 }
 
 static inline void uapi16_sha256_freep(uapi16_sha256 **sha256) {

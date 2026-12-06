@@ -56,7 +56,7 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
         _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *writer = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
         uapi16_sha256_digest_t digest;
         uint8_t signed_digest[UAPI16_SHA256_SIZE];
         int r;
@@ -95,12 +95,12 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
                 return r;
         sign(&digest, signed_digest);
 
-        r = uapi16_signature_new("openpgp", &signature);
+        r = uapi16_signature_object_new("openpgp", &signature);
         if (r >= 0)
-                r = uapi16_signature_set_key(signature, "an example key",
+                r = uapi16_signature_object_set_key(signature, "an example key",
                                              strlen("an example key"));
         if (r >= 0)
-                r = uapi16_signature_set_data(signature, signed_digest,
+                r = uapi16_signature_object_set_data(signature, signed_digest,
                                               sizeof(signed_digest));
         /* No file object can follow a signature object. */
         if (r >= 0)
@@ -119,7 +119,7 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
         _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *s = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s = NULL;
         uapi16_sha256_digest_t digest;
         uint8_t expected[UAPI16_SHA256_SIZE];
         bool verified = false;
@@ -189,12 +189,12 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
                 size_t size;
                 bool good;
 
-                r = uapi16_signature_mechanism(s, &mechanism);
+                r = uapi16_signature_object_mechanism(s, &mechanism);
                 if (r < 0)
                         return r;
                 /* -ENODATA says that the object carries no signature, which
                  * is a bad one. */
-                r = uapi16_signature_data(s, &data, &size);
+                r = uapi16_signature_object_data(s, &data, &size);
                 if (r < 0 && r != -ENODATA)
                         return r;
                 good = r >= 0 && size == sizeof(expected) &&

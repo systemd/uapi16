@@ -248,9 +248,9 @@ struct fs_uuid {
 #define url_of(c) GOT(const char *, uapi16_contents_object_url, c, NULL)
 #define encoding_of(c) GOT(const char *, uapi16_contents_object_encoding, c, NULL)
 #define contents_literal_of(c, ret_size) GOT_BYTES(uapi16_contents_object_literal, c, ret_size)
-#define mechanism_of(s) GOT(const char *, uapi16_signature_mechanism, s, NULL)
-#define key_of(s, ret_size) GOT_BYTES(uapi16_signature_key, s, ret_size)
-#define signature_data_of(s, ret_size) GOT_BYTES(uapi16_signature_data, s, ret_size)
+#define mechanism_of(s) GOT(const char *, uapi16_signature_object_mechanism, s, NULL)
+#define key_of(s, ret_size) GOT_BYTES(uapi16_signature_object_key, s, ret_size)
+#define signature_data_of(s, ret_size) GOT_BYTES(uapi16_signature_object_data, s, ret_size)
 #define root_of(r) GOT(const uapi16_file_object *, uapi16_reader_root, r, NULL)
 #define order_of(o) GOT(uapi16_order_t, uapi16_file_object_order, o, UAPI16_ORDER_NONE)
 #define files_of(r) GOT(uint64_t, uapi16_manifest_report_files, r, 0)
@@ -1804,7 +1804,7 @@ static void test_error_places(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *labelled = make_object("labelled");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *first = NULL, *no_object = NULL;
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents = make_contents(NULL);
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL, *no_signature = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL, *no_signature = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *held = NULL;
         uapi16_error *holds[2], *e;
         size_t before, begun;
@@ -1813,7 +1813,7 @@ static void test_error_places(void) {
         reader = open_reader(manifest);
         records = begin_records(NULL, written);
         begun = size_of(written);
-        check_eq(uapi16_signature_new("openpgp", &signature), 0);
+        check_eq(uapi16_signature_object_new("openpgp", &signature), 0);
 
         /* The error that is held: that of a file object that a writer
          * refuses for the label of a file system, which only the root has. */
@@ -3850,7 +3850,7 @@ struct forked {
         uapi16_reader *reader, *signing;
         const uapi16_file_object *reader_root;
         uapi16_writer *records, *finished_records;
-        uapi16_signature *signature;
+        uapi16_signature_object *signature;
         /* A contents object with every field. */
         uapi16_contents_object *contents;
         uapi16_sha256 *sha, *finished_sha;
@@ -3876,7 +3876,7 @@ static void check_child(const struct forked *p) {
         _cleanup_(uapi16_writer_freep) uapi16_writer *no_records = NULL, *records = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *no_object = NULL, *object = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *own = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *no_signature = NULL, *signature = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *no_signature = NULL, *signature = NULL;
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *no_contents = NULL, *contents = NULL;
         _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = NULL;
         uapi16_sha256_digest_t hash = { .bytes = { 0 } };
@@ -3888,7 +3888,7 @@ static void check_child(const struct forked *p) {
         uapi16_flags_t flags = FLAGS(77, 77);
         size_t count = 77, size = 77, begun;
         uapi16_file_object *theirs = p->hello;
-        uapi16_signature *their_signature = p->signature;
+        uapi16_signature_object *their_signature = p->signature;
         uapi16_contents_object *their_contents = p->contents, *list[3] = { NULL };
         const char *name = NULL, *text = NULL;
         const uapi16_file_object *root = NULL;
@@ -3939,7 +3939,7 @@ static void check_child(const struct forked *p) {
         check_misuse(uapi16_writer_file(p->records, NULL, &e), &e, EINVAL);
         check_misuse(uapi16_writer_signature(p->records, NULL, &e), &e, EINVAL);
         check_misuse(uapi16_writer_finish(NULL, &e), &e, EINVAL);
-        check_eq(uapi16_signature_set_key(NULL, "k", 1), -EINVAL);
+        check_eq(uapi16_signature_object_set_key(NULL, "k", 1), -EINVAL);
         check_eq(uapi16_file_object_set_type(p->file, 0), -EINVAL);
         check_eq(uapi16_file_object_set_read_only(p->file, 3), -EINVAL);
         check_eq(uapi16_file_object_set_sha256(NULL, &hash), -EINVAL);
@@ -4048,10 +4048,10 @@ static void check_child(const struct forked *p) {
         check_misuse(uapi16_writer_finish(p->finished_records, &e), &e, ECHILD);
 
         /* A signature object is not changed here. */
-        check_eq(uapi16_signature_set_key(p->signature, "other", 5), -ECHILD);
-        check_eq(uapi16_signature_set_key(p->signature, NULL, 0), -ECHILD);
-        check_eq(uapi16_signature_set_data(p->signature, "data", 4), -ECHILD);
-        check_eq(uapi16_signature_set_data(p->signature, NULL, 0), -ECHILD);
+        check_eq(uapi16_signature_object_set_key(p->signature, "other", 5), -ECHILD);
+        check_eq(uapi16_signature_object_set_key(p->signature, NULL, 0), -ECHILD);
+        check_eq(uapi16_signature_object_set_data(p->signature, "data", 4), -ECHILD);
+        check_eq(uapi16_signature_object_set_data(p->signature, NULL, 0), -ECHILD);
 
         /* A file object is neither changed nor read here by a function
          * that can fail, and such a getter stores nothing. */
@@ -4231,9 +4231,9 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_read_only(p->file, &read_only), -ECHILD);
         check_eq(uapi16_file_object_fs_label(p->file, &text), -ECHILD);
         check_eq(uapi16_file_object_name(p->reader_root, &text), -ECHILD);
-        check_eq(uapi16_signature_mechanism(p->signature, &text), -ECHILD);
-        check_eq(uapi16_signature_key(p->signature, &value, &size), -ECHILD);
-        check_eq(uapi16_signature_data(p->signature, &value, &size), -ECHILD);
+        check_eq(uapi16_signature_object_mechanism(p->signature, &text), -ECHILD);
+        check_eq(uapi16_signature_object_key(p->signature, &value, &size), -ECHILD);
+        check_eq(uapi16_signature_object_data(p->signature, &value, &size), -ECHILD);
         check_eq(uapi16_contents_object_url(p->contents, &text), -ECHILD);
         check_eq(uapi16_contents_object_encoding(p->contents, &text), -ECHILD);
         check_eq(uapi16_contents_object_file(p->contents, &text), -ECHILD);
@@ -4265,8 +4265,8 @@ static void check_child(const struct forked *p) {
         check_eq(files_of(no_report), 3);
         check_eq(uapi16_file_object_new("mine", &object, &e), 0);
         check_eq(uapi16_file_object_set_size(object, 2), 0);
-        check_eq(uapi16_signature_new("pkcs7", &signature), 0);
-        check_eq(uapi16_signature_set_key(signature, "mine", 4), 0);
+        check_eq(uapi16_signature_object_new("pkcs7", &signature), 0);
+        check_eq(uapi16_signature_object_set_key(signature, "mine", 4), 0);
         cursor = 0;
         check_eq(uapi16_file_object_next_source(object, UAPI16_ACCEPT_FILE, &cursor, &source, sizeof(source)), 1);
         check_str(source.file, "mine");
@@ -4294,7 +4294,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_reader_next(reader, &no_object, &e), UAPI16_READ_SIGNATURES);
         check_misuse(uapi16_reader_next_signature(reader, &their_signature, &e), &e, ECHILD);
         check(their_signature == p->signature);
-        check_eq(uapi16_signature_mechanism(p->signature, &text), -ECHILD);
+        check_eq(uapi16_signature_object_mechanism(p->signature, &text), -ECHILD);
         check(!text);
         check_eq(uapi16_reader_next_signature(reader, &no_signature, &e), UAPI16_READ_SIGNATURE);
         check_str(mechanism_of(no_signature), "pkcs7");
@@ -4387,7 +4387,7 @@ static void check_child(const struct forked *p) {
         check(!uapi16_reader_free(p->signing));
         check(!uapi16_writer_free(p->records));
         check(!uapi16_writer_free(p->finished_records));
-        check(!uapi16_signature_free(p->signature));
+        check(!uapi16_signature_object_free(p->signature));
         check(!uapi16_contents_object_free(p->contents));
         check(!uapi16_sha256_free(p->sha));
         check(!uapi16_sha256_free(p->finished_sha));
@@ -4428,7 +4428,7 @@ static void test_fork(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *got = NULL, *no_object = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL, *signing = NULL, *written_back = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *records = NULL, *finished_records = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL, *read_signature = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL, *read_signature = NULL;
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents = NULL;
         _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = make_sha256();
         _cleanup_(uapi16_sha256_freep) uapi16_sha256 *finished_sha = make_sha256();
@@ -4496,8 +4496,8 @@ static void test_fork(void) {
 
         /* A writer of records that has written one, and one that is
          * finished. */
-        check_eq(uapi16_signature_new("openpgp", &signature), 0);
-        check_eq(uapi16_signature_set_key(signature, "key", 3), 0);
+        check_eq(uapi16_signature_object_new("openpgp", &signature), 0);
+        check_eq(uapi16_signature_object_set_key(signature, "key", 3), 0);
         records = begin_records(NULL, written);
 
         /* A contents object with every field. */
@@ -4622,7 +4622,7 @@ static void test_fork(void) {
         check_ends(reader);
         check_eq(uapi16_reader_next_signature(signing, &read_signature, &e), UAPI16_READ_SIGNATURE);
         check_str(mechanism_of(read_signature), "openpgp");
-        read_signature = uapi16_signature_free(read_signature);
+        read_signature = uapi16_signature_object_free(read_signature);
         check_eq(uapi16_reader_next_signature(signing, &read_signature, &e), UAPI16_READ_END);
 
         /* The writer of records writes on, and its manifest has what the
@@ -4638,7 +4638,7 @@ static void test_fork(void) {
         check_eq(uapi16_reader_next_signature(written_back, &read_signature, &e), UAPI16_READ_SIGNATURE);
         key = key_of(read_signature, &key_size);
         check_same(key, key_size, "key", 3);
-        read_signature = uapi16_signature_free(read_signature);
+        read_signature = uapi16_signature_object_free(read_signature);
         check_eq(uapi16_reader_next_signature(written_back, &read_signature, &e), UAPI16_READ_END);
 
         /* The hash goes on with its data. */
@@ -5565,7 +5565,7 @@ static int ask_object_name(const void *object, const char **ret) {
 }
 
 static int ask_mechanism(const void *object, const char **ret) {
-        return uapi16_signature_mechanism(object, ret);
+        return uapi16_signature_object_mechanism(object, ret);
 }
 
 /* Asks for a string for the first time, and is held in the malloc() that
@@ -5637,12 +5637,12 @@ static void fork_in_a_first_ask(struct ask *ask, bool here) {
  * time. Returns what the process exits with. */
 static int fork_in_the_first_ask(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = make_object("name");
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
         struct ask name = { .string = ask_feature_name };
         struct ask of_object = { .string = ask_object_name, .object = o, .in_a_child = -ECHILD };
         struct ask of_signature = { .string = ask_mechanism, .in_a_child = -ECHILD };
 
-        check_eq(uapi16_signature_new("mechanism", &signature), 0);
+        check_eq(uapi16_signature_object_new("mechanism", &signature), 0);
         of_signature.object = signature;
         fork_in_a_first_ask(&name, true);
         check_str(name.got, "mode");
@@ -6129,7 +6129,7 @@ struct step {
         uapi16_file_object *file, *refused, *got;
         uapi16_reader *reader;
         uapi16_writer *records;
-        uapi16_signature *signature;
+        uapi16_signature_object *signature;
         uapi16_sha256 *sha;
         uapi16_sha256_digest_t hash;
         uint64_t files;
@@ -6142,7 +6142,7 @@ static void *add_in_thread(void *argument) {
         check_eq(uapi16_manifest_writer_add_object(step->writer, step->file, NULL), 0);
         check_eq(uapi16_writer_file(step->records, step->file, NULL), 0);
         check_eq(uapi16_reader_next(step->reader, &step->got, NULL), UAPI16_READ_FILE);
-        check_eq(uapi16_signature_set_key(step->signature, "key", 3), 0);
+        check_eq(uapi16_signature_object_set_key(step->signature, "key", 3), 0);
         check_eq(uapi16_sha256_update(step->sha, "hel", 3), 0);
         check_eq(uapi16_file_object_set_fs_label(step->refused, "label"), 0);
         step->r = uapi16_manifest_writer_add_object(step->writer, step->refused, &step->error);
@@ -6186,7 +6186,7 @@ static void *free_in_thread(void *argument) {
         step->got = uapi16_file_object_free(step->got);
         step->reader = uapi16_reader_free(step->reader);
         step->records = uapi16_writer_free(step->records);
-        step->signature = uapi16_signature_free(step->signature);
+        step->signature = uapi16_signature_object_free(step->signature);
         step->sha = uapi16_sha256_free(step->sha);
         return NULL;
 }
@@ -6276,7 +6276,7 @@ static void test_threads(void) {
         check_eq(uapi16_manifest_writer_create_at(o, out, "m", &step.writer, NULL), 0);
         step.records = begin_records(NULL, written);
         step.reader = open_reader(manifest);
-        check_eq(uapi16_signature_new("openpgp", &step.signature), 0);
+        check_eq(uapi16_signature_object_new("openpgp", &step.signature), 0);
         step.sha = make_sha256();
 
         /* An object is used by one thread at a time, which need not be the
@@ -9542,7 +9542,8 @@ static void test_records(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *m = make_object("m");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *refused = make_object("zz/x");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *got = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *openpgp = NULL, *pkcs7 = NULL, *signature = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *openpgp = NULL, *pkcs7 = NULL,
+                                                                         *signature = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         _cleanup_(freep) char *records = NULL, *expected = NULL;
         size_t records_size, expected_size, before, signed_size, size = 0;
@@ -9561,10 +9562,10 @@ static void test_records(void) {
         check_eq(uapi16_file_object_set_type(x, S_IFLNK), 0);
         check_eq(uapi16_file_object_set_symlink_target(x, "file", 4), 0);
         check_eq(uapi16_file_object_set_size(b, 0), 0);
-        check_eq(uapi16_signature_new("openpgp", &openpgp), 0);
-        check_eq(uapi16_signature_set_key(openpgp, "\x01\xab", 2), 0);
-        check_eq(uapi16_signature_set_data(openpgp, data, sizeof(data)), 0);
-        check_eq(uapi16_signature_new("pkcs7", &pkcs7), 0);
+        check_eq(uapi16_signature_object_new("openpgp", &openpgp), 0);
+        check_eq(uapi16_signature_object_set_key(openpgp, "\x01\xab", 2), 0);
+        check_eq(uapi16_signature_object_set_data(openpgp, data, sizeof(data)), 0);
+        check_eq(uapi16_signature_object_new("pkcs7", &pkcs7), 0);
 
         /* A writer of records needs a descriptor and a place to go to,
          * and no call that is not valid writes anything. */
@@ -9736,12 +9737,12 @@ static void test_records(void) {
         check_same(bytes, size, "\x01\xab", 2);
         bytes = signature_data_of(signature, &size);
         check_same(bytes, size, data, sizeof(data));
-        signature = uapi16_signature_free(signature);
+        signature = uapi16_signature_object_free(signature);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
         check_str(mechanism_of(signature), "pkcs7");
         check(!key_of(signature, &size));
         check(!signature_data_of(signature, &size));
-        signature = uapi16_signature_free(signature);
+        signature = uapi16_signature_object_free(signature);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_END);
         reader = uapi16_reader_free(reader);
 
@@ -10142,9 +10143,9 @@ static void test_reading(void) {
         _cleanup_(closep) int cut_passed = manifest_pipe(ROOT FILE_OBJECT("a") SIGNATURE_OBJECT("openpgp"));
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL, *none = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
-        const uapi16_signature *mine;
+        const uapi16_signature_object *mine;
         const uapi16_file_object *root = NULL;
         int r;
 
@@ -10192,14 +10193,14 @@ static void test_reading(void) {
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_END);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_END);
         check(!signature && !e);
-        check_eq(uapi16_signature_new("mine", &signature), 0);
+        check_eq(uapi16_signature_object_new("mine", &signature), 0);
         mine = signature;
         for (int again = 0; again < 2; again++) {
                 check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_END);
                 check(signature == mine);
                 check_str(mechanism_of(signature), "mine");
         }
-        signature = uapi16_signature_free(signature);
+        signature = uapi16_signature_object_free(signature);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_END);
         check(!file && !e);
         reader = uapi16_reader_free(reader);
@@ -10223,10 +10224,10 @@ static void test_reading(void) {
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
         check_str(mechanism_of(signature), "openpgp");
-        signature = uapi16_signature_free(signature);
+        signature = uapi16_signature_object_free(signature);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
         check_str(mechanism_of(signature), "pkcs7");
-        signature = uapi16_signature_free(signature);
+        signature = uapi16_signature_object_free(signature);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_END);
         reader = uapi16_reader_free(reader);
 
@@ -10238,7 +10239,7 @@ static void test_reading(void) {
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
         check_str(mechanism_of(signature), "openpgp");
-        signature = uapi16_signature_free(signature);
+        signature = uapi16_signature_object_free(signature);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_END);
         reader = uapi16_reader_free(reader);
         check(!e);
@@ -10252,7 +10253,7 @@ static void test_reading(void) {
         file = uapi16_file_object_free(file);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
-        signature = uapi16_signature_free(signature);
+        signature = uapi16_signature_object_free(signature);
         r = uapi16_reader_next_signature(reader, &signature, &e);
         check_record(e, RECORD_AFTER_SIGNATURE);
         check_broken(r, &e, "fileAfterSignature");
@@ -10295,7 +10296,7 @@ static void test_reading(void) {
         file = uapi16_file_object_free(file);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
-        signature = uapi16_signature_free(signature);
+        signature = uapi16_signature_object_free(signature);
         check_broken(uapi16_reader_next_signature(reader, &signature, &e), &e, "noTrailer");
         check_ended(uapi16_reader_next_signature(reader, &signature, &e), &e);
         check_ended(uapi16_reader_next(reader, &file, &e), &e);
@@ -10328,7 +10329,7 @@ static void test_no_blocking(void) {
         _cleanup_(closep) int from = -1, into = -1;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
         uapi16_error *e = NULL;
         uint64_t size = 0;
 
@@ -11257,11 +11258,11 @@ static off_t bytes_in(int fd) {
 static int fill_writer(uapi16_writer *w, size_t size, int full, int look, off_t *written) {
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *other = make_object("zz");
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
         char name[NAME_OF_OBJECT_MAX + 1];
 
         check(size >= 8 && size <= NAME_OF_OBJECT_MAX);
-        check_eq(uapi16_signature_new("mechanism", &signature), 0);
+        check_eq(uapi16_signature_object_new("mechanism", &signature), 0);
         for (int i = 0; i < FILL_RECORDS_MAX; i++) {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
                 uint64_t record = 0;
@@ -11415,12 +11416,12 @@ static void test_refilled_objects(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *g = make_object("g");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *plain = make_object("b");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *kept = NULL, *full = make_object("full");
-        _cleanup_(uapi16_signature_freep) uapi16_signature *openpgp = NULL, *pkcs7 = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL, *mine = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *openpgp = NULL, *pkcs7 = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL, *mine = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         _cleanup_(freep) char *text = NULL;
         const uapi16_file_object *first = NULL;
-        const uapi16_signature *first_signature = NULL;
+        const uapi16_signature_object *first_signature = NULL;
         uapi16_sha256_digest_t hash;
         uapi16_flags_t flags = FLAGS(77, 77);
         uint32_t mode = 77;
@@ -11457,10 +11458,10 @@ static void test_refilled_objects(void) {
         check_eq(uapi16_file_object_set_symlink_target(link, "to/somewhere", 12), 0);
         check_eq(uapi16_file_object_set_size(g, 10), 0);
         check_eq(set_contents_file(g, "blobs/1", &e), 0);
-        check_eq(uapi16_signature_new("openpgp", &openpgp), 0);
-        check_eq(uapi16_signature_set_key(openpgp, "key", 3), 0);
-        check_eq(uapi16_signature_set_data(openpgp, binary, sizeof(binary)), 0);
-        check_eq(uapi16_signature_new("pkcs7", &pkcs7), 0);
+        check_eq(uapi16_signature_object_new("openpgp", &openpgp), 0);
+        check_eq(uapi16_signature_object_set_key(openpgp, "key", 3), 0);
+        check_eq(uapi16_signature_object_set_data(openpgp, binary, sizeof(binary)), 0);
+        check_eq(uapi16_signature_object_new("pkcs7", &pkcs7), 0);
 
         w = begin_records(root, written);
         for (size_t i = 0; i < ELEMENTSOF(names); i++) {
@@ -11622,9 +11623,9 @@ static void test_refilled_objects(void) {
 
         /* A signature object of the caller with a key and data, filled
          * from a record that has a mechanism alone. */
-        check_eq(uapi16_signature_new("openpgp", &mine), 0);
-        check_eq(uapi16_signature_set_key(mine, "mine", 4), 0);
-        check_eq(uapi16_signature_set_data(mine, binary, sizeof(binary)), 0);
+        check_eq(uapi16_signature_object_new("openpgp", &mine), 0);
+        check_eq(uapi16_signature_object_set_key(mine, "mine", 4), 0);
+        check_eq(uapi16_signature_object_set_data(mine, binary, sizeof(binary)), 0);
         check_str(mechanism_of(mine), "openpgp");
         check(key_of(mine, &size));
         check(signature_data_of(mine, &size));
@@ -11685,11 +11686,11 @@ static void test_kept_objects(void) {
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL, *kept = NULL, *none = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *own = make_hello("own");
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL, *no_signature = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *mine = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL, *no_signature = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *mine = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL, *held = NULL;
         const uapi16_file_object *was;
-        const uapi16_signature *was_signature, *was_mine;
+        const uapi16_signature_object *was_signature, *was_mine;
         const void *bytes;
         uint64_t number = 0;
         size_t size = 0;
@@ -11697,8 +11698,8 @@ static void test_kept_objects(void) {
 
         check_eq(uapi16_file_object_new("a//b", &none, &held), -EINVAL);
         check(held && !none);
-        check_eq(uapi16_signature_new("mine", &mine), 0);
-        check_eq(uapi16_signature_set_key(mine, "key", 3), 0);
+        check_eq(uapi16_signature_object_new("mine", &mine), 0);
+        check_eq(uapi16_signature_object_set_key(mine, "key", 3), 0);
 
         /* A caller keeps an object by setting its pointer to NULL before
          * the next read: the read makes a new one, and both are there,
@@ -11991,7 +11992,7 @@ static void test_signatures(void) {
         _cleanup_(closep) int written = scratch_file();
         _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *s = NULL, *none = NULL, *got = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s = NULL, *none = NULL, *got = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         char key[] = "a key", mechanism[] = "openpgp";
@@ -12001,28 +12002,28 @@ static void test_signatures(void) {
 
         /* A new one has its mechanism, of which it keeps a copy, and
          * neither a key nor data. */
-        check_eq(uapi16_signature_new(mechanism, &s), 0);
+        check_eq(uapi16_signature_object_new(mechanism, &s), 0);
         check(s);
         mechanism[0] = 'O';
-        check_eq(uapi16_signature_mechanism(s, &name), 0);
+        check_eq(uapi16_signature_object_mechanism(s, &name), 0);
         check_str(name, "openpgp");
         bytes = NULL;
-        check_eq(uapi16_signature_key(s, &bytes, &size), -ENODATA);
-        check_eq(uapi16_signature_data(s, &bytes, &size), -ENODATA);
+        check_eq(uapi16_signature_object_key(s, &bytes, &size), -ENODATA);
+        check_eq(uapi16_signature_object_data(s, &bytes, &size), -ENODATA);
         check(!bytes && size == 77);
 
         /* It needs a mechanism, and a place to go to. */
-        check_eq(uapi16_signature_new(NULL, &none), -EINVAL);
-        check_eq(uapi16_signature_new("openpgp", NULL), -EINVAL);
+        check_eq(uapi16_signature_object_new(NULL, &none), -EINVAL);
+        check_eq(uapi16_signature_object_new("openpgp", NULL), -EINVAL);
         check(!none);
 
         /* The key and the data are bytes, of which it keeps a copy. */
-        check_eq(uapi16_signature_set_key(s, key, strlen(key)), 0);
+        check_eq(uapi16_signature_object_set_key(s, key, strlen(key)), 0);
         key[0] = 'A';
         bytes = key_of(s, &size);
         check_same(bytes, size, "a key", 5);
         check(!signature_data_of(s, NULL));
-        check_eq(uapi16_signature_set_data(s, binary, sizeof(binary)), 0);
+        check_eq(uapi16_signature_object_set_data(s, binary, sizeof(binary)), 0);
         bytes = signature_data_of(s, &size);
         check_same(bytes, size, binary, sizeof(binary));
         bytes = key_of(s, &size);
@@ -12031,51 +12032,51 @@ static void test_signatures(void) {
 
         /* Bytes of a size of 0 are a key, and data, that is there and
          * empty. The pointer is not looked at. */
-        check_eq(uapi16_signature_set_key(s, unreadable(), 0), 0);
+        check_eq(uapi16_signature_object_set_key(s, unreadable(), 0), 0);
         size = 77;
         check(key_of(s, &size));
         check_eq(size, 0);
-        check_eq(uapi16_signature_set_data(s, "", 0), 0);
+        check_eq(uapi16_signature_object_set_data(s, "", 0), 0);
         size = 77;
         check(signature_data_of(s, &size));
         check_eq(size, 0);
 
         /* NULL takes them away, whatever the size. */
-        check_eq(uapi16_signature_set_key(s, NULL, 0), 0);
+        check_eq(uapi16_signature_object_set_key(s, NULL, 0), 0);
         check(!key_of(s, NULL));
-        check_eq(uapi16_signature_set_data(s, NULL, 5), 0);
+        check_eq(uapi16_signature_object_set_data(s, NULL, 5), 0);
         check(!signature_data_of(s, NULL));
 
         /* No object is none to set anything on, and has nothing. What a
          * getter gets needs a place to go to, and a call that is not valid
          * stores nothing. */
-        check_eq(uapi16_signature_set_key(NULL, "k", 1), -EINVAL);
-        check_eq(uapi16_signature_set_data(NULL, "d", 1), -EINVAL);
+        check_eq(uapi16_signature_object_set_key(NULL, "k", 1), -EINVAL);
+        check_eq(uapi16_signature_object_set_data(NULL, "d", 1), -EINVAL);
         name = NULL;
         bytes = NULL;
         size = 77;
-        check_eq(uapi16_signature_mechanism(NULL, &name), -EINVAL);
-        check_eq(uapi16_signature_key(NULL, &bytes, &size), -EINVAL);
-        check_eq(uapi16_signature_data(NULL, &bytes, &size), -EINVAL);
-        check_eq(uapi16_signature_mechanism(s, NULL), -EINVAL);
-        check_eq(uapi16_signature_key(s, NULL, &size), -EINVAL);
-        check_eq(uapi16_signature_key(s, &bytes, NULL), -EINVAL);
-        check_eq(uapi16_signature_data(s, NULL, &size), -EINVAL);
-        check_eq(uapi16_signature_data(s, &bytes, NULL), -EINVAL);
+        check_eq(uapi16_signature_object_mechanism(NULL, &name), -EINVAL);
+        check_eq(uapi16_signature_object_key(NULL, &bytes, &size), -EINVAL);
+        check_eq(uapi16_signature_object_data(NULL, &bytes, &size), -EINVAL);
+        check_eq(uapi16_signature_object_mechanism(s, NULL), -EINVAL);
+        check_eq(uapi16_signature_object_key(s, NULL, &size), -EINVAL);
+        check_eq(uapi16_signature_object_key(s, &bytes, NULL), -EINVAL);
+        check_eq(uapi16_signature_object_data(s, NULL, &size), -EINVAL);
+        check_eq(uapi16_signature_object_data(s, &bytes, NULL), -EINVAL);
         check(!name && !bytes && size == 77);
 
         /* Written and read back: one with a key and data, one with a key
          * that is empty and no data, and one with neither. */
         w = begin_records(NULL, written);
-        check_eq(uapi16_signature_set_key(s, binary, sizeof(binary)), 0);
-        check_eq(uapi16_signature_set_data(s, "data", 4), 0);
+        check_eq(uapi16_signature_object_set_key(s, binary, sizeof(binary)), 0);
+        check_eq(uapi16_signature_object_set_data(s, "data", 4), 0);
         check_eq(uapi16_writer_signature(w, s, &e), 0);
-        check_eq(uapi16_signature_set_key(s, "", 0), 0);
-        check_eq(uapi16_signature_set_data(s, NULL, 0), 0);
+        check_eq(uapi16_signature_object_set_key(s, "", 0), 0);
+        check_eq(uapi16_signature_object_set_data(s, NULL, 0), 0);
         check_eq(uapi16_writer_signature(w, s, &e), 0);
-        s = uapi16_signature_free(s);
+        s = uapi16_signature_object_free(s);
         check(!s);
-        check_eq(uapi16_signature_new("pkcs7", &s), 0);
+        check_eq(uapi16_signature_object_new("pkcs7", &s), 0);
         check_eq(uapi16_writer_signature(w, s, &e), 0);
         check_eq(uapi16_writer_finish(w, &e), 0);
         w = uapi16_writer_free(w);
@@ -12088,29 +12089,29 @@ static void test_signatures(void) {
         check_same(bytes, size, binary, sizeof(binary));
         bytes = signature_data_of(got, &size);
         check_same(bytes, size, "data", 4);
-        got = uapi16_signature_free(got);
+        got = uapi16_signature_object_free(got);
         check_eq(uapi16_reader_next_signature(reader, &got, &e), UAPI16_READ_SIGNATURE);
         check_str(mechanism_of(got), "openpgp");
         size = 77;
         check(key_of(got, &size));
         check_eq(size, 0);
         check(!signature_data_of(got, &size));
-        got = uapi16_signature_free(got);
+        got = uapi16_signature_object_free(got);
         check_eq(uapi16_reader_next_signature(reader, &got, &e), UAPI16_READ_SIGNATURE);
         check_str(mechanism_of(got), "pkcs7");
         check(!key_of(got, &size));
         check(!signature_data_of(got, &size));
         /* What a reader handed out is the caller's, to change and to
          * free. */
-        check_eq(uapi16_signature_set_key(got, "mine", 4), 0);
+        check_eq(uapi16_signature_object_set_key(got, "mine", 4), 0);
         bytes = key_of(got, &size);
         check_same(bytes, size, "mine", 4);
-        got = uapi16_signature_free(got);
+        got = uapi16_signature_object_free(got);
         check_eq(uapi16_reader_next_signature(reader, &got, &e), UAPI16_READ_END);
         check(!e);
 
         /* Freeing returns NULL, and takes NULL. */
-        check(!uapi16_signature_free(NULL));
+        check(!uapi16_signature_object_free(NULL));
 }
 
 /* A contents object that says that the data of a file object is a part of
@@ -12551,7 +12552,7 @@ static uapi16_source_t source_of(const uapi16_file_object *o) {
 static void test_own_strings(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = make_object("a");
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *c = make_contents("blobs/1");
-        _cleanup_(uapi16_signature_freep) uapi16_signature *s = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s = NULL;
         const char *name = NULL, *value = NULL;
         const void *bytes = NULL;
         size_t size = 77;
@@ -12602,15 +12603,15 @@ static void test_own_strings(void) {
         bytes = contents_literal_of(c, &size);
         check_same(bytes, size, "iteral", 6);
 
-        check_eq(uapi16_signature_new("openpgp", &s), 0);
-        check_eq(uapi16_signature_set_key(s, "key", 3), 0);
+        check_eq(uapi16_signature_object_new("openpgp", &s), 0);
+        check_eq(uapi16_signature_object_set_key(s, "key", 3), 0);
         bytes = key_of(s, &size);
-        check_eq(uapi16_signature_set_key(s, (const char *) bytes + 1, size - 1), 0);
+        check_eq(uapi16_signature_object_set_key(s, (const char *) bytes + 1, size - 1), 0);
         bytes = key_of(s, &size);
         check_same(bytes, size, "ey", 2);
-        check_eq(uapi16_signature_set_data(s, "data", 4), 0);
+        check_eq(uapi16_signature_object_set_data(s, "data", 4), 0);
         bytes = signature_data_of(s, &size);
-        check_eq(uapi16_signature_set_data(s, (const char *) bytes + 1, size - 1), 0);
+        check_eq(uapi16_signature_object_set_data(s, (const char *) bytes + 1, size - 1), 0);
         bytes = signature_data_of(s, &size);
         check_same(bytes, size, "ata", 3);
 
@@ -13357,7 +13358,7 @@ static void read_to_the_end(uapi16_reader *reader) {
 static void check_signed_part(const char *text, const char *signed_part, const uapi16_sha256_digest_t *expected) {
         _cleanup_(closep) int from_file = manifest_file(text), from_pipe = manifest_pipe(text);
         const int fds[] = { from_file, from_pipe, -1 };
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
 
         for (size_t i = 0; i < ELEMENTSOF(fds); i++) {
                 _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL, *hashing = NULL;
@@ -13501,7 +13502,7 @@ static void test_signed_part(void) {
         {
                 static const char text[] = RS RS " \n" HASHED_PART SIGNATURE_OBJECT("pkcs7") OTHER_RECORD
                         SIGNATURE_OBJECT("openpgp") TRAILER;
-                _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+                _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
                 _cleanup_(closep) int from = -1, into = -1;
                 size_t again = 0, signatures = 0;
                 bool in_signatures = false;
@@ -13582,7 +13583,8 @@ static void test_signed_part(void) {
                                 for (int again = 0; again < 2; again++) {
                                         check_ended(uapi16_reader_next(reader, &file, &e), &e);
                                         check_ended(uapi16_reader_next_signature(reader,
-                                                                                 &(uapi16_signature *) { NULL }, &e),
+                                                                                 &(uapi16_signature_object *) { NULL },
+                                                                                 &e),
                                                     &e);
                                 }
                                 check_eq(taken.count, at[i].fail_at);
@@ -13623,7 +13625,7 @@ static void test_read_root(void) {
  * error, or a negative errno. */
 static int read_fed(uapi16_reader *reader, bool *in_signatures, size_t *count) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         int r;
 
@@ -13817,7 +13819,7 @@ static void test_written_signed_part(void) {
         };
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *a = make_hello("a");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *b = make_hello("b");
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *object = NULL;
@@ -13826,7 +13828,7 @@ static void test_written_signed_part(void) {
         _cleanup_(freep) char *root = NULL, *with_a = NULL;
         size_t root_size, with_a_size;
 
-        check_eq(uapi16_signature_new("pkcs7", &signature), 0);
+        check_eq(uapi16_signature_object_new("pkcs7", &signature), 0);
         root = written_by(NULL, &root_size);
         with_a = written_by(a, &with_a_size);
 
@@ -13932,7 +13934,7 @@ static int sign_again(const char *text, int out, uapi16_sha256_digest_t *ret_dig
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL, *mine = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL, *mine = NULL;
         struct copy c = { .fd = out, .sha = sha };
         int r;
 
@@ -13951,8 +13953,8 @@ static int sign_again(const char *text, int out, uapi16_sha256_digest_t *ret_dig
          * does the signer sign. */
         check_eq(r, UAPI16_READ_END);
         check_eq(uapi16_sha256_finish(sha, ret_digest), 0);
-        check_eq(uapi16_signature_new("openpgp", &mine), 0);
-        check_eq(uapi16_signature_set_data(mine, ret_digest->bytes, sizeof(ret_digest->bytes)), 0);
+        check_eq(uapi16_signature_object_new("openpgp", &mine), 0);
+        check_eq(uapi16_signature_object_set_data(mine, ret_digest->bytes, sizeof(ret_digest->bytes)), 0);
         check_eq(uapi16_writer_signature(w, mine, e), 0);
         return uapi16_writer_finish(w, e);
 }
@@ -13974,7 +13976,7 @@ static void test_second_signer(void) {
                 ROOT FILE_OBJECT("a") TRAILER,
         };
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *b = make_object("b");
-        _cleanup_(uapi16_signature_freep) uapi16_signature *pkcs7 = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *pkcs7 = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
@@ -13984,7 +13986,7 @@ static void test_second_signer(void) {
 
         for (size_t i = 0; i < ELEMENTSOF(texts); i++) {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
-                _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+                _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
                 _cleanup_(freep) char *copy = NULL;
                 struct pieces read = { .size = 0 };
                 const char *mechanism;
@@ -14003,13 +14005,13 @@ static void test_second_signer(void) {
                 check_same(read.bytes, read.size, signed_part, strlen(signed_part));
                 while ((r = uapi16_reader_next_signature(reader, &signature, NULL)) == UAPI16_READ_SIGNATURE) {
                         signatures++;
-                        check_eq(uapi16_signature_mechanism(signature, &mechanism), 0);
+                        check_eq(uapi16_signature_object_mechanism(signature, &mechanism), 0);
                         if (i == 0 && signatures == 1) {
                                 check_str(mechanism, "pkcs7");
                                 continue;
                         }
                         check_str(mechanism, "openpgp");
-                        check_eq(uapi16_signature_data(signature, &data, &data_size), 0);
+                        check_eq(uapi16_signature_object_data(signature, &data, &data_size), 0);
                         check_same(data, data_size, digest.bytes, sizeof(digest.bytes));
                 }
                 check_eq(r, UAPI16_READ_END);
@@ -14042,7 +14044,7 @@ static void test_second_signer(void) {
                 check_eq(record, 77);
                 check_refused(r, &e, "fileAfterSignature", "b", NULL);
         }
-        check_eq(uapi16_signature_new("pkcs7", &pkcs7), 0);
+        check_eq(uapi16_signature_object_new("pkcs7", &pkcs7), 0);
         check_eq(uapi16_writer_signature(w, pkcs7, &e), 0);
         check_eq(uapi16_writer_finish(w, &e), 0);
         w = uapi16_writer_free(w);
@@ -14109,10 +14111,10 @@ static void test_signing_writer(void) {
                                                                        *finished_too = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *before = make_hello("before"),
                                                                *after = make_hello("zzz"), *other = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *pkcs7 = NULL, *large = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *pkcs7 = NULL, *large = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o_read = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *s_read = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s_read = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         _cleanup_(freep) char *whole = NULL, *data = NULL;
         struct pieces taken = { .size = 0 }, read = { .size = 0 };
@@ -14121,9 +14123,9 @@ static void test_signing_writer(void) {
         uint64_t record;
         int r;
 
-        check_eq(uapi16_signature_new("pkcs7", &pkcs7), 0);
-        check_eq(uapi16_signature_new("x", &large), 0);
-        check_eq(uapi16_signature_set_data(large, big, sizeof(big)), 0);
+        check_eq(uapi16_signature_object_new("pkcs7", &pkcs7), 0);
+        check_eq(uapi16_signature_object_new("x", &large), 0);
+        check_eq(uapi16_signature_object_set_data(large, big, sizeof(big)), 0);
 
         /* The manifest without signature objects. */
         w = open_walked(o, plain, tree, before, after);
@@ -14429,8 +14431,8 @@ static int ossl_piece(const void *data, size_t size, void *userdata) {
 }
 
 /* The signature object of key `i` of `s` over what its callback took. */
-static uapi16_signature *ossl_sign(struct ossl *s, size_t i) {
-        uapi16_signature *signature = NULL;
+static uapi16_signature_object *ossl_sign(struct ossl *s, size_t i) {
+        uapi16_signature_object *signature = NULL;
         unsigned char data[1024];
         size_t size = sizeof(data);
 
@@ -14438,18 +14440,18 @@ static uapi16_signature *ossl_sign(struct ossl *s, size_t i) {
                 check_eq(s->c->sign_final(s->contexts[i], data, &size), 1);
         else
                 check_eq(s->c->sign(s->contexts[i], data, &size, (const unsigned char *) s->whole, s->size), 1);
-        check_eq(uapi16_signature_new(s->keys[i]->mechanism, &signature), 0);
-        check_eq(uapi16_signature_set_data(signature, data, size), 0);
+        check_eq(uapi16_signature_object_new(s->keys[i]->mechanism, &signature), 0);
+        check_eq(uapi16_signature_object_set_data(signature, data, size), 0);
         return signature;
 }
 
 /* Whether `signature` is one of key `i` of `s` over what its callback took.
  * A context of OpenSSL verifies one signature. */
-static bool ossl_verify(struct ossl *s, size_t i, const uapi16_signature *signature) {
+static bool ossl_verify(struct ossl *s, size_t i, const uapi16_signature_object *signature) {
         const void *data;
         size_t size;
 
-        if (uapi16_signature_data(signature, &data, &size) < 0)
+        if (uapi16_signature_object_data(signature, &data, &size) < 0)
                 return false;
         if (s->keys[i]->md)
                 return s->c->verify_final(s->contexts[i], data, size) == 1;
@@ -14467,7 +14469,7 @@ static int read_verified(const struct crypto *c, size_t n, const struct test_key
                          size_t size, size_t piece) {
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
         bool in_signatures = false, ended = false;
         size_t at = 0, taken;
         struct ossl v;
@@ -14514,7 +14516,7 @@ static int read_verified(const struct crypto *c, size_t n, const struct test_key
  * which `key` signs as it is written. */
 static void write_signed_records(const struct crypto *c, const struct test_key *key, int fd) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *a = make_hello("a"), *b = make_hello("b");
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
         uapi16_writer *w = NULL;
         struct ossl s;
 
@@ -14536,7 +14538,7 @@ static void write_signed_records(const struct crypto *c, const struct test_key *
 static void write_signed_tree(const struct crypto *c, const struct test_key *key, int tree, int fd) {
         _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *zzz = make_hello("zzz");
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
         uapi16_manifest_writer *w = NULL;
         struct ossl s;
 
@@ -14560,7 +14562,7 @@ static void write_signed_tree(const struct crypto *c, const struct test_key *key
 static int sign_again_with(const struct crypto *c, const struct test_key *key, const char *text, size_t size, int fd) {
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL, *mine = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL, *mine = NULL;
         uapi16_writer *w = NULL;
         struct ossl s;
         int r;

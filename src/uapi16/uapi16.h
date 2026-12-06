@@ -1373,14 +1373,15 @@ typedef struct uapi16_sha256 uapi16_sha256;
 
 /**
  * A signature object: a signature over the manifest up to the first
- * signature object. Made by uapi16_signature_new() and by
- * uapi16_reader_next_signature(), and freed by uapi16_signature_free().
+ * signature object. Made by uapi16_signature_object_new() and by
+ * uapi16_reader_next_signature(), and freed by
+ * uapi16_signature_object_free().
  *
  * A manifest can carry several. The library reads and writes them, and
  * neither makes nor verifies a signature: that takes an OpenPGP or an X.509
  * implementation.
  */
-typedef struct uapi16_signature uapi16_signature;
+typedef struct uapi16_signature_object uapi16_signature_object;
 
 /**
  * Writes a manifest record by record, for a caller that has its file
@@ -2015,7 +2016,7 @@ int uapi16_manifest_writer_finish_signed_part(uapi16_manifest_writer *writer,
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_add_signature(uapi16_manifest_writer *writer,
-                                         const uapi16_signature *signature,
+                                         const uapi16_signature_object *signature,
                                          uapi16_error **reterr_error);
 
 /**
@@ -2333,11 +2334,11 @@ int uapi16_reader_next(uapi16_reader *reader,
  * uapi16_reader_next() returned UAPI16_READ_SIGNATURES or UAPI16_READ_END
  * fails with -EINVAL. `ret_signature` points to NULL or to a signature object
  * of the caller, and is used as uapi16_reader_next() uses its
- * `ret_signature`. The object is freed with uapi16_signature_free().
+ * `ret_signature`. The object is freed with uapi16_signature_object_free().
  */
 UAPI16_NODISCARD
 int uapi16_reader_next_signature(uapi16_reader *reader,
-                                 uapi16_signature **ret_signature,
+                                 uapi16_signature_object **ret_signature,
                                  uapi16_error **reterr_error);
 
 /**
@@ -2427,7 +2428,7 @@ int uapi16_writer_file(uapi16_writer *writer,
  */
 UAPI16_NODISCARD
 int uapi16_writer_signature(uapi16_writer *writer,
-                            const uapi16_signature *signature,
+                            const uapi16_signature_object *signature,
                             uapi16_error **reterr_error);
 
 /**
@@ -2450,24 +2451,26 @@ uapi16_writer *uapi16_writer_free(uapi16_writer *writer);
  * without data, and stores it in `ret_signature`. The specification has
  * "openpgp" and "pkcs7".
  */
-UAPI16_NODISCARD int uapi16_signature_new(const char *mechanism, uapi16_signature **ret_signature);
+UAPI16_NODISCARD
+int uapi16_signature_object_new(const char *mechanism,
+                                uapi16_signature_object **ret_signature);
 
 /**
  * Stores how the signature was made in `ret_mechanism`: its mechanism. The
  * string belongs to the object.
  */
 UAPI16_NODISCARD
-int uapi16_signature_mechanism(const uapi16_signature *signature,
-                               const char **ret_mechanism);
+int uapi16_signature_object_mechanism(const uapi16_signature_object *signature,
+                                      const char **ret_mechanism);
 
 /**
  * Sets what identifies the key, such as its fingerprint: the `size` bytes
  * at `key`. A `key` of NULL takes it away.
  */
 UAPI16_NODISCARD
-int uapi16_signature_set_key(uapi16_signature *signature,
-                             const void *key,
-                             size_t size);
+int uapi16_signature_object_set_key(uapi16_signature_object *signature,
+                                    const void *key,
+                                    size_t size);
 
 /**
  * Stores what identifies the key in `ret_key`, and its size in `ret_size`. No
@@ -2475,18 +2478,18 @@ int uapi16_signature_set_key(uapi16_signature *signature,
  * to the object.
  */
 UAPI16_NODISCARD
-int uapi16_signature_key(const uapi16_signature *signature,
-                         const void **ret_key,
-                         size_t *ret_size);
+int uapi16_signature_object_key(const uapi16_signature_object *signature,
+                                const void **ret_key,
+                                size_t *ret_size);
 
 /**
  * Sets the signature: the `size` bytes at `data`. A `data` of NULL takes it
  * away.
  */
 UAPI16_NODISCARD
-int uapi16_signature_set_data(uapi16_signature *signature,
-                              const void *data,
-                              size_t size);
+int uapi16_signature_object_set_data(uapi16_signature_object *signature,
+                                     const void *data,
+                                     size_t size);
 
 /**
  * Stores the signature in `ret_data`, and its size in `ret_size`. No NUL ends
@@ -2494,14 +2497,14 @@ int uapi16_signature_set_data(uapi16_signature *signature,
  * object.
  */
 UAPI16_NODISCARD
-int uapi16_signature_data(const uapi16_signature *signature,
-                          const void **ret_data,
-                          size_t *ret_size);
+int uapi16_signature_object_data(const uapi16_signature_object *signature,
+                                 const void **ret_data,
+                                 size_t *ret_size);
 
 /**
  * Frees a signature object. NULL is fine. Returns NULL.
  */
-uapi16_signature *uapi16_signature_free(uapi16_signature *signature);
+uapi16_signature_object *uapi16_signature_object_free(uapi16_signature_object *signature);
 
 /**
  * Makes a file object for the regular file `name` that says nothing else
@@ -3787,9 +3790,9 @@ static inline void uapi16_writer_freep(uapi16_writer **writer) {
                 *writer = uapi16_writer_free(*writer);
 }
 
-static inline void uapi16_signature_freep(uapi16_signature **signature) {
+static inline void uapi16_signature_object_freep(uapi16_signature_object **signature) {
         if (*signature)
-                *signature = uapi16_signature_free(*signature);
+                *signature = uapi16_signature_object_free(*signature);
 }
 
 static inline void uapi16_sha256_freep(uapi16_sha256 **sha256) {
