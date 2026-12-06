@@ -848,7 +848,7 @@ impl<W: Write, T: Write> Writer<W, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Problem;
+    use crate::error::ManifestProblem;
     use crate::testing::{
         directory, everything, manifest, name, read_whole, read_whole_from, record, recording_all, sequence,
         unordered_root, with_root, write_whole, Whole, EMPTY, PIECES, ROOT, SIGNATURE, TRAILER,
@@ -979,7 +979,7 @@ mod tests {
                 assert_eq!(*reader.tee_mut(), bytes[..signed], "{} at a time", step);
             }
             let e = reader.next().unwrap().unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Manifest(Problem::ContainsNulByte));
+            assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::ContainsNulByte));
             assert_eq!(e.record_number(), Some(6));
             assert!(reader.next().is_none());
         }
@@ -1205,11 +1205,11 @@ mod tests {
         // trailer, which the reader finds once the input ended, and one with
         // more behind the trailer, which it finds while it is fed.
         for (bytes, problem, ended) in [
-            (&bytes[..bytes.len() - 3], Problem::NotJson, true),
-            (&bytes[..signed.len()], Problem::NoTrailer, true),
+            (&bytes[..bytes.len() - 3], ManifestProblem::NotJson, true),
+            (&bytes[..signed.len()], ManifestProblem::NoTrailer, true),
             (
                 &[&bytes[..], &b"\x1e"[..]].concat()[..],
-                Problem::DataAfterTrailer,
+                ManifestProblem::DataAfterTrailer,
                 false,
             ),
         ] {
@@ -1306,7 +1306,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             (e.kind(), e.record_number(), e.name()),
-            (ErrorKind::Manifest(Problem::RecordTooLarge), Some(1), Some("a"))
+            (ErrorKind::Manifest(ManifestProblem::RecordTooLarge), Some(1), Some("a"))
         );
         assert_eq!(
             e.to_string(),
@@ -1319,9 +1319,9 @@ mod tests {
         let mut large = padded("d", MAX_RECORD_SIZE);
         large.set_inode_type(InodeType::Directory);
         let e = writer.write_file(&large).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::RecordTooLarge));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::RecordTooLarge));
         let e = writer.write_file(&FileObject::new(name("d/x"))).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::Misplaced));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::Misplaced));
         // The largest one, which a reader takes.
         let largest = padded("a", MAX_RECORD_SIZE - frame);
         writer.write_file(&largest).unwrap();
@@ -1332,7 +1332,7 @@ mod tests {
         let e = writer.write_signature(&signature).unwrap_err();
         assert_eq!(
             (e.kind(), e.record_number()),
-            (ErrorKind::Manifest(Problem::RecordTooLarge), Some(2))
+            (ErrorKind::Manifest(ManifestProblem::RecordTooLarge), Some(2))
         );
         let bytes = writer.finish().unwrap();
         let m = read_whole(&bytes).unwrap();
@@ -1347,7 +1347,7 @@ mod tests {
         let e = Writer::begin(Vec::new(), &root).unwrap_err();
         assert_eq!(
             (e.kind(), e.record_number()),
-            (ErrorKind::Manifest(Problem::RecordTooLarge), Some(0))
+            (ErrorKind::Manifest(ManifestProblem::RecordTooLarge), Some(0))
         );
     }
 
@@ -1456,7 +1456,7 @@ mod tests {
 
         let cut = [&signed[..], &sequence(&[SIGNATURE])].concat();
         let e = Reader::open(&cut[..]).find_map(Result::err).unwrap();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::NoTrailer));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::NoTrailer));
     }
 
     /// A writer behind a signed part writes nothing before its first
@@ -1469,10 +1469,10 @@ mod tests {
         let mut writer = Writer::begin_signatures(Vec::new());
         assert!(writer.get_ref().is_empty());
         let e = writer.write_file(&FileObject::new(name("a"))).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::FileAfterSignature));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::FileAfterSignature));
         assert_eq!((e.record_number(), e.name()), (None, Some("a")));
         let e = writer.write_signature(&SignatureObject::new("a\0")).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::InvalidString));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::InvalidString));
         assert_eq!(e.record_number(), None);
         assert!(e.to_string().starts_with("signature object: "));
         writer.write_signature(&SignatureObject::new("pkcs7")).unwrap();
@@ -1685,7 +1685,7 @@ mod tests {
             assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.name() == small(number).name()));
         }
         let e = reader.next().unwrap().unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::NoTrailer));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::NoTrailer));
     }
 
     /// A record of more than a page that the pipe has no room for is cut
@@ -1720,7 +1720,7 @@ mod tests {
         let e = read_whole(&pipe.read).unwrap_err();
         assert_eq!(
             (e.kind(), e.record_number()),
-            (ErrorKind::Manifest(Problem::NotJson), Some(1))
+            (ErrorKind::Manifest(ManifestProblem::NotJson), Some(1))
         );
     }
 
@@ -1780,7 +1780,7 @@ mod tests {
         let e = read_whole(&full.taken).unwrap_err();
         assert_eq!(
             (e.kind(), e.record_number()),
-            (ErrorKind::Manifest(Problem::NotJson), Some(2))
+            (ErrorKind::Manifest(ManifestProblem::NotJson), Some(2))
         );
     }
 }

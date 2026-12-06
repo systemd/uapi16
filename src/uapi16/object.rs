@@ -3228,7 +3228,7 @@ impl SignatureObject {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Problem;
+    use crate::error::ManifestProblem;
 
     /// Gives an object a field.
     type Give<T> = fn(&mut T);
@@ -4465,7 +4465,7 @@ mod tests {
                     let e = writer.write_file(object).unwrap_err();
                     assert_eq!(
                         e.kind(),
-                        ErrorKind::Manifest(Problem::UnlistedFeature),
+                        ErrorKind::Manifest(ManifestProblem::UnlistedFeature),
                         "{:?}",
                         features
                     );

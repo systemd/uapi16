@@ -66,7 +66,7 @@ mod tests {
     use super::*;
     use crate::object::{ContentsObject, ContentsSource, InodeAttributes};
     use crate::testing::TempDir;
-    use crate::{ErrorKind, Field, ManifestOptions, Problem, RootObject, Writer};
+    use crate::{ErrorKind, Field, ManifestOptions, ManifestProblem, RootObject, Writer};
     use rustix::fs::{FileType, CWD};
     use std::fs;
     use std::os::unix::ffi::OsStringExt;
@@ -248,7 +248,7 @@ mod tests {
                 let e = writer.write_file(&refused).unwrap_err();
                 assert_eq!(
                     (e.kind(), e.field()),
-                    (ErrorKind::Manifest(Problem::FieldOutOfRange), Some(field))
+                    (ErrorKind::Manifest(ManifestProblem::FieldOutOfRange), Some(field))
                 );
             }
             writer.finish().unwrap();
@@ -274,7 +274,7 @@ mod tests {
             let e = writer.add_object(&refused).unwrap_err();
             assert_eq!(
                 (e.kind(), e.field()),
-                (ErrorKind::Manifest(Problem::FieldOutOfRange), Some(field))
+                (ErrorKind::Manifest(ManifestProblem::FieldOutOfRange), Some(field))
             );
         }
         writer.finish().unwrap();

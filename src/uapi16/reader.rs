@@ -5,7 +5,7 @@ use std::fmt;
 use std::io::{self, BufRead, Write};
 
 use crate::decode::{DecodedObject, RecordDecoder, Subject, ROOT_RECORD};
-use crate::error::{Error, Problem};
+use crate::error::{Error, ManifestProblem};
 use crate::object::{FileObject, InheritedWindow, InodeType, RootObject, SignatureObject, ValidityWindow};
 use crate::sequence::SequenceCheck;
 use crate::strict::is_whitespace;
@@ -180,7 +180,7 @@ impl RecordSplitter {
                 }
                 if let Some(&first) = self.record.first() {
                     return Err(Error::manifest(
-                        Problem::NoRecordSeparator,
+                        ManifestProblem::NoRecordSeparator,
                         format!(
                             "manifest record does not start with a record separator but with byte 0x{:02x}",
                             first
@@ -198,7 +198,7 @@ impl RecordSplitter {
             }
             if self.record.contains(&NUL) {
                 return Err(Error::manifest(
-                    Problem::ContainsNulByte,
+                    ManifestProblem::ContainsNulByte,
                     "manifest record contains a NUL byte".into(),
                 ));
             }
@@ -208,7 +208,10 @@ impl RecordSplitter {
                 self.handed_out = true;
                 return match std::str::from_utf8(&self.record) {
                     Ok(text) => Ok(NextRecord::Text(text)),
-                    Err(_) => Err(Error::manifest(Problem::NotUtf8, "manifest record is not UTF-8".into())),
+                    Err(_) => Err(Error::manifest(
+                        ManifestProblem::NotUtf8,
+                        "manifest record is not UTF-8".into(),
+                    )),
                 };
             }
             // The bytes of an empty record are signed all the same.
@@ -445,7 +448,7 @@ impl Decoder {
             NextRecord::Input => return Ok(Step::Input),
             NextRecord::End => {
                 return Err(Error::manifest(
-                    Problem::NoObjects,
+                    ManifestProblem::NoObjects,
                     "manifest contains no objects".into(),
                 ))
             }
@@ -474,7 +477,7 @@ impl Decoder {
                 NextRecord::Input => return Ok(Step::Input),
                 NextRecord::End => {
                     return Err(Error::manifest(
-                        Problem::NoTrailer,
+                        ManifestProblem::NoTrailer,
                         "manifest lacks the trailer object, it is incomplete".into(),
                     ))
                 }
@@ -553,7 +556,7 @@ mod tests {
     }
 
     /// The problem with `bytes` and the record it is in.
-    fn problem(bytes: &[u8]) -> (Problem, Option<u64>) {
+    fn problem(bytes: &[u8]) -> (ManifestProblem, Option<u64>) {
         let e = read(bytes).expect_err("the manifest was taken");
         match e.kind() {
             ErrorKind::Manifest(problem) => (problem, e.record_number()),
@@ -629,7 +632,7 @@ mod tests {
             let records: Vec<&str> = records.iter().map(String::as_str).collect();
             assert_eq!(
                 problem(&manifest(&records)),
-                (Problem::Misplaced, Some(record)),
+                (ManifestProblem::Misplaced, Some(record)),
                 "{:?}",
                 records
             );
@@ -648,7 +651,12 @@ mod tests {
                 r#"{"name":"d","type":"dir"}"#,
             ],
         ] {
-            assert_eq!(problem(&manifest(records)).0, Problem::DuplicateName, "{:?}", records);
+            assert_eq!(
+                problem(&manifest(records)).0,
+                ManifestProblem::DuplicateName,
+                "{:?}",
+                records
+            );
         }
         // A name that comes again later is only found if the manifest
         // declares an order.
@@ -661,7 +669,7 @@ mod tests {
             r#"{"name":"a"}"#,
             TRAILER,
         ]);
-        assert_eq!(problem(&declared), (Problem::OutOfOrder, Some(3)));
+        assert_eq!(problem(&declared), (ManifestProblem::OutOfOrder, Some(3)));
         // Names that differ by case, by a byte or by a prefix are not the
         // same.
         let m = read_whole(&manifest(&[r#"{"name":"A"}"#, r#"{"name":"a"}"#, r#"{"name":"a."}"#])).unwrap();
@@ -702,19 +710,19 @@ mod tests {
         // object, the root's too.
         assert_eq!(
             problem(&manifest(&[r#"{"name":"a","mTimeNSec":5}"#])),
-            (Problem::UnlistedFeature, Some(1))
+            (ManifestProblem::UnlistedFeature, Some(1))
         );
         let root = r#"{"mediaType":"application/vnd.uapi.16.manifest","features":["size"]}"#;
         assert_eq!(
             problem(&with(root, &[r#"{"name":"a","mode":420}"#])),
-            (Problem::UnlistedFeature, Some(1))
+            (ManifestProblem::UnlistedFeature, Some(1))
         );
         let e = read_whole(&with(
             r#"{"mediaType":"application/vnd.uapi.16.manifest","uid":0,"features":[]}"#,
             &[],
         ))
         .unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::UnlistedFeature));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::UnlistedFeature));
         // The error names the field and the record.
         assert_eq!((e.record_number(), e.field()), (Some(0), Some(Field::Uid)));
         let e = read(&manifest(&[r#"{"name":"a","mTimeNSec":5}"#])).unwrap_err();
@@ -758,7 +766,7 @@ mod tests {
             let e = read(&with(root, records)).unwrap_err();
             assert_eq!(
                 (e.kind(), e.field()),
-                (ErrorKind::Manifest(Problem::UnlistedFeature), Some(field)),
+                (ErrorKind::Manifest(ManifestProblem::UnlistedFeature), Some(field)),
                 "{} {:?}",
                 root,
                 records
@@ -775,7 +783,7 @@ mod tests {
         // them.
         assert_eq!(
             problem(&manifest(&[r#"{"name":"l","type":"lnk"}"#])),
-            (Problem::NoTarget, Some(1))
+            (ManifestProblem::NoTarget, Some(1))
         );
         let quiet = r#"{"mediaType":"application/vnd.uapi.16.manifest","features":["size"]}"#;
         assert!(read(&with(quiet, &[r#"{"name":"l","type":"lnk"}"#])).is_ok());
@@ -875,7 +883,12 @@ mod tests {
         ] {
             let mut bytes = sequence(&[ROOT, TRAILER]);
             bytes.extend(behind);
-            assert_eq!(problem(&bytes), (Problem::DataAfterTrailer, Some(2)), "{:?}", behind);
+            assert_eq!(
+                problem(&bytes),
+                (ManifestProblem::DataAfterTrailer, Some(2)),
+                "{:?}",
+                behind
+            );
         }
         let crlf: Vec<u8> = String::from_utf8(plain.clone())
             .unwrap()
@@ -890,20 +903,20 @@ mod tests {
             bytes.push(RECORD_SEPARATOR);
             bytes.extend(odd.as_bytes());
             bytes.extend(sequence(&[TRAILER]));
-            assert_eq!(problem(&bytes), (Problem::NotJson, Some(1)), "{:?}", odd);
+            assert_eq!(problem(&bytes), (ManifestProblem::NotJson, Some(1)), "{:?}", odd);
         }
     }
 
     #[test]
     fn what_is_no_sequence_of_records() {
-        assert_eq!(problem(b""), (Problem::NoObjects, None));
+        assert_eq!(problem(b""), (ManifestProblem::NoObjects, None));
         assert_eq!(
             problem(&[RECORD_SEPARATOR, b'\n', RECORD_SEPARATOR]),
-            (Problem::NoObjects, None)
+            (ManifestProblem::NoObjects, None)
         );
         // Every record starts with a record separator.
-        assert_eq!(problem(ROOT.as_bytes()), (Problem::NoRecordSeparator, Some(0)));
-        assert_eq!(problem(b"garbage"), (Problem::NoRecordSeparator, Some(0)));
+        assert_eq!(problem(ROOT.as_bytes()), (ManifestProblem::NoRecordSeparator, Some(0)));
+        assert_eq!(problem(b"garbage"), (ManifestProblem::NoRecordSeparator, Some(0)));
         let mut bom = b"\xef\xbb\xbf".to_vec();
         bom.extend(manifest(&[]));
         let e = read(&bom).unwrap_err();
@@ -915,13 +928,16 @@ mod tests {
         let mut junk = sequence(&[ROOT]);
         junk.extend(b"junk");
         junk.extend(sequence(&[TRAILER]));
-        assert_eq!(problem(&junk), (Problem::NotJson, Some(0)));
+        assert_eq!(problem(&junk), (ManifestProblem::NotJson, Some(0)));
         let mut junk = manifest(&[]);
         junk.extend(b"junk");
-        assert_eq!(problem(&junk), (Problem::NotJson, Some(1)));
+        assert_eq!(problem(&junk), (ManifestProblem::NotJson, Some(1)));
         // A NUL byte and bytes that are not UTF-8. Behind the trailer they
         // are data behind the trailer like any other.
-        for (bad, expected) in [(&b"\0"[..], Problem::ContainsNulByte), (&b"\xff"[..], Problem::NotUtf8)] {
+        for (bad, expected) in [
+            (&b"\0"[..], ManifestProblem::ContainsNulByte),
+            (&b"\xff"[..], ManifestProblem::NotUtf8),
+        ] {
             let mut bytes = sequence(&[ROOT]);
             bytes.push(RECORD_SEPARATOR);
             bytes.extend(br#"{"name":"a"#);
@@ -932,12 +948,12 @@ mod tests {
             let mut bytes = manifest(&[]);
             bytes.push(RECORD_SEPARATOR);
             bytes.extend(bad);
-            assert_eq!(problem(&bytes), (Problem::DataAfterTrailer, Some(2)));
+            assert_eq!(problem(&bytes), (ManifestProblem::DataAfterTrailer, Some(2)));
         }
         let mut bytes = sequence(&[ROOT]);
         bytes.extend([RECORD_SEPARATOR, b' ', 0, b' ']);
         bytes.extend(sequence(&[TRAILER]));
-        assert_eq!(problem(&bytes), (Problem::ContainsNulByte, Some(1)));
+        assert_eq!(problem(&bytes), (ManifestProblem::ContainsNulByte, Some(1)));
     }
 
     #[test]
@@ -954,7 +970,7 @@ mod tests {
         assert_eq!(read(&manifest(&[&fits])).unwrap().0, ["x"]);
         let too_large = record(MAX_RECORD_SIZE + 1);
         let bytes = manifest(&[&too_large]);
-        assert_eq!(problem(&bytes), (Problem::RecordTooLarge, Some(1)));
+        assert_eq!(problem(&bytes), (ManifestProblem::RecordTooLarge, Some(1)));
         assert_eq!(
             read(&bytes).unwrap_err().to_string(),
             format!("manifest record exceeds {} bytes", MAX_RECORD_SIZE)
@@ -965,23 +981,23 @@ mod tests {
         bytes.push(RECORD_SEPARATOR);
         bytes.resize(bytes.len() + MAX_RECORD_SIZE, 0);
         bytes.extend(sequence(&[TRAILER]));
-        assert_eq!(problem(&bytes), (Problem::RecordTooLarge, Some(1)));
+        assert_eq!(problem(&bytes), (ManifestProblem::RecordTooLarge, Some(1)));
         let mut bytes = sequence(&[ROOT]);
         bytes.push(RECORD_SEPARATOR);
         bytes.resize(bytes.len() + MAX_RECORD_SIZE + 2 * READ_SIZE, b'x');
-        assert_eq!(problem(&bytes), (Problem::RecordTooLarge, Some(1)));
+        assert_eq!(problem(&bytes), (ManifestProblem::RecordTooLarge, Some(1)));
     }
 
     #[test]
     fn the_order_of_the_objects() {
         let file = r#"{"name":"x"}"#;
         let other = r#"{"mediaType":"application/x-other","name":5,"contents":7}"#;
-        assert_eq!(problem(&sequence(&[ROOT])), (Problem::NoTrailer, None));
-        assert_eq!(problem(&sequence(&[ROOT, file])), (Problem::NoTrailer, None));
+        assert_eq!(problem(&sequence(&[ROOT])), (ManifestProblem::NoTrailer, None));
+        assert_eq!(problem(&sequence(&[ROOT, file])), (ManifestProblem::NoTrailer, None));
         for behind in [file, "{", TRAILER, other, "5"] {
             assert_eq!(
                 problem(&sequence(&[ROOT, TRAILER, behind])),
-                (Problem::DataAfterTrailer, Some(2)),
+                (ManifestProblem::DataAfterTrailer, Some(2)),
                 "{}",
                 behind
             );
@@ -996,23 +1012,28 @@ mod tests {
         );
         assert_eq!(
             problem(&sequence(&[ROOT, SIGNATURE, file, TRAILER])),
-            (Problem::FileAfterSignature, Some(2))
+            (ManifestProblem::FileAfterSignature, Some(2))
         );
         // That it is a file object after a signature comes before what is
         // wrong with it. That it is no object comes before both.
         assert_eq!(
             problem(&sequence(&[ROOT, SIGNATURE, r#"{"name":"/x","size":"y"}"#, TRAILER])),
-            (Problem::FileAfterSignature, Some(2))
+            (ManifestProblem::FileAfterSignature, Some(2))
         );
         assert_eq!(
             problem(&sequence(&[ROOT, SIGNATURE, r#"{"name":"x","mediaType":5}"#, TRAILER])),
-            (Problem::InvalidMediaType, Some(2))
+            (ManifestProblem::InvalidMediaType, Some(2))
         );
         // The first object is the root file object, and says so with its
         // media type.
         for first in [file, TRAILER, SIGNATURE, other, r#"{"type":"dir"}"#] {
             let e = read(&sequence(&[first, TRAILER])).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Manifest(Problem::InvalidMediaType), "{}", first);
+            assert_eq!(
+                e.kind(),
+                ErrorKind::Manifest(ManifestProblem::InvalidMediaType),
+                "{}",
+                first
+            );
             assert_eq!(e.record_number(), Some(0));
             assert_eq!(
                 e.to_string(),
@@ -1189,7 +1210,7 @@ mod tests {
                 Err(e) => break e,
             }
         };
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::FileAfterSignature));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::FileAfterSignature));
         assert_eq!(tee.0.concat(), signed);
     }
 
@@ -1388,7 +1409,7 @@ mod tests {
                 };
                 assert_eq!(
                     (e.kind(), e.record_number()),
-                    (ErrorKind::Manifest(Problem::RecordTooLarge), Some(1)),
+                    (ErrorKind::Manifest(ManifestProblem::RecordTooLarge), Some(1)),
                     "{} at a time",
                     size
                 );

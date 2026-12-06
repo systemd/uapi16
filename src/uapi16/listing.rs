@@ -51,7 +51,7 @@ use std::io;
 use std::iter;
 use std::ops::ControlFlow;
 
-use crate::error::{Error, ErrorKind, Field, Problem, TreeProblem};
+use crate::error::{Error, ErrorKind, Field, ManifestProblem, TreeProblem};
 use crate::hardlink::{GroupKey, HardlinkTable, Likeness, Noted, Seen};
 use crate::object::{FileObject, FileSystemIdentity, InodeAttributes, InodeType, RootObject, ValidityWindow};
 use crate::record::{RecordReader, RecordWriter};
@@ -391,7 +391,7 @@ impl Listing {
         let name = object.name();
         if name.is_root() {
             let message = "a file object has no name".to_owned();
-            return Err(Error::manifest(Problem::NoName, message).at(Field::Name));
+            return Err(Error::manifest(ManifestProblem::NoName, message).at(Field::Name));
         }
         if object.contents().len() > MAX_CONTENTS {
             return Err(Error::too_many_contents(Subject(name)).named(name.as_str()));
@@ -1351,7 +1351,7 @@ mod tests {
         // The signed part ends with the last file object.
         assert_eq!(
             read_whole(text.as_bytes()).unwrap_err().kind(),
-            ErrorKind::Manifest(Problem::NoTrailer)
+            ErrorKind::Manifest(ManifestProblem::NoTrailer)
         );
         for budget in [0, 1, u64::MAX] {
             let after = writing.step(budget, &mut text).unwrap_err();
@@ -1609,7 +1609,7 @@ mod tests {
         let without = Features::DEFAULT.without(Features::HARDLINK);
         assert_eq!(tokens(without, &adds[..3]), named(&[("a", 0), ("b", 0), ("c", 0)]));
         let refused = manifest(without, &adds, Memory::All).unwrap_err();
-        assert_eq!(refused.kind(), ErrorKind::Manifest(Problem::UnlistedFeature));
+        assert_eq!(refused.kind(), ErrorKind::Manifest(ManifestProblem::UnlistedFeature));
         assert_eq!(refused.name(), Some("d"));
     }
 
@@ -1820,7 +1820,7 @@ mod tests {
     #[test]
     fn file_objects_of_a_caller_that_are_refused() {
         type Give = fn(&mut FileObject);
-        let cases: [(Give, Problem); 9] = [
+        let cases: [(Give, ManifestProblem); 9] = [
             (
                 |o| {
                     o.put_contents(vec![ContentsObject::new(ContentsSource::Literal(vec![
@@ -1828,11 +1828,11 @@ mod tests {
                         MAX_RECORD_SIZE
                     ]))])
                 },
-                Problem::RecordTooLarge,
+                ManifestProblem::RecordTooLarge,
             ),
             (
                 |o| o.inode_mut().set_user_name(Some("u\u{fdd0}".into())),
-                Problem::InvalidString,
+                ManifestProblem::InvalidString,
             ),
             (
                 |o| {
@@ -1841,7 +1841,7 @@ mod tests {
                         ..ContentsObject::new(ContentsSource::Url("https://example.com/x".into()))
                     }]);
                 },
-                Problem::DuplicateKey,
+                ManifestProblem::DuplicateKey,
             ),
             (
                 |o| {
@@ -1850,24 +1850,30 @@ mod tests {
                         ..ContentsObject::new(ContentsSource::File(path("a")))
                     }]);
                 },
-                Problem::InvalidContents,
+                ManifestProblem::InvalidContents,
             ),
-            (|o| o.inode_mut().set_uid(Some(65535)), Problem::FieldOutOfRange),
-            (|o| o.set_inode_type(InodeType::Fifo), Problem::FieldNotPermitted),
+            (|o| o.inode_mut().set_uid(Some(65535)), ManifestProblem::FieldOutOfRange),
+            (
+                |o| o.set_inode_type(InodeType::Fifo),
+                ManifestProblem::FieldNotPermitted,
+            ),
             (
                 |o| {
                     o.inode_mut().set_mode(Some(Mode::from_st_mode(0o644)));
                     o.inode_mut().set_read_only(Some(true));
                 },
-                Problem::Contradiction,
+                ManifestProblem::Contradiction,
             ),
-            (|o| o.inode_mut().set_read_only(Some(false)), Problem::UnlistedFeature),
+            (
+                |o| o.inode_mut().set_read_only(Some(false)),
+                ManifestProblem::UnlistedFeature,
+            ),
             (
                 |o| {
                     o.set_inode_type(InodeType::Symlink);
                     o.set_size(None);
                 },
-                Problem::NoTarget,
+                ManifestProblem::NoTarget,
             ),
         ];
         let features = Features::DEFAULT | Features::MODE;
@@ -1894,14 +1900,14 @@ mod tests {
         }
         // A literal that is not the data its hash is of, and a contents
         // object that refers to the root.
-        let contents: [(Give, Problem, Field); 1] = [(
+        let contents: [(Give, ManifestProblem, Field); 1] = [(
             |o| {
                 o.put_contents(vec![ContentsObject {
                     original_sha256: Some(Sha256::digest(b"abc")),
                     ..ContentsObject::new(ContentsSource::Literal(b"xyz".to_vec()))
                 }]);
             },
-            Problem::Contradiction,
+            ManifestProblem::Contradiction,
             Field::Literal,
         )];
         for (give, problem, field) in contents {
@@ -1926,7 +1932,7 @@ mod tests {
         second.set_size(None);
         second.inode_mut().set_uid(Some(65535));
         let e = listing.add_given(&second).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::FieldOutOfRange), "{}", e);
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::FieldOutOfRange), "{}", e);
         assert!(e.to_string().starts_with("file object (n): "), "{}", e);
         let (text, _, _, _) = write(listing, u64::MAX).unwrap();
         assert_eq!(text, expected);
@@ -2049,7 +2055,7 @@ mod tests {
         };
         dated.inode_mut().set_mtime_nsec(Some(1));
         let e = manifest(Features::DEFAULT, &[Add::Given(dated.clone())], Memory::All).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::UnlistedFeature));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::UnlistedFeature));
         assert_eq!(e.name(), Some("dated"));
         manifest(Features::DEFAULT | Features::MTIME, &[Add::Given(dated)], Memory::All).unwrap();
         // An object without a name is not the root. It is refused when it
@@ -2064,7 +2070,12 @@ mod tests {
             for token in [0, 5] {
                 nameless.set_inode_token(NonZeroU64::new(token));
                 let e = listing.add_given(&nameless).unwrap_err();
-                assert_eq!(e.kind(), ErrorKind::Manifest(Problem::NoName), "{:?}", inode_type);
+                assert_eq!(
+                    e.kind(),
+                    ErrorKind::Manifest(ManifestProblem::NoName),
+                    "{:?}",
+                    inode_type
+                );
                 assert_eq!((e.name(), e.field()), (None, Some(Field::Name)));
             }
         }
@@ -2108,7 +2119,7 @@ mod tests {
             let tmp = TempDir::new("listing-large");
             let mut listing = listing(Features::DEFAULT, memory, &tmp);
             let e = add(&mut listing, &literal(fits + 3)).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Manifest(Problem::RecordTooLarge));
+            assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::RecordTooLarge));
             assert_eq!(e.name(), Some("large"));
         }
         // What is larger than the sort takes is refused when it is added,
@@ -2118,7 +2129,7 @@ mod tests {
         let mut listing = listing(Features::DEFAULT, Memory::All, &tmp);
         for size in [MAX_BODY, 3 * MAX_BODY] {
             let e = add(&mut listing, &literal(size)).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Manifest(Problem::RecordTooLarge));
+            assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::RecordTooLarge));
             assert_eq!(e.name(), Some("large"));
             assert!(listing.body.capacity() <= BODY_KEPT, "{}", listing.body.capacity());
         }
@@ -2127,7 +2138,7 @@ mod tests {
         };
         many.put_contents(vec![ContentsObject::default(); MAX_CONTENTS + 1]);
         let e = listing.add_given(&many).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::InvalidContents));
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::InvalidContents));
         assert_eq!((e.name(), e.field()), (Some("many"), Some(Field::Contents)));
         // An object that is taken gives back what it needed, too.
         add(&mut listing, &literal(fits)).unwrap();
