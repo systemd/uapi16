@@ -11,7 +11,7 @@ use std::os::unix::fs::FileTypeExt;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::error::{Error, ErrorKind, Field, ValidityProblem};
+use crate::error::{Error, ErrorKind, Field};
 use crate::hex::Hex;
 use crate::record_decoder::{ContentsChecked, SizeAndHash, Vacant};
 use crate::wipe::WipedString;
@@ -291,16 +291,16 @@ impl ValidityWindow {
     }
 
     /// What keeps what the window is of from being used at the time
-    /// `now_usec`, in microseconds since the epoch, with what a message
-    /// says of it: that it is revoked, or that the time is outside the
-    /// window. None where nothing does.
-    fn problem(&self, now_usec: u64) -> Option<(ValidityProblem, &'static str)> {
+    /// `now_usec`, in microseconds since the epoch, as the kind of its
+    /// error, with what a message says of it: that it is revoked, or that
+    /// the time is outside the window. None where nothing does.
+    fn problem(&self, now_usec: u64) -> Option<(ErrorKind, &'static str)> {
         if self.validity == Validity::Revoked {
-            Some((ValidityProblem::Revoked, "is revoked"))
+            Some((ErrorKind::Revoked, "is revoked"))
         } else if now_usec < self.valid_since_usec {
-            Some((ValidityProblem::NotYetValid, "is not valid yet"))
+            Some((ErrorKind::NotYetValid, "is not valid yet"))
         } else if self.valid_until_usec.is_some_and(|until| now_usec >= until) {
-            Some((ValidityProblem::Expired, "has expired"))
+            Some((ErrorKind::Expired, "has expired"))
         } else {
             None
         }
@@ -311,7 +311,7 @@ impl ValidityWindow {
     /// that it is not revoked and that the time is inside the window.
     fn check(&self, now_usec: u64, subject: impl fmt::Display) -> Result<(), Error> {
         match self.problem(now_usec) {
-            Some((reason, said)) => Err(Error::new(ErrorKind::NotValid(reason), format!("{} {}", subject, said))),
+            Some((kind, said)) => Err(Error::new(kind, format!("{} {}", subject, said))),
             None => Ok(()),
         }
     }
@@ -401,12 +401,12 @@ impl InheritedWindow {
                 None => Validity::Good,
             },
         };
-        let Some((reason, said)) = window.problem(now_usec) else {
+        let Some((kind, said)) = window.problem(now_usec) else {
             return Ok(());
         };
-        let of = match reason {
-            ValidityProblem::Revoked => self.revoked_by.unwrap_or(0),
-            ValidityProblem::NotYetValid => self.valid_since_of,
+        let of = match kind {
+            ErrorKind::Revoked => self.revoked_by.unwrap_or(0),
+            ErrorKind::NotYetValid => self.valid_since_of,
             _ => self.valid_until_of,
         };
         let message = match name.get(..usize::from(of)).filter(|_| of > 0) {
@@ -418,7 +418,7 @@ impl InheritedWindow {
             ),
             None => format!("'{}' is in the manifest, which {}", name.escape_debug(), said),
         };
-        Err(Error::new(ErrorKind::NotValid(reason), message))
+        Err(Error::new(kind, message))
     }
 }
 
@@ -3557,10 +3557,10 @@ mod tests {
         assert_eq!(kind(&object, u64::MAX), Ok(()));
         object.validity_window.valid_since_usec = 10;
         object.validity_window.valid_until_usec = Some(20);
-        assert_eq!(kind(&object, 9), Err(ErrorKind::NotValid(ValidityProblem::NotYetValid)));
+        assert_eq!(kind(&object, 9), Err(ErrorKind::NotYetValid));
         assert_eq!(kind(&object, 10), Ok(()));
         assert_eq!(kind(&object, 19), Ok(()));
-        assert_eq!(kind(&object, 20), Err(ErrorKind::NotValid(ValidityProblem::Expired)));
+        assert_eq!(kind(&object, 20), Err(ErrorKind::Expired));
         let e = object.check_validity(20).unwrap_err();
         assert_eq!((e.name(), e.to_string().as_str()), (Some("d/x"), "'d/x' has expired"));
         assert_eq!(
@@ -3570,7 +3570,7 @@ mod tests {
         // Revoked whatever the time is.
         object.validity_window.validity = Validity::Revoked;
         for now in [9, 15, 20] {
-            assert_eq!(kind(&object, now), Err(ErrorKind::NotValid(ValidityProblem::Revoked)));
+            assert_eq!(kind(&object, now), Err(ErrorKind::Revoked));
         }
         assert_eq!(object.check_validity(15).unwrap_err().to_string(), "'d/x' is revoked");
         // The root file object speaks for the manifest, which has no name.
@@ -3578,7 +3578,7 @@ mod tests {
         assert_eq!(root.check_validity(u64::MAX).map_err(|e| e.kind()), Ok(()));
         root.validity_window.valid_until_usec = Some(1);
         let e = root.check_validity(1).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::NotValid(ValidityProblem::Expired));
+        assert_eq!(e.kind(), ErrorKind::Expired);
         assert_eq!((e.name(), e.to_string().as_str()), (None, "the manifest has expired"));
         root.validity_window.validity = Validity::Revoked;
         assert_eq!(

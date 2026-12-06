@@ -32,7 +32,9 @@ pub enum ManifestProblem {
     /// A record does not start with the record separator.
     NoRecordSeparator,
     /// A record is larger than [`MAX_RECORD_SIZE`], its record separator
-    /// counted.
+    /// counted. An error is never [`ErrorKind::Manifest`] of it, but
+    /// [`ErrorKind::TooLarge`]: this is the rule the C API names for that
+    /// kind.
     RecordTooLarge,
     /// The manifest holds no object at all.
     NoObjects,
@@ -166,22 +168,18 @@ impl ManifestProblem {
     }
 }
 
-/// Why a file object must not be used now.
+/// What kind of error an [`Error`] is. The C API has the same kinds, one
+/// for one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum ValidityProblem {
-    /// Its `validity` is `revoked`.
-    Revoked,
-    /// The time is before its `validSinceUSec`.
-    NotYetValid,
-    /// The time is not before its `validUntilUSec`.
-    Expired,
-}
-
-/// How the files being added to a manifest cannot be described as asked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum TreeProblem {
+pub enum ErrorKind {
+    /// Reading or writing failed. [`Error::io_error`] is the error of the
+    /// system call that failed, where one did.
+    Io,
+    /// The name of a new manifest file is taken, see
+    /// [`ManifestOptions::create_at`](crate::ManifestOptions::create_at).
+    /// [`Error::io_error`] is the error of EEXIST.
+    Exists,
     /// The same name was added twice, for two different files that are not
     /// both directories.
     Duplicate,
@@ -208,10 +206,14 @@ pub enum TreeProblem {
     /// [`Error::feature`] gives the feature. Without a feature, the kernel
     /// is too old to tell mount points apart: statx() reports no mount ID.
     FeatureUnavailable,
-    /// A feature of a partition, such as [`Features::GPT_LABEL`], was asked
-    /// for. It does not apply to a tree of files. [`Error::feature`] gives
-    /// the feature.
-    FeatureNotForTrees,
+    /// A call does not apply to the object it was made on, such as a
+    /// target for a file object that is no symbolic link, or it was given
+    /// what it does not take: the name of a new manifest file that names no
+    /// file below its directory, or options with a feature of partitions,
+    /// such as [`Features::GPT_LABEL`], which does not apply to a tree of
+    /// files and which [`Error::feature`] gives. The C API fails such a call
+    /// with -EINVAL, as an invalid argument.
+    InvalidArgument,
     /// A directory is its own ancestor: a mount point below it shows it
     /// again. That can only happen when the walk crosses mount points.
     /// [`Error::name`] gives the directory below.
@@ -222,43 +224,27 @@ pub enum TreeProblem {
     /// directory has none of those fields and would claim that they are
     /// cleared. [`Error::name`] gives the directory.
     MissingParent,
-}
-
-impl TreeProblem {
-    /// The name of the problem, such as `hardlinkMismatch`, for a caller
-    /// that passes it on, in the errors of an interface for example. The
-    /// names are stable.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            TreeProblem::Duplicate => "duplicate",
-            TreeProblem::Changed => "changed",
-            TreeProblem::HardlinkMismatch => "hardlinkMismatch",
-            TreeProblem::UnwritableName => "unwritableName",
-            TreeProblem::NotDirectory => "notDirectory",
-            TreeProblem::FeatureUnavailable => "featureUnavailable",
-            TreeProblem::FeatureNotForTrees => "featureNotForTrees",
-            TreeProblem::Loop => "loop",
-            TreeProblem::MissingParent => "missingParent",
-        }
-    }
-}
-
-/// What kind of error an [`Error`] is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum ErrorKind {
-    /// The manifest is malformed.
+    /// A record is larger than [`MAX_RECORD_SIZE`], its record separator
+    /// counted: one that a reader reads, or the one that a writer would
+    /// write for an object, such as one with more than 4 MiB of extended
+    /// attributes.
+    TooLarge,
+    /// The object takes nothing more: a [`Writer`](crate::Writer) whose
+    /// write or tee failed, and a [`Reader`](crate::Reader) that is fed
+    /// after an error ended the reading.
+    Ended,
+    /// The manifest is malformed, or a file object is not one a manifest can
+    /// hold.
     Manifest(ManifestProblem),
-    /// A file object is revoked or outside its validity window.
-    NotValid(ValidityProblem),
-    /// The files being added to a manifest cannot be described as asked.
-    Tree(TreeProblem),
-    /// Reading or writing failed.
-    Io,
-    /// A call does not apply to the object it was made on, such as a
-    /// target for a file object that is no symbolic link. The C API fails
-    /// such a call with -EINVAL, as an invalid argument.
-    InvalidArgument,
+    /// A file object or a manifest is revoked: its `validity` is `revoked`,
+    /// or that of a directory it is in.
+    Revoked,
+    /// The time is before the `validSinceUSec` of a file object or a
+    /// manifest.
+    NotYetValid,
+    /// The time is not before the `validUntilUSec` of a file object or a
+    /// manifest.
+    Expired,
     /// The tee of the caller failed, which took the signed part of a
     /// manifest from a reader or a writer, see
     /// [`Reader::open_with_tee`](crate::Reader::open_with_tee).
@@ -569,13 +555,13 @@ impl Error {
 
     /// The I/O error `error`, which `about` says what it was about, as an
     /// I/O error of its kind for code that hands I/O errors on. Where it
-    /// becomes an error of this crate, it is one of the kind Io that says
-    /// both, "about: error", and whose cause is `error`, so that the errno
-    /// of the system call stays.
-    pub(crate) fn io_about(about: String, error: io::Error) -> io::Error {
-        let kind = error.kind();
+    /// becomes an error of this crate, it is one of the kind `kind` that
+    /// says both, "about: error", and whose cause is `error`, so that the
+    /// errno of the system call stays: [`ErrorKind::Io`], or
+    /// [`ErrorKind::Exists`] for EEXIST where a file gets a name.
+    pub(crate) fn io_about(kind: ErrorKind, about: String, error: io::Error) -> io::Error {
         let message = format!("{}: {}", about, error);
-        io::Error::new(kind, IoAbout(Error::new(ErrorKind::Io, message).caused_by(error)))
+        io::Error::new(error.kind(), IoAbout(Error::new(kind, message).caused_by(error)))
     }
 
     /// The error `error` of the tee that takes the signed part of a
@@ -662,8 +648,8 @@ impl Error {
     /// A record larger than [`MAX_RECORD_SIZE`], its record separator
     /// counted.
     pub(crate) fn record_too_large() -> Error {
-        Error::manifest(
-            ManifestProblem::RecordTooLarge,
+        Error::new(
+            ErrorKind::TooLarge,
             format!("manifest record exceeds {} bytes", MAX_RECORD_SIZE),
         )
     }
@@ -733,27 +719,27 @@ impl Error {
     /// it. The name can be the very thing that is wrong.
     ///
     /// For the files being added to a manifest, it is the name of the file
-    /// in the manifest, and for [`TreeProblem::UnwritableName`] the name of
+    /// in the manifest, and for [`ErrorKind::UnwritableName`] the name of
     /// the directory the file is in.
     pub fn name(&self) -> Option<&str> {
         self.0.name.as_deref()
     }
 
-    /// The other name of the file, for [`TreeProblem::HardlinkMismatch`]:
+    /// The other name of the file, for [`ErrorKind::HardlinkMismatch`]:
     /// the name of the same inode that [`Error::name`] was compared with.
     pub fn hardlink_name(&self) -> Option<&str> {
         self.0.hardlink_name.as_deref()
     }
 
     /// The name of the file as its directory has it, for
-    /// [`TreeProblem::UnwritableName`]: one component, which need not be
+    /// [`ErrorKind::UnwritableName`]: one component, which need not be
     /// UTF-8.
     pub fn raw_name(&self) -> Option<&OsStr> {
         self.0.raw_name.as_deref()
     }
 
     /// Which rule of a name the name breaks: for
-    /// [`TreeProblem::UnwritableName`] the name [`Error::raw_name`] gives,
+    /// [`ErrorKind::UnwritableName`] the name [`Error::raw_name`] gives,
     /// for [`ManifestProblem::InvalidName`] the name of the record, and for
     /// [`ManifestProblem::InvalidContents`] in [`Field::File`] the file a
     /// contents object refers to.
@@ -767,9 +753,9 @@ impl Error {
     }
 
     /// The feature the error is about, for
-    /// [`TreeProblem::FeatureUnavailable`] and
-    /// [`TreeProblem::FeatureNotForTrees`]: a single one, such as
-    /// [`Features::MTIME`].
+    /// [`ErrorKind::FeatureUnavailable`] and for
+    /// [`ErrorKind::InvalidArgument`] of options with a feature of
+    /// partitions: a single one, such as [`Features::MTIME`].
     pub fn feature(&self) -> Option<Features> {
         self.0.feature
     }
@@ -787,8 +773,8 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match (&self.0.kind, &self.0.cause) {
             // An I/O error shows as its cause, but for one that says what
-            // it was about, such as one of a Writer after a write that
-            // failed, one of a file of a tree or one of Error::io_about().
+            // it was about, such as one of a file of a tree or one of
+            // Error::io_about().
             (ErrorKind::Io, Some(Cause::Io(e))) if self.0.message.is_empty() => e.fmt(f),
             _ => f.write_str(&self.0.message),
         }
@@ -817,8 +803,8 @@ impl From<io::Error> for Error {
     }
 }
 
-/// An error of the kind Io that says what it was about, which an I/O error
-/// carries on its way up, see [`Error::io_about`].
+/// An error of the kind Io or Exists that says what it was about, which an
+/// I/O error carries on its way up, see [`Error::io_about`].
 #[derive(Debug)]
 struct IoAbout(Error);
 
@@ -835,12 +821,13 @@ impl std::error::Error for IoAbout {
 }
 
 impl From<Error> for io::Error {
-    /// An I/O error comes back as it went in. Any other error becomes
-    /// the payload of an I/O error of the kind `InvalidData`.
+    /// An I/O error comes back as it went in, and so does the one of a
+    /// name that is taken. Any other error becomes the payload of an I/O
+    /// error of the kind `InvalidData`.
     fn from(error: Error) -> io::Error {
         match *error.0 {
             Inner {
-                kind: ErrorKind::Io,
+                kind: ErrorKind::Io | ErrorKind::Exists,
                 cause: Some(Cause::Io(e)),
                 ..
             } => e,
@@ -866,6 +853,11 @@ mod tests {
             (None, None, None, None, None)
         );
         assert_eq!(io::Error::from(e).raw_os_error(), Some(libc::ENOSPC));
+        // So does the one of a name that is taken.
+        let eexist = io::Error::from_raw_os_error(libc::EEXIST);
+        let e = Error::from(Error::io_about(ErrorKind::Exists, "the file 'm'".to_string(), eexist));
+        assert_eq!(e.kind(), ErrorKind::Exists);
+        assert_eq!(io::Error::from(e).raw_os_error(), Some(libc::EEXIST));
         // Any other error is carried by an I/O error.
         let e = Error::manifest(ManifestProblem::NoTrailer, "incomplete".to_string());
         let io = io::Error::from(e);
@@ -882,7 +874,7 @@ mod tests {
     #[test]
     fn io_errors_that_say_what_they_were_about() {
         let enoent = || io::Error::from_raw_os_error(libc::ENOENT);
-        let io = Error::io_about("the directory".to_string(), enoent());
+        let io = Error::io_about(ErrorKind::Io, "the directory".to_string(), enoent());
         assert_eq!(io.kind(), io::ErrorKind::NotFound);
         let e = Error::from(io);
         assert_eq!(e.kind(), ErrorKind::Io);
@@ -1007,71 +999,5 @@ mod tests {
         let names: std::collections::HashSet<&str> =
             ManifestProblem::ALL.iter().map(|problem| problem.as_str()).collect();
         assert_eq!(names.len(), ManifestProblem::ALL.len());
-    }
-
-    /// Every problem of the files being added, in the order of the
-    /// variants.
-    const TREE_PROBLEMS: [TreeProblem; 9] = [
-        TreeProblem::Duplicate,
-        TreeProblem::Changed,
-        TreeProblem::HardlinkMismatch,
-        TreeProblem::UnwritableName,
-        TreeProblem::NotDirectory,
-        TreeProblem::FeatureUnavailable,
-        TreeProblem::FeatureNotForTrees,
-        TreeProblem::Loop,
-        TreeProblem::MissingParent,
-    ];
-
-    /// Where `problem` is in [`TREE_PROBLEMS`]. As a constant it does not
-    /// build for a problem that the list lacks.
-    const fn position_in_tree_problems(problem: TreeProblem) -> usize {
-        let mut position = 0;
-        while position < TREE_PROBLEMS.len() {
-            if TREE_PROBLEMS[position] as usize == problem as usize {
-                return position;
-            }
-            position += 1;
-        }
-        panic!("TREE_PROBLEMS lacks a problem");
-    }
-
-    /// TREE_PROBLEMS holds every problem once, in the order of the variants,
-    /// and each has its stable name, which no other one has. The match names
-    /// every problem, so a problem added to the enum does not build without
-    /// an arm here, and its arm, a constant, does not build until the list
-    /// has the problem.
-    #[test]
-    fn all_tree_problems() {
-        let position = |problem: TreeProblem| match problem {
-            TreeProblem::Duplicate => const { position_in_tree_problems(TreeProblem::Duplicate) },
-            TreeProblem::Changed => const { position_in_tree_problems(TreeProblem::Changed) },
-            TreeProblem::HardlinkMismatch => const { position_in_tree_problems(TreeProblem::HardlinkMismatch) },
-            TreeProblem::UnwritableName => const { position_in_tree_problems(TreeProblem::UnwritableName) },
-            TreeProblem::NotDirectory => const { position_in_tree_problems(TreeProblem::NotDirectory) },
-            TreeProblem::FeatureUnavailable => const { position_in_tree_problems(TreeProblem::FeatureUnavailable) },
-            TreeProblem::FeatureNotForTrees => const { position_in_tree_problems(TreeProblem::FeatureNotForTrees) },
-            TreeProblem::Loop => const { position_in_tree_problems(TreeProblem::Loop) },
-            TreeProblem::MissingParent => const { position_in_tree_problems(TreeProblem::MissingParent) },
-        };
-        for (i, &problem) in TREE_PROBLEMS.iter().enumerate() {
-            assert_eq!((position(problem), problem as usize), (i, i), "{:?}", problem);
-        }
-        assert_eq!(
-            TREE_PROBLEMS.map(TreeProblem::as_str),
-            [
-                "duplicate",
-                "changed",
-                "hardlinkMismatch",
-                "unwritableName",
-                "notDirectory",
-                "featureUnavailable",
-                "featureNotForTrees",
-                "loop",
-                "missingParent",
-            ]
-        );
-        let names: std::collections::HashSet<&str> = TREE_PROBLEMS.iter().map(|problem| problem.as_str()).collect();
-        assert_eq!(names.len(), TREE_PROBLEMS.len());
     }
 }

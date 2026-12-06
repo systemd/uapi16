@@ -4,8 +4,6 @@
 
 use std::io::{self, Write};
 
-use rustix::io::Errno;
-
 use crate::encoder::Encoder;
 use crate::error::{Error, ErrorKind};
 use crate::object::{FileObject, RootObject, SignatureObject};
@@ -21,9 +19,6 @@ struct FailedWrite {
 }
 
 impl FailedWrite {
-    /// The errno of the error that every call after the write fails with.
-    const ERRNO: Errno = Errno::STALE;
-
     /// The write of the record with the number `record_number`, which
     /// failed with `error`.
     fn new(record_number: Option<u64>, error: &io::Error) -> FailedWrite {
@@ -48,13 +43,11 @@ impl FailedWrite {
         FailedWrite { record_number, message }
     }
 
-    /// The error of a call that comes after the write: an I/O error of
-    /// [`FailedWrite::ERRNO`] about the record of the write, which says
-    /// what the write failed with.
+    /// The error of a call that comes after the write: one of the kind
+    /// Ended about the record of the write, which says what the write
+    /// failed with.
     fn error(&self) -> Error {
-        Error::new(ErrorKind::Io, self.message.clone())
-            .caused_by(io::Error::from(FailedWrite::ERRNO))
-            .in_record(self.record_number)
+        Error::new(ErrorKind::Ended, self.message.clone()).in_record(self.record_number)
     }
 }
 
@@ -88,7 +81,7 @@ impl FailedWrite {
 /// has more than [`MAX_CONTENTS`] contents objects. An object the writer
 /// refuses is not written, and the writer goes on as if it had not been
 /// given it. A write that fails ends the writer: every later call fails
-/// with an [`ErrorKind::Io`] error that names the write that failed. So
+/// with an [`ErrorKind::Ended`] error that names the write that failed. So
 /// does a tee that fails, see [`Writer::begin_with_tee`].
 ///
 /// A new root file object, [`RootObject::default`], records the default
@@ -242,7 +235,7 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// record went out all the same, and the tee missed it. The call that
     /// handed it the record fails with an error of the kind
     /// [`ErrorKind::Callback`], every later call with one of the kind
-    /// [`ErrorKind::Io`] that says so. A tee that fails here fails this
+    /// [`ErrorKind::Ended`] that says so. A tee that fails here fails this
     /// call: the root went out, and there is no writer.
     ///
     /// A digest that the tee computes is finished through
@@ -316,11 +309,14 @@ impl<W: Write, T: Write> Writer<W, T> {
         &mut self.tee
     }
 
-    /// Whether a write that failed ended the writer, or the tee that failed
-    /// to take what it wrote.
-    #[cfg(feature = "capi")]
-    pub(crate) fn has_failed(&self) -> bool {
-        self.failed.is_some()
+    /// Fails where a write that failed ended the writer, or the tee that
+    /// failed to take what it wrote, with the error every call fails with
+    /// then. The C API asks it before it looks at the object of a call.
+    pub(crate) fn check_ended(&self) -> Result<(), Error> {
+        match &self.failed {
+            Some(failed) => Err(failed.error()),
+            None => Ok(()),
+        }
     }
 
     /// The number of the record that is written next, counting from 0 for
@@ -356,9 +352,7 @@ impl<W: Write, T: Write> Writer<W, T> {
         encode: impl FnOnce(&mut Encoder) -> Result<(), Error>,
         signed: bool,
     ) -> Result<(), Error> {
-        if let Some(failed) = &self.failed {
-            return Err(failed.error());
-        }
+        self.check_ended()?;
         let record_number = self.encoder.next_record_number;
         encode(&mut self.encoder)?;
         self.write_out(record_number, signed)
@@ -426,7 +420,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             (e.kind(), e.record_number(), e.name()),
-            (ErrorKind::Manifest(ManifestProblem::RecordTooLarge), Some(1), Some("a"))
+            (ErrorKind::TooLarge, Some(1), Some("a"))
         );
         assert_eq!(
             e.to_string(),
@@ -439,7 +433,7 @@ mod tests {
         let mut large = padded("d", MAX_RECORD_SIZE);
         large.set_inode_type(InodeType::Directory);
         let e = writer.write_file(&large).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::RecordTooLarge));
+        assert_eq!(e.kind(), ErrorKind::TooLarge);
         let e = writer.write_file(&FileObject::new(name("d/x"))).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::Misplaced));
         // The largest one, which a reader takes.
@@ -450,10 +444,7 @@ mod tests {
         let mut signature = SignatureObject::new("pkcs7");
         signature.data = Some(vec![0; MAX_RECORD_SIZE]);
         let e = writer.write_signature(&signature).unwrap_err();
-        assert_eq!(
-            (e.kind(), e.record_number()),
-            (ErrorKind::Manifest(ManifestProblem::RecordTooLarge), Some(2))
-        );
+        assert_eq!((e.kind(), e.record_number()), (ErrorKind::TooLarge, Some(2)));
         let bytes = writer.finish().unwrap();
         let m = read_whole(&bytes).unwrap();
         assert_eq!(m.objects.len(), 1);
@@ -465,10 +456,7 @@ mod tests {
         root.inode
             .set_user_xattrs(padded("a", MAX_RECORD_SIZE).inode().user_xattr_map().cloned());
         let e = Writer::begin(Vec::new(), &root).unwrap_err();
-        assert_eq!(
-            (e.kind(), e.record_number()),
-            (ErrorKind::Manifest(ManifestProblem::RecordTooLarge), Some(0))
-        );
+        assert_eq!((e.kind(), e.record_number()), (ErrorKind::TooLarge, Some(0)));
     }
 
     /// What was written so far is there to be signed: the signature
@@ -608,8 +596,8 @@ mod tests {
         assert_eq!((e.kind(), e.record_number()), (ErrorKind::Io, None));
         let first = io::Error::from(io::ErrorKind::Other);
         let ended = (
-            ErrorKind::Io,
-            Some(libc::ESTALE),
+            ErrorKind::Ended,
+            None,
             None,
             format!("the write of a record failed earlier: {}", first),
         );
@@ -642,8 +630,8 @@ mod tests {
                 writer.finish().map(drop).unwrap_err(),
             ];
             for e in later {
-                assert_eq!((e.kind(), e.record_number()), (ErrorKind::Io, Some(1)));
-                assert_eq!(e.io_error().and_then(io::Error::raw_os_error), Some(libc::ESTALE));
+                assert_eq!((e.kind(), e.record_number()), (ErrorKind::Ended, Some(1)));
+                assert!(e.io_error().is_none());
                 assert!(e
                     .to_string()
                     .starts_with("record 1 went out, and handing it over failed earlier: "));
@@ -717,12 +705,12 @@ mod tests {
 
     /// Makes every later call on `writer`, whose write of the record
     /// `record_number` failed with `first`: write_file() with `again`,
-    /// write_signature() and finish(). Each fails with an I/O error of ESTALE
-    /// about that record, which says what the write failed with.
+    /// write_signature() and finish(). Each fails with an error of the kind
+    /// Ended about that record, which says what the write failed with.
     fn later_calls_fail<W: Write>(mut writer: Writer<W>, again: &FileObject, record_number: u64, first: &io::Error) {
         let ended = (
-            ErrorKind::Io,
-            Some(libc::ESTALE),
+            ErrorKind::Ended,
+            None,
             Some(record_number),
             format!("the write of record {} failed earlier: {}", record_number, first),
         );

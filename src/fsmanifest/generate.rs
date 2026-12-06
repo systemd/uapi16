@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use lexopt::prelude::*;
-use uapi16::{AddFlags, Features, ManifestOptions, ManifestReport};
+use uapi16::{AddFlags, ErrorKind, Features, ManifestOptions, ManifestReport};
 
 use crate::command::Command;
 use crate::failure::Failure;
@@ -251,16 +251,15 @@ none for no features.
             Output::File(path) => {
                 let (dir, name) = Output::place(path)?;
                 let dir = Generate::open_dir(dir)?;
-                // The file is on disk before it gets its name. A name that
-                // is taken is the only thing that fails with EEXIST, when
-                // the writer is made or when the file gets its name.
+                // The file is on disk before it gets its name. Its name can
+                // be taken when the writer is made or when the file gets it.
                 options
                     .sync(true)
                     .create_at(&dir, name)
                     .and_then(|writer| writer.add_tree(&top, self.flags)?.finish())
                     .map(|(_, report)| report)
-                    .map_err(|error| match error.io_error() {
-                        Some(taken) if taken.kind() == io::ErrorKind::AlreadyExists => Failure::Exists(path.clone()),
+                    .map_err(|error| match error.kind() {
+                        ErrorKind::Exists => Failure::Exists(path.clone()),
                         _ => Failure::Generate(error),
                     })?
             }

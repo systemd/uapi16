@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use rustix::fs::FileType;
 
-use crate::error::{Error, ErrorKind, TreeProblem};
+use crate::error::{Error, ErrorKind};
 use crate::{Features, Mode, Name, Sha256};
 
 /// The mount a file was reached through, as statx() tells it.
@@ -369,7 +369,7 @@ impl Failure {
             }
             Failure::NoMountId => {
                 let message = "the kernel is too old: statx() reports no mount ID, uapi16 needs Linux 5.10 or newer";
-                return Error::new(ErrorKind::Tree(TreeProblem::FeatureUnavailable), message.into());
+                return Error::new(ErrorKind::FeatureUnavailable, message.into());
             }
             Failure::Changed => format!("{}: changed while it was read", TreeSubject(name)),
             Failure::WrongSize => format!("{}: its data does not end at its size", TreeSubject(name)),
@@ -380,13 +380,13 @@ impl Failure {
                     feature.names().next().unwrap_or_default(),
                     why
                 );
-                return Error::new(ErrorKind::Tree(TreeProblem::FeatureUnavailable), message)
+                return Error::new(ErrorKind::FeatureUnavailable, message)
                     .named(name.as_str())
                     .about_feature(feature);
             }
             Failure::TooLarge => return Error::record_too_large().named(name.as_str()),
         };
-        Error::new(ErrorKind::Tree(TreeProblem::Changed), message).named(name.as_str())
+        Error::new(ErrorKind::Changed, message).named(name.as_str())
     }
 }
 
@@ -573,16 +573,13 @@ mod tests {
     fn errors() {
         let name = Name::new("a/\"b\"").unwrap();
         let e = Failure::Changed.into_error(name);
-        assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::Changed));
+        assert_eq!(e.kind(), ErrorKind::Changed);
         assert_eq!(e.name(), Some(name.as_str()));
         assert_eq!(e.to_string(), r#"a/\"b\": changed while it was read"#);
         let e = Failure::Changed.into_error(Name::ROOT);
         assert_eq!(e.to_string(), "the root of the tree: changed while it was read");
         let e = Failure::WrongSize.into_error(name);
-        assert_eq!(
-            (e.kind(), e.name()),
-            (ErrorKind::Tree(TreeProblem::Changed), Some(name.as_str()))
-        );
+        assert_eq!((e.kind(), e.name()), (ErrorKind::Changed, Some(name.as_str())));
         assert_eq!(e.to_string(), r#"a/\"b\": its data does not end at its size"#);
         let e = Failure::Io(io::Error::from_raw_os_error(libc::EACCES)).into_error(name);
         assert_eq!(e.kind(), ErrorKind::Io);
@@ -594,7 +591,7 @@ mod tests {
         let e = Failure::Io(io::Error::from_raw_os_error(libc::EIO)).into_error(Name::ROOT);
         assert_eq!(e.to_string(), format!("the root of the tree: {}", failed));
         let e = Failure::NoMountId.into_error(name);
-        assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureUnavailable));
+        assert_eq!(e.kind(), ErrorKind::FeatureUnavailable);
         assert_eq!((e.name(), e.feature(), e.io_error().is_none()), (None, None, true));
         assert_eq!(
             e.to_string(),

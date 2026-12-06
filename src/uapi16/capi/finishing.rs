@@ -12,8 +12,9 @@ pub(super) enum Finishing<W, T> {
     Open(W),
     /// What the finish came to, which a finish that comes again returns.
     Finished(Result<T, uapi16_error>),
-    /// Neither: a write that failed ended a writer of records before a
-    /// finish.
+    /// Neither: a call that takes it out failed and did not put it back,
+    /// as a walk of a manifest writer that failed, or it is out for such a
+    /// call right now.
     Ended,
 }
 

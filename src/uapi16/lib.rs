@@ -183,7 +183,7 @@ mod writer;
 
 pub use decoder::Object;
 pub use digest::{InvalidDigest, Sha256, Sha256Context};
-pub use error::{Error, ErrorKind, Field, ManifestProblem, TreeProblem, ValidityProblem};
+pub use error::{Error, ErrorKind, Field, ManifestProblem};
 pub use features::{Features, Order, UnknownFeature};
 pub use manifest::{
     AddTreeError, ManifestOptions, ManifestReport, ManifestWriter, NoTree, SignedManifestWriter, WithTree,

@@ -35,6 +35,7 @@
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString};
+use std::fmt;
 use std::fs::File;
 use std::hash::BuildHasher;
 use std::io;
@@ -54,7 +55,7 @@ use rustix::io::{retry_on_intr, Errno};
 use rustix::mount::OpenTreeFlags;
 
 use crate::digest::Sha256Context;
-use crate::error::Error;
+use crate::error::{Error, ErrorKind};
 use crate::ioctl;
 pub(crate) use crate::ioctl::{DosAttributes, FsLabel, FsUuid};
 pub(crate) use crate::nss::UserDatabase;
@@ -1338,6 +1339,21 @@ impl<E: Into<io::Error>> From<E> for Unnamed {
     }
 }
 
+/// The I/O error of a temporary name of a new file, see [`TemporaryName`],
+/// which [`NewFile::about`] tells apart from one of the name the file is to
+/// get: EEXIST there is running out of names that nothing has, and not the
+/// name of the manifest that something has already.
+#[derive(Debug)]
+struct TemporaryNameError(io::Error);
+
+impl fmt::Display for TemporaryNameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for TemporaryNameError {}
+
 /// A file a manifest is written to, which gets its name in a directory once
 /// the manifest is complete. Until then it has no name. Where the file
 /// system cannot make a file without one, it has a name nobody can guess,
@@ -1501,9 +1517,26 @@ impl NewFile {
         NewFile::create(dir.as_fd(), lent, name, sync).map_err(|e| NewFile::about(name, e))
     }
 
-    /// The I/O error `error` of the new file `name`, which says so.
+    /// The I/O error `error` of the new file `name`, which says so. EEXIST
+    /// is the name that something has already, which is an error of the
+    /// kind Exists where it becomes one of this crate: where the name is
+    /// looked at before the file is made, and where the file gets it. One
+    /// of a temporary name is no such name, see
+    /// [`NewFile::of_temporary_name`], and stays an error of the kind Io.
     fn about(name: &Path, error: io::Error) -> io::Error {
-        Error::io_about(format!("the manifest file '{}'", name.display()), error)
+        let (kind, error) = match error.downcast::<TemporaryNameError>() {
+            Ok(TemporaryNameError(error)) => (ErrorKind::Io, error),
+            Err(error) if Errno::from_io_error(&error) == Some(Errno::EXIST) => (ErrorKind::Exists, error),
+            Err(error) => (ErrorKind::Io, error),
+        };
+        Error::io_about(kind, format!("the manifest file '{}'", name.display()), error)
+    }
+
+    /// The I/O error `error` of a temporary name of the file, see
+    /// [`TemporaryName`], as one that [`NewFile::about`] tells apart from
+    /// one of the name of the file.
+    fn of_temporary_name(error: io::Error) -> io::Error {
+        io::Error::new(error.kind(), TemporaryNameError(error))
     }
 
     /// What [`NewFile::create_at`] does, for the name `path`. `itself` gives
@@ -1551,7 +1584,8 @@ impl NewFile {
                     NewFile::NAME_PREFIX,
                     NewFile::NAMED_FLAGS,
                     NewFile::MODE,
-                )?;
+                )
+                .map_err(NewFile::of_temporary_name)?;
                 (file, Some(temporary))
             }
             Err(e) => return Err(e.into()),
@@ -1750,7 +1784,8 @@ impl NewFile {
     /// still has it next to its own.
     fn link_through(&self, path: &str) -> Result<Option<TemporaryName>, Unnamed> {
         let directory = self.directory.as_fd();
-        let temporary = TemporaryName::link(directory, NewFile::NAME_PREFIX, path)?;
+        let temporary =
+            TemporaryName::link(directory, NewFile::NAME_PREFIX, path).map_err(NewFile::of_temporary_name)?;
         let renamed = match self.names_file(temporary.as_c_str()) {
             Ok(true) => self.rename(&temporary),
             Ok(false) => Err(FdLink::elsewhere().into()),
@@ -3217,7 +3252,9 @@ mod tests {
     /// taken is emptied. What the first half of the link came to decides
     /// that: a file that got no name is emptied, and one of which nobody
     /// can tell whether it has its name keeps what it holds. Both lose
-    /// their temporary name.
+    /// their temporary name. A name that is taken is an error of the kind
+    /// Exists, and a temporary name that is out of names one of the kind
+    /// Io, though both are EEXIST.
     #[test]
     fn new_files_with_names() {
         let tmp = TempDir::new("sys-new-named");
@@ -3273,21 +3310,38 @@ mod tests {
         assert_eq!(names_in(dir), ["m"]);
         let (mut file, taken) = new(c"m");
         file.write_all(b"taken").unwrap();
-        assert_eq!(new_file_errno(taken.link().unwrap_err()), Some(libc::EEXIST));
+        let e = Error::from(taken.link().unwrap_err());
+        assert_eq!(e.kind(), ErrorKind::Exists);
+        assert_eq!(e.io_error().and_then(io::Error::raw_os_error), Some(libc::EEXIST));
         assert_eq!(file.metadata().unwrap().len(), 0);
         assert_eq!(names_in(dir), ["m"]);
         assert_eq!(fs::read(dir.join("m")).unwrap(), b"manifest");
         // A file of which nobody can tell whether it has its name keeps
         // what it holds, and one that got none is emptied. Both lose their
-        // temporary name with the drop.
-        for (unnamed, held) in [
-            (Unnamed::Unknown(Errno::EXIST.into()), b"untold".len() as u64),
-            (Unnamed::Failed(Errno::EXIST.into()), 0),
+        // temporary name with the drop. EEXIST is a name that something has,
+        // but where a temporary name ran out of names that nothing has.
+        for (unnamed, held, kind) in [
+            (
+                Unnamed::Unknown(Errno::EXIST.into()),
+                b"untold".len() as u64,
+                ErrorKind::Exists,
+            ),
+            (Unnamed::Failed(Errno::EXIST.into()), 0, ErrorKind::Exists),
+            (
+                Unnamed::Failed(NewFile::of_temporary_name(Errno::EXIST.into())),
+                0,
+                ErrorKind::Io,
+            ),
         ] {
             let (mut file, untold) = new(c"untold");
             file.write_all(b"untold").unwrap();
-            let e = untold.linked(Err(unnamed)).unwrap_err();
-            assert_eq!(new_file_errno(e), Some(libc::EEXIST));
+            let e = Error::from(untold.linked(Err(unnamed)).unwrap_err());
+            assert_eq!(e.kind(), kind);
+            assert_eq!(e.io_error().and_then(io::Error::raw_os_error), Some(libc::EEXIST));
+            assert_eq!(
+                e.to_string(),
+                format!("the manifest file 'untold': {}", io::Error::from(Errno::EXIST))
+            );
             assert_eq!(file.metadata().unwrap().len(), held);
             assert_eq!(names_in(dir), ["m"]);
         }

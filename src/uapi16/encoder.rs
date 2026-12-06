@@ -1863,7 +1863,7 @@ mod tests {
         let e = write_whole(&m).unwrap_err();
         assert_eq!(
             (e.kind(), e.record_number(), e.name()),
-            (ErrorKind::Manifest(ManifestProblem::RecordTooLarge), Some(1), Some("a"))
+            (ErrorKind::TooLarge, Some(1), Some("a"))
         );
     }
 
@@ -1877,7 +1877,7 @@ mod tests {
         object.inode_mut().add_user_xattr("p", vec![1; MAX_RECORD_SIZE]);
         let mut record = Vec::new();
         let e = Encoder::put_together(&mut record, &object).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::RecordTooLarge));
+        assert_eq!(e.kind(), ErrorKind::TooLarge);
         assert!(record.len() < MAX_RECORD_SIZE, "{}", record.len());
         assert!(record.starts_with(b"\x1e{\"extendedAttributes\":{\"user\":{\"p\":{\"text\":\"\\u0001"));
     }
@@ -1902,7 +1902,7 @@ mod tests {
             r#"{"features":["device","fs-label","gid","hardlink","mode","read-only","sha256","size","symlink","#,
             r#""uid","user-name"],"mediaType":"application/vnd.uapi.16.manifest"}"#
         );
-        let cases: Vec<(String, Give, ManifestProblem)> = vec![
+        let cases: Vec<(String, Give, ErrorKind)> = vec![
             // A record too large, before a string the JSON parser refuses.
             (
                 format!(
@@ -1915,7 +1915,7 @@ mod tests {
                     o.put_contents(vec![ContentsObject::new(literal)]);
                     o.inode_mut().set_user_name(Some(format!("u{}", noncharacter())));
                 },
-                ManifestProblem::RecordTooLarge,
+                ErrorKind::TooLarge,
             ),
             // A string the JSON parser refuses, before any value.
             (
@@ -1924,7 +1924,7 @@ mod tests {
                     o.inode_mut().set_uid(Some(65535));
                     o.inode_mut().set_user_name(Some("u\u{fdd0}".into()));
                 },
-                ManifestProblem::InvalidString,
+                ErrorKind::Manifest(ManifestProblem::InvalidString),
             ),
             // A key the JSON parser finds twice in an object, header fields
             // of the same name, before any value.
@@ -1938,7 +1938,7 @@ mod tests {
                     }]);
                     o.inode_mut().set_uid(Some(65535));
                 },
-                ManifestProblem::DuplicateKey,
+                ErrorKind::Manifest(ManifestProblem::DuplicateKey),
             ),
             // Too many contents objects, before what is wrong with one of
             // them.
@@ -1953,7 +1953,7 @@ mod tests {
                         .collect());
                     o.contents_mut()[0].original_size = Some(5);
                 },
-                ManifestProblem::InvalidContents,
+                ErrorKind::Manifest(ManifestProblem::InvalidContents),
             ),
             // The fields of a contents object against each other, before
             // the value of a field behind it.
@@ -1966,7 +1966,7 @@ mod tests {
                     }]);
                     o.inode_mut().set_uid(Some(65535));
                 },
-                ManifestProblem::InvalidContents,
+                ErrorKind::Manifest(ManifestProblem::InvalidContents),
             ),
             // A literal against its hash, before the value of a field
             // behind it.
@@ -1982,7 +1982,7 @@ mod tests {
                     }]);
                     o.inode_mut().set_uid(Some(65535));
                 },
-                ManifestProblem::Contradiction,
+                ErrorKind::Manifest(ManifestProblem::Contradiction),
             ),
             // A value, before a missing name.
             (
@@ -1991,7 +1991,7 @@ mod tests {
                     o.set_name(NameBuf::default());
                     o.inode_mut().set_uid(Some(65535));
                 },
-                ManifestProblem::FieldOutOfRange,
+                ErrorKind::Manifest(ManifestProblem::FieldOutOfRange),
             ),
             // A value, before a field the inode type does not permit.
             (
@@ -2001,7 +2001,7 @@ mod tests {
                     o.set_size(Some(1));
                     o.inode_mut().set_uid(Some(65535));
                 },
-                ManifestProblem::FieldOutOfRange,
+                ErrorKind::Manifest(ManifestProblem::FieldOutOfRange),
             ),
             // A field the inode type does not permit, before fields that
             // contradict each other.
@@ -2013,7 +2013,7 @@ mod tests {
                     o.inode_mut().set_mode(Some(Mode::new(0o644).unwrap()));
                     o.inode_mut().set_read_only(Some(true));
                 },
-                ManifestProblem::FieldNotPermitted,
+                ErrorKind::Manifest(ManifestProblem::FieldNotPermitted),
             ),
             // Fields that contradict each other, before a field of a
             // feature the manifest does not record.
@@ -2024,7 +2024,7 @@ mod tests {
                     o.inode_mut().set_mode(Some(Mode::new(0o644).unwrap()));
                     o.inode_mut().set_read_only(Some(true));
                 },
-                ManifestProblem::Contradiction,
+                ErrorKind::Manifest(ManifestProblem::Contradiction),
             ),
             // A value, before a field of a feature the manifest does not
             // record.
@@ -2034,18 +2034,13 @@ mod tests {
                     o.inode_mut().set_mtime_nsec(Some(1));
                     o.inode_mut().set_uid(Some(65535));
                 },
-                ManifestProblem::FieldOutOfRange,
+                ErrorKind::Manifest(ManifestProblem::FieldOutOfRange),
             ),
         ];
-        for (record, give, problem) in cases {
+        for (record, give, kind) in cases {
             let label: String = record.chars().take(100).collect();
             let e = read_whole(&sequence(&[root_text, &record, TRAILER])).unwrap_err();
-            assert_eq!(
-                (e.kind(), e.record_number()),
-                (ErrorKind::Manifest(problem), Some(1)),
-                "{}",
-                label
-            );
+            assert_eq!((e.kind(), e.record_number()), (kind, Some(1)), "{}", label);
             let mut object = FileObject::new(name("x"));
             give(&mut object);
             let mut writer = Writer::begin(Vec::new(), &root).unwrap();

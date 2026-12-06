@@ -26,7 +26,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::error::Error;
+use crate::error::{Error, ErrorKind};
 use crate::sys::{OwnFiles, ScratchFile};
 
 /// The scratch space of a manifest that is being built: the directory its
@@ -111,7 +111,8 @@ impl Scratch {
             let file = ScratchFile::create_in(directory.as_fd(), &mut self.own)?;
             Ok((directory, file))
         });
-        let (directory, file) = first.map_err(|e| Error::io_about(Scratch::unusable(named, &path), e))?;
+        let (directory, file) =
+            first.map_err(|e| Error::io_about(ErrorKind::Io, Scratch::unusable(named, &path), e))?;
         self.directory = Some(Arc::new(directory));
         Ok(file)
     }

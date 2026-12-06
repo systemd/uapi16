@@ -15,7 +15,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::encoder::Encoder;
-use crate::error::{Error, ErrorKind, TreeProblem};
+use crate::error::{Error, ErrorKind};
 use crate::listing::{Listing, Totals, Writing};
 use crate::scratch::Scratch;
 use crate::sys::NewFile;
@@ -41,13 +41,13 @@ use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD
 /// [`Features::USER_XATTR`] reads the extended attributes of every file but
 /// symbolic links, which have none. A file whose attributes make its record
 /// larger than [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE) is
-/// [`ManifestProblem::RecordTooLarge`](crate::ManifestProblem::RecordTooLarge),
-/// naming the file: the walk fails where the attributes alone take more than
-/// that, and [`ManifestWriter::finish`] otherwise. [`Features::READ_ONLY`]
-/// takes the read-only attribute of a regular file on FAT, and the access mode
-/// of anything else. The root has no DOS attributes. The label, the UUID and
-/// the volume serial number of the file system are read from the directory
-/// that is the root, and an empty label gives none.
+/// [`ErrorKind::TooLarge`], naming the file: the walk fails where the
+/// attributes alone take more than that, and [`ManifestWriter::finish`]
+/// otherwise. [`Features::READ_ONLY`] takes the read-only attribute of a
+/// regular file on FAT, and the access mode of anything else. The root has no
+/// DOS attributes. The label, the UUID and the volume serial number of the
+/// file system are read from the directory that is the root, and an empty
+/// label gives none.
 ///
 /// No file is opened for its extended attributes. Those of a file that is
 /// open anyway are read from the open file: a directory that is walked
@@ -90,7 +90,7 @@ use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD
 /// root has neither. The features of partitions, such as
 /// [`Features::GPT_LABEL`], don't apply to a tree of files:
 /// [`ManifestOptions::create_at`] and [`ManifestOptions::open`] fail with
-/// [`TreeProblem::FeatureNotForTrees`] for them.
+/// [`ErrorKind::InvalidArgument`] for them, naming the feature.
 ///
 /// Building a manifest needs Linux 5.10 or newer.
 ///
@@ -166,15 +166,16 @@ impl ManifestOptions {
     /// below `dir`. The components on the way are opened one at a time,
     /// each without following a symbolic link, and the file goes into the
     /// directory its last component is in. A symbolic link on the way fails
-    /// with an [`ErrorKind::Io`] error of ELOOP, and an absolute name and
-    /// one with `.` or `..` on the way with one of EINVAL. For a file in a
-    /// directory that is not below `dir`, open that directory and pass it
-    /// as `dir`.
+    /// with an [`ErrorKind::Io`] error of ELOOP. A name that names no file
+    /// below `dir` fails with [`ErrorKind::InvalidArgument`] before anything
+    /// is looked up: one that is empty or absolute, that ends in a slash, `.`
+    /// or `..`, or that has `.` or `..` on the way. For a file in a directory
+    /// that is not below `dir`, open that directory and pass it as `dir`.
     ///
     /// This never replaces a file: where something has the name already,
-    /// this fails with an [`ErrorKind::Io`] error of EEXIST. The name is
-    /// checked again when the file gets it. To write over a file, open it
-    /// and use [`ManifestOptions::open`].
+    /// this fails with [`ErrorKind::Exists`]. The name is checked again when
+    /// the file gets it. To write over a file, open it and use
+    /// [`ManifestOptions::open`].
     ///
     /// On FAT the new file gets the mode the mount gives every file, and
     /// it can't be larger than 4 GiB, so a manifest there holds about 2e7
@@ -232,7 +233,7 @@ impl ManifestOptions {
             "'{}' is a feature of partitions and does not apply to a tree of files",
             feature.names().next().unwrap_or_default()
         );
-        Err(Error::new(ErrorKind::Tree(TreeProblem::FeatureNotForTrees), message).about_feature(feature))
+        Err(Error::new(ErrorKind::InvalidArgument, message).about_feature(feature))
     }
 
     /// The walker of a manifest that keeps in `scratch` what does not fit
@@ -257,13 +258,22 @@ impl ManifestOptions {
 
     /// What [`ManifestOptions::create_at`] does, for a directory of any
     /// kind: `create` makes the new file `name` below `dir`, and is told
-    /// whether the file is synced.
+    /// whether the file is synced. A name that names no file below a
+    /// directory is refused first, as C refuses it, before the options are
+    /// checked and anything is looked up.
     fn create_with<D>(
         &self,
         create: impl FnOnce(D, &Path, bool) -> io::Result<(File, NewFile)>,
         dir: D,
         name: &Path,
     ) -> Result<ManifestWriter<File>, Error> {
+        if NewFile::split(name).is_none() {
+            let message = format!(
+                "the manifest file '{}': names no file below the directory",
+                name.display()
+            );
+            return Err(Error::new(ErrorKind::InvalidArgument, message));
+        }
         self.check()?;
         let (out, new_file) = create(dir, name, self.sync)?;
         let mut walker = self.walker(Scratch::beside(new_file.directory()));
@@ -306,7 +316,7 @@ impl Default for ManifestOptions {
 /// after a walk keeps what the walk read of it, and gets the window. A
 /// directory that was added beats one that is only there because files
 /// were added below it. Two other files with one name, and a directory
-/// added with two different windows, are [`TreeProblem::Duplicate`], from
+/// added with two different windows, are [`ErrorKind::Duplicate`], from
 /// [`ManifestWriter::finish`].
 ///
 /// The root file object comes from [`ManifestWriter::add_root`], with the
@@ -318,7 +328,7 @@ impl Default for ManifestOptions {
 /// [`Features::USER_XATTR`], the flags and, for the root,
 /// [`Features::FS_LABEL`], such a directory would claim what nobody read,
 /// and [`ManifestWriter::finish`] fails with
-/// [`TreeProblem::MissingParent`] instead.
+/// [`ErrorKind::MissingParent`] instead.
 ///
 /// An add that fails leaves the writer as it was, as if the add had not
 /// been. A walk that fails is the one exception, see
@@ -371,13 +381,13 @@ pub enum WithTree {}
 ///
 /// ```no_run
 /// use std::os::fd::AsFd;
-/// use uapi16::{AddFlags, ErrorKind, ManifestOptions, TreeProblem};
+/// use uapi16::{AddFlags, ErrorKind, ManifestOptions};
 ///
 /// let not_a_directory = std::fs::File::open("/dev/null")?;
 /// let esp = std::fs::File::open("/efi")?;
 /// let writer = ManifestOptions::new().open(Vec::new())?;
 /// let e = writer.add_tree(not_a_directory.as_fd(), AddFlags::NONE).unwrap_err();
-/// assert_eq!(e.error().kind(), ErrorKind::Tree(TreeProblem::NotDirectory));
+/// assert_eq!(e.error().kind(), ErrorKind::NotDirectory);
 /// // Nothing was walked, and the writer comes back as it was.
 /// let writer = e.into_inner().expect("a writer that walked nothing");
 /// let (manifest, _) = writer.add_tree(&esp, AddFlags::NONE)?.finish()?;
@@ -496,7 +506,7 @@ impl<W: Write> ManifestWriter<W> {
     /// subvolume is a directory like any other. Where the walk crosses
     /// mount points, a mount can show a directory again inside itself: a
     /// directory that is one of the directories it is in is
-    /// [`TreeProblem::Loop`], naming the one below.
+    /// [`ErrorKind::Loop`], naming the one below.
     ///
     /// The walk mounts nothing. An automount point that nothing is mounted
     /// on yet, such as the mount point of a systemd automount unit that was
@@ -504,12 +514,12 @@ impl<W: Write> ManifestWriter<W> {
     /// whether mount points are crossed or not. It is not opened, so what
     /// is read from the open file, such as an inode flag, can't be read of
     /// it: where the features record that, it is
-    /// [`TreeProblem::FeatureUnavailable`], unless `flags` has
+    /// [`ErrorKind::FeatureUnavailable`], unless `flags` has
     /// [`AddFlags::GRACEFUL`], which leaves it out, but for the root of the
     /// walk, which is never left out. There is one known limit. The walk
     /// looks at a directory before it opens it, and a directory that
     /// becomes an automount point in between has its file system mounted by
-    /// that open. The walk fails with [`TreeProblem::Changed`] then. That
+    /// that open. The walk fails with [`ErrorKind::Changed`] then. That
     /// takes someone who can mount in the mount namespace of the caller, or
     /// an automount unit that is started at that moment.
     ///
@@ -524,22 +534,22 @@ impl<W: Write> ManifestWriter<W> {
     /// modification time and birth time have to be the same, but not its
     /// change time, and so do the hash of its data and the fields the
     /// specification wants the names of one inode to share. A name that is
-    /// not the same is [`TreeProblem::HardlinkMismatch`]. A file reached
+    /// not the same is [`ErrorKind::HardlinkMismatch`]. A file reached
     /// through a bind mount is another file than the one reached through
     /// its source. On a file system that gives two files the same device
     /// and inode, as NFS can for btrfs snapshots, two files that are the
     /// same in everything held against each other are taken for one, and
-    /// two that are not are [`TreeProblem::HardlinkMismatch`]. An overlayfs
+    /// two that are not are [`ErrorKind::HardlinkMismatch`]. An overlayfs
     /// over btrfs before Linux 6.10 does that as well: it reports its own
     /// device with the inode numbers of btrfs, which repeat from one
     /// subvolume to the next, and no subvolume. Where the walk crosses
     /// mount points there, a subvolume below another one is
-    /// [`TreeProblem::Loop`], since the roots of all subvolumes have the
+    /// [`ErrorKind::Loop`], since the roots of all subvolumes have the
     /// same inode number.
     ///
     /// A name a manifest can't hold, one that is not UTF-8, that is too long,
     /// or that has a control character or a noncharacter, is
-    /// [`TreeProblem::UnwritableName`], unless `flags` has
+    /// [`ErrorKind::UnwritableName`], unless `flags` has
     /// [`AddFlags::GRACEFUL`]. The names the specification reserves for the
     /// manifest at the top of a tree, such as `Uapi16Manifest`, are passed
     /// over.
@@ -550,11 +560,11 @@ impl<W: Write> ManifestWriter<W> {
     ///
     /// A feature the options ask for and that a file system of the walk
     /// can't provide, such as the DOS attributes of a file system that is
-    /// not FAT, is [`TreeProblem::FeatureUnavailable`], unless `flags` has
+    /// not FAT, is [`ErrorKind::FeatureUnavailable`], unless `flags` has
     /// [`AddFlags::ONLY_AVAILABLE_FEATURES`], which drops it from the
     /// manifest.
     ///
-    /// A file that changes while it is read is [`TreeProblem::Changed`],
+    /// A file that changes while it is read is [`ErrorKind::Changed`],
     /// where the change shows: its size, its modification time, its change
     /// time and how many names it has are compared before and after, and
     /// the data of a regular file has to end at its size. A directory is
@@ -562,7 +572,7 @@ impl<W: Write> ManifestWriter<W> {
     /// listing, so a rename in it that moves its times stops the walk
     /// before the next entry, and then nothing is read twice. A file that
     /// its directory lists and that is gone when it is opened is
-    /// [`TreeProblem::Changed`] as well. [`Changed`](TreeProblem::Changed)
+    /// [`ErrorKind::Changed`] as well. [`Changed`](ErrorKind::Changed)
     /// is a best effort. A tree that other processes change while it is
     /// walked can also fail the walk with another error, such as an
     /// [`Io`](ErrorKind::Io) error of ENOENT or ESTALE.
@@ -583,12 +593,12 @@ impl<W: Write> ManifestWriter<W> {
     /// is in passes over what the manifest keeps there, and over the new
     /// file under its temporary name. A manifest that is created inside the
     /// tree it describes can make a large walk fail with
-    /// [`TreeProblem::Changed`] there, since the room it takes changes its
+    /// [`ErrorKind::Changed`] there, since the room it takes changes its
     /// own directory while the walk reads it.
     ///
     /// A `top` that no walk can start at fails before anything is walked:
     /// one whose status can't be read, and one that is not a directory,
-    /// which is [`TreeProblem::NotDirectory`]. The error hands the writer
+    /// which is [`ErrorKind::NotDirectory`]. The error hands the writer
     /// back as it was then, see [`AddTreeError::into_inner`], as
     /// [`BufWriter::into_inner`](std::io::BufWriter::into_inner) hands back
     /// its writer.
@@ -667,7 +677,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// it shares an inode with, and the manifest numbers them in its own
     /// order. Those file objects have to have the fields the specification
     /// wants the names of one inode to share. One that doesn't fails the add
-    /// with [`TreeProblem::HardlinkMismatch`], and [`Error::hardlink_name`]
+    /// with [`ErrorKind::HardlinkMismatch`], and [`Error::hardlink_name`]
     /// names the first of them.
     pub fn add_object(&mut self, object: &FileObject) -> Result<(), Error> {
         self.run(Add::Object(object))
@@ -687,19 +697,18 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// lists: [`ManifestWriter::finish_signed_part`] without a tee, and
     /// [`SignedManifestWriter::finish`] without signature objects. With
     /// [`ManifestOptions::create_at`] the file gets its name now, unless
-    /// something else took it since, which is an [`ErrorKind::Io`] error of
-    /// EEXIST. Where something fails once the file has its name, such as
-    /// the sync of its directory, the file keeps the name, and this fails
-    /// all the same.
+    /// something else took it since, which is [`ErrorKind::Exists`]. Where
+    /// something fails once the file has its name, such as the sync of its
+    /// directory, the file keeps the name, and this fails all the same.
     ///
     /// What the adds left open fails here: two files with one name, a
     /// directory that is missing, see [`ManifestWriter`], a file that is
     /// not a directory below which files were added, which is
-    /// [`TreeProblem::NotDirectory`], a record that is larger than
+    /// [`ErrorKind::NotDirectory`], a record that is larger than
     /// [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE), which is
-    /// [`ManifestProblem::RecordTooLarge`](crate::ManifestProblem::RecordTooLarge),
-    /// and what [`Writer::write_file`](crate::Writer::write_file) refuses of a
-    /// file object of a caller where it comes.
+    /// [`ErrorKind::TooLarge`], and what
+    /// [`Writer::write_file`](crate::Writer::write_file) refuses of a file
+    /// object of a caller where it comes.
     pub fn finish(self) -> Result<(W, ManifestReport), Error> {
         let (signed, _) = self.finish_signed_part(&mut io::sink())?;
         signed.finish()
@@ -920,8 +929,8 @@ impl<W: Write> SignedManifestWriter<W> {
     /// [`SignedManifestWriter::finish`] writes behind the signed part. It is
     /// put together now, so one that makes a record larger than
     /// [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE) fails here with
-    /// [`ManifestProblem::RecordTooLarge`](crate::ManifestProblem::RecordTooLarge),
-    /// and one whose mechanism has a NUL or a noncharacter with
+    /// [`ErrorKind::TooLarge`], and one whose mechanism has a NUL or a
+    /// noncharacter with
     /// [`ManifestProblem::InvalidString`](crate::ManifestProblem::InvalidString),
     /// naming the record it would have been. One that is refused is not added,
     /// and the writer is as it was. One that is the same as one added before
@@ -1117,6 +1126,12 @@ mod tests {
         error.io_error().and_then(io::Error::raw_os_error)
     }
 
+    /// The errno of `error`, which is an error of a name that is taken.
+    fn exists(error: &Error) -> Option<i32> {
+        assert_eq!(error.kind(), ErrorKind::Exists, "{}", error);
+        error.io_error().and_then(io::Error::raw_os_error)
+    }
+
     impl ManifestOptions {
         /// The manifest of the directory `top`, written to `out` with the
         /// walk of `flags`: open(), add_tree() and finish().
@@ -1211,7 +1226,7 @@ mod tests {
         for name in taken {
             let created = options.create_at(File::open(dir).unwrap(), Path::new(name));
             let e = created.map(drop).unwrap_err();
-            assert_eq!(errno(&e), Some(libc::EEXIST), "{}", name);
+            assert_eq!(exists(&e), Some(libc::EEXIST), "{}", name);
             let message = format!(
                 "the manifest file '{}': {}",
                 name,
@@ -1223,7 +1238,7 @@ mod tests {
         let writer = writer.add_tree(open_path(&tree.0), AddFlags::NONE).unwrap();
         fs::write(dir.join("later"), b"mine as well").unwrap();
         let e = writer.finish().unwrap_err();
-        assert_eq!(errno(&e), Some(libc::EEXIST));
+        assert_eq!(exists(&e), Some(libc::EEXIST));
         let message = format!(
             "the manifest file 'later': {}",
             io::Error::from_raw_os_error(libc::EEXIST)
@@ -1246,7 +1261,8 @@ mod tests {
     /// while it is built, out of the directory, also not one the owner of
     /// the tree made. A name that is empty or that ends in a slash, `.` or
     /// `..` is no name of a file, and a directory that is not there, or
-    /// that is none, fails. Each error says which file it is of.
+    /// that is none, fails. Each error says which file it is of. A name
+    /// that is none is refused before the options are checked.
     #[test]
     fn names_of_new_files() {
         let out = TempDir::new("manifest-names");
@@ -1264,37 +1280,55 @@ mod tests {
         assert_eq!(names_in(&dir.join("sub")), ["deeper", "m"]);
         assert_eq!(names_in(&dir.join("sub/deeper")), ["again", "m"]);
         let absolute = elsewhere.0.join("absolute");
+        // None is a name that names no file below the directory, which is
+        // refused before anything is looked up.
         let failures = [
-            ("", libc::EINVAL),
-            ("x/", libc::EINVAL),
-            (".", libc::EINVAL),
-            ("..", libc::EINVAL),
-            ("sub/.", libc::EINVAL),
-            ("sub/..", libc::EINVAL),
-            ("./m", libc::EINVAL),
-            ("sub/./m", libc::EINVAL),
-            ("../m", libc::EINVAL),
-            ("sub/../m", libc::EINVAL),
-            ("sub/deeper/../../../elsewhere/m", libc::EINVAL),
-            (absolute.to_str().unwrap(), libc::EINVAL),
-            ("meta/m", libc::ELOOP),
-            ("inside/m", libc::ELOOP),
-            ("sub/../meta/m", libc::EINVAL),
-            ("file/m", libc::ENOTDIR),
-            ("missing/m", libc::ENOENT),
-            ("sub/missing/m", libc::ENOENT),
+            ("", None),
+            ("x/", None),
+            (".", None),
+            ("..", None),
+            ("sub/.", None),
+            ("sub/..", None),
+            ("./m", None),
+            ("sub/./m", None),
+            ("../m", None),
+            ("sub/../m", None),
+            ("sub/deeper/../../../elsewhere/m", None),
+            (absolute.to_str().unwrap(), None),
+            ("meta/m", Some(libc::ELOOP)),
+            ("inside/m", Some(libc::ELOOP)),
+            ("sub/../meta/m", None),
+            ("file/m", Some(libc::ENOTDIR)),
+            ("missing/m", Some(libc::ENOENT)),
+            ("sub/missing/m", Some(libc::ENOENT)),
         ];
         for (name, expected) in failures {
             let created = options.create_at(File::open(dir).unwrap(), Path::new(name));
             let e = created.map(drop).unwrap_err();
-            assert_eq!(errno(&e), Some(expected), "{:?}", name);
-            let message = format!(
-                "the manifest file '{}': {}",
-                name,
-                io::Error::from_raw_os_error(expected)
-            );
-            assert_eq!(e.to_string(), message);
+            let why = match expected {
+                Some(expected) => {
+                    assert_eq!(errno(&e), Some(expected), "{:?}", name);
+                    io::Error::from_raw_os_error(expected).to_string()
+                }
+                None => {
+                    assert_eq!(e.kind(), ErrorKind::InvalidArgument, "{:?}", name);
+                    "names no file below the directory".to_string()
+                }
+            };
+            assert_eq!(e.to_string(), format!("the manifest file '{}': {}", name, why));
         }
+        // The name is checked before the options, as C checks it: options
+        // with a feature of partitions refuse such a name for the name, and
+        // name no feature.
+        let mut partitions = ManifestOptions::new();
+        partitions.features(Features::DEFAULT | Features::GPT_LABEL);
+        let created = partitions.create_at(File::open(dir).unwrap(), Path::new("x/"));
+        let e = created.map(drop).unwrap_err();
+        assert_eq!((e.kind(), e.feature()), (ErrorKind::InvalidArgument, None));
+        assert_eq!(
+            e.to_string(),
+            "the manifest file 'x/': names no file below the directory"
+        );
         assert!(names_in(&elsewhere.0).is_empty());
         assert_eq!(names_in(dir), ["file", "inside", "meta", "sub"]);
         // The owner of a tree can't send its manifest elsewhere with a
@@ -1303,12 +1337,15 @@ mod tests {
         symlink(&elsewhere.0, tree.0.join("meta")).unwrap();
         let top = || open_path(&tree.0);
         for (name, expected) in [
-            ("meta/root.manifest", libc::ELOOP),
-            ("a/../../elsewhere/root.manifest", libc::EINVAL),
-            (absolute.to_str().unwrap(), libc::EINVAL),
+            ("meta/root.manifest", Some(libc::ELOOP)),
+            ("a/../../elsewhere/root.manifest", None),
+            (absolute.to_str().unwrap(), None),
         ] {
-            let created = options.create_at(top(), Path::new(name)).map(drop);
-            assert_eq!(errno(&created.unwrap_err()), Some(expected), "{:?}", name);
+            let e = options.create_at(top(), Path::new(name)).map(drop).unwrap_err();
+            match expected {
+                Some(expected) => assert_eq!(errno(&e), Some(expected), "{:?}", name),
+                None => assert_eq!(e.kind(), ErrorKind::InvalidArgument, "{:?}", name),
+            }
         }
         assert!(names_in(&elsewhere.0).is_empty());
         assert_eq!(names_in(&tree.0), ["a", "link", "linked", "meta"]);
@@ -1662,7 +1699,7 @@ mod tests {
         signed.add_signature(&first).unwrap();
         signed.add_signature(&first).unwrap();
         let e = signed.add_signature(&large).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::RecordTooLarge));
+        assert_eq!(e.kind(), ErrorKind::TooLarge);
         assert_eq!(e.record_number(), Some(records + 1));
         signed.add_signature(&second).unwrap();
         let (out, finished) = signed.finish().unwrap();
@@ -1782,7 +1819,7 @@ mod tests {
         // A top that is not a directory fails before the walk, and the
         // error hands the writer back as it was, with what was added.
         let e = writer.add_tree(not_a_directory.as_fd(), AddFlags::NONE).unwrap_err();
-        assert_eq!(e.error().kind(), ErrorKind::Tree(TreeProblem::NotDirectory));
+        assert_eq!(e.error().kind(), ErrorKind::NotDirectory);
         assert_eq!(e.to_string(), e.error().to_string());
         let (error, writer) = e.into_parts();
         assert_eq!(error.name(), Some(""));
@@ -1810,13 +1847,13 @@ mod tests {
         // Into an Error, which `?` makes of it, the writer goes.
         let writer = ManifestOptions::new().open(Vec::new()).unwrap();
         let error = Error::from(writer.add_tree(not_a_directory.as_fd(), AddFlags::NONE).unwrap_err());
-        assert_eq!(error.kind(), ErrorKind::Tree(TreeProblem::NotDirectory));
+        assert_eq!(error.kind(), ErrorKind::NotDirectory);
         let writer = ManifestOptions::new().open(Vec::new()).unwrap();
         let error = writer
             .add_tree(not_a_directory.as_fd(), AddFlags::NONE)
             .unwrap_err()
             .into_error();
-        assert_eq!(error.kind(), ErrorKind::Tree(TreeProblem::NotDirectory));
+        assert_eq!(error.kind(), ErrorKind::NotDirectory);
     }
 
     /// The features of partitions don't apply to a tree, and nothing is made
@@ -1833,7 +1870,7 @@ mod tests {
                 options.open(Vec::new()).map(drop).unwrap_err(),
             ];
             for e in errors {
-                assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureNotForTrees));
+                assert_eq!(e.kind(), ErrorKind::InvalidArgument);
                 assert_eq!(e.feature(), Some(feature));
             }
         }
@@ -1899,7 +1936,7 @@ mod tests {
         let e = options
             .write_manifest(Vec::new(), open_path(dir), AddFlags::NONE)
             .unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::UnwritableName));
+        assert_eq!(e.kind(), ErrorKind::UnwritableName);
         // The walk of a writer of a new file goes by the flags it is given
         // as well, and a walk that fails leaves no file.
         let out = TempDir::new("manifest-report-out");
@@ -1911,7 +1948,7 @@ mod tests {
                 AddFlags::NONE,
             )
             .unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::UnwritableName));
+        assert_eq!(e.kind(), ErrorKind::UnwritableName);
         assert!(names_in(&out.0).is_empty());
         let in_file = options
             .create_manifest(File::open(&out.0).unwrap(), Path::new("m"), open_path(dir), graceful)
@@ -1937,16 +1974,13 @@ mod tests {
         writer.add_object(&file).unwrap();
         writer.add_object(&other).unwrap();
         let e = writer.finish().unwrap_err();
-        assert_eq!(
-            (e.kind(), e.name()),
-            (ErrorKind::Tree(TreeProblem::Duplicate), Some("x"))
-        );
+        assert_eq!((e.kind(), e.name()), (ErrorKind::Duplicate, Some("x")));
         let mut options = ManifestOptions::new();
         options.features(Features::DEFAULT | Features::READ_ONLY);
         let mut writer = options.open(Vec::new()).unwrap();
         writer.add_object(&FileObject::new(testing::name("parent/x"))).unwrap();
         let e = writer.finish().unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::MissingParent));
+        assert_eq!(e.kind(), ErrorKind::MissingParent);
     }
 
     /// The variable that names a directory without O_TMPFILE, the one
@@ -2205,7 +2239,7 @@ mod tests {
     /// walk fails with EMFILE where it first opens something, which is the
     /// directory it starts at. What fails for a reason of its own fails for
     /// it there as well: options with a feature of partitions fail with
-    /// TreeProblem::FeatureNotForTrees, whichever way the writer is made,
+    /// ErrorKind::InvalidArgument, whichever way the writer is made,
     /// before a descriptor is taken. The test binary runs this test again
     /// with 64 descriptors at most, and the test takes what is left of
     /// them.
@@ -2262,7 +2296,7 @@ mod tests {
         assert_eq!(names, ["given"]);
         assert_eq!((report.directories(), report.files()), (1, 1));
         for e in refused {
-            assert_eq!(e.unwrap_err().kind(), ErrorKind::Tree(TreeProblem::FeatureNotForTrees));
+            assert_eq!(e.unwrap_err().kind(), ErrorKind::InvalidArgument);
         }
     }
 
@@ -2311,11 +2345,7 @@ mod tests {
         let e = writer.add_object(&linked("other", 2)).unwrap_err();
         assert_eq!(
             (e.kind(), e.name(), e.hardlink_name()),
-            (
-                ErrorKind::Tree(TreeProblem::HardlinkMismatch),
-                Some("other"),
-                Some("first")
-            )
+            (ErrorKind::HardlinkMismatch, Some("other"), Some("first"))
         );
         let added = FileObject::new(testing::name("added"));
         writer.add_object(&added).unwrap();
@@ -2376,29 +2406,29 @@ mod tests {
             (
                 &inode,
                 &unlabeled,
-                ManifestProblem::UnlistedFeature,
+                ErrorKind::Manifest(ManifestProblem::UnlistedFeature),
                 Some(crate::Field::MtimeNsec),
             ),
             (
                 &owned,
                 &unlabeled,
-                ManifestProblem::FieldOutOfRange,
+                ErrorKind::Manifest(ManifestProblem::FieldOutOfRange),
                 Some(crate::Field::Uid),
             ),
             (
                 &mode(0o755),
                 &labeled("a\0b"),
-                ManifestProblem::InvalidString,
+                ErrorKind::Manifest(ManifestProblem::InvalidString),
                 Some(crate::Field::FsLabel),
             ),
-            (&large, &unlabeled, ManifestProblem::RecordTooLarge, None),
+            (&large, &unlabeled, ErrorKind::TooLarge, None),
         ];
         let mut writer = options.open(Vec::new()).unwrap();
-        for (inode, file_system, problem, field) in refused {
+        for (inode, file_system, kind, field) in refused {
             let e = writer.add_root(&root_with(inode, file_system)).unwrap_err();
             assert_eq!(
                 (e.kind(), e.field(), e.name(), e.record_number()),
-                (ErrorKind::Manifest(problem), field, None, None),
+                (kind, field, None, None),
                 "{}",
                 e
             );
@@ -2426,7 +2456,7 @@ mod tests {
         let fits = MAX_RECORD_SIZE - (root_record(&writer.finish().unwrap().0) - 1);
         let mut writer = options.open(Vec::new()).unwrap();
         let e = writer.add_root(&root_with(&sized(fits + 1), &unlabeled)).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::RecordTooLarge));
+        assert_eq!(e.kind(), ErrorKind::TooLarge);
         writer.add_root(&root_with(&sized(fits), &unlabeled)).unwrap();
         assert_eq!(root_record(&writer.finish().unwrap().0), MAX_RECORD_SIZE);
     }
@@ -2503,18 +2533,12 @@ mod tests {
         writer.add_root(&expiring(2000)).unwrap();
         writer.add_root(&expiring(3000)).unwrap();
         let e = writer.finish().unwrap_err();
-        assert_eq!(
-            (e.kind(), e.name()),
-            (ErrorKind::Tree(TreeProblem::Duplicate), Some(""))
-        );
+        assert_eq!((e.kind(), e.name()), (ErrorKind::Duplicate, Some("")));
         let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
         writer.add_object(&directory("a", 1000)).unwrap();
         writer.add_object(&directory("a", 3000)).unwrap();
         let e = writer.finish().unwrap_err();
-        assert_eq!(
-            (e.kind(), e.name()),
-            (ErrorKind::Tree(TreeProblem::Duplicate), Some("a"))
-        );
+        assert_eq!((e.kind(), e.name()), (ErrorKind::Duplicate, Some("a")));
         // Features the options do not give, a GPT disk UUID and a window
         // no manifest may have are refused, and the writer is as it was.
         let mut refused = [RootObject::default(), RootObject::default()];
@@ -3342,7 +3366,7 @@ mod tests {
                         writer.add_object(&object).unwrap();
                     }
                     let e = writer.finish().unwrap_err();
-                    assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::Duplicate));
+                    assert_eq!(e.kind(), ErrorKind::Duplicate);
                     assert_eq!(manifest.as_ref().map(size), Some(0));
                 }
                 End::NameTaken => {
@@ -3350,7 +3374,7 @@ mod tests {
                     // writes the manifest and fails where the file is to
                     // get the name.
                     fs::write(dir.join("m"), b"").unwrap();
-                    assert_eq!(errno(&writer.finish().unwrap_err()), Some(libc::EEXIST));
+                    assert_eq!(exists(&writer.finish().unwrap_err()), Some(libc::EEXIST));
                     assert_eq!(manifest.as_ref().map(size), Some(0));
                 }
                 End::WalkFailed => {
@@ -3359,7 +3383,7 @@ mod tests {
                     // they are.
                     let top = File::open("/dev/null").unwrap();
                     let e = writer.add_tree(top.as_fd(), AddFlags::NONE).unwrap_err();
-                    assert_eq!(e.error().kind(), ErrorKind::Tree(TreeProblem::NotDirectory));
+                    assert_eq!(e.error().kind(), ErrorKind::NotDirectory);
                     let writer = e.into_inner().unwrap();
                     assert_eq!(sizes(), before);
                     // A walk that begins and fails, at a name that a
@@ -3369,7 +3393,7 @@ mod tests {
                     File::create(unwritable.join("a\u{1}b")).unwrap();
                     let top = File::open(&unwritable).unwrap();
                     let e = writer.add_tree(top.as_fd(), AddFlags::NONE).unwrap_err();
-                    assert_eq!(e.error().kind(), ErrorKind::Tree(TreeProblem::UnwritableName));
+                    assert_eq!(e.error().kind(), ErrorKind::UnwritableName);
                     assert!(e.into_inner().is_none());
                     assert!(manifest.as_ref().is_none_or(|manifest| size(manifest) == 0));
                 }
@@ -3449,10 +3473,7 @@ mod tests {
             over.store(true, std::sync::atomic::Ordering::Relaxed);
             (walked, looking.join().unwrap())
         });
-        assert_eq!(
-            walked.unwrap_err().error().kind(),
-            ErrorKind::Tree(TreeProblem::Changed)
-        );
+        assert_eq!(walked.unwrap_err().error().kind(), ErrorKind::Changed);
         // The new file and the scratch files, each as the walk left it.
         let held = held.expect("the scratch files of the walk never held anything");
         let left: Vec<u64> = held.iter().map(size).collect();

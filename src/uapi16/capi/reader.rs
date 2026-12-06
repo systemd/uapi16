@@ -373,7 +373,7 @@ pub(super) unsafe extern "C" fn uapi16_reader_open(
     let fd = unsafe { Descriptor::new(fd) };
     // SAFETY: by the rules of the caller `fn` is NULL or a callback as
     // uapi16_signed_part_fn_t says, which takes `userdata` until the reader
-    // is freed or ended.
+    // is freed or ended, and a reader that ended calls it no more.
     let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
     let made = if !ret_reader.is_null() && reterr_error.is_clear() {
         // SAFETY: by the rules of the caller `fd` stays open until the
@@ -420,7 +420,7 @@ pub(super) unsafe extern "C" fn uapi16_reader_open_memory(
     let bytes = unsafe { Bytes::new(data, size) };
     // SAFETY: by the rules of the caller `fn` is NULL or a callback as
     // uapi16_signed_part_fn_t says, which takes `userdata` until the reader
-    // is freed or ended.
+    // is freed or ended, and a reader that ended calls it no more.
     let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
     let made = if !ret_reader.is_null() && reterr_error.is_clear() {
         bytes.get().map(|bytes| {
@@ -456,7 +456,7 @@ pub(super) unsafe extern "C" fn uapi16_reader_new(
 ) -> c_int {
     // SAFETY: by the rules of the caller `fn` is NULL or a callback as
     // uapi16_signed_part_fn_t says, which takes `userdata` until the reader
-    // is freed or ended.
+    // is freed or ended, and a reader that ended calls it no more.
     let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
     let made = if ret_reader.is_null() {
         Err(uapi16_error::misuse())

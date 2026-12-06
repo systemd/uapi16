@@ -102,7 +102,7 @@ impl fmt::Display for Failure {
                 // The record that is wrong goes in front, unless the
                 // sentence of the library names it. An error of the input,
                 // such as the one of a directory, is about no record.
-                let wrong = matches!(error.kind(), ErrorKind::Manifest(_));
+                let wrong = matches!(error.kind(), ErrorKind::Manifest(_) | ErrorKind::TooLarge);
                 match error.record_number() {
                     Some(record) if wrong && !Failure::names_record(&message, record) => {
                         write!(f, "{}: record {}: {}", input, record, message)

@@ -661,15 +661,20 @@ enum uapi16_error_kind_t
          */
         UAPI16_ERROR_MISSING_PARENT = 11,
         /**
-         * What a manifest records of a file is more than one of its records
-         * has room for, such as more than 4 MiB of extended attributes. E2BIG.
+         * A record is larger than UAPI16_RECORD_SIZE_MAX: one that a reader
+         * reads, or the one that a writer would write, where what a manifest
+         * records of a file is more than one of its records has room for, such
+         * as more than 4 MiB of extended attributes. uapi16_error_problem()
+         * names the rule "recordTooLarge". E2BIG.
          */
         UAPI16_ERROR_TOO_LARGE = 12,
         /**
          * The object takes nothing more: a writer or a computation that is
          * finished, a writer that failed to write a record or whose callback
          * failed, a manifest writer whose walk failed, or a reader that failed
-         * to read an object or whose callback failed. ESTALE. A finish that
+         * to read an object or whose callback failed. ESTALE. The error of a
+         * writer of records that a write or its callback ended says what
+         * failed, and names its record where the writer knows it. A finish that
          * comes again is no such call: it returns what the first one returned.
          * A call is checked for what it is given first and for its process
          * next, so one that is UAPI16_ERROR_INVALID_ARGUMENT is that on such an
@@ -2437,7 +2442,8 @@ int uapi16_writer_write_signature(uapi16_writer *writer,
  * whether it succeeded or failed: a later finish writes nothing and
  * returns what this one returned, every other later call fails with
  * UAPI16_ERROR_ENDED, and uapi16_writer_free() frees it. A writer that a
- * write ended takes no finish either.
+ * write ended takes no finish either: it fails with UAPI16_ERROR_ENDED as
+ * every other call does.
  */
 UAPI16_NODISCARD int uapi16_writer_finish(uapi16_writer *writer, uapi16_error **reterr_error);
 

@@ -4,8 +4,6 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::iter::FusedIterator;
 
-use rustix::io::Errno;
-
 use crate::decoder::{Decoder, Object, Step};
 use crate::error::{Error, ErrorKind};
 use crate::object::RootObject;
@@ -223,8 +221,8 @@ impl<T: Write> Reader<Fed, T> {
     /// it comes from the next call of [`Reader::next`].
     ///
     /// Fails with an error of the kind [`ErrorKind::InvalidArgument`] after
-    /// [`Reader::feed_end`], and with one of the kind [`ErrorKind::Io`] of
-    /// ESTALE where an error ended the reading.
+    /// [`Reader::feed_end`], and with one of the kind [`ErrorKind::Ended`]
+    /// where an error ended the reading.
     ///
     /// [`MAX_RECORD_SIZE`]: crate::MAX_RECORD_SIZE
     pub fn feed(&mut self, bytes: &[u8]) -> Result<usize, Error> {
@@ -234,7 +232,7 @@ impl<T: Write> Reader<Fed, T> {
         }
         if self.failed {
             let message = "an error ended the reading, and the reader takes nothing more".to_string();
-            return Err(Error::new(ErrorKind::Io, message).caused_by(io::Error::from(Errno::STALE)));
+            return Err(Error::new(ErrorKind::Ended, message));
         }
         Ok(self.feed_decoder(bytes))
     }
@@ -842,7 +840,7 @@ mod tests {
             if ended {
                 assert_eq!(e.kind(), ErrorKind::InvalidArgument);
             } else {
-                assert_eq!(e.io_error().and_then(io::Error::raw_os_error), Some(libc::ESTALE));
+                assert_eq!(e.kind(), ErrorKind::Ended);
             }
         }
     }

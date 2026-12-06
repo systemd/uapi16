@@ -126,16 +126,6 @@ impl uapi16_error {
         }
     }
 
-    /// The same error as that of a call that makes a new file or gives it
-    /// its name. There, EEXIST of a system call says that the name is
-    /// taken.
-    pub(super) fn of_new_file(mut self) -> uapi16_error {
-        if self.kind == uapi16_error_kind_t::UAPI16_ERROR_IO && self.errno == libc::EEXIST {
-            self.kind = uapi16_error_kind_t::UAPI16_ERROR_EXISTS;
-        }
-        self
-    }
-
     /// The same error, about the file `name` where it names none. The root
     /// is the empty string in C, where Rust names no file.
     pub(super) fn named(mut self, name: &Name) -> uapi16_error {
@@ -176,44 +166,51 @@ impl uapi16_error {
         }
     }
 
-    /// The kind and the errno C has for the error `error` of the builder.
+    /// The kind and the errno C has for the error `error` of the builder:
+    /// the kind of the same name. The match has every kind, so one that is
+    /// added does not build until it is here.
     fn kind_of(error: &Error) -> (uapi16_error_kind_t, c_int) {
         match error.kind() {
             ErrorKind::Io => uapi16_error::io_kind_of(error),
+            ErrorKind::Exists => (uapi16_error_kind_t::UAPI16_ERROR_EXISTS, libc::EEXIST),
+            ErrorKind::Duplicate => (uapi16_error_kind_t::UAPI16_ERROR_DUPLICATE, libc::EEXIST),
+            ErrorKind::Changed => (uapi16_error_kind_t::UAPI16_ERROR_CHANGED, libc::ESTALE),
+            ErrorKind::HardlinkMismatch => (uapi16_error_kind_t::UAPI16_ERROR_HARDLINK_MISMATCH, libc::ESTALE),
+            ErrorKind::UnwritableName => {
+                let errno = match error.name_problem() {
+                    Some(NameProblem::NotUtf8) => libc::EILSEQ,
+                    Some(NameProblem::TooLong) => libc::ENAMETOOLONG,
+                    _ => libc::EINVAL,
+                };
+                (uapi16_error_kind_t::UAPI16_ERROR_UNWRITABLE_NAME, errno)
+            }
+            ErrorKind::NotDirectory => (uapi16_error_kind_t::UAPI16_ERROR_NOT_DIRECTORY, libc::ENOTDIR),
+            ErrorKind::FeatureUnavailable => (uapi16_error_kind_t::UAPI16_ERROR_FEATURE_UNAVAILABLE, libc::EOPNOTSUPP),
             ErrorKind::InvalidArgument => (uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, libc::EINVAL),
+            ErrorKind::Loop => (uapi16_error_kind_t::UAPI16_ERROR_LOOP, libc::ELOOP),
+            ErrorKind::MissingParent => (uapi16_error_kind_t::UAPI16_ERROR_MISSING_PARENT, libc::ENOENT),
+            ErrorKind::TooLarge => (uapi16_error_kind_t::UAPI16_ERROR_TOO_LARGE, libc::E2BIG),
+            ErrorKind::Ended => uapi16_error::ENDED,
+            ErrorKind::Manifest(_) => (uapi16_error_kind_t::UAPI16_ERROR_MANIFEST, libc::EBADMSG),
+            ErrorKind::Revoked => (uapi16_error_kind_t::UAPI16_ERROR_REVOKED, libc::EKEYREVOKED),
+            ErrorKind::NotYetValid => (uapi16_error_kind_t::UAPI16_ERROR_NOT_YET_VALID, libc::EKEYEXPIRED),
+            ErrorKind::Expired => (uapi16_error_kind_t::UAPI16_ERROR_EXPIRED, libc::EKEYEXPIRED),
             ErrorKind::Callback => (
                 uapi16_error_kind_t::UAPI16_ERROR_CALLBACK,
                 uapi16_error::io_kind_of(error).1,
             ),
-            ErrorKind::Tree(problem) => match problem {
-                TreeProblem::Duplicate => (uapi16_error_kind_t::UAPI16_ERROR_DUPLICATE, libc::EEXIST),
-                TreeProblem::Changed => (uapi16_error_kind_t::UAPI16_ERROR_CHANGED, libc::ESTALE),
-                TreeProblem::HardlinkMismatch => (uapi16_error_kind_t::UAPI16_ERROR_HARDLINK_MISMATCH, libc::ESTALE),
-                TreeProblem::UnwritableName => {
-                    let errno = match error.name_problem() {
-                        Some(NameProblem::NotUtf8) => libc::EILSEQ,
-                        Some(NameProblem::TooLong) => libc::ENAMETOOLONG,
-                        _ => libc::EINVAL,
-                    };
-                    (uapi16_error_kind_t::UAPI16_ERROR_UNWRITABLE_NAME, errno)
-                }
-                TreeProblem::NotDirectory => (uapi16_error_kind_t::UAPI16_ERROR_NOT_DIRECTORY, libc::ENOTDIR),
-                TreeProblem::FeatureUnavailable => {
-                    (uapi16_error_kind_t::UAPI16_ERROR_FEATURE_UNAVAILABLE, libc::EOPNOTSUPP)
-                }
-                TreeProblem::FeatureNotForTrees => (uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, libc::EINVAL),
-                TreeProblem::Loop => (uapi16_error_kind_t::UAPI16_ERROR_LOOP, libc::ELOOP),
-                TreeProblem::MissingParent => (uapi16_error_kind_t::UAPI16_ERROR_MISSING_PARENT, libc::ENOENT),
-            },
-            ErrorKind::Manifest(ManifestProblem::RecordTooLarge) => {
-                (uapi16_error_kind_t::UAPI16_ERROR_TOO_LARGE, libc::E2BIG)
-            }
-            ErrorKind::Manifest(_) => (uapi16_error_kind_t::UAPI16_ERROR_MANIFEST, libc::EBADMSG),
-            ErrorKind::NotValid(problem) => match problem {
-                ValidityProblem::Revoked => (uapi16_error_kind_t::UAPI16_ERROR_REVOKED, libc::EKEYREVOKED),
-                ValidityProblem::NotYetValid => (uapi16_error_kind_t::UAPI16_ERROR_NOT_YET_VALID, libc::EKEYEXPIRED),
-                ValidityProblem::Expired => (uapi16_error_kind_t::UAPI16_ERROR_EXPIRED, libc::EKEYEXPIRED),
-            },
+        }
+    }
+
+    /// The rule of the specification that C names for the error `error` of
+    /// the builder: the problem of a malformed manifest, and
+    /// [`ManifestProblem::RecordTooLarge`] for a record that is too large,
+    /// which Rust has as a kind of its own.
+    fn problem_of(error: &Error) -> Option<ManifestProblem> {
+        match error.kind() {
+            ErrorKind::Manifest(problem) => Some(problem),
+            ErrorKind::TooLarge => Some(ManifestProblem::RecordTooLarge),
+            _ => None,
         }
     }
 
@@ -252,10 +249,7 @@ impl From<Error> for uapi16_error {
             name_problem: error.name_problem().and_then(uapi16_name_problem_t::of),
             field: error.field(),
             record_number: error.record_number(),
-            problem: match error.kind() {
-                ErrorKind::Manifest(problem) => Some(problem),
-                _ => None,
-            },
+            problem: uapi16_error::problem_of(&error),
         }
     }
 }

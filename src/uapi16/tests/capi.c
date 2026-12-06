@@ -783,6 +783,18 @@ static void check_ended(int r, uapi16_error **e) {
         check(!*e);
 }
 
+/* What a call fails with on a writer of records that a write or its
+ * callback ended at the record `record`: UAPI16_ERROR_ENDED about that
+ * record, which says what the write failed with, `failed`, unless that is
+ * NULL. */
+static void check_write_ended(int r, uapi16_error **e, uint64_t record, const char *failed) {
+        check_error(r, *e, UAPI16_ERROR_ENDED, ESTALE, NULL, CHECK_RECORD);
+        check_record(*e, record);
+        check(!failed || strstr(uapi16_error_message(*e), failed));
+        *e = uapi16_error_free(*e);
+        check(!*e);
+}
+
 /*
  * What a call fails with that a manifest or a file object is refused by: an
  * error of the kind UAPI16_ERROR_MANIFEST that names the rule `problem`. It
@@ -2814,10 +2826,11 @@ static int make_large(int dir_fd, const char *name) {
  * UAPI16_ERROR_TOO_LARGE: a file with more in its extended attributes than
  * a record of a manifest has room for. A file object of a caller has that
  * much wherever it is given it, and a writer refuses it and goes on. A
- * walk finds such a file where the file system of the temporary directory
- * takes that much. Where it does not, as ext4 does not, the file is made
- * on the tmpfs of /dev/shm. Where that does not take it either, the walk
- * has nothing to test.
+ * reader refuses a record that large, and names it. A walk finds such a
+ * file where the file system of the temporary directory takes that much.
+ * Where it does not, as ext4 does not, the file is made on the tmpfs of
+ * /dev/shm. Where that does not take it either, the walk has nothing to
+ * test.
  */
 static void test_too_large(void) {
         _cleanup_(closep) int tree = -1, memory = -1, out = scratch_file(), written = scratch_file();
@@ -2831,11 +2844,16 @@ static void test_too_large(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL, *walked = NULL;
         _cleanup_(freep) char *value = malloc(RECORD_MAX);
+        static const char head[] = ROOT RS "{\"name\":\"large\",\"pad\":\"", tail[] = "\"}\n" TRAILER;
+        const size_t text_size = sizeof(head) - 1 + RECORD_MAX + sizeof(tail) - 1;
+        _cleanup_(freep) char *text = malloc(text_size);
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        uapi16_file_object *none = NULL;
         char memory_path[] = MEMORY_TEMPLATE;
         size_t before;
         int r, walk;
 
-        check(value);
+        check(value && text);
         memset(value, 'x', RECORD_MAX);
         check_eq(uapi16_file_object_add_user_xattr(large, "large", value, RECORD_MAX), 0);
         check_eq(uapi16_file_object_set_user_xattrs(small, no_xattrs, 0), 0);
@@ -2862,6 +2880,20 @@ static void test_too_large(void) {
         check_str(uapi16_error_problem(e), "recordTooLarge");
         e = uapi16_error_free(e);
         check_listed(w, 0, 1, 0);
+
+        /* A reader refuses such a record before it reads what it holds,
+         * and names the record, the one behind the root. */
+        memcpy(text, head, sizeof(head) - 1);
+        memcpy(text + sizeof(head) - 1, value, RECORD_MAX);
+        memcpy(text + sizeof(head) - 1 + RECORD_MAX, tail, sizeof(tail) - 1);
+        check_eq(uapi16_reader_open_memory(text, text_size, NULL, NULL, &reader, &e), 0);
+        read_root(reader);
+        r = uapi16_reader_next(reader, &none, &e);
+        check(!none);
+        check_error(r, e, UAPI16_ERROR_TOO_LARGE, E2BIG, NULL, CHECK_RECORD | CHECK_PROBLEM);
+        check_record(e, 1);
+        check_str(uapi16_error_problem(e), "recordTooLarge");
+        e = uapi16_error_free(e);
 
         tree = make_large(tmp_fd, "large");
         if (tree < 0) {
@@ -11251,10 +11283,11 @@ static off_t bytes_in(int fd) {
  * fails, which it does with the errno `full`: an error of the kind
  * UAPI16_ERROR_IO that is about no file. The writer takes nothing more
  * after that: the object that failed, another one and the end are all
- * UAPI16_ERROR_ENDED, and none of them writes anything to what `look`
- * shows, the file of the writer or the other end of its pipe. Stores in
- * `written` how many bytes are there, and returns how many records were
- * written. */
+ * UAPI16_ERROR_ENDED about the record that was not written, which say
+ * what the write failed with, and none of them writes anything to what
+ * `look` shows, the file of the writer or the other end of its pipe.
+ * Stores in `written` how many bytes are there, and returns how many
+ * records were written. */
 static int fill_writer(uapi16_writer *w, size_t size, int full, int look, off_t *written) {
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *other = make_object("zz");
@@ -11283,10 +11316,11 @@ static int fill_writer(uapi16_writer *w, size_t size, int full, int look, off_t 
                 check_eq(record, (uint64_t) i + 1);
                 e = uapi16_error_free(e);
                 *written = bytes_in(look);
-                check_ended(uapi16_writer_write_file(w, o, &e), &e);
-                check_ended(uapi16_writer_write_file(w, other, &e), &e);
-                check_ended(uapi16_writer_write_signature(w, signature, &e), &e);
-                check_ended(uapi16_writer_finish(w, &e), &e);
+                check_write_ended(uapi16_writer_write_file(w, o, &e), &e, record, strerror(full));
+                check_write_ended(uapi16_writer_write_file(w, other, &e), &e, record, strerror(full));
+                check_write_ended(uapi16_writer_write_signature(w, signature, &e), &e, record, strerror(full));
+                check_write_ended(uapi16_writer_finish(w, &e), &e, record, strerror(full));
+                check_write_ended(uapi16_writer_write_file(w, o, &e), &e, record, strerror(full));
                 check_eq(bytes_in(look), *written);
                 return i;
         }
@@ -13895,9 +13929,9 @@ static void test_written_signed_part(void) {
                 data = read_all(fd, &size);
                 check_same(data, size, with_a, with_a_size);
                 for (int again = 0; again < 2; again++) {
-                        check_ended(uapi16_writer_write_file(w, b, &e), &e);
-                        check_ended(uapi16_writer_write_signature(w, signature, &e), &e);
-                        check_ended(uapi16_writer_finish(w, &e), &e);
+                        check_write_ended(uapi16_writer_write_file(w, b, &e), &e, 1, NULL);
+                        check_write_ended(uapi16_writer_write_signature(w, signature, &e), &e, 1, NULL);
+                        check_write_ended(uapi16_writer_finish(w, &e), &e, 1, NULL);
                 }
                 check_eq(taken.count, 2);
                 w = uapi16_writer_free(w);

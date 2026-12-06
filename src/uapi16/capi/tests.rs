@@ -442,91 +442,62 @@ fn numbers() {
     assert_eq!(dos_attributes, [0x02, 0x04, 0x20]);
 }
 
-/// Every error of the crate has its kind and its errno in C.
+/// Every kind of error of the crate is the kind C has of the same name, one
+/// for one, with its errno.
 #[test]
 fn kinds_and_errnos() {
     use uapi16_error_kind_t::*;
     let of = |kind| Error::new(kind, String::new());
-    for (kind, c, errno) in [
+    let kinds = [
+        (ErrorKind::Io, UAPI16_ERROR_IO, libc::EIO),
+        (ErrorKind::Exists, UAPI16_ERROR_EXISTS, libc::EEXIST),
+        (ErrorKind::Duplicate, UAPI16_ERROR_DUPLICATE, libc::EEXIST),
+        (ErrorKind::Changed, UAPI16_ERROR_CHANGED, libc::ESTALE),
         (
-            ErrorKind::Tree(TreeProblem::Duplicate),
-            UAPI16_ERROR_DUPLICATE,
-            libc::EEXIST,
-        ),
-        (
-            ErrorKind::Tree(TreeProblem::Changed),
-            UAPI16_ERROR_CHANGED,
-            libc::ESTALE,
-        ),
-        (
-            ErrorKind::Tree(TreeProblem::HardlinkMismatch),
+            ErrorKind::HardlinkMismatch,
             UAPI16_ERROR_HARDLINK_MISMATCH,
             libc::ESTALE,
         ),
+        (ErrorKind::UnwritableName, UAPI16_ERROR_UNWRITABLE_NAME, libc::EINVAL),
+        (ErrorKind::NotDirectory, UAPI16_ERROR_NOT_DIRECTORY, libc::ENOTDIR),
         (
-            ErrorKind::Tree(TreeProblem::UnwritableName),
-            UAPI16_ERROR_UNWRITABLE_NAME,
-            libc::EINVAL,
-        ),
-        (
-            ErrorKind::Tree(TreeProblem::NotDirectory),
-            UAPI16_ERROR_NOT_DIRECTORY,
-            libc::ENOTDIR,
-        ),
-        (
-            ErrorKind::Tree(TreeProblem::FeatureUnavailable),
+            ErrorKind::FeatureUnavailable,
             UAPI16_ERROR_FEATURE_UNAVAILABLE,
             libc::EOPNOTSUPP,
         ),
-        (
-            ErrorKind::Tree(TreeProblem::FeatureNotForTrees),
-            UAPI16_ERROR_INVALID_ARGUMENT,
-            libc::EINVAL,
-        ),
-        (ErrorKind::Tree(TreeProblem::Loop), UAPI16_ERROR_LOOP, libc::ELOOP),
-        (
-            ErrorKind::Tree(TreeProblem::MissingParent),
-            UAPI16_ERROR_MISSING_PARENT,
-            libc::ENOENT,
-        ),
-        (
-            ErrorKind::Manifest(ManifestProblem::RecordTooLarge),
-            UAPI16_ERROR_TOO_LARGE,
-            libc::E2BIG,
-        ),
-        (
-            ErrorKind::NotValid(ValidityProblem::Revoked),
-            UAPI16_ERROR_REVOKED,
-            libc::EKEYREVOKED,
-        ),
-        (
-            ErrorKind::NotValid(ValidityProblem::NotYetValid),
-            UAPI16_ERROR_NOT_YET_VALID,
-            libc::EKEYEXPIRED,
-        ),
-        (
-            ErrorKind::NotValid(ValidityProblem::Expired),
-            UAPI16_ERROR_EXPIRED,
-            libc::EKEYEXPIRED,
-        ),
-        (ErrorKind::Io, UAPI16_ERROR_IO, libc::EIO),
         (ErrorKind::InvalidArgument, UAPI16_ERROR_INVALID_ARGUMENT, libc::EINVAL),
+        (ErrorKind::Loop, UAPI16_ERROR_LOOP, libc::ELOOP),
+        (ErrorKind::MissingParent, UAPI16_ERROR_MISSING_PARENT, libc::ENOENT),
+        (ErrorKind::TooLarge, UAPI16_ERROR_TOO_LARGE, libc::E2BIG),
+        (ErrorKind::Ended, UAPI16_ERROR_ENDED, libc::ESTALE),
+        (
+            ErrorKind::Manifest(ManifestProblem::NotJson),
+            UAPI16_ERROR_MANIFEST,
+            libc::EBADMSG,
+        ),
+        (ErrorKind::Revoked, UAPI16_ERROR_REVOKED, libc::EKEYREVOKED),
+        (ErrorKind::NotYetValid, UAPI16_ERROR_NOT_YET_VALID, libc::EKEYEXPIRED),
+        (ErrorKind::Expired, UAPI16_ERROR_EXPIRED, libc::EKEYEXPIRED),
         (ErrorKind::Callback, UAPI16_ERROR_CALLBACK, libc::EIO),
-    ] {
+    ];
+    for (kind, c, errno) in kinds {
         assert_eq!(kind_and_errno(of(kind)), (c, errno), "{:?}", kind);
     }
-    // Every rule of the specification but the one of the size of a
-    // record is the one kind, with the name of the rule.
+    // Each number of uapi16_error_kind_t once.
+    let numbers: BTreeSet<u64> = kinds.iter().map(|&(_, c, _)| c as u64).collect();
+    assert_eq!(numbers, (1..=14).chain(19..=22).collect());
+    // Every rule of the specification is the one kind, with the name of
+    // the rule. A record that is too large is a kind of its own, which
+    // names the rule of the size of a record.
     for &problem in ManifestProblem::ALL {
         let error = uapi16_error::from(of(ErrorKind::Manifest(problem)));
-        let expected = match problem {
-            ManifestProblem::RecordTooLarge => (UAPI16_ERROR_TOO_LARGE, libc::E2BIG),
-            _ => (UAPI16_ERROR_MANIFEST, libc::EBADMSG),
-        };
+        let expected = (UAPI16_ERROR_MANIFEST, libc::EBADMSG);
         assert_eq!((error.kind, error.errno), expected, "{:?}", problem);
         assert_eq!(error.problem, Some(problem));
         assert_eq!(problem.c_name().unwrap().to_str(), Ok(problem.as_str()));
     }
+    let too_large = uapi16_error::from(of(ErrorKind::TooLarge));
+    assert_eq!(too_large.problem, Some(ManifestProblem::RecordTooLarge));
     // The errno of a name a manifest cannot hold says which rule it
     // breaks.
     for (problem, errno) in [
@@ -534,7 +505,7 @@ fn kinds_and_errnos() {
         (NameProblem::TooLong, libc::ENAMETOOLONG),
         (NameProblem::ControlCharacter, libc::EINVAL),
     ] {
-        let error = of(ErrorKind::Tree(TreeProblem::UnwritableName)).because(problem);
+        let error = of(ErrorKind::UnwritableName).because(problem);
         assert_eq!(
             kind_and_errno(error),
             (UAPI16_ERROR_UNWRITABLE_NAME, errno),
@@ -550,9 +521,6 @@ fn kinds_and_errnos() {
     );
     let other = Error::from(io::Error::other("no errno"));
     assert_eq!(kind_and_errno(other), (UAPI16_ERROR_IO, libc::EIO));
-    // EEXIST where a new file gets its name is the name that is taken.
-    let exists = uapi16_error::from(Error::from(io(libc::EEXIST))).of_new_file();
-    assert_eq!((exists.kind, exists.errno), (UAPI16_ERROR_EXISTS, libc::EEXIST));
     assert_eq!(uapi16_error::ended().errno, libc::ESTALE);
     assert_eq!(uapi16_error::absent().errno, libc::ENODATA);
     assert_eq!(uapi16_error::misuse().errno, libc::EINVAL);
@@ -582,7 +550,7 @@ fn the_header_names_every_rule() {
 /// constants: the same string every time.
 #[test]
 fn what_an_error_is_about() {
-    let error = Error::new(ErrorKind::Tree(TreeProblem::HardlinkMismatch), String::new())
+    let error = Error::new(ErrorKind::HardlinkMismatch, String::new())
         .named("a/second")
         .linked(NameBuf::new("a/first").unwrap());
     let error = uapi16_error::from(error);
@@ -590,12 +558,11 @@ fn what_an_error_is_about() {
     assert_eq!(error.hardlink_path.as_deref(), Some(c"a/first"));
     assert_eq!((error.field, error.record_number, error.problem), (None, None, None));
 
-    let error =
-        Error::new(ErrorKind::Tree(TreeProblem::FeatureUnavailable), String::new()).about_feature(Features::USER_XATTR);
+    let error = Error::new(ErrorKind::FeatureUnavailable, String::new()).about_feature(Features::USER_XATTR);
     let error = uapi16_error::from(error);
     assert_eq!(error.feature, Some(uapi16_feature_t::UAPI16_FEATURE_USER_XATTR));
 
-    let error = Error::new(ErrorKind::Tree(TreeProblem::UnwritableName), String::new())
+    let error = Error::new(ErrorKind::UnwritableName, String::new())
         .named("a")
         .raw_named(OsStr::from_bytes(b"\xff"))
         .because(NameProblem::NotUtf8);
@@ -3294,8 +3261,8 @@ fn writer_callbacks() {
             (e.kind, e.errno),
             (uapi16_error_kind_t::UAPI16_ERROR_CALLBACK, libc::EIO)
         );
-        assert!(writer.has_failed());
-        assert!(writer.write_file(&file).is_err());
+        assert_eq!(writer.check_ended().unwrap_err().kind(), ErrorKind::Ended);
+        assert_eq!(writer.write_file(&file).unwrap_err().kind(), ErrorKind::Ended);
         assert_eq!((*taken).calls, 2);
         drop(writer);
         drop(Box::from_raw(taken));
