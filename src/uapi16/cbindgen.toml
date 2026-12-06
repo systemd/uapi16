@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 #
-# How cbindgen writes uapi16.h from capi.rs:
+# How cbindgen writes uapi16.h from capi/mod.rs:
 #
-#     cbindgen --quiet --config cbindgen.toml --output uapi16.h capi.rs
+#     cbindgen --quiet --config cbindgen.toml --output uapi16.h capi/mod.rs
 #
 # uapi16.h is checked in, and CI fails if it is not what cbindgen 0.29.4
 # writes. cbindgen is a tool here and not a dependency of the crate.
-# Without --quiet it says that it passes over the constants of capi.rs
+# Without --quiet it says that it passes over the constants of capi/
 # that are not for C.
 #
-# cbindgen takes the types, the functions and their comments from capi.rs.
+# cbindgen takes the types, the functions and their comments from capi/.
 # What it cannot take from there is in this file: the rules at the top of
 # the header with the macro UAPI16_NODISCARD behind them, and the helpers
 # for __attribute__((cleanup)) at its end, which are C. A program that
@@ -35,10 +35,10 @@ header = '''
 
 autogen_warning = '''
 /*
- * cbindgen wrote this file from capi.rs and cbindgen.toml. Change those and
+ * cbindgen wrote this file from capi/ and cbindgen.toml. Change those and
  * write it again:
  *
- *     cbindgen --quiet --config cbindgen.toml --output uapi16.h capi.rs
+ *     cbindgen --quiet --config cbindgen.toml --output uapi16.h capi/mod.rs
  */'''
 
 after_includes = '''
@@ -349,5 +349,5 @@ include = [
 
 [fn]
 args = "auto"
-# A function that returns an int is #[must_use] in capi.rs.
+# A function that returns an int is #[must_use] in capi/.
 must_use = "UAPI16_NODISCARD"

@@ -4,10 +4,10 @@
 #define UAPI16_H
 
 /*
- * cbindgen wrote this file from capi.rs and cbindgen.toml. Change those and
+ * cbindgen wrote this file from capi/ and cbindgen.toml. Change those and
  * write it again:
  *
- *     cbindgen --quiet --config cbindgen.toml --output uapi16.h capi.rs
+ *     cbindgen --quiet --config cbindgen.toml --output uapi16.h capi/mod.rs
  */
 
 #include <stdbool.h>

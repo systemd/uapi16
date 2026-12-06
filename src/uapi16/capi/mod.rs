@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! The C API of the crate, which the feature `capi` adds: what uapi16.h
-//! declares. cbindgen writes that header from this file, see cbindgen.toml:
+//! declares. cbindgen writes that header from this module, see cbindgen.toml:
 //! the types, the enums with their numbers, the functions, and the comments
 //! on them, which are written for callers in C. The rules that hold for
 //! every function are in the comment at the top of the header, which
@@ -1513,7 +1513,7 @@ impl uapi16_feature_t {
 //   Rust.
 // So the numbers of the table have no gap, and C has every feature Rust
 // has, each once. The plain enum C has for a feature is as wide as the
-// number capi.rs takes for one. None of that builds otherwise.
+// number the module capi takes for one. None of that builds otherwise.
 const _: () = {
     assert!(uapi16_feature_t::UAPI16_FEATURE_NONE as u64 == 0);
     assert!(uapi16_feature_t::UAPI16_FEATURE_NONE.rust().is_none());
@@ -9540,7 +9540,7 @@ mod tests {
     /// [`ManifestProblem::ALL`], in its order, and no other.
     #[test]
     fn the_header_names_every_rule() {
-        let header = include_str!("uapi16.h");
+        let header = include_str!("../uapi16.h");
         let (_, names) = header.split_once(" * The names are ").unwrap();
         let (names, _) = names.split_once(".\n */\nconst char *uapi16_error_problem(").unwrap();
         let listed: Vec<&str> = names.split('"').skip(1).step_by(2).collect();
