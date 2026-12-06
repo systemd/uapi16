@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{Error, ErrorKind, Field, ValidityProblem};
 use crate::hex::Hex;
-use crate::record_decoder::{SizeAndHash, Vacant};
+use crate::record_decoder::{ContentsChecked, SizeAndHash, Vacant};
 use crate::wipe::WipedString;
 use crate::{Features, FilePath, FilePathBuf, Name, NameBuf, Order, Sha256, STRING_RULES};
 
@@ -2235,7 +2235,7 @@ pub struct FileObject {
     inode_type: InodeType,
     size: Option<u64>,
     sha256: Option<Sha256>,
-    contents: Vec<ContentsObject>,
+    contents: ContentsList,
     inode_token: Option<NonZeroU64>,
     major: Option<u64>,
     minor: Option<u64>,
@@ -2300,6 +2300,48 @@ impl PartialEq for FileObject {
 
 impl Eq for FileObject {}
 
+/// The contents objects of a file object, and what the last fill-in found
+/// of them, which the next one goes on from, see
+/// [`FileObject::fill_in_from_contents`]. An add keeps that, and any other
+/// change of them forgets it. They compare and show as the contents
+/// objects alone.
+#[derive(Clone, Default)]
+struct ContentsList {
+    objects: Vec<ContentsObject>,
+    checked: ContentsChecked,
+}
+
+impl From<Vec<ContentsObject>> for ContentsList {
+    fn from(objects: Vec<ContentsObject>) -> ContentsList {
+        ContentsList {
+            objects,
+            checked: ContentsChecked::default(),
+        }
+    }
+}
+
+impl Deref for ContentsList {
+    type Target = [ContentsObject];
+
+    fn deref(&self) -> &[ContentsObject] {
+        &self.objects
+    }
+}
+
+impl PartialEq for ContentsList {
+    fn eq(&self, other: &ContentsList) -> bool {
+        self.objects == other.objects
+    }
+}
+
+impl Eq for ContentsList {}
+
+impl fmt::Debug for ContentsList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.objects, f)
+    }
+}
+
 impl FileObject {
     /// The fields of a file object that belong to a feature, each with its
     /// feature, in the order of their names. Those of the DOS attributes
@@ -2328,7 +2370,7 @@ impl FileObject {
             inode_type: InodeType::Regular,
             size: None,
             sha256: None,
-            contents: Vec::new(),
+            contents: ContentsList::default(),
             inode_token: None,
             major: None,
             minor: None,
@@ -2469,7 +2511,7 @@ impl FileObject {
     /// does.
     pub fn add_contents_object(&mut self, contents: ContentsObject) {
         self.drop_filled_in();
-        self.contents.push(contents);
+        self.contents.objects.push(contents);
         self.state_target();
         self.fill_in_from_contents();
     }
@@ -2480,15 +2522,29 @@ impl FileObject {
     /// the object, a walk with the target of a symbolic link, and the
     /// manifest builder with those of an object it kept.
     pub(crate) fn put_contents(&mut self, contents: Vec<ContentsObject>) {
-        self.contents = contents;
+        self.contents = ContentsList::from(contents);
         self.state_target();
     }
 
     /// The contents objects, to change what each of them says. How many
     /// they are stays, which the feature `symlink` of a symbolic link
-    /// follows from.
+    /// follows from. What a fill-in found of them is forgotten.
+    #[cfg(test)]
     pub(crate) fn contents_mut(&mut self) -> &mut [ContentsObject] {
-        &mut self.contents
+        self.contents.checked = ContentsChecked::default();
+        &mut self.contents.objects
+    }
+
+    /// What the last fill-in from the contents objects found of them, see
+    /// [`FileObject::fill_in_from_contents`].
+    pub(crate) fn contents_checked(&self) -> ContentsChecked {
+        self.contents.checked
+    }
+
+    /// The contents objects, to fill in what follows from them, and what
+    /// the last fill-in found of them, to note what this one finds.
+    pub(crate) fn contents_checked_mut(&mut self) -> (&mut [ContentsObject], &mut ContentsChecked) {
+        (&mut self.contents.objects, &mut self.contents.checked)
     }
 
     /// Takes `contents` out of the object, with the size and the hash a
@@ -2497,7 +2553,7 @@ impl FileObject {
     pub fn take_contents(&mut self) -> Vec<ContentsObject> {
         self.drop_filled_in();
         self.stated.put(Features::SYMLINK, false);
-        std::mem::take(&mut self.contents)
+        std::mem::take(&mut self.contents).objects
     }
 
     /// The target of a symbolic link: the literal the manifest carries for
@@ -2756,7 +2812,7 @@ impl FileObject {
             && contents.len() == other.contents.len()
             && contents
                 .iter()
-                .zip(&other.contents)
+                .zip(other.contents.iter())
                 .all(|(contents, other)| contents.eq_ignore_filled_in(other))
             && *inode_token == other.inode_token
             && *major == other.major
@@ -4332,7 +4388,7 @@ mod tests {
         object.retain_features(Features::NONE);
         let mut bare = FileObject::new(full.name().to_owned());
         bare.set_validity_window(full.validity_window);
-        bare.put_contents(full.contents.clone());
+        bare.put_contents(full.contents.to_vec());
         assert_eq!(object, bare);
         assert_eq!(
             (object.contents().len(), object.validity_window().validity()),
@@ -4931,7 +4987,7 @@ mod tests {
             inode_type: InodeType::Regular,
             size: Some(5),
             sha256: Some(Sha256::digest(b"hello")),
-            contents: vec![contents.clone()],
+            contents: vec![contents.clone()].into(),
             inode_token: NonZeroU64::new(1),
             major: None,
             minor: None,
@@ -5037,7 +5093,7 @@ mod tests {
         let mut size = FilledIn::default();
         size.insert(Field::Size);
         filled.set_own_filled_in(size);
-        filled.contents[0].filled_in.insert(Field::OriginalSize);
+        filled.contents_mut()[0].filled_in.insert(Field::OriginalSize);
         filled.inode.set_own_filled_in(read_only);
         filled.fill_in(Features::FLAG_ARCHIVE);
         set.set_flag_archive(Some(false));
