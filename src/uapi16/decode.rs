@@ -739,13 +739,13 @@ impl FileObject {
         let one_each = [
             (
                 Field::GptFlagNoAuto,
-                gpt.and_then(GptPartition::stated_no_auto),
+                gpt.and_then(GptPartition::stated_flag_no_auto),
                 Features::GPT_FLAG_NO_AUTO,
                 GptPartition::FLAG_NO_AUTO,
             ),
             (
                 Field::GptFlagGrowFileSystem,
-                gpt.and_then(GptPartition::stated_grow_file_system),
+                gpt.and_then(GptPartition::stated_flag_grow_file_system),
                 Features::GPT_FLAG_GROW_FILE_SYSTEM,
                 GptPartition::FLAG_GROW_FILE_SYSTEM,
             ),
@@ -1141,7 +1141,7 @@ impl GptPartition {
     /// Checks `label` as a partition label: it has no control characters
     /// and no more UTF-16 units than the partition table has room for.
     pub(crate) fn check_label(label: &str, subject: Subject<'_>) -> Result<(), Error> {
-        if label.chars().any(char::is_control) || label.encode_utf16().nth(GptPartition::LABEL_MAX).is_some() {
+        if label.chars().any(char::is_control) || label.encode_utf16().nth(GptPartition::MAX_LABEL_LEN).is_some() {
             return Err(Error::manifest(
                 ManifestProblem::WrongFieldType,
                 format!(
@@ -1687,8 +1687,8 @@ impl<'a> RecordDecoder<'a> {
             Field::GptUuid => draft.gpt().uuid = self.uuid(field, value),
             Field::GptTypeUuid => draft.gpt().type_uuid = self.uuid(field, value),
             Field::GptFlags => draft.gpt().flags = self.unsigned(field, value),
-            Field::GptFlagNoAuto => draft.gpt().no_auto = self.bool(field, value),
-            Field::GptFlagGrowFileSystem => draft.gpt().grow_file_system = self.bool(field, value),
+            Field::GptFlagNoAuto => draft.gpt().flag_no_auto = self.bool(field, value),
+            Field::GptFlagGrowFileSystem => draft.gpt().flag_grow_file_system = self.bool(field, value),
             Field::ReadOnly => object.inode_mut().set_read_only(self.bool(field, value)),
             Field::FlagHidden | Field::FlagSystem | Field::FlagArchive => {
                 if let (Some(flag), Some(set)) = (DosFlags::from_field(field), self.bool(field, value)) {
@@ -2304,7 +2304,7 @@ mod tests {
         assert_eq!(gpt.label.as_deref(), Some("root"));
         assert_eq!((gpt.uuid, gpt.type_uuid), (Some(uuid), Some(uuid)));
         assert_eq!(gpt.flags, Some(GptPartition::FLAG_NO_AUTO));
-        assert_eq!((gpt.no_auto, gpt.grow_file_system), (Some(true), Some(false)));
+        assert_eq!((gpt.flag_no_auto, gpt.flag_grow_file_system), (Some(true), Some(false)));
         assert_eq!(o.inode().read_only(), Some(false));
         assert_eq!(o.sha256(), HELLO.parse().ok());
         assert_eq!(o.contents().len(), 2);
@@ -2674,16 +2674,16 @@ mod tests {
             );
         }
         // A partition label has room for 36 UTF-16 units.
-        let label = "x".repeat(GptPartition::LABEL_MAX);
+        let label = "x".repeat(GptPartition::MAX_LABEL_LEN);
         let o = object(&format!(r#"{{"name":"x","gptLabel":"{}"}}"#, label));
         assert_eq!(o.gpt().unwrap().label, Some(label));
-        let pairs = "\u{1f600}".repeat(GptPartition::LABEL_MAX / 2);
+        let pairs = "\u{1f600}".repeat(GptPartition::MAX_LABEL_LEN / 2);
         assert!(object(&format!(r#"{{"name":"x","gptLabel":"{}"}}"#, pairs))
             .gpt()
             .is_some());
         for label in [
             format!("{}x", pairs),
-            "x".repeat(GptPartition::LABEL_MAX + 1),
+            "x".repeat(GptPartition::MAX_LABEL_LEN + 1),
             "a\tb".into(),
             "a\u{85}b".into(),
         ] {

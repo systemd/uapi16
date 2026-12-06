@@ -441,7 +441,7 @@ mod tests {
             (|o| o.gpt_or_default().label = Some("l".into()), Field::GptLabel),
             (|o| o.gpt_or_default().flags = Some(0), Field::GptFlags),
             (
-                |o| o.gpt_or_default().grow_file_system = Some(false),
+                |o| o.gpt_or_default().flag_grow_file_system = Some(false),
                 Field::GptFlagGrowFileSystem,
             ),
         ];
