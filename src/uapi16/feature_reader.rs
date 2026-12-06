@@ -24,7 +24,7 @@ use crate::object::{
     DosFlags, FatSerial, FileObject, FileSystemIdentity, FlagSet, FlagStates, InodeAttributes, InodeFlags, RootObject,
     Uuid,
 };
-use crate::sys::{DosAttributes, FsKind, FsLabel, FsUuid, Readable, UserDatabase, UserXattrs};
+use crate::sys::{DosAttributes, FsKind, FsLabel, FsUuid, Readable, UserDatabase, XattrReader};
 use crate::tree::{DeviceNumber, Entry, Failure, MountId, Place, Unreadable};
 use crate::Features;
 
@@ -115,7 +115,7 @@ impl OwnerNames {
 /// see [`Entry::reopen`], unless the caller did so already, and leaves it
 /// open for the caller. Nothing else is opened, and nothing is opened for
 /// its extended attributes: they are read through the file where it is
-/// open, and through its handle where it is not, see [`UserXattrs`]. An
+/// open, and through its handle where it is not, see [`XattrReader`]. An
 /// automount point is not opened at all, see [`Entry::is_automount`], so
 /// what takes the open file can't be read of it.
 #[derive(Debug)]
@@ -126,7 +126,7 @@ pub(crate) struct FeatureReader {
     /// The DOS attributes the features record.
     dos_flags: DosFlags,
     names: OwnerNames,
-    xattrs: UserXattrs,
+    xattrs: XattrReader,
     /// Whether the files of a file system have DOS attributes, for the
     /// file systems that were asked so far. A file system is a device as
     /// one mount shows it.
@@ -150,7 +150,7 @@ impl FeatureReader {
             inode_flags: InodeFlags::recorded_by(features),
             dos_flags: DosFlags::recorded_by(features),
             names: OwnerNames::new(),
-            xattrs: UserXattrs::new(),
+            xattrs: XattrReader::new(),
             dos_attributes: Cache::new(FeatureReader::FILE_SYSTEMS),
             dropped: Features::NONE,
         }
@@ -1166,7 +1166,7 @@ mod tests {
         }
         let script = concat!(
             r#"mount -t tmpfs tmpfs /proc && "#,
-            r#"exec "$1" --exact optional::tests::extended_attributes_without_procfs --nocapture"#
+            r#"exec "$1" --exact feature_reader::tests::extended_attributes_without_procfs --nocapture"#
         );
         for reopens in [testing::has_empty_path(), false] {
             let mut command = Command::new("unshare");
@@ -1263,7 +1263,7 @@ mod tests {
             r#"d=$1; "#,
             r#"fuse-overlayfs -o "lowerdir=$d/lower,upperdir=$d/upper,workdir=$d/work,timeout=0" "$d/merged" "#,
             r#"|| exit 77; "#,
-            r#""$2" --exact optional::tests::extended_attributes_of_a_file_that_is_gone --nocapture; status=$?; "#,
+            r#""$2" --exact feature_reader::tests::extended_attributes_of_a_file_that_is_gone --nocapture; status=$?; "#,
             r#"umount "$d/merged"; exit $status"#
         );
         let output = Command::new("unshare")
@@ -1373,7 +1373,7 @@ mod tests {
                 r#"if [ "$tries" -gt 100 ] || ! kill -0 "$server" 2> /dev/null; then "#,
                 r#"kill "$server" 2> /dev/null; exit 77; fi; "#,
                 r#"sleep 0.05; done; "#,
-                r#"{}=$server "$2" --exact optional::tests::extended_attributes_behind_a_dead_server --nocapture; "#,
+                r#"{}=$server "$2" --exact feature_reader::tests::extended_attributes_behind_a_dead_server --nocapture; "#,
                 r#"status=$?; kill "$server" 2> /dev/null; exit $status"#
             ),
             DEAD_SERVER

@@ -1778,7 +1778,7 @@ impl<'a> Part<'a> for FileObjectRecord {
                     draft.object.inode_mut().set_user_xattrs(user.flatten());
                 }
                 Field::Contents => {
-                    let value = members.value(decoder.seed(ContentsArray))?;
+                    let value = members.value(decoder.seed(ContentsList))?;
                     let contents = decoder.part(value, ManifestProblem::WrongFieldType, field, || {
                         format!("manifest field '{}' is not an array", field)
                     });
@@ -1972,9 +1972,9 @@ impl<'a> Part<'a> for XattrValue {
 }
 
 /// `contents`: the contents objects of a file object.
-struct ContentsArray;
+struct ContentsList;
 
-impl<'a> Part<'a> for ContentsArray {
+impl<'a> Part<'a> for ContentsList {
     type Value = Vec<ContentsObject>;
 
     fn array<A: SeqAccess<'a>>(self, decoder: &mut RecordDecoder<'a>, mut seq: A) -> Parsed<'a, Self::Value, A::Error> {

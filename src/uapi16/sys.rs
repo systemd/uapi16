@@ -216,7 +216,7 @@ impl<'fd> PinnedFile<'fd> {
 /// such a /proc can do, but it doesn't close it: it can lead to the file
 /// for the two checks and elsewhere in between. So only the extended
 /// attributes of a file that is not open for reading are read through the
-/// path, see [`UserXattrs`]. A link that a new file gets through it is
+/// path, see [`XattrReader`]. A link that a new file gets through it is
 /// checked at the name the link made instead, see
 /// [`NewFile::link_through`].
 #[derive(Debug)]
@@ -822,7 +822,7 @@ impl Listed {
 ///
 /// It keeps what it reads into from one file to the next.
 #[derive(Debug, Default)]
-pub(crate) struct UserXattrs {
+pub(crate) struct XattrReader {
     /// The names of the attributes of the file, each with a NUL behind it,
     /// as listxattr() gives them.
     names: Vec<u8>,
@@ -830,7 +830,7 @@ pub(crate) struct UserXattrs {
     value: Vec<u8>,
 }
 
-impl UserXattrs {
+impl XattrReader {
     /// `XATTR_LIST_MAX`, include/uapi/linux/limits.h: the most bytes the
     /// names of the attributes of a file take.
     const LIST_MAX: usize = 65536;
@@ -843,15 +843,15 @@ impl UserXattrs {
     const NAMESPACE_SEPARATOR: u8 = b'.';
 
     /// A reader that has read nothing yet.
-    pub(crate) fn new() -> UserXattrs {
-        UserXattrs::default()
+    pub(crate) fn new() -> XattrReader {
+        XattrReader::default()
     }
 
     /// The name `full`, as listxattr() lists it, without the namespace in
     /// front, if it is in the user namespace.
     fn in_user_namespace(full: &[u8]) -> Option<&[u8]> {
         full.strip_prefix(USER_NAMESPACE.as_bytes())?
-            .strip_prefix(&[UserXattrs::NAMESPACE_SEPARATOR])
+            .strip_prefix(&[XattrReader::NAMESPACE_SEPARATOR])
     }
 
     /// The attributes of the user namespace of the regular file or the
@@ -863,7 +863,7 @@ impl UserXattrs {
     /// a record of a manifest has room for, before they are all read. An
     /// attribute that is gone by the time its value is read is left out.
     pub(crate) fn read(&mut self, file: &Readable) -> Result<BTreeMap<String, Vec<u8>>, Failure> {
-        self.read_from(XattrSource::File(file.as_fd()))
+        self.read_from(XattrAccess::File(file.as_fd()))
     }
 
     /// The same for the file of `entry`, which is not open for reading,
@@ -888,7 +888,7 @@ impl UserXattrs {
             }
             Err(e) => return Err(e.into()),
         }
-        let attributes = self.read_from(XattrSource::Link(link.path()))?;
+        let attributes = self.read_from(XattrAccess::Link(link.path()))?;
         // Where the link led elsewhere for a while, what was read can be of
         // another file.
         link.check()?;
@@ -896,25 +896,25 @@ impl UserXattrs {
     }
 
     /// Reads the attributes of the file `source` leads to.
-    fn read_from(&mut self, source: XattrSource<'_>) -> Result<BTreeMap<String, Vec<u8>>, Failure> {
+    fn read_from(&mut self, source: XattrAccess<'_>) -> Result<BTreeMap<String, Vec<u8>>, Failure> {
         let unavailable = |why| Failure::Unavailable(Features::USER_XATTR, why);
         let mut attributes = BTreeMap::new();
-        self.names.resize(UserXattrs::LIST_MAX, 0);
+        self.names.resize(XattrReader::LIST_MAX, 0);
         let listed = match retry_on_intr(|| source.list(&mut self.names[..])) {
             Ok(listed) => listed,
             Err(Errno::OPNOTSUPP | Errno::NOSYS) => return Err(unavailable(Unreadable::NoXattrs)),
             Err(e) => return Err(e.into()),
         };
         let mut size = 0;
-        for full in self.names[..listed].split(|&byte| byte == UserXattrs::NAME_END) {
-            let Some(name) = UserXattrs::in_user_namespace(full) else {
+        for full in self.names[..listed].split(|&byte| byte == XattrReader::NAME_END) {
+            let Some(name) = XattrReader::in_user_namespace(full) else {
                 continue;
             };
             let name = str::from_utf8(name)
                 .ok()
                 .filter(|name| FileObject::is_xattr_name(name) && STRING_RULES.admits(name))
                 .ok_or(unavailable(Unreadable::XattrName))?;
-            self.value.resize(UserXattrs::SIZE_MAX, 0);
+            self.value.resize(XattrReader::SIZE_MAX, 0);
             let len = match retry_on_intr(|| source.get(full, &mut self.value[..])) {
                 Ok(len) => len,
                 // Removed since it was listed, or listed on a file that
@@ -935,7 +935,7 @@ impl UserXattrs {
 
 /// What the extended attributes of a file are read through.
 #[derive(Clone, Copy, Debug)]
-enum XattrSource<'a> {
+enum XattrAccess<'a> {
     /// The file open for reading, with flistxattr() and fgetxattr().
     File(BorrowedFd<'a>),
     /// The path of the link procfs has for the handle of a file that is not
@@ -944,20 +944,20 @@ enum XattrSource<'a> {
     Link(&'a str),
 }
 
-impl XattrSource<'_> {
+impl XattrAccess<'_> {
     /// Lists the names of the attributes into `names`.
     fn list(self, names: &mut [u8]) -> rustix::io::Result<usize> {
         match self {
-            XattrSource::File(fd) => rustix::fs::flistxattr(fd, names),
-            XattrSource::Link(path) => rustix::fs::listxattr(path, names),
+            XattrAccess::File(fd) => rustix::fs::flistxattr(fd, names),
+            XattrAccess::Link(path) => rustix::fs::listxattr(path, names),
         }
     }
 
     /// Reads the value of the attribute `name` into `value`.
     fn get(self, name: &[u8], value: &mut [u8]) -> rustix::io::Result<usize> {
         match self {
-            XattrSource::File(fd) => rustix::fs::fgetxattr(fd, name, value),
-            XattrSource::Link(path) => rustix::fs::getxattr(path, name, value),
+            XattrAccess::File(fd) => rustix::fs::fgetxattr(fd, name, value),
+            XattrAccess::Link(path) => rustix::fs::getxattr(path, name, value),
         }
     }
 }
@@ -4212,7 +4212,7 @@ mod tests {
                 FdLink::new(entry.handle()).check().unwrap();
                 // Whether it has extended attributes is its file system's
                 // to say. Asking mounts nothing.
-                let _ = UserXattrs::new().read_unopened(&entry);
+                let _ = XattrReader::new().read_unopened(&entry);
                 let place = Place {
                     dir: parent.as_fd(),
                     name,
@@ -4238,7 +4238,7 @@ mod tests {
         send_sync::<Entry<'_>>();
         send_sync::<DataHash>();
         send_sync::<Readable>();
-        send_sync::<UserXattrs>();
+        send_sync::<XattrReader>();
         send_sync::<UserDatabase>();
         send_sync::<ScratchFile>();
         send_sync::<Entries>();

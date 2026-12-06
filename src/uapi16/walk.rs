@@ -108,11 +108,11 @@ use std::sync::Arc;
 use rustix::fs::FileType;
 
 use crate::error::{Error, ErrorKind, TreeProblem};
+use crate::feature_reader::FeatureReader;
 use crate::listing::{Listing, Writing};
 use crate::object::{ContentsLocation, ContentsObject, FileObject, InodeAttributes, InodeType, RootObject};
-use crate::optional::FeatureReader;
 use crate::sys::{DataHash, Entries, Listed, Readable, DATA_BUFFER_SIZE};
-use crate::tree::{Entry, Failure, InodeId, MountId, Place, Status, Subject};
+use crate::tree::{Entry, Failure, InodeId, MountId, Place, Status, TreeSubject};
 use crate::{Features, Name, NameBuf, NameProblem, Sha256};
 
 /// How much a step of an add does: bytes of data hashed, and [`OPEN`] for
@@ -327,7 +327,7 @@ enum Then {
 /// the listing takes the inode attributes and the identity of its file
 /// system, or that of any other file.
 #[derive(Debug)]
-enum Object {
+enum EntryObject {
     Root(Box<RootObject>),
     File(Box<FileObject>),
 }
@@ -336,7 +336,7 @@ enum Object {
 #[derive(Debug)]
 struct Reading<'a> {
     entry: Entry<'a>,
-    object: Object,
+    object: EntryObject,
     /// The file opened for reading, where that was needed: for its flags,
     /// its DOS attributes or the identity of its file system, or to list a
     /// directory that is walked into.
@@ -355,12 +355,12 @@ struct Reading<'a> {
     then: Then,
 }
 
-impl Object {
+impl EntryObject {
     /// The name of the file in the manifest.
     fn name(&self) -> &Name {
         match self {
-            Object::Root(_) => Name::ROOT,
-            Object::File(object) => object.name(),
+            EntryObject::Root(_) => Name::ROOT,
+            EntryObject::File(object) => object.name(),
         }
     }
 }
@@ -500,7 +500,7 @@ pub(crate) struct Task<'a> {
 pub(crate) struct Walker {
     features: Features,
     listing: Listing,
-    reader: FeatureReader,
+    feature_reader: FeatureReader,
     /// What the data of regular files is read through, once one is hashed.
     buffer: Vec<u8>,
     omitted: Omitted,
@@ -513,7 +513,7 @@ impl Walker {
         Walker {
             features,
             listing,
-            reader: FeatureReader::new(features),
+            feature_reader: FeatureReader::new(features),
             buffer: Vec::new(),
             omitted: Omitted::default(),
         }
@@ -587,7 +587,7 @@ impl Walker {
     /// [`Listing::finish`], and nothing is closed: the files of the
     /// manifest's own stay open with what writes the manifest.
     pub(crate) fn finish(self) -> (Writing, Omitted) {
-        let features = self.reader.dropped();
+        let features = self.feature_reader.dropped();
         let omitted = Omitted {
             features,
             ..self.omitted
@@ -809,10 +809,12 @@ impl Walker {
             // root of a walk goes to the listing.
             if matches!(then, Then::Descend) {
                 loop {
-                    match self.reader.check_dos_attributes(&entry, &mut opened) {
+                    match self.feature_reader.check_dos_attributes(&entry, &mut opened) {
                         Ok(()) => break,
                         Err(Failure::Unavailable(feature, why))
-                            if only_available && why.is_of_file_system() && self.reader.drop_feature(feature) => {}
+                            if only_available
+                                && why.is_of_file_system()
+                                && self.feature_reader.drop_feature(feature) => {}
                         Err(failure) => return Err(failure.into_error(&name)),
                     }
                 }
@@ -823,21 +825,24 @@ impl Walker {
                 ..RootObject::default()
             };
             let left_out = loop {
-                match self.reader.read_root(&entry, &mut opened, &mut root, only_available) {
+                match self
+                    .feature_reader
+                    .read_root(&entry, &mut opened, &mut root, only_available)
+                {
                     Ok(left_out) => break left_out,
                     Err(Failure::Unavailable(feature, why))
-                        if only_available && why.is_of_file_system() && self.reader.drop_feature(feature) => {}
+                        if only_available && why.is_of_file_system() && self.feature_reader.drop_feature(feature) => {}
                     Err(failure) => return Err(failure.into_error(&name)),
                 }
             };
-            (Object::Root(Box::new(root)), omitted + left_out)
+            (EntryObject::Root(Box::new(root)), omitted + left_out)
         } else {
             let (mut object, omitted) = FileObject::from_status(name, &status, features)?;
             let names = loop {
-                match self.reader.read(&entry, place, &mut opened, &mut object) {
+                match self.feature_reader.read(&entry, place, &mut opened, &mut object) {
                     Ok(names) => break names,
                     Err(Failure::Unavailable(feature, why))
-                        if only_available && why.is_of_file_system() && self.reader.drop_feature(feature) => {}
+                        if only_available && why.is_of_file_system() && self.feature_reader.drop_feature(feature) => {}
                     Err(failure) if left_out(&failure) => return Ok(None),
                     Err(failure) => return Err(failure.into_error(object.name())),
                 }
@@ -852,7 +857,7 @@ impl Walker {
                 }
                 object.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(target))]);
             }
-            (Object::File(Box::new(object)), omitted + names)
+            (EntryObject::File(Box::new(object)), omitted + names)
         };
         let mut omitted = omitted;
         let hash = if hashed {
@@ -928,7 +933,7 @@ impl Walker {
                 ControlFlow::Break(Some(data)) => {
                     *left = left.saturating_sub(size.saturating_sub(reading.hashed).max(TURN));
                     reading.data = Some(data);
-                    if let Object::File(object) = &mut reading.object {
+                    if let EntryObject::File(object) = &mut reading.object {
                         if self.features.contains(Features::SHA256) {
                             object.set_sha256(Some(data));
                         }
@@ -959,11 +964,11 @@ impl Walker {
             ..
         } = *reading;
         let name = match object {
-            Object::Root(root) => {
+            EntryObject::Root(root) => {
                 self.listing.add_walked_root(&root.inode, &root.file_system)?;
                 NameBuf::default()
             }
-            Object::File(object) => {
+            EntryObject::File(object) => {
                 self.listing.add_walked(&object, entry.status(), data)?;
                 object.into_name()
             }
@@ -994,7 +999,7 @@ impl Walker {
             Failure::Io(e) => {
                 let message = format!(
                     "{}: a file of the manifest's own with its inode can't be read: {}",
-                    Subject(name),
+                    TreeSubject(name),
                     e
                 );
                 Error::new(ErrorKind::Io, message).named(name.as_str()).caused_by(e)
@@ -1007,7 +1012,7 @@ impl Walker {
     /// directory.
     fn not_directory() -> Error {
         let name = Name::ROOT;
-        let message = format!("{}: is not a directory", Subject(name));
+        let message = format!("{}: is not a directory", TreeSubject(name));
         Error::new(ErrorKind::Tree(TreeProblem::NotDirectory), message).named(name.as_str())
     }
 
@@ -1017,7 +1022,7 @@ impl Walker {
         let raw = OsStr::from_bytes(component);
         let message = format!(
             "{}: has an entry with a name a manifest cannot hold, {:?}: {}",
-            Subject(directory),
+            TreeSubject(directory),
             raw,
             problem
         );
@@ -1031,7 +1036,10 @@ impl Walker {
     /// was gone when it was opened. Files must not change while they are
     /// read, and a directory is read when it is listed.
     fn vanished(name: &Name) -> Error {
-        let message = format!("{}: was removed or renamed while its directory was read", Subject(name));
+        let message = format!(
+            "{}: was removed or renamed while its directory was read",
+            TreeSubject(name)
+        );
         Error::new(ErrorKind::Tree(TreeProblem::Changed), message).named(name.as_str())
     }
 
@@ -1040,7 +1048,7 @@ impl Walker {
     fn loops(name: &Name) -> Error {
         let message = format!(
             "{}: is one of the directories it is in, which a mount shows again",
-            Subject(name)
+            TreeSubject(name)
         );
         Error::new(ErrorKind::Tree(TreeProblem::Loop), message).named(name.as_str())
     }
