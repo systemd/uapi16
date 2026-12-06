@@ -200,12 +200,12 @@ mod tests {
     #[cfg(not(miri))]
     #[test]
     fn contents_objects_wipe_their_values() {
-        use crate::{ContentsObject, ContentsSource};
+        use crate::{ContentsLocation, ContentsObject};
         const SECRET: &[u8] = b"secret-of-a-contents-object";
         let value = || format!("Bearer {}", std::str::from_utf8(SECRET).unwrap());
         let own = value();
         assert_eq!(watched::freed_with(SECRET, || drop(own)), (1, 1));
-        let mut contents = ContentsObject::new(ContentsSource::Url("https://example.com/x".into()));
+        let mut contents = ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()));
         let added = value();
         let (_, marked) = watched::freed_with(SECRET, || contents.add_http_header("Authorization".into(), added));
         assert_eq!(marked, 0);

@@ -17,7 +17,7 @@ use std::io;
 use std::num::NonZeroU64;
 
 use crate::object::{
-    ContentsObject, ContentsSource, DosFlags, FatSerial, FileObject, FileSystemIdentity, FilledIn, FlagStates,
+    ContentsLocation, ContentsObject, DosFlags, FatSerial, FileObject, FileSystemIdentity, FilledIn, FlagStates,
     GptPartition, InodeAttributes, InodeFlags, InodeType, Mode, Uuid, Validity, ValidityWindow,
 };
 use crate::wipe::WipedString;
@@ -308,11 +308,11 @@ impl GptPartition {
 }
 
 impl ContentsObject {
-    /// The numbers of the sources of a contents object in the bytes.
-    const IMPLIED: u8 = 0;
-    const FILE: u8 = 1;
-    const URL: u8 = 2;
-    const LITERAL: u8 = 3;
+    /// The numbers of the locations of a contents object in the bytes.
+    const LOCATION_IMPLIED: u8 = 0;
+    const LOCATION_FILE: u8 = 1;
+    const LOCATION_URL: u8 = 2;
+    const LOCATION_LITERAL: u8 = 3;
 
     const ENCODING: u16 = 1 << 0;
     const ENCODED_SIZE: u16 = 1 << 1;
@@ -322,18 +322,18 @@ impl ContentsObject {
     const KNOWN: u16 = (1 << 5) - 1;
 
     fn to_record(&self, record: &mut RecordWriter<'_>) {
-        match &self.source {
-            ContentsSource::Implied => record.u8(ContentsObject::IMPLIED),
-            ContentsSource::File(path) => {
-                record.u8(ContentsObject::FILE);
+        match &self.location {
+            ContentsLocation::Implied => record.u8(ContentsObject::LOCATION_IMPLIED),
+            ContentsLocation::File(path) => {
+                record.u8(ContentsObject::LOCATION_FILE);
                 record.bytes(path.as_str().as_bytes());
             }
-            ContentsSource::Url(url) => {
-                record.u8(ContentsObject::URL);
+            ContentsLocation::Url(url) => {
+                record.u8(ContentsObject::LOCATION_URL);
                 record.bytes(url.as_bytes());
             }
-            ContentsSource::Literal(literal) => {
-                record.u8(ContentsObject::LITERAL);
+            ContentsLocation::Literal(literal) => {
+                record.u8(ContentsObject::LOCATION_LITERAL);
                 record.bytes(literal);
             }
         }
@@ -369,11 +369,11 @@ impl ContentsObject {
     }
 
     fn from_record(record: &mut RecordReader<'_>) -> io::Result<ContentsObject> {
-        let source = match record.u8()? {
-            ContentsObject::IMPLIED => ContentsSource::Implied,
-            ContentsObject::FILE => ContentsSource::File(record.file_path()?),
-            ContentsObject::URL => ContentsSource::Url(record.string()?),
-            ContentsObject::LITERAL => ContentsSource::Literal(record.bytes()?.to_vec()),
+        let location = match record.u8()? {
+            ContentsObject::LOCATION_IMPLIED => ContentsLocation::Implied,
+            ContentsObject::LOCATION_FILE => ContentsLocation::File(record.file_path()?),
+            ContentsObject::LOCATION_URL => ContentsLocation::Url(record.string()?),
+            ContentsObject::LOCATION_LITERAL => ContentsLocation::Literal(record.bytes()?.to_vec()),
             _ => return Err(damaged()),
         };
         let headers = record.u32()?;
@@ -384,7 +384,7 @@ impl ContentsObject {
         let mask = record.mask(ContentsObject::KNOWN)?;
         let sha256 = |record: &mut RecordReader<'_>| record.array().map(Sha256::from);
         Ok(ContentsObject {
-            source,
+            location,
             http_headers,
             encoding: record.optional(mask, ContentsObject::ENCODING, RecordReader::string)?,
             encoded_size: record.optional(mask, ContentsObject::ENCODED_SIZE, RecordReader::u64)?,
@@ -734,11 +734,11 @@ mod tests {
             |o| o.gpt_or_default().grow_file_system = Some(true),
             |o| o.gpt_or_default().label = Some(String::new()),
             |o| o.put_contents(vec![ContentsObject::default()]),
-            |o| o.put_contents(vec![ContentsObject::new(ContentsSource::Literal(Vec::new()))]),
-            |o| o.put_contents(vec![ContentsObject::new(ContentsSource::Url(String::new()))]),
-            |o| o.put_contents(vec![ContentsObject::new(ContentsSource::File(path("f")))]),
+            |o| o.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(Vec::new()))]),
+            |o| o.put_contents(vec![ContentsObject::new(ContentsLocation::Url(String::new()))]),
+            |o| o.put_contents(vec![ContentsObject::new(ContentsLocation::File(path("f")))]),
             |o| {
-                o.put_contents(vec![ContentsObject::new(ContentsSource::File(path(
+                o.put_contents(vec![ContentsObject::new(ContentsLocation::File(path(
                     "Uapi16Manifest.d/f",
                 )))])
             },

@@ -64,7 +64,7 @@ impl FileObject {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::object::{ContentsObject, ContentsSource, InodeAttributes};
+    use crate::object::{ContentsLocation, ContentsObject, InodeAttributes};
     use crate::testing::TempDir;
     use crate::{ErrorKind, Field, ManifestOptions, ManifestProblem, RootObject, Writer};
     use rustix::fs::{FileType, CWD};
@@ -134,7 +134,7 @@ mod tests {
                 // the manifest records it.
                 if *inode_type == InodeType::Symlink && has(Features::SYMLINK) {
                     let target = fs::read_link(path).unwrap().into_os_string().into_vec();
-                    object.set_contents(vec![ContentsObject::new(ContentsSource::Literal(target))]);
+                    object.set_contents(vec![ContentsObject::new(ContentsLocation::Literal(target))]);
                 }
                 writer.write_file(&object).unwrap_or_else(|e| panic!("{}: {}", name, e));
             }

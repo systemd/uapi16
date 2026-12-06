@@ -892,7 +892,7 @@ impl Writing {
 mod tests {
     use super::*;
     use crate::hardlink::Limits as TableLimits;
-    use crate::object::{ContentsObject, ContentsSource, Mode};
+    use crate::object::{ContentsLocation, ContentsObject, Mode};
     use crate::sort::Limits as SortLimits;
     use crate::sys::ScratchFile;
     use crate::testing::{name, path, read_whole, write_whole, OpenFile, TempDir, Whole};
@@ -1057,7 +1057,7 @@ mod tests {
         let mut object = FileObject::new(name(link_name));
         object.set_inode_type(InodeType::Symlink);
         object.set_size(Some(status.size));
-        object.put_contents(vec![ContentsObject::new(ContentsSource::Literal(target.into()))]);
+        object.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(target.into()))]);
         Add::Walked(Box::new(object), status, None)
     }
 
@@ -1823,7 +1823,7 @@ mod tests {
         let cases: [(Give, ManifestProblem); 9] = [
             (
                 |o| {
-                    o.put_contents(vec![ContentsObject::new(ContentsSource::Literal(vec![
+                    o.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(vec![
                         0;
                         MAX_RECORD_SIZE
                     ]))])
@@ -1838,7 +1838,7 @@ mod tests {
                 |o| {
                     o.put_contents(vec![ContentsObject {
                         http_headers: vec![("A".into(), "b".into()), ("A".into(), "c".into())],
-                        ..ContentsObject::new(ContentsSource::Url("https://example.com/x".into()))
+                        ..ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()))
                     }]);
                 },
                 ManifestProblem::DuplicateKey,
@@ -1847,7 +1847,7 @@ mod tests {
                 |o| {
                     o.put_contents(vec![ContentsObject {
                         http_headers: vec![("A".into(), "b".into())],
-                        ..ContentsObject::new(ContentsSource::File(path("a")))
+                        ..ContentsObject::new(ContentsLocation::File(path("a")))
                     }]);
                 },
                 ManifestProblem::InvalidContents,
@@ -1904,7 +1904,7 @@ mod tests {
             |o| {
                 o.put_contents(vec![ContentsObject {
                     original_sha256: Some(Sha256::digest(b"abc")),
-                    ..ContentsObject::new(ContentsSource::Literal(b"xyz".to_vec()))
+                    ..ContentsObject::new(ContentsLocation::Literal(b"xyz".to_vec()))
                 }]);
             },
             ManifestProblem::Contradiction,
@@ -2096,7 +2096,7 @@ mod tests {
                 unreachable!()
             };
             large.set_size(Some(size as u64));
-            large.put_contents(vec![ContentsObject::new(ContentsSource::Literal(vec![b'a'; size]))]);
+            large.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(vec![b'a'; size]))]);
             Add::Given(large)
         };
         // Three bytes of a literal are four in a record, and the size of a
@@ -2114,7 +2114,7 @@ mod tests {
                 (read.name().as_str(), read.size(), read.contents().len()),
                 ("large", Some(fits as u64), 1)
             );
-            assert!(read.contents()[0].source == ContentsSource::Literal(vec![b'a'; fits]));
+            assert!(read.contents()[0].location == ContentsLocation::Literal(vec![b'a'; fits]));
             // The next larger one is refused when it is added.
             let tmp = TempDir::new("listing-large");
             let mut listing = listing(Features::DEFAULT, memory, &tmp);

@@ -109,7 +109,7 @@ use rustix::fs::FileType;
 
 use crate::error::{Error, ErrorKind, TreeProblem};
 use crate::listing::{Listing, Writing};
-use crate::object::{ContentsObject, ContentsSource, FileObject, InodeAttributes, InodeType, RootObject};
+use crate::object::{ContentsLocation, ContentsObject, FileObject, InodeAttributes, InodeType, RootObject};
 use crate::optional::FeatureReader;
 use crate::sys::{DataHash, Entries, Listed, Readable, DATA_BUFFER_SIZE};
 use crate::tree::{Entry, Failure, InodeId, MountId, Place, Status, Subject};
@@ -850,7 +850,7 @@ impl Walker {
                 if features.contains(Features::SIZE) {
                     object.set_size(Some(target.len() as u64));
                 }
-                object.put_contents(vec![ContentsObject::new(ContentsSource::Literal(target))]);
+                object.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(target))]);
             }
             (Object::File(Box::new(object)), omitted + names)
         };
@@ -1255,7 +1255,7 @@ mod tests {
                 if features.contains(Features::SIZE) {
                     object.set_size(Some(target.len() as u64));
                 }
-                object.put_contents(vec![ContentsObject::new(ContentsSource::Literal(target))]);
+                object.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(target))]);
             }
             if !meta.is_dir() && meta.nlink() > 1 && features.contains(Features::HARDLINK) {
                 let next = tokens.len() as u64 + 1;
@@ -2639,7 +2639,7 @@ mod tests {
                 let mut object = FileObject::new(testing::name(&format!("large/{:02}", number)));
                 let data = vec![number; 1 << 20];
                 object.set_size(Some(data.len() as u64));
-                object.put_contents(vec![ContentsObject::new(ContentsSource::Literal(data))]);
+                object.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(data))]);
                 object
             })
             .collect()

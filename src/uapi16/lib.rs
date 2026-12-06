@@ -189,9 +189,9 @@ pub use manifest::{
 };
 pub use name::{FilePath, FilePathBuf, Name, NameBuf, NameError, NameProblem};
 pub use object::{
-    ContentsObject, ContentsSource, FatSerial, FileObject, FileSystemIdentity, FilledIn, GptPartition, InodeAttributes,
-    InodeType, InvalidFatSerial, InvalidMode, InvalidUuid, Mode, RootObject, SignatureObject, UnknownInodeType, Uuid,
-    Validity, ValidityWindow,
+    ContentsLocation, ContentsObject, FatSerial, FileObject, FileSystemIdentity, FilledIn, GptPartition,
+    InodeAttributes, InodeType, InvalidFatSerial, InvalidMode, InvalidUuid, Mode, RootObject, SignatureObject,
+    UnknownInodeType, Uuid, Validity, ValidityWindow,
 };
 pub use reader::Object;
 pub use source::{Accept, Refused, Source, SourceLocation, SourcePlan};
@@ -233,7 +233,7 @@ pub(crate) const STRING_RULES: strict::StringRules =
 pub(crate) mod testing {
     use super::blocking::READ_SIZE;
     use super::{
-        ContentsObject, ContentsSource, Error, Features, FileObject, FilePathBuf, GptPartition, InodeType, Mode,
+        ContentsLocation, ContentsObject, Error, Features, FileObject, FilePathBuf, GptPartition, InodeType, Mode,
         NameBuf, Object, Reader, RootObject, Sha256, SignatureObject, Uuid, Validity, Writer, RECORD_END,
         RECORD_SEPARATOR,
     };
@@ -593,7 +593,7 @@ pub(crate) mod testing {
             bytes[Uuid::SIZE - 1] = last;
             Uuid::new(bytes)
         };
-        let mut encoded = ContentsObject::new(ContentsSource::File(path("blob.gz")));
+        let mut encoded = ContentsObject::new(ContentsLocation::File(path("blob.gz")));
         encoded.encoding = Some("gzip".into());
         encoded.encoded_size = Some(3);
         encoded.encoded_sha256 = Some(Sha256::digest(b"gz"));
@@ -644,9 +644,9 @@ pub(crate) mod testing {
                     ("X-Foo".into(), "bar".into()),
                     ("Authorization".into(), "Bearer x".into()),
                 ],
-                ..ContentsObject::new(ContentsSource::Url("https://example.com/blob".into()))
+                ..ContentsObject::new(ContentsLocation::Url("https://example.com/blob".into()))
             },
-            ContentsObject::new(ContentsSource::Literal(b"hello".to_vec())),
+            ContentsObject::new(ContentsLocation::Literal(b"hello".to_vec())),
             ContentsObject::default(),
         ]);
         object.set_sha256(HELLO.parse().ok());

@@ -172,7 +172,7 @@ mod tests {
     use super::*;
     use crate::error::ErrorKind;
     use crate::testing::full_tree_names;
-    use crate::{ContentsObject, ContentsSource, FatSerial, Mode, Name, NameBuf, Uuid};
+    use crate::{ContentsLocation, ContentsObject, FatSerial, Mode, Name, NameBuf, Uuid};
     use std::num::NonZeroU64;
 
     /// Gives an object a field.
@@ -378,7 +378,7 @@ mod tests {
             ),
             (
                 InodeType::Symlink,
-                |o| o.put_contents(vec![ContentsObject::new(ContentsSource::Literal(b"t".to_vec()))]),
+                |o| o.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(b"t".to_vec()))]),
                 Field::Contents,
             ),
         ];

@@ -23,7 +23,7 @@ use crate::base64::Base64;
 use crate::error::{Error, Field, ManifestProblem};
 use crate::hex::Hex;
 use crate::object::{
-    ContentsObject, ContentsSource, DosFlags, FatSerial, FileObject, FileSystemIdentity, FlagSet, GptPartition,
+    ContentsLocation, ContentsObject, DosFlags, FatSerial, FileObject, FileSystemIdentity, FlagSet, GptPartition,
     InodeAttributes, InodeFlags, InodeType, Mode, RootObject, SignatureObject, Uuid, Validity,
 };
 use crate::strict::{FieldTable, Key, Members, Skip, Strict};
@@ -912,7 +912,7 @@ impl ContentsObject {
         let mut data = self.data();
         // A literal is as large as the data as it is stored, and without
         // an encoding that is the data.
-        if let ContentsSource::Literal(literal) = &self.source {
+        if let ContentsLocation::Literal(literal) = &self.location {
             let len = literal.len() as u64;
             let original = data.original.size.filter(|_| self.encoding.is_none());
             if let Some(size) = [data.encoded.size, original]
@@ -2042,7 +2042,7 @@ impl<'a> Part<'a> for ContentsElement {
                         let path = FilePath::new(file.as_ref())
                             .map_err(|reason| Error::invalid_file_reference(subject, reason, &file));
                         if let Some(path) = decoder.note_err(path) {
-                            contents.source = ContentsSource::File(path.to_owned());
+                            contents.location = ContentsLocation::File(path.to_owned());
                             places += 1;
                         }
                     }
@@ -2050,7 +2050,7 @@ impl<'a> Part<'a> for ContentsElement {
                 Field::Url => {
                     if let Some(url) = decoder.string(field, value) {
                         if decoder.note_err(ContentsObject::check_url(&url, subject)).is_some() {
-                            contents.source = ContentsSource::Url(url.into_owned());
+                            contents.location = ContentsLocation::Url(url.into_owned());
                             places += 1;
                         }
                     }
@@ -2059,7 +2059,7 @@ impl<'a> Part<'a> for ContentsElement {
                     if let Some(literal) = decoder.string(field, value) {
                         match Base64::decode(&literal) {
                             Some(literal) => {
-                                contents.source = ContentsSource::Literal(literal);
+                                contents.location = ContentsLocation::Literal(literal);
                                 places += 1;
                             }
                             None => decoder.note_error(ManifestProblem::InvalidContents, field, || {
@@ -2809,7 +2809,7 @@ mod tests {
             object.put_contents(vec![contents]);
             object
         };
-        let hello = || ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()));
+        let hello = || ContentsObject::new(ContentsLocation::Literal(b"hello".to_vec()));
         assert_eq!(
             check(&file(None, hello())).unwrap(),
             SizeAndHash {
@@ -2819,7 +2819,7 @@ mod tests {
         );
         let mut beyond = hello();
         beyond.offset = 7;
-        let mut headers = ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
+        let mut headers = ContentsObject::new(ContentsLocation::File(FilePathBuf::new("a").unwrap()));
         headers.http_headers = vec![("A".to_string(), "b".into())];
         let mut empty = file(Some(3), hello());
         empty.put_contents(Vec::new());
@@ -2859,22 +2859,22 @@ mod tests {
     #[test]
     fn set_contents_with_an_offset_beyond_the_data() {
         let file = |offset: u64, original_size: u64| {
-            let mut contents = ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
+            let mut contents = ContentsObject::new(ContentsLocation::File(FilePathBuf::new("a").unwrap()));
             contents.set_offset(offset);
             contents.set_original_size(Some(original_size));
             contents
         };
-        let mut headers = ContentsObject::new(ContentsSource::Implied);
+        let mut headers = ContentsObject::new(ContentsLocation::Implied);
         headers
             .set_http_headers(vec![("A".to_string(), "b".to_string())])
             .unwrap();
         headers.set_original_size(Some(0));
         headers.set_offset(1);
-        let mut encoded = ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()));
+        let mut encoded = ContentsObject::new(ContentsLocation::Literal(b"hello".to_vec()));
         encoded.set_encoding(Some("gzip".to_string()));
         encoded.set_original_size(Some(3));
         encoded.set_offset(4);
-        let whole = ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
+        let whole = ContentsObject::new(ContentsLocation::File(FilePathBuf::new("a").unwrap()));
         for (size, contents) in [
             (None, vec![file(6, 5)]),
             (Some(1), vec![file(6, 5)]),
@@ -2906,7 +2906,7 @@ mod tests {
     #[test]
     fn filled_in_again() {
         let hash = Sha256::digest(b"hello");
-        let mut whole = ContentsObject::new(ContentsSource::File(FilePathBuf::new("blob").unwrap()));
+        let mut whole = ContentsObject::new(ContentsLocation::File(FilePathBuf::new("blob").unwrap()));
         whole.set_original_size(Some(5));
         whole.set_original_sha256(Some(hash));
         let mut object = FileObject::new(NameBuf::new("x").unwrap());
@@ -3302,8 +3302,8 @@ mod tests {
     fn add_contents_object_fills_in_what_set_contents_does() {
         let hello: Option<Sha256> = HELLO.parse().ok();
         let world: Option<Sha256> = WORLD.parse().ok();
-        let literal = || ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()));
-        let file = || ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
+        let literal = || ContentsObject::new(ContentsLocation::Literal(b"hello".to_vec()));
+        let file = || ContentsObject::new(ContentsLocation::File(FilePathBuf::new("a").unwrap()));
         let whole = || ContentsObject {
             original_size: Some(5),
             original_sha256: hello,
@@ -3356,8 +3356,8 @@ mod tests {
     fn set_contents_fills_in_what_a_reader_does() {
         let hello: Option<Sha256> = HELLO.parse().ok();
         let world: Option<Sha256> = WORLD.parse().ok();
-        let literal = || ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()));
-        let file = || ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
+        let literal = || ContentsObject::new(ContentsLocation::Literal(b"hello".to_vec()));
+        let file = || ContentsObject::new(ContentsLocation::File(FilePathBuf::new("a").unwrap()));
         let set = |size: Option<u64>, sha256: Option<Sha256>, contents: Vec<ContentsObject>| {
             let mut object = FileObject::new(NameBuf::new("x").unwrap());
             object.set_size(size);
@@ -3465,7 +3465,7 @@ mod tests {
                     vec![ContentsObject {
                         http_headers: vec![("A".into(), "b".into())],
                         original_size: Some(5),
-                        ..ContentsObject::new(ContentsSource::Url("https://example.com/x".into()))
+                        ..ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()))
                     }],
                 ),
             ),
@@ -3519,8 +3519,8 @@ mod tests {
         // A contents object with a value a reader refuses: a URL that is no
         // absolute URI, an encoding without a name, and a name that is not
         // one of an HTTP header field.
-        let relative = || ContentsObject::new(ContentsSource::Url("example.com/x".into()));
-        let https = || ContentsObject::new(ContentsSource::Url("https://example.com/x".into()));
+        let relative = || ContentsObject::new(ContentsLocation::Url("example.com/x".into()));
+        let https = || ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()));
         for (record, contents, field) in [
             (
                 r#"{"name":"x","contents":[{"url":"example.com/x","originalSize":5}]}"#,

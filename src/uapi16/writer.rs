@@ -946,7 +946,7 @@ impl Fields for Trailer {
 mod tests {
     use super::*;
     use crate::error::ErrorKind;
-    use crate::object::{ContentsSource, DosFlags, FatSerial, InodeFlags, Mode, Uuid};
+    use crate::object::{ContentsLocation, DosFlags, FatSerial, InodeFlags, Mode, Uuid};
     use crate::testing::{
         directory, everything, json, manifest, name, path, read_whole, record, recording_all, sequence, unordered_root,
         write_whole, written, Whole, EMPTY, HELLO, ROOT, SIGNATURE, TRAILER, WORLD,
@@ -1036,7 +1036,7 @@ mod tests {
         // names of one hard-linked file.
         let mut link = FileObject::new(name("link"));
         link.set_inode_type(InodeType::Symlink);
-        link.put_contents(vec![ContentsObject::new(ContentsSource::Literal(b"a.txt".to_vec()))]);
+        link.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(b"a.txt".to_vec()))]);
         link.inode_mut().set_gid(Some(1000));
         link.inode_mut().set_group_name(Some("brauner".into()));
         link.set_size(Some(5));
@@ -1768,13 +1768,13 @@ mod tests {
         object.set_size(Some(0));
         object.set_sha256(Some(empty));
         // With an encoding, that of the encoded and of the original data.
-        let mut encoded = ContentsObject::new(ContentsSource::File(path("x.gz")));
+        let mut encoded = ContentsObject::new(ContentsLocation::File(path("x.gz")));
         encoded.encoding = Some("gzip".into());
         (encoded.encoded_size, encoded.encoded_sha256) = (Some(0), Some(empty));
         (encoded.original_size, encoded.original_sha256) = (Some(0), Some(empty));
         // Without an encoding, the encoded size and hash next to the
         // original ones, which say the same.
-        let mut plain = ContentsObject::new(ContentsSource::File(path("x")));
+        let mut plain = ContentsObject::new(ContentsLocation::File(path("x")));
         (plain.encoded_size, plain.encoded_sha256) = (Some(0), Some(empty));
         (plain.original_size, plain.original_sha256) = (Some(0), Some(empty));
         object.put_contents(vec![encoded, plain]);
@@ -1800,7 +1800,7 @@ mod tests {
         let mut only = FileObject::new(name("y"));
         only.put_contents(vec![ContentsObject {
             encoded_size: Some(5),
-            ..ContentsObject::new(ContentsSource::File(path("y")))
+            ..ContentsObject::new(ContentsLocation::File(path("y")))
         }]);
         assert_eq!(
             record(&only),
@@ -1863,7 +1863,7 @@ mod tests {
                     noncharacter()
                 ),
                 |o| {
-                    let literal = ContentsSource::Literal(vec![0; MAX_RECORD_SIZE / 4 * 3]);
+                    let literal = ContentsLocation::Literal(vec![0; MAX_RECORD_SIZE / 4 * 3]);
                     o.put_contents(vec![ContentsObject::new(literal)]);
                     o.inode_mut().set_user_name(Some(format!("u{}", noncharacter())));
                 },
@@ -1886,7 +1886,7 @@ mod tests {
                 |o| {
                     o.put_contents(vec![ContentsObject {
                         http_headers: vec![("A".into(), "b".into()), ("A".into(), "c".into())],
-                        ..ContentsObject::new(ContentsSource::Url("https://example.com/x".into()))
+                        ..ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()))
                     }]);
                     o.inode_mut().set_uid(Some(65535));
                 },
@@ -1901,7 +1901,7 @@ mod tests {
                 ),
                 |o| {
                     o.put_contents((0..=MAX_CONTENTS)
-                        .map(|_| ContentsObject::new(ContentsSource::Literal(b"a".to_vec())))
+                        .map(|_| ContentsObject::new(ContentsLocation::Literal(b"a".to_vec())))
                         .collect());
                     o.contents_mut()[0].original_size = Some(5);
                 },
@@ -1914,7 +1914,7 @@ mod tests {
                 |o| {
                     o.put_contents(vec![ContentsObject {
                         http_headers: vec![("A".into(), "b".into())],
-                        ..ContentsObject::new(ContentsSource::File(path("a")))
+                        ..ContentsObject::new(ContentsLocation::File(path("a")))
                     }]);
                     o.inode_mut().set_uid(Some(65535));
                 },
@@ -1930,7 +1930,7 @@ mod tests {
                 |o| {
                     o.put_contents(vec![ContentsObject {
                         original_sha256: WORLD.parse().ok(),
-                        ..ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()))
+                        ..ContentsObject::new(ContentsLocation::Literal(b"hello".to_vec()))
                     }]);
                     o.inode_mut().set_uid(Some(65535));
                 },
@@ -2073,14 +2073,14 @@ mod tests {
                     .iter()
                     .map(|&(name, value)| (name.into(), value.into()))
                     .collect(),
-                ..ContentsObject::new(ContentsSource::Url("https://example.com/x".into()))
+                ..ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()))
             }
         }
         /// Contents in the encoding `encoding`.
         fn encoded(encoding: &str) -> ContentsObject {
             ContentsObject {
                 encoding: Some(encoding.into()),
-                ..ContentsObject::new(ContentsSource::File(path("x.gz")))
+                ..ContentsObject::new(ContentsLocation::File(path("x.gz")))
             }
         }
         /// Gives `object` the extended attribute `name`, without a value.
@@ -2146,7 +2146,7 @@ mod tests {
                     o.put_contents(vec![ContentsObject {
                         encoded_size: Some(u64::MAX),
                         original_size: Some(u64::MAX),
-                        ..ContentsObject::new(ContentsSource::File(path("x")))
+                        ..ContentsObject::new(ContentsLocation::File(path("x")))
                     }])
                 },
                 ManifestProblem::FieldOutOfRange,
@@ -2217,7 +2217,7 @@ mod tests {
             // which a reader refuses. A URL of any scheme and the encoding
             // that stands for none it takes, as a reader does.
             (
-                |o| o.put_contents(vec![ContentsObject::new(ContentsSource::Url("example.com/x".into()))]),
+                |o| o.put_contents(vec![ContentsObject::new(ContentsLocation::Url("example.com/x".into()))]),
                 ManifestProblem::InvalidContents,
                 Field::Url,
             ),
@@ -2366,11 +2366,11 @@ mod tests {
         }
         /// Contents in the file "x".
         fn file() -> ContentsObject {
-            ContentsObject::new(ContentsSource::File(path("x")))
+            ContentsObject::new(ContentsLocation::File(path("x")))
         }
         /// The literal "hello".
         fn hello() -> ContentsObject {
-            ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()))
+            ContentsObject::new(ContentsLocation::Literal(b"hello".to_vec()))
         }
         let cases: [(Give, ManifestProblem, Option<Field>); 22] = [
             // Fields the inode type does not permit.
@@ -2593,7 +2593,7 @@ mod tests {
     #[test]
     fn checks_literals_against_their_hashes() {
         let world = Sha256::digest(b"world");
-        let hello = || vec![ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()))];
+        let hello = || vec![ContentsObject::new(ContentsLocation::Literal(b"hello".to_vec()))];
         let mut contents_first = FileObject::new(name("x"));
         contents_first.set_contents(hello());
         contents_first.set_sha256(Some(world));
