@@ -47,7 +47,7 @@ _fsmanifest() {
 
 	local options
 	case ${words[1]} in
-	generate) options='--features= --cross-mounts --graceful --available-features -h --help' ;;
+	generate) options='--features= --cross-mounts --graceful --only-available-features -h --help' ;;
 	check) options='-h --help' ;;
 	*) return ;;
 	esac

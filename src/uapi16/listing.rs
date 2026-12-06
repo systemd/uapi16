@@ -562,12 +562,12 @@ impl Listing {
     /// manifest's own.
     ///
     /// The manifest does not record the features `dropped`, which a file
-    /// system can't provide, see [`AddFlags::AVAILABLE_FEATURES`]: it does
-    /// not declare them, and their fields are taken away from every file
+    /// system can't provide, see [`AddFlags::ONLY_AVAILABLE_FEATURES`]: it
+    /// does not declare them, and their fields are taken away from every file
     /// object as it is written, the root's among them, also from those
     /// that were added before they were dropped and from those of a caller.
     ///
-    /// [`AddFlags::AVAILABLE_FEATURES`]: crate::AddFlags::AVAILABLE_FEATURES
+    /// [`AddFlags::ONLY_AVAILABLE_FEATURES`]: crate::AddFlags::ONLY_AVAILABLE_FEATURES
     pub(crate) fn finish(self, dropped: Features) -> Writing {
         Writing {
             features: self.features.without(dropped),

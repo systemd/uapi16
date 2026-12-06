@@ -585,7 +585,7 @@ enum uapi16_add_flag_t
          * may read and what a manifest can hold of one file, and the two are
          * independent of each other.
          */
-        UAPI16_ADD_AVAILABLE_FEATURES = (1 << 2),
+        UAPI16_ADD_ONLY_AVAILABLE_FEATURES = (1 << 2),
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -1922,7 +1922,7 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
  * Where the features record UAPI16_FEATURE_FLAG_HIDDEN,
  * UAPI16_FEATURE_FLAG_SYSTEM or UAPI16_FEATURE_FLAG_ARCHIVE, a tree on a
  * file system without DOS attributes fails before anything is read, unless
- * `flags` has UAPI16_ADD_AVAILABLE_FEATURES, which drops them.
+ * `flags` has UAPI16_ADD_ONLY_AVAILABLE_FEATURES, which drops them.
  *
  * A regular file whose data is hashed, or that is opened for its inode
  * flags or its DOS attributes, is opened again through its handle: with
@@ -2109,7 +2109,7 @@ int uapi16_manifest_report_entries_omitted(const uapi16_manifest_report *report,
  * UAPI16_ADD_GRACEFUL may not read, and a UUID or a volume serial number of
  * a file system that the kernel doesn't tell, see UAPI16_FEATURE_FS_UUID.
  * One that the file system doesn't have is not counted, and neither is a
- * field of a feature that UAPI16_ADD_AVAILABLE_FEATURES dropped.
+ * field of a feature that UAPI16_ADD_ONLY_AVAILABLE_FEATURES dropped.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_report_fields_omitted(const uapi16_manifest_report *report,
@@ -2117,7 +2117,7 @@ int uapi16_manifest_report_fields_omitted(const uapi16_manifest_report *report,
 
 /**
  * Whether the feature `feature` was asked for and
- * UAPI16_ADD_AVAILABLE_FEATURES dropped it from the manifest, as a file
+ * UAPI16_ADD_ONLY_AVAILABLE_FEATURES dropped it from the manifest, as a file
  * system of the walk can't provide it. The manifest does not declare it then,
  * and no file object has its fields. false without the flag, for a feature
  * this library doesn't have, for UAPI16_FEATURE_NONE and for NULL.
