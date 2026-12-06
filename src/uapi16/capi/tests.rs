@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! The tests of the C API.
 
+use super::sha256_context::*;
 use super::*;
 use crate::testing::TempDir;
 use crate::NameBuf;
