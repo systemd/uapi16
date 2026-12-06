@@ -168,6 +168,13 @@ impl ManifestProblem {
     }
 }
 
+impl fmt::Display for ManifestProblem {
+    /// The name of the problem, see [`ManifestProblem::as_str`].
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// What kind of error an [`Error`] is. The C API has the same kinds, one
 /// for one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -253,6 +260,42 @@ pub enum ErrorKind {
     /// [`Error::io_error`] is its error. The C API has it as the error of
     /// a callback.
     Callback,
+}
+
+impl ErrorKind {
+    /// The name of the kind, such as `hardlinkMismatch`, and for
+    /// [`ErrorKind::Manifest`] the name of its problem, see
+    /// [`ManifestProblem::as_str`], for a caller that passes it on, in the
+    /// errors of an interface for example. The names are stable.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ErrorKind::Io => "io",
+            ErrorKind::Exists => "exists",
+            ErrorKind::Duplicate => "duplicate",
+            ErrorKind::Changed => "changed",
+            ErrorKind::HardlinkMismatch => "hardlinkMismatch",
+            ErrorKind::UnwritableName => "unwritableName",
+            ErrorKind::NotDirectory => "notDirectory",
+            ErrorKind::FeatureUnavailable => "featureUnavailable",
+            ErrorKind::InvalidArgument => "invalidArgument",
+            ErrorKind::Loop => "loop",
+            ErrorKind::MissingParent => "missingParent",
+            ErrorKind::TooLarge => "tooLarge",
+            ErrorKind::Ended => "ended",
+            ErrorKind::Manifest(problem) => problem.as_str(),
+            ErrorKind::Revoked => "revoked",
+            ErrorKind::NotYetValid => "notYetValid",
+            ErrorKind::Expired => "expired",
+            ErrorKind::Callback => "callback",
+        }
+    }
+}
+
+impl fmt::Display for ErrorKind {
+    /// The name of the kind, see [`ErrorKind::as_str`].
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// A field of an object of a manifest.
@@ -1001,5 +1044,44 @@ mod tests {
         let names: std::collections::HashSet<&str> =
             ManifestProblem::ALL.iter().map(|problem| problem.as_str()).collect();
         assert_eq!(names.len(), ManifestProblem::ALL.len());
+    }
+
+    /// The names of the kinds are stable, and those of a malformed manifest
+    /// are the names of its problems. No two kinds have the same name.
+    #[test]
+    fn kind_names() {
+        let kinds = [
+            (ErrorKind::Io, "io"),
+            (ErrorKind::Exists, "exists"),
+            (ErrorKind::Duplicate, "duplicate"),
+            (ErrorKind::Changed, "changed"),
+            (ErrorKind::HardlinkMismatch, "hardlinkMismatch"),
+            (ErrorKind::UnwritableName, "unwritableName"),
+            (ErrorKind::NotDirectory, "notDirectory"),
+            (ErrorKind::FeatureUnavailable, "featureUnavailable"),
+            (ErrorKind::InvalidArgument, "invalidArgument"),
+            (ErrorKind::Loop, "loop"),
+            (ErrorKind::MissingParent, "missingParent"),
+            (ErrorKind::TooLarge, "tooLarge"),
+            (ErrorKind::Ended, "ended"),
+            (ErrorKind::Revoked, "revoked"),
+            (ErrorKind::NotYetValid, "notYetValid"),
+            (ErrorKind::Expired, "expired"),
+            (ErrorKind::Callback, "callback"),
+        ];
+        let mut names = std::collections::HashSet::new();
+        for (kind, name) in kinds {
+            assert_eq!((kind.as_str(), kind.to_string().as_str()), (name, name));
+            assert!(names.insert(name), "{}", name);
+        }
+        for &problem in ManifestProblem::ALL {
+            assert_eq!(problem.to_string(), problem.as_str());
+            let kind = ErrorKind::Manifest(problem);
+            assert_eq!(
+                (kind.as_str(), kind.to_string().as_str()),
+                (problem.as_str(), problem.as_str())
+            );
+            assert!(!names.contains(kind.as_str()), "{}", kind);
+        }
     }
 }
