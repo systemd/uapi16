@@ -438,7 +438,7 @@ impl RootObject {
             FileObject::check_owner_name(Field::GroupName, name, subject)?;
         }
         if let Some(nsec) = inode.mtime_nsec() {
-            FileObject::check_number(Field::MTimeNSec, nsec, subject)?;
+            FileObject::check_number(Field::MtimeNsec, nsec, subject)?;
         }
         if let Some(uid) = inode.uid() {
             FileObject::check_id(Field::Uid, u64::from(uid), subject)?;
@@ -473,7 +473,7 @@ impl Fields for RootObject {
         fields.unsigned(Field::Gid, inode.gid().map(u64::from))?;
         fields.display(Field::GptDiskUuid, self.gpt_disk_uuid)?;
         fields.string(Field::GroupName, inode.group_name())?;
-        fields.unsigned(Field::MTimeNSec, inode.mtime_nsec())?;
+        fields.unsigned(Field::MtimeNsec, inode.mtime_nsec())?;
         fields.string(Field::MediaType, Some(MANIFEST_MEDIA_TYPE))?;
         fields.unsigned(Field::Mode, inode.mode().map(|mode| u64::from(mode.bits())))?;
         fields.string(Field::Order, self.order.map(Order::as_str))?;
@@ -555,7 +555,7 @@ impl FileObject {
             FileObject::check_owner_name(Field::GroupName, name, subject)?;
         }
         let numbers = [
-            (Field::MTimeNSec, inode.mtime_nsec()),
+            (Field::MtimeNsec, inode.mtime_nsec()),
             (Field::Major, self.major()),
             (Field::Minor, self.minor()),
             (Field::Size, self.size()),
@@ -640,7 +640,7 @@ impl Fields for FileObject {
         fields.display(Field::GptUuid, gpt.and_then(|gpt| gpt.uuid))?;
         fields.string(Field::GroupName, inode.group_name())?;
         fields.unsigned(Field::InodeToken, self.inode_token().map(NonZeroU64::get))?;
-        fields.unsigned(Field::MTimeNSec, inode.mtime_nsec())?;
+        fields.unsigned(Field::MtimeNsec, inode.mtime_nsec())?;
         fields.unsigned(Field::Major, self.major())?;
         fields.unsigned(Field::Minor, self.minor())?;
         fields.unsigned(Field::Mode, inode.mode().map(|mode| u64::from(mode.bits())))?;
@@ -761,7 +761,7 @@ impl ValidityWindow {
     /// [`FileObject::check_number`].
     fn check_values(&self, subject: Subject<'_>) -> Result<(), Error> {
         match self.valid_until_usec {
-            Some(usec) => FileObject::check_number(Field::ValidUntilUSec, usec, subject).map(drop),
+            Some(usec) => FileObject::check_number(Field::ValidUntilUsec, usec, subject).map(drop),
             None => Ok(()),
         }
     }
@@ -772,10 +772,10 @@ impl ValidityWindow {
     /// specification implies.
     fn write_fields<M: SerializeMap>(&self, fields: &mut FieldWriter<M>) -> Result<(), M::Error> {
         fields.unsigned(
-            Field::ValidSinceUSec,
+            Field::ValidSinceUsec,
             Some(self.valid_since_usec).filter(|&since| since != 0),
         )?;
-        fields.unsigned(Field::ValidUntilUSec, self.valid_until_usec)?;
+        fields.unsigned(Field::ValidUntilUsec, self.valid_until_usec)?;
         let validity = Some(self.validity).filter(|&validity| validity != Validity::Good);
         fields.string(Field::Validity, validity.map(Validity::as_str))
     }
@@ -1403,7 +1403,7 @@ mod tests {
             (
                 ManifestProblem::FieldOutOfRange,
                 Some(0),
-                Some(Field::MTimeNSec),
+                Some(Field::MtimeNsec),
                 "manifest object 0 (root): mTimeNSec 18446744073709551615 is out of range".to_string()
             )
         );
@@ -1414,7 +1414,7 @@ mod tests {
             (
                 ManifestProblem::FieldOutOfRange,
                 Some(0),
-                Some(Field::ValidUntilUSec),
+                Some(Field::ValidUntilUsec),
                 "manifest object 0 (root): validUntilUSec 18446744073709551615 is out of range".to_string()
             )
         );
@@ -2112,7 +2112,7 @@ mod tests {
             (
                 |o| o.inode_mut().set_mtime_nsec(Some(u64::MAX)),
                 ManifestProblem::FieldOutOfRange,
-                Field::MTimeNSec,
+                Field::MtimeNsec,
             ),
             (
                 |o| o.set_major(Some(u64::MAX)),
@@ -2158,7 +2158,7 @@ mod tests {
             (
                 |o| o.validity_window_mut().set_valid_until_usec(Some(u64::MAX)),
                 ManifestProblem::FieldOutOfRange,
-                Field::ValidUntilUSec,
+                Field::ValidUntilUsec,
             ),
             (
                 |o| o.inode_mut().set_uid(Some(u32::MAX)),

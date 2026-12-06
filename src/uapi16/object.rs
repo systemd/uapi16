@@ -1740,7 +1740,7 @@ impl InodeAttributes {
         (Field::ExtendedAttributes, Features::USER_XATTR),
         (Field::Gid, Features::GID),
         (Field::GroupName, Features::GROUP_NAME),
-        (Field::MTimeNSec, Features::MTIME),
+        (Field::MtimeNsec, Features::MTIME),
         (Field::Mode, Features::MODE),
         (Field::ReadOnly, Features::READ_ONLY),
         (Field::Uid, Features::UID),
@@ -1754,7 +1754,7 @@ impl InodeAttributes {
             Field::ExtendedAttributes => self.user_xattrs.is_some() && !self.filled_in.contains(field),
             Field::Gid => self.gid.is_some(),
             Field::GroupName => self.group_name.is_some(),
-            Field::MTimeNSec => self.mtime_nsec.is_some(),
+            Field::MtimeNsec => self.mtime_nsec.is_some(),
             Field::Mode => self.mode.is_some(),
             Field::ReadOnly => self.stated_read_only().is_some(),
             Field::Uid => self.uid.is_some(),
@@ -1779,7 +1779,7 @@ impl InodeAttributes {
             Field::ExtendedAttributes => self.set_user_xattrs(None),
             Field::Gid => self.set_gid(None),
             Field::GroupName => self.set_group_name(None),
-            Field::MTimeNSec => self.set_mtime_nsec(None),
+            Field::MtimeNsec => self.set_mtime_nsec(None),
             Field::Mode => self.set_mode(None),
             Field::ReadOnly => self.set_read_only(None),
             Field::Uid => self.set_uid(None),
@@ -1962,7 +1962,7 @@ impl InodeAttributes {
     /// without the `user.` in front is `name` to `value`, and returns the
     /// value it had, like [`BTreeMap::insert`]. Attributes that said
     /// nothing about the extended attributes list this one alone then.
-    pub fn insert_user_xattr(&mut self, name: impl Into<String>, value: impl Into<Vec<u8>>) -> Option<Vec<u8>> {
+    pub fn add_user_xattr(&mut self, name: impl Into<String>, value: impl Into<Vec<u8>>) -> Option<Vec<u8>> {
         self.filled_in.remove(Field::ExtendedAttributes);
         self.stated.put(Features::USER_XATTR, true);
         self.user_xattrs
@@ -3756,7 +3756,7 @@ mod tests {
             ),
             (
                 Features::USER_XATTR,
-                |o| drop(o.inode_mut().insert_user_xattr("a", b"b")),
+                |o| drop(o.inode_mut().add_user_xattr("a", b"b")),
                 |o| o.inode_mut().set_user_xattrs(None),
             ),
             (
@@ -4064,7 +4064,7 @@ mod tests {
                 o.inode_mut().set_mtime(time);
             },
             |o, n| o.inode_mut().set_user_xattrs(n.value(BTreeMap::new())),
-            |o, _| drop(o.inode_mut().insert_user_xattr("a", b"v")),
+            |o, _| drop(o.inode_mut().add_user_xattr("a", b"v")),
             |o, _| drop(o.inode_mut().remove_user_xattr("a")),
             |o, n| o.inode_mut().set_read_only(n.flag()),
             |o, n| o.inode_mut().set_flag_append_only(n.flag()),
@@ -4196,7 +4196,7 @@ mod tests {
             (Features::GROUP_NAME, |o| o.inode_mut().set_group_name(Some("g".into()))),
             (Features::MTIME, |o| o.inode_mut().set_mtime_nsec(Some(3))),
             (Features::USER_XATTR, |o| {
-                o.inode_mut().insert_user_xattr("a", b"b");
+                o.inode_mut().add_user_xattr("a", b"b");
             }),
             (Features::READ_ONLY, |o| o.inode_mut().set_read_only(Some(false))),
             (Features::FLAG_APPEND_ONLY, |o| {
@@ -4767,8 +4767,8 @@ mod tests {
         let inode = object.inode_mut();
         assert_eq!(inode.remove_user_xattr("comment"), None);
         assert!(!inode.filled_in().contains(Field::ExtendedAttributes));
-        assert_eq!(inode.insert_user_xattr("comment", b"one"), None);
-        assert_eq!(inode.insert_user_xattr("comment", b"two"), Some(b"one".to_vec()));
+        assert_eq!(inode.add_user_xattr("comment", b"one"), None);
+        assert_eq!(inode.add_user_xattr("comment", b"two"), Some(b"one".to_vec()));
         assert_eq!(inode.remove_user_xattr("comment"), Some(b"two".to_vec()));
         assert_eq!(inode.user_xattrs().map(|xattrs| xattrs.len()), Some(0));
     }

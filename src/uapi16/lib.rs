@@ -17,7 +17,7 @@
 //! - [`Writer`] writes a manifest record by record to a [`Write`], and
 //!   checks it the way the reader does. [`Sha256Context`] computes the
 //!   hash of data the caller passes it, such as a file while the caller
-//!   copies it, and does no I/O of its own. [`Sha256Context::finalize`]
+//!   copies it, and does no I/O of its own. [`Sha256Context::finish`]
 //!   returns the hash.
 //! - [`ManifestOptions`] builds the manifest of a tree of files on the
 //!   host, which it reads through descriptors, and [`ManifestWriter`] one

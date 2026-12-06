@@ -214,7 +214,7 @@ impl Field {
         Field::Name,
         Field::Size,
         Field::Sha256,
-        Field::MTimeNSec,
+        Field::MtimeNsec,
         Field::Mode,
         Field::Type,
         Field::Uid,
@@ -248,8 +248,8 @@ impl Field {
         Field::FsLabel,
         Field::Order,
         Field::Features,
-        Field::ValidSinceUSec,
-        Field::ValidUntilUSec,
+        Field::ValidSinceUsec,
+        Field::ValidUntilUsec,
         Field::Validity,
     ]);
     /// The fields of a contents object.
@@ -1675,7 +1675,7 @@ impl<'a> RecordDecoder<'a> {
             Field::GroupName => object.inode_mut().set_group_name(self.user_or_group_name(field, value)),
             Field::Major => object.set_major(self.number(field, value)),
             Field::Minor => object.set_minor(self.number(field, value)),
-            Field::MTimeNSec => object.inode_mut().set_mtime_nsec(self.number(field, value)),
+            Field::MtimeNsec => object.inode_mut().set_mtime_nsec(self.number(field, value)),
             // The token 0 is that of a file with one name, which the object
             // holds as no token. The field is there all the same.
             Field::InodeToken => {
@@ -1725,10 +1725,10 @@ impl<'a> RecordDecoder<'a> {
                 draft.order = self.order(field, value);
             }
             Field::Sha256 => object.put_sha256(self.digest(field, value)),
-            Field::ValidSinceUSec => {
+            Field::ValidSinceUsec => {
                 object.validity_window_mut().valid_since_usec = self.unsigned(field, value).unwrap_or_default();
             }
-            Field::ValidUntilUSec => object.validity_window_mut().valid_until_usec = self.number(field, value),
+            Field::ValidUntilUsec => object.validity_window_mut().valid_until_usec = self.number(field, value),
             // A value the specification does not have yet is good.
             Field::Validity => {
                 let validity = self.string(field, value);
@@ -2568,7 +2568,7 @@ mod tests {
         // largest, which C takes for none of the field.
         let largest = [
             (r#"{"name":"x","size":18446744073709551615}"#, Field::Size),
-            (r#"{"mTimeNSec":18446744073709551615,"name":"x"}"#, Field::MTimeNSec),
+            (r#"{"mTimeNSec":18446744073709551615,"name":"x"}"#, Field::MtimeNsec),
             (
                 r#"{"major":18446744073709551615,"minor":0,"name":"x","type":"blk"}"#,
                 Field::Major,
@@ -2587,7 +2587,7 @@ mod tests {
             ),
             (
                 r#"{"name":"x","validUntilUSec":18446744073709551615}"#,
-                Field::ValidUntilUSec,
+                Field::ValidUntilUsec,
             ),
         ];
         for (record, field) in largest {
@@ -3857,7 +3857,7 @@ mod tests {
             | Field::GroupName
             | Field::Major
             | Field::Minor
-            | Field::MTimeNSec
+            | Field::MtimeNsec
             | Field::InodeToken
             | Field::ExtendedAttributes
             | Field::GptLabel
@@ -3883,8 +3883,8 @@ mod tests {
             | Field::Features
             | Field::Contents
             | Field::Sha256
-            | Field::ValidSinceUSec
-            | Field::ValidUntilUSec
+            | Field::ValidSinceUsec
+            | Field::ValidUntilUsec
             | Field::Validity => &Field::FILE_OBJECT,
             Field::File
             | Field::Url

@@ -496,7 +496,7 @@ impl Likeness {
         for &(flag, _, _) in InodeFlags::FIELDS {
             field(Some(&[u8::from(inode.flags().get(flag) == Some(true))]));
         }
-        hash.finalize()
+        hash.finish()
     }
 
     /// Whether this and `other` can be of one file. The hashes of the data
@@ -1675,7 +1675,7 @@ mod tests {
             ("sha256", |o| o.set_sha256(Some(Sha256::digest(b"hello")))),
             ("major", |o| o.set_major(Some(0))),
             ("minor", |o| o.set_minor(Some(0))),
-            ("an attribute", |o| drop(o.inode_mut().insert_user_xattr("a", "b"))),
+            ("an attribute", |o| drop(o.inode_mut().add_user_xattr("a", "b"))),
             ("flagAppendOnly", |o| o.inode_mut().set_flag_append_only(Some(true))),
             ("flagImmutable", |o| o.inode_mut().set_flag_immutable(Some(true))),
             ("flagNoAtime", |o| o.inode_mut().set_flag_no_atime(Some(true))),
@@ -1699,7 +1699,7 @@ mod tests {
         let attributes = |pairs: &[(&str, &str)]| {
             let mut object = base.clone();
             for (name, value) in pairs {
-                object.inode_mut().insert_user_xattr(*name, *value);
+                object.inode_mut().add_user_xattr(*name, *value);
             }
             Likeness::fields(&object)
         };

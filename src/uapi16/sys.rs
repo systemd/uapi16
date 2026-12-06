@@ -1970,7 +1970,7 @@ impl DataHash {
         let DataHash {
             file, before, context, ..
         } = self;
-        let read = end.map(|()| context.finalize());
+        let read = end.map(|()| context.finish());
         before
             .check_read(read, Status::of(file.as_fd()))
             .map(ControlFlow::Break)

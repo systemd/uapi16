@@ -728,7 +728,7 @@ mod tests {
         let e = read(&manifest(&[r#"{"name":"a","mTimeNSec":5}"#])).unwrap_err();
         assert_eq!(
             (e.record_number(), e.name(), e.field()),
-            (Some(1), Some("a"), Some(Field::MTimeNSec))
+            (Some(1), Some("a"), Some(Field::MtimeNsec))
         );
         // The fields of the file system and of partitions belong to
         // features too.

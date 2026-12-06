@@ -303,7 +303,7 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// // The reader returned None: the manifest is complete, and the tee
     /// // had all that the signatures sign.
     /// let (_, hash) = reader.into_parts();
-    /// assert_eq!(hash.finalize(), Sha256::digest(signed.as_bytes()));
+    /// assert_eq!(hash.finish(), Sha256::digest(signed.as_bytes()));
     /// assert_eq!(signatures.len(), 1);
     /// # Ok::<(), uapi16::Error>(())
     /// ```
@@ -714,7 +714,7 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// let mut writer = Writer::begin_with_tee(Vec::new(), &RootObject::default(), Sha256Context::new())?;
     /// writer.write_file(&FileObject::new(NameBuf::new("a")?))?;
     /// let signed = writer.get_ref().clone();
-    /// let digest = std::mem::take(writer.tee_mut()).finalize();
+    /// let digest = std::mem::take(writer.tee_mut()).finish();
     /// assert_eq!(digest, Sha256::digest(&signed));
     /// let mut signature = SignatureObject::new("pkcs7");
     /// // A signer makes the data of the signature from the digest.
@@ -1367,7 +1367,7 @@ mod tests {
         let mut reader = Reader::open_with_tee(&bytes[..], Sha256Context::new());
         let objects: Vec<_> = reader.by_ref().collect::<Result<_, _>>().unwrap();
         assert_eq!(objects.len(), 3);
-        assert_eq!(reader.into_parts().1.finalize(), hash);
+        assert_eq!(reader.into_parts().1.finish(), hash);
         assert_eq!(Sha256::digest(&bytes[..signed]), hash);
     }
 

@@ -743,7 +743,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// let mut digest = Sha256Context::new();
     /// let (mut writer, report) = writer.finish_signed_part(&mut digest)?;
     /// assert_eq!(report.files(), 1);
-    /// let digest = digest.finalize();
+    /// let digest = digest.finish();
     /// let mut signature = SignatureObject::new("pkcs7");
     /// // A signer makes the data of the signature from the digest.
     /// signature.set_data(Some(digest.as_bytes().to_vec()));
@@ -2332,7 +2332,7 @@ mod tests {
                 &inode,
                 &unlabeled,
                 ManifestProblem::UnlistedFeature,
-                Some(crate::Field::MTimeNSec),
+                Some(crate::Field::MtimeNsec),
             ),
             (
                 &owned,
@@ -2496,7 +2496,7 @@ mod tests {
             (e.kind(), e.field()),
             (
                 ErrorKind::Manifest(ManifestProblem::FieldOutOfRange),
-                Some(crate::Field::ValidUntilUSec)
+                Some(crate::Field::ValidUntilUsec)
             ),
             "{}",
             e

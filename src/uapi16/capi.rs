@@ -4011,7 +4011,7 @@ impl uapi16_file_object {
     /// What uapi16_file_object_add_user_xattr() does.
     fn add_user_xattr(&mut self, name: Text<'_>, value: Bytes<'_>) -> Result<(), uapi16_error> {
         let (name, value) = (uapi16_file_object::text(name)?, value.get()?.to_vec());
-        self.inode_mut()?.insert_user_xattr(name, value);
+        self.inode_mut()?.add_user_xattr(name, value);
         self.texts.xattr_names.reset();
         Ok(())
     }
@@ -5405,7 +5405,7 @@ impl uapi16_sha256_context {
     /// also for a finish that comes again.
     fn finish(&mut self) -> Result<[u8; Sha256::SIZE], uapi16_error> {
         self.process.check()?;
-        self.context.finish(|context| Ok(context.finalize().into()))
+        self.context.finish(|context| Ok(context.finish().into()))
     }
 }
 
