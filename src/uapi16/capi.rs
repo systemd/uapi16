@@ -539,7 +539,7 @@ enum uapi16_refused_t {
     /// The HTTP header fields have one that the HTTP client sets itself,
     /// such as Host or Range, whatever its case.
     UAPI16_REFUSED_CLIENT_HEADER_FIELD = 5,
-    /// No hash covers the data, and UAPI16_ACCEPT_UNVERIFIED is not in
+    /// No hash covers the data, and UAPI16_ACCEPT_UNVERIFIABLE is not in
     /// `accept`. The manifest covers a literal.
     UAPI16_REFUSED_UNVERIFIABLE = 6,
     /// The plan has UAPI16_SOURCE_FLAG_RANGE and `accept` lacks
@@ -558,7 +558,7 @@ enum uapi16_refused_t {
 /// kinds select the sources uapi16_file_object_next_source() hands out, and
 /// the rest judge them. A caller can refuse more on its own, but it waives
 /// a refusal of the library only with a bit here: UAPI16_ACCEPT_URL_OTHER,
-/// UAPI16_ACCEPT_ENCODING_OTHER, UAPI16_ACCEPT_UNVERIFIED,
+/// UAPI16_ACCEPT_ENCODING_OTHER, UAPI16_ACCEPT_UNVERIFIABLE,
 /// UAPI16_ACCEPT_RANGE or UAPI16_ACCEPT_CUT. A set of them is a
 /// uapi16_accept_flags_t.
 // Only C names them: the library passes a set on as Accept, see the
@@ -574,7 +574,7 @@ enum uapi16_accept_flag_t {
     /// Sources that the manifest carries.
     UAPI16_ACCEPT_LITERAL = 1 << 2,
     /// Sources that no hash covers.
-    UAPI16_ACCEPT_UNVERIFIED = 1 << 3,
+    UAPI16_ACCEPT_UNVERIFIABLE = 1 << 3,
     /// The caller can read a range of the stored bytes: pread(), an HTTP
     /// range request. Literals never need it.
     UAPI16_ACCEPT_RANGE = 1 << 4,
@@ -1181,7 +1181,7 @@ const _: () = {
         (uapi16_accept_flag_t::UAPI16_ACCEPT_FILE, Accept::FILE),
         (uapi16_accept_flag_t::UAPI16_ACCEPT_URL, Accept::URL),
         (uapi16_accept_flag_t::UAPI16_ACCEPT_LITERAL, Accept::LITERAL),
-        (uapi16_accept_flag_t::UAPI16_ACCEPT_UNVERIFIED, Accept::UNVERIFIED),
+        (uapi16_accept_flag_t::UAPI16_ACCEPT_UNVERIFIABLE, Accept::UNVERIFIABLE),
         (uapi16_accept_flag_t::UAPI16_ACCEPT_RANGE, Accept::RANGE),
         (uapi16_accept_flag_t::UAPI16_ACCEPT_CUT, Accept::CUT),
         (uapi16_accept_flag_t::UAPI16_ACCEPT_URL_OTHER, Accept::URL_OTHER),
@@ -9361,7 +9361,7 @@ mod tests {
             (uapi16_accept_flag_t::UAPI16_ACCEPT_FILE, 0),
             (uapi16_accept_flag_t::UAPI16_ACCEPT_URL, 1),
             (uapi16_accept_flag_t::UAPI16_ACCEPT_LITERAL, 2),
-            (uapi16_accept_flag_t::UAPI16_ACCEPT_UNVERIFIED, 3),
+            (uapi16_accept_flag_t::UAPI16_ACCEPT_UNVERIFIABLE, 3),
             (uapi16_accept_flag_t::UAPI16_ACCEPT_RANGE, 4),
             (uapi16_accept_flag_t::UAPI16_ACCEPT_CUT, 5),
             (uapi16_accept_flag_t::UAPI16_ACCEPT_URL_OTHER, 6),

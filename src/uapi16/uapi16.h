@@ -1048,7 +1048,7 @@ enum uapi16_refused_t
          */
         UAPI16_REFUSED_CLIENT_HEADER_FIELD = 5,
         /**
-         * No hash covers the data, and UAPI16_ACCEPT_UNVERIFIED is not in
+         * No hash covers the data, and UAPI16_ACCEPT_UNVERIFIABLE is not in
          * `accept`. The manifest covers a literal.
          */
         UAPI16_REFUSED_UNVERIFIABLE = 6,
@@ -1080,7 +1080,7 @@ typedef uint64_t uapi16_refused_t;
  * kinds select the sources uapi16_file_object_next_source() hands out, and
  * the rest judge them. A caller can refuse more on its own, but it waives
  * a refusal of the library only with a bit here: UAPI16_ACCEPT_URL_OTHER,
- * UAPI16_ACCEPT_ENCODING_OTHER, UAPI16_ACCEPT_UNVERIFIED,
+ * UAPI16_ACCEPT_ENCODING_OTHER, UAPI16_ACCEPT_UNVERIFIABLE,
  * UAPI16_ACCEPT_RANGE or UAPI16_ACCEPT_CUT. A set of them is a
  * uapi16_accept_flags_t.
  */
@@ -1104,7 +1104,7 @@ enum uapi16_accept_flag_t
         /**
          * Sources that no hash covers.
          */
-        UAPI16_ACCEPT_UNVERIFIED = (1 << 3),
+        UAPI16_ACCEPT_UNVERIFIABLE = (1 << 3),
         /**
          * The caller can read a range of the stored bytes: pread(), an HTTP
          * range request. Literals never need it.
