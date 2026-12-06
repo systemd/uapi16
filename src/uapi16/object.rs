@@ -3292,7 +3292,7 @@ impl RootObject {
 ///
 /// A manifest can carry several. This crate reads them and does not
 /// verify them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct SignatureObject {
     pub(crate) mechanism: String,
