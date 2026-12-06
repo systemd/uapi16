@@ -83,7 +83,7 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
         if (r >= 0)
                 r = uapi16_file_object_set_sha256(file, &hello);
         if (r >= 0)
-                r = uapi16_writer_file(writer, file, reterr_error);
+                r = uapi16_writer_write_file(writer, file, reterr_error);
         if (r < 0)
                 return r;
 
@@ -104,7 +104,7 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
                                               sizeof(signed_digest));
         /* No file object can follow a signature object. */
         if (r >= 0)
-                r = uapi16_writer_signature(writer, signature, reterr_error);
+                r = uapi16_writer_write_signature(writer, signature, reterr_error);
         /* The trailer ends the manifest. */
         if (r >= 0)
                 r = uapi16_writer_finish(writer, reterr_error);

@@ -4464,7 +4464,7 @@ mod tests {
             let mut writer = Writer::begin(Vec::new(), &root).unwrap();
             for object in &objects {
                 if !features.contains(object.stated_features()) {
-                    let e = writer.file(object).unwrap_err();
+                    let e = writer.write_file(object).unwrap_err();
                     assert_eq!(
                         e.kind(),
                         ErrorKind::Manifest(Problem::UnlistedFeature),
@@ -4475,7 +4475,7 @@ mod tests {
                 let mut retained = object.clone();
                 retained.retain_features(features);
                 writer
-                    .file(&retained)
+                    .write_file(&retained)
                     .unwrap_or_else(|e| panic!("{:?}: {}", features, e));
             }
             writer.finish().unwrap();

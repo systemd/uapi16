@@ -61,10 +61,10 @@ impl Manifest {
     fn write(&self) -> Result<Vec<u8>, Error> {
         let mut writer = Writer::begin(Vec::new(), &self.root)?;
         for file in &self.files {
-            writer.file(file)?;
+            writer.write_file(file)?;
         }
         for signature in &self.signatures {
-            writer.signature(signature)?;
+            writer.write_signature(signature)?;
         }
         writer.finish()
     }

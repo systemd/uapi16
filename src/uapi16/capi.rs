@@ -5302,26 +5302,26 @@ impl uapi16_writer {
         self.writer.open()
     }
 
-    /// What uapi16_writer_file() does. The object is one of this process
+    /// What uapi16_writer_write_file() does. The object is one of this process
     /// as well, as every object a call is given. An object that is refused
     /// here is refused as the record it would have been, as one that the
     /// writer refuses.
-    fn file(&mut self, object: &uapi16_file_object) -> Result<(), uapi16_error> {
+    fn write_file(&mut self, object: &uapi16_file_object) -> Result<(), uapi16_error> {
         self.process.check()?;
         object.process.check()?;
         let writer = self.writer()?;
         let file = object.as_file(writer.next_record())?;
-        let written = writer.file(file);
+        let written = writer.write_file(file);
         let ended = writer.has_failed();
         self.written(written, ended)
     }
 
-    /// What uapi16_writer_signature() does.
-    fn signature(&mut self, signature: &uapi16_signature_object) -> Result<(), uapi16_error> {
+    /// What uapi16_writer_write_signature() does.
+    fn write_signature(&mut self, signature: &uapi16_signature_object) -> Result<(), uapi16_error> {
         self.process.check()?;
         signature.process.check()?;
         let writer = self.writer()?;
-        let written = writer.signature(&signature.signature);
+        let written = writer.write_signature(&signature.signature);
         let ended = writer.has_failed();
         self.written(written, ended)
     }
@@ -6417,11 +6417,11 @@ unsafe extern "C" fn uapi16_reader_free(reader: *mut uapi16_reader) -> *mut uapi
 ///
 /// Unless `fn` is NULL, the writer hands what it writes of the signed part
 /// to `fn` with `userdata`: the record of the root, which this call writes,
-/// and the record of each file object, which uapi16_writer_file() writes.
-/// `fn` gets each record once it went out, whole, and no signature object
-/// and no trailer, which are no part of the signed part. So `fn` has all of
-/// the signed part before the first uapi16_writer_signature(): a signer
-/// finishes its digest then, and passes the signature it made to that
+/// and the record of each file object, which uapi16_writer_write_file()
+/// writes. `fn` gets each record once it went out, whole, and no signature
+/// object and no trailer, which are no part of the signed part. So `fn` has
+/// all of the signed part before the first uapi16_writer_write_signature(): a
+/// signer finishes its digest then, and passes the signature it made to that
 /// call. `fn` returns and has `userdata` live as uapi16_reader_open()
 /// says, here until the writer is freed or ended. It may use the library
 /// on other objects, but not on the writer, its free function included,
@@ -6475,7 +6475,7 @@ unsafe extern "C" fn uapi16_writer_begin(
 /// `fd`, and once the reader read the trailer, which says that the manifest
 /// is whole, the writer writes the signature objects that the reader read
 /// and the one of the signer, then the trailer. It writes signature objects
-/// and the trailer only: uapi16_writer_file() fails on it as after a
+/// and the trailer only: uapi16_writer_write_file() fails on it as after a
 /// signature object. This call writes nothing. The writer does not know
 /// how many records the signed part has, so its errors name no record. It
 /// borrows `fd` as uapi16_writer_begin() does.
@@ -6515,7 +6515,7 @@ unsafe extern "C" fn uapi16_writer_begin_signatures(
 /// it names is still refused. One that comes again later is not found.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_writer_file(
+unsafe extern "C" fn uapi16_writer_write_file(
     writer: *mut uapi16_writer,
     object: *const uapi16_file_object,
     reterr_error: *mut *mut uapi16_error,
@@ -6528,7 +6528,7 @@ unsafe extern "C" fn uapi16_writer_file(
     // that nothing changes during it.
     let (writer, object) = unsafe { (writer.as_mut(), object.as_ref()) };
     let written = match (writer, object) {
-        (Some(writer), Some(object)) if reterr_error.is_clear() => writer.file(object),
+        (Some(writer), Some(object)) if reterr_error.is_clear() => writer.write_file(object),
         _ => Err(uapi16_error::misuse()),
     };
     reterr_error.returned(written)
@@ -6540,7 +6540,7 @@ unsafe extern "C" fn uapi16_writer_file(
 /// writer wrote to its descriptor before the first call of this.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_writer_signature(
+unsafe extern "C" fn uapi16_writer_write_signature(
     writer: *mut uapi16_writer,
     signature: *const uapi16_signature_object,
     reterr_error: *mut *mut uapi16_error,
@@ -6553,7 +6553,7 @@ unsafe extern "C" fn uapi16_writer_signature(
     // that nothing changes during it.
     let (writer, signature) = unsafe { (writer.as_mut(), signature.as_ref()) };
     let written = match (writer, signature) {
-        (Some(writer), Some(signature)) if reterr_error.is_clear() => writer.signature(signature),
+        (Some(writer), Some(signature)) if reterr_error.is_clear() => writer.write_signature(signature),
         _ => Err(uapi16_error::misuse()),
     };
     reterr_error.returned(written)
@@ -7112,8 +7112,8 @@ unsafe extern "C" fn uapi16_file_object_minor(object: *const uapi16_file_object,
 /// UAPI16_INODE_TOKEN_NONE takes the token away.
 /// uapi16_manifest_writer_add_object() takes the numbers of the caller as
 /// they are and gives the files the numbers the specification asks for.
-/// uapi16_writer_file() writes the token as it is, so its caller numbers the
-/// files itself: from 1, in the order they first come in the manifest.
+/// uapi16_writer_write_file() writes the token as it is, so its caller numbers
+/// the files itself: from 1, in the order they first come in the manifest.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_inode_token(
@@ -11041,7 +11041,7 @@ mod tests {
         assert_eq!(file.contents_object(0).unwrap_err().errno, libc::EINVAL);
         child(sha256.update(bytes(b"x")).unwrap_err());
         child(sha256.finish().unwrap_err());
-        child(records.file(&object(c"x")).unwrap_err());
+        child(records.write_file(&object(c"x")).unwrap_err());
         child(records.finish().unwrap_err());
         // The root of a reader fails for the process where it is asked its
         // order. Whether the manifest records a feature can't fail, and is
@@ -11061,14 +11061,14 @@ mod tests {
             foreign.process = elsewhere;
             child(to_descriptor.add_object(&file).unwrap_err());
             child(to_descriptor.add_object(&foreign).unwrap_err());
-            child(of_records.file(&file).unwrap_err());
+            child(of_records.write_file(&file).unwrap_err());
             // SAFETY: as above.
             let refused = unsafe { uapi16_writer::begin(descriptor(&nowhere), Some(&foreign), SignedPartFn::none()) };
             child(refused.unwrap_err());
             let mut signature = uapi16_signature_object::new(text(c"openpgp")).unwrap();
             signature.process = elsewhere;
-            child(of_records.signature(&signature).unwrap_err());
-            of_records.file(&object(c"x")).unwrap();
+            child(of_records.write_signature(&signature).unwrap_err());
+            of_records.write_file(&object(c"x")).unwrap();
             to_descriptor.add_object(&object(c"x")).unwrap();
         }
         // What a call is given is looked at first: a number that is no
@@ -11306,14 +11306,14 @@ mod tests {
         let mut record_writer = record_writer.unwrap();
         // An object that is refused is not written, and the writer goes
         // on as if it had not been given it.
-        let misplaced = record_writer.file(&objects[1]).unwrap_err();
+        let misplaced = record_writer.write_file(&objects[1]).unwrap_err();
         assert_eq!(misplaced.problem, Some(Problem::Misplaced));
-        record_writer.file(&objects[2]).unwrap();
-        record_writer.file(&objects[1]).unwrap();
-        record_writer.file(&objects[0]).unwrap();
+        record_writer.write_file(&objects[2]).unwrap();
+        record_writer.write_file(&objects[1]).unwrap();
+        record_writer.write_file(&objects[0]).unwrap();
         record_writer.finish().unwrap();
         record_writer.finish().unwrap();
-        assert_eq!(record_writer.file(&objects[0]).unwrap_err().errno, libc::ESTALE);
+        assert_eq!(record_writer.write_file(&objects[0]).unwrap_err().errno, libc::ESTALE);
         drop(record_writer);
         let written = read(records);
         assert_eq!(String::from_utf8_lossy(&written), String::from_utf8_lossy(&built));
@@ -11690,8 +11690,8 @@ mod tests {
             // SAFETY: `manifest` is open until the writer was dropped.
             let writer = unsafe { uapi16_writer::begin(descriptor(&manifest), Some(&root), SignedPartFn::none()) };
             let mut writer = writer.unwrap();
-            writer.file(&full).unwrap();
-            writer.file(&object(c"plain")).unwrap();
+            writer.write_file(&full).unwrap();
+            writer.write_file(&object(c"plain")).unwrap();
             writer.finish().unwrap();
         }
 
@@ -11800,8 +11800,8 @@ mod tests {
             // SAFETY: `attributes` is open until the writer was dropped.
             let writer = unsafe { uapi16_writer::begin(descriptor(&attributes), Some(&root), SignedPartFn::none()) };
             let mut writer = writer.unwrap();
-            writer.file(&named(c"a", c"one")).unwrap();
-            writer.file(&named(c"b", c"two")).unwrap();
+            writer.write_file(&named(c"a", c"one")).unwrap();
+            writer.write_file(&named(c"b", c"two")).unwrap();
             writer.finish().unwrap();
         }
         (&attributes).rewind().unwrap();
@@ -11942,21 +11942,21 @@ mod tests {
             let lent = writer.writer.open().unwrap().get_ref().as_raw_fd();
             assert_eq!(lent, into.as_raw_fd());
             for name in [c"a", c"b"] {
-                writer.file(&object(name)).unwrap();
+                writer.write_file(&object(name)).unwrap();
             }
             // An object that is refused would have been the next record,
             // whether the writer finds what is wrong with it or this does:
             // one that is out of order, and one with a field of the root.
-            let out_of_order = writer.file(&object(c"a")).unwrap_err();
+            let out_of_order = writer.write_file(&object(c"a")).unwrap_err();
             assert_eq!(out_of_order.problem, Some(Problem::OutOfOrder));
             let mut labeled = object(c"c");
             labeled.set_fs_label(text(c"label")).unwrap();
-            let not_permitted = writer.file(&labeled).unwrap_err();
+            let not_permitted = writer.write_file(&labeled).unwrap_err();
             assert_eq!(not_permitted.problem, Some(Problem::FieldNotPermitted));
             assert_eq!((out_of_order.record, not_permitted.record), (Some(3), Some(3)));
-            writer.file(&object(c"c")).unwrap();
+            writer.write_file(&object(c"c")).unwrap();
             writer
-                .signature(&uapi16_signature_object::new(text(c"openpgp")).unwrap())
+                .write_signature(&uapi16_signature_object::new(text(c"openpgp")).unwrap())
                 .unwrap();
             writer.finish().unwrap();
         }
@@ -12215,9 +12215,9 @@ mod tests {
             let taken = Box::into_raw(Box::<Taken>::default());
             let callback = SignedPartFn::new(Some(take), taken.cast());
             let mut writer = Writer::begin_with_tee(Vec::new(), &root, callback).unwrap();
-            writer.file(&file).unwrap();
+            writer.write_file(&file).unwrap();
             let signed = writer.get_ref().clone();
-            writer.signature(&SignatureObject::new("pkcs7")).unwrap();
+            writer.write_signature(&SignatureObject::new("pkcs7")).unwrap();
             writer.finish().unwrap();
             assert_eq!(((*taken).bytes.as_slice(), (*taken).calls), (signed.as_slice(), 2));
             drop(Box::from_raw(taken));
@@ -12229,13 +12229,13 @@ mod tests {
             }));
             let callback = SignedPartFn::new(Some(take), taken.cast());
             let mut writer = Writer::begin_with_tee(Vec::new(), &root, callback).unwrap();
-            let e = uapi16_error::from(writer.file(&file).unwrap_err());
+            let e = uapi16_error::from(writer.write_file(&file).unwrap_err());
             assert_eq!(
                 (e.kind, e.errno),
                 (uapi16_error_kind_t::UAPI16_ERROR_CALLBACK, libc::EIO)
             );
             assert!(writer.has_failed());
-            assert!(writer.file(&file).is_err());
+            assert!(writer.write_file(&file).is_err());
             assert_eq!((*taken).calls, 2);
             drop(writer);
             drop(Box::from_raw(taken));
@@ -12285,8 +12285,8 @@ mod tests {
             let mut writer = ptr::null_mut();
             let begun = uapi16_writer_begin(fd, ptr::null(), Some(take), taken.cast(), &mut writer, ptr::null_mut());
             assert_eq!(begun, 0);
-            assert_eq!(uapi16_writer_file(writer, object, ptr::null_mut()), 0);
-            assert_eq!(uapi16_writer_signature(writer, pkcs7, ptr::null_mut()), 0);
+            assert_eq!(uapi16_writer_write_file(writer, object, ptr::null_mut()), 0);
+            assert_eq!(uapi16_writer_write_signature(writer, pkcs7, ptr::null_mut()), 0);
             assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
             uapi16_writer_free(writer);
             assert_eq!(((*taken).bytes.as_slice(), (*taken).calls), (signed.as_bytes(), 2));
@@ -12294,7 +12294,7 @@ mod tests {
 
             let mut behind = ptr::null_mut();
             assert_eq!(uapi16_writer_begin_signatures(fd, &mut behind, ptr::null_mut()), 0);
-            assert_eq!(uapi16_writer_signature(behind, pkcs7, ptr::null_mut()), 0);
+            assert_eq!(uapi16_writer_write_signature(behind, pkcs7, ptr::null_mut()), 0);
             assert_eq!(uapi16_writer_finish(behind, ptr::null_mut()), 0);
             uapi16_writer_free(behind);
 
@@ -12534,7 +12534,7 @@ mod tests {
             for name in [c"a", c"b"] {
                 let mut file: *mut uapi16_file_object = ptr::null_mut();
                 assert_eq!(uapi16_file_object_new(name.as_ptr(), &mut file, ptr::null_mut()), 0);
-                assert_eq!(uapi16_writer_file(writer, file, ptr::null_mut()), 0);
+                assert_eq!(uapi16_writer_write_file(writer, file, ptr::null_mut()), 0);
                 uapi16_file_object_free(file);
             }
             assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
@@ -12625,7 +12625,7 @@ mod tests {
             ] {
                 let mut object = object(name);
                 object.set_type(st_mode).unwrap();
-                said.push(writer.file(&object).err().and_then(|e| e.problem));
+                said.push(writer.write_file(&object).err().and_then(|e| e.problem));
             }
             writer.finish().unwrap();
             said
@@ -14454,7 +14454,7 @@ mod tests {
                 );
                 assert_eq!(uapi16_file_object_set_type(directory, libc::S_IFDIR), 0);
                 assert_eq!(set(directory, field), 0);
-                assert_eq!(uapi16_writer_file(writer, directory, &mut e), -libc::EBADMSG);
+                assert_eq!(uapi16_writer_write_file(writer, directory, &mut e), -libc::EBADMSG);
                 assert_eq!(CStr::from_ptr(uapi16_error_field(e)), field);
                 e = uapi16_error_free(e);
                 uapi16_file_object_free(directory);
@@ -14463,7 +14463,7 @@ mod tests {
             let mut other: *mut uapi16_file_object = ptr::null_mut();
             assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut other, ptr::null_mut()), 0);
             assert_eq!(uapi16_file_object_set_gpt_disk_uuid(other, &uuid(9)), 0);
-            assert_eq!(uapi16_writer_file(writer, other, &mut e), -libc::EBADMSG);
+            assert_eq!(uapi16_writer_write_file(writer, other, &mut e), -libc::EBADMSG);
             assert_eq!(CStr::from_ptr(uapi16_error_field(e)), c"gptDiskUuid");
             uapi16_error_free(e);
             uapi16_file_object_free(other);
@@ -14481,7 +14481,7 @@ mod tests {
             assert_eq!(uapi16_file_object_set_gpt_named_flags(files[1], flags(both, 0)), 0);
             assert_eq!(uapi16_file_object_set_gpt_label(files[3], c"".as_ptr()), 0);
             for file in &mut files {
-                assert_eq!(uapi16_writer_file(writer, *file, ptr::null_mut()), 0);
+                assert_eq!(uapi16_writer_write_file(writer, *file, ptr::null_mut()), 0);
                 *file = uapi16_file_object_free(*file);
             }
             assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);

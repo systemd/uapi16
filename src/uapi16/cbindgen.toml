@@ -123,7 +123,7 @@ after_includes = '''
  *   hash. It uses neither the object of that call, a reader or a writer, its
  *   free function included, nor anything that object owns, such as the
  *   root of a reader. It changes nothing the call was given, such as the
- *   file object of uapi16_writer_file(), and touches no place the call
+ *   file object of uapi16_writer_write_file(), and touches no place the call
  *   stores something in, such as `*ret_object`. The call holds all of
  *   them while the callback runs, and such a use is undefined, as using
  *   an object from two threads at once is.

@@ -656,11 +656,11 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     }
 
     /// The file object `object`, which a caller made. It is held to what
-    /// [`Writer::file`](crate::Writer::file) holds a file object to here,
-    /// but for where it comes, which [`ManifestWriter::finish`] checks. An
-    /// object that is refused is not added, and the writer is as it was.
-    /// Its `inodeToken` says which of the other file objects of a caller it
-    /// shares an inode with, and the manifest numbers them in its own
+    /// [`Writer::write_file`](crate::Writer::write_file) holds a file object
+    /// to here, but for where it comes, which [`ManifestWriter::finish`]
+    /// checks. An object that is refused is not added, and the writer is as it
+    /// was. Its `inodeToken` says which of the other file objects of a caller
+    /// it shares an inode with, and the manifest numbers them in its own
     /// order. Those file objects have to have the fields the specification
     /// wants the names of one inode to share. One that doesn't fails the add
     /// with [`TreeProblem::HardlinkMismatch`], and [`Error::hardlink_name`]
@@ -694,8 +694,8 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// [`TreeProblem::NotDirectory`], a record that is larger than
     /// [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE), which is
     /// [`Problem::RecordTooLarge`](crate::Problem::RecordTooLarge), and
-    /// what [`Writer::file`](crate::Writer::file) refuses of a file object
-    /// of a caller where it comes.
+    /// what [`Writer::write_file`](crate::Writer::write_file) refuses of a
+    /// file object of a caller where it comes.
     pub fn finish(self) -> Result<(W, ManifestReport), Error> {
         let (signed, _) = self.finish_signed_part(&mut io::sink())?;
         signed.finish()
@@ -1696,7 +1696,7 @@ mod tests {
         let record = |object: &FileObject| {
             let mut writer = crate::Writer::begin(Vec::new(), &RootObject::default()).unwrap();
             let before = writer.get_ref().len();
-            writer.file(object).map(|()| writer.get_ref().len() - before)
+            writer.write_file(object).map(|()| writer.get_ref().len() - before)
         };
         let mut size = MAX_RECORD_SIZE / 4 * 3;
         while record(&large(size)).is_err() {
