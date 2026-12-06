@@ -55,7 +55,7 @@ use crate::encoder::Encoder;
 use crate::error::{Error, ErrorKind, Field, ManifestProblem, TreeProblem};
 use crate::hardlink::{GroupKey, HardlinkTable, Likeness, Noted, Seen};
 use crate::object::{FileObject, FileSystemIdentity, InodeAttributes, InodeType, RootObject, ValidityWindow};
-use crate::record::{RecordReader, RecordWriter};
+use crate::packed::{PackedReader, PackedWriter};
 use crate::scratch::Scratch;
 use crate::sort::{Merge, Sorter, MAX_BODY};
 use crate::sys::OwnFiles;
@@ -184,9 +184,9 @@ enum Added {
 impl Added {
     /// What the record with the key `key` and the body `body` is of, in a
     /// sort for the order `order`.
-    fn decode(order: Order, key: &[u8], body: &[u8]) -> io::Result<Added> {
+    fn unpack(order: Order, key: &[u8], body: &[u8]) -> io::Result<Added> {
         let name = order.name_of(key)?;
-        let mut record = RecordReader(body);
+        let mut record = PackedReader(body);
         let marks = record.u8()?;
         let has = |mark: u8| marks & mark != 0;
         // The marks of a file of a tree go together, and the root has
@@ -200,9 +200,9 @@ impl Added {
             return Err(damaged());
         }
         if has(ROOT) {
-            let inode = InodeAttributes::from_record(&mut record)?;
-            let file_system = FileSystemIdentity::from_record(&mut record)?;
-            let window = ValidityWindow::from_record(&mut record)?;
+            let inode = InodeAttributes::unpack(&mut record)?;
+            let file_system = FileSystemIdentity::unpack(&mut record)?;
+            let window = ValidityWindow::unpack(&mut record)?;
             if !record.is_empty() {
                 return Err(damaged());
             }
@@ -210,7 +210,7 @@ impl Added {
         }
         let walked = if has(WALKED) {
             let key = if has(LINKED) {
-                Some(GroupKey::decode(&record.array()?)?)
+                Some(GroupKey::unpack(&record.array()?)?)
             } else {
                 None
             };
@@ -219,7 +219,7 @@ impl Added {
         } else {
             None
         };
-        let object = FileObject::from_record(name, &mut record)?;
+        let object = FileObject::unpack(name, &mut record)?;
         Ok(Added::File(Box::new(object), walked))
     }
 
@@ -406,9 +406,9 @@ impl Listing {
     /// together. It is of a file object whose record is larger than a
     /// record of a manifest may be, see [`MAX_BODY`], and is refused as
     /// that.
-    fn fill(&mut self, name: &Name, marks: u8, write: impl FnOnce(&mut RecordWriter<'_>)) -> Result<(), Error> {
+    fn fill(&mut self, name: &Name, marks: u8, write: impl FnOnce(&mut PackedWriter<'_>)) -> Result<(), Error> {
         self.body.clear();
-        let mut record = RecordWriter::new(&mut self.body, MAX_BODY);
+        let mut record = PackedWriter::new(&mut self.body, MAX_BODY);
         record.u8(marks);
         write(&mut record);
         if record.is_cut() {
@@ -440,9 +440,9 @@ impl Listing {
     /// says is what the listing was made with.
     pub(crate) fn add_root(&mut self, inode: &InodeAttributes, file_system: &FileSystemIdentity) -> Result<(), Error> {
         self.fill(Name::ROOT, ROOT, |record| {
-            inode.to_record(record);
-            file_system.to_record(record);
-            ValidityWindow::default().to_record(record);
+            inode.pack(record);
+            file_system.pack(record);
+            ValidityWindow::default().pack(record);
         })?;
         self.push(Name::ROOT)
     }
@@ -462,9 +462,9 @@ impl Listing {
         root.check_tree_root(self.features)?;
         let (inode, file_system, window) = (root.inode(), root.file_system(), root.validity_window());
         self.fill(Name::ROOT, ROOT, |record| {
-            inode.to_record(record);
-            file_system.to_record(record);
-            window.to_record(record);
+            inode.pack(record);
+            file_system.pack(record);
+            window.pack(record);
         })?;
         RootObject::listed(inode.clone(), file_system.clone(), window, self.features, self.order).check_alone()?;
         self.push(Name::ROOT)
@@ -488,7 +488,7 @@ impl Listing {
         debug_assert!(object.inode_token().is_none(), "the listing hands out the tokens");
         Listing::check(object)?;
         if object.inode_type() == InodeType::Directory {
-            self.fill(name, 0, |record| object.to_record(record))?;
+            self.fill(name, 0, |record| object.pack(record))?;
             return self.push(name);
         }
         let linked = status.nlink > 1 && self.features.contains(Features::HARDLINK);
@@ -504,12 +504,12 @@ impl Listing {
             .fold(WALKED, |marks, (_, mark)| marks | mark);
         self.fill(name, marks, |record| {
             if let Some(key) = &key {
-                record.raw(&key.encode());
+                record.raw(&key.pack());
             }
             if let Some(size) = size {
                 record.u64(size);
             }
-            object.to_record(record);
+            object.pack(record);
         })?;
         if let Some(key) = &key {
             // The hash is in the object where the manifest records it.
@@ -534,7 +534,7 @@ impl Listing {
     pub(crate) fn add_given(&mut self, object: &FileObject) -> Result<(), Error> {
         let name = object.name();
         Listing::check(object)?;
-        self.fill(name, 0, |record| object.to_record(record))?;
+        self.fill(name, 0, |record| object.pack(record))?;
         object.check_alone(self.features, self.order)?;
         if let Some(token) = object
             .inode_token()
@@ -709,7 +709,7 @@ impl Writing {
             return Ok(ControlFlow::Break(()));
         };
         let taken = key.len() + body.len();
-        let added = Added::decode(self.order, key, body)?;
+        let added = Added::unpack(self.order, key, body)?;
         self.held = match self.held.take() {
             None => Some(added),
             Some(first) => match first.name().cmp(added.name()) {
@@ -1767,7 +1767,7 @@ mod tests {
         };
         let bytes = |object: &FileObject| {
             let mut bytes = Vec::new();
-            object.to_record(&mut RecordWriter::new(&mut bytes, MAX_BODY));
+            object.pack(&mut PackedWriter::new(&mut bytes, MAX_BODY));
             bytes
         };
         let features = Features::DEFAULT;
@@ -1777,7 +1777,7 @@ mod tests {
         let mut unsized_object = object.clone();
         unsized_object.set_size(None);
         let once = Status { nlink: 1, ..status };
-        let key = GroupKey::Walked(status.identity).encode();
+        let key = GroupKey::Walked(status.identity).pack();
         let size = status.size.to_le_bytes();
         let unlinked = features.without(Features::HARDLINK);
         let cases: [(Features, &FileObject, Status, Vec<&[u8]>); 5] = [
