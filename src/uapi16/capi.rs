@@ -1031,7 +1031,7 @@ struct uapi16_source_t {
 #[allow(unreachable_pub, dead_code)]
 pub const UAPI16_GPT_LABEL_MAX: usize = 36;
 
-const _: () = assert!(UAPI16_GPT_LABEL_MAX == GptPartition::LABEL_MAX);
+const _: () = assert!(UAPI16_GPT_LABEL_MAX == GptPartition::MAX_LABEL_LEN);
 
 /// Whether a file may be used: the field validity of a file object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3712,13 +3712,13 @@ impl uapi16_file_object {
     const GPT_FLAGS: [(uapi16_gpt_flag_t, FlagGetter<GptPartition>, FlagSetter<GptPartition>); 2] = [
         (
             uapi16_gpt_flag_t::UAPI16_GPT_FLAG_NO_AUTO,
-            GptPartition::no_auto,
-            GptPartition::set_no_auto,
+            GptPartition::flag_no_auto,
+            GptPartition::set_flag_no_auto,
         ),
         (
             uapi16_gpt_flag_t::UAPI16_GPT_FLAG_GROW_FILE_SYSTEM,
-            GptPartition::grow_file_system,
-            GptPartition::set_grow_file_system,
+            GptPartition::flag_grow_file_system,
+            GptPartition::set_flag_grow_file_system,
         ),
     ];
 

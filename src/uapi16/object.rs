@@ -564,8 +564,8 @@ pub struct GptPartition {
     pub(crate) uuid: Option<Uuid>,
     pub(crate) type_uuid: Option<Uuid>,
     pub(crate) flags: Option<u64>,
-    pub(crate) no_auto: Option<bool>,
-    pub(crate) grow_file_system: Option<bool>,
+    pub(crate) flag_no_auto: Option<bool>,
+    pub(crate) flag_grow_file_system: Option<bool>,
     /// Which flags a reader filled in.
     pub(crate) filled_in: FilledIn,
 }
@@ -573,18 +573,18 @@ pub struct GptPartition {
 impl GptPartition {
     /// The bits the flags of the Discoverable Partitions Specification
     /// have in the attribute flags.
-    const NO_AUTO_BIT: u32 = 63;
-    const READ_ONLY_BIT: u32 = 60;
-    const GROW_FILE_SYSTEM_BIT: u32 = 59;
+    const FLAG_NO_AUTO_BIT: u32 = 63;
+    const FLAG_READ_ONLY_BIT: u32 = 60;
+    const FLAG_GROW_FILE_SYSTEM_BIT: u32 = 59;
     /// The flag `gptFlagNoAuto` mirrors in `gptFlags`.
-    pub const FLAG_NO_AUTO: u64 = 1 << GptPartition::NO_AUTO_BIT;
+    pub const FLAG_NO_AUTO: u64 = 1 << GptPartition::FLAG_NO_AUTO_BIT;
     /// The flag `readOnly` mirrors in `gptFlags`. It has no `gptFlag`
     /// field of its own.
-    pub const FLAG_READ_ONLY: u64 = 1 << GptPartition::READ_ONLY_BIT;
+    pub const FLAG_READ_ONLY: u64 = 1 << GptPartition::FLAG_READ_ONLY_BIT;
     /// The flag `gptFlagGrowFileSystem` mirrors in `gptFlags`.
-    pub const FLAG_GROW_FILE_SYSTEM: u64 = 1 << GptPartition::GROW_FILE_SYSTEM_BIT;
+    pub const FLAG_GROW_FILE_SYSTEM: u64 = 1 << GptPartition::FLAG_GROW_FILE_SYSTEM_BIT;
     /// The longest partition label, in UTF-16 units.
-    pub const LABEL_MAX: usize = 36;
+    pub const MAX_LABEL_LEN: usize = 36;
 
     /// `gptLabel`: the partition label, at most 36 UTF-16 units.
     pub fn label(&self) -> Option<&str> {
@@ -629,25 +629,25 @@ impl GptPartition {
 
     /// `gptFlagNoAuto`: the flag of that name in the Discoverable
     /// Partitions Specification, [`GptPartition::FLAG_NO_AUTO`].
-    pub fn no_auto(&self) -> Option<bool> {
-        self.no_auto
+    pub fn flag_no_auto(&self) -> Option<bool> {
+        self.flag_no_auto
     }
 
     /// Sets `gptFlagNoAuto`.
-    pub fn set_no_auto(&mut self, no_auto: Option<bool>) {
-        self.no_auto = no_auto;
+    pub fn set_flag_no_auto(&mut self, flag_no_auto: Option<bool>) {
+        self.flag_no_auto = flag_no_auto;
         self.filled_in.remove(Field::GptFlagNoAuto);
     }
 
     /// `gptFlagGrowFileSystem`: the flag of that name in the Discoverable
     /// Partitions Specification, [`GptPartition::FLAG_GROW_FILE_SYSTEM`].
-    pub fn grow_file_system(&self) -> Option<bool> {
-        self.grow_file_system
+    pub fn flag_grow_file_system(&self) -> Option<bool> {
+        self.flag_grow_file_system
     }
 
     /// Sets `gptFlagGrowFileSystem`.
-    pub fn set_grow_file_system(&mut self, grow_file_system: Option<bool>) {
-        self.grow_file_system = grow_file_system;
+    pub fn set_flag_grow_file_system(&mut self, flag_grow_file_system: Option<bool>) {
+        self.flag_grow_file_system = flag_grow_file_system;
         self.filled_in.remove(Field::GptFlagGrowFileSystem);
     }
 
@@ -660,12 +660,12 @@ impl GptPartition {
             self.flags = Some(0);
             self.filled_in.insert(Field::GptFlags);
         }
-        if features.contains(Features::GPT_FLAG_NO_AUTO) && self.no_auto.is_none() {
-            self.no_auto = Some(false);
+        if features.contains(Features::GPT_FLAG_NO_AUTO) && self.flag_no_auto.is_none() {
+            self.flag_no_auto = Some(false);
             self.filled_in.insert(Field::GptFlagNoAuto);
         }
-        if features.contains(Features::GPT_FLAG_GROW_FILE_SYSTEM) && self.grow_file_system.is_none() {
-            self.grow_file_system = Some(false);
+        if features.contains(Features::GPT_FLAG_GROW_FILE_SYSTEM) && self.flag_grow_file_system.is_none() {
+            self.flag_grow_file_system = Some(false);
             self.filled_in.insert(Field::GptFlagGrowFileSystem);
         }
     }
@@ -677,13 +677,14 @@ impl GptPartition {
     }
 
     /// `gptFlagNoAuto`, as the record of the object has it.
-    pub(crate) fn stated_no_auto(&self) -> Option<bool> {
-        self.no_auto.filter(|_| !self.filled_in.contains(Field::GptFlagNoAuto))
+    pub(crate) fn stated_flag_no_auto(&self) -> Option<bool> {
+        self.flag_no_auto
+            .filter(|_| !self.filled_in.contains(Field::GptFlagNoAuto))
     }
 
     /// `gptFlagGrowFileSystem`, as the record of the object has it.
-    pub(crate) fn stated_grow_file_system(&self) -> Option<bool> {
-        self.grow_file_system
+    pub(crate) fn stated_flag_grow_file_system(&self) -> Option<bool> {
+        self.flag_grow_file_system
             .filter(|_| !self.filled_in.contains(Field::GptFlagGrowFileSystem))
     }
 
@@ -696,15 +697,15 @@ impl GptPartition {
         } == *other
     }
 
-    /// Whether any of the fields is set. Only a regular file describes a
+    /// Whether none of the fields is set. Only a regular file describes a
     /// partition.
-    pub fn describes_partition(&self) -> bool {
-        self.label.is_some()
-            || self.uuid.is_some()
-            || self.type_uuid.is_some()
-            || self.flags.is_some()
-            || self.no_auto.is_some()
-            || self.grow_file_system.is_some()
+    pub fn is_empty(&self) -> bool {
+        self.label.is_none()
+            && self.uuid.is_none()
+            && self.type_uuid.is_none()
+            && self.flags.is_none()
+            && self.flag_no_auto.is_none()
+            && self.flag_grow_file_system.is_none()
     }
 
     /// Whether the partition has `field`, one of the fields of a partition
@@ -715,8 +716,8 @@ impl GptPartition {
             return false;
         }
         match field {
-            Field::GptFlagGrowFileSystem => self.grow_file_system.is_some(),
-            Field::GptFlagNoAuto => self.no_auto.is_some(),
+            Field::GptFlagGrowFileSystem => self.flag_grow_file_system.is_some(),
+            Field::GptFlagNoAuto => self.flag_no_auto.is_some(),
             Field::GptFlags => self.flags.is_some(),
             Field::GptLabel => self.label.is_some(),
             Field::GptTypeUuid => self.type_uuid.is_some(),
@@ -739,8 +740,8 @@ impl GptPartition {
     /// [`FileObject::FEATURE_FIELDS`], as its setter does with None.
     fn take_feature_field(&mut self, field: Field) {
         match field {
-            Field::GptFlagGrowFileSystem => self.set_grow_file_system(None),
-            Field::GptFlagNoAuto => self.set_no_auto(None),
+            Field::GptFlagGrowFileSystem => self.set_flag_grow_file_system(None),
+            Field::GptFlagNoAuto => self.set_flag_no_auto(None),
             Field::GptFlags => self.set_flags(None),
             Field::GptLabel => self.set_label(None),
             Field::GptTypeUuid => self.set_type_uuid(None),
@@ -2547,7 +2548,7 @@ impl FileObject {
     /// without any of them is none, also one whose fields were taken away
     /// in place, see [`FileObject::gpt_mut`].
     pub fn gpt(&self) -> Option<&GptPartition> {
-        self.gpt.as_deref().filter(|gpt| gpt.describes_partition())
+        self.gpt.as_deref().filter(|gpt| !gpt.is_empty())
     }
 
     /// The `gpt` fields to change in place, if the object describes a
@@ -2555,7 +2556,7 @@ impl FileObject {
     /// away, the object describes no partition, as with
     /// [`FileObject::set_gpt`].
     pub fn gpt_mut(&mut self) -> Option<&mut GptPartition> {
-        self.gpt.as_deref_mut().filter(|gpt| gpt.describes_partition())
+        self.gpt.as_deref_mut().filter(|gpt| !gpt.is_empty())
     }
 
     /// The `gpt` fields to change in place, made first where the object
@@ -2567,15 +2568,12 @@ impl FileObject {
     /// Sets the `gpt` fields. A partition without any of them is none, as
     /// None is: the object describes no partition then.
     pub fn set_gpt(&mut self, gpt: Option<GptPartition>) {
-        self.gpt = gpt.filter(GptPartition::describes_partition).map(Box::new);
+        self.gpt = gpt.filter(|gpt| !gpt.is_empty()).map(Box::new);
     }
 
     /// Takes the `gpt` fields out of the object.
     pub fn take_gpt(&mut self) -> Option<GptPartition> {
-        self.gpt
-            .take()
-            .map(|gpt| *gpt)
-            .filter(GptPartition::describes_partition)
+        self.gpt.take().map(|gpt| *gpt).filter(|gpt| !gpt.is_empty())
     }
 
     /// The inode attributes of the file.
@@ -2771,9 +2769,9 @@ impl FileObject {
             // the last of its fields: a reader has none for a file without
             // any of them.
             _ => {
-                if let Some(gpt) = self.gpt.as_deref_mut().filter(|gpt| gpt.describes_partition()) {
+                if let Some(gpt) = self.gpt.as_deref_mut().filter(|gpt| !gpt.is_empty()) {
                     gpt.take_feature_field(field);
-                    if !gpt.describes_partition() {
+                    if gpt.is_empty() {
                         self.gpt = None;
                     }
                 }
@@ -3640,9 +3638,9 @@ mod tests {
             (|gpt| gpt.uuid = Some(UUID), Features::GPT_UUID),
             (|gpt| gpt.type_uuid = Some(UUID), Features::GPT_TYPE_UUID),
             (|gpt| gpt.flags = Some(0), Features::GPT_FLAGS),
-            (|gpt| gpt.no_auto = Some(false), Features::GPT_FLAG_NO_AUTO),
+            (|gpt| gpt.flag_no_auto = Some(false), Features::GPT_FLAG_NO_AUTO),
             (
-                |gpt| gpt.grow_file_system = Some(true),
+                |gpt| gpt.flag_grow_file_system = Some(true),
                 Features::GPT_FLAG_GROW_FILE_SYSTEM,
             ),
         ];
@@ -3858,13 +3856,13 @@ mod tests {
             ),
             (
                 Features::GPT_FLAG_NO_AUTO,
-                |o| partition(o, |gpt| gpt.set_no_auto(Some(false))),
-                |o| unpartition(o, |gpt| gpt.set_no_auto(None)),
+                |o| partition(o, |gpt| gpt.set_flag_no_auto(Some(false))),
+                |o| unpartition(o, |gpt| gpt.set_flag_no_auto(None)),
             ),
             (
                 Features::GPT_FLAG_GROW_FILE_SYSTEM,
-                |o| partition(o, |gpt| gpt.set_grow_file_system(Some(true))),
-                |o| unpartition(o, |gpt| gpt.set_grow_file_system(None)),
+                |o| partition(o, |gpt| gpt.set_flag_grow_file_system(Some(true))),
+                |o| unpartition(o, |gpt| gpt.set_flag_grow_file_system(None)),
             ),
         ];
         // One table of them all, with a bit for each in what is given.
@@ -4051,8 +4049,8 @@ mod tests {
             |o, n| partition(o, |gpt| gpt.set_uuid(n.value(UUID))),
             |o, n| partition(o, |gpt| gpt.set_type_uuid(n.value(UUID))),
             |o, n| partition(o, |gpt| gpt.set_flags(n.value(0))),
-            |o, n| partition(o, |gpt| gpt.set_no_auto(n.flag())),
-            |o, n| partition(o, |gpt| gpt.set_grow_file_system(n.flag())),
+            |o, n| partition(o, |gpt| gpt.set_flag_no_auto(n.flag())),
+            |o, n| partition(o, |gpt| gpt.set_flag_grow_file_system(n.flag())),
             // Of its inode attributes.
             |o, n| o.inode_mut().set_mode(n.value(Mode::from_st_mode(0o644))),
             |o, n| o.inode_mut().set_uid(n.value(1)),
@@ -4183,10 +4181,10 @@ mod tests {
             }),
             (Features::GPT_FLAGS, |o| partition(o, |gpt| gpt.set_flags(Some(0)))),
             (Features::GPT_FLAG_NO_AUTO, |o| {
-                partition(o, |gpt| gpt.set_no_auto(Some(false)))
+                partition(o, |gpt| gpt.set_flag_no_auto(Some(false)))
             }),
             (Features::GPT_FLAG_GROW_FILE_SYSTEM, |o| {
-                partition(o, |gpt| gpt.set_grow_file_system(Some(true)))
+                partition(o, |gpt| gpt.set_flag_grow_file_system(Some(true)))
             }),
             (Features::FLAG_ARCHIVE, |o| o.set_flag_archive(Some(true))),
             (Features::FLAG_HIDDEN, |o| o.set_flag_hidden(Some(false))),

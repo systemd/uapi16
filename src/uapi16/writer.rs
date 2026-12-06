@@ -625,9 +625,12 @@ impl Fields for FileObject {
         fields.unsigned(Field::Gid, inode.gid().map(u64::from))?;
         fields.bool(
             Field::GptFlagGrowFileSystem,
-            gpt.and_then(|gpt| gpt.grow_file_system).filter(|&set| set),
+            gpt.and_then(|gpt| gpt.flag_grow_file_system).filter(|&set| set),
         )?;
-        fields.bool(Field::GptFlagNoAuto, gpt.and_then(|gpt| gpt.no_auto).filter(|&set| set))?;
+        fields.bool(
+            Field::GptFlagNoAuto,
+            gpt.and_then(|gpt| gpt.flag_no_auto).filter(|&set| set),
+        )?;
         fields.unsigned(
             Field::GptFlags,
             gpt.and_then(|gpt| gpt.flags).filter(|&flags| flags != 0),
@@ -1082,8 +1085,8 @@ mod tests {
         object.inode_mut().set_user_xattrs(Some(BTreeMap::new()));
         object.set_gpt(Some(GptPartition {
             flags: Some(0),
-            no_auto: Some(false),
-            grow_file_system: Some(false),
+            flag_no_auto: Some(false),
+            flag_grow_file_system: Some(false),
             ..GptPartition::default()
         }));
         assert_eq!(record(&object), r#"{"name":"x"}"#);
@@ -1102,7 +1105,7 @@ mod tests {
         // manifest says are cleared.
         let gpt = read.gpt().unwrap();
         assert_eq!(
-            (gpt.flags(), gpt.no_auto(), gpt.grow_file_system()),
+            (gpt.flags(), gpt.flag_no_auto(), gpt.flag_grow_file_system()),
             (Some(0), Some(false), Some(false))
         );
         assert!(read.filled_in().contains(Field::GptFlagNoAuto));
@@ -1634,7 +1637,7 @@ mod tests {
         assert!(directory.gpt().is_none());
         let gpt = file.gpt().unwrap();
         assert_eq!(
-            (gpt.flags(), gpt.no_auto(), gpt.grow_file_system()),
+            (gpt.flags(), gpt.flag_no_auto(), gpt.flag_grow_file_system()),
             (Some(0), Some(false), Some(false))
         );
         for field in [Field::GptFlags, Field::GptFlagNoAuto, Field::GptFlagGrowFileSystem] {
@@ -1648,7 +1651,7 @@ mod tests {
         // Set by a caller, a value is stated, and is no longer the one a
         // reader filled in.
         let mut set = file.clone();
-        set.gpt_mut().unwrap().set_no_auto(Some(false));
+        set.gpt_mut().unwrap().set_flag_no_auto(Some(false));
         assert!(!set.filled_in().contains(Field::GptFlagNoAuto));
         assert_eq!(set.stated_features(), Features::GPT_FLAG_NO_AUTO);
         assert!(set.eq_ignore_filled_in(file) && set != *file);
@@ -2470,7 +2473,7 @@ mod tests {
             (
                 |o| {
                     o.set_gpt(partition(GptPartition::FLAG_NO_AUTO));
-                    o.gpt_mut().unwrap().no_auto = Some(false);
+                    o.gpt_mut().unwrap().flag_no_auto = Some(false);
                 },
                 ManifestProblem::Contradiction,
                 Some(Field::GptFlags),

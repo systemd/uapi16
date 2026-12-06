@@ -632,8 +632,8 @@ pub(crate) mod testing {
             flags: Some(
                 GptPartition::FLAG_NO_AUTO | GptPartition::FLAG_GROW_FILE_SYSTEM | GptPartition::FLAG_READ_ONLY,
             ),
-            no_auto: Some(true),
-            grow_file_system: Some(true),
+            flag_no_auto: Some(true),
+            flag_grow_file_system: Some(true),
             ..GptPartition::default()
         }));
         object.inode_mut().set_read_only(Some(true));
