@@ -494,7 +494,7 @@ int main(int argc, char *argv[]) {
                         uint64_t record;
 
                         /* -ENODATA says that the error is about no record. */
-                        if (uapi16_error_record(error, &record) >= 0)
+                        if (uapi16_error_record_number(error, &record) >= 0)
                                 fprintf(stderr, ", record %llu",
                                         (unsigned long long) record);
                         if (path)

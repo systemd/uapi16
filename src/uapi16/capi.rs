@@ -356,8 +356,8 @@ enum uapi16_error_kind_t {
     UAPI16_ERROR_ENDED = 13,
     /// A manifest is malformed, or a file object is not one a manifest can
     /// hold. uapi16_error_problem() names the rule that is broken,
-    /// uapi16_error_field() the field and uapi16_error_record() the record.
-    /// EBADMSG.
+    /// uapi16_error_field() the field and uapi16_error_record_number() the
+    /// record. EBADMSG.
     UAPI16_ERROR_MANIFEST = 14,
     // 15 to 18 were kinds of errors of the data of files, which the library
     // reads no more. A later kind takes none of their numbers.
@@ -3315,7 +3315,7 @@ struct uapi16_error {
     /// The field it is about.
     field: Option<Field>,
     /// The record it is about, counting from 0.
-    record: Option<u64>,
+    record_number: Option<u64>,
     /// The rule of the specification that is broken.
     problem: Option<Problem>,
     /// What the error says, see [`uapi16_error_message`].
@@ -3356,7 +3356,7 @@ impl uapi16_error {
             raw_name: None,
             name_problem: None,
             field: None,
-            record: None,
+            record_number: None,
             problem: None,
             message: Cow::Borrowed(message),
         }
@@ -3439,10 +3439,10 @@ impl uapi16_error {
     }
 
     /// The same error as that of a writer of records that refused the
-    /// record `record`: the number the record would have had. An error that
-    /// names a record keeps it.
-    fn in_record(mut self, record: u64) -> uapi16_error {
-        self.record.get_or_insert(record);
+    /// record with the number `record_number`: the number the record would
+    /// have had. An error that names a record keeps it.
+    fn in_record(mut self, record_number: u64) -> uapi16_error {
+        self.record_number.get_or_insert(record_number);
         self
     }
 
@@ -3540,7 +3540,7 @@ impl From<Error> for uapi16_error {
             raw_name: error.raw_name().map(|name| name.as_bytes().into()),
             name_problem: error.name_problem().and_then(uapi16_name_problem_t::of),
             field: error.field(),
-            record: error.record_number(),
+            record_number: error.record_number(),
             problem: match error.kind() {
                 ErrorKind::Manifest(problem) => Some(problem),
                 _ => None,
@@ -3780,23 +3780,23 @@ impl uapi16_file_object {
     }
 
     /// The error of a writer that is given an object with the field
-    /// `field`, which a manifest can't hold on it, as the record `record`,
-    /// or as one that is in no record yet for None. It says what a reader
-    /// says of such a record, which `rule` ends, and names the record and
-    /// the object as the errors of a writer of Rust do.
-    fn not_permitted(&self, field: Field, record: Option<u64>, rule: &str) -> uapi16_error {
+    /// `field`, which a manifest can't hold on it, as the record with the
+    /// number `record_number`, or as one that is in no record yet for None. It
+    /// says what a reader says of such a record, which `rule` ends, and names
+    /// the record and the object as the errors of a writer of Rust do.
+    fn not_permitted(&self, field: Field, record_number: Option<u64>, rule: &str) -> uapi16_error {
         let subject = if self.is_root() {
             Subject::root()
         } else {
-            Subject::new(&self.object, record)
+            Subject::new(&self.object, record_number)
         };
         let message = format!("{}: '{}' {}", subject, field, rule);
         let error = Error::manifest(Problem::FieldNotPermitted, message)
             .at(field)
             .named(self.object.name().as_str());
         let error = uapi16_error::from(error);
-        match record {
-            Some(record) => error.in_record(record),
+        match record_number {
+            Some(record_number) => error.in_record(record_number),
             None => error,
         }
     }
@@ -3833,16 +3833,16 @@ impl uapi16_file_object {
         }
     }
 
-    /// The object as a file object a writer takes, as the record `record`,
-    /// or as one in no record yet for None. Only the root has features, an
-    /// order and the identity of a file system, so any other object that
-    /// has one of them or a part of one is refused, as a reader refuses it.
-    /// The root is passed on as it is: the writer says what it makes of a
-    /// file object without a name.
-    fn as_file(&self, record: Option<u64>) -> Result<&FileObject, uapi16_error> {
+    /// The object as a file object a writer takes, as the record with the
+    /// number `record_number`, or as one in no record yet for None. Only the
+    /// root has features, an order and the identity of a file system, so any
+    /// other object that has one of them or a part of one is refused, as a
+    /// reader refuses it. The root is passed on as it is: the writer says what
+    /// it makes of a file object without a name.
+    fn as_file(&self, record_number: Option<u64>) -> Result<&FileObject, uapi16_error> {
         match self.only_the_root_has() {
             Some(field) if !self.is_root() => {
-                Err(self.not_permitted(field, record, "is only permitted on the root file object"))
+                Err(self.not_permitted(field, record_number, "is only permitted on the root file object"))
             }
             _ => Ok(&self.object),
         }
@@ -8899,18 +8899,22 @@ unsafe extern "C" fn uapi16_error_field(error: *const uapi16_error) -> *const c_
     field.map_or(ptr::null(), CStr::as_ptr)
 }
 
-/// Stores in `ret_record` the number of the record the error is about,
+/// Stores in `ret_record_number` the number of the record the error is about,
 /// counting from 0, which is the record of the root. For a reader that is the
 /// record that failed, and for a writer of records the number the record it
 /// refused would have had. -ENODATA if the error is about no record, as no
 /// error of a manifest writer is.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_error_record(error: *const uapi16_error, ret_record: *mut u64) -> c_int {
+unsafe extern "C" fn uapi16_error_record_number(error: *const uapi16_error, ret_record_number: *mut u64) -> c_int {
     // SAFETY: by the rules of the caller `error` is NULL or an error that was
-    // not freed, which nothing changes, and `ret_record` is NULL or valid for
-    // the write of what is stored there.
-    unsafe { uapi16_error::read(error, ret_record, |error| error.record.ok_or_else(uapi16_error::absent)) }
+    // not freed, which nothing changes, and `ret_record_number` is NULL or
+    // valid for the write of what is stored there.
+    unsafe {
+        uapi16_error::read(error, ret_record_number, |error| {
+            error.record_number.ok_or_else(uapi16_error::absent)
+        })
+    }
 }
 
 /// For UAPI16_ERROR_MANIFEST and UAPI16_ERROR_TOO_LARGE, the rule of the
@@ -9547,7 +9551,7 @@ mod tests {
         let error = uapi16_error::from(error);
         assert_eq!(error.path.as_deref(), Some(c"a/second"));
         assert_eq!(error.hardlink_path.as_deref(), Some(c"a/first"));
-        assert_eq!((error.field, error.record, error.problem), (None, None, None));
+        assert_eq!((error.field, error.record_number, error.problem), (None, None, None));
 
         let error =
             Error::new(ErrorKind::Tree(TreeProblem::FeatureUnavailable), String::new()).about(Features::USER_XATTR);
@@ -9571,7 +9575,7 @@ mod tests {
         };
         let error = refused();
         assert_eq!(error.field, Some(Field::InodeToken));
-        assert_eq!(error.record, Some(7));
+        assert_eq!(error.record_number, Some(7));
         assert_eq!(error.problem, Some(Problem::FieldNotPermitted));
         // The record as C gets it: 0 is the record of the root, and an
         // error about no record stores none.
@@ -9582,10 +9586,10 @@ mod tests {
             // SAFETY: `e` is an error that is freed once, here, and `record`
             // is a local.
             unsafe {
-                assert_eq!(uapi16_error_record(e, &mut record), 0);
+                assert_eq!(uapi16_error_record_number(e, &mut record), 0);
                 assert_eq!(record, number);
-                assert_eq!(uapi16_error_record(e, ptr::null_mut()), -libc::EINVAL);
-                assert_eq!(uapi16_error_record(ptr::null(), &mut record), -libc::EINVAL);
+                assert_eq!(uapi16_error_record_number(e, ptr::null_mut()), -libc::EINVAL);
+                assert_eq!(uapi16_error_record_number(ptr::null(), &mut record), -libc::EINVAL);
                 assert!(uapi16_error_free(e).is_null());
             }
         }
@@ -9593,7 +9597,7 @@ mod tests {
         let mut record = 77u64;
         // SAFETY: as above.
         unsafe {
-            assert_eq!(uapi16_error_record(e, &mut record), -libc::ENODATA);
+            assert_eq!(uapi16_error_record_number(e, &mut record), -libc::ENODATA);
             assert_eq!(record, 77);
             assert!(uapi16_error_free(e).is_null());
         }
@@ -10454,7 +10458,7 @@ mod tests {
             e.message.as_ref(),
             c"manifest object 0 (root): 'size' is not permitted on the root file object"
         );
-        assert_eq!(e.record, None);
+        assert_eq!(e.record_number, None);
 
         // The other way round, in a record and in none yet.
         let mut file = object(c"a/file");
@@ -10469,13 +10473,13 @@ mod tests {
             e.message.as_ref(),
             c"manifest object 3 (a/file): 'fsLabel' is only permitted on the root file object"
         );
-        assert_eq!(e.record, Some(3));
+        assert_eq!(e.record_number, Some(3));
         let e = file.as_file(None).unwrap_err();
         assert_eq!(
             e.message.as_ref(),
             c"file object (a/file): 'fsLabel' is only permitted on the root file object"
         );
-        assert_eq!(e.record, None);
+        assert_eq!(e.record_number, None);
         let mut file = object(c"a/file");
         file.file_system_mut()
             .unwrap()
@@ -10548,7 +10552,7 @@ mod tests {
         };
         let refused = open("{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"size\":1}");
         assert_eq!(refused.problem, Some(Problem::FieldNotPermitted));
-        assert_eq!((refused.field, refused.record), (Some(Field::Size), Some(0)));
+        assert_eq!((refused.field, refused.record_number), (Some(Field::Size), Some(0)));
         assert_eq!(refused.path.as_deref(), Some(c""));
         let no_directory = open("{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"type\":\"reg\"}");
         assert_eq!(no_directory.problem, Some(Problem::RootNotDirectory));
@@ -10560,7 +10564,7 @@ mod tests {
         for no_root in ["{\"mediaType\":\"nope\"}", "nope"] {
             let e = open(no_root);
             assert_eq!(e.kind, uapi16_error_kind_t::UAPI16_ERROR_MANIFEST);
-            assert_eq!((e.path, e.record), (None, Some(0)));
+            assert_eq!((e.path, e.record_number), (None, Some(0)));
         }
         let mut revoked = RootObject::default();
         let mut window = revoked.validity();
@@ -10599,7 +10603,7 @@ mod tests {
             // An error about the root names it: the empty string. It is
             // about no record: a manifest writer has none until it finishes.
             assert_eq!(unlisted.path.as_deref(), Some(c""));
-            assert_eq!(unlisted.record, None);
+            assert_eq!(unlisted.record_number, None);
             // A writer of records refuses the root as the record it would
             // have been, the first one, whoever finds what is wrong with it.
             // SAFETY: no writer is made, so nothing keeps `into`.
@@ -10607,18 +10611,18 @@ mod tests {
             let begun = begun.unwrap_err();
             assert_eq!(begun.problem, Some(Problem::UnlistedFeature));
             assert_eq!(begun.path.as_deref(), Some(c""));
-            assert_eq!(begun.record, Some(ROOT_RECORD));
+            assert_eq!(begun.record_number, Some(ROOT_RECORD));
             let mut with_size = object(c"");
             with_size.file_mut().unwrap().set_size(Some(1));
             // SAFETY: as above.
             let begun = unsafe { uapi16_writer::begin(descriptor(&into), Some(&with_size), SignedPartFn::none()) };
             let begun = begun.unwrap_err();
             assert_eq!(begun.problem, Some(Problem::FieldNotPermitted));
-            assert_eq!(begun.record, Some(ROOT_RECORD));
+            assert_eq!(begun.record_number, Some(ROOT_RECORD));
             let not_permitted = writer.add_object(&with_size).unwrap_err();
             assert_eq!(not_permitted.problem, Some(Problem::FieldNotPermitted));
             assert_eq!(not_permitted.path.as_deref(), Some(c""));
-            assert_eq!(not_permitted.record, None);
+            assert_eq!(not_permitted.record_number, None);
 
             writer.add_object(&object(c"file")).unwrap();
             let mut root = object(c"");
@@ -11953,7 +11957,10 @@ mod tests {
             labeled.set_fs_label(text(c"label")).unwrap();
             let not_permitted = writer.write_file(&labeled).unwrap_err();
             assert_eq!(not_permitted.problem, Some(Problem::FieldNotPermitted));
-            assert_eq!((out_of_order.record, not_permitted.record), (Some(3), Some(3)));
+            assert_eq!(
+                (out_of_order.record_number, not_permitted.record_number),
+                (Some(3), Some(3))
+            );
             writer.write_file(&object(c"c")).unwrap();
             writer
                 .write_signature(&uapi16_signature_object::new(text(c"openpgp")).unwrap())
@@ -12911,7 +12918,7 @@ mod tests {
             assert!(uapi16_error_field(e).is_null() && uapi16_error_problem(e).is_null());
             // It is about no record, and says so without storing one.
             let mut record = 77u64;
-            assert_eq!(uapi16_error_record(e, &mut record), -libc::ENODATA);
+            assert_eq!(uapi16_error_record_number(e, &mut record), -libc::ENODATA);
             assert_eq!(record, 77);
             assert!(uapi16_error_free(e).is_null());
         }
