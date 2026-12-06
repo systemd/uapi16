@@ -241,7 +241,7 @@ static int copy_file(struct assembly *a, const uapi16_source_t *s, int out) {
          * reads only the parts, as it trusts SOURCE-DIR not to change while
          * it runs. A tool that can't trust that hashes the pack every time,
          * or copies it first. */
-        if (!(s->flags & UAPI16_SOURCE_CUT) || !(s->mask & UAPI16_SOURCE_HAS_STORED_SHA256))
+        if (!(s->flags & UAPI16_SOURCE_FLAG_CUT) || !(s->mask & UAPI16_SOURCE_HAS_STORED_SHA256))
                 return copy_planned(in, s, false, out);
         key = (struct pack) {
                 .dev = st.st_dev,
@@ -297,7 +297,7 @@ static int place_file(struct assembly *a, const uapi16_file_object *object, cons
         if (out < 0)
                 return -errno;
 
-        if (s.kind == UAPI16_SOURCE_LITERAL) {
+        if (s.kind == UAPI16_SOURCE_KIND_LITERAL) {
                 /* The manifest carries the data, which is in no encoding
                  * here, and the reader has checked it against the hash of
                  * the object. Without a size it reaches to the end of the
