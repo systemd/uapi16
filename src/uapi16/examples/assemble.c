@@ -478,7 +478,7 @@ int main(int argc, char *argv[]) {
 
         /* Signature objects follow the file objects. This tool has no use
          * for them: the next call passes over them, and checks them. */
-        if (r == UAPI16_READ_SIGNATURES)
+        if (r == UAPI16_READ_SIGNATURES_BEGIN)
                 r = uapi16_reader_next(reader, &o, &error);
 
         if (r < 0) {

@@ -108,7 +108,7 @@ static int drive(struct verify *v, uapi16_error **reterr_error) {
                         if (r < 0)
                                 return r;
                         break;
-                case UAPI16_READ_SIGNATURES:
+                case UAPI16_READ_SIGNATURES_BEGIN:
                         /* The callback had all that the signature objects
                          * sign. */
                         r = uapi16_sha256_context_finish(v->sha, &digest);
