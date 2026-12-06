@@ -198,6 +198,6 @@ global:
         uapi16_writer_begin;
         uapi16_writer_begin_signatures;
         uapi16_manifest_writer_add_tree;
-        uapi16_manifest_writer_end_signed_part;
+        uapi16_manifest_writer_finish_signed_part;
         uapi16_manifest_writer_add_signature;
 } LIBUAPI16_0.1.0;

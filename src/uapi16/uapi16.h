@@ -1294,7 +1294,7 @@ typedef struct uapi16_manifest_options uapi16_manifest_options;
 
 /**
  * What a manifest lists, counted per file object: a file with three names
- * counts three times. Made by uapi16_manifest_writer_end_signed_part() and
+ * counts three times. Made by uapi16_manifest_writer_finish_signed_part() and
  * uapi16_manifest_writer_finish(), and freed by
  * uapi16_manifest_report_free().
  */
@@ -1308,7 +1308,7 @@ typedef struct uapi16_manifest_report uapi16_manifest_report;
  *
  * The calls come in an order: the adds, of which the walk of
  * uapi16_manifest_writer_add_tree() comes once, then
- * uapi16_manifest_writer_end_signed_part() where the manifest is signed,
+ * uapi16_manifest_writer_finish_signed_part() where the manifest is signed,
  * and uapi16_manifest_writer_add_signature() any number of times, then
  * uapi16_manifest_writer_finish(). A call out of that order fails with
  * -EINVAL, and changes nothing.
@@ -1794,7 +1794,7 @@ uapi16_manifest_options *uapi16_manifest_options_free(uapi16_manifest_options *o
  * uapi16_manifest_writer_finish() gives it its name, with the whole
  * manifest in it. Until then nothing has the name, and a writer that is
  * freed instead leaves nothing behind. The file holds the signed part from
- * uapi16_manifest_writer_end_signed_part() on, see there.
+ * uapi16_manifest_writer_finish_signed_part() on, see there.
  *
  * The writer borrows `dir_fd` until it is freed: the caller keeps it open
  * until then, and closes it itself.
@@ -1838,8 +1838,8 @@ int uapi16_manifest_writer_create_at(const uapi16_manifest_options *options,
  * Makes a writer for a manifest that is written to the descriptor `fd`, and
  * stores it in `ret_writer`. Nothing is written before
  * uapi16_manifest_writer_finish(), or before
- * uapi16_manifest_writer_end_signed_part(), which writes the signed part, and
- * what that wrote stays on `fd` whatever comes after. The manifest is
+ * uapi16_manifest_writer_finish_signed_part(), which writes the signed part,
+ * and what that wrote stays on `fd` whatever comes after. The manifest is
  * complete once uapi16_manifest_writer_finish() returns 0. The writer borrows
  * `fd` until it is freed: the caller keeps it open until then, and closes it
  * itself.
@@ -1901,8 +1901,8 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
  * one, after a `top_fd` that is negative fails with -EBADF.
  * uapi16_manifest_writer_add_object() may come before and after, and a
  * writer takes one walk: a second one fails with -EINVAL, as does one after
- * uapi16_manifest_writer_end_signed_part(). The writer reads `top_fd` during
- * the call only.
+ * uapi16_manifest_writer_finish_signed_part(). The writer reads `top_fd`
+ * during the call only.
  *
  * Symbolic links are recorded and never followed. Mount points are not
  * crossed unless UAPI16_ADD_CROSS_MOUNTS is given: one that is a
@@ -1997,11 +1997,11 @@ int uapi16_manifest_writer_add_tree(uapi16_manifest_writer *writer,
  * whatever comes after.
  */
 UAPI16_NODISCARD
-int uapi16_manifest_writer_end_signed_part(uapi16_manifest_writer *writer,
-                                           uapi16_signed_part_fn_t fn,
-                                           void *userdata,
-                                           uapi16_manifest_report **ret_report,
-                                           uapi16_error **reterr_error);
+int uapi16_manifest_writer_finish_signed_part(uapi16_manifest_writer *writer,
+                                              uapi16_signed_part_fn_t fn,
+                                              void *userdata,
+                                              uapi16_manifest_report **ret_report,
+                                              uapi16_error **reterr_error);
 
 /**
  * Adds the signature object `signature`, which
@@ -2011,7 +2011,7 @@ int uapi16_manifest_writer_end_signed_part(uapi16_manifest_writer *writer,
  * is refused is not added. One that is the same as one added before is not
  * added again. The writer keeps a copy: the caller can change the signature
  * object, or free it. Fails with -EINVAL before
- * uapi16_manifest_writer_end_signed_part().
+ * uapi16_manifest_writer_finish_signed_part().
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_add_signature(uapi16_manifest_writer *writer,
@@ -2021,7 +2021,7 @@ int uapi16_manifest_writer_add_signature(uapi16_manifest_writer *writer,
 /**
  * Writes the manifest, and stores a report of what it lists in `ret_report`,
  * unless that is NULL: the signed part, where
- * uapi16_manifest_writer_end_signed_part() did not write it, then the
+ * uapi16_manifest_writer_finish_signed_part() did not write it, then the
  * signature objects of uapi16_manifest_writer_add_signature() and the
  * trailer. With uapi16_manifest_writer_create_at() the file gets its name
  * now, unless something took the name since, which is
@@ -2038,7 +2038,7 @@ int uapi16_manifest_writer_add_signature(uapi16_manifest_writer *writer,
  * later finish writes nothing and returns what this one returned, with a
  * report of its own in `ret_report`. Every later add fails with
  * UAPI16_ERROR_ENDED, and uapi16_manifest_writer_free() frees it. After
- * uapi16_manifest_writer_end_signed_part() that failed, this returns its
+ * uapi16_manifest_writer_finish_signed_part() that failed, this returns its
  * error, and after a walk that failed, UAPI16_ERROR_ENDED.
  */
 UAPI16_NODISCARD
@@ -2048,7 +2048,7 @@ int uapi16_manifest_writer_finish(uapi16_manifest_writer *writer,
 
 /**
  * Frees a writer. One that was not finished writes nothing more and leaves
- * no file behind. What uapi16_manifest_writer_end_signed_part() wrote to
+ * no file behind. What uapi16_manifest_writer_finish_signed_part() wrote to
  * the descriptor of uapi16_manifest_writer_open() stays there, and is no
  * manifest: it has no trailer. NULL is fine. Returns NULL. The descriptor
  * of the caller stays open.
