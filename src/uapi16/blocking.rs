@@ -979,7 +979,7 @@ mod tests {
                 assert_eq!(*reader.tee_mut(), bytes[..signed], "{} at a time", step);
             }
             let e = reader.next().unwrap().unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::ContainsNulByte));
+            assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::NulByte));
             assert_eq!(e.record_number(), Some(6));
             assert!(reader.next().is_none());
         }

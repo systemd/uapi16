@@ -1387,9 +1387,9 @@ mod tests {
     fn unwritable_names() {
         let unwritable: [(&[u8], NameProblem); 4] = [
             (b"\xff", NameProblem::NotUtf8),
-            (b"control\x01", NameProblem::ContainsControlCharacter),
-            (b"delete\x7f", NameProblem::ContainsControlCharacter),
-            ("non\u{fffe}character".as_bytes(), NameProblem::ContainsNoncharacter),
+            (b"control\x01", NameProblem::ControlCharacter),
+            (b"delete\x7f", NameProblem::ControlCharacter),
+            ("non\u{fffe}character".as_bytes(), NameProblem::Noncharacter),
         ];
         for (i, (bad, problem)) in unwritable.iter().enumerate() {
             let tmp = TempDir::new(&format!("walk-unwritable-{}", i));

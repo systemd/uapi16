@@ -80,7 +80,7 @@ const RULES: StringRules = STRING_RULES.without(StringRules::NO_NUL);
 /// assert_eq!(file, "EFI/BOOT/BOOTX64.EFI");
 /// assert_eq!(file.parent(), Some(name));
 /// assert_eq!(Name::new("EFI//BOOT"), Err(NameProblem::EmptyComponent));
-/// assert_eq!(Name::new("../etc/passwd"), Err(NameProblem::ContainsDotComponent));
+/// assert_eq!(Name::new("../etc/passwd"), Err(NameProblem::DotComponent));
 /// assert!(Name::new("a/x")? < Name::new("a-b")?);
 /// # Ok::<(), NameProblem>(())
 /// ```
@@ -126,17 +126,17 @@ pub enum NameProblem {
     /// cannot be listed, since its directory cannot be.
     Reserved,
     /// It contains a control character: ASCII 0 to 31 or 127.
-    ContainsControlCharacter,
+    ControlCharacter,
     /// It contains a noncharacter, which no string of a manifest may have.
-    ContainsNoncharacter,
+    Noncharacter,
     /// One of its components is empty: it begins or ends with a slash, or
     /// it has two slashes in a row.
     EmptyComponent,
     /// It contains a component that is `.` or `..`.
-    ContainsDotComponent,
+    DotComponent,
     /// The component given to [`Name::join`] contains a slash, so it is
     /// more than one component.
-    ContainsSeparator,
+    Separator,
 }
 
 impl fmt::Display for NameProblem {
@@ -146,11 +146,11 @@ impl fmt::Display for NameProblem {
             NameProblem::Empty => f.write_str("name is empty"),
             NameProblem::TooLong => write!(f, "name is longer than {} bytes", Name::MAX_LEN),
             NameProblem::Reserved => f.write_str("name is reserved for the manifest"),
-            NameProblem::ContainsControlCharacter => f.write_str("name contains a control character"),
-            NameProblem::ContainsNoncharacter => f.write_str("name contains a noncharacter"),
+            NameProblem::ControlCharacter => f.write_str("name contains a control character"),
+            NameProblem::Noncharacter => f.write_str("name contains a noncharacter"),
             NameProblem::EmptyComponent => f.write_str("name has an empty component"),
-            NameProblem::ContainsDotComponent => write!(f, "name contains a '{}' or '{}' component", CURRENT, PARENT),
-            NameProblem::ContainsSeparator => write!(f, "name component contains '{}'", SEPARATOR),
+            NameProblem::DotComponent => write!(f, "name contains a '{}' or '{}' component", CURRENT, PARENT),
+            NameProblem::Separator => write!(f, "name component contains '{}'", SEPARATOR),
         }
     }
 }
@@ -271,7 +271,7 @@ impl Name {
     /// a deep tree are cheap to make on the way down.
     pub fn join(&self, component: &str) -> Result<NameBuf, NameProblem> {
         if component.contains(SEPARATOR) {
-            return Err(NameProblem::ContainsSeparator);
+            return Err(NameProblem::Separator);
         }
         if self.is_root() {
             return Name::new(component).map(Name::to_owned);
@@ -312,10 +312,10 @@ impl Name {
             .bytes()
             .fold(false, |control, b| control | (b < SPACE) | (b == DELETE));
         if control {
-            return Err(NameProblem::ContainsControlCharacter);
+            return Err(NameProblem::ControlCharacter);
         }
         if !RULES.admits(text) {
-            return Err(NameProblem::ContainsNoncharacter);
+            return Err(NameProblem::Noncharacter);
         }
         Ok(())
     }
@@ -328,7 +328,7 @@ impl Name {
             return Err(NameProblem::EmptyComponent);
         }
         if component == CURRENT.as_bytes() || component == PARENT.as_bytes() {
-            return Err(NameProblem::ContainsDotComponent);
+            return Err(NameProblem::DotComponent);
         }
         Ok(())
     }
@@ -712,7 +712,7 @@ impl TryFrom<&str> for NameBuf {
 /// let path = FilePath::new("Uapi16Manifest.d/blob")?;
 /// assert_eq!(path, "Uapi16Manifest.d/blob");
 /// assert_eq!(Name::new("Uapi16Manifest.d/blob"), Err(NameProblem::Reserved));
-/// assert_eq!(FilePath::new("../blob"), Err(NameProblem::ContainsDotComponent));
+/// assert_eq!(FilePath::new("../blob"), Err(NameProblem::DotComponent));
 /// assert_eq!(FilePath::new(""), Err(NameProblem::Empty));
 /// # Ok::<(), NameProblem>(())
 /// ```
@@ -930,21 +930,21 @@ mod tests {
             ("/abs", NameProblem::EmptyComponent),
             ("a/", NameProblem::EmptyComponent),
             ("a//b", NameProblem::EmptyComponent),
-            (".", NameProblem::ContainsDotComponent),
-            ("..", NameProblem::ContainsDotComponent),
-            ("a/.", NameProblem::ContainsDotComponent),
-            ("a/..", NameProblem::ContainsDotComponent),
-            ("./a", NameProblem::ContainsDotComponent),
-            ("../a", NameProblem::ContainsDotComponent),
-            ("a/./b", NameProblem::ContainsDotComponent),
-            ("a/../b", NameProblem::ContainsDotComponent),
-            ("a\nb", NameProblem::ContainsControlCharacter),
-            ("a\0b", NameProblem::ContainsControlCharacter),
-            ("a/\u{1}", NameProblem::ContainsControlCharacter),
-            ("a\u{7f}", NameProblem::ContainsControlCharacter),
-            ("\u{fdd0}", NameProblem::ContainsNoncharacter),
-            ("a\u{fffe}", NameProblem::ContainsNoncharacter),
-            ("a/\u{10ffff}", NameProblem::ContainsNoncharacter),
+            (".", NameProblem::DotComponent),
+            ("..", NameProblem::DotComponent),
+            ("a/.", NameProblem::DotComponent),
+            ("a/..", NameProblem::DotComponent),
+            ("./a", NameProblem::DotComponent),
+            ("../a", NameProblem::DotComponent),
+            ("a/./b", NameProblem::DotComponent),
+            ("a/../b", NameProblem::DotComponent),
+            ("a\nb", NameProblem::ControlCharacter),
+            ("a\0b", NameProblem::ControlCharacter),
+            ("a/\u{1}", NameProblem::ControlCharacter),
+            ("a\u{7f}", NameProblem::ControlCharacter),
+            ("\u{fdd0}", NameProblem::Noncharacter),
+            ("a\u{fffe}", NameProblem::Noncharacter),
+            ("a/\u{10ffff}", NameProblem::Noncharacter),
             ("Uapi16Manifest", NameProblem::Reserved),
             ("Uapi16Manifest.", NameProblem::Reserved),
             ("Uapi16Manifest.sig", NameProblem::Reserved),
@@ -975,17 +975,11 @@ mod tests {
             (NameProblem::Empty, "name is empty"),
             (NameProblem::TooLong, "name is longer than 4095 bytes"),
             (NameProblem::Reserved, "name is reserved for the manifest"),
-            (
-                NameProblem::ContainsControlCharacter,
-                "name contains a control character",
-            ),
-            (NameProblem::ContainsNoncharacter, "name contains a noncharacter"),
+            (NameProblem::ControlCharacter, "name contains a control character"),
+            (NameProblem::Noncharacter, "name contains a noncharacter"),
             (NameProblem::EmptyComponent, "name has an empty component"),
-            (
-                NameProblem::ContainsDotComponent,
-                "name contains a '.' or '..' component",
-            ),
-            (NameProblem::ContainsSeparator, "name component contains '/'"),
+            (NameProblem::DotComponent, "name contains a '.' or '..' component"),
+            (NameProblem::Separator, "name component contains '/'"),
         ] {
             assert_eq!(reason.to_string(), text);
         }
@@ -1138,20 +1132,20 @@ mod tests {
             reasons.push(NameProblem::Reserved);
         }
         if name.chars().any(|c| c.is_ascii_control()) {
-            reasons.push(NameProblem::ContainsControlCharacter);
+            reasons.push(NameProblem::ControlCharacter);
         }
         // The NUL character, which the strings of a manifest may not hold
         // either, is a control character.
         let noncharacter = |c: char| !c.is_ascii_control() && !STRING_RULES.admits(c.encode_utf8(&mut [0; 4]));
         if name.chars().any(noncharacter) {
-            reasons.push(NameProblem::ContainsNoncharacter);
+            reasons.push(NameProblem::Noncharacter);
         }
         for component in name.split(SEPARATOR) {
             if component.is_empty() {
                 reasons.push(NameProblem::EmptyComponent);
             }
             if component == CURRENT || component == PARENT {
-                reasons.push(NameProblem::ContainsDotComponent);
+                reasons.push(NameProblem::DotComponent);
             }
         }
         reasons
@@ -1213,11 +1207,11 @@ mod tests {
         let name = format!("{}end", head);
         for at in 0..=name.len() {
             for (c, reason) in [
-                ('\0', Some(NameProblem::ContainsControlCharacter)),
-                ('\u{1f}', Some(NameProblem::ContainsControlCharacter)),
-                ('\u{7f}', Some(NameProblem::ContainsControlCharacter)),
-                ('\u{fdd0}', Some(NameProblem::ContainsNoncharacter)),
-                ('\u{10ffff}', Some(NameProblem::ContainsNoncharacter)),
+                ('\0', Some(NameProblem::ControlCharacter)),
+                ('\u{1f}', Some(NameProblem::ControlCharacter)),
+                ('\u{7f}', Some(NameProblem::ControlCharacter)),
+                ('\u{fdd0}', Some(NameProblem::Noncharacter)),
+                ('\u{10ffff}', Some(NameProblem::Noncharacter)),
                 (' ', None),
                 ('\u{85}', None),
                 ('\u{e9}', None),
@@ -1387,7 +1381,7 @@ mod tests {
                     format!("{}/{}", parent, component)
                 };
                 let expected = if component.contains(SEPARATOR) {
-                    Err(NameProblem::ContainsSeparator)
+                    Err(NameProblem::Separator)
                 } else {
                     Name::new(&whole).map(Name::to_owned)
                 };
@@ -1454,9 +1448,9 @@ mod tests {
         // Every way to an owned name fails the same way.
         for (text, problem) in [
             ("", NameProblem::Empty),
-            ("../a", NameProblem::ContainsDotComponent),
-            ("a\nb", NameProblem::ContainsControlCharacter),
-            ("a\u{fffe}", NameProblem::ContainsNoncharacter),
+            ("../a", NameProblem::DotComponent),
+            ("a\nb", NameProblem::ControlCharacter),
+            ("a\u{fffe}", NameProblem::Noncharacter),
             ("Uapi16Manifest", NameProblem::Reserved),
         ] {
             let error = NameBuf::new(text).unwrap_err();
