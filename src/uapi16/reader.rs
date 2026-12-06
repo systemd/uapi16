@@ -326,7 +326,7 @@ pub(crate) struct Decoder {
     /// object was read yet.
     signing: bool,
     /// The windows of validity that the file objects inherit.
-    validity: ValidityStack,
+    windows: ValidityStack,
 }
 
 /// The windows of validity that the file objects of a manifest inherit,
@@ -346,10 +346,10 @@ struct ValidityStack {
 
 impl ValidityStack {
     /// The windows of a manifest whose root file object has the window
-    /// `validity`.
-    fn of_root(validity: ValidityWindow) -> ValidityStack {
+    /// `window`.
+    fn of_root(window: ValidityWindow) -> ValidityStack {
         ValidityStack {
-            root: InheritedWindow::of_root(validity),
+            root: InheritedWindow::of_root(window),
             directories: Vec::new(),
         }
     }
@@ -371,7 +371,7 @@ impl ValidityStack {
             self.directories.pop();
         }
         let inherited = self.directories.last().map_or(self.root, |&(_, window)| window);
-        let own = object.validity();
+        let own = object.validity_window();
         if object.inode_type() == InodeType::Directory && !own.is_open() {
             // A name is at most Name::MAX_LEN bytes long, which fits.
             let len = u16::try_from(name.len()).unwrap_or(u16::MAX);
@@ -390,7 +390,7 @@ impl Decoder {
             last_record: ROOT_RECORD,
             stage: Stage::Root,
             signing: true,
-            validity: ValidityStack::default(),
+            windows: ValidityStack::default(),
         }
     }
 
@@ -458,7 +458,7 @@ impl Decoder {
             .check_root_fields(&root)
             .map_err(|e| e.in_record(ROOT_RECORD))?;
         root.fill_in(features);
-        self.validity = ValidityStack::of_root(root.validity());
+        self.windows = ValidityStack::of_root(root.validity_window());
         sign(tee, &self.splitter.record).map_err(|e| e.in_record(ROOT_RECORD))?;
         self.stage = Stage::Files(sequence_check);
         self.next_record = ROOT_RECORD + 1;
@@ -510,13 +510,13 @@ impl Decoder {
                     let (mut object, vacant) = object?;
                     // The window is taken before the object is the last
                     // one, against the name of the one before it.
-                    let inherited = self.validity.admit(sequence_check.last(), &object);
+                    let inherited = self.windows.admit(sequence_check.last(), &object);
                     let checked = sequence_check
                         .check_fields(&object, vacant, Subject::new(&object, number))
                         .and_then(|()| sequence_check.admit(&object, number));
                     checked.map_err(|e| e.in_record(number).named(object.name().as_str()))?;
                     object.fill_in(sequence_check.features());
-                    object.set_inherited_validity(inherited);
+                    object.set_inherited_window(inherited);
                     sign(tee, &self.splitter.record).map_err(|e| e.in_record(number))?;
                     self.last_record = number;
                     return Ok(Step::Object(Object::File(object)));
@@ -1416,7 +1416,7 @@ mod tests {
     /// setters leave alone, a writer writes none of it, and an object made
     /// by hand inherits nothing.
     #[test]
-    fn inherited_validity() {
+    fn inherited_windows() {
         use crate::error::ValidityProblem::{Expired, NotYetValid, Revoked};
         for order in ["", r#","order":"codepoint""#] {
             let root = format!(
@@ -1457,7 +1457,7 @@ mod tests {
             assert_eq!(e.name(), Some("d/g"));
             assert_eq!(crate::testing::write_whole(&m).unwrap(), bytes);
             let mut copy = m.objects[2].clone();
-            copy.set_validity(ValidityWindow::default());
+            copy.set_validity_window(ValidityWindow::default());
             assert!(copy.check_validity(1850).is_ok());
             assert_eq!(problem("d/e/f", 1850), not_valid(Expired));
             let e = copy.check_validity(1199).unwrap_err();

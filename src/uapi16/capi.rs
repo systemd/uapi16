@@ -3751,7 +3751,7 @@ impl uapi16_file_object {
         let mut object = FileObject::new(Name::ROOT.to_owned());
         object.set_inode_type(InodeType::Directory);
         *object.inode_mut() = root.inode().clone();
-        object.set_validity(root.validity());
+        object.set_validity_window(root.validity_window());
         let features = root.features();
         uapi16_file_object {
             file_system: root.file_system().clone(),
@@ -3777,7 +3777,7 @@ impl uapi16_file_object {
         root.set_gpt_disk_uuid(self.gpt_disk_uuid);
         root.set_features(self.features.unwrap_or(Features::DEFAULT));
         root.set_order(self.order);
-        root.set_validity(self.object.validity());
+        root.set_validity_window(self.object.validity_window());
         root
     }
 
@@ -4523,21 +4523,21 @@ impl uapi16_file_object {
     /// Changes when the object may be used with `change`, in the process
     /// that made it. The root keeps its window where any other object
     /// does.
-    fn change_validity(&mut self, change: impl FnOnce(&mut ValidityWindow)) -> Result<(), uapi16_error> {
-        change(self.file_mut()?.validity_mut());
+    fn change_validity_window(&mut self, change: impl FnOnce(&mut ValidityWindow)) -> Result<(), uapi16_error> {
+        change(self.file_mut()?.validity_window_mut());
         Ok(())
     }
 
     /// When the object may be used, as its own fields say, in the process
     /// that made it. What it inherits is not in them.
-    fn validity(&self) -> Result<ValidityWindow, uapi16_error> {
-        Ok(self.file()?.validity())
+    fn validity_window(&self) -> Result<ValidityWindow, uapi16_error> {
+        Ok(self.file()?.validity_window())
     }
 
     /// What uapi16_file_object_set_validity() does.
     fn set_validity(&mut self, validity: ValidityNumber) -> Result<(), uapi16_error> {
-        let state = uapi16_validity_t::rust_of(validity)?;
-        self.change_validity(|window| window.set_state(state))
+        let validity = uapi16_validity_t::rust_of(validity)?;
+        self.change_validity_window(|window| window.set_validity(validity))
     }
 
     /// What uapi16_file_object_has_stated_feature() answers for: the
@@ -4606,15 +4606,15 @@ impl uapi16_file_object {
         Ok(())
     }
 
-    /// What uapi16_file_object_check_validity() does. The validity of the
+    /// What uapi16_file_object_check_validity() does. The window of the
     /// root is that of its manifest, which a root file object checks. It
-    /// gets the validity and nothing else, so the check copies none of the
+    /// gets the window and nothing else, so the check copies none of the
     /// object's fields.
     fn check_validity(&self, now_usec: u64) -> Result<(), uapi16_error> {
         self.process.check()?;
         if self.is_root() {
             let mut root = RootObject::default();
-            root.set_validity(self.object.validity());
+            root.set_validity_window(self.object.validity_window());
             let checked = root.check_validity(now_usec);
             checked.map_err(|e| uapi16_error::from(e).about(Name::ROOT))?;
         } else {
@@ -8071,7 +8071,7 @@ unsafe extern "C" fn uapi16_file_object_set_valid_since_usec(object: *mut uapi16
     // nothing else uses during the call.
     unsafe {
         uapi16_file_object::change(object, |object| {
-            object.change_validity(|window| window.set_since_usec(usec))
+            object.change_validity_window(|window| window.set_since_usec(usec))
         })
     }
 }
@@ -8092,7 +8092,7 @@ unsafe extern "C" fn uapi16_file_object_valid_since_usec(
     // valid for the write of what is stored there.
     unsafe {
         uapi16_file_object::read(object, ret_valid_since_usec, |object| {
-            Ok(object.validity()?.since_usec())
+            Ok(object.validity_window()?.since_usec())
         })
     }
 }
@@ -8108,7 +8108,7 @@ unsafe extern "C" fn uapi16_file_object_set_valid_until_usec(object: *mut uapi16
     // nothing else uses during the call.
     unsafe {
         uapi16_file_object::change(object, |object| {
-            object.change_validity(|window| window.set_until_usec(usec))
+            object.change_validity_window(|window| window.set_until_usec(usec))
         })
     }
 }
@@ -8129,7 +8129,7 @@ unsafe extern "C" fn uapi16_file_object_valid_until_usec(
     // valid for the write of what is stored there.
     unsafe {
         uapi16_file_object::read(object, ret_valid_until_usec, |object| {
-            object.validity()?.until_usec().ok_or_else(uapi16_error::absent)
+            object.validity_window()?.until_usec().ok_or_else(uapi16_error::absent)
         })
     }
 }
@@ -8164,7 +8164,7 @@ unsafe extern "C" fn uapi16_file_object_validity(
     // for the write of what is stored there.
     unsafe {
         uapi16_file_object::read(object, ret_validity, |object| {
-            Ok(uapi16_validity_t::of(object.validity()?.state()) as ValidityNumber)
+            Ok(uapi16_validity_t::of(object.validity_window()?.validity()) as ValidityNumber)
         })
     }
 }
@@ -10530,13 +10530,13 @@ mod tests {
         let windows: [Window; 3] = [
             |window| window.set_since_usec(1),
             |window| window.set_until_usec(Some(2)),
-            |window| window.set_state(Validity::Revoked),
+            |window| window.set_validity(Validity::Revoked),
         ];
         for set in windows {
             let mut read = RootObject::default();
-            let mut window = read.validity();
+            let mut window = read.validity_window();
             set(&mut window);
-            read.set_validity(window);
+            read.set_validity_window(window);
             let handed_out = uapi16_file_object::of_root(&read);
             stage().add_root(&handed_out.as_root().unwrap()).unwrap();
         }
@@ -10575,9 +10575,9 @@ mod tests {
             assert_eq!((e.path, e.record_number), (None, Some(0)));
         }
         let mut revoked = RootObject::default();
-        let mut window = revoked.validity();
-        window.set_state(Validity::Revoked);
-        revoked.set_validity(window);
+        let mut window = revoked.validity_window();
+        window.set_validity(Validity::Revoked);
+        revoked.set_validity_window(window);
         let e = uapi16_file_object::of_root(&revoked).check_validity(0).unwrap_err();
         assert_eq!(e.kind, uapi16_error_kind_t::UAPI16_ERROR_REVOKED);
         assert_eq!(e.path.as_deref(), Some(c""));
@@ -10707,7 +10707,7 @@ mod tests {
 
     /// The check of when an object may be used answers for the root what a
     /// whole root answers, with the same error, and without a copy of what
-    /// the object holds: for every validity, at times before, in and after
+    /// the object holds: for every window, at times before, in and after
     /// it, for a root with and without inode attributes and a label. A file
     /// is checked as itself.
     #[test]
@@ -10720,7 +10720,7 @@ mod tests {
             (|window| window.set_since_usec(10), [false, true, true, true]),
             (|window| window.set_until_usec(Some(20)), [true, true, false, false]),
             (
-                |window| window.set_state(Validity::Revoked),
+                |window| window.set_validity(Validity::Revoked),
                 [false, false, false, false],
             ),
         ];
@@ -10731,10 +10731,10 @@ mod tests {
             set(&mut window);
             for with_fields in [false, true] {
                 let mut read = RootObject::default();
-                read.set_validity(window);
+                read.set_validity_window(window);
                 let mut root = uapi16_file_object::of_root(&read);
                 let mut file = object(c"dir/file");
-                file.object.set_validity(window);
+                file.object.set_validity_window(window);
                 if with_fields {
                     for o in [&mut root, &mut file] {
                         o.set_mode(0o755).unwrap();
@@ -14245,7 +14245,7 @@ mod tests {
         let mut window = ValidityWindow::default();
         window.set_since_usec(10);
         window.set_until_usec(Some(20));
-        window.set_state(Validity::Revoked);
+        window.set_validity(Validity::Revoked);
         let bytes = crate::testing::sequence(&[
             r#"{"mediaType":"application/vnd.uapi.16.manifest","validity":"revoked"}"#,
             r#"{"name":"d","type":"dir","validUntilUSec":100}"#,
@@ -14276,7 +14276,7 @@ mod tests {
                 assert_eq!(uapi16_file_object_set_valid_since_usec(o, 10), 0);
                 assert_eq!(uapi16_file_object_set_valid_until_usec(o, 20), 0);
                 assert_eq!(uapi16_file_object_set_validity(o, revoked), 0);
-                assert_eq!((*o).object.validity(), window);
+                assert_eq!((*o).object.validity_window(), window);
                 assert_eq!((since(o), until(o), state(o)), (Ok(10), Ok(20), Ok(revoked)));
                 assert_eq!(
                     uapi16_file_object_check_validity(o, 15, ptr::null_mut()),
@@ -14306,7 +14306,7 @@ mod tests {
                 // 0 takes the start away, and the object says nothing again.
                 assert_eq!(uapi16_file_object_set_valid_since_usec(o, 0), 0);
                 assert_eq!(since(o), Ok(0));
-                assert_eq!((*o).object.validity(), ValidityWindow::default());
+                assert_eq!((*o).object.validity_window(), ValidityWindow::default());
 
                 // A state that this library doesn't have can be one of a
                 // later library. It fails, and changes nothing. So does a call

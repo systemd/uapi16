@@ -213,7 +213,7 @@ impl ValidityWindow {
         record.u64(self.since_usec);
         record.u8(u8::from(self.until_usec.is_some()));
         record.u64(self.until_usec.unwrap_or_default());
-        record.u8(u8::from(self.state == Validity::Revoked));
+        record.u8(u8::from(self.validity == Validity::Revoked));
     }
 
     pub(crate) fn from_record(record: &mut RecordReader<'_>) -> io::Result<ValidityWindow> {
@@ -223,7 +223,7 @@ impl ValidityWindow {
             (1, until_usec) => Some(until_usec),
             _ => return Err(damaged()),
         };
-        let state = match record.u8()? {
+        let validity = match record.u8()? {
             0 => Validity::Good,
             1 => Validity::Revoked,
             _ => return Err(damaged()),
@@ -231,7 +231,7 @@ impl ValidityWindow {
         Ok(ValidityWindow {
             since_usec,
             until_usec,
-            state,
+            validity,
         })
     }
 }
@@ -597,7 +597,10 @@ impl FileObject {
             (self.gpt().is_some(), FileObject::GPT),
             (!self.contents().is_empty(), FileObject::CONTENTS),
             (self.dos_flags() != FlagStates::default(), FileObject::DOS_FLAGS),
-            (self.validity() != ValidityWindow::default(), FileObject::VALIDITY),
+            (
+                self.validity_window() != ValidityWindow::default(),
+                FileObject::VALIDITY,
+            ),
             (!self.marks().is_empty(), FileObject::FILLED_IN),
         ]));
         if let Some(size) = self.size() {
@@ -624,8 +627,8 @@ impl FileObject {
         if self.dos_flags() != FlagStates::default() {
             record.flags(&self.dos_flags(), DosFlags::bits);
         }
-        if self.validity() != ValidityWindow::default() {
-            self.validity().to_record(record);
+        if self.validity_window() != ValidityWindow::default() {
+            self.validity_window().to_record(record);
         }
         if !self.marks().is_empty() {
             record.u32(self.marks().bits());
@@ -660,13 +663,13 @@ impl FileObject {
             Ok(contents)
         })?;
         let dos_flags = record.optional(mask, FileObject::DOS_FLAGS, |record| record.flags(DosFlags::from_bits))?;
-        let validity = record.optional(mask, FileObject::VALIDITY, ValidityWindow::from_record)?;
+        let window = record.optional(mask, FileObject::VALIDITY, ValidityWindow::from_record)?;
         let filled_in = record.optional(mask, FileObject::FILLED_IN, RecordReader::u32)?;
         // What is there says something: nothing is written that an
         // object without it would not say as well.
         if contents.as_ref().is_some_and(Vec::is_empty)
             || dos_flags == Some(FlagStates::default())
-            || validity == Some(ValidityWindow::default())
+            || window == Some(ValidityWindow::default())
             || filled_in == Some(0)
         {
             return Err(damaged());
@@ -682,7 +685,7 @@ impl FileObject {
         object.set_gpt(gpt);
         object.set_dos_flags(dos_flags.unwrap_or_default());
         *object.inode_mut() = InodeAttributes::from_record(record)?;
-        object.set_validity(validity.unwrap_or_default());
+        object.set_validity_window(window.unwrap_or_default());
         // What a reader filled in comes last: a setter takes the mark of
         // its field away.
         object.set_marks(FilledIn::from_bits(filled_in.unwrap_or_default()));
@@ -757,7 +760,7 @@ mod tests {
             |o| o.inode_mut().set_read_only(Some(false)),
             |o| o.fill_in(crate::Features::READ_ONLY | crate::Features::USER_XATTR),
             |o| o.fill_in(crate::Features::GPT_FLAGS | crate::Features::GPT_FLAG_GROW_FILE_SYSTEM),
-            |o| o.validity_mut().until_usec = Some(0),
+            |o| o.validity_window_mut().until_usec = Some(0),
             |o| {
                 let mut marks = o.marks();
                 marks.insert(Field::Size);
@@ -770,8 +773,8 @@ mod tests {
             objects.push(object);
         }
         let mut revoked = FileObject::new(name("plain"));
-        revoked.validity_mut().state = Validity::Revoked;
-        revoked.validity_mut().since_usec = 1;
+        revoked.validity_window_mut().validity = Validity::Revoked;
+        revoked.validity_window_mut().since_usec = 1;
         objects.push(revoked);
         objects
     }
