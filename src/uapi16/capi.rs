@@ -3242,7 +3242,7 @@ impl uapi16_manifest_writer {
     }
 
     /// What uapi16_manifest_writer_add_signature() does.
-    fn add_signature(&mut self, signature: &uapi16_signature) -> Result<(), uapi16_error> {
+    fn add_signature(&mut self, signature: &uapi16_signature_object) -> Result<(), uapi16_error> {
         self.process.check()?;
         signature.process.check()?;
         self.writer()?.add_signature(&signature.signature)
@@ -4822,39 +4822,40 @@ impl uapi16_contents_object {
 }
 
 /// A signature object: a signature over the manifest up to the first
-/// signature object. Made by uapi16_signature_new() and by
-/// uapi16_reader_next_signature(), and freed by uapi16_signature_free().
+/// signature object. Made by uapi16_signature_object_new() and by
+/// uapi16_reader_next_signature(), and freed by
+/// uapi16_signature_object_free().
 ///
 /// A manifest can carry several. The library reads and writes them, and
 /// neither makes nor verifies a signature: that takes an OpenPGP or an X.509
 /// implementation.
 #[derive(Debug)]
-struct uapi16_signature {
+struct uapi16_signature_object {
     signature: SignatureObject,
     /// The mechanism as C takes it, from when a caller first asks for it.
     mechanism: OnceBox<Option<CString>>,
     process: Process,
 }
 
-impl Object for uapi16_signature {}
+impl Object for uapi16_signature_object {}
 
-impl uapi16_signature {
+impl uapi16_signature_object {
     /// The object of this process for the signature object `signature`.
-    fn of(signature: SignatureObject) -> uapi16_signature {
-        uapi16_signature {
+    fn of(signature: SignatureObject) -> uapi16_signature_object {
+        uapi16_signature_object {
             signature,
             mechanism: OnceBox::new(),
             process: Process::current(),
         }
     }
 
-    /// What uapi16_signature_new() does.
-    fn new(mechanism: Text<'_>) -> Result<uapi16_signature, uapi16_error> {
+    /// What uapi16_signature_object_new() does.
+    fn new(mechanism: Text<'_>) -> Result<uapi16_signature_object, uapi16_error> {
         let mechanism = mechanism.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
-        Ok(uapi16_signature::of(SignatureObject::new(mechanism)))
+        Ok(uapi16_signature_object::of(SignatureObject::new(mechanism)))
     }
 
-    /// What uapi16_signature_mechanism() stores.
+    /// What uapi16_signature_object_mechanism() stores.
     fn mechanism(&self) -> Result<*const c_char, uapi16_error> {
         Texts::stored(&self.mechanism, Some(self.signature()?.mechanism()))
     }
@@ -5159,7 +5160,7 @@ impl uapi16_reader {
     /// uapi16_reader_next() does. It is not a valid call while file objects
     /// come. At the end of a manifest it says so, also for a manifest that
     /// has no signature objects.
-    fn next_signature(&mut self, kept: Refill<'_, uapi16_signature>) -> Result<uapi16_read_t, Unread> {
+    fn next_signature(&mut self, kept: Refill<'_, uapi16_signature_object>) -> Result<uapi16_read_t, Unread> {
         self.process.check()?;
         kept.object().map_or(Ok(()), |signature| signature.process.check())?;
         loop {
@@ -5180,7 +5181,7 @@ impl uapi16_reader {
                 },
             };
             if let Some(signature) = signature {
-                kept.store(uapi16_signature::of(signature));
+                kept.store(uapi16_signature_object::of(signature));
                 return Ok(uapi16_read_t::UAPI16_READ_SIGNATURE);
             }
         }
@@ -5316,7 +5317,7 @@ impl uapi16_writer {
     }
 
     /// What uapi16_writer_signature() does.
-    fn signature(&mut self, signature: &uapi16_signature) -> Result<(), uapi16_error> {
+    fn signature(&mut self, signature: &uapi16_signature_object) -> Result<(), uapi16_error> {
         self.process.check()?;
         signature.process.check()?;
         let writer = self.writer()?;
@@ -5854,7 +5855,7 @@ unsafe extern "C" fn uapi16_manifest_writer_finish_signed_part(
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_writer_add_signature(
     writer: *mut uapi16_manifest_writer,
-    signature: *const uapi16_signature,
+    signature: *const uapi16_signature_object,
     reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
@@ -6369,12 +6370,12 @@ unsafe extern "C" fn uapi16_reader_next(
 /// uapi16_reader_next() returned UAPI16_READ_SIGNATURES or UAPI16_READ_END
 /// fails with -EINVAL. `ret_signature` points to NULL or to a signature object
 /// of the caller, and is used as uapi16_reader_next() uses its
-/// `ret_signature`. The object is freed with uapi16_signature_free().
+/// `ret_signature`. The object is freed with uapi16_signature_object_free().
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_reader_next_signature(
     reader: *mut uapi16_reader,
-    ret_signature: *mut *mut uapi16_signature,
+    ret_signature: *mut *mut uapi16_signature_object,
     reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
@@ -6541,7 +6542,7 @@ unsafe extern "C" fn uapi16_writer_file(
 #[must_use]
 unsafe extern "C" fn uapi16_writer_signature(
     writer: *mut uapi16_writer,
-    signature: *const uapi16_signature,
+    signature: *const uapi16_signature_object,
     reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
@@ -6593,9 +6594,9 @@ unsafe extern "C" fn uapi16_writer_free(writer: *mut uapi16_writer) -> *mut uapi
 /// "openpgp" and "pkcs7".
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_signature_new(
+unsafe extern "C" fn uapi16_signature_object_new(
     mechanism: *const c_char,
-    ret_signature: *mut *mut uapi16_signature,
+    ret_signature: *mut *mut uapi16_signature_object,
 ) -> c_int {
     // SAFETY: by the rules of the caller `mechanism` is NULL or a string
     // that does not change during the call.
@@ -6603,33 +6604,33 @@ unsafe extern "C" fn uapi16_signature_new(
     let made = if ret_signature.is_null() {
         Err(uapi16_error::misuse())
     } else {
-        uapi16_signature::new(mechanism)
+        uapi16_signature_object::new(mechanism)
     };
     // SAFETY: by the rules of the caller `ret_signature` is NULL or valid for
     // the write of a pointer.
-    unsafe { uapi16_signature::returned(made, ret_signature, ErrorPlace::NONE) }
+    unsafe { uapi16_signature_object::returned(made, ret_signature, ErrorPlace::NONE) }
 }
 
 /// Stores how the signature was made in `ret_mechanism`: its mechanism. The
 /// string belongs to the object.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_signature_mechanism(
-    signature: *const uapi16_signature,
+unsafe extern "C" fn uapi16_signature_object_mechanism(
+    signature: *const uapi16_signature_object,
     ret_mechanism: *mut *const c_char,
 ) -> c_int {
     // SAFETY: by the rules of the caller `signature` is NULL or an object that
     // nothing changes during the call, and `ret_mechanism` is NULL or valid
     // for the write of what is stored there.
-    unsafe { uapi16_signature::read(signature, ret_mechanism, uapi16_signature::mechanism) }
+    unsafe { uapi16_signature_object::read(signature, ret_mechanism, uapi16_signature_object::mechanism) }
 }
 
 /// Sets what identifies the key, such as its fingerprint: the `size` bytes
 /// at `key`. A `key` of NULL takes it away.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_signature_set_key(
-    signature: *mut uapi16_signature,
+unsafe extern "C" fn uapi16_signature_object_set_key(
+    signature: *mut uapi16_signature_object,
     key: *const c_void,
     size: usize,
 ) -> c_int {
@@ -6651,8 +6652,8 @@ unsafe extern "C" fn uapi16_signature_set_key(
 /// to the object.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_signature_key(
-    signature: *const uapi16_signature,
+unsafe extern "C" fn uapi16_signature_object_key(
+    signature: *const uapi16_signature_object,
     ret_key: *mut *const c_void,
     ret_size: *mut usize,
 ) -> c_int {
@@ -6660,7 +6661,7 @@ unsafe extern "C" fn uapi16_signature_key(
     // nothing changes during the call, and each of `ret_key` and `ret_size` is
     // NULL or valid for the write of what is stored there.
     unsafe {
-        uapi16_signature::read_bytes(signature, ret_key, ret_size, |signature| {
+        uapi16_signature_object::read_bytes(signature, ret_key, ret_size, |signature| {
             signature.signature()?.key().ok_or_else(uapi16_error::absent)
         })
     }
@@ -6670,8 +6671,8 @@ unsafe extern "C" fn uapi16_signature_key(
 /// away.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_signature_set_data(
-    signature: *mut uapi16_signature,
+unsafe extern "C" fn uapi16_signature_object_set_data(
+    signature: *mut uapi16_signature_object,
     data: *const c_void,
     size: usize,
 ) -> c_int {
@@ -6693,8 +6694,8 @@ unsafe extern "C" fn uapi16_signature_set_data(
 /// object.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_signature_data(
-    signature: *const uapi16_signature,
+unsafe extern "C" fn uapi16_signature_object_data(
+    signature: *const uapi16_signature_object,
     ret_data: *mut *const c_void,
     ret_size: *mut usize,
 ) -> c_int {
@@ -6702,7 +6703,7 @@ unsafe extern "C" fn uapi16_signature_data(
     // nothing changes during the call, and each of `ret_data` and `ret_size`
     // is NULL or valid for the write of what is stored there.
     unsafe {
-        uapi16_signature::read_bytes(signature, ret_data, ret_size, |signature| {
+        uapi16_signature_object::read_bytes(signature, ret_data, ret_size, |signature| {
             signature.signature()?.data().ok_or_else(uapi16_error::absent)
         })
     }
@@ -6710,10 +6711,12 @@ unsafe extern "C" fn uapi16_signature_data(
 
 /// Frees a signature object. NULL is fine. Returns NULL.
 #[no_mangle]
-unsafe extern "C" fn uapi16_signature_free(signature: *mut uapi16_signature) -> *mut uapi16_signature {
+unsafe extern "C" fn uapi16_signature_object_free(
+    signature: *mut uapi16_signature_object,
+) -> *mut uapi16_signature_object {
     // SAFETY: by the rules of the caller `signature` is NULL or an object that
     // nothing uses any more.
-    unsafe { uapi16_signature::free(signature) }
+    unsafe { uapi16_signature_object::free(signature) }
 }
 
 /// Makes a file object for the regular file `name` that says nothing else
@@ -11058,7 +11061,7 @@ mod tests {
             // SAFETY: as above.
             let refused = unsafe { uapi16_writer::begin(descriptor(&nowhere), Some(&foreign), SignedPartFn::none()) };
             child(refused.unwrap_err());
-            let mut signature = uapi16_signature::new(text(c"openpgp")).unwrap();
+            let mut signature = uapi16_signature_object::new(text(c"openpgp")).unwrap();
             signature.process = elsewhere;
             child(of_records.signature(&signature).unwrap_err());
             of_records.file(&object(c"x")).unwrap();
@@ -11554,7 +11557,7 @@ mod tests {
             let mut kept = Kept::new();
             assert_eq!(reader.next_signature(kept.place()).unwrap(), UAPI16_READ_END);
             assert!(kept.get().is_none());
-            kept.place().store(uapi16_signature::new(text(c"mine")).unwrap());
+            kept.place().store(uapi16_signature_object::new(text(c"mine")).unwrap());
             let mine = kept.0;
             for _ in 0..2 {
                 assert_eq!(reader.next_signature(kept.place()).unwrap(), UAPI16_READ_END);
@@ -11949,7 +11952,7 @@ mod tests {
             assert_eq!((out_of_order.record, not_permitted.record), (Some(3), Some(3)));
             writer.file(&object(c"c")).unwrap();
             writer
-                .signature(&uapi16_signature::new(text(c"openpgp")).unwrap())
+                .signature(&uapi16_signature_object::new(text(c"openpgp")).unwrap())
                 .unwrap();
             writer.finish().unwrap();
         }
@@ -12271,7 +12274,7 @@ mod tests {
             assert_eq!(uapi16_manifest_options_new(ptr::null_mut()), -libc::EINVAL);
             assert_eq!(uapi16_manifest_options_new(&mut options), 0);
             assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut object, ptr::null_mut()), 0);
-            assert_eq!(uapi16_signature_new(c"pkcs7".as_ptr(), &mut pkcs7), 0);
+            assert_eq!(uapi16_signature_object_new(c"pkcs7".as_ptr(), &mut pkcs7), 0);
             let fd = into.as_raw_fd();
 
             let taken = Box::into_raw(Box::<Taken>::default());
@@ -12336,7 +12339,7 @@ mod tests {
             for report in reports {
                 uapi16_manifest_report_free(report);
             }
-            uapi16_signature_free(pkcs7);
+            uapi16_signature_object_free(pkcs7);
             uapi16_file_object_free(object);
             uapi16_manifest_options_free(options);
         }
@@ -13194,30 +13197,30 @@ mod tests {
             assert_eq!(uapi16_sha256_update(sha256, c"x".as_ptr().cast(), 1), -libc::ESTALE);
             assert!(uapi16_sha256_free(sha256).is_null());
 
-            let mut signature: *mut uapi16_signature = ptr::null_mut();
-            assert_eq!(uapi16_signature_new(ptr::null(), &mut signature), -libc::EINVAL);
+            let mut signature: *mut uapi16_signature_object = ptr::null_mut();
+            assert_eq!(uapi16_signature_object_new(ptr::null(), &mut signature), -libc::EINVAL);
             assert_eq!(
-                uapi16_signature_new(c"openpgp".as_ptr(), ptr::null_mut()),
+                uapi16_signature_object_new(c"openpgp".as_ptr(), ptr::null_mut()),
                 -libc::EINVAL
             );
-            assert_eq!(uapi16_signature_new(c"openpgp".as_ptr(), &mut signature), 0);
+            assert_eq!(uapi16_signature_object_new(c"openpgp".as_ptr(), &mut signature), 0);
             assert_eq!(
-                CStr::from_ptr(got(uapi16_signature_mechanism, signature).unwrap()),
+                CStr::from_ptr(got(uapi16_signature_object_mechanism, signature).unwrap()),
                 c"openpgp"
             );
-            assert_eq!(got_bytes(uapi16_signature_key, signature), Err(libc::ENODATA));
-            assert_eq!(uapi16_signature_set_key(signature, c"id".as_ptr().cast(), 2), 0);
-            assert_eq!(got_bytes(uapi16_signature_key, signature), Ok(b"id".to_vec()));
-            assert_eq!(uapi16_signature_set_key(signature, ptr::null(), 2), 0);
-            assert_eq!(got_bytes(uapi16_signature_key, signature), Err(libc::ENODATA));
-            assert_eq!(got_bytes(uapi16_signature_data, signature), Err(libc::ENODATA));
-            assert_eq!(uapi16_signature_set_data(signature, c"".as_ptr().cast(), 0), 0);
+            assert_eq!(got_bytes(uapi16_signature_object_key, signature), Err(libc::ENODATA));
+            assert_eq!(uapi16_signature_object_set_key(signature, c"id".as_ptr().cast(), 2), 0);
+            assert_eq!(got_bytes(uapi16_signature_object_key, signature), Ok(b"id".to_vec()));
+            assert_eq!(uapi16_signature_object_set_key(signature, ptr::null(), 2), 0);
+            assert_eq!(got_bytes(uapi16_signature_object_key, signature), Err(libc::ENODATA));
+            assert_eq!(got_bytes(uapi16_signature_object_data, signature), Err(libc::ENODATA));
+            assert_eq!(uapi16_signature_object_set_data(signature, c"".as_ptr().cast(), 0), 0);
             // Bytes that are there and empty are not NULL.
             let (mut data, mut data_size) = (ptr::null(), 9usize);
-            assert_eq!(uapi16_signature_data(signature, &mut data, &mut data_size), 0);
+            assert_eq!(uapi16_signature_object_data(signature, &mut data, &mut data_size), 0);
             assert!(!data.is_null() && data_size == 0);
-            assert_eq!(got(uapi16_signature_mechanism, ptr::null()), Err(libc::EINVAL));
-            assert!(uapi16_signature_free(signature).is_null());
+            assert_eq!(got(uapi16_signature_object_mechanism, ptr::null()), Err(libc::EINVAL));
+            assert!(uapi16_signature_object_free(signature).is_null());
 
             assert_eq!(uapi16_name_compare(c"a/x".as_ptr(), c"a-b".as_ptr()), -1);
             assert_eq!(uapi16_name_compare(c"a-b".as_ptr(), c"a/x".as_ptr()), 1);
@@ -13866,7 +13869,7 @@ mod tests {
         sync::<uapi16_file_object>();
         send::<uapi16_reader>();
         send::<uapi16_writer>();
-        send::<uapi16_signature>();
+        send::<uapi16_signature_object>();
         send::<uapi16_sha256>();
     }
 
@@ -14785,25 +14788,25 @@ mod tests {
             assert_eq!(slice::from_raw_parts(data.cast::<u8>(), size), b"iteral");
             assert!(uapi16_contents_object_free(c).is_null());
 
-            let mut s: *mut uapi16_signature = ptr::null_mut();
-            assert_eq!(uapi16_signature_new(c"openpgp".as_ptr(), &mut s), 0);
-            assert_eq!(uapi16_signature_set_key(s, c"key".as_ptr().cast(), 3), 0);
-            assert_eq!(uapi16_signature_key(s, &mut data, &mut size), 0);
+            let mut s: *mut uapi16_signature_object = ptr::null_mut();
+            assert_eq!(uapi16_signature_object_new(c"openpgp".as_ptr(), &mut s), 0);
+            assert_eq!(uapi16_signature_object_set_key(s, c"key".as_ptr().cast(), 3), 0);
+            assert_eq!(uapi16_signature_object_key(s, &mut data, &mut size), 0);
             assert_eq!(
-                uapi16_signature_set_key(s, data.cast::<u8>().add(1).cast(), size - 1),
+                uapi16_signature_object_set_key(s, data.cast::<u8>().add(1).cast(), size - 1),
                 0
             );
-            assert_eq!(uapi16_signature_key(s, &mut data, &mut size), 0);
+            assert_eq!(uapi16_signature_object_key(s, &mut data, &mut size), 0);
             assert_eq!(slice::from_raw_parts(data.cast::<u8>(), size), b"ey");
-            assert_eq!(uapi16_signature_set_data(s, c"data".as_ptr().cast(), 4), 0);
-            assert_eq!(uapi16_signature_data(s, &mut data, &mut size), 0);
+            assert_eq!(uapi16_signature_object_set_data(s, c"data".as_ptr().cast(), 4), 0);
+            assert_eq!(uapi16_signature_object_data(s, &mut data, &mut size), 0);
             assert_eq!(
-                uapi16_signature_set_data(s, data.cast::<u8>().add(1).cast(), size - 1),
+                uapi16_signature_object_set_data(s, data.cast::<u8>().add(1).cast(), size - 1),
                 0
             );
-            assert_eq!(uapi16_signature_data(s, &mut data, &mut size), 0);
+            assert_eq!(uapi16_signature_object_data(s, &mut data, &mut size), 0);
             assert_eq!(slice::from_raw_parts(data.cast::<u8>(), size), b"ata");
-            assert!(uapi16_signature_free(s).is_null());
+            assert!(uapi16_signature_object_free(s).is_null());
         }
     }
 }

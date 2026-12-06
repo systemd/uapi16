@@ -55,7 +55,7 @@ struct verify {
         uapi16_reader *reader;
         uapi16_sha256 *sha;
         uapi16_file_object *object;
-        uapi16_signature *signature;
+        uapi16_signature_object *signature;
         uint8_t expected[UAPI16_SHA256_SIZE];
         bool in_signatures;
         bool verified;
@@ -121,7 +121,7 @@ static int drive(struct verify *v, uapi16_error **reterr_error) {
                         return -EOPNOTSUPP;
                 /* -ENODATA says that the object carries no signature, which
                  * is a bad one. */
-                r = uapi16_signature_data(v->signature, &data, &size);
+                r = uapi16_signature_object_data(v->signature, &data, &size);
                 if (r < 0 && r != -ENODATA)
                         return r;
                 if (r >= 0 && size == sizeof(v->expected) &&
@@ -168,7 +168,7 @@ static int read_fed(const char *text, size_t size, size_t piece,
         _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *object = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
         struct verify v = { .reader = NULL };
         int r;
 
