@@ -17,7 +17,7 @@
 //! - [`Writer`] writes a manifest record by record to a [`Write`], and
 //!   checks it the way the reader does. [`Sha256Context`] computes the
 //!   hash of data the caller passes it, such as a file while the caller
-//!   copies it, and does no I/O of its own. [`Sha256Context::finalize`]
+//!   copies it, and does no I/O of its own. [`Sha256Context::finish`]
 //!   returns the hash.
 //! - [`ManifestOptions`] builds the manifest of a tree of files on the
 //!   host, which it reads through descriptors, and [`ManifestWriter`] one
@@ -105,9 +105,9 @@
 //! Signature objects are read and not verified, and written and not made:
 //! that takes an OpenPGP or an X.509 implementation. The library hands
 //! the bytes they sign to the caller, who verifies or signs them:
-//! [`Reader::open_with_tap`] while the reader reads them,
-//! [`Writer::begin_with_tap`] while a writer of records writes them, and
-//! [`ManifestWriter::end_signed_part`] for a manifest of a tree, whose
+//! [`Reader::open_with_tee`] while the reader reads them,
+//! [`Writer::begin_with_tee`] while a writer of records writes them, and
+//! [`ManifestWriter::finish_signed_part`] for a manifest of a tree, whose
 //! [`SignedManifestWriter`] takes the signature objects behind them.
 //! [`Writer::begin_signatures`] adds a signature to a manifest that was
 //! signed before.
@@ -139,15 +139,16 @@
 compile_error!("uapi16 supports Linux only");
 
 mod base64;
-mod blocking;
 // The C API, which is unsafe code as well: C hands over pointers that nothing
 // checks. The module says what it relies on.
 #[cfg(feature = "capi")]
 #[allow(unsafe_code)]
 mod capi;
-mod decode;
+mod decoder;
 mod digest;
+mod encoder;
 mod error;
+mod feature_reader;
 mod features;
 mod hardlink;
 mod hex;
@@ -165,9 +166,9 @@ mod name;
 #[allow(unsafe_code)]
 mod nss;
 mod object;
-mod optional;
+mod packed;
 mod reader;
-mod record;
+mod record_decoder;
 mod scratch;
 mod sequence;
 mod sort;
@@ -180,34 +181,35 @@ mod walk;
 mod wipe;
 mod writer;
 
-pub use blocking::{Fed, Reader, Writer};
+pub use decoder::Object;
 pub use digest::{InvalidDigest, Sha256, Sha256Context};
-pub use error::{Error, ErrorKind, Field, Problem, TreeProblem, ValidityProblem};
+pub use error::{Error, ErrorKind, Field, ManifestProblem, TreeProblem, ValidityProblem};
 pub use features::{Features, Order, UnknownFeature};
 pub use manifest::{
     AddTreeError, ManifestOptions, ManifestReport, ManifestWriter, NoTree, SignedManifestWriter, WithTree,
 };
 pub use name::{FilePath, FilePathBuf, Name, NameBuf, NameError, NameProblem};
 pub use object::{
-    ContentsObject, ContentsSource, FatSerial, FileObject, FileSystemIdentity, FilledIn, GptPartition, InodeAttributes,
-    InodeType, InvalidFatSerial, InvalidMode, InvalidUuid, Mode, RootObject, SignatureObject, UnknownInodeType, Uuid,
-    Validity, ValidityWindow,
+    ContentsLocation, ContentsObject, FatSerial, FileObject, FileSystemIdentity, FilledIn, GptPartition,
+    InodeAttributes, InodeType, InvalidFatSerial, InvalidMode, InvalidUuid, Mode, RootObject, SignatureObject,
+    UnknownInodeType, Uuid, Validity, ValidityWindow,
 };
-pub use reader::Object;
+pub use reader::{Fed, Reader};
 pub use source::{Accept, Refused, Source, SourceLocation, SourcePlan};
 pub use walk::AddFlags;
+pub use writer::Writer;
 
 /// The media type of a manifest, which its first object carries.
-pub const MEDIA_TYPE: &str = "application/vnd.uapi.16.manifest";
+pub const MANIFEST_MEDIA_TYPE: &str = "application/vnd.uapi.16.manifest";
 /// The media type of a signature object.
 pub const SIGNATURE_MEDIA_TYPE: &str = "application/vnd.uapi.16.signature";
 /// The media type of the trailer object.
 pub const TRAILER_MEDIA_TYPE: &str = "application/vnd.uapi.16.trailer";
 /// The name of a manifest that is stored in the tree it describes.
-pub const FILENAME: &str = "Uapi16Manifest";
+pub const FILE_NAME: &str = "Uapi16Manifest";
 /// What the name of a manifest ends in that is stored next to what it
 /// describes.
-pub const SUFFIX: &str = ".Uapi16Manifest";
+pub const FILE_NAME_SUFFIX: &str = ".Uapi16Manifest";
 /// The byte every record starts with, the ASCII record separator.
 pub const RECORD_SEPARATOR: u8 = 0x1E;
 /// The byte that ends a record behind its JSON text, a newline.
@@ -231,9 +233,9 @@ pub(crate) const STRING_RULES: strict::StringRules =
 /// What the tests of this crate build manifests from.
 #[cfg(test)]
 pub(crate) mod testing {
-    use super::blocking::READ_SIZE;
+    use super::reader::READ_SIZE;
     use super::{
-        ContentsObject, ContentsSource, Error, Features, FileObject, FilePathBuf, GptPartition, InodeType, Mode,
+        ContentsLocation, ContentsObject, Error, Features, FileObject, FilePathBuf, GptPartition, InodeType, Mode,
         NameBuf, Object, Reader, RootObject, Sha256, SignatureObject, Uuid, Validity, Writer, RECORD_END,
         RECORD_SEPARATOR,
     };
@@ -409,6 +411,28 @@ pub(crate) mod testing {
     /// separator, and around the size a reader reads at a time.
     pub(crate) const PIECES: [usize; 8] = [1, 2, 3, 7, 4096, READ_SIZE - 1, READ_SIZE, READ_SIZE + 1];
 
+    /// Fails every write with an error of the kind `kind`, once it took
+    /// `room` bytes.
+    #[derive(Debug)]
+    pub(crate) struct FullTee {
+        pub(crate) room: usize,
+        pub(crate) kind: std::io::ErrorKind,
+    }
+
+    impl std::io::Write for FullTee {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            if data.len() > self.room {
+                return Err(self.kind.into());
+            }
+            self.room -= data.len();
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     /// The JSON text sequence of `records`.
     pub(crate) fn sequence(records: &[&str]) -> Vec<u8> {
         let mut out = Vec::new();
@@ -508,10 +532,10 @@ pub(crate) mod testing {
     pub(crate) fn write_whole(whole: &Whole) -> Result<Vec<u8>, Error> {
         let mut writer = Writer::begin(Vec::new(), &whole.root)?;
         for object in &whole.objects {
-            writer.file(object)?;
+            writer.write_file(object)?;
         }
         for signature in &whole.signatures {
-            writer.signature(signature)?;
+            writer.write_signature(signature)?;
         }
         writer.finish()
     }
@@ -575,9 +599,9 @@ pub(crate) mod testing {
             .collect();
         let mut records = written(&root, |writer| {
             for directory in &directories {
-                writer.file(directory).unwrap();
+                writer.write_file(directory).unwrap();
             }
-            writer.file(object).unwrap();
+            writer.write_file(object).unwrap();
         });
         assert_eq!(records.len(), directories.len() + 3);
         assert_eq!(records[0], root_text);
@@ -593,7 +617,7 @@ pub(crate) mod testing {
             bytes[Uuid::SIZE - 1] = last;
             Uuid::new(bytes)
         };
-        let mut encoded = ContentsObject::new(ContentsSource::File(path("blob.gz")));
+        let mut encoded = ContentsObject::new(ContentsLocation::File(path("blob.gz")));
         encoded.encoding = Some("gzip".into());
         encoded.encoded_size = Some(3);
         encoded.encoded_sha256 = Some(Sha256::digest(b"gz"));
@@ -632,8 +656,8 @@ pub(crate) mod testing {
             flags: Some(
                 GptPartition::FLAG_NO_AUTO | GptPartition::FLAG_GROW_FILE_SYSTEM | GptPartition::FLAG_READ_ONLY,
             ),
-            no_auto: Some(true),
-            grow_file_system: Some(true),
+            flag_no_auto: Some(true),
+            flag_grow_file_system: Some(true),
             ..GptPartition::default()
         }));
         object.inode_mut().set_read_only(Some(true));
@@ -644,15 +668,15 @@ pub(crate) mod testing {
                     ("X-Foo".into(), "bar".into()),
                     ("Authorization".into(), "Bearer x".into()),
                 ],
-                ..ContentsObject::new(ContentsSource::Url("https://example.com/blob".into()))
+                ..ContentsObject::new(ContentsLocation::Url("https://example.com/blob".into()))
             },
-            ContentsObject::new(ContentsSource::Literal(b"hello".to_vec())),
+            ContentsObject::new(ContentsLocation::Literal(b"hello".to_vec())),
             ContentsObject::default(),
         ]);
         object.set_sha256(HELLO.parse().ok());
-        object.validity_mut().since_usec = 6;
-        object.validity_mut().until_usec = Some(7);
-        object.validity_mut().state = Validity::Revoked;
+        object.validity_window_mut().valid_since_usec = 6;
+        object.validity_window_mut().valid_until_usec = Some(7);
+        object.validity_window_mut().validity = Validity::Revoked;
         object
     }
 }

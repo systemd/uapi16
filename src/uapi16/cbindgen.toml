@@ -119,11 +119,11 @@ after_includes = '''
  *
  * - A callback of the caller, a uapi16_signed_part_fn_t, runs inside a
  *   call of the library, on the thread that makes it. It may use the
- *   library on other objects, such as uapi16_sha256_update() on a hash.
- *   It uses neither the object of that call, a reader or a writer, its
+ *   library on other objects, such as uapi16_sha256_context_update() on a
+ *   hash. It uses neither the object of that call, a reader or a writer, its
  *   free function included, nor anything that object owns, such as the
  *   root of a reader. It changes nothing the call was given, such as the
- *   file object of uapi16_writer_file(), and touches no place the call
+ *   file object of uapi16_writer_write_file(), and touches no place the call
  *   stores something in, such as `*ret_object`. The call holds all of
  *   them while the callback runs, and such a use is undefined, as using
  *   an object from two threads at once is.
@@ -293,14 +293,14 @@ static inline void uapi16_writer_freep(uapi16_writer **writer) {
                 *writer = uapi16_writer_free(*writer);
 }
 
-static inline void uapi16_signature_freep(uapi16_signature **signature) {
+static inline void uapi16_signature_object_freep(uapi16_signature_object **signature) {
         if (*signature)
-                *signature = uapi16_signature_free(*signature);
+                *signature = uapi16_signature_object_free(*signature);
 }
 
-static inline void uapi16_sha256_freep(uapi16_sha256 **sha256) {
+static inline void uapi16_sha256_context_freep(uapi16_sha256_context **sha256) {
         if (*sha256)
-                *sha256 = uapi16_sha256_free(*sha256);
+                *sha256 = uapi16_sha256_context_free(*sha256);
 }
 
 static inline void uapi16_reader_freep(uapi16_reader **reader) {

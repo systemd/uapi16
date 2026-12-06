@@ -388,21 +388,21 @@ impl fmt::Debug for Features {
 pub enum Order {
     /// `codepoint`: the names of the file objects strictly increase in the
     /// order of [`Name`](crate::Name).
-    CodePoint,
+    Codepoint,
 }
 
 impl Order {
     /// The value of `order` that declares this order.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Order::CodePoint => "codepoint",
+            Order::Codepoint => "codepoint",
         }
     }
 
     /// The order a value of `order` declares. A value the specification
     /// does not have declares none, as it asks.
     pub(crate) fn declared(value: &str) -> Option<Order> {
-        (value == Order::CodePoint.as_str()).then_some(Order::CodePoint)
+        (value == Order::Codepoint.as_str()).then_some(Order::Codepoint)
     }
 }
 
@@ -580,10 +580,10 @@ mod tests {
 
     #[test]
     fn orders() {
-        assert_eq!(Order::declared("codepoint"), Some(Order::CodePoint));
-        for value in ["", "CodePoint", "alphabetical", "bytes", "codepoint "] {
+        assert_eq!(Order::declared("codepoint"), Some(Order::Codepoint));
+        for value in ["", "Codepoint", "alphabetical", "bytes", "codepoint "] {
             assert_eq!(Order::declared(value), None, "{:?}", value);
         }
-        assert_eq!(Order::CodePoint.to_string(), "codepoint");
+        assert_eq!(Order::Codepoint.to_string(), "codepoint");
     }
 }

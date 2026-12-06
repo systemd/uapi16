@@ -39,7 +39,7 @@ static void sign(const uapi16_sha256_digest_t *digest,
 /* Takes a piece of the signed part of the manifest into the hash that
  * `userdata` is. */
 static int hash_piece(const void *data, size_t size, void *userdata) {
-        return uapi16_sha256_update(userdata, data, size);
+        return uapi16_sha256_context_update(userdata, data, size);
 }
 
 static int write_signed(const char *path, uapi16_error **reterr_error) {
@@ -53,10 +53,10 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
          * callback takes the hash until then. So both are declared first,
          * and go last. */
         _cleanup_(closep) int fd = -1;
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = NULL;
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *sha = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *writer = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *signature = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
         uapi16_sha256_digest_t digest;
         uint8_t signed_digest[UAPI16_SHA256_SIZE];
         int r;
@@ -65,7 +65,7 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
         if (fd < 0)
                 return -errno;
 
-        r = uapi16_sha256_new(&sha);
+        r = uapi16_sha256_context_new(&sha);
         if (r < 0)
                 return r;
         /* The root NULL is a new one: the manifest records the default
@@ -83,28 +83,28 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
         if (r >= 0)
                 r = uapi16_file_object_set_sha256(file, &hello);
         if (r >= 0)
-                r = uapi16_writer_file(writer, file, reterr_error);
+                r = uapi16_writer_write_file(writer, file, reterr_error);
         if (r < 0)
                 return r;
 
         /* The callback had every record up to here, which is what the
          * signature objects sign: no signature object and no trailer is
          * any part of it. */
-        r = uapi16_sha256_finish(sha, &digest);
+        r = uapi16_sha256_context_finish(sha, &digest);
         if (r < 0)
                 return r;
         sign(&digest, signed_digest);
 
-        r = uapi16_signature_new("openpgp", &signature);
+        r = uapi16_signature_object_new("openpgp", &signature);
         if (r >= 0)
-                r = uapi16_signature_set_key(signature, "an example key",
+                r = uapi16_signature_object_set_key(signature, "an example key",
                                              strlen("an example key"));
         if (r >= 0)
-                r = uapi16_signature_set_data(signature, signed_digest,
+                r = uapi16_signature_object_set_data(signature, signed_digest,
                                               sizeof(signed_digest));
         /* No file object can follow a signature object. */
         if (r >= 0)
-                r = uapi16_writer_signature(writer, signature, reterr_error);
+                r = uapi16_writer_write_signature(writer, signature, reterr_error);
         /* The trailer ends the manifest. */
         if (r >= 0)
                 r = uapi16_writer_finish(writer, reterr_error);
@@ -116,10 +116,10 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
          * callback takes the hash until then. So both are declared first,
          * and go last. */
         _cleanup_(closep) int fd = -1;
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = NULL;
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *sha = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
-        _cleanup_(uapi16_signature_freep) uapi16_signature *s = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s = NULL;
         uapi16_sha256_digest_t digest;
         uint8_t expected[UAPI16_SHA256_SIZE];
         bool verified = false;
@@ -128,7 +128,7 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
         fd = open(path, O_RDONLY | O_CLOEXEC);
         if (fd < 0)
                 return -errno;
-        r = uapi16_sha256_new(&sha);
+        r = uapi16_sha256_context_new(&sha);
         if (r < 0)
                 return r;
         /* The reader hands the bytes the signature objects sign to
@@ -166,7 +166,7 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
         }
         /* A later library can return a number that this program does not
          * know, which is an error here. */
-        if (r != UAPI16_READ_SIGNATURES) {
+        if (r != UAPI16_READ_SIGNATURES_BEGIN) {
                 fprintf(stderr,
                         "uapi16_reader_next() returned %d, which this program "
                         "does not know\n",
@@ -174,10 +174,10 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
                 return -EOPNOTSUPP;
         }
 
-        /* UAPI16_READ_SIGNATURES: signature objects follow, and the
+        /* UAPI16_READ_SIGNATURES_BEGIN: signature objects follow, and the
          * callback had all that they sign. That is the start of the
          * manifest, up to the first of them. */
-        r = uapi16_sha256_finish(sha, &digest);
+        r = uapi16_sha256_context_finish(sha, &digest);
         if (r < 0)
                 return r;
         sign(&digest, expected);
@@ -189,12 +189,12 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
                 size_t size;
                 bool good;
 
-                r = uapi16_signature_mechanism(s, &mechanism);
+                r = uapi16_signature_object_mechanism(s, &mechanism);
                 if (r < 0)
                         return r;
                 /* -ENODATA says that the object carries no signature, which
                  * is a bad one. */
-                r = uapi16_signature_data(s, &data, &size);
+                r = uapi16_signature_object_data(s, &data, &size);
                 if (r < 0 && r != -ENODATA)
                         return r;
                 good = r >= 0 && size == sizeof(expected) &&

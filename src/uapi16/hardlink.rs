@@ -32,8 +32,8 @@
 //! the scratch files are in could come to what a file system still shows of
 //! a file that was just closed. The scratch space hands such a file out
 //! again before it makes a new one, see
-//! [`Scratch::file`](crate::scratch::Scratch::file). So a table on disk
-//! takes turns between two files for its pages, however often it doubles,
+//! [`Scratch::hand_out`](crate::scratch::Scratch::hand_out). So a table on
+//! disk takes turns between two files for its pages, however often it doubles,
 //! and has one descriptor more than it uses, for the file that is empty.
 //! Where something else was handed that file meanwhile, as the sort can
 //! be, the next doubling makes one more.
@@ -60,7 +60,7 @@ use crate::error::{Error, ErrorKind, Field, TreeProblem};
 use crate::object::{FileObject, FlagSet, InodeFlags};
 use crate::scratch::Scratch;
 use crate::sys::ScratchFile;
-use crate::tree::{DeviceNumber, Failure, Identity, MountId, Status, Subject, Timestamp};
+use crate::tree::{DeviceNumber, Failure, Identity, MountId, Status, Timestamp, TreeSubject};
 use crate::{Mode, Name, NameBuf, Sha256};
 
 /// The size of a page of the table.
@@ -100,7 +100,7 @@ const CACHED_PAGES: usize = 251;
 /// How many pages are read at a time when a table on disk doubles.
 const CHUNK_PAGES: usize = 256;
 /// How many bytes of names are gathered before they are written out.
-const NAMES_BUFFER: usize = 64 * 1024;
+const NAMES_BUFFER_SIZE: usize = 64 * 1024;
 /// What a page costs that the table reads from its scratch file or writes
 /// to it to hand out a token, in bytes of the budget of whoever asks for
 /// the token: as many as the page has. So a step that asks a table on disk
@@ -117,45 +117,45 @@ fn damaged() -> io::Error {
 }
 
 /// Writes the parts of a group one behind the other.
-struct Encoder<'a> {
+struct SlotWriter<'a> {
     bytes: &'a mut [u8],
     at: usize,
 }
 
-impl Encoder<'_> {
-    fn bytes(&mut self, bytes: &[u8]) {
+impl SlotWriter<'_> {
+    fn raw(&mut self, bytes: &[u8]) {
         self.bytes[self.at..self.at + bytes.len()].copy_from_slice(bytes);
         self.at += bytes.len();
     }
 
     fn u8(&mut self, value: u8) {
-        self.bytes(&[value]);
+        self.raw(&[value]);
     }
 
     fn u16(&mut self, value: u16) {
-        self.bytes(&value.to_le_bytes());
+        self.raw(&value.to_le_bytes());
     }
 
     fn u32(&mut self, value: u32) {
-        self.bytes(&value.to_le_bytes());
+        self.raw(&value.to_le_bytes());
     }
 
     fn u64(&mut self, value: u64) {
-        self.bytes(&value.to_le_bytes());
+        self.raw(&value.to_le_bytes());
     }
 
     fn i64(&mut self, value: i64) {
-        self.bytes(&value.to_le_bytes());
+        self.raw(&value.to_le_bytes());
     }
 }
 
 /// Reads the parts of a group one behind the other. What is read comes
 /// from a scratch file, so nothing about it is taken for granted.
-struct Decoder<'a> {
+struct SlotReader<'a> {
     bytes: &'a [u8],
 }
 
-impl Decoder<'_> {
+impl SlotReader<'_> {
     fn array<const SIZE: usize>(&mut self) -> io::Result<[u8; SIZE]> {
         let (array, rest) = self.bytes.split_first_chunk().ok_or_else(damaged)?;
         self.bytes = rest;
@@ -210,39 +210,39 @@ impl GroupKey {
     /// The key as the table has it: what kind of key it is, whether a
     /// file is in a subvolume, and the numbers. No key starts with a zero,
     /// which is how an empty slot starts.
-    pub(crate) fn encode(&self) -> [u8; KEY_SIZE] {
+    pub(crate) fn pack(&self) -> [u8; KEY_SIZE] {
         let mut key = [0; KEY_SIZE];
-        let mut encoder = Encoder { bytes: &mut key, at: 0 };
+        let mut writer = SlotWriter { bytes: &mut key, at: 0 };
         match self {
             GroupKey::Walked(identity) => {
                 let (kind, mount) = match identity.mount {
                     MountId::Unique(mount) => (GroupKey::WALKED_UNIQUE, mount),
                     MountId::Reusable(mount) => (GroupKey::WALKED_REUSABLE, mount),
                 };
-                encoder.u8(kind);
-                encoder.u8(u8::from(identity.subvolume.is_some()));
-                encoder.bytes(&[0; 6]);
-                encoder.u64(mount);
-                encoder.u32(identity.device.major);
-                encoder.u32(identity.device.minor);
-                encoder.u64(identity.inode);
-                encoder.u64(identity.subvolume.unwrap_or_default());
+                writer.u8(kind);
+                writer.u8(u8::from(identity.subvolume.is_some()));
+                writer.raw(&[0; 6]);
+                writer.u64(mount);
+                writer.u32(identity.device.major);
+                writer.u32(identity.device.minor);
+                writer.u64(identity.inode);
+                writer.u64(identity.subvolume.unwrap_or_default());
             }
             GroupKey::Given(token) => {
-                encoder.u8(GroupKey::GIVEN);
-                encoder.bytes(&[0; 7]);
-                encoder.u64(token.get());
+                writer.u8(GroupKey::GIVEN);
+                writer.raw(&[0; 7]);
+                writer.u64(token.get());
             }
         }
         key
     }
 
     /// The key `key` is the form of in the table.
-    pub(crate) fn decode(key: &[u8; KEY_SIZE]) -> io::Result<GroupKey> {
-        let mut decoder = Decoder { bytes: key };
-        let (kind, in_subvolume) = (decoder.u8()?, decoder.u8()?);
-        let _: [u8; 6] = decoder.array()?;
-        let number = decoder.u64()?;
+    pub(crate) fn unpack(key: &[u8; KEY_SIZE]) -> io::Result<GroupKey> {
+        let mut reader = SlotReader { bytes: key };
+        let (kind, in_subvolume) = (reader.u8()?, reader.u8()?);
+        let _: [u8; 6] = reader.array()?;
+        let number = reader.u64()?;
         let mount = match kind {
             GroupKey::WALKED_UNIQUE => MountId::Unique(number),
             GroupKey::WALKED_REUSABLE => MountId::Reusable(number),
@@ -250,10 +250,10 @@ impl GroupKey {
             _ => return Err(damaged()),
         };
         let device = DeviceNumber {
-            major: decoder.u32()?,
-            minor: decoder.u32()?,
+            major: reader.u32()?,
+            minor: reader.u32()?,
         };
-        let (inode, subvolume) = (decoder.u64()?, decoder.u64()?);
+        let (inode, subvolume) = (reader.u64()?, reader.u64()?);
         let subvolume = match in_subvolume {
             0 => None,
             1 => Some(subvolume),
@@ -307,7 +307,7 @@ impl Seen {
 
     /// What the status `status` says of its file that all names of the
     /// file have to agree in.
-    pub(crate) fn of(status: &Status) -> Seen {
+    pub(crate) fn from_status(status: &Status) -> Seen {
         Seen {
             file_type: status.file_type,
             mode: status.mode,
@@ -333,33 +333,33 @@ impl Seen {
     }
 
     /// Writes this into `bytes`, as a slot of the table has it.
-    fn encode(&self, bytes: &mut [u8; SEEN_SIZE]) {
+    fn pack(&self, bytes: &mut [u8; SEEN_SIZE]) {
         let file_type = Seen::FILE_TYPES
             .iter()
             .find(|(file_type, _)| *file_type == self.file_type)
             .map_or(0, |&(_, number)| number);
         let btime = self.btime.unwrap_or(Seen::NO_TIME);
-        let mut encoder = Encoder { bytes, at: 0 };
-        encoder.u8(if self.btime.is_some() { Seen::HAS_BTIME } else { 0 });
-        encoder.u8(file_type);
+        let mut writer = SlotWriter { bytes, at: 0 };
+        writer.u8(if self.btime.is_some() { Seen::HAS_BTIME } else { 0 });
+        writer.u8(file_type);
         // A mode has twelve bits.
-        encoder.u16(self.mode.bits() as u16);
-        encoder.u32(self.uid);
-        encoder.u32(self.gid);
-        encoder.u32(self.rdev.major);
-        encoder.u32(self.rdev.minor);
-        encoder.u64(self.size);
-        encoder.i64(self.mtime.seconds);
-        encoder.u32(self.mtime.nanoseconds);
-        encoder.i64(btime.seconds);
-        encoder.u32(btime.nanoseconds);
-        debug_assert_eq!(encoder.at, SEEN_SIZE);
+        writer.u16(self.mode.bits() as u16);
+        writer.u32(self.uid);
+        writer.u32(self.gid);
+        writer.u32(self.rdev.major);
+        writer.u32(self.rdev.minor);
+        writer.u64(self.size);
+        writer.i64(self.mtime.seconds);
+        writer.u32(self.mtime.nanoseconds);
+        writer.i64(btime.seconds);
+        writer.u32(btime.nanoseconds);
+        debug_assert_eq!(writer.at, SEEN_SIZE);
     }
 
-    /// What `bytes` holds, which [`Seen::encode`] wrote.
-    fn decode(bytes: &[u8; SEEN_SIZE]) -> io::Result<Seen> {
-        let mut decoder = Decoder { bytes };
-        let (marks, file_type) = (decoder.u8()?, decoder.u8()?);
+    /// What `bytes` holds, which [`Seen::pack`] wrote.
+    fn unpack(bytes: &[u8; SEEN_SIZE]) -> io::Result<Seen> {
+        let mut reader = SlotReader { bytes };
+        let (marks, file_type) = (reader.u8()?, reader.u8()?);
         if marks & !Seen::HAS_BTIME != 0 {
             return Err(damaged());
         }
@@ -368,20 +368,20 @@ impl Seen {
             .find(|(_, number)| *number == file_type)
             .map(|&(file_type, _)| file_type)
             .ok_or_else(damaged)?;
-        let mode = Mode::new(u32::from(decoder.u16()?)).map_err(|_| damaged())?;
-        let (uid, gid) = (decoder.u32()?, decoder.u32()?);
+        let mode = Mode::new(u32::from(reader.u16()?)).map_err(|_| damaged())?;
+        let (uid, gid) = (reader.u32()?, reader.u32()?);
         let rdev = DeviceNumber {
-            major: decoder.u32()?,
-            minor: decoder.u32()?,
+            major: reader.u32()?,
+            minor: reader.u32()?,
         };
-        let size = decoder.u64()?;
+        let size = reader.u64()?;
         let mtime = Timestamp {
-            seconds: decoder.i64()?,
-            nanoseconds: decoder.u32()?,
+            seconds: reader.i64()?,
+            nanoseconds: reader.u32()?,
         };
         let btime = Timestamp {
-            seconds: decoder.i64()?,
-            nanoseconds: decoder.u32()?,
+            seconds: reader.i64()?,
+            nanoseconds: reader.u32()?,
         };
         let btime = match (marks & Seen::HAS_BTIME != 0, btime) {
             (true, btime) => Some(btime),
@@ -418,7 +418,7 @@ impl Seen {
 #[cfg_attr(test, derive(PartialEq, Eq))]
 pub(crate) struct Likeness {
     seen: Option<Seen>,
-    data: Option<Sha256>,
+    data_hash: Option<Sha256>,
     fields: Sha256,
 }
 
@@ -432,10 +432,10 @@ impl Likeness {
     /// where `seen` is what statx() says of it, `data` is the hash of its
     /// data, if it is a regular file, and `object` is the file object the
     /// manifest gets for this name.
-    pub(crate) fn walked(seen: Seen, data: Option<Sha256>, object: &FileObject) -> Likeness {
+    pub(crate) fn walked(seen: Seen, data_hash: Option<Sha256>, object: &FileObject) -> Likeness {
         Likeness {
             seen: Some(seen),
-            data,
+            data_hash,
             fields: Likeness::fields(object),
         }
     }
@@ -445,7 +445,7 @@ impl Likeness {
     pub(crate) fn given(object: &FileObject) -> Likeness {
         Likeness {
             seen: None,
-            data: None,
+            data_hash: None,
             fields: Likeness::fields(object),
         }
     }
@@ -496,7 +496,7 @@ impl Likeness {
         for &(flag, _, _) in InodeFlags::FIELDS {
             field(Some(&[u8::from(inode.flags().get(flag) == Some(true))]));
         }
-        hash.finalize()
+        hash.finish()
     }
 
     /// Whether this and `other` can be of one file. The hashes of the data
@@ -508,7 +508,7 @@ impl Likeness {
             (None, None) => true,
             _ => false,
         };
-        let data = match (self.data, other.data) {
+        let data = match (self.data_hash, other.data_hash) {
             (Some(one), Some(another)) => one == another,
             _ => true,
         };
@@ -516,40 +516,40 @@ impl Likeness {
     }
 
     /// Writes this into `bytes`, as a slot of the table has it.
-    fn encode(&self, bytes: &mut [u8; LIKENESS_SIZE]) {
+    fn pack(&self, bytes: &mut [u8; LIKENESS_SIZE]) {
         let mut seen = [0; SEEN_SIZE];
         if let Some(of_file) = &self.seen {
-            of_file.encode(&mut seen);
+            of_file.pack(&mut seen);
         }
         let marks = [
             (self.seen.is_some(), Likeness::HAS_SEEN),
-            (self.data.is_some(), Likeness::HAS_DATA),
+            (self.data_hash.is_some(), Likeness::HAS_DATA),
         ];
         let marks = marks
             .into_iter()
             .filter(|(there, _)| *there)
             .fold(0, |marks, (_, mark)| marks | mark);
-        let mut encoder = Encoder { bytes, at: 0 };
-        encoder.u8(marks);
-        encoder.bytes(&seen);
-        encoder.bytes(self.data.unwrap_or(Sha256::EMPTY).as_bytes());
-        encoder.bytes(self.fields.as_bytes());
-        debug_assert_eq!(encoder.at, LIKENESS_SIZE);
+        let mut writer = SlotWriter { bytes, at: 0 };
+        writer.u8(marks);
+        writer.raw(&seen);
+        writer.raw(self.data_hash.unwrap_or(Sha256::EMPTY).as_bytes());
+        writer.raw(self.fields.as_bytes());
+        debug_assert_eq!(writer.at, LIKENESS_SIZE);
     }
 
-    /// What `bytes` holds, which [`Likeness::encode`] wrote.
-    fn decode(bytes: &[u8; LIKENESS_SIZE]) -> io::Result<Likeness> {
-        let mut decoder = Decoder { bytes };
-        let marks = decoder.u8()?;
+    /// What `bytes` holds, which [`Likeness::pack`] wrote.
+    fn unpack(bytes: &[u8; LIKENESS_SIZE]) -> io::Result<Likeness> {
+        let mut reader = SlotReader { bytes };
+        let marks = reader.u8()?;
         if marks & !(Likeness::HAS_SEEN | Likeness::HAS_DATA) != 0 {
             return Err(damaged());
         }
-        let seen = Seen::decode(&decoder.array()?)?;
-        let data = Sha256::from(decoder.array()?);
-        let fields = Sha256::from(decoder.array()?);
+        let seen = Seen::unpack(&reader.array()?)?;
+        let data = Sha256::from(reader.array()?);
+        let fields = Sha256::from(reader.array()?);
         Ok(Likeness {
             seen: (marks & Likeness::HAS_SEEN != 0).then_some(seen),
-            data: (marks & Likeness::HAS_DATA != 0).then_some(data),
+            data_hash: (marks & Likeness::HAS_DATA != 0).then_some(data),
             fields,
         })
     }
@@ -573,31 +573,31 @@ struct Group {
 }
 
 impl Group {
-    fn encode(&self) -> [u8; SLOT_SIZE] {
+    fn pack(&self) -> [u8; SLOT_SIZE] {
         let mut slot = [0; SLOT_SIZE];
         let mut likeness = [0; LIKENESS_SIZE];
-        self.likeness.encode(&mut likeness);
-        let mut encoder = Encoder {
+        self.likeness.pack(&mut likeness);
+        let mut writer = SlotWriter {
             bytes: &mut slot,
             at: 0,
         };
-        encoder.bytes(&self.key);
-        encoder.u64(self.token);
-        encoder.u64(self.name.offset);
-        encoder.u16(self.name.len);
-        encoder.bytes(&likeness);
+        writer.raw(&self.key);
+        writer.u64(self.token);
+        writer.u64(self.name.offset);
+        writer.u16(self.name.len);
+        writer.raw(&likeness);
         slot
     }
 
-    fn decode(slot: &[u8]) -> io::Result<Group> {
-        let mut decoder = Decoder { bytes: slot };
-        let key = decoder.array()?;
-        let token = decoder.u64()?;
+    fn unpack(slot: &[u8]) -> io::Result<Group> {
+        let mut reader = SlotReader { bytes: slot };
+        let key = reader.array()?;
+        let token = reader.u64()?;
         let name = NameAt {
-            offset: decoder.u64()?,
-            len: decoder.u16()?,
+            offset: reader.u64()?,
+            len: reader.u16()?,
         };
-        let likeness = Likeness::decode(&decoder.array()?)?;
+        let likeness = Likeness::unpack(&reader.array()?)?;
         Ok(Group {
             key,
             token,
@@ -882,7 +882,7 @@ impl Names {
                 Ok(NameAt { offset, len })
             }
             Names::Disk { file, written, pending } => {
-                if pending.len() + bytes.len() > NAMES_BUFFER {
+                if pending.len() + bytes.len() > NAMES_BUFFER_SIZE {
                     file.write_all_at(pending, *written)?;
                     *written += pending.len() as u64;
                     pending.clear();
@@ -973,7 +973,7 @@ impl Noted {
             Noted::Differs(first) => {
                 let message = format!(
                     "{}: is a name of the inode of '{}', but does not show the same file",
-                    Subject(name),
+                    TreeSubject(name),
                     first.as_str().escape_debug()
                 );
                 Err(Error::new(ErrorKind::Tree(TreeProblem::HardlinkMismatch), message)
@@ -987,7 +987,7 @@ impl Noted {
 /// How large a table gets in memory and how much of it memory holds once
 /// it is on disk.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Limits {
+pub(crate) struct TableLimits {
     /// How many bytes the pages and the names take in memory at most,
     /// while a table doubles as well.
     pub(crate) memory: usize,
@@ -1016,13 +1016,13 @@ pub(crate) struct HardlinkTable {
     /// What hashes the keys. Its keys are random, so that a tree cannot
     /// pick inode numbers that all go to one page.
     hasher: RandomState,
-    limits: Limits,
+    limits: TableLimits,
 }
 
 impl HardlinkTable {
     /// A table without groups, which takes no room yet.
     pub(crate) fn new() -> HardlinkTable {
-        HardlinkTable::with_limits(Limits {
+        HardlinkTable::with_limits(TableLimits {
             memory: MEMORY_LIMIT,
             first_pages: FIRST_PAGES,
             cached_pages: CACHED_PAGES,
@@ -1030,7 +1030,7 @@ impl HardlinkTable {
     }
 
     /// A table that takes as much memory as `limits` says.
-    pub(crate) fn with_limits(limits: Limits) -> HardlinkTable {
+    pub(crate) fn with_limits(limits: TableLimits) -> HardlinkTable {
         HardlinkTable {
             store: Store::Memory(Vec::new()),
             names: Names::Memory(Vec::new()),
@@ -1129,8 +1129,8 @@ impl HardlinkTable {
         };
         let needed = self.names.in_memory() + Name::MAX_LEN + if full { in_pages * 3 } else { in_pages };
         if in_pages > 0 && needed > self.limits.memory {
-            let pages = scratch.file()?;
-            let names = match scratch.file() {
+            let pages = scratch.hand_out()?;
+            let names = match scratch.hand_out() {
                 Ok(names) => names,
                 Err(e) => {
                     // The first file goes back: the table took neither.
@@ -1150,7 +1150,7 @@ impl HardlinkTable {
                     // The pages are read from the file from here on, and
                     // what held some of them holds those of the new table
                     // while it doubles.
-                    let file = scratch.file()?;
+                    let file = scratch.hand_out()?;
                     let sized = file.set_len(DiskPages::offset(old.pages * 2));
                     match sized.and_then(|()| old.lend_cache()) {
                         Ok(cache) => Store::Disk(DiskPages::with_cache(file, old.pages * 2, cache)),
@@ -1222,7 +1222,7 @@ impl HardlinkTable {
                     self.names = Names::Disk {
                         file: names,
                         written: named,
-                        pending: Vec::with_capacity(NAMES_BUFFER),
+                        pending: Vec::with_capacity(NAMES_BUFFER_SIZE),
                     };
                 }
                 Growth::Doubling { old, placed } => {
@@ -1324,9 +1324,9 @@ impl HardlinkTable {
         // Every group is where a lookup finds it once what began is
         // finished.
         while !self.settle(scratch, u64::MAX)? {}
-        let key = key.encode();
+        let key = key.pack();
         if let Some((number, index)) = self.find(&key)? {
-            let group = Group::decode(Page::slot(self.store.page(number)?, index))?;
+            let group = Group::unpack(Page::slot(self.store.page(number)?, index))?;
             if group.likeness.same_file(likeness) {
                 return Ok(Noted::Again);
             }
@@ -1340,7 +1340,7 @@ impl HardlinkTable {
             likeness: *likeness,
         };
         let home = HardlinkTable::home(&self.hasher, &key, self.store.pages());
-        self.store.place(home, &group.encode())?;
+        self.store.place(home, &group.pack())?;
         self.groups += 1;
         Ok(Noted::First)
     }
@@ -1374,7 +1374,7 @@ impl HardlinkTable {
 
     /// What [`HardlinkTable::token`] does, once nothing is left to finish.
     fn token_of(&mut self, key: &GroupKey) -> io::Result<NonZeroU64> {
-        let (number, index) = self.find(&key.encode())?.ok_or_else(damaged)?;
+        let (number, index) = self.find(&key.pack())?.ok_or_else(damaged)?;
         let at = HEADER_SIZE + index * SLOT_SIZE + TOKEN_AT;
         let page = self.store.page(number)?;
         let token = u64::from_le_bytes(*page[at..].first_chunk().ok_or_else(damaged)?);
@@ -1437,7 +1437,7 @@ mod tests {
     /// A table that leaves memory and doubles after a few groups, and that
     /// holds few of its pages in memory then.
     fn small() -> HardlinkTable {
-        HardlinkTable::with_limits(Limits {
+        HardlinkTable::with_limits(TableLimits {
             memory: 8 * PAGE_SIZE,
             first_pages: 1,
             cached_pages: 3,
@@ -1487,7 +1487,7 @@ mod tests {
         status.size = size;
         let mut object = FileObject::new(name("file"));
         object.set_size(Some(size));
-        Likeness::walked(Seen::of(&status), Some(Sha256::digest(data)), &object)
+        Likeness::walked(Seen::from_status(&status), Some(Sha256::digest(data)), &object)
     }
 
     /// A key is in the table as it comes back from it, and no two keys
@@ -1516,10 +1516,10 @@ mod tests {
         let encoded: Vec<_> = keys
             .iter()
             .chain([&GroupKey::Walked(device)])
-            .map(GroupKey::encode)
+            .map(GroupKey::pack)
             .collect();
         for (key, encoded) in keys.iter().zip(&encoded) {
-            assert_eq!(GroupKey::decode(encoded).unwrap(), *key);
+            assert_eq!(GroupKey::unpack(encoded).unwrap(), *key);
             assert_ne!(encoded[0], 0);
         }
         for (index, one) in encoded.iter().enumerate() {
@@ -1534,7 +1534,7 @@ mod tests {
         let mut no_token = encoded[7];
         no_token[8..16].fill(0);
         for bytes in [no_kind, unknown_kind, subvolume, no_token] {
-            assert_eq!(GroupKey::decode(&bytes).unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert_eq!(GroupKey::unpack(&bytes).unwrap_err().kind(), io::ErrorKind::InvalidData);
         }
     }
 
@@ -1554,22 +1554,22 @@ mod tests {
         let object = FileObject::new(name("a"));
         let all = [
             likeness(5, b"hello"),
-            Likeness::walked(Seen::of(&other), None, &object),
-            Likeness::walked(Seen::of(&status()), None, &object),
+            Likeness::walked(Seen::from_status(&other), None, &object),
+            Likeness::walked(Seen::from_status(&status()), None, &object),
             Likeness::given(&object),
         ];
         for likeness in &all {
             let mut bytes = [0xff; LIKENESS_SIZE];
-            likeness.encode(&mut bytes);
-            assert_eq!(Likeness::decode(&bytes).unwrap(), *likeness);
+            likeness.pack(&mut bytes);
+            assert_eq!(Likeness::unpack(&bytes).unwrap(), *likeness);
         }
         // Marks nobody has, a type of file there is none of, a mode with
         // more than its twelve bits, and a birth time that is not there
         // and is not zero.
         let mut bytes = [0; LIKENESS_SIZE];
-        all[0].encode(&mut bytes);
+        all[0].pack(&mut bytes);
         let mut without_btime = [0; LIKENESS_SIZE];
-        all[1].encode(&mut without_btime);
+        all[1].pack(&mut without_btime);
         let changed = [
             (bytes, 0, 0x80),
             (bytes, 0, 0x04),
@@ -1584,7 +1584,7 @@ mod tests {
         {
             bytes[at] |= bits;
             assert_eq!(
-                Likeness::decode(&bytes).unwrap_err().kind(),
+                Likeness::unpack(&bytes).unwrap_err().kind(),
                 io::ErrorKind::InvalidData,
                 "{}",
                 at
@@ -1592,10 +1592,10 @@ mod tests {
         }
         // What statx() says of a file alone comes back the same way.
         for status in [status(), other] {
-            let seen = Seen::of(&status);
+            let seen = Seen::from_status(&status);
             let mut bytes = [0xff; SEEN_SIZE];
-            seen.encode(&mut bytes);
-            assert_eq!(Seen::decode(&bytes).unwrap(), seen);
+            seen.pack(&mut bytes);
+            assert_eq!(Seen::unpack(&bytes).unwrap(), seen);
         }
     }
 
@@ -1608,7 +1608,7 @@ mod tests {
         let before = status();
         let object = FileObject::new(name("file"));
         let hash = Some(Sha256::digest(b"data"));
-        let first = Likeness::walked(Seen::of(&before), hash, &object);
+        let first = Likeness::walked(Seen::from_status(&before), hash, &object);
         assert!(first.same_file(&first));
         type Change = fn(&mut Status);
         let changes: [(&str, Change, bool); 13] = [
@@ -1633,15 +1633,15 @@ mod tests {
         for (what, change, same) in changes {
             let mut later = before;
             change(&mut later);
-            let later = Likeness::walked(Seen::of(&later), hash, &object);
+            let later = Likeness::walked(Seen::from_status(&later), hash, &object);
             assert_eq!(first.same_file(&later), same, "{}", what);
             assert_eq!(later.same_file(&first), same, "{}", what);
         }
-        let other_data = Likeness::walked(Seen::of(&before), Some(Sha256::digest(b"other")), &object);
-        let no_data = Likeness::walked(Seen::of(&before), None, &object);
+        let other_data = Likeness::walked(Seen::from_status(&before), Some(Sha256::digest(b"other")), &object);
+        let no_data = Likeness::walked(Seen::from_status(&before), None, &object);
         let mut recorded = object.clone();
         recorded.inode_mut().set_uid(Some(3));
-        let other_fields = Likeness::walked(Seen::of(&before), hash, &recorded);
+        let other_fields = Likeness::walked(Seen::from_status(&before), hash, &recorded);
         let given = Likeness::given(&object);
         assert!(first.same_file(&no_data) && no_data.same_file(&first));
         for other in [other_data, other_fields, given] {
@@ -1675,7 +1675,7 @@ mod tests {
             ("sha256", |o| o.set_sha256(Some(Sha256::digest(b"hello")))),
             ("major", |o| o.set_major(Some(0))),
             ("minor", |o| o.set_minor(Some(0))),
-            ("an attribute", |o| drop(o.inode_mut().insert_user_xattr("a", "b"))),
+            ("an attribute", |o| drop(o.inode_mut().add_user_xattr("a", "b"))),
             ("flagAppendOnly", |o| o.inode_mut().set_flag_append_only(Some(true))),
             ("flagImmutable", |o| o.inode_mut().set_flag_immutable(Some(true))),
             ("flagNoAtime", |o| o.inode_mut().set_flag_no_atime(Some(true))),
@@ -1699,7 +1699,7 @@ mod tests {
         let attributes = |pairs: &[(&str, &str)]| {
             let mut object = base.clone();
             for (name, value) in pairs {
-                object.inode_mut().insert_user_xattr(*name, *value);
+                object.inode_mut().add_user_xattr(*name, *value);
             }
             Likeness::fields(&object)
         };
@@ -1716,7 +1716,7 @@ mod tests {
         let ignored: [(&str, Change); 10] = [
             ("name", |o| o.set_name(name("second"))),
             ("inodeToken", |o| o.set_inode_token(NonZeroU64::new(7))),
-            ("validity", |o| o.validity_mut().since_usec = 1),
+            ("validity", |o| o.validity_window_mut().valid_since_usec = 1),
             ("readOnly", |o| o.inode_mut().set_read_only(Some(false))),
             ("flagHidden", |o| o.set_flag_hidden(Some(true))),
             ("a cleared flag", |o| o.inode_mut().set_flag_immutable(Some(false))),
@@ -1725,12 +1725,12 @@ mod tests {
             }),
             ("a filled-in hash", |o| {
                 o.set_sha256(Some(Sha256::EMPTY));
-                let mut marks = o.marks();
+                let mut marks = o.own_filled_in();
                 marks.insert(Field::Sha256);
-                o.set_marks(marks);
+                o.set_own_filled_in(marks);
             }),
             ("contents", |o| o.put_contents(vec![crate::ContentsObject::default()])),
-            ("gptLabel", |o| o.gpt_or_default().label = Some("esp".into())),
+            ("gptLabel", |o| o.gpt_or_insert_default().label = Some("esp".into())),
         ];
         for (what, change) in ignored {
             let mut changed = base.clone();
@@ -1739,9 +1739,9 @@ mod tests {
         }
         // A size a reader filled in is not in the record.
         let mut filled = base.clone();
-        let mut marks = filled.marks();
+        let mut marks = filled.own_filled_in();
         marks.insert(Field::Size);
-        filled.set_marks(marks);
+        filled.set_own_filled_in(marks);
         let mut without = base.clone();
         without.set_size(None);
         assert_eq!(Likeness::fields(&filled), Likeness::fields(&without));
@@ -1871,7 +1871,7 @@ mod tests {
         let Names::Disk { written, pending, .. } = &table.names else {
             panic!("{:?}", table.names);
         };
-        assert!(*written > NAMES_BUFFER as u64 && pending.len() <= NAMES_BUFFER);
+        assert!(*written > NAMES_BUFFER_SIZE as u64 && pending.len() <= NAMES_BUFFER_SIZE);
     }
 
     /// The groups get their tokens in the order they are asked for them,
@@ -1919,7 +1919,7 @@ mod tests {
             (3 * PAGE_SIZE as u64 + 1, usize::MAX),
         ] {
             let (_tmp, mut scratch) = scratch("hardlink-steps");
-            let mut table = HardlinkTable::with_limits(Limits {
+            let mut table = HardlinkTable::with_limits(TableLimits {
                 memory,
                 first_pages: 1,
                 cached_pages: 3,
@@ -2016,7 +2016,7 @@ mod tests {
         let mut none = HardlinkTable::new();
         assert!(none.make_room(&mut scratch, u64::MAX).unwrap() && none.settle(&mut scratch, u64::MAX).unwrap());
         assert_eq!(none.store.pages(), 0);
-        assert!(scratch.file().is_ok());
+        assert!(scratch.hand_out().is_ok());
     }
 
     /// The tokens of a table in memory cost nothing. Those of a table on
@@ -2049,7 +2049,7 @@ mod tests {
         assert!(matches!(in_memory.store, Store::Memory(_)));
         assert_eq!(in_memory.token_cost(), 0);
         for cached_pages in [1, EVERY_PAGE] {
-            let mut table = HardlinkTable::with_limits(Limits {
+            let mut table = HardlinkTable::with_limits(TableLimits {
                 memory: 8 * PAGE_SIZE,
                 first_pages: 1,
                 cached_pages,
@@ -2082,7 +2082,7 @@ mod tests {
         }
         /// The bytes of a page.
         const PAGE: u64 = PAGE_SIZE as u64;
-        let mut table = HardlinkTable::with_limits(Limits {
+        let mut table = HardlinkTable::with_limits(TableLimits {
             memory: 8 * PAGE_SIZE,
             first_pages: 1,
             cached_pages: 1,
@@ -2095,7 +2095,7 @@ mod tests {
         let pages = table.store.pages();
         let mut at_home = Vec::new();
         for index in 0..GROUPS {
-            let key = walked(index).encode();
+            let key = walked(index).pack();
             let home = HardlinkTable::home(&table.hasher, &key, pages);
             let found = table.find(&key).unwrap().unwrap().0;
             if found == home && at_home.iter().all(|&(_, other)| other != home) {
@@ -2253,7 +2253,7 @@ mod tests {
                 let Names::Disk { file, .. } = &mut table.names else {
                     unreachable!()
                 };
-                file.write_all_at(&[0xff; 4 * NAMES_BUFFER], 0).unwrap();
+                file.write_all_at(&[0xff; 4 * NAMES_BUFFER_SIZE], 0).unwrap();
             }),
         ];
         for (what, damage) in damages {
@@ -2653,7 +2653,7 @@ mod tests {
         // Every page of the table is in memory, and its names are short
         // and stay there. So it writes to a file only where it moves to
         // disk and where it doubles.
-        let mut table = HardlinkTable::with_limits(Limits {
+        let mut table = HardlinkTable::with_limits(TableLimits {
             memory: 1,
             first_pages: 1,
             cached_pages: 64,
@@ -2787,7 +2787,7 @@ mod tests {
         // Every page of the table is in memory, and its names are short
         // and stay there. So it writes to a file only where it moves to
         // disk and where it doubles.
-        let mut table = HardlinkTable::with_limits(Limits {
+        let mut table = HardlinkTable::with_limits(TableLimits {
             memory: 1,
             first_pages: 1,
             cached_pages: 64,
@@ -2859,7 +2859,7 @@ mod tests {
             assert_eq!(open.len(), files, "{:?}", open);
             assert!(open.iter().any(|file| file.size > 0), "{:?}", open);
             table.give_back(&mut scratch);
-            let _handed_out: Vec<ScratchFile> = (0..files).map(|_| scratch.file().unwrap()).collect();
+            let _handed_out: Vec<ScratchFile> = (0..files).map(|_| scratch.hand_out().unwrap()).collect();
             let open = OpenFile::made_in(&tmp.0);
             assert_eq!(open.len(), files, "{:?}", open);
             assert!(open.iter().all(|file| file.size == 0), "{:?}", open);

@@ -1,1660 +1,881 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! Reading a manifest record by record.
+//! Reading a manifest from a [`Read`]: a [`Reader`] feeds a [`Decoder`].
 
-use std::fmt;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::iter::FusedIterator;
 
-use crate::decode::{DecodedObject, RecordDecoder, Subject, ROOT_RECORD};
-use crate::error::{Error, Problem};
-use crate::object::{FileObject, InheritedWindow, InodeType, RootObject, SignatureObject, ValidityWindow};
-use crate::sequence::SequenceCheck;
-use crate::strict::is_whitespace;
-use crate::{MAX_RECORD_SIZE, RECORD_END, RECORD_SEPARATOR};
+use rustix::io::Errno;
 
-/// The most bytes a record has behind its record separator, which counts
-/// as a part of the record.
-const MAX_RECORD_TEXT: usize = MAX_RECORD_SIZE - size_of_val(&RECORD_SEPARATOR);
-/// The most the read of one record takes from the input: the bytes of a
-/// record as large as a record can be behind its separator, and the
-/// separator behind them.
-const READ_LIMIT: usize = MAX_RECORD_TEXT + size_of_val(&RECORD_SEPARATOR);
-/// The byte no record may have.
-const NUL: u8 = 0;
+use crate::decoder::{Decoder, Object, Step};
+use crate::error::{Error, ErrorKind};
+use crate::object::RootObject;
 
-/// Where the read of a record ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RecordEnd {
-    /// At a record separator, where the next record starts.
-    Separator,
-    /// At the end of the input.
-    Input,
-    /// At [`READ_LIMIT`], without a separator: the record is too large.
-    Limit,
-}
+/// How much is read from the input at a time.
+pub(crate) const READ_SIZE: usize = 64 * 1024;
 
-/// What [`RecordSplitter::next_record`] has.
-enum NextRecord<'a> {
-    /// The text of the next record that is more than whitespace.
-    Text(&'a str),
-    /// Nothing yet: the next record goes on in input that was not fed.
-    Input,
-    /// Nothing: the input ended.
-    End,
-}
-
-/// Hands the record `record` of the signed part of a manifest to `tap`: its
-/// record separator, which `record` does not have, and its bytes as they
-/// are, with the whitespace around its text. A record of whitespace alone
-/// is its separator and that whitespace, and an empty one its separator.
-fn sign(tap: &mut impl Write, record: &[u8]) -> Result<(), Error> {
-    tap.write_all(&[RECORD_SEPARATOR]).map_err(Error::callback)?;
-    if !record.is_empty() {
-        tap.write_all(record).map_err(Error::callback)?;
-    }
-    Ok(())
-}
-
-/// Splits the input into the records of a JSON text sequence as it is
-/// fed: each one starts with a record separator and goes up to the next
-/// one. It holds one record without its separator, at most
-/// [`MAX_RECORD_TEXT`] bytes, and takes no more of the input for it than
-/// [`READ_LIMIT`].
-#[derive(Default)]
-struct RecordSplitter {
-    /// The record being read, or the one handed out last, without its
-    /// separators. A record too large is kept up to the limit.
-    record: Vec<u8>,
-    /// How many bytes of the input the read of the record took, its
-    /// separator included.
-    taken: usize,
-    /// Where the read of the record ended, once it did.
-    end: Option<RecordEnd>,
-    /// Whether the record was handed out, so that the next one is read.
-    handed_out: bool,
-    /// Whether the input ended.
-    input_ended: bool,
-    /// How many bytes of the input went into the records read so far.
-    pos: u64,
-}
-
-impl RecordSplitter {
-    /// Takes bytes from the start of `input` into the record being read,
-    /// up to the separator behind it, and no more than [`READ_LIMIT`] for
-    /// the record. Returns how many it took. Once the read ended it takes
-    /// none, until the record was handed out and the next read started.
-    #[inline]
-    fn feed(&mut self, input: &[u8]) -> usize {
-        if self.end.is_some() {
-            return 0;
-        }
-        let window = &input[..input.len().min(READ_LIMIT - self.taken)];
-        // Reading a slice does no I/O and cannot fail. The search is the
-        // one BufRead::skip_until() does in a BufReader.
-        let mut rest = window;
-        let took = rest.skip_until(RECORD_SEPARATOR).unwrap_or_default();
-        let separated = window[..took].last() == Some(&RECORD_SEPARATOR);
-        // The separator is not kept, and neither is the byte of a record
-        // too large that reaches the limit.
-        let kept = took - usize::from(separated);
-        let kept = &window[..kept.min(MAX_RECORD_TEXT - self.record.len())];
-        // The buffer grows the way a Vec grows, but not beyond the largest
-        // record.
-        let len = self.record.len() + kept.len();
-        if len > self.record.capacity() {
-            let capacity = (2 * self.record.capacity()).max(len).min(MAX_RECORD_TEXT);
-            self.record.reserve_exact(capacity - self.record.len());
-        }
-        self.record.extend_from_slice(kept);
-        self.taken += took;
-        if separated {
-            self.end = Some(RecordEnd::Separator);
-        } else if self.taken == READ_LIMIT {
-            self.end = Some(RecordEnd::Limit);
-        }
-        took
-    }
-
-    /// Notes that the input ended: the read of the record ends there, and
-    /// so does every read after it.
-    #[inline]
-    fn end_input(&mut self) {
-        self.input_ended = true;
-        self.end.get_or_insert(RecordEnd::Input);
-    }
-
-    /// Starts the read of the next record.
-    #[inline]
-    fn restart(&mut self) {
-        self.record.clear();
-        self.taken = 0;
-        self.end = self.input_ended.then_some(RecordEnd::Input);
-    }
-
-    /// Moves on to the read of the next record once the record read last
-    /// was handed out.
-    #[inline]
-    fn advance(&mut self) {
-        if std::mem::take(&mut self.handed_out) {
-            self.restart();
-        }
-    }
-
-    /// Whether the record being read goes on in input that was not fed
-    /// yet.
-    #[inline]
-    fn wants_input(&self) -> bool {
-        self.end.is_none()
-    }
-
-    /// Whether the record that was handed out last, which holds the
-    /// trailer object, is the end of the input: nothing comes behind the
-    /// object but whitespace up to the newline that ends the record.
-    fn ends_with_trailer(&self) -> bool {
-        // The record was read as JSON, so behind the object there is only
-        // JSON's whitespace, which is ASCII whitespace.
-        let behind = &self.record[self.record.trim_ascii_end().len()..];
-        let newline = behind.iter().position(|&b| b == RECORD_END);
-        self.end == Some(RecordEnd::Input) && newline.is_none_or(|at| at + 1 == behind.len())
-    }
-
-    /// The next record that is more than whitespace, once it was read up to
-    /// its end. Its text stays as it is until the next call. The records of
-    /// whitespace it passes over go to `tap` where `signing` says that they
-    /// are in the signed part.
-    #[inline]
-    fn next_record(&mut self, signing: bool, tap: &mut impl Write) -> Result<NextRecord<'_>, Error> {
-        self.advance();
-        if self.wants_input() {
-            return Ok(NextRecord::Input);
-        }
-        loop {
-            let Some(end) = self.end else {
-                return Ok(NextRecord::Input);
-            };
-            let start = self.pos;
-            self.pos += self.taken as u64;
-            // Nothing may come before the first separator.
-            if start == 0 {
-                if self.taken == 0 {
-                    return Ok(NextRecord::End);
-                }
-                if let Some(&first) = self.record.first() {
-                    return Err(Error::manifest(
-                        Problem::NoRecordSeparator,
-                        format!(
-                            "manifest record does not start with a record separator but with byte 0x{:02x}",
-                            first
-                        ),
-                    ));
-                }
-                self.restart();
-                continue;
-            }
-            if self.taken == 0 {
-                return Ok(NextRecord::End);
-            }
-            if end == RecordEnd::Limit {
-                return Err(Error::record_too_large());
-            }
-            if self.record.contains(&NUL) {
-                return Err(Error::manifest(
-                    Problem::ContainsNulByte,
-                    "manifest record contains a NUL byte".into(),
-                ));
-            }
-            // Empty records are skipped, as RFC 7464 suggests. Only JSON's
-            // whitespace counts as empty.
-            if !self.record.iter().all(|&b| is_whitespace(b)) {
-                self.handed_out = true;
-                return match std::str::from_utf8(&self.record) {
-                    Ok(text) => Ok(NextRecord::Text(text)),
-                    Err(_) => Err(Error::manifest(Problem::NotUtf8, "manifest record is not UTF-8".into())),
-                };
-            }
-            // The bytes of an empty record are signed all the same.
-            if signing {
-                sign(tap, &self.record)?;
-            }
-            self.restart();
-        }
-    }
-}
-
-impl fmt::Debug for RecordSplitter {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RecordSplitter")
-            .field(
-                "record",
-                &format_args!("{}/{}", self.record.len(), self.record.capacity()),
-            )
-            .field("taken", &self.taken)
-            .field("end", &self.end)
-            .field("handed_out", &self.handed_out)
-            .field("input_ended", &self.input_ended)
-            .field("pos", &self.pos)
-            .finish()
-    }
-}
-
-/// An object of a manifest, as a [`Reader`] hands it out.
+/// Reads a manifest record by record.
 ///
-/// [`Reader`]: crate::Reader
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Object {
-    /// The root file object. It comes first, once.
-    Root(Box<RootObject>),
-    /// A file object.
-    File(Box<FileObject>),
-    /// A signature object. It comes after the last file object.
-    Signature(SignatureObject),
-}
-
-/// How far a decoder has got in the manifest.
+/// The reader is an iterator over the objects of the manifest: the root
+/// file object first, as [`Object::Root`], then the file objects and the
+/// signature objects that follow. It ends after the trailer object.
+/// Objects of a media type the specification does not have are passed
+/// over, as it asks. [`Reader::open`] reads nothing, so whatever is wrong
+/// with the manifest, also with its root, comes from the first call of
+/// [`Reader::next`].
+///
+/// The reader keeps one record and the name of the last file object in
+/// memory, and the windows of validity of the directories that object is
+/// in, which the objects in them inherit, see
+/// [`FileObject::check_validity`](crate::FileObject::check_validity): of
+/// each one that has a window of its own or is revoked, the window and the
+/// length of its name. It reads its input through a buffer of 64 KiB, a
+/// slice of bytes as well, and never keeps the whole manifest. It checks
+/// every object against the rules of the specification, and the order of
+/// the objects: the file objects in tree order, each right after the
+/// object of its directory, then signature objects, then the trailer, and
+/// nothing behind it. A file object has no field of a feature the manifest
+/// does not record, and the reader fills in what the features say about
+/// the fields it does not have, see
+/// [`Features`](crate::Features) and [`FilledIn`](crate::FilledIn): a flag
+/// the manifest records is cleared, a file is not read-only and has no
+/// extended attributes, a regular file has the flags of its partition
+/// cleared, see [`GptPartition`](crate::GptPartition), and the file system
+/// of the root has the empty label.
+///
+/// A name that comes again right after the entries of the directory it
+/// names is an error, a name that comes again later only if the manifest
+/// declares an order in `order`. Then every name has to come after the one
+/// before it, and none can come twice. A consumer that relies on the order
+/// checks that the manifest declares it, see [`RootObject::order`].
+///
+/// So in a manifest that declares no order, the reader does not find a
+/// name that comes again later, and hands it out once more. The
+/// specification says a consumer should refuse a name that comes twice: one
+/// that builds a tree from the file objects finds such a name itself, or
+/// requires an order. Where a directory comes again so, its later record
+/// gives the window of validity that the entries that follow it inherit.
+///
+/// Once the reader returned an error it returns nothing more. An error of
+/// the kind [`WouldBlock`](io::ErrorKind::WouldBlock) from the input is
+/// the exception: the reader lost nothing, and reads on when it is asked
+/// again. That holds from the first byte of the manifest on, so a reader
+/// reads an input that does not block, such as a pipe of an event loop,
+/// as far as it has come.
+///
+/// A manifest comes from outside and may be anything. No record is larger
+/// than [`MAX_RECORD_SIZE`] with its record separator, and reading takes
+/// time in proportion to the size of the input.
+///
+/// ```
+/// use uapi16::{Object, Reader};
+///
+/// let manifest = concat!(
+///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
+///     "\x1e{\"name\":\"a\",\"size\":3}\n",
+///     "\x1e{\"name\":\"b\",\"type\":\"dir\"}\n",
+///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
+/// );
+/// let mut names = Vec::new();
+/// for object in Reader::open(manifest.as_bytes()) {
+///     match object? {
+///         Object::Root(root) => assert_eq!(root.order(), None),
+///         Object::File(object) => names.push(object.into_name()),
+///         _ => {}
+///     }
+/// }
+/// assert_eq!(names, ["a", "b"]);
+/// # Ok::<(), uapi16::Error>(())
+/// ```
+///
+/// [`MAX_RECORD_SIZE`]: crate::MAX_RECORD_SIZE
 #[derive(Debug)]
-enum Stage {
-    /// The root file object comes.
-    Root,
-    /// File objects come, each checked against the ones before it.
-    Files(SequenceCheck),
-    /// A signature object was read. File objects cannot follow.
-    Signatures,
-    /// The manifest is decoded to its end, or decoding it failed.
-    Done,
+pub struct Reader<R, T = io::Sink> {
+    input: BufReader<R>,
+    decoder: Decoder,
+    /// The root file object, once the reader read it.
+    root: Option<RootObject>,
+    /// Whether an error ended the reading: every error but one of the
+    /// kind WouldBlock of the input, which ends nothing.
+    failed: bool,
+    /// What the signed part of the manifest goes to, see
+    /// [`Reader::open_with_tee`].
+    tee: T,
 }
 
-/// What a [`Decoder`] has for its caller next.
-///
-/// [`Step::Input`] asks for more of the manifest, [`Step::End`] says that
-/// there is nothing more, and the other steps hand something out.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Step {
-    /// More of the manifest: [`Decoder::feed`] takes it, and
-    /// [`Decoder::end_feed`] says that the input ended.
-    Input,
-    /// The root file object. It comes first, once.
-    Root(Box<RootObject>),
-    /// A file object or a signature object.
-    Object(Object),
-    /// The end of the manifest, after its trailer object. Once
-    /// [`Decoder::process`] returned an error, it returns this as well.
-    End,
+impl<R: Read> Reader<R> {
+    /// A reader of the manifest that `input` holds. It reads nothing yet:
+    /// the first call of [`Reader::next`] reads the root file object and
+    /// returns it as [`Object::Root`].
+    pub fn open(input: R) -> Reader<R> {
+        Reader::open_with_tee(input, io::sink())
+    }
 }
 
-/// Reads a manifest from the bytes it is fed, and does no I/O itself.
-///
-/// [`Decoder::process`] says what comes next. [`Step::Input`] asks for more
-/// of the manifest: [`Decoder::feed`] takes the bytes that come next, and
-/// [`Decoder::end_feed`] says that there are no more. [`Step::Root`] is the
-/// root file object, [`Step::Object`] each object after it, and
-/// [`Step::End`] the end of the manifest.
-///
-/// [`Decoder::process`] hands the signed part of the manifest to the tap it
-/// is given, see [`Reader::open_with_tap`]: each record of it once it took
-/// the record, with its record separator, the empty ones and the objects of
-/// other media types as well. The tap gets none of it twice, and nothing
-/// after it.
-///
-/// A record ends where the next one starts, so an object comes once the
-/// separator of the record after it was fed, or [`Decoder::end_feed`] was
-/// called. Nothing may follow the trailer object, so [`Step::End`] comes
-/// only after [`Decoder::end_feed`]. [`Decoder::process`] reads a whole
-/// record, of up to [`MAX_RECORD_SIZE`] bytes with its record separator, in
-/// one call.
-///
-/// A decoder checks and fills in what a [`Reader`] does, which is a
-/// decoder fed from a [`Read`]. It takes the bytes of one record at a time,
-/// up to the record separator behind it, and keeps one record without its
-/// separator and the name of the last file object in memory: less than
-/// [`MAX_RECORD_SIZE`] and at most [`Name::MAX_LEN`](crate::Name::MAX_LEN)
-/// bytes, in whatever pieces the manifest comes. Besides those it keeps a
-/// [`ValidityStack`]: a window and the length of a name for each directory
-/// the last object is in that has a window of its own or is revoked.
-///
-/// [`Read`]: std::io::Read
-/// [`Reader`]: crate::Reader
-/// [`Reader::open_with_tap`]: crate::Reader::open_with_tap
-#[derive(Debug)]
-pub(crate) struct Decoder {
-    splitter: RecordSplitter,
-    /// The number of the record that is read next.
-    next_record: u64,
-    /// The number of the record the object handed out last came from.
-    last_record: u64,
-    stage: Stage,
-    /// Whether the signed part goes on: no signature object and no trailer
-    /// object was read yet.
-    signing: bool,
-    /// The windows of validity that the file objects inherit.
-    validity: ValidityStack,
-}
-
-/// The windows of validity that the file objects of a manifest inherit,
-/// see [`InheritedWindow`]: that of the root, and those of the directories
-/// they are in. The file objects are in tree order, so the directories
-/// more objects can be in are the ones the last object is in, and the last
-/// object itself. Only those with a window of their own or that are revoked
-/// are kept, each with the window the objects in it inherit, and with the
-/// length of its name: the name of the last object starts with it, which
-/// [`SequenceCheck`] keeps. So no name is copied, and there is one entry at
-/// most for each level of the last name.
+/// The input of a reader that has none of its own, which its caller feeds
+/// with [`Reader::feed`], see [`Reader::new`]. As a [`Read`] it has nothing
+/// yet, an error of the kind [`WouldBlock`](io::ErrorKind::WouldBlock),
+/// until [`Reader::feed_end`] says that the input ended, and it is at its
+/// end after that.
 #[derive(Debug, Default)]
-struct ValidityStack {
-    root: InheritedWindow,
-    directories: Vec<(u16, InheritedWindow)>,
+pub struct Fed {
+    /// Whether the input ended.
+    ended: bool,
 }
 
-impl ValidityStack {
-    /// The windows of a manifest whose root file object has the window
-    /// `validity`.
-    fn of_root(validity: ValidityWindow) -> ValidityStack {
-        ValidityStack {
-            root: InheritedWindow::of_root(validity),
-            directories: Vec::new(),
-        }
+impl Fed {
+    /// Whether the input ended.
+    #[cfg(feature = "capi")]
+    pub(crate) fn has_ended(&self) -> bool {
+        self.ended
     }
 
-    /// The window that `object`, the file object that comes after the one
-    /// named `last`, inherits. A directory with a window of its own, or one
-    /// that is revoked, is kept for the objects in it.
-    fn admit(&mut self, last: &str, object: &FileObject) -> InheritedWindow {
-        let name = object.name().as_str();
-        // A directory that is kept has a name that `last` starts with, so
-        // the object is in it where the two names agree that far and a
-        // separator follows in the name of the object.
-        let common = last.bytes().zip(name.bytes()).take_while(|(a, b)| a == b).count();
-        let is_in = |len: u16| {
-            let len = usize::from(len);
-            len <= common && name.as_bytes().get(len) == Some(&b'/')
-        };
-        while self.directories.last().is_some_and(|&(len, _)| !is_in(len)) {
-            self.directories.pop();
-        }
-        let inherited = self.directories.last().map_or(self.root, |&(_, window)| window);
-        let own = object.validity();
-        if object.inode_type() == InodeType::Directory && !own.is_open() {
-            // A name is at most Name::MAX_LEN bytes long, which fits.
-            let len = u16::try_from(name.len()).unwrap_or(u16::MAX);
-            self.directories.push((len, inherited.within(len, own)));
-        }
-        inherited
+    /// Says that the input ended.
+    #[cfg(feature = "capi")]
+    pub(crate) fn end(&mut self) {
+        self.ended = true;
     }
 }
 
-impl Decoder {
-    /// A decoder at the start of a manifest.
-    pub(crate) fn new() -> Decoder {
-        Decoder {
-            splitter: RecordSplitter::default(),
-            next_record: ROOT_RECORD,
-            last_record: ROOT_RECORD,
-            stage: Stage::Root,
-            signing: true,
-            validity: ValidityStack::default(),
+impl Read for Fed {
+    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+        if self.ended {
+            return Ok(0);
+        }
+        Err(io::ErrorKind::WouldBlock.into())
+    }
+}
+
+impl Reader<Fed> {
+    /// A reader of a manifest that its caller feeds, such as one whose
+    /// bytes come in the callbacks of a download. [`Reader::feed`] gives
+    /// it the bytes and [`Reader::feed_end`] says that they ended. Where it
+    /// needs more of them, [`Reader::next`] returns an error of the kind
+    /// [`WouldBlock`](io::ErrorKind::WouldBlock), after which it reads on
+    /// as any reader does. It returns the end of the manifest only after
+    /// [`Reader::feed_end`]: nothing may follow the trailer object, so the
+    /// trailer is the last record only once the input ended.
+    ///
+    /// ```
+    /// use std::io::{self, ErrorKind};
+    /// use uapi16::{Object, Reader};
+    ///
+    /// let manifest = concat!(
+    ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
+    ///     "\x1e{\"name\":\"a\",\"size\":3}\n",
+    ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
+    /// );
+    /// let mut reader = Reader::new();
+    /// let mut names = Vec::new();
+    /// // The bytes come in pieces of 5, as a download might hand them over.
+    /// for mut piece in manifest.as_bytes().chunks(5) {
+    ///     while !piece.is_empty() {
+    ///         let taken = reader.feed(piece)?;
+    ///         piece = &piece[taken..];
+    ///         // Read what was fed, up to the next record that needs more.
+    ///         for object in &mut reader {
+    ///             match object {
+    ///                 Ok(Object::File(file)) => names.push(file.into_name()),
+    ///                 Ok(_) => {}
+    ///                 Err(e) if e.io_error().map(io::Error::kind) == Some(ErrorKind::WouldBlock) => break,
+    ///                 Err(e) => return Err(e),
+    ///             }
+    ///         }
+    ///     }
+    /// }
+    /// reader.feed_end();
+    /// for object in &mut reader {
+    ///     object?;
+    /// }
+    /// assert_eq!(names, ["a"]);
+    /// # Ok::<(), uapi16::Error>(())
+    /// ```
+    pub fn new() -> Reader<Fed> {
+        Reader::new_with_tee(io::sink())
+    }
+}
+
+impl Default for Reader<Fed> {
+    /// [`Reader::new`].
+    fn default() -> Reader<Fed> {
+        Reader::new()
+    }
+}
+
+impl<T: Write> Reader<Fed, T> {
+    /// A reader of a manifest that its caller feeds, as [`Reader::new`]
+    /// makes one, that hands the signed part of the manifest to `tee`, see
+    /// [`Reader::open_with_tee`].
+    pub fn new_with_tee(tee: T) -> Reader<Fed, T> {
+        // The reader feeds the decoder what it is fed itself, so a buffer
+        // would hold nothing.
+        Reader::unbuffered(Fed::default(), tee)
+    }
+
+    /// Gives the reader the bytes `bytes`, or as many of them as it takes
+    /// now, and returns how many it took. It takes them up to the end of
+    /// the record it reads, so it never keeps more than one record, of at
+    /// most [`MAX_RECORD_SIZE`] bytes: the caller keeps the rest. Once it
+    /// took the end of a record it takes none until [`Reader::next`]
+    /// returned an error of the kind
+    /// [`WouldBlock`](io::ErrorKind::WouldBlock): then the reader has done
+    /// all it could with what it has. The bytes are copied. Nothing is read
+    /// here, so nothing about the manifest fails this: what is wrong with
+    /// it comes from the next call of [`Reader::next`].
+    ///
+    /// Fails with an error of the kind [`ErrorKind::InvalidArgument`] after
+    /// [`Reader::feed_end`], and with one of the kind [`ErrorKind::Io`] of
+    /// ESTALE where an error ended the reading.
+    ///
+    /// [`MAX_RECORD_SIZE`]: crate::MAX_RECORD_SIZE
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<usize, Error> {
+        if self.input.get_ref().ended {
+            let message = "the input of the reader ended, and it takes nothing more".to_string();
+            return Err(Error::new(ErrorKind::InvalidArgument, message));
+        }
+        if self.failed {
+            let message = "an error ended the reading, and the reader takes nothing more".to_string();
+            return Err(Error::new(ErrorKind::Io, message).caused_by(io::Error::from(Errno::STALE)));
+        }
+        Ok(self.feed_decoder(bytes))
+    }
+
+    /// Says that the input ended: the reader reads what it has to its end,
+    /// and takes nothing more. A record that is cut there is one of a
+    /// manifest that is not complete.
+    pub fn feed_end(&mut self) {
+        self.input.get_mut().ended = true;
+    }
+}
+
+impl<R: Read, T: Write> Reader<R, T> {
+    /// A reader of the manifest that `input` holds, as [`Reader::open`]
+    /// makes one, that hands the signed part of the manifest to `tee` as it
+    /// reads it. The signed part is what the signature objects sign: all
+    /// that comes before the record separator of the first of them, or in
+    /// a manifest without one all that comes before the record separator
+    /// of the trailer object. That is the bytes as they are, from the first
+    /// one on: the record separators, empty records and whitespace, and
+    /// the objects of other media types that the reader passes over.
+    ///
+    /// The tee gets them in order, each byte once, in pieces that are never
+    /// empty and never larger than [`MAX_RECORD_SIZE`]. It gets each piece
+    /// once the reader took what it belongs to, a record or what is between
+    /// records, from the reader's own buffer, and never more than the
+    /// signed part. Once [`Reader::next`] returned the first signature
+    /// object, or None in a manifest without one, the tee has had all of
+    /// it. So a caller that verifies a signature hashes what its tee gets,
+    /// and checks the signature objects against that hash. What the objects
+    /// say counts only once the signature checked out and the reader
+    /// returned None: the reader can still refuse the manifest after the
+    /// first signature object, such as for a trailer that is none. A
+    /// manifest that ends without a signature object is not signed.
+    ///
+    /// A tee that fails fails the call of [`Reader::next`] that handed it
+    /// the piece, with an error of the kind [`ErrorKind::Callback`], and
+    /// ends the reading. A tee that would block ends it as well, unlike an
+    /// input that would block: [`Error::io_error`] of the error is one of
+    /// the kind Other then, which has the error of the tee as its source.
+    ///
+    /// ```
+    /// use uapi16::{Object, Reader, Sha256, Sha256Context};
+    ///
+    /// let signed = concat!(
+    ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
+    ///     "\x1e{\"name\":\"a\",\"size\":3}\n",
+    /// );
+    /// let manifest = format!(
+    ///     "{}{}{}",
+    ///     signed,
+    ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.signature\",\"mechanism\":\"pkcs7\",\"data\":\"AAAA\"}\n",
+    ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
+    /// );
+    /// let mut reader = Reader::open_with_tee(manifest.as_bytes(), Sha256Context::new());
+    /// let mut signatures = Vec::new();
+    /// for object in &mut reader {
+    ///     if let Object::Signature(signature) = object? {
+    ///         signatures.push(signature);
+    ///     }
+    /// }
+    /// // The reader returned None: the manifest is complete, and the tee
+    /// // had all that the signatures sign.
+    /// let (_, hash) = reader.into_parts();
+    /// assert_eq!(hash.finish(), Sha256::digest(signed.as_bytes()));
+    /// assert_eq!(signatures.len(), 1);
+    /// # Ok::<(), uapi16::Error>(())
+    /// ```
+    ///
+    /// [`Error::io_error`]: crate::Error::io_error
+    /// [`MAX_RECORD_SIZE`]: crate::MAX_RECORD_SIZE
+    pub fn open_with_tee(input: R, tee: T) -> Reader<R, T> {
+        Reader {
+            input: BufReader::with_capacity(READ_SIZE, input),
+            decoder: Decoder::new(),
+            root: None,
+            failed: false,
+            tee,
         }
     }
 
-    /// Takes bytes from the start of `input`, after [`Step::Input`], up to
-    /// the end of the record it reads. It takes one at least where `input`
-    /// has any, and returns how many it took. The others are for a later
-    /// call, after the next step.
-    #[inline]
-    #[must_use]
-    pub(crate) fn feed(&mut self, input: &[u8]) -> usize {
-        self.splitter.feed(input)
-    }
-
-    /// Says that the input ended, after [`Step::Input`].
-    #[inline]
-    pub(crate) fn end_feed(&mut self) {
-        self.splitter.end_input();
-    }
-
-    /// What comes next. What it takes of the signed part goes to `tap`.
-    /// Once it returned an error, it returns [`Step::End`].
-    #[inline]
-    pub(crate) fn process(&mut self, tap: &mut impl Write) -> Result<Step, Error> {
-        let step = match self.stage {
-            Stage::Root => self.root(tap),
-            Stage::Files(_) | Stage::Signatures => self.object(tap),
-            Stage::Done => return Ok(Step::End),
-        };
-        if matches!(step, Ok(Step::End) | Err(_)) {
-            self.stage = Stage::Done;
+    /// A reader of `input` without a buffer, for an input that is fed:
+    /// [`Fed`], and the input of the C API, which is fed for its fed
+    /// reader, as [`Reader::new`] has it.
+    pub(crate) fn unbuffered(input: R, tee: T) -> Reader<R, T> {
+        Reader {
+            input: BufReader::with_capacity(0, input),
+            decoder: Decoder::new(),
+            root: None,
+            failed: false,
+            tee,
         }
-        step
     }
 
-    /// The number of the record the object handed out last came from. The
+    /// How many bytes the reader buffers of its input.
+    #[cfg(test)]
+    pub(crate) fn buffer_capacity(&self) -> usize {
+        self.input.capacity()
+    }
+
+    /// The root file object of the manifest, once [`Reader::next`]
+    /// returned it as [`Object::Root`].
+    pub fn root(&self) -> Option<&RootObject> {
+        self.root.as_ref()
+    }
+
+    /// What the manifest is read from. The reader reads ahead of the
+    /// objects it returned. It has read the input to its end once it
+    /// returned None after the last of them, which it does when it read
+    /// the trailer object.
+    pub fn get_ref(&self) -> &R {
+        self.input.get_ref()
+    }
+
+    /// What the manifest is read from, to change it. Reading from it
+    /// directly takes bytes away from the reader, which reads ahead of the
+    /// objects it returned.
+    pub fn get_mut(&mut self) -> &mut R {
+        self.input.get_mut()
+    }
+
+    /// The tee of the reader, see [`Reader::open_with_tee`], such as to
+    /// finish a hash of the signed part once the reader returned the first
+    /// signature object.
+    pub fn tee_mut(&mut self) -> &mut T {
+        &mut self.tee
+    }
+
+    /// What the manifest is read from and the tee of the reader. What the
+    /// reader read ahead of the objects it returned is lost, but for a
+    /// reader that returned None after the last of them, which read the
+    /// input to its end.
+    pub fn into_parts(self) -> (R, T) {
+        (self.input.into_inner(), self.tee)
+    }
+
+    /// The number of the record the object returned last came from. The
     /// record of the root file object is number 0. Records that are empty
     /// do not count.
-    pub(crate) fn record_number(&self) -> u64 {
-        self.last_record
+    pub fn record_number(&self) -> u64 {
+        self.decoder.record_number()
     }
 
-    /// An error `e` of the input the manifest is read from, as an error
-    /// about the record the decoder reads.
-    pub(crate) fn input_error(&self, e: io::Error) -> Error {
-        Error::from(e).in_record(self.next_record)
+    /// Whether an error ended the reading, after which [`Reader::next`]
+    /// returns nothing more.
+    #[cfg(feature = "capi")]
+    pub(crate) fn has_failed(&self) -> bool {
+        self.failed
     }
 
-    /// Reads the root file object.
-    fn root(&mut self, tap: &mut impl Write) -> Result<Step, Error> {
-        let next = self.splitter.next_record(self.signing, tap);
-        let text = match next.map_err(|e| e.in_record(ROOT_RECORD))? {
-            NextRecord::Input => return Ok(Step::Input),
-            NextRecord::End => {
-                return Err(Error::manifest(
-                    Problem::NoObjects,
-                    "manifest contains no objects".into(),
-                ))
-            }
-            NextRecord::Text(text) => text,
-        };
-        let mut root = RecordDecoder::root(text)?;
-        let features = root.features();
-        let sequence_check = SequenceCheck::new(features, root.order);
-        sequence_check
-            .check_root_fields(&root)
-            .map_err(|e| e.in_record(ROOT_RECORD))?;
-        root.fill_in(features);
-        self.validity = ValidityStack::of_root(root.validity());
-        sign(tap, &self.splitter.record).map_err(|e| e.in_record(ROOT_RECORD))?;
-        self.stage = Stage::Files(sequence_check);
-        self.next_record = ROOT_RECORD + 1;
-        Ok(Step::Root(Box::new(root)))
+    /// Feeds the decoder `bytes` past the input, as [`Reader::feed`] does,
+    /// and returns how many it took. Its input holds nothing for the decoder
+    /// meanwhile, which a [`Fed`] does.
+    fn feed_decoder(&mut self, bytes: &[u8]) -> usize {
+        debug_assert!(self.input.buffer().is_empty());
+        self.decoder.feed(bytes)
     }
 
-    /// Reads on to the next file or signature object.
-    fn object(&mut self, tap: &mut impl Write) -> Result<Step, Error> {
+    /// What [`Reader::feed`] does for a reader of the C API, whose input is
+    /// one of several kinds: that of a [`Fed`] among them, which the C API
+    /// makes sure of.
+    #[cfg(feature = "capi")]
+    pub(crate) fn feed_input(&mut self, bytes: &[u8]) -> usize {
+        self.feed_decoder(bytes)
+    }
+
+    /// Feeds the decoder until it takes a step other than [`Step::Input`].
+    /// An error of the decoder ends the reading, one of the tee as well,
+    /// and so does one of the input, see [`Reader::fill`].
+    fn pull(&mut self) -> Result<Step, Error> {
         loop {
-            let number = self.next_record;
-            let next = self.splitter.next_record(self.signing, tap);
-            let text = match next.map_err(|e| e.in_record(number))? {
-                NextRecord::Input => return Ok(Step::Input),
-                NextRecord::End => {
-                    return Err(Error::manifest(
-                        Problem::NoTrailer,
-                        "manifest lacks the trailer object, it is incomplete".into(),
-                    ))
-                }
-                NextRecord::Text(text) => text,
-            };
-            let decoded = RecordDecoder::record(text, number)?;
-            self.next_record += 1;
-            match decoded {
-                // Nothing may come behind the trailer, not even an empty
-                // record or whitespace.
-                DecodedObject::Trailer if self.splitter.ends_with_trailer() => {
-                    self.signing = false;
-                    return Ok(Step::End);
-                }
-                DecodedObject::Trailer => return Err(Error::data_after_trailer(self.next_record)),
-                DecodedObject::Other if self.signing => {
-                    sign(tap, &self.splitter.record).map_err(|e| e.in_record(number))?;
-                }
-                DecodedObject::Other => {}
-                DecodedObject::Signature(signature) => {
-                    // The signed part ends in front of the first one.
-                    self.stage = Stage::Signatures;
-                    self.signing = false;
-                    self.last_record = number;
-                    return Ok(Step::Object(Object::Signature(signature)));
-                }
-                DecodedObject::File(object) => {
-                    // A file object behind a signature is one the signature
-                    // does not cover.
-                    let Stage::Files(sequence_check) = &mut self.stage else {
-                        return Err(Error::file_after_signature(number));
-                    };
-                    let (mut object, vacant) = object?;
-                    // The window is taken before the object is the last
-                    // one, against the name of the one before it.
-                    let inherited = self.validity.admit(sequence_check.last(), &object);
-                    let checked = sequence_check
-                        .check_fields(&object, vacant, Subject::new(&object, number))
-                        .and_then(|()| sequence_check.admit(&object, number));
-                    checked.map_err(|e| e.in_record(number).named(object.name().as_str()))?;
-                    object.fill_in(sequence_check.features());
-                    object.set_inherited_validity(inherited);
-                    sign(tap, &self.splitter.record).map_err(|e| e.in_record(number))?;
-                    self.last_record = number;
-                    return Ok(Step::Object(Object::File(object)));
+            match self.decoder.process(&mut self.tee) {
+                Ok(Step::Input) => self.fill()?,
+                Ok(step) => return Ok(step),
+                Err(e) => {
+                    self.failed = true;
+                    return Err(e);
                 }
             }
         }
     }
+
+    /// Feeds the decoder what the input has next, or tells it that the
+    /// input ended. An error of the input is one about the record being
+    /// read. It ends the reading, but for one of the kind
+    /// [`WouldBlock`](io::ErrorKind::WouldBlock): the input has nothing
+    /// right now, and the decoder reads on from where it was.
+    fn fill(&mut self) -> Result<(), Error> {
+        let input = loop {
+            match self.input.fill_buf() {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                result => break result,
+            }
+        };
+        let input = match input {
+            Ok(input) => input,
+            Err(e) => {
+                self.failed = e.kind() != io::ErrorKind::WouldBlock;
+                return Err(self.decoder.input_error(e));
+            }
+        };
+        if input.is_empty() {
+            self.decoder.feed_end();
+        } else {
+            let taken = self.decoder.feed(input);
+            self.input.consume(taken);
+        }
+        Ok(())
+    }
 }
+
+impl<R: Read, T: Write> Iterator for Reader<R, T> {
+    type Item = Result<Object, Error>;
+
+    fn next(&mut self) -> Option<Result<Object, Error>> {
+        if self.failed {
+            return None;
+        }
+        match self.pull() {
+            Ok(Step::Root(root)) => {
+                self.root = Some(RootObject::clone(&root));
+                Some(Ok(Object::Root(root)))
+            }
+            Ok(Step::Object(object)) => Some(Ok(object)),
+            Ok(Step::End) => None,
+            Ok(Step::Input) => unreachable!("pull() feeds the decoder what it asks for"),
+            Err(e) => Some(Err(e)),
+        }
+    }
+}
+
+impl<R: Read, T: Write> FusedIterator for Reader<R, T> {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::blocking::READ_SIZE;
-    use crate::error::{ErrorKind, Field};
-    use crate::object::{DosFlags, FlagStates, InodeFlags};
-    use crate::testing::{manifest, sequence, ROOT, SIGNATURE, TRAILER};
-    use crate::testing::{read_whole, unordered_root, Whole, HELLO, PIECES};
-    use crate::{Features, InodeType, Order, Reader, RootObject, Sha256};
-    use std::collections::BTreeMap;
-
-    /// Reads `bytes` to the end and returns the names of the file objects
-    /// and the number of signature objects.
-    fn read(bytes: &[u8]) -> Result<(Vec<String>, usize), Error> {
-        let mut names = Vec::new();
-        let mut signatures = 0;
-        for object in Reader::open(bytes) {
-            match object? {
-                Object::Root(_) => {}
-                Object::File(object) => names.push(object.name().to_string()),
-                Object::Signature(_) => signatures += 1,
-            }
-        }
-        Ok((names, signatures))
-    }
-
-    /// The problem with `bytes` and the record it is in.
-    fn problem(bytes: &[u8]) -> (Problem, Option<u64>) {
-        let e = read(bytes).expect_err("the manifest was taken");
-        match e.kind() {
-            ErrorKind::Manifest(problem) => (problem, e.record_number()),
-            other => panic!("{:?}: {}", other, e),
-        }
-    }
+    use crate::error::ManifestProblem;
+    use crate::testing::{
+        manifest, read_whole, read_whole_from, sequence, unordered_root, with_root, FullTee, Whole, PIECES, ROOT,
+        SIGNATURE, TRAILER,
+    };
+    use crate::{Name, RECORD_SEPARATOR};
 
     #[test]
-    fn reads_a_manifest() {
-        let file = format!(
-            r#"{{"mTimeNSec":1700000000000000000,"mode":420,"name":"EFI/BOOT/BOOTX64.EFI","sha256":"{}","size":5}}"#,
-            HELLO
-        );
-        let m = read_whole(&sequence(&[
-            concat!(
-                r#"{"features":["device","gid","hardlink","mode","mtime","sha256","size","symlink","uid"],"#,
-                r#""mTimeNSec":7,"mediaType":"application/vnd.uapi.16.manifest","mode":509}"#
-            ),
-            r#"{"mode":493,"name":"EFI","type":"dir","uid":0,"gid":0}"#,
-            r#"{"name":"EFI/BOOT","type":"dir"}"#,
-            &file,
-            r#"{"name":"empty","size":0}"#,
-            r#"{"contents":[{"literal":"aGVsbG8="}],"name":"literal.txt","mode":420}"#,
-            r#"{"contents":[{"literal":"aGVsbG8="}],"name":"link","type":"lnk"}"#,
+    fn the_reader_as_an_iterator() {
+        let bytes = sequence(&[
+            ROOT,
+            " ",
+            r#"{"name":"a","size":0}"#,
+            "\n\n",
+            r#"{"mediaType":"application/x-other"}"#,
+            r#"{"name":"b","type":"dir"}"#,
             SIGNATURE,
-            r#"{"mediaType":"application/x-unknown","whatever":1}"#,
-            TRAILER,
-        ]))
-        .unwrap();
-        assert_eq!(
-            (m.root.inode.mtime_nsec(), m.root.inode.mode().map(crate::Mode::bits)),
-            (Some(7), Some(0o775))
-        );
-        let names: Vec<&str> = m.objects.iter().map(|object| object.name().as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "EFI",
-                "EFI/BOOT",
-                "EFI/BOOT/BOOTX64.EFI",
-                "empty",
-                "literal.txt",
-                "link"
-            ]
-        );
-        assert_eq!(m.objects[2].sha256(), Some(Sha256::digest(b"hello")));
-        assert_eq!(m.objects[3].sha256(), Some(Sha256::EMPTY));
-        assert_eq!(m.objects[4].size(), Some(5));
-        assert_eq!(m.objects[5].inode_type(), InodeType::Symlink);
-        assert_eq!(m.signatures.len(), 1);
-        assert_eq!(m.signatures[0].mechanism, "pkcs7");
-        assert_eq!(m.signatures[0].data.as_deref(), Some(&[0u8, 0, 0][..]));
-        // The least a manifest is.
-        let least = read_whole(&sequence(&[ROOT, TRAILER])).unwrap();
-        assert_eq!((least.root, least.objects.len()), (unordered_root(), 0));
-    }
-
-    #[test]
-    fn tree_order() {
-        let dir = |name: &str| format!(r#"{{"name":"{}","type":"dir"}}"#, name);
-        let file = |name: &str| format!(r#"{{"name":"{}","size":0}}"#, name);
-        let read_names = |records: &[String]| {
-            let records: Vec<&str> = records.iter().map(String::as_str).collect();
-            read(&manifest(&records))
-        };
-        let good = [dir("a"), dir("a/b"), file("a/b/c"), file("a/d"), file("e")];
-        assert_eq!(read_names(&good).unwrap().0.len(), 5);
-        for (records, record) in [
-            (vec![file("a/x")], 1),
-            (vec![dir("a"), file("b"), file("a/x")], 3),
-            (vec![file("a"), file("a/x")], 2),
-        ] {
-            let records: Vec<&str> = records.iter().map(String::as_str).collect();
-            assert_eq!(
-                problem(&manifest(&records)),
-                (Problem::Misplaced, Some(record)),
-                "{:?}",
-                records
-            );
-        }
-    }
-
-    #[test]
-    fn repeated_names() {
-        // A name right after itself, or right after the entries of the
-        // directory it names, is found in any order.
-        for records in [
-            &[r#"{"name":"a"}"#, r#"{"name":"a"}"#][..],
-            &[
-                r#"{"name":"d","type":"dir"}"#,
-                r#"{"name":"d/x"}"#,
-                r#"{"name":"d","type":"dir"}"#,
-            ],
-        ] {
-            assert_eq!(problem(&manifest(records)).0, Problem::DuplicateName, "{:?}", records);
-        }
-        // A name that comes again later is only found if the manifest
-        // declares an order.
-        let later = manifest(&[r#"{"name":"a"}"#, r#"{"name":"b"}"#, r#"{"name":"a"}"#]);
-        assert_eq!(read(&later).unwrap().0, ["a", "b", "a"]);
-        let declared = sequence(&[
-            r#"{"mediaType":"application/vnd.uapi.16.manifest","order":"codepoint"}"#,
-            r#"{"name":"a"}"#,
-            r#"{"name":"b"}"#,
-            r#"{"name":"a"}"#,
             TRAILER,
         ]);
-        assert_eq!(problem(&declared), (Problem::OutOfOrder, Some(3)));
-        // Names that differ by case, by a byte or by a prefix are not the
-        // same.
-        let m = read_whole(&manifest(&[r#"{"name":"A"}"#, r#"{"name":"a"}"#, r#"{"name":"a."}"#])).unwrap();
-        assert_eq!(m.objects.len(), 3);
+        let mut reader = Reader::open_with_tee(&bytes[..], Vec::new());
+        // Nothing is read before the first call, which returns the root.
+        assert_eq!(reader.root(), None);
+        assert!(reader.tee_mut().is_empty());
+        assert!(matches!(reader.next(), Some(Ok(Object::Root(root))) if *root == unordered_root()));
+        assert_eq!(reader.root(), Some(&unordered_root()));
+        assert_eq!(reader.record_number(), 0);
+        assert_eq!(*reader.tee_mut(), sequence(&[ROOT]));
+        // Records of whitespace do not count, objects that are passed over
+        // do.
+        assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.name() == "a"));
+        assert_eq!(reader.record_number(), 1);
+        assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.name() == "b"));
+        assert_eq!(reader.record_number(), 3);
+        assert!(matches!(reader.next(), Some(Ok(Object::Signature(signature))) if signature.mechanism == "pkcs7"));
+        assert_eq!(reader.record_number(), 4);
+        assert!(reader.next().is_none());
+        assert!(reader.next().is_none());
+        assert_eq!(reader.record_number(), 4);
+        // The input is read to its end once None was returned.
+        assert!(reader.get_ref().is_empty());
+        // What is signed ends in front of the first signature object.
+        let signed = sequence(&[
+            ROOT,
+            " ",
+            r#"{"name":"a","size":0}"#,
+            "\n\n",
+            r#"{"mediaType":"application/x-other"}"#,
+            r#"{"name":"b","type":"dir"}"#,
+        ]);
+        let (_, teed) = reader.into_parts();
+        assert_eq!(teed, signed);
+        assert_eq!(
+            &bytes[signed.len()..][..1 + SIGNATURE.len()],
+            [&[RECORD_SEPARATOR][..], SIGNATURE.as_bytes()].concat()
+        );
+        // After an error there is nothing more.
+        let bytes = manifest(&[r#"{"name":"a"}"#, r#"{"name":"b","size":"x"}"#, r#"{"name":"c"}"#]);
+        let mut reader = with_root(&bytes[..]).unwrap();
+        assert!(matches!(reader.next(), Some(Ok(_))));
+        let e = reader.next().unwrap().unwrap_err();
+        assert_eq!((e.record_number(), e.name()), (Some(2), Some("b")));
+        assert!(reader.next().is_none());
+        assert!(reader.next().is_none());
+    }
+
+    /// Hands out the bytes of a manifest a few at a time, and says now
+    /// and then that a signal interrupted the read.
+    #[derive(Debug)]
+    struct Trickle<'a> {
+        bytes: &'a [u8],
+        step: usize,
+        calls: usize,
+    }
+
+    impl Read for Trickle<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.calls += 1;
+            if self.calls % 3 == 0 {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let n = self.step.min(buf.len()).min(self.bytes.len());
+            buf[..n].copy_from_slice(&self.bytes[..n]);
+            self.bytes = &self.bytes[n..];
+            Ok(n)
+        }
     }
 
     #[test]
-    fn the_declared_order() {
-        // A consumer that relies on the order checks that the manifest
-        // declares it. File objects that are in it are not enough, and a
-        // root that declares none has none, unlike a new one.
-        let sorted = manifest(&[r#"{"name":"a"}"#, r#"{"name":"b"}"#]);
-        let root = read_whole(&sorted).unwrap().root;
-        assert_eq!(root.order(), None);
-        assert_eq!(RootObject::default().order(), Some(Order::CodePoint));
-        // An order the specification does not have, or null, declares none.
-        for order in [r#""later""#, r#""CodePoint""#, "null"] {
-            let root = format!(
-                r#"{{"mediaType":"application/vnd.uapi.16.manifest","order":{}}}"#,
-                order
-            );
-            let bytes = sequence(&[&root, TRAILER]);
-            assert_eq!(read_whole(&bytes).unwrap().root.order(), None, "{}", order);
+    fn input_in_pieces() {
+        let long = format!(r#"{{"name":"long","size":0,"pad":"{}"}}"#, "p".repeat(3 * READ_SIZE));
+        let bytes = manifest(&[r#"{"name":"a","size":0}"#, &long, r#"{"name":"é","type":"dir"}"#]);
+        let whole = read_whole(&bytes).unwrap();
+        assert_eq!(whole.objects.len(), 3);
+        assert_eq!(whole.objects[2].name(), Name::new("\u{e9}").unwrap());
+        // The pieces end anywhere: inside a record, inside a character,
+        // right in front of a separator.
+        for step in PIECES {
+            let trickle = Trickle {
+                bytes: &bytes,
+                step,
+                calls: 0,
+            };
+            assert_eq!(read_whole_from(trickle).unwrap(), whole, "{} at a time", step);
         }
-        let declared = sequence(&[
-            r#"{"mediaType":"application/vnd.uapi.16.manifest","order":"codepoint"}"#,
-            r#"{"name":"a"}"#,
+        // A NUL byte spoils the record it is in and none before it, and
+        // where the signed part ends does not depend on the pieces.
+        let mut bytes = sequence(&[ROOT, r#"{"name":"a"}"#, &long, r#"{"name":"b"}"#, SIGNATURE, SIGNATURE]);
+        let signed = bytes.len() - 2 * (SIGNATURE.len() + 2);
+        bytes.push(RECORD_SEPARATOR);
+        bytes.extend(b"{\"mediaType\":\"application/x-other\0\"}\n");
+        bytes.extend(sequence(&[TRAILER]));
+        for step in [1, 7, READ_SIZE, 5 * READ_SIZE] {
+            let trickle = Trickle {
+                bytes: &bytes,
+                step,
+                calls: 0,
+            };
+            let mut reader = Reader::open_with_tee(trickle, Vec::new());
+            assert!(matches!(reader.next(), Some(Ok(Object::Root(_)))));
+            for name in ["a", "long", "b"] {
+                assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.name() == name));
+            }
+            for _ in 0..2 {
+                assert!(matches!(reader.next(), Some(Ok(Object::Signature(_)))));
+                assert_eq!(*reader.tee_mut(), bytes[..signed], "{} at a time", step);
+            }
+            let e = reader.next().unwrap().unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::NulByte));
+            assert_eq!(e.record_number(), Some(6));
+            assert!(reader.next().is_none());
+        }
+    }
+
+    /// Fails every read.
+    #[derive(Debug)]
+    struct FaultyInput;
+
+    impl Read for FaultyInput {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        }
+    }
+
+    #[test]
+    fn a_read_that_fails() {
+        let mut reader = Reader::open(FaultyInput);
+        let e = reader.next().unwrap().unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Io);
+        assert_eq!(e.io_error().and_then(io::Error::raw_os_error), Some(libc::EIO));
+        assert!(reader.next().is_none());
+        // Later on too. A record ends where the next one starts, so the
+        // first one is read whole when the second one begins.
+        let bytes = sequence(&[ROOT, r#"{"name":"a"}"#]);
+        let mut reader = with_root(bytes.chain(FaultyInput)).unwrap();
+        let e = reader.next().unwrap().unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Io);
+        assert!(reader.next().is_none());
+    }
+
+    /// Hands out the bytes of a manifest `step` at a time. With `blocking`
+    /// it says before every piece that it has nothing yet, as a pipe that
+    /// does not block does while its writer is slow.
+    #[derive(Debug)]
+    struct Hiccups<'a> {
+        bytes: &'a [u8],
+        step: usize,
+        blocking: bool,
+        /// Whether it said so before the next piece.
+        said: bool,
+    }
+
+    impl Read for Hiccups<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.blocking && !self.said {
+                self.said = true;
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            self.said = false;
+            let n = self.step.min(buf.len()).min(self.bytes.len());
+            buf[..n].copy_from_slice(&self.bytes[..n]);
+            self.bytes = &self.bytes[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn reading_on_after_would_block() {
+        let long = format!(r#"{{"name":"long","size":0,"pad":"{}"}}"#, "p".repeat(3 * READ_SIZE));
+        let bytes = sequence(&[
+            ROOT,
+            r#"{"name":"a","size":0}"#,
+            &long,
+            r#"{"name":"é","type":"dir"}"#,
+            SIGNATURE,
             TRAILER,
         ]);
-        let root = read_whole(&declared).unwrap().root;
-        assert_eq!(root.order(), Some(Order::CodePoint));
-    }
-
-    #[test]
-    fn features() {
-        let with = |root: &str, records: &[&str]| sequence(&[&[root][..], records, &[TRAILER]].concat());
-        // A field of a feature the manifest does not record, on any file
-        // object, the root's too.
-        assert_eq!(
-            problem(&manifest(&[r#"{"name":"a","mTimeNSec":5}"#])),
-            (Problem::UnlistedFeature, Some(1))
-        );
-        let root = r#"{"mediaType":"application/vnd.uapi.16.manifest","features":["size"]}"#;
-        assert_eq!(
-            problem(&with(root, &[r#"{"name":"a","mode":420}"#])),
-            (Problem::UnlistedFeature, Some(1))
-        );
-        let e = read_whole(&with(
-            r#"{"mediaType":"application/vnd.uapi.16.manifest","uid":0,"features":[]}"#,
-            &[],
-        ))
-        .unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::UnlistedFeature));
-        // The error names the field and the record.
-        assert_eq!((e.record_number(), e.field()), (Some(0), Some(Field::Uid)));
-        let e = read(&manifest(&[r#"{"name":"a","mTimeNSec":5}"#])).unwrap_err();
-        assert_eq!(
-            (e.record_number(), e.name(), e.field()),
-            (Some(1), Some("a"), Some(Field::MTimeNSec))
-        );
-        // The fields of the file system and of partitions belong to
-        // features too.
-        for (root, records, field) in [
-            (
-                r#"{"mediaType":"application/vnd.uapi.16.manifest","readOnly":true}"#,
-                &[][..],
-                Field::ReadOnly,
-            ),
-            (
-                r#"{"mediaType":"application/vnd.uapi.16.manifest","fsLabel":"ESP"}"#,
-                &[],
-                Field::FsLabel,
-            ),
-            (
-                r#"{"mediaType":"application/vnd.uapi.16.manifest","fsUUID":"11111111-2222-3333-4444-555555555555"}"#,
-                &[],
-                Field::FsUuid,
-            ),
-            (
-                r#"{"mediaType":"application/vnd.uapi.16.manifest","fatSerial":"1234-ABCD"}"#,
-                &[],
-                Field::FatSerial,
-            ),
-            (
-                r#"{"mediaType":"application/vnd.uapi.16.manifest","gptDiskUuid":"11111111-2222-3333-4444-555555555555"}"#,
-                &[],
-                Field::GptDiskUuid,
-            ),
-            (ROOT, &[r#"{"name":"a","readOnly":false}"#], Field::ReadOnly),
-            (ROOT, &[r#"{"name":"a","gptLabel":"l"}"#], Field::GptLabel),
-            (ROOT, &[r#"{"name":"a","gptFlags":0}"#], Field::GptFlags),
-            (ROOT, &[r#"{"name":"a","gptFlagNoAuto":false}"#], Field::GptFlagNoAuto),
-        ] {
-            let e = read(&with(root, records)).unwrap_err();
-            assert_eq!(
-                (e.kind(), e.field()),
-                (ErrorKind::Manifest(Problem::UnlistedFeature), Some(field)),
-                "{} {:?}",
-                root,
-                records
-            );
+        let whole = read_whole(&bytes).unwrap();
+        // The number of the record of every object, and how much of the
+        // signed part its tee had after it, as a reader says that never sees
+        // a WouldBlock.
+        let mut unblocked = Vec::new();
+        let mut reader = Reader::open_with_tee(&bytes[..], Vec::new());
+        while let Some(object) = reader.next() {
+            object.unwrap();
+            unblocked.push((reader.record_number(), reader.tee_mut().len()));
         }
-        // A size of 0 that the hash of no data follows from names the size,
-        // not the hash it gives.
-        let sized = with(
-            r#"{"mediaType":"application/vnd.uapi.16.manifest","features":["sha256"]}"#,
-            &[r#"{"name":"a","size":0}"#],
-        );
-        assert_eq!(read(&sized).unwrap_err().field(), Some(Field::Size));
-        // A symbolic link without its target in a manifest that records
-        // them.
-        assert_eq!(
-            problem(&manifest(&[r#"{"name":"l","type":"lnk"}"#])),
-            (Problem::NoTarget, Some(1))
-        );
-        let quiet = r#"{"mediaType":"application/vnd.uapi.16.manifest","features":["size"]}"#;
-        assert!(read(&with(quiet, &[r#"{"name":"l","type":"lnk"}"#])).is_ok());
-        // What the features say about the fields an object does not have.
-        let root = concat!(
-            r#"{"mediaType":"application/vnd.uapi.16.manifest","#,
-            r#""features":["flag-hidden","flag-no-cow","gpt-flags","gpt-label","read-only","user-xattr"]}"#
-        );
-        let read_only = format!(
-            r#"{{"name":"b","readOnly":true,"gptFlags":{}}}"#,
-            crate::GptPartition::FLAG_READ_ONLY
-        );
-        let bytes = with(
-            root,
-            &[
-                r#"{"name":"a","flagHidden":true,"gptLabel":"l"}"#,
-                &read_only,
-                r#"{"name":"c"}"#,
-                r#"{"name":"l","type":"lnk"}"#,
-            ],
-        );
-        let root = read_whole(&bytes).unwrap().root;
-        assert_eq!(
-            root.features(),
-            Features::FLAG_HIDDEN
-                | Features::FLAG_NO_COW
-                | Features::GPT_FLAGS
-                | Features::GPT_LABEL
-                | Features::READ_ONLY
-                | Features::USER_XATTR
-        );
-        // The root has the inode flags. It has no DOS attributes at all.
-        assert_eq!(root.inode.flags().get(InodeFlags::NO_COW), Some(false));
-        assert_eq!(root.inode.read_only(), Some(false));
-        assert_eq!(root.inode.user_xattr_map().map(BTreeMap::len), Some(0));
-        let m = read_whole(&bytes).unwrap();
-        let a = &m.objects[0];
-        assert_eq!(a.dos_flags().get(DosFlags::HIDDEN), Some(true));
-        assert_eq!(a.dos_flags().get(DosFlags::SYSTEM), None);
-        assert_eq!(a.inode().flags().get(InodeFlags::NO_COW), Some(false));
-        assert_eq!(a.inode().read_only(), Some(false));
-        assert_eq!(a.inode().user_xattr_map().map(BTreeMap::len), Some(0));
-        assert_eq!(m.objects[1].inode().read_only(), Some(true));
-        // A missing gptFlags is 0 where the manifest records it, which a
-        // reader fills in, for a regular file without any gpt field as well.
-        assert_eq!(a.gpt().map(|gpt| gpt.flags), Some(Some(0)));
-        assert!(a.filled_in().contains(Field::GptFlags));
-        assert_eq!(m.objects[2].gpt().map(|gpt| gpt.flags), Some(Some(0)));
-        // A symbolic link has no flags.
-        let link = &m.objects[3];
-        assert_eq!(
-            (link.dos_flags(), link.inode().flags()),
-            (FlagStates::default(), FlagStates::default())
-        );
-        // Without the features nothing is known about them.
-        let m = read_whole(&manifest(&[r#"{"name":"a"}"#])).unwrap();
-        let a = &m.objects[0];
-        assert_eq!(
-            (a.dos_flags(), a.inode().flags()),
-            (FlagStates::default(), FlagStates::default())
-        );
-        assert_eq!((a.inode().user_xattr_map(), a.inode().read_only()), (None, None));
-        assert_eq!(m.root, unordered_root());
-    }
-
-    #[test]
-    fn records() {
-        let files = [r#"{"name":"a","size":0}"#, r#"{"name":"b","type":"dir"}"#];
-        let plain = manifest(&files);
-        assert_eq!(read(&plain).unwrap(), (vec!["a".to_string(), "b".to_string()], 0));
-        // Records of nothing but whitespace are passed over, up to the
-        // trailer. A newline at the end of a record is not needed.
-        let mut spaced = vec![RECORD_SEPARATOR, RECORD_SEPARATOR, b' ', RECORD_SEPARATOR, b'\n', b'\t'];
-        spaced.extend(sequence(&[ROOT]));
-        spaced.extend([RECORD_SEPARATOR, b'\r', b'\n', RECORD_SEPARATOR, b'\t']);
-        spaced.extend(sequence(&files));
-        spaced.extend([RECORD_SEPARATOR, b' ', RECORD_SEPARATOR]);
-        spaced.push(RECORD_SEPARATOR);
-        spaced.extend(TRAILER.as_bytes());
-        assert_eq!(read(&spaced).unwrap(), read(&plain).unwrap());
-        // Behind the trailer object there is the newline that ends its
-        // record, and nothing else: no empty record and no whitespace.
-        for behind in [&b" "[..], b"\r", b" \r\n", b"\t\n"] {
-            let mut bytes = sequence(&[ROOT, TRAILER]);
-            bytes.pop();
-            bytes.extend(behind);
-            assert!(read(&bytes).is_ok(), "{:?}", behind);
-        }
-        for behind in [
-            &[RECORD_SEPARATOR][..],
-            &[RECORD_SEPARATOR, b'\n'],
-            &[RECORD_SEPARATOR, RECORD_SEPARATOR],
-            b"\n",
-            b" ",
-            b"\r\n",
-            b"\t",
-        ] {
-            let mut bytes = sequence(&[ROOT, TRAILER]);
-            bytes.extend(behind);
-            assert_eq!(problem(&bytes), (Problem::DataAfterTrailer, Some(2)), "{:?}", behind);
-        }
-        let crlf: Vec<u8> = String::from_utf8(plain.clone())
-            .unwrap()
-            .replace('\n', "\r\n")
-            .into_bytes();
-        assert_eq!(read(&crlf).unwrap(), read(&plain).unwrap());
-        // Whitespace is JSON's, as systemd has it: whitespace beyond ASCII
-        // is not nothing, and neither is a form feed or a vertical tab, on
-        // its own or next to whitespace.
-        for odd in ["\u{2028}", "\u{a0}", "\u{b}", "\u{c}", " \u{c}\n"] {
-            let mut bytes = sequence(&[ROOT]);
-            bytes.push(RECORD_SEPARATOR);
-            bytes.extend(odd.as_bytes());
-            bytes.extend(sequence(&[TRAILER]));
-            assert_eq!(problem(&bytes), (Problem::NotJson, Some(1)), "{:?}", odd);
-        }
-    }
-
-    #[test]
-    fn what_is_no_sequence_of_records() {
-        assert_eq!(problem(b""), (Problem::NoObjects, None));
-        assert_eq!(
-            problem(&[RECORD_SEPARATOR, b'\n', RECORD_SEPARATOR]),
-            (Problem::NoObjects, None)
-        );
-        // Every record starts with a record separator.
-        assert_eq!(problem(ROOT.as_bytes()), (Problem::NoRecordSeparator, Some(0)));
-        assert_eq!(problem(b"garbage"), (Problem::NoRecordSeparator, Some(0)));
-        let mut bom = b"\xef\xbb\xbf".to_vec();
-        bom.extend(manifest(&[]));
-        let e = read(&bom).unwrap_err();
-        assert_eq!(
-            e.to_string(),
-            "manifest record does not start with a record separator but with byte 0xef"
-        );
-        // What comes after a record belongs to it up to the next separator.
-        let mut junk = sequence(&[ROOT]);
-        junk.extend(b"junk");
-        junk.extend(sequence(&[TRAILER]));
-        assert_eq!(problem(&junk), (Problem::NotJson, Some(0)));
-        let mut junk = manifest(&[]);
-        junk.extend(b"junk");
-        assert_eq!(problem(&junk), (Problem::NotJson, Some(1)));
-        // A NUL byte and bytes that are not UTF-8. Behind the trailer they
-        // are data behind the trailer like any other.
-        for (bad, expected) in [(&b"\0"[..], Problem::ContainsNulByte), (&b"\xff"[..], Problem::NotUtf8)] {
-            let mut bytes = sequence(&[ROOT]);
-            bytes.push(RECORD_SEPARATOR);
-            bytes.extend(br#"{"name":"a"#);
-            bytes.extend(bad);
-            bytes.extend(br#""}"#);
-            bytes.extend(sequence(&[TRAILER]));
-            assert_eq!(problem(&bytes), (expected, Some(1)));
-            let mut bytes = manifest(&[]);
-            bytes.push(RECORD_SEPARATOR);
-            bytes.extend(bad);
-            assert_eq!(problem(&bytes), (Problem::DataAfterTrailer, Some(2)));
-        }
-        let mut bytes = sequence(&[ROOT]);
-        bytes.extend([RECORD_SEPARATOR, b' ', 0, b' ']);
-        bytes.extend(sequence(&[TRAILER]));
-        assert_eq!(problem(&bytes), (Problem::ContainsNulByte, Some(1)));
-    }
-
-    #[test]
-    fn the_largest_record() {
-        // A record is its bytes from its separator up to the next one, the
-        // newline at its end included.
-        let record = |len: usize| {
-            let frame = "\x1e{\"name\":\"x\",\"size\":0,\"pad\":\"\"}\n";
-            let pad = "p".repeat(len - frame.len());
-            format!(r#"{{"name":"x","size":0,"pad":"{}"}}"#, pad)
-        };
-        let fits = record(MAX_RECORD_SIZE);
-        assert_eq!(sequence(&[&fits]).len(), MAX_RECORD_SIZE);
-        assert_eq!(read(&manifest(&[&fits])).unwrap().0, ["x"]);
-        let too_large = record(MAX_RECORD_SIZE + 1);
-        let bytes = manifest(&[&too_large]);
-        assert_eq!(problem(&bytes), (Problem::RecordTooLarge, Some(1)));
-        assert_eq!(
-            read(&bytes).unwrap_err().to_string(),
-            format!("manifest record exceeds {} bytes", MAX_RECORD_SIZE)
-        );
-        // A record that is too large is that before it is anything else,
-        // and before its end was seen.
-        let mut bytes = sequence(&[ROOT]);
-        bytes.push(RECORD_SEPARATOR);
-        bytes.resize(bytes.len() + MAX_RECORD_SIZE, 0);
-        bytes.extend(sequence(&[TRAILER]));
-        assert_eq!(problem(&bytes), (Problem::RecordTooLarge, Some(1)));
-        let mut bytes = sequence(&[ROOT]);
-        bytes.push(RECORD_SEPARATOR);
-        bytes.resize(bytes.len() + MAX_RECORD_SIZE + 2 * READ_SIZE, b'x');
-        assert_eq!(problem(&bytes), (Problem::RecordTooLarge, Some(1)));
-    }
-
-    #[test]
-    fn the_order_of_the_objects() {
-        let file = r#"{"name":"x"}"#;
-        let other = r#"{"mediaType":"application/x-other","name":5,"contents":7}"#;
-        assert_eq!(problem(&sequence(&[ROOT])), (Problem::NoTrailer, None));
-        assert_eq!(problem(&sequence(&[ROOT, file])), (Problem::NoTrailer, None));
-        for behind in [file, "{", TRAILER, other, "5"] {
-            assert_eq!(
-                problem(&sequence(&[ROOT, TRAILER, behind])),
-                (Problem::DataAfterTrailer, Some(2)),
-                "{}",
-                behind
-            );
-        }
-        // Signature objects come after the file objects. An object of an
-        // unknown media type can be anywhere and is passed over.
-        let read_all = |records: &[&str]| read(&sequence(records));
-        assert_eq!(read_all(&[ROOT, SIGNATURE, TRAILER]).unwrap(), (vec![], 1));
-        assert_eq!(
-            read_all(&[ROOT, other, file, other, SIGNATURE, other, SIGNATURE, other, TRAILER]).unwrap(),
-            (vec!["x".to_string()], 2)
-        );
-        assert_eq!(
-            problem(&sequence(&[ROOT, SIGNATURE, file, TRAILER])),
-            (Problem::FileAfterSignature, Some(2))
-        );
-        // That it is a file object after a signature comes before what is
-        // wrong with it. That it is no object comes before both.
-        assert_eq!(
-            problem(&sequence(&[ROOT, SIGNATURE, r#"{"name":"/x","size":"y"}"#, TRAILER])),
-            (Problem::FileAfterSignature, Some(2))
-        );
-        assert_eq!(
-            problem(&sequence(&[ROOT, SIGNATURE, r#"{"name":"x","mediaType":5}"#, TRAILER])),
-            (Problem::InvalidMediaType, Some(2))
-        );
-        // The first object is the root file object, and says so with its
-        // media type.
-        for first in [file, TRAILER, SIGNATURE, other, r#"{"type":"dir"}"#] {
-            let e = read(&sequence(&[first, TRAILER])).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Manifest(Problem::InvalidMediaType), "{}", first);
-            assert_eq!(e.record_number(), Some(0));
-            assert_eq!(
-                e.to_string(),
-                "the first object of the manifest is not of the manifest media type"
-            );
-        }
-    }
-
-    /// What [`decode`] returns: the manifest, the number of the record of
-    /// every object after the root file object, and what the tap got of
-    /// the signed part.
-    type Decoded = (Whole, Vec<u64>, Vec<u8>);
-
-    /// A tap that keeps every piece it is given, and holds each to what a
-    /// piece is: not empty, and no larger than a record.
-    #[derive(Debug, Default)]
-    struct Pieces(Vec<Vec<u8>>);
-
-    impl Write for Pieces {
-        fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
-            assert!(!piece.is_empty() && piece.len() <= MAX_RECORD_SIZE, "{}", piece.len());
-            self.0.push(piece.to_vec());
-            Ok(piece.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// Reads the manifest `bytes` to its end with a decoder that is fed
-    /// `size` bytes at a time.
-    fn decode(bytes: &[u8], size: usize) -> Result<Decoded, Error> {
-        let mut pieces = bytes.chunks(size);
-        let mut piece: &[u8] = &[];
-        let mut decoder = Decoder::new();
-        let mut tap = Pieces::default();
-        let mut whole = None;
-        let mut numbers = Vec::new();
-        loop {
-            match decoder.process(&mut tap)? {
-                Step::Input => {
-                    if piece.is_empty() {
-                        let Some(next) = pieces.next() else {
-                            decoder.end_feed();
-                            continue;
-                        };
-                        piece = next;
+        let would_block = |e: &Error| e.io_error().map(io::Error::kind) == Some(io::ErrorKind::WouldBlock);
+        for step in [1, 7, 4096, READ_SIZE + 1] {
+            // The input has nothing every other time it is read, from its
+            // first byte on and in the middle of records as well.
+            let hiccups = Hiccups {
+                bytes: &bytes,
+                step,
+                blocking: true,
+                said: false,
+            };
+            let mut reader = Reader::open_with_tee(hiccups, Vec::new());
+            let mut read = Whole {
+                root: RootObject::default(),
+                objects: Vec::new(),
+                signatures: Vec::new(),
+            };
+            let mut blocked = 0;
+            let mut numbers = Vec::new();
+            // What the reader said after the last object, and the number of
+            // the record it reads next. The tee gets no piece twice, and none
+            // of a record that is not read whole.
+            let mut last = (reader.record_number(), reader.tee_mut().len());
+            let mut next = 0;
+            while let Some(object) = reader.next() {
+                let now = (reader.record_number(), reader.tee_mut().len());
+                match object {
+                    Ok(Object::Root(root)) => read.root = *root,
+                    Ok(Object::File(object)) => read.objects.push(*object),
+                    Ok(Object::Signature(signature)) => read.signatures.push(signature),
+                    // The error is about the record being read, and the
+                    // reader says what it said before it.
+                    Err(e) if would_block(&e) => {
+                        assert_eq!(e.record_number(), Some(next), "{} at a time", step);
+                        assert_eq!(now, last, "{} at a time", step);
+                        blocked += 1;
+                        continue;
                     }
-                    // A decoder that asks for input takes some of it.
-                    let taken = decoder.feed(piece);
-                    assert_ne!(taken, 0, "{} at a time", size);
-                    piece = &piece[taken..];
+                    Err(e) => panic!("{} at a time: {}", step, e),
                 }
-                Step::Root(root) => {
-                    assert!(whole.is_none(), "a second root file object");
-                    whole = Some(Whole {
-                        root: *root,
-                        objects: Vec::new(),
-                        signatures: Vec::new(),
-                    });
-                }
-                Step::Object(object) => {
-                    let whole = whole.as_mut().expect("an object before the root file object");
-                    match object {
-                        Object::File(object) => whole.objects.push(*object),
-                        Object::Signature(signature) => whole.signatures.push(signature),
-                        Object::Root(_) => panic!("the root file object as an object"),
+                numbers.push(now);
+                last = now;
+                next = now.0 + 1;
+            }
+            assert_eq!(read, whole, "{} at a time", step);
+            assert_eq!(numbers, unblocked, "{} at a time", step);
+            assert!(blocked > 0, "{} at a time", step);
+            assert!(reader.next().is_none());
+            let signed = bytes.len() - sequence(&[SIGNATURE, TRAILER]).len();
+            assert_eq!(reader.into_parts().1, bytes[..signed], "{} at a time", step);
+        }
+    }
+
+    /// Feeds `reader` the bytes `bytes`, `size` at a time, and reads what it
+    /// was fed after each piece, up to where it needs more. Returns what it
+    /// read, until the reader returned None or an error other than
+    /// WouldBlock, which ends the reading.
+    fn feed_in_pieces<T: Write>(
+        reader: &mut Reader<Fed, T>,
+        bytes: &[u8],
+        size: usize,
+    ) -> (Vec<Object>, Option<Error>) {
+        let would_block = |e: &Error| e.io_error().map(io::Error::kind) == Some(io::ErrorKind::WouldBlock);
+        let mut objects = Vec::new();
+        for mut piece in bytes.chunks(size) {
+            while !piece.is_empty() {
+                let taken = reader.feed(piece).unwrap();
+                // A piece goes up to the end of a record at most.
+                assert!(taken <= piece.len());
+                piece = &piece[taken..];
+                loop {
+                    match reader.next() {
+                        Some(Ok(object)) => objects.push(object),
+                        Some(Err(e)) if would_block(&e) => break,
+                        Some(Err(e)) => return (objects, Some(e)),
+                        None => return (objects, None),
                     }
-                    numbers.push(decoder.record_number());
                 }
-                Step::End => {
-                    let whole = whole.expect("the end before the root file object");
-                    return Ok((whole, numbers, tap.0.concat()));
+                // Now that the reader needs more, it takes some again, also
+                // where what it took ended a record.
+                if !piece.is_empty() {
+                    assert_ne!(reader.feed(&piece[..1]).unwrap(), 0, "{} at a time", size);
+                    piece = &piece[1..];
                 }
             }
         }
+        reader.feed_end();
+        for object in reader.by_ref() {
+            match object {
+                Ok(object) => objects.push(object),
+                Err(e) => return (objects, Some(e)),
+            }
+        }
+        (objects, None)
     }
 
-    /// What the tests compare of an error.
-    fn described(e: &Error) -> (ErrorKind, Option<u64>, Option<&str>, Option<Field>, String) {
-        (e.kind(), e.record_number(), e.name(), e.field(), e.to_string())
-    }
-
+    /// A reader that its caller feeds reads what it is fed as any reader
+    /// does, in pieces of any size, and hands the signed part to its tee.
+    /// It takes bytes up to the end of the record it reads, and none after
+    /// that until it needs more. It ends the manifest only after its input
+    /// ended, and takes nothing after that. A manifest whose input ends
+    /// inside a record is not complete, and nothing may follow its trailer.
     #[test]
-    fn decoding_in_pieces() {
+    fn fed_readers() {
+        assert_eq!(Reader::new().buffer_capacity(), 0);
+        assert_eq!(Reader::open(&b""[..]).buffer_capacity(), READ_SIZE);
         let long = format!(r#"{{"name":"long","size":0,"pad":"{}"}}"#, "p".repeat(3 * READ_SIZE));
         let signed = sequence(&[
             ROOT,
             " ",
             r#"{"name":"a","size":0}"#,
             &long,
-            "\n\n",
-            r#"{"mediaType":"application/x-other"}"#,
-            r#"{"name":"é","type":"dir"}"#,
+            r#"{"name":"b","type":"dir"}"#,
         ]);
-        let mut bytes = signed.clone();
-        bytes.extend(sequence(&[SIGNATURE, SIGNATURE, TRAILER]));
-        let (whole, numbers, tapped) = decode(&bytes, bytes.len()).unwrap();
-        assert_eq!(whole, read_whole(&bytes).unwrap());
-        assert_eq!((whole.objects.len(), whole.signatures.len()), (3, 2));
-        // Records of whitespace do not count, objects that are passed over
-        // do.
-        assert_eq!(numbers, [1, 2, 4, 5, 6]);
-        assert_eq!(tapped, signed);
-        let decoded = (whole, numbers, tapped);
-        for size in PIECES {
-            assert_eq!(decode(&bytes, size).unwrap(), decoded, "{} at a time", size);
-        }
-        // Behind the trailer object there may be whitespace up to the
-        // newline that ends its record.
-        for behind in [&b" "[..], b"\r", b" \r\n", b"\t\n"] {
-            let mut bytes = sequence(&[ROOT, r#"{"name":"a"}"#, TRAILER]);
-            bytes.pop();
-            bytes.extend(behind);
-            let whole = read_whole(&bytes).unwrap();
-            for size in PIECES {
-                assert_eq!(
-                    decode(&bytes, size).unwrap().0,
-                    whole,
-                    "{:?} {} at a time",
-                    behind,
-                    size
-                );
-            }
-        }
-    }
-
-    /// The signed part is all that comes before the record of the first
-    /// signature object, up to its record separator, or before the record
-    /// of the trailer object where there is none: records of whitespace,
-    /// also before the root file object, objects that are passed over, and
-    /// the whitespace around the text of a record. The tap gets all of it,
-    /// each byte once, in whatever pieces the manifest comes, and nothing
-    /// behind it. So its hash is the same in every case, and the same as
-    /// that of the bytes: what a UUID that is derived from it needs.
-    #[test]
-    fn the_signed_part_in_pieces() {
-        let long = format!(r#"{{"name":"long","size":0,"pad":"{}"}}"#, "p".repeat(3 * READ_SIZE));
-        let other = r#"{"mediaType":"application/x-other"}"#;
-        // An empty record and one of whitespace come first.
-        let mut signed = vec![RECORD_SEPARATOR, RECORD_SEPARATOR, b'\t'];
-        signed.extend(sequence(&[
-            ROOT,
-            " ",
-            "{\"name\":\"a\",\"size\":0} \r",
-            &long,
-            "\n\n",
-            other,
-            "{\"name\":\"\u{e9}\",\"type\":\"dir\"}",
-            " ",
-        ]));
-        let hash = Sha256::digest(&signed);
-        for behind in [&[SIGNATURE, " ", other, SIGNATURE, TRAILER][..], &[TRAILER]] {
-            let bytes = [&signed[..], &sequence(behind)].concat();
-            for size in PIECES.into_iter().chain([bytes.len()]) {
-                let (.., tapped) = decode(&bytes, size).unwrap();
-                assert_eq!(Sha256::digest(&tapped), hash, "{} at a time", size);
-                assert_eq!(tapped, signed, "{} at a time", size);
-            }
-        }
-        // A manifest that fails after its signed part had it handed over
-        // whole all the same, and nothing behind it.
-        let bytes = [&signed[..], &sequence(&[SIGNATURE, r#"{"name":"b"}"#])].concat();
-        let mut decoder = Decoder::new();
-        let mut tap = Pieces::default();
-        let mut taken = 0;
-        let e = loop {
-            match decoder.process(&mut tap) {
-                Ok(Step::Input) if taken == bytes.len() => decoder.end_feed(),
-                Ok(Step::Input) => taken += decoder.feed(&bytes[taken..]),
-                Ok(Step::End) => panic!("the manifest was taken"),
-                Ok(_) => {}
-                Err(e) => break e,
-            }
-        };
-        assert_eq!(e.kind(), ErrorKind::Manifest(Problem::FileAfterSignature));
-        assert_eq!(tap.0.concat(), signed);
-    }
-
-    /// Fails its write number `fail_at` with an error of the kind `kind`,
-    /// and takes the others.
-    #[derive(Debug)]
-    struct Failing {
-        writes: usize,
-        fail_at: usize,
-        kind: io::ErrorKind,
-    }
-
-    impl Write for Failing {
-        fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
-            self.writes += 1;
-            if self.writes == self.fail_at {
-                return Err(self.kind.into());
-            }
-            Ok(piece.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// A tap that fails fails the step that handed it over, with an error
-    /// of the kind Callback about the record it was given, and the decoder
-    /// takes nothing more: also where the tap would block, which does not
-    /// say that nothing was lost, as an input that would block does.
-    #[test]
-    fn a_tap_that_fails() {
-        // Each record is its separator and its bytes, two writes, the empty
-        // one's newline as well. The root takes the writes 1 and 2, the
-        // file object "a" 3 and 4, and the empty record and "b", which are
-        // record 2, 5 to 8. The trailer takes none.
-        let bytes = sequence(&[ROOT, r#"{"name":"a"}"#, "", r#"{"name":"b"}"#, TRAILER]);
-        for (fail_at, record) in [(1, 0), (2, 0), (4, 1), (5, 2), (8, 2)] {
-            for kind in [
-                io::ErrorKind::Other,
-                io::ErrorKind::WouldBlock,
-                io::ErrorKind::Interrupted,
-            ] {
-                let mut decoder = Decoder::new();
-                let mut tap = Failing {
-                    writes: 0,
-                    fail_at,
-                    kind,
-                };
-                let mut taken = 0;
-                let decoded = loop {
-                    match decoder.process(&mut tap) {
-                        Ok(Step::Input) if taken == bytes.len() => decoder.end_feed(),
-                        Ok(Step::Input) => taken += decoder.feed(&bytes[taken..]),
-                        Ok(Step::End) => break Ok(()),
-                        Ok(_) => {}
-                        Err(e) => break Err(e),
-                    }
-                };
-                // Interrupted is no failure of a write: write_all() makes
-                // it again, and by the contract of Write nothing was taken
-                // of it before. So the tap gets every piece once.
-                if kind == io::ErrorKind::Interrupted {
-                    assert!(decoded.is_ok(), "{}", fail_at);
-                    assert_eq!(tap.writes, 9, "{}", fail_at);
-                    continue;
-                }
-                let e = decoded.unwrap_err();
-                assert_eq!(e.kind(), ErrorKind::Callback, "{} {:?}", fail_at, kind);
-                assert_eq!(e.record_number(), Some(record), "{} {:?}", fail_at, kind);
-                let cause = e.io_error().unwrap();
-                assert_ne!(cause.kind(), io::ErrorKind::WouldBlock);
-                assert!(
-                    e.to_string().starts_with("handing over the signed part failed: "),
-                    "{}",
-                    e
-                );
-                assert_eq!(decoder.process(&mut tap).unwrap(), Step::End);
-            }
-        }
-    }
-
-    /// A record as large as a record can be, with the separator of the
-    /// next one right behind it, is taken in any pieces, and the decoder
-    /// holds no more than the record.
-    #[test]
-    fn the_largest_record_in_pieces() {
-        // The separator in front of the record and the newline at its end
-        // count.
-        let frame = "\x1e{\"name\":\"x\",\"size\":0,\"pad\":\"\"}\n";
-        let pad = "p".repeat(MAX_RECORD_SIZE - frame.len());
-        let largest = format!(r#"{{"name":"x","size":0,"pad":"{}"}}"#, pad);
-        assert_eq!(sequence(&[&largest]).len(), MAX_RECORD_SIZE);
-        let bytes = manifest(&[&largest]);
+        let bytes = [&signed[..], &sequence(&[SIGNATURE, TRAILER])].concat();
         let whole = read_whole(&bytes).unwrap();
         for size in PIECES.into_iter().chain([bytes.len()]) {
-            assert_eq!(decode(&bytes, size).unwrap().0, whole, "{} at a time", size);
-            let mut decoder = Decoder::new();
-            let mut taken = 0;
-            loop {
-                match decoder.process(&mut io::sink()).unwrap() {
-                    Step::Input if taken == bytes.len() => decoder.end_feed(),
-                    Step::Input => taken += decoder.feed(&bytes[taken..][..size.min(bytes.len() - taken)]),
-                    Step::Object(_) => assert_eq!(decoder.splitter.record.len(), MAX_RECORD_TEXT),
-                    Step::Root(_) => {}
-                    Step::End => break,
-                }
-                assert!(
-                    decoder.splitter.record.capacity() <= MAX_RECORD_TEXT,
-                    "{} at a time",
-                    size
-                );
+            let mut reader = Reader::new_with_tee(Vec::new());
+            let (objects, e) = feed_in_pieces(&mut reader, &bytes, size);
+            assert!(e.is_none(), "{} at a time: {:?}", size, e);
+            assert!(matches!(&objects[0], Object::Root(root) if **root == whole.root));
+            assert_eq!(objects.len(), 1 + whole.objects.len() + whole.signatures.len());
+            assert_eq!(*reader.tee_mut(), signed, "{} at a time", size);
+            // It takes nothing more.
+            let e = reader.feed(b"\x1e").unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::InvalidArgument);
+        }
+
+        // What it takes of a record ends with the record, and it takes none
+        // until it needs more.
+        let mut reader = Reader::new();
+        let root = sequence(&[ROOT]);
+        assert_eq!(reader.feed(&bytes).unwrap(), 1);
+        assert_eq!(reader.feed(&bytes[1..]).unwrap(), 0);
+        let e = reader.next().unwrap().unwrap_err();
+        assert_eq!(e.io_error().map(io::Error::kind), Some(io::ErrorKind::WouldBlock));
+        assert_eq!(reader.feed(&bytes[1..]).unwrap(), root.len());
+        assert!(matches!(reader.next(), Some(Ok(Object::Root(_)))));
+        // The end of the manifest comes once the input ended.
+        let mut reader = Reader::new();
+        let manifest = manifest(&[]);
+        let (objects, e) = feed_in_pieces(&mut reader, &manifest, manifest.len());
+        assert!(e.is_none() && objects.len() == 1);
+
+        // An input that ends inside a record, one that ends before the
+        // trailer, which the reader finds once the input ended, and one with
+        // more behind the trailer, which it finds while it is fed.
+        for (bytes, problem, ended) in [
+            (&bytes[..bytes.len() - 3], ManifestProblem::NotJson, true),
+            (&bytes[..signed.len()], ManifestProblem::NoTrailer, true),
+            (
+                &[&bytes[..], &b"\x1e"[..]].concat()[..],
+                ManifestProblem::DataAfterTrailer,
+                false,
+            ),
+        ] {
+            let mut reader = Reader::new();
+            let (_, e) = feed_in_pieces(&mut reader, bytes, 7);
+            assert_eq!(e.unwrap().kind(), ErrorKind::Manifest(problem));
+            assert!(reader.next().is_none());
+            // It takes nothing more, for the end of its input or else for
+            // the error.
+            let e = reader.feed(b"x").unwrap_err();
+            if ended {
+                assert_eq!(e.kind(), ErrorKind::InvalidArgument);
+            } else {
+                assert_eq!(e.io_error().and_then(io::Error::raw_os_error), Some(libc::ESTALE));
             }
         }
     }
 
+    /// A tee that fails ends the reader where it failed: at the root, at a
+    /// file object or at the last record of the signed part. The reader
+    /// returns its error, and then nothing more, also where the tee would
+    /// block: that is not the reader's input, which lost nothing. So no
+    /// caller takes the end of the reader for the end of the manifest.
     #[test]
-    fn failing_in_pieces() {
-        let too_large = format!(r#"{{"name":"x","pad":"{}"}}"#, "p".repeat(MAX_RECORD_SIZE));
-        let root_too_large = format!(
-            r#"{{"mediaType":"application/vnd.uapi.16.manifest","pad":"{}"}}"#,
-            "p".repeat(MAX_RECORD_SIZE)
-        );
-        // More than the read of a record takes before the first separator.
-        let mut unseparated = vec![b'x'; READ_LIMIT + READ_SIZE];
-        unseparated.extend(manifest(&[]));
-        let mut bom = b"\xef\xbb\xbf".to_vec();
-        bom.extend(manifest(&[]));
-        let mut behind = manifest(&[]);
-        behind.push(RECORD_SEPARATOR);
-        let mut nul = sequence(&[ROOT]);
-        nul.extend([RECORD_SEPARATOR, b' ', NUL, b' ']);
-        nul.extend(sequence(&[TRAILER]));
-        let mut not_utf8 = sequence(&[ROOT]);
-        not_utf8.extend([RECORD_SEPARATOR, b'"', 0xff, b'"']);
-        not_utf8.extend(sequence(&[TRAILER]));
-        let mut junk = sequence(&[ROOT]);
-        junk.extend(b"junk");
-        junk.extend(sequence(&[TRAILER]));
-        let cases = [
-            Vec::new(),
-            vec![RECORD_SEPARATOR, b'\n', RECORD_SEPARATOR],
-            ROOT.as_bytes().to_vec(),
-            unseparated,
-            bom,
-            sequence(&[ROOT]),
-            sequence(&[ROOT, r#"{"name":"x"}"#]),
-            manifest(&[&too_large]),
-            sequence(&[&root_too_large, TRAILER]),
-            behind,
-            nul,
-            not_utf8,
-            junk,
-            manifest(&[r#"{"name":"b"}"#, r#"{"name":"a"}"#, r#"{"name":"a/x"}"#]),
-            manifest(&[r#"{"name":"a"}"#, r#"{"name":"b","size":"x"}"#]),
-            manifest(&[r#"{"name":"a","mTimeNSec":5}"#]),
-            sequence(&[ROOT, SIGNATURE, r#"{"name":"x"}"#, TRAILER]),
-        ];
-        for bytes in &cases {
-            let expected = read_whole(bytes).unwrap_err();
-            let e = decode(bytes, bytes.len().max(1)).unwrap_err();
-            assert_eq!(described(&e), described(&expected));
-            for size in PIECES {
-                let e = decode(bytes, size).unwrap_err();
-                assert_eq!(described(&e), described(&expected), "{} at a time", size);
-            }
-        }
-    }
-
-    #[test]
-    fn a_record_over_the_limit() {
-        // The record after the root file object has more bytes than a
-        // record can have: behind them come more bytes, a separator, or
-        // the end of the input.
-        let mut start = sequence(&[ROOT]);
-        start.push(RECORD_SEPARATOR);
-        let mut endless = start.clone();
-        endless.resize(start.len() + MAX_RECORD_SIZE + 2 * READ_SIZE, b'x');
-        let mut separated = start.clone();
-        separated.resize(start.len() + READ_LIMIT, b'x');
-        separated.extend(sequence(&[TRAILER]));
-        let mut ended = start.clone();
-        ended.resize(start.len() + READ_LIMIT, b'x');
-        for bytes in [&endless, &separated, &ended] {
-            for size in PIECES.into_iter().chain([bytes.len()]) {
-                let mut decoder = Decoder::new();
-                let mut taken = 0;
+    fn a_tee_that_fails_ends_the_reader() {
+        let bytes = manifest(&[r#"{"name":"a"}"#, r#"{"name":"b"}"#]);
+        let root = sequence(&[ROOT]).len();
+        let record = sequence(&[r#"{"name":"a"}"#]).len();
+        for (room, failed_at) in [(0, 0), (root, 1), (root + record, 2)] {
+            for kind in [io::ErrorKind::Other, io::ErrorKind::WouldBlock] {
+                let mut reader = Reader::open_with_tee(&bytes[..], FullTee { room, kind });
+                let mut read = 0;
                 let e = loop {
-                    match decoder.process(&mut io::sink()) {
-                        Ok(Step::Input) if taken == bytes.len() => decoder.end_feed(),
-                        Ok(Step::Input) => taken += decoder.feed(&bytes[taken..][..size.min(bytes.len() - taken)]),
-                        Ok(Step::Root(_)) => {}
-                        Ok(step) => panic!("{} at a time: {:?}", size, step),
-                        Err(e) => break e,
+                    match reader.next() {
+                        Some(Ok(_)) => read += 1,
+                        Some(Err(e)) => break e,
+                        None => panic!("{} {:?}: the reader ended", room, kind),
                     }
                 };
-                assert_eq!(
-                    (e.kind(), e.record_number()),
-                    (ErrorKind::Manifest(Problem::RecordTooLarge), Some(1)),
-                    "{} at a time",
-                    size
-                );
-                // The decoder took the record up to the limit and nothing
-                // behind it, and takes nothing once it refused it. It holds
-                // no more than the largest record, and does not print it.
-                assert_eq!(taken, start.len() + READ_LIMIT, "{} at a time", size);
-                assert_eq!(decoder.feed(&bytes[taken..]), 0);
-                assert_eq!(decoder.process(&mut io::sink()).unwrap(), Step::End);
-                assert!(
-                    decoder.splitter.record.capacity() <= MAX_RECORD_TEXT,
-                    "{} at a time",
-                    size
-                );
-                let debug = format!("{:?}", decoder);
-                assert!(debug.len() < READ_SIZE, "{} at a time: {}", size, debug.len());
+                assert_eq!(read, failed_at, "{} {:?}", room, kind);
+                assert_eq!(e.kind(), ErrorKind::Callback, "{} {:?}", room, kind);
+                assert_eq!(e.record_number(), Some(failed_at), "{} {:?}", room, kind);
+                let cause = e.io_error().unwrap();
+                assert_eq!(cause.kind(), io::ErrorKind::Other, "{} {:?}", room, kind);
+                assert!(reader.next().is_none());
+                assert!(reader.next().is_none());
             }
         }
-    }
-
-    /// A file object is in the windows of the directories it is in and of
-    /// the root, which it inherits, and its check holds it against them,
-    /// with a declared order and without. A directory that is revoked
-    /// revokes what is in it. A copy keeps what it inherited, which its own
-    /// setters leave alone, a writer writes none of it, and an object made
-    /// by hand inherits nothing.
-    #[test]
-    fn inherited_validity() {
-        use crate::error::ValidityProblem::{Expired, NotYetValid, Revoked};
-        for order in ["", r#","order":"codepoint""#] {
-            let root = format!(
-                r#"{{"mediaType":"application/vnd.uapi.16.manifest"{},"validSinceUSec":1000,"validUntilUSec":2000}}"#,
-                order
-            );
-            let bytes = sequence(&[
-                &root,
-                r#"{"name":"d","type":"dir","validSinceUSec":1100,"validUntilUSec":1900}"#,
-                r#"{"name":"d/e","type":"dir","validSinceUSec":1200}"#,
-                r#"{"name":"d/e/f","validUntilUSec":1800}"#,
-                r#"{"name":"d/g"}"#,
-                r#"{"name":"r","type":"dir","validity":"revoked"}"#,
-                r#"{"name":"r/f"}"#,
-                r#"{"name":"x"}"#,
-                TRAILER,
-            ]);
-            let m = read_whole(&bytes).unwrap();
-            let problem = |name: &str, now| {
-                let object = m.objects.iter().find(|o| o.name().as_str() == name).unwrap();
-                object.check_validity(now).err().map(|e| e.kind())
-            };
-            let not_valid = |problem| Some(ErrorKind::NotValid(problem));
-            // d/e/f ends itself, and starts with d/e.
-            assert_eq!(problem("d/e/f", 1199), not_valid(NotYetValid));
-            assert_eq!(problem("d/e/f", 1200), None);
-            assert_eq!(problem("d/e/f", 1800), not_valid(Expired));
-            // d/g is in the window of d.
-            assert_eq!(problem("d/g", 1099), not_valid(NotYetValid));
-            assert_eq!(problem("d/g", 1899), None);
-            assert_eq!(problem("d/g", 1900), not_valid(Expired));
-            // r is revoked, and so is r/f in it, at any time.
-            assert_eq!(problem("r", 1500), not_valid(Revoked));
-            assert_eq!(problem("r/f", 1500), not_valid(Revoked));
-            assert_eq!(problem("r/f", 999), not_valid(Revoked));
-            assert_eq!(problem("x", 2000), not_valid(Expired));
-            let e = m.objects[3].check_validity(0).unwrap_err();
-            assert_eq!(e.name(), Some("d/g"));
-            assert_eq!(crate::testing::write_whole(&m).unwrap(), bytes);
-            let mut copy = m.objects[2].clone();
-            copy.set_validity(ValidityWindow::default());
-            assert!(copy.check_validity(1850).is_ok());
-            assert_eq!(problem("d/e/f", 1850), not_valid(Expired));
-            let e = copy.check_validity(1199).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::NotValid(NotYetValid));
-            let made = FileObject::new(crate::NameBuf::new("d/e/f").unwrap());
-            assert!(made.check_validity(0).is_ok() && made.check_validity(u64::MAX).is_ok());
-            // The error names the directory that is revoked or whose window
-            // the time is not in, or the manifest for the root, and quotes
-            // names as the error of the object's own window does.
-            let said = |name: &str, now| {
-                let object = m.objects.iter().find(|o| o.name().as_str() == name).unwrap();
-                object.check_validity(now).unwrap_err().to_string()
-            };
-            assert_eq!(said("d/e/f", 1199), "'d/e/f' is in 'd/e', which is not valid yet");
-            assert_eq!(said("d/e/f", 1800), "'d/e/f' has expired");
-            assert_eq!(said("d/g", 1900), "'d/g' is in 'd', which has expired");
-            assert_eq!(said("r", 1500), "'r' is revoked");
-            assert_eq!(said("r/f", 999), "'r/f' is in 'r', which is revoked");
-            assert_eq!(said("x", 2000), "'x' is in the manifest, which has expired");
-        }
-    }
-
-    /// The reader keeps the windows of the directories the last object is
-    /// in: one that leaves several of them at once inherits none of them,
-    /// one whose name starts with that of a directory without being in it
-    /// inherits nothing of it, and a directory without a window of its own
-    /// between two that have one passes on the window of the outer one.
-    #[test]
-    fn windows_of_directories() {
-        use crate::error::ValidityProblem::{Expired, NotYetValid};
-        for order in ["", r#","order":"codepoint""#] {
-            let root = format!(r#"{{"mediaType":"application/vnd.uapi.16.manifest"{}}}"#, order);
-            let bytes = sequence(&[
-                &root,
-                r#"{"name":"d","type":"dir","validSinceUSec":100,"validUntilUSec":200}"#,
-                r#"{"name":"d/e","type":"dir","validSinceUSec":120}"#,
-                r#"{"name":"d/e/f"}"#,
-                r#"{"name":"m","type":"dir","validUntilUSec":300}"#,
-                r#"{"name":"mx"}"#,
-                r#"{"name":"n","type":"dir","validUntilUSec":400}"#,
-                r#"{"name":"n/o","type":"dir"}"#,
-                r#"{"name":"n/o/p","type":"dir","validSinceUSec":150}"#,
-                r#"{"name":"n/o/p/q"}"#,
-                r#"{"name":"n/r"}"#,
-                TRAILER,
-            ]);
-            let m = read_whole(&bytes).unwrap();
-            let problem = |name: &str, now| {
-                let object = m.objects.iter().find(|o| o.name().as_str() == name).unwrap();
-                object.check_validity(now).err().map(|e| (e.kind(), e.to_string()))
-            };
-            let not_valid = |problem, said: &str| Some((ErrorKind::NotValid(problem), said.to_string()));
-            assert_eq!(
-                problem("d/e/f", 110),
-                not_valid(NotYetValid, "'d/e/f' is in 'd/e', which is not valid yet")
-            );
-            assert_eq!(problem("d/e/f", 130), None);
-            assert_eq!(
-                problem("d/e/f", 250),
-                not_valid(Expired, "'d/e/f' is in 'd', which has expired")
-            );
-            // m comes after d/e/f, and is in neither d/e nor d.
-            assert_eq!(problem("m", 50), None);
-            assert_eq!(problem("m", 250), None);
-            // mx is not in m.
-            assert_eq!(problem("mx", 350), None);
-            // n/o has no window of its own, and n/o/p is in that of n.
-            assert_eq!(
-                problem("n/o/p/q", 140),
-                not_valid(NotYetValid, "'n/o/p/q' is in 'n/o/p', which is not valid yet")
-            );
-            assert_eq!(problem("n/o/p/q", 160), None);
-            assert_eq!(
-                problem("n/o/p/q", 400),
-                not_valid(Expired, "'n/o/p/q' is in 'n', which has expired")
-            );
-            assert_eq!(problem("n/o", 140), None);
-            // n/r is in n, and no longer in n/o/p.
-            assert_eq!(problem("n/r", 140), None);
-            assert_eq!(
-                problem("n/r", 400),
-                not_valid(Expired, "'n/r' is in 'n', which has expired")
-            );
-        }
-    }
-
-    /// The window an object inherits is no field of it: `==` leaves it out,
-    /// as an object of another manifest says the same of itself, and it
-    /// stays with a new name in the same directory and goes with one in
-    /// another directory.
-    #[test]
-    fn inherited_windows_are_no_fields() {
-        let read = |until: u64| {
-            let directory = format!(r#"{{"name":"d","type":"dir","validUntilUSec":{}}}"#, until);
-            let m = read_whole(&sequence(&[ROOT, &directory, r#"{"name":"d/x"}"#, TRAILER])).unwrap();
-            m.objects.into_iter().nth(1).unwrap()
-        };
-        let (one, other) = (read(100), read(200));
-        assert!(one.check_validity(150).is_err() && other.check_validity(150).is_ok());
-        assert_eq!(one, other);
-        assert!(one.eq_ignore_filled_in(&other));
-        let mut renamed = one.clone();
-        renamed.set_name(crate::NameBuf::new("d/y").unwrap());
-        assert_eq!(
-            renamed.check_validity(150).unwrap_err().to_string(),
-            "'d/y' is in 'd', which has expired"
-        );
-        renamed.set_name(crate::NameBuf::new("y").unwrap());
-        assert!(renamed.check_validity(150).is_ok());
-        renamed.set_name(crate::NameBuf::new("d/x").unwrap());
-        assert!(renamed.check_validity(150).is_ok());
-    }
-
-    /// A directory that is revoked revokes everything in it, whether it has
-    /// a window or not, and a root that is revoked the whole manifest. The
-    /// error names the outermost directory that is revoked, or the
-    /// manifest, and a revocation counts before any window. An object that
-    /// leaves a directory that is revoked, or several at once, is not
-    /// revoked, and neither is one whose name starts with that of the
-    /// directory without being in it.
-    #[test]
-    fn revocations_of_directories() {
-        use crate::error::ValidityProblem::Revoked;
-        let revoked = |said: &str| Some((ErrorKind::NotValid(Revoked), said.to_string()));
-        for order in ["", r#","order":"codepoint""#] {
-            let root = format!(r#"{{"mediaType":"application/vnd.uapi.16.manifest"{}}}"#, order);
-            let bytes = sequence(&[
-                &root,
-                r#"{"name":"d","type":"dir","validity":"revoked"}"#,
-                r#"{"name":"d/e","type":"dir"}"#,
-                r#"{"name":"d/e/f"}"#,
-                r#"{"name":"d/w","validSinceUSec":500}"#,
-                r#"{"name":"dx"}"#,
-                r#"{"name":"m","type":"dir","validUntilUSec":300,"validity":"revoked"}"#,
-                r#"{"name":"m/n","type":"dir","validity":"revoked"}"#,
-                r#"{"name":"m/n/o"}"#,
-                r#"{"name":"p"}"#,
-                TRAILER,
-            ]);
-            let m = read_whole(&bytes).unwrap();
-            let problem = |name: &str, now| {
-                let object = m.objects.iter().find(|o| o.name().as_str() == name).unwrap();
-                object.check_validity(now).err().map(|e| (e.kind(), e.to_string()))
-            };
-            // d has no window, and revokes what is in it at any time.
-            assert_eq!(problem("d/e", 0), revoked("'d/e' is in 'd', which is revoked"));
-            assert_eq!(
-                problem("d/e/f", u64::MAX),
-                revoked("'d/e/f' is in 'd', which is revoked")
-            );
-            // d/w is revoked before its own window starts.
-            assert_eq!(problem("d/w", 100), revoked("'d/w' is in 'd', which is revoked"));
-            // dx is not in d.
-            assert_eq!(problem("dx", 100), None);
-            // m/n/o is in two directories that are revoked, and m/n is
-            // revoked itself.
-            assert_eq!(problem("m/n/o", 100), revoked("'m/n/o' is in 'm', which is revoked"));
-            assert_eq!(problem("m/n", 100), revoked("'m/n' is revoked"));
-            // p leaves both at once.
-            assert_eq!(problem("p", 100), None);
-            assert_eq!(problem("p", 400), None);
-            assert_eq!(crate::testing::write_whole(&m).unwrap(), bytes);
-        }
-        let m = read_whole(&sequence(&[
-            r#"{"mediaType":"application/vnd.uapi.16.manifest","validity":"revoked"}"#,
-            r#"{"name":"d","type":"dir"}"#,
-            r#"{"name":"d/f"}"#,
-            TRAILER,
-        ]))
-        .unwrap();
-        assert_eq!(
-            m.root.check_validity(0).unwrap_err().to_string(),
-            "the manifest is revoked"
-        );
-        for object in &m.objects {
-            let e = object.check_validity(0).map_err(|e| (e.kind(), e.to_string()));
-            let said = format!("'{}' is in the manifest, which is revoked", object.name().as_str());
-            assert_eq!(e.err(), revoked(&said));
-        }
-    }
-
-    /// In a manifest that declares no order, a directory that comes again
-    /// gives the window of the entries that follow its later record.
-    #[test]
-    fn windows_of_a_directory_that_comes_again() {
-        let m = read_whole(&sequence(&[
-            ROOT,
-            r#"{"name":"d","type":"dir","validUntilUSec":100}"#,
-            r#"{"name":"d/x"}"#,
-            r#"{"name":"e"}"#,
-            r#"{"name":"d","type":"dir","validUntilUSec":200}"#,
-            r#"{"name":"d/y"}"#,
-            TRAILER,
-        ]))
-        .unwrap();
-        let (x, y) = (&m.objects[1], &m.objects[4]);
-        assert!(x.check_validity(150).is_err() && y.check_validity(150).is_ok());
-        assert!(y.check_validity(200).is_err());
     }
 }

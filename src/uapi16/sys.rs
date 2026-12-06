@@ -112,7 +112,7 @@ static OPEN_TREE: AtomicU8 = AtomicU8::new(OpenTree::CALLED);
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PinnedFile<'fd> {
     handle: BorrowedFd<'fd>,
-    directory: bool,
+    is_directory: bool,
 }
 
 impl<'fd> PinnedFile<'fd> {
@@ -130,7 +130,7 @@ impl<'fd> PinnedFile<'fd> {
     pub(crate) fn new(handle: BorrowedFd<'fd>, file_type: FileType) -> PinnedFile<'fd> {
         PinnedFile {
             handle,
-            directory: file_type == FileType::Directory,
+            is_directory: file_type == FileType::Directory,
         }
     }
 
@@ -157,7 +157,7 @@ impl<'fd> PinnedFile<'fd> {
                 Err(e) => return Err(e.into()),
             }
         }
-        if self.directory {
+        if self.is_directory {
             return Ok(self.reopen_dot()?);
         }
         self.reopen_procfs()
@@ -216,7 +216,7 @@ impl<'fd> PinnedFile<'fd> {
 /// such a /proc can do, but it doesn't close it: it can lead to the file
 /// for the two checks and elsewhere in between. So only the extended
 /// attributes of a file that is not open for reading are read through the
-/// path, see [`UserXattrs`]. A link that a new file gets through it is
+/// path, see [`XattrReader`]. A link that a new file gets through it is
 /// checked at the name the link made instead, see
 /// [`NewFile::link_through`].
 #[derive(Debug)]
@@ -547,7 +547,7 @@ impl FsKind {
     const ANONYMOUS: [u32; 2] = [0x9fa0, 0x8584_58f6];
 
     /// The kind of the file system of the type `f_type`.
-    fn of_type(f_type: FsWord) -> FsKind {
+    fn from_f_type(f_type: FsWord) -> FsKind {
         match fs_magic(f_type) {
             FsKind::MSDOS_SUPER_MAGIC => FsKind::Fat,
             FsKind::EXFAT_SUPER_MAGIC => FsKind::ExFat,
@@ -658,7 +658,7 @@ impl Readable {
     /// What statfs(2) says the file system the file is in is.
     pub(crate) fn fs_kind(&self) -> io::Result<FsKind> {
         let file_system = retry_on_intr(|| rustix::fs::fstatfs(&self.0))?;
-        Ok(FsKind::of_type(file_system.f_type))
+        Ok(FsKind::from_f_type(file_system.f_type))
     }
 
     /// The entries of the directory this is, which lists them from the
@@ -694,7 +694,7 @@ pub(crate) struct Entries {
 
 impl Entries {
     /// The names a directory has for itself and for the one above it.
-    const ITSELF_AND_PARENT: [&'static [u8]; 2] = [b".", b".."];
+    const CURRENT_AND_PARENT: [&'static [u8]; 2] = [b".", b".."];
     /// How many bytes getdents() reads into the first time, and the most it
     /// reads into. It reads twice as much each time up to that, so that a
     /// small directory takes little memory while a walk is below it, and a
@@ -778,7 +778,7 @@ impl Iterator for Entries {
             if let Some(len) = rest.iter().position(|&byte| byte == 0) {
                 self.next += len + 1;
                 let name = &rest[..len];
-                if !Entries::ITSELF_AND_PARENT.contains(&name) {
+                if !Entries::CURRENT_AND_PARENT.contains(&name) {
                     let name = CString::new(name).expect("a name getdents() gives ends at its NUL");
                     return Some(Ok(Listed(name)));
                 }
@@ -822,7 +822,7 @@ impl Listed {
 ///
 /// It keeps what it reads into from one file to the next.
 #[derive(Debug, Default)]
-pub(crate) struct UserXattrs {
+pub(crate) struct XattrReader {
     /// The names of the attributes of the file, each with a NUL behind it,
     /// as listxattr() gives them.
     names: Vec<u8>,
@@ -830,7 +830,7 @@ pub(crate) struct UserXattrs {
     value: Vec<u8>,
 }
 
-impl UserXattrs {
+impl XattrReader {
     /// `XATTR_LIST_MAX`, include/uapi/linux/limits.h: the most bytes the
     /// names of the attributes of a file take.
     const LIST_MAX: usize = 65536;
@@ -843,15 +843,15 @@ impl UserXattrs {
     const NAMESPACE_SEPARATOR: u8 = b'.';
 
     /// A reader that has read nothing yet.
-    pub(crate) fn new() -> UserXattrs {
-        UserXattrs::default()
+    pub(crate) fn new() -> XattrReader {
+        XattrReader::default()
     }
 
     /// The name `full`, as listxattr() lists it, without the namespace in
     /// front, if it is in the user namespace.
     fn in_user_namespace(full: &[u8]) -> Option<&[u8]> {
         full.strip_prefix(USER_NAMESPACE.as_bytes())?
-            .strip_prefix(&[UserXattrs::NAMESPACE_SEPARATOR])
+            .strip_prefix(&[XattrReader::NAMESPACE_SEPARATOR])
     }
 
     /// The attributes of the user namespace of the regular file or the
@@ -863,7 +863,7 @@ impl UserXattrs {
     /// a record of a manifest has room for, before they are all read. An
     /// attribute that is gone by the time its value is read is left out.
     pub(crate) fn read(&mut self, file: &Readable) -> Result<BTreeMap<String, Vec<u8>>, Failure> {
-        self.read_from(XattrSource::File(file.as_fd()))
+        self.read_from(XattrAccess::File(file.as_fd()))
     }
 
     /// The same for the file of `entry`, which is not open for reading,
@@ -888,7 +888,7 @@ impl UserXattrs {
             }
             Err(e) => return Err(e.into()),
         }
-        let attributes = self.read_from(XattrSource::Link(link.path()))?;
+        let attributes = self.read_from(XattrAccess::Link(link.path()))?;
         // Where the link led elsewhere for a while, what was read can be of
         // another file.
         link.check()?;
@@ -896,25 +896,25 @@ impl UserXattrs {
     }
 
     /// Reads the attributes of the file `source` leads to.
-    fn read_from(&mut self, source: XattrSource<'_>) -> Result<BTreeMap<String, Vec<u8>>, Failure> {
+    fn read_from(&mut self, source: XattrAccess<'_>) -> Result<BTreeMap<String, Vec<u8>>, Failure> {
         let unavailable = |why| Failure::Unavailable(Features::USER_XATTR, why);
         let mut attributes = BTreeMap::new();
-        self.names.resize(UserXattrs::LIST_MAX, 0);
+        self.names.resize(XattrReader::LIST_MAX, 0);
         let listed = match retry_on_intr(|| source.list(&mut self.names[..])) {
             Ok(listed) => listed,
             Err(Errno::OPNOTSUPP | Errno::NOSYS) => return Err(unavailable(Unreadable::NoXattrs)),
             Err(e) => return Err(e.into()),
         };
         let mut size = 0;
-        for full in self.names[..listed].split(|&byte| byte == UserXattrs::NAME_END) {
-            let Some(name) = UserXattrs::in_user_namespace(full) else {
+        for full in self.names[..listed].split(|&byte| byte == XattrReader::NAME_END) {
+            let Some(name) = XattrReader::in_user_namespace(full) else {
                 continue;
             };
             let name = str::from_utf8(name)
                 .ok()
                 .filter(|name| FileObject::is_xattr_name(name) && STRING_RULES.admits(name))
                 .ok_or(unavailable(Unreadable::XattrName))?;
-            self.value.resize(UserXattrs::SIZE_MAX, 0);
+            self.value.resize(XattrReader::SIZE_MAX, 0);
             let len = match retry_on_intr(|| source.get(full, &mut self.value[..])) {
                 Ok(len) => len,
                 // Removed since it was listed, or listed on a file that
@@ -935,7 +935,7 @@ impl UserXattrs {
 
 /// What the extended attributes of a file are read through.
 #[derive(Clone, Copy, Debug)]
-enum XattrSource<'a> {
+enum XattrAccess<'a> {
     /// The file open for reading, with flistxattr() and fgetxattr().
     File(BorrowedFd<'a>),
     /// The path of the link procfs has for the handle of a file that is not
@@ -944,20 +944,20 @@ enum XattrSource<'a> {
     Link(&'a str),
 }
 
-impl XattrSource<'_> {
+impl XattrAccess<'_> {
     /// Lists the names of the attributes into `names`.
     fn list(self, names: &mut [u8]) -> rustix::io::Result<usize> {
         match self {
-            XattrSource::File(fd) => rustix::fs::flistxattr(fd, names),
-            XattrSource::Link(path) => rustix::fs::listxattr(path, names),
+            XattrAccess::File(fd) => rustix::fs::flistxattr(fd, names),
+            XattrAccess::Link(path) => rustix::fs::listxattr(path, names),
         }
     }
 
     /// Reads the value of the attribute `name` into `value`.
     fn get(self, name: &[u8], value: &mut [u8]) -> rustix::io::Result<usize> {
         match self {
-            XattrSource::File(fd) => rustix::fs::fgetxattr(fd, name, value),
-            XattrSource::Link(path) => rustix::fs::getxattr(path, name, value),
+            XattrAccess::File(fd) => rustix::fs::fgetxattr(fd, name, value),
+            XattrAccess::Link(path) => rustix::fs::getxattr(path, name, value),
         }
     }
 }
@@ -1079,7 +1079,7 @@ impl TemporaryName {
 /// file that is given back is only emptied, which gives its room back. It
 /// takes a descriptor and nothing else until it is handed out again, which
 /// it is before a new file is made, see
-/// [`Scratch::file`](crate::scratch::Scratch::file).
+/// [`Scratch::hand_out`](crate::scratch::Scratch::hand_out).
 ///
 /// The file a manifest is written to is one of them as well, while it has a
 /// name of its own until it gets its name, see [`NewFile::named_file`]. It
@@ -1179,7 +1179,7 @@ impl ScratchFile {
     const MODE: rustix::fs::Mode = rustix::fs::Mode::RUSR.union(rustix::fs::Mode::WUSR);
     /// The name a directory has in itself, which a file without a name is
     /// made in.
-    const ITSELF: &'static CStr = c".";
+    const CURRENT: &'static CStr = c".";
     /// What the name of a file that loses its name right away starts with.
     const NAME_PREFIX: &'static str = ".uapi16-";
     /// How the room of a part of a file is given back: as a hole, which
@@ -1211,7 +1211,7 @@ impl ScratchFile {
     /// Makes a file without a name with O_TMPFILE.
     fn create_unnamed(dir: BorrowedFd<'_>, own: &mut OwnFiles) -> rustix::io::Result<ScratchFile> {
         let file = retry_on_intr(|| {
-            rustix::fs::openat(dir, ScratchFile::ITSELF, ScratchFile::UNNAMED_FLAGS, ScratchFile::MODE)
+            rustix::fs::openat(dir, ScratchFile::CURRENT, ScratchFile::UNNAMED_FLAGS, ScratchFile::MODE)
         })?;
         ScratchFile::new(file, own)
     }
@@ -1369,7 +1369,7 @@ impl NewFile {
     const SEPARATOR: u8 = b'/';
     /// The names a directory has for itself and for the one above it, which
     /// no file gets.
-    const ITSELF_AND_PARENT: [&'static [u8]; 2] = [b".", b".."];
+    const CURRENT_AND_PARENT: [&'static [u8]; 2] = [b".", b".."];
     /// How a directory on the way to the file is opened, and the one the
     /// file is in: as a handle, for a directory and nothing else, and not
     /// through a symbolic link.
@@ -1403,7 +1403,7 @@ impl NewFile {
         .union(rustix::fs::Mode::WOTH);
     /// The name a directory has in itself, which a file without a name is
     /// made in.
-    const ITSELF: &'static CStr = c".";
+    const CURRENT: &'static CStr = c".";
     /// What a name nobody can guess starts with.
     const NAME_PREFIX: &'static str = ".#uapi16-";
 
@@ -1418,10 +1418,10 @@ impl NewFile {
             Some(at) => (Some(&path[..at]), &path[at + 1..]),
             None => (None, path),
         };
-        let names_file = !file_name.is_empty() && !NewFile::ITSELF_AND_PARENT.contains(&file_name);
+        let names_file = !file_name.is_empty() && !NewFile::CURRENT_AND_PARENT.contains(&file_name);
         let absolute = path.first() == Some(&NewFile::SEPARATOR);
         let below = parent.is_none_or(|parent| {
-            NewFile::components(parent).all(|component| !NewFile::ITSELF_AND_PARENT.contains(&component))
+            NewFile::components(parent).all(|component| !NewFile::CURRENT_AND_PARENT.contains(&component))
         });
         (names_file && !absolute && below).then_some((parent, file_name))
     }
@@ -1539,7 +1539,7 @@ impl NewFile {
             Err(e) => return Err(e.into()),
         }
         let unnamed =
-            retry_on_intr(|| rustix::fs::openat(&directory, NewFile::ITSELF, NewFile::UNNAMED_FLAGS, NewFile::MODE));
+            retry_on_intr(|| rustix::fs::openat(&directory, NewFile::CURRENT, NewFile::UNNAMED_FLAGS, NewFile::MODE));
         let (file, temporary) = match unnamed {
             Ok(file) => (file, None),
             // A file system without O_TMPFILE, and a kernel that does not
@@ -1703,7 +1703,7 @@ impl NewFile {
             let directory = retry_on_intr(|| {
                 rustix::fs::openat(
                     &self.directory,
-                    NewFile::ITSELF,
+                    NewFile::CURRENT,
                     NewFile::SYNC_FLAGS,
                     rustix::fs::Mode::empty(),
                 )
@@ -1801,12 +1801,12 @@ impl NewFile {
         Ok(self.give_name(|| rustix::fs::linkat(directory, from, directory, name, AtFlags::empty()))?)
     }
 
-    /// Whether the errno `e` says that the file system has no such call:
+    /// Whether the errno `error` says that the file system has no such call:
     /// EINVAL, ENOSYS and EOPNOTSUPP, which renameat2() fails with where
     /// the file system has no RENAME_NOREPLACE. A call that fails with one
     /// of them did nothing.
-    fn no_such_call(e: Errno) -> bool {
-        matches!(e, Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP)
+    fn no_such_call(error: Errno) -> bool {
+        matches!(error, Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP)
     }
 
     /// Makes `give`, which gives the file its name without replacing
@@ -1898,7 +1898,7 @@ impl DataHash {
     /// larger than [`DataHash::MAX_SIZE`] with EFBIG, as for systemd's
     /// sha256_fd(). Both come from the status alone, before the file is
     /// opened or anything is read of it.
-    pub(crate) fn admits(status: &Status) -> Result<(), Failure> {
+    pub(crate) fn check_hashable(status: &Status) -> Result<(), Failure> {
         if status.file_type != FileType::RegularFile {
             return Err(Errno::INVAL.into());
         }
@@ -1910,9 +1910,9 @@ impl DataHash {
 
     /// Opens the regular file of `entry` again, through its handle, for the
     /// hash of its data. A file whose data is not hashed fails and is not
-    /// opened, see [`DataHash::admits`].
+    /// opened, see [`DataHash::check_hashable`].
     pub(crate) fn start(entry: &Entry<'_>) -> Result<DataHash, Failure> {
-        DataHash::admits(entry.status())?;
+        DataHash::check_hashable(entry.status())?;
         DataHash::of(entry, entry.reopen(None)?)
     }
 
@@ -1920,9 +1920,9 @@ impl DataHash {
     /// `opened`, which is that file opened again, see [`Entry::reopen`]. So
     /// a file that is open already, for its inode flags for example, is
     /// not opened once more for its data. A file whose data is not hashed
-    /// fails, see [`DataHash::admits`].
+    /// fails, see [`DataHash::check_hashable`].
     pub(crate) fn of(entry: &Entry<'_>, opened: Readable) -> Result<DataHash, Failure> {
-        DataHash::admits(entry.status())?;
+        DataHash::check_hashable(entry.status())?;
         Ok(DataHash {
             file: opened.0,
             before: *entry.status(),
@@ -1970,7 +1970,7 @@ impl DataHash {
         let DataHash {
             file, before, context, ..
         } = self;
-        let read = end.map(|()| context.finalize());
+        let read = end.map(|()| context.finish());
         before
             .check_read(read, Status::of(file.as_fd()))
             .map(ControlFlow::Break)
@@ -2024,7 +2024,7 @@ mod tests {
             (0xef53, FsKind::Other),
             (0x0102_1994, FsKind::Other),
         ] {
-            assert_eq!(FsKind::of_type(f_type), kind, "{:#x}", f_type);
+            assert_eq!(FsKind::from_f_type(f_type), kind, "{:#x}", f_type);
         }
     }
 
@@ -3339,7 +3339,7 @@ mod tests {
     /// The checks of [`new_files_without_descriptors`] in `dir`.
     fn check_new_files_without_descriptors(dir: &Path) {
         let directory = File::open(dir).unwrap();
-        let unnamed = rustix::fs::openat(&directory, NewFile::ITSELF, NewFile::UNNAMED_FLAGS, NewFile::MODE);
+        let unnamed = rustix::fs::openat(&directory, NewFile::CURRENT, NewFile::UNNAMED_FLAGS, NewFile::MODE);
         assert_eq!(unnamed.unwrap_err(), Errno::OPNOTSUPP);
         // Two descriptors are left, for the directory and for the file,
         // which has its name then. None is left for writing it.
@@ -3485,10 +3485,10 @@ mod tests {
         assert_eq!(told, Err(Unnamed::Failed(Errno::EXIST)));
     }
 
-    /// The errno of the I/O error `e` of a new file, which says what file
+    /// The errno of the I/O error `error` of a new file, which says what file
     /// it is of, see Error::io_about().
-    fn new_file_errno(e: io::Error) -> Option<i32> {
-        Error::from(e).io_error().and_then(io::Error::raw_os_error)
+    fn new_file_errno(error: io::Error) -> Option<i32> {
+        Error::from(error).io_error().and_then(io::Error::raw_os_error)
     }
 
     /// Without RENAME_NOREPLACE a new file gets a link of its own name, and
@@ -4160,7 +4160,7 @@ mod tests {
         let tree = open_dir(dir);
         let entry = Entry::open_at(tree.as_fd(), c"file").unwrap();
         assert_eq!(entry.status().size, DataHash::MAX_SIZE + 1);
-        assert_eq!(errno(DataHash::admits(entry.status())), libc::EFBIG);
+        assert_eq!(errno(DataHash::check_hashable(entry.status())), libc::EFBIG);
         assert_eq!(errno(DataHash::start(&entry)), libc::EFBIG);
         let opened = entry.reopen(None).unwrap();
         assert_eq!(errno(DataHash::of(&entry, opened)), libc::EFBIG);
@@ -4171,7 +4171,7 @@ mod tests {
         fs::set_permissions(dir.join("file"), fs::Permissions::from_mode(0o644)).unwrap();
         file.set_len(DataHash::MAX_SIZE).unwrap();
         let entry = Entry::open_at(tree.as_fd(), c"file").unwrap();
-        DataHash::admits(entry.status()).unwrap();
+        DataHash::check_hashable(entry.status()).unwrap();
         let mut buffer = vec![0; DATA_BUFFER_SIZE];
         let begun = DataHash::start(&entry).unwrap().read(&mut buffer, 1).unwrap();
         assert!(matches!(begun, ControlFlow::Continue(hash) if hash.offset == 1));
@@ -4212,7 +4212,7 @@ mod tests {
                 FdLink::new(entry.handle()).check().unwrap();
                 // Whether it has extended attributes is its file system's
                 // to say. Asking mounts nothing.
-                let _ = UserXattrs::new().read_unopened(&entry);
+                let _ = XattrReader::new().read_unopened(&entry);
                 let place = Place {
                     dir: parent.as_fd(),
                     name,
@@ -4238,7 +4238,7 @@ mod tests {
         send_sync::<Entry<'_>>();
         send_sync::<DataHash>();
         send_sync::<Readable>();
-        send_sync::<UserXattrs>();
+        send_sync::<XattrReader>();
         send_sync::<UserDatabase>();
         send_sync::<ScratchFile>();
         send_sync::<Entries>();

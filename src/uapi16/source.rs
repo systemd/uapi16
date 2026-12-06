@@ -7,7 +7,7 @@
 use std::fmt;
 use std::ops::{BitOr, BitOrAssign};
 
-use crate::object::{ContentsObject, ContentsSource, FileObject, InodeType};
+use crate::object::{ContentsLocation, ContentsObject, FileObject, InodeType};
 use crate::wipe::WipedString;
 use crate::{FilePath, Sha256};
 
@@ -49,7 +49,7 @@ const CLIENT_HEADER_FIELDS: [&str; 19] = [
 /// can do with them, which [`Source::refused`] judges them by. A consumer
 /// can refuse more on its own, but it waives a refusal of the library only
 /// with a bit here: [`Accept::URL_OTHER`], [`Accept::ENCODING_OTHER`],
-/// [`Accept::UNVERIFIED`], [`Accept::RANGE`] or [`Accept::CUT`].
+/// [`Accept::UNVERIFIABLE`], [`Accept::RANGE`] or [`Accept::CUT`].
 ///
 /// The bits are those of the C API, so a set of them is a number there.
 /// Debug names them.
@@ -66,7 +66,7 @@ impl Accept {
     /// Sources that the manifest carries itself.
     pub const LITERAL: Accept = Accept(1 << 2);
     /// Sources that no hash covers.
-    pub const UNVERIFIED: Accept = Accept(1 << 3);
+    pub const UNVERIFIABLE: Accept = Accept(1 << 3);
     /// The consumer can read a range of the bytes a source has stored:
     /// pread(), an HTTP range request. A literal never needs it.
     pub const RANGE: Accept = Accept(1 << 4);
@@ -102,7 +102,7 @@ impl Accept {
         ("FILE", Accept::FILE),
         ("URL", Accept::URL),
         ("LITERAL", Accept::LITERAL),
-        ("UNVERIFIED", Accept::UNVERIFIED),
+        ("UNVERIFIABLE", Accept::UNVERIFIABLE),
         ("RANGE", Accept::RANGE),
         ("CUT", Accept::CUT),
         ("URL_OTHER", Accept::URL_OTHER),
@@ -136,7 +136,7 @@ impl Accept {
     /// The bit of the content coding `name`, whatever its case, as HTTP
     /// takes it. None for one without a bit, which only
     /// [`Accept::ENCODING_OTHER`] takes.
-    pub fn encoding(name: &str) -> Option<Accept> {
+    pub fn from_encoding(name: &str) -> Option<Accept> {
         let mut known = Accept::ENCODINGS.into_iter();
         known
             .find(|(known, _)| known.eq_ignore_ascii_case(name))
@@ -214,7 +214,7 @@ pub enum Refused {
     /// consumers refuse such a source.
     ClientHeaderField,
     /// No hash covers the data, and the consumer does not take
-    /// [`Accept::UNVERIFIED`]. A literal is covered by the manifest, which
+    /// [`Accept::UNVERIFIABLE`]. A literal is covered by the manifest, which
     /// carries it.
     Unverifiable,
     /// The plan reads a range of the stored bytes and the consumer does not
@@ -443,7 +443,7 @@ impl FileObject {
 
 impl<'a> Source<'a> {
     /// The contents object of the source, None for the implied one.
-    fn contents(&self) -> Option<&'a ContentsObject> {
+    fn contents_object(&self) -> Option<&'a ContentsObject> {
         self.object.contents().get(self.index)
     }
 
@@ -465,7 +465,7 @@ impl<'a> Source<'a> {
     /// Whether this is the source the specification implies for a regular
     /// file without contents objects.
     pub fn is_implied(&self) -> bool {
-        self.contents().is_none()
+        self.contents_object().is_none()
     }
 
     /// Where the data is. A contents object that names no place, `{}`, has
@@ -478,11 +478,11 @@ impl<'a> Source<'a> {
         } else {
             SourceLocation::File(name.as_file_path())
         };
-        match self.contents().map(ContentsObject::source) {
-            None | Some(ContentsSource::Implied) => own,
-            Some(ContentsSource::File(path)) => SourceLocation::File(path),
-            Some(ContentsSource::Url(url)) => SourceLocation::Url(url),
-            Some(ContentsSource::Literal(literal)) => SourceLocation::Literal(literal),
+        match self.contents_object().map(ContentsObject::location) {
+            None | Some(ContentsLocation::Implied) => own,
+            Some(ContentsLocation::File(path)) => SourceLocation::File(path),
+            Some(ContentsLocation::Url(url)) => SourceLocation::Url(url),
+            Some(ContentsLocation::Literal(literal)) => SourceLocation::Literal(literal),
         }
     }
 
@@ -490,12 +490,12 @@ impl<'a> Source<'a> {
     /// handed out for judges it: the first that applies, in the order of
     /// [`Refused`]. None where it can.
     pub fn refused(&self) -> Option<Refused> {
-        self.refused_by(&self.plan())
+        self.refused_with(&self.plan())
     }
 
     /// The same, for a caller that has the plan of the source, `plan`,
     /// already.
-    pub(crate) fn refused_by(&self, plan: &SourcePlan) -> Option<Refused> {
+    pub(crate) fn refused_with(&self, plan: &SourcePlan) -> Option<Refused> {
         let accept = self.accept;
         let location = self.location();
         if let SourceLocation::Url(url) = location {
@@ -517,7 +517,7 @@ impl<'a> Source<'a> {
             return Some(Refused::NoFile);
         }
         if let Some(encoding) = self.encoding() {
-            let taken = match Accept::encoding(encoding) {
+            let taken = match Accept::from_encoding(encoding) {
                 Some(bit) => accept.contains(bit),
                 None => accept.contains(Accept::ENCODING_OTHER),
             };
@@ -534,7 +534,7 @@ impl<'a> Source<'a> {
             return Some(Refused::ClientHeaderField);
         }
         let literal = matches!(location, SourceLocation::Literal(_));
-        if !literal && !plan.has_hash() && !accept.contains(Accept::UNVERIFIED) {
+        if !literal && !plan.has_hash() && !accept.contains(Accept::UNVERIFIABLE) {
             return Some(Refused::Unverifiable);
         }
         if (plan.range && !literal && !accept.contains(Accept::RANGE)) || (plan.cut && !accept.contains(Accept::CUT)) {
@@ -549,7 +549,7 @@ impl<'a> Source<'a> {
     /// The header fields of the HTTP requests for the data at the URL, in
     /// the order of the manifest. A source of another kind has none.
     pub fn http_headers(&self) -> impl ExactSizeIterator<Item = (&'a str, &'a str)> {
-        let headers: &'a [(String, WipedString)] = match (self.location(), self.contents()) {
+        let headers: &'a [(String, WipedString)] = match (self.location(), self.contents_object()) {
             (SourceLocation::Url(_), Some(contents)) => &contents.http_headers,
             _ => &[],
         };
@@ -558,34 +558,34 @@ impl<'a> Source<'a> {
 
     /// The encoding the data is stored in, an HTTP content coding.
     pub fn encoding(&self) -> Option<&'a str> {
-        self.contents().and_then(ContentsObject::encoding)
+        self.contents_object().and_then(ContentsObject::encoding)
     }
 
     /// The size of the data as it is stored.
     pub fn encoded_size(&self) -> Option<u64> {
-        self.contents().and_then(ContentsObject::encoded_size)
+        self.contents_object().and_then(ContentsObject::encoded_size)
     }
 
     /// The hash of the data as it is stored.
     pub fn encoded_sha256(&self) -> Option<Sha256> {
-        self.contents().and_then(ContentsObject::encoded_sha256)
+        self.contents_object().and_then(ContentsObject::encoded_sha256)
     }
 
     /// The size of all of the decoded data, of which the data of the file
     /// object can be a part.
     pub fn original_size(&self) -> Option<u64> {
-        self.contents().and_then(ContentsObject::original_size)
+        self.contents_object().and_then(ContentsObject::original_size)
     }
 
     /// The hash of all of the decoded data.
     pub fn original_sha256(&self) -> Option<Sha256> {
-        self.contents().and_then(ContentsObject::original_sha256)
+        self.contents_object().and_then(ContentsObject::original_sha256)
     }
 
     /// Where the data of the file object starts in the decoded data, and
     /// so in the file where the data is stored as it is.
     pub fn offset(&self) -> u64 {
-        self.contents().map_or(0, ContentsObject::offset)
+        self.contents_object().map_or(0, ContentsObject::offset)
     }
 
     /// How to take the data from the source, see [`SourcePlan`].
@@ -643,7 +643,7 @@ impl<'a> Source<'a> {
                 data_sha256: sha256,
             }
         };
-        SourcePlan::once(plan)
+        SourcePlan::with_each_hash_once(plan)
     }
 
     /// Whether data that starts at `offset` and is `size` long is known to
@@ -669,7 +669,7 @@ impl SourcePlan {
     /// The plan with each hash in it once: in the stored bytes where it is
     /// theirs, else in the data, which a consumer that does not decode
     /// in-process checks, else in the decoded bytes.
-    fn once(mut plan: SourcePlan) -> SourcePlan {
+    fn with_each_hash_once(mut plan: SourcePlan) -> SourcePlan {
         if plan.data_sha256.is_some() && plan.data_sha256 == plan.stored_sha256 {
             plan.data_sha256 = None;
         }
@@ -766,7 +766,7 @@ mod tests {
         let source = only(&bare, Accept::FILE);
         assert_eq!(source.plan(), read_as_it_is(false, (0, None), None));
         assert_eq!(source.refused(), Some(Refused::Unverifiable));
-        assert_eq!(only(&bare, Accept::FILE | Accept::UNVERIFIED).refused(), None);
+        assert_eq!(only(&bare, Accept::FILE | Accept::UNVERIFIABLE).refused(), None);
 
         // {} names the file of the object's own name too, as a source of
         // its own.
@@ -813,7 +813,7 @@ mod tests {
         let mut root = FileObject::new(NameBuf::default());
         root.set_inode_type(InodeType::Directory);
         assert_eq!(root.sources(Accept::ALL).count(), 0);
-        root.add_contents(ContentsObject::default());
+        root.add_contents_object(ContentsObject::default());
         let source = only(&root, Accept::ALL);
         assert_eq!(source.location(), SourceLocation::NoFile);
         assert_eq!(source.refused(), Some(Refused::NoFile));
@@ -835,7 +835,7 @@ mod tests {
         assert_eq!(indexes(Accept::URL), [1, 4]);
         assert_eq!(indexes(Accept::LITERAL), [2]);
         assert_eq!(indexes(Accept::FILE | Accept::LITERAL), [0, 2, 3]);
-        assert!(indexes(Accept::UNVERIFIED | Accept::RANGE | Accept::GZIP).is_empty());
+        assert!(indexes(Accept::UNVERIFIABLE | Accept::RANGE | Accept::GZIP).is_empty());
         let source = o.sources(Accept::URL).next().unwrap();
         assert_eq!(source.location(), SourceLocation::Url("https://example.com/x"));
         assert!(!source.is_implied());
@@ -1099,11 +1099,11 @@ mod tests {
         // Header fields go with a URL alone. A caller can give them to a
         // contents object of another kind, which a reader and a writer
         // refuse, and its source has none.
-        let mut headed = ContentsObject::new(ContentsSource::File(path("a")));
+        let mut headed = ContentsObject::new(ContentsLocation::File(path("a")));
         headed.add_http_header("Host".into(), "example.com".into());
         let mut o = FileObject::new(name("x"));
         o.set_sha256(hello);
-        o.add_contents(headed);
+        o.add_contents_object(headed);
         let source = only(&o, Accept::ALL);
         assert_eq!(source.http_headers().len(), 0);
         assert_eq!(source.refused(), None);
@@ -1124,7 +1124,7 @@ mod tests {
         // The data from the offset on, as long as the object is, has to
         // fit, and an empty part at the very end does.
         let made = |offset: u64, size: Option<u64>| {
-            let mut contents = ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()));
+            let mut contents = ContentsObject::new(ContentsLocation::Literal(b"hello".to_vec()));
             contents.set_offset(offset);
             let mut o = FileObject::new(NameBuf::new("x").unwrap());
             o.set_contents(vec![contents]);
@@ -1213,7 +1213,7 @@ mod tests {
                 takes,
                 None,
             ),
-            // Nothing covers it, which UNVERIFIED waives. A literal is
+            // Nothing covers it, which UNVERIFIABLE waives. A literal is
             // covered by the manifest that carries it.
             (r#"{"file":"a"}]"#.into(), takes, Some(Refused::Unverifiable)),
             (r#"{"url":"https://example.com/x"}]"#.into(), takes, Some(Refused::Unverifiable)),
@@ -1222,7 +1222,7 @@ mod tests {
                 takes | Accept::GZIP,
                 Some(Refused::Unverifiable),
             ),
-            (r#"{"file":"a"}]"#.into(), takes | Accept::UNVERIFIED, None),
+            (r#"{"file":"a"}]"#.into(), takes | Accept::UNVERIFIABLE, None),
             (r#"{"literal":"aGVsbG8="}]"#.into(), takes, None),
             // A part that needs RANGE or CUT, each of which waives what
             // needs it. A literal needs no RANGE.
@@ -1324,8 +1324,8 @@ mod tests {
         );
         let waived = Accept::URL | Accept::ENCODING_OTHER;
         assert_eq!(only(&o, waived).refused(), Some(Refused::Unverifiable));
-        assert_eq!(only(&o, waived | Accept::UNVERIFIED).refused(), Some(Refused::Part));
-        assert_eq!(only(&o, waived | Accept::UNVERIFIED | Accept::CUT).refused(), None);
+        assert_eq!(only(&o, waived | Accept::UNVERIFIABLE).refused(), Some(Refused::Part));
+        assert_eq!(only(&o, waived | Accept::UNVERIFIABLE | Accept::CUT).refused(), None);
     }
 
     /// The names of the refusals, which never change, and the bits of
@@ -1361,7 +1361,7 @@ mod tests {
             (Accept::FILE, 1 << 0),
             (Accept::URL, 1 << 1),
             (Accept::LITERAL, 1 << 2),
-            (Accept::UNVERIFIED, 1 << 3),
+            (Accept::UNVERIFIABLE, 1 << 3),
             (Accept::RANGE, 1 << 4),
             (Accept::CUT, 1 << 5),
             (Accept::URL_OTHER, 1 << 6),
@@ -1398,10 +1398,10 @@ mod tests {
             ("dcb", Accept::DCB),
             ("dcz", Accept::DCZ),
         ] {
-            assert_eq!(Accept::encoding(name), Some(bit), "{}", name);
+            assert_eq!(Accept::from_encoding(name), Some(bit), "{}", name);
         }
         for name in ["", "identity", "xz", "x-gzip", "gzip "] {
-            assert_eq!(Accept::encoding(name), None, "{}", name);
+            assert_eq!(Accept::from_encoding(name), None, "{}", name);
         }
     }
 }

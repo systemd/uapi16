@@ -108,11 +108,11 @@ use std::sync::Arc;
 use rustix::fs::FileType;
 
 use crate::error::{Error, ErrorKind, TreeProblem};
+use crate::feature_reader::FeatureReader;
 use crate::listing::{Listing, Writing};
-use crate::object::{ContentsObject, ContentsSource, FileObject, InodeAttributes, InodeType, RootObject};
-use crate::optional::FeatureReader;
+use crate::object::{ContentsLocation, ContentsObject, FileObject, InodeAttributes, InodeType, RootObject};
 use crate::sys::{DataHash, Entries, Listed, Readable, DATA_BUFFER_SIZE};
-use crate::tree::{Entry, Failure, InodeId, MountId, Place, Status, Subject};
+use crate::tree::{Entry, Failure, InodeId, MountId, Place, Status, TreeSubject};
 use crate::{Features, Name, NameBuf, NameProblem, Sha256};
 
 /// How much a step of an add does: bytes of data hashed, and [`OPEN`] for
@@ -234,7 +234,7 @@ impl AddFlags {
     /// [`AddFlags::GRACEFUL`] about what the walk may read and what a
     /// manifest can hold of one file, and the two are independent of each
     /// other.
-    pub const AVAILABLE_FEATURES: AddFlags = AddFlags(1 << 2);
+    pub const ONLY_AVAILABLE_FEATURES: AddFlags = AddFlags(1 << 2);
 
     /// Whether every flag of `flags` is among these.
     pub const fn contains(self, flags: AddFlags) -> bool {
@@ -296,8 +296,8 @@ pub(crate) struct Omitted {
     /// opened. What a file system does not have is none of them.
     pub(crate) fields: u64,
     /// The features that were dropped from the manifest, as a file system
-    /// can't provide them, see [`AddFlags::AVAILABLE_FEATURES`].
-    pub(crate) features: Features,
+    /// can't provide them, see [`AddFlags::ONLY_AVAILABLE_FEATURES`].
+    pub(crate) features_dropped: Features,
 }
 
 impl Default for Omitted {
@@ -306,7 +306,7 @@ impl Default for Omitted {
         Omitted {
             entries: 0,
             fields: 0,
-            features: Features::NONE,
+            features_dropped: Features::NONE,
         }
     }
 }
@@ -327,7 +327,7 @@ enum Then {
 /// the listing takes the inode attributes and the identity of its file
 /// system, or that of any other file.
 #[derive(Debug)]
-enum Object {
+enum EntryObject {
     Root(Box<RootObject>),
     File(Box<FileObject>),
 }
@@ -336,7 +336,7 @@ enum Object {
 #[derive(Debug)]
 struct Reading<'a> {
     entry: Entry<'a>,
-    object: Object,
+    object: EntryObject,
     /// The file opened for reading, where that was needed: for its flags,
     /// its DOS attributes or the identity of its file system, or to list a
     /// directory that is walked into.
@@ -346,7 +346,7 @@ struct Reading<'a> {
     hash: Option<DataHash>,
     hashed: u64,
     /// The hash of the data, once it was read.
-    data: Option<Sha256>,
+    data_hash: Option<Sha256>,
     /// Whether the status of the file is taken again before its object goes
     /// to the listing, because more than its status was read of it.
     check: bool,
@@ -355,12 +355,12 @@ struct Reading<'a> {
     then: Then,
 }
 
-impl Object {
+impl EntryObject {
     /// The name of the file in the manifest.
     fn name(&self) -> &Name {
         match self {
-            Object::Root(_) => Name::ROOT,
-            Object::File(object) => object.name(),
+            EntryObject::Root(_) => Name::ROOT,
+            EntryObject::File(object) => object.name(),
         }
     }
 }
@@ -378,7 +378,7 @@ struct Level {
 impl Level {
     /// Fails unless the directory, whose name in the manifest is `name`, is
     /// what it was when it was opened, with the same entries.
-    fn unchanged(&self, name: &Name) -> Result<(), Error> {
+    fn check_unchanged(&self, name: &Name) -> Result<(), Error> {
         let now = self.entries.status().map_err(|failure| failure.into_error(name))?;
         if now.changed_since(&self.status) {
             return Err(Failure::Changed.into_error(name));
@@ -500,7 +500,7 @@ pub(crate) struct Task<'a> {
 pub(crate) struct Walker {
     features: Features,
     listing: Listing,
-    reader: FeatureReader,
+    feature_reader: FeatureReader,
     /// What the data of regular files is read through, once one is hashed.
     buffer: Vec<u8>,
     omitted: Omitted,
@@ -513,7 +513,7 @@ impl Walker {
         Walker {
             features,
             listing,
-            reader: FeatureReader::new(features),
+            feature_reader: FeatureReader::new(features),
             buffer: Vec::new(),
             omitted: Omitted::default(),
         }
@@ -587,12 +587,12 @@ impl Walker {
     /// [`Listing::finish`], and nothing is closed: the files of the
     /// manifest's own stay open with what writes the manifest.
     pub(crate) fn finish(self) -> (Writing, Omitted) {
-        let features = self.reader.dropped();
+        let features_dropped = self.feature_reader.dropped();
         let omitted = Omitted {
-            features,
+            features_dropped,
             ..self.omitted
         };
-        (self.listing.finish(features), omitted)
+        (self.listing.finish(features_dropped), omitted)
     }
 
     /// The buffer the data of regular files is read through.
@@ -673,7 +673,7 @@ impl Walker {
             None => {
                 *left -= TURN;
                 // It is compared once more after its last entry was read.
-                level.unchanged(&walk.directory)?;
+                level.check_unchanged(&walk.directory)?;
                 return Ok(if walk.pop() { Next::List } else { Next::Done });
             }
         };
@@ -682,7 +682,7 @@ impl Walker {
         // it was opened. A rename in it can give an entry that was read the
         // next name readdir() returned, or make readdir() return the entry
         // again under its new name, and none is read twice.
-        level.unchanged(&walk.directory)?;
+        level.check_unchanged(&walk.directory)?;
         Ok(self.entry(walk, &listed, task.flags)?.unwrap_or(Next::List))
     }
 
@@ -778,7 +778,7 @@ impl Walker {
         let status = *entry.status();
         let hashed = self.hashes(&status);
         if hashed {
-            DataHash::admits(&status).map_err(|failure| failure.into_error(&name))?;
+            DataHash::check_hashable(&status).map_err(|failure| failure.into_error(&name))?;
         }
         // What a graceful walk may not read of a file below the root leaves
         // it out.
@@ -786,7 +786,7 @@ impl Walker {
         let left_out = |failure: &Failure| graceful && (failure.is_denied() || failure.is_unwritable());
         // A feature that a file system can't provide is dropped, and what
         // was read of the file is read again without it.
-        let available = flags.contains(AddFlags::AVAILABLE_FEATURES);
+        let only_available = flags.contains(AddFlags::ONLY_AVAILABLE_FEATURES);
         let xattrs = features.contains(Features::USER_XATTR) && status.file_type != FileType::Symlink;
         // A directory that is walked into is opened for its listing before
         // anything else is read of it, and so before its object goes to the
@@ -809,35 +809,40 @@ impl Walker {
             // root of a walk goes to the listing.
             if matches!(then, Then::Descend) {
                 loop {
-                    match self.reader.check_dos_attributes(&entry, &mut opened) {
+                    match self.feature_reader.check_dos_attributes(&entry, &mut opened) {
                         Ok(()) => break,
                         Err(Failure::Unavailable(feature, why))
-                            if available && why.is_of_file_system() && self.reader.drop_feature(feature) => {}
+                            if only_available
+                                && why.is_of_file_system()
+                                && self.feature_reader.drop_feature(feature) => {}
                         Err(failure) => return Err(failure.into_error(&name)),
                     }
                 }
             }
-            let (inode, omitted) = InodeAttributes::of_status(&status, features);
+            let (inode, omitted) = InodeAttributes::from_status(&status, features);
             let mut root = RootObject {
                 inode,
                 ..RootObject::default()
             };
             let left_out = loop {
-                match self.reader.read_root(&entry, &mut opened, &mut root, available) {
+                match self
+                    .feature_reader
+                    .read_root(&entry, &mut opened, &mut root, only_available)
+                {
                     Ok(left_out) => break left_out,
                     Err(Failure::Unavailable(feature, why))
-                        if available && why.is_of_file_system() && self.reader.drop_feature(feature) => {}
+                        if only_available && why.is_of_file_system() && self.feature_reader.drop_feature(feature) => {}
                     Err(failure) => return Err(failure.into_error(&name)),
                 }
             };
-            (Object::Root(Box::new(root)), omitted + left_out)
+            (EntryObject::Root(Box::new(root)), omitted + left_out)
         } else {
-            let (mut object, omitted) = FileObject::of_status(name, &status, features)?;
+            let (mut object, omitted) = FileObject::from_status(name, &status, features)?;
             let names = loop {
-                match self.reader.read(&entry, place, &mut opened, &mut object) {
+                match self.feature_reader.read(&entry, place, &mut opened, &mut object) {
                     Ok(names) => break names,
                     Err(Failure::Unavailable(feature, why))
-                        if available && why.is_of_file_system() && self.reader.drop_feature(feature) => {}
+                        if only_available && why.is_of_file_system() && self.feature_reader.drop_feature(feature) => {}
                     Err(failure) if left_out(&failure) => return Ok(None),
                     Err(failure) => return Err(failure.into_error(object.name())),
                 }
@@ -850,9 +855,9 @@ impl Walker {
                 if features.contains(Features::SIZE) {
                     object.set_size(Some(target.len() as u64));
                 }
-                object.put_contents(vec![ContentsObject::new(ContentsSource::Literal(target))]);
+                object.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(target))]);
             }
-            (Object::File(Box::new(object)), omitted + names)
+            (EntryObject::File(Box::new(object)), omitted + names)
         };
         let mut omitted = omitted;
         let hash = if hashed {
@@ -885,7 +890,7 @@ impl Walker {
             opened,
             hash,
             hashed: 0,
-            data: None,
+            data_hash: None,
             check,
             omitted,
             then,
@@ -927,8 +932,8 @@ impl Walker {
                 }
                 ControlFlow::Break(Some(data)) => {
                     *left = left.saturating_sub(size.saturating_sub(reading.hashed).max(TURN));
-                    reading.data = Some(data);
-                    if let Object::File(object) = &mut reading.object {
+                    reading.data_hash = Some(data);
+                    if let EntryObject::File(object) = &mut reading.object {
                         if self.features.contains(Features::SHA256) {
                             object.set_sha256(Some(data));
                         }
@@ -953,18 +958,18 @@ impl Walker {
             entry,
             object,
             opened,
-            data,
+            data_hash,
             omitted,
             then,
             ..
         } = *reading;
         let name = match object {
-            Object::Root(root) => {
-                self.listing.add_root(&root.inode, &root.file_system)?;
+            EntryObject::Root(root) => {
+                self.listing.add_walked_root(&root.inode, &root.file_system)?;
                 NameBuf::default()
             }
-            Object::File(object) => {
-                self.listing.add_walked(&object, entry.status(), data)?;
+            EntryObject::File(object) => {
+                self.listing.add_walked(&object, entry.status(), data_hash)?;
                 object.into_name()
             }
         };
@@ -994,7 +999,7 @@ impl Walker {
             Failure::Io(e) => {
                 let message = format!(
                     "{}: a file of the manifest's own with its inode can't be read: {}",
-                    Subject(name),
+                    TreeSubject(name),
                     e
                 );
                 Error::new(ErrorKind::Io, message).named(name.as_str()).caused_by(e)
@@ -1007,7 +1012,7 @@ impl Walker {
     /// directory.
     fn not_directory() -> Error {
         let name = Name::ROOT;
-        let message = format!("{}: is not a directory", Subject(name));
+        let message = format!("{}: is not a directory", TreeSubject(name));
         Error::new(ErrorKind::Tree(TreeProblem::NotDirectory), message).named(name.as_str())
     }
 
@@ -1017,13 +1022,13 @@ impl Walker {
         let raw = OsStr::from_bytes(component);
         let message = format!(
             "{}: has an entry with a name a manifest cannot hold, {:?}: {}",
-            Subject(directory),
+            TreeSubject(directory),
             raw,
             problem
         );
         Error::new(ErrorKind::Tree(TreeProblem::UnwritableName), message)
             .named(directory.as_str())
-            .raw(raw)
+            .raw_named(raw)
             .because(problem)
     }
 
@@ -1031,7 +1036,10 @@ impl Walker {
     /// was gone when it was opened. Files must not change while they are
     /// read, and a directory is read when it is listed.
     fn vanished(name: &Name) -> Error {
-        let message = format!("{}: was removed or renamed while its directory was read", Subject(name));
+        let message = format!(
+            "{}: was removed or renamed while its directory was read",
+            TreeSubject(name)
+        );
         Error::new(ErrorKind::Tree(TreeProblem::Changed), message).named(name.as_str())
     }
 
@@ -1040,7 +1048,7 @@ impl Walker {
     fn loops(name: &Name) -> Error {
         let message = format!(
             "{}: is one of the directories it is in, which a mount shows again",
-            Subject(name)
+            TreeSubject(name)
         );
         Error::new(ErrorKind::Tree(TreeProblem::Loop), message).named(name.as_str())
     }
@@ -1048,7 +1056,7 @@ impl Walker {
 
 impl InodeType {
     /// The inode type of a file of the type `file_type`, if it is one.
-    fn of_file_type(file_type: FileType) -> Option<InodeType> {
+    fn from_file_type(file_type: FileType) -> Option<InodeType> {
         Some(match file_type {
             FileType::RegularFile => InodeType::Regular,
             FileType::Directory => InodeType::Directory,
@@ -1070,7 +1078,7 @@ impl InodeAttributes {
     /// the specification does not permit, and a time before 1970 or after
     /// 2554, which `mTimeNSec` cannot express, or in its last nanosecond,
     /// which no manifest has.
-    fn of_status(status: &Status, features: Features) -> (InodeAttributes, u64) {
+    fn from_status(status: &Status, features: Features) -> (InodeAttributes, u64) {
         let mut inode = InodeAttributes::default();
         let mut omitted = 0;
         if features.contains(Features::MODE) && status.file_type != FileType::Symlink {
@@ -1096,15 +1104,15 @@ impl InodeAttributes {
 impl FileObject {
     /// The file object a manifest that records `features` gets for the file
     /// `name` from its status `status`: its type, its inode attributes, see
-    /// [`InodeAttributes::of_status`], the size of a regular file and the
+    /// [`InodeAttributes::from_status`], the size of a regular file and the
     /// device numbers of a device node. Returns it with how many fields
     /// were left out. A file of a type no manifest has fails.
-    fn of_status(name: NameBuf, status: &Status, features: Features) -> Result<(FileObject, u64), Error> {
-        let Some(inode_type) = InodeType::of_file_type(status.file_type) else {
+    fn from_status(name: NameBuf, status: &Status, features: Features) -> Result<(FileObject, u64), Error> {
+        let Some(inode_type) = InodeType::from_file_type(status.file_type) else {
             let unknown = io::Error::new(io::ErrorKind::InvalidData, "the file is of no type a manifest has");
             return Err(Error::from(unknown).named(name.as_str()));
         };
-        let (inode, omitted) = InodeAttributes::of_status(status, features);
+        let (inode, omitted) = InodeAttributes::from_status(status, features);
         let mut object = FileObject::new(name);
         object.set_inode_type(inode_type);
         *object.inode_mut() = inode;
@@ -1169,7 +1177,7 @@ mod tests {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let scratch = TempDir::new(&format!("walk-scratch-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
             let directory = Scratch::beside(ScratchFile::open_directory(&scratch.0).unwrap().into());
-            let listing = Listing::new(features, Order::CodePoint, directory);
+            let listing = Listing::new(features, Order::Codepoint, directory);
             Build {
                 walker: Walker::new(features, listing),
                 _scratch: scratch,
@@ -1229,7 +1237,7 @@ mod tests {
         let mut whole = Whole {
             root: RootObject {
                 features,
-                order: Some(Order::CodePoint),
+                order: Some(Order::Codepoint),
                 ..RootObject::default()
             },
             objects: Vec::new(),
@@ -1255,7 +1263,7 @@ mod tests {
                 if features.contains(Features::SIZE) {
                     object.set_size(Some(target.len() as u64));
                 }
-                object.put_contents(vec![ContentsObject::new(ContentsSource::Literal(target))]);
+                object.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(target))]);
             }
             if !meta.is_dir() && meta.nlink() > 1 && features.contains(Features::HARDLINK) {
                 let next = tokens.len() as u64 + 1;
@@ -1387,9 +1395,9 @@ mod tests {
     fn unwritable_names() {
         let unwritable: [(&[u8], NameProblem); 4] = [
             (b"\xff", NameProblem::NotUtf8),
-            (b"control\x01", NameProblem::ContainsControlCharacter),
-            (b"delete\x7f", NameProblem::ContainsControlCharacter),
-            ("non\u{fffe}character".as_bytes(), NameProblem::ContainsNoncharacter),
+            (b"control\x01", NameProblem::ControlCharacter),
+            (b"delete\x7f", NameProblem::ControlCharacter),
+            ("non\u{fffe}character".as_bytes(), NameProblem::Noncharacter),
         ];
         for (i, (bad, problem)) in unwritable.iter().enumerate() {
             let tmp = TempDir::new(&format!("walk-unwritable-{}", i));
@@ -1555,28 +1563,28 @@ mod tests {
         assert_eq!((omitted.entries, omitted.fields), (1, 0));
         // It is about the file, not about what its file system provides:
         // nothing is dropped for it.
-        let available = AddFlags::AVAILABLE_FEATURES;
-        let e = walked(dir, features, available).unwrap_err();
+        let only_available = AddFlags::ONLY_AVAILABLE_FEATURES;
+        let e = walked(dir, features, only_available).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureUnavailable), "{}", e);
-        let (whole, _, omitted) = walked(dir, features, available | AddFlags::GRACEFUL).unwrap();
+        let (whole, _, omitted) = walked(dir, features, only_available | AddFlags::GRACEFUL).unwrap();
         assert_eq!(names(&whole), ["plain"]);
-        assert_eq!((omitted.entries, omitted.features), (1, Features::NONE));
+        assert_eq!((omitted.entries, omitted.features_dropped), (1, Features::NONE));
         assert_eq!(whole.root.features(), features);
     }
 
     /// What the file system of the temporary directory can't provide fails
     /// a walk, and is dropped from the whole manifest with
-    /// [`AddFlags::AVAILABLE_FEATURES`]: the DOS attributes of a file system
-    /// that is not FAT, every one that was asked for, and its label where it
-    /// can't tell it. The volume serial number it has none of is an answer,
-    /// and stays declared.
+    /// [`AddFlags::ONLY_AVAILABLE_FEATURES`]: the DOS attributes of a file
+    /// system that is not FAT, every one that was asked for, and its label
+    /// where it can't tell it. The volume serial number it has none of is an
+    /// answer, and stays declared.
     /// The manifest declares none of them, and no file object has their
     /// fields, not even one a caller adds after the walk. Nothing that was
     /// dropped counts as a field left out, and what the file system
     /// provides stays. It is skipped where the temporary directory is on
     /// FAT.
     #[test]
-    fn available_features() {
+    fn only_available_features() {
         let tmp = TempDir::new("walk-available");
         let dir = &tmp.0;
         fs::create_dir(dir.join("dir")).unwrap();
@@ -1593,7 +1601,7 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureUnavailable), "{}", e);
         let mut build = Build::new(features);
         build
-            .add_all(open_path(dir).as_fd(), AddFlags::AVAILABLE_FEATURES)
+            .add_all(open_path(dir).as_fd(), AddFlags::ONLY_AVAILABLE_FEATURES)
             .unwrap();
         let mut given = FileObject::new(testing::name("given"));
         given.set_flag_hidden(Some(true));
@@ -1605,7 +1613,7 @@ mod tests {
         if !labelled {
             dropped |= Features::FS_LABEL;
         }
-        assert_eq!((omitted.features, omitted.fields), (dropped, 0));
+        assert_eq!((omitted.features_dropped, omitted.fields), (dropped, 0));
         assert_eq!(whole.root.features(), features.without(dropped));
         assert!(whole.root.features().contains(Features::FAT_SERIAL));
         assert_eq!(whole.root.file_system().fat_serial(), None);
@@ -1615,8 +1623,8 @@ mod tests {
         }
         assert!(object(&whole, "dir/file").sha256().is_some());
         // Without what it can't provide nothing is dropped.
-        let (whole, _, omitted) = walked(dir, Features::DEFAULT, AddFlags::AVAILABLE_FEATURES).unwrap();
-        assert_eq!(omitted.features, Features::NONE);
+        let (whole, _, omitted) = walked(dir, Features::DEFAULT, AddFlags::ONLY_AVAILABLE_FEATURES).unwrap();
+        assert_eq!(omitted.features_dropped, Features::NONE);
         assert_eq!(whole.root.features(), Features::DEFAULT);
     }
 
@@ -1683,7 +1691,7 @@ mod tests {
             (made_up(1, 1, time(i64::MAX, 999_999_999)), (Some(1), Some(1), None), 1),
         ];
         for (status, (uid, gid, mtime), left_out) in cases {
-            let (inode, omitted) = InodeAttributes::of_status(&status, features);
+            let (inode, omitted) = InodeAttributes::from_status(&status, features);
             assert_eq!(
                 (inode.uid(), inode.gid(), inode.mtime_nsec()),
                 (uid, gid, mtime),
@@ -1693,7 +1701,7 @@ mod tests {
             assert_eq!(omitted, left_out, "{:?}", status);
         }
         // Without the features nothing is taken, and nothing left out.
-        let (inode, omitted) = InodeAttributes::of_status(&made_up(65535, 65535, time(-1, 0)), Features::NONE);
+        let (inode, omitted) = InodeAttributes::from_status(&made_up(65535, 65535, time(-1, 0)), Features::NONE);
         assert_eq!((inode, omitted), (InodeAttributes::default(), 0));
     }
 
@@ -1934,7 +1942,7 @@ mod tests {
             if self.entries.last().map(String::as_str) != Some(name) {
                 self.entries.push(name.to_owned());
             }
-            let read = reading.hashed > 0 || reading.data.is_some();
+            let read = reading.hashed > 0 || reading.data_hash.is_some();
             if read && self.data.last().map(String::as_str) != Some(name) {
                 self.data.push(name.to_owned());
             }
@@ -2052,7 +2060,7 @@ mod tests {
                 return false;
             };
             let in_root = task.walk.as_ref().is_some_and(|walk| walk.levels.len() == 1);
-            if !in_root || reading.hashed == 0 || reading.data.is_some() {
+            if !in_root || reading.hashed == 0 || reading.data_hash.is_some() {
                 return false;
             }
             let other = order
@@ -2117,7 +2125,7 @@ mod tests {
         );
         let status = Status::of(open_path(Path::new("/dev/null")).as_fd()).unwrap();
         let object = |features| {
-            let (object, omitted) = FileObject::of_status(testing::name("null"), &status, features).unwrap();
+            let (object, omitted) = FileObject::from_status(testing::name("null"), &status, features).unwrap();
             assert_eq!(omitted, 0);
             object
         };
@@ -2181,7 +2189,7 @@ mod tests {
         let mut scratch = Scratch::beside(ScratchFile::open_directory(&scratch_dir.0).unwrap().into());
         let own = scratch.own_files_mut();
         own.keep(inode_of("below/scratch"), open("below/scratch"));
-        let listing = Listing::new(Features::DEFAULT, Order::CodePoint, scratch);
+        let listing = Listing::new(Features::DEFAULT, Order::Codepoint, scratch);
         let mut build = Build {
             walker: Walker::new(Features::DEFAULT, listing),
             _scratch: scratch_dir,
@@ -2484,8 +2492,11 @@ mod tests {
         if reopens {
             let (whole, _, _) = walked(&tree, features, AddFlags::NONE).unwrap();
             assert_eq!(names(&whole), ["dir", "dir/file"]);
-            assert_eq!(object(&whole, "dir").inode().user_xattr("of it"), Some(&b"2"[..]));
-            assert_eq!(object(&whole, "dir/file").inode().user_xattr("of it"), Some(&b"1"[..]));
+            assert_eq!(object(&whole, "dir").inode().user_xattr_value("of it"), Some(&b"2"[..]));
+            assert_eq!(
+                object(&whole, "dir/file").inode().user_xattr_value("of it"),
+                Some(&b"1"[..])
+            );
         } else {
             let e = walked(&tree, features, AddFlags::NONE).unwrap_err();
             let errno = e.io_error().and_then(io::Error::raw_os_error);
@@ -2596,14 +2607,14 @@ mod tests {
             Err(e) => assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureUnavailable), "{}", e),
         }
         // Nor is anything dropped for it, also not at the root.
-        let available = AddFlags::AVAILABLE_FEATURES;
-        let e = walked(point.parent().unwrap(), flagged, available).unwrap_err();
+        let only_available = AddFlags::ONLY_AVAILABLE_FEATURES;
+        let e = walked(point.parent().unwrap(), flagged, only_available).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureUnavailable), "{}", e);
         for flags in [
             AddFlags::NONE,
             AddFlags::GRACEFUL,
-            available,
-            available | AddFlags::GRACEFUL,
+            only_available,
+            only_available | AddFlags::GRACEFUL,
         ] {
             let e = walked(point, flagged, flags).unwrap_err();
             assert_eq!(
@@ -2621,10 +2632,10 @@ mod tests {
         // read from the open file as well, and are left out and counted as
         // where a file system has none.
         let identified = Features::MODE | Features::FS_UUID | Features::FAT_SERIAL;
-        for flags in [AddFlags::NONE, AddFlags::AVAILABLE_FEATURES] {
+        for flags in [AddFlags::NONE, AddFlags::ONLY_AVAILABLE_FEATURES] {
             let (whole, _, omitted) = walked(point, identified, flags).unwrap();
             assert!(whole.root.file_system().is_empty());
-            assert_eq!((omitted.fields, omitted.features), (2, Features::NONE));
+            assert_eq!((omitted.fields, omitted.features_dropped), (2, Features::NONE));
             assert_eq!(whole.root.features(), identified);
         }
         assert!(entry().is_automount(), "something was mounted on {}", point.display());
@@ -2639,7 +2650,7 @@ mod tests {
                 let mut object = FileObject::new(testing::name(&format!("large/{:02}", number)));
                 let data = vec![number; 1 << 20];
                 object.set_size(Some(data.len() as u64));
-                object.put_contents(vec![ContentsObject::new(ContentsSource::Literal(data))]);
+                object.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(data))]);
                 object
             })
             .collect()
@@ -2723,7 +2734,7 @@ mod tests {
         let mut refused = FileObject::new(testing::name("refused"));
         refused.inode_mut().set_uid(Some(65535));
         let e = build.run(Add::Object(&refused)).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Manifest(crate::Problem::FieldOutOfRange));
+        assert_eq!(e.kind(), ErrorKind::Manifest(crate::ManifestProblem::FieldOutOfRange));
         all(&mut build);
         assert_eq!(build.finish().unwrap().0, whole);
         // Nothing is left to do of the add of a file object or of a root
@@ -2736,7 +2747,7 @@ mod tests {
         for add in refused_adds {
             let mut task = Walker::begin(add);
             let e = build.walker.step(&mut task, STEP_BUDGET).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Manifest(crate::Problem::FieldOutOfRange));
+            assert_eq!(e.kind(), ErrorKind::Manifest(crate::ManifestProblem::FieldOutOfRange));
             assert!(matches!(task.next, Next::Failed));
             for budget in [0, 1, STEP_BUDGET] {
                 assert!(build.walker.step(&mut task, budget).unwrap().is_break());

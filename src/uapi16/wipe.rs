@@ -200,12 +200,12 @@ mod tests {
     #[cfg(not(miri))]
     #[test]
     fn contents_objects_wipe_their_values() {
-        use crate::{ContentsObject, ContentsSource};
+        use crate::{ContentsLocation, ContentsObject};
         const SECRET: &[u8] = b"secret-of-a-contents-object";
         let value = || format!("Bearer {}", std::str::from_utf8(SECRET).unwrap());
         let own = value();
         assert_eq!(watched::freed_with(SECRET, || drop(own)), (1, 1));
-        let mut contents = ContentsObject::new(ContentsSource::Url("https://example.com/x".into()));
+        let mut contents = ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()));
         let added = value();
         let (_, marked) = watched::freed_with(SECRET, || contents.add_http_header("Authorization".into(), added));
         assert_eq!(marked, 0);
@@ -285,12 +285,12 @@ mod watched {
         }
     }
 
-    /// Runs `f`, and returns how many blocks it freed, and how many of
+    /// Runs `call`, and returns how many blocks it freed, and how many of
     /// them held `marker`.
-    pub(super) fn freed_with(marker: &'static [u8], f: impl FnOnce()) -> (usize, usize) {
+    pub(super) fn freed_with(marker: &'static [u8], call: impl FnOnce()) -> (usize, usize) {
         FREED.with(|freed| freed.set((0, 0)));
         MARKER.with(|watched| watched.set(Some(marker)));
-        f();
+        call();
         MARKER.with(|watched| watched.set(None));
         FREED.with(Cell::get)
     }

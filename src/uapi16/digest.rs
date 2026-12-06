@@ -114,7 +114,7 @@ impl FromStr for Sha256 {
 /// let mut context = Sha256Context::new();
 /// context.update(b"hel");
 /// context.write_all(b"lo")?;
-/// assert_eq!(context.finalize(), Sha256::digest(b"hello"));
+/// assert_eq!(context.finish(), Sha256::digest(b"hello"));
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Default)]
@@ -149,7 +149,7 @@ impl Sha256Context {
     }
 
     /// Ends the computation and gives the hash of all the data.
-    pub fn finalize(self) -> Sha256 {
+    pub fn finish(self) -> Sha256 {
         Sha256(self.0.finalize().into())
     }
 }
@@ -191,7 +191,7 @@ mod tests {
             for piece in data.chunks(7) {
                 context.update(piece);
             }
-            assert_eq!(context.finalize(), Sha256::digest(data));
+            assert_eq!(context.finish(), Sha256::digest(data));
         }
         assert_eq!(Sha256::digest(b""), Sha256::EMPTY);
     }
@@ -202,7 +202,7 @@ mod tests {
 
         let mut context = Sha256Context::default();
         context.write_all(data).unwrap();
-        context.finalize()
+        context.finish()
     }
 
     #[test]
@@ -228,7 +228,7 @@ mod tests {
             rest = after;
         }
         assert!(rest.is_empty());
-        context.finalize()
+        context.finish()
     }
 
     /// A run of zero bytes gives the hash that as many zero bytes give
@@ -248,7 +248,7 @@ mod tests {
         ] {
             let mut context = Sha256Context::new();
             context.update_zeros(size);
-            assert_eq!(context.finalize().to_string(), expected, "{}", size);
+            assert_eq!(context.finish().to_string(), expected, "{}", size);
         }
         let piece = Sha256Context::ZEROS.len();
         // 64 bytes are a block of SHA-256.
@@ -293,7 +293,7 @@ mod tests {
         let mut context = Sha256Context::new();
         context.update(b"hello");
         context.update_zeros(0);
-        assert_eq!(context.finalize(), Sha256::digest(b"hello"));
+        assert_eq!(context.finish(), Sha256::digest(b"hello"));
     }
 
     #[test]

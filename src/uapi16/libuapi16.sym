@@ -8,7 +8,7 @@
  * A release that adds functions adds a node for them, which names the
  * node before it:
  *
- *     LIBUAPI16_0.1.1 {
+ *     LIBUAPI16_0.2.0 {
  *     global:
  *             uapi16_...;
  *     } LIBUAPI16_0.1.0;
@@ -34,14 +34,8 @@ global:
         uapi16_reader_next;
         uapi16_reader_next_signature;
         uapi16_reader_free;
-        uapi16_writer_file;
-        uapi16_writer_signature;
         uapi16_writer_finish;
         uapi16_writer_free;
-        uapi16_signature_new;
-        uapi16_signature_set_key;
-        uapi16_signature_set_data;
-        uapi16_signature_free;
         uapi16_file_object_new;
         uapi16_file_object_free;
         uapi16_file_object_set_name;
@@ -75,10 +69,6 @@ global:
         uapi16_file_object_fat_serial;
         uapi16_file_object_has_stated_feature;
         uapi16_file_object_check_validity;
-        uapi16_sha256_update;
-        uapi16_sha256_update_zeros;
-        uapi16_sha256_finish;
-        uapi16_sha256_free;
         uapi16_name_compare;
         uapi16_feature_name;
         uapi16_feature_from_name;
@@ -90,14 +80,13 @@ global:
         uapi16_error_raw_name;
         uapi16_error_name_problem;
         uapi16_error_field;
-        uapi16_error_record;
         uapi16_error_problem;
         uapi16_error_free;
 local:
         *;
 };
 
-LIBUAPI16_0.1.1 {
+LIBUAPI16_0.2.0 {
 global:
         uapi16_manifest_options_new;
         uapi16_manifest_options_set_features;
@@ -111,9 +100,13 @@ global:
         uapi16_manifest_report_fields_omitted;
         uapi16_manifest_report_feature_dropped;
         uapi16_reader_root;
-        uapi16_signature_mechanism;
-        uapi16_signature_key;
-        uapi16_signature_data;
+        uapi16_signature_object_new;
+        uapi16_signature_object_mechanism;
+        uapi16_signature_object_set_key;
+        uapi16_signature_object_key;
+        uapi16_signature_object_set_data;
+        uapi16_signature_object_data;
+        uapi16_signature_object_free;
         uapi16_file_object_name;
         uapi16_file_object_type;
         uapi16_file_object_user_name;
@@ -125,14 +118,14 @@ global:
         uapi16_file_object_set_dos_attributes;
         uapi16_file_object_dos_attributes;
         uapi16_file_object_set_contents;
-        uapi16_file_object_add_contents;
+        uapi16_file_object_add_contents_object;
         uapi16_file_object_contents;
         uapi16_file_object_contents_object;
         uapi16_file_object_set_symlink_target;
         uapi16_file_object_symlink_target;
         uapi16_file_object_next_source;
         uapi16_file_object_source_http_header;
-        uapi16_accept_encoding;
+        uapi16_accept_from_encoding;
         uapi16_refused_name;
         uapi16_file_object_fs_label;
         uapi16_contents_object_new;
@@ -159,7 +152,11 @@ global:
         uapi16_contents_object_add_http_header;
         uapi16_contents_object_http_headers;
         uapi16_contents_object_http_header;
-        uapi16_sha256_new;
+        uapi16_sha256_context_new;
+        uapi16_sha256_context_update;
+        uapi16_sha256_context_update_zeros;
+        uapi16_sha256_context_finish;
+        uapi16_sha256_context_free;
         uapi16_file_object_set_gpt_label;
         uapi16_file_object_gpt_label;
         uapi16_file_object_set_gpt_uuid;
@@ -182,6 +179,7 @@ global:
         uapi16_feature_next;
         uapi16_feature_is_default;
         uapi16_error_message;
+        uapi16_error_record_number;
         uapi16_reader_open_memory;
         uapi16_file_object_set_valid_since_usec;
         uapi16_file_object_valid_since_usec;
@@ -196,8 +194,10 @@ global:
         uapi16_reader_feed;
         uapi16_reader_feed_end;
         uapi16_writer_begin;
+        uapi16_writer_write_file;
+        uapi16_writer_write_signature;
         uapi16_writer_begin_signatures;
         uapi16_manifest_writer_add_tree;
-        uapi16_manifest_writer_end_signed_part;
+        uapi16_manifest_writer_finish_signed_part;
         uapi16_manifest_writer_add_signature;
 } LIBUAPI16_0.1.0;

@@ -153,7 +153,7 @@ static int build(uapi16_writer *writer, int dir_fd, const char *name,
 
                 /* The record goes out now. The writer refuses an object
                  * that is not where the order has it, and goes on. */
-                r = uapi16_writer_file(writer, o, reterr_error);
+                r = uapi16_writer_write_file(writer, o, reterr_error);
                 if (r < 0)
                         return r;
 
