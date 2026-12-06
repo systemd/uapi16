@@ -269,19 +269,16 @@ impl uapi16_file_object {
     /// the record and the object as the errors of a writer of Rust do.
     fn not_permitted(&self, field: Field, record_number: Option<u64>, rule: &str) -> uapi16_error {
         let subject = if self.is_root() {
-            Subject::root()
+            Subject::root(record_number)
         } else {
             Subject::new(&self.file, record_number)
         };
-        let message = format!("{}: '{}' {}", subject, field, rule);
+        let message = subject.says(format_args!("'{}' {}", field, rule));
         let error = Error::manifest(ManifestProblem::FieldNotPermitted, message)
             .at(field)
-            .named(self.file.name().as_str());
-        let error = uapi16_error::from(error);
-        match record_number {
-            Some(record_number) => error.in_record(record_number),
-            None => error,
-        }
+            .named(self.file.name().as_str())
+            .in_record(record_number);
+        uapi16_error::from(error)
     }
 
     /// The object as the root file object a writer takes. The root has no
@@ -289,9 +286,10 @@ impl uapi16_file_object {
     /// attributes and no fields of a partition, so an object that states
     /// one of them is refused, as a reader refuses a root with such a
     /// field. An object with another name is no root. The error names the
-    /// root as a reader does, and no record: a writer of records puts in
-    /// the one of the root.
-    pub(super) fn to_root(&self) -> Result<RootObject, uapi16_error> {
+    /// root as a reader does, as the record with the number `record_number`,
+    /// that of the root for a writer of records, or as one that is in no
+    /// record yet for None.
+    pub(super) fn to_root(&self, record_number: Option<u64>) -> Result<RootObject, uapi16_error> {
         if !self.is_root() {
             return Err(uapi16_error::misuse());
         }
@@ -311,7 +309,7 @@ impl uapi16_file_object {
         let mut fields = only_files_have.into_iter();
         let field = fields.find_map(|(field, has)| has.then_some(field));
         match field.or_else(|| object.gpt().and_then(GptPartition::first_field)) {
-            Some(field) => Err(self.not_permitted(field, None, "is not permitted on the root file object")),
+            Some(field) => Err(self.not_permitted(field, record_number, "is not permitted on the root file object")),
             None => Ok(self.unchecked_root()),
         }
     }

@@ -121,11 +121,12 @@ impl Encoder {
         };
         // In the order a reader finds what is wrong with the record, see
         // Encoder::encode_file(). What is wrong is about the root.
+        let subject = Subject::root(Some(ROOT_RECORD));
         encoder
-            .write_record(root)
-            .and_then(|()| root.check_strings())
-            .and_then(|()| root.check())
-            .and_then(|()| encoder.sequence_check.check_root_fields(root))
+            .write_record(root, subject.in_front())
+            .and_then(|()| root.check_strings(subject))
+            .and_then(|()| root.check(subject))
+            .and_then(|()| encoder.sequence_check.check_root_fields(root, subject))
             .map_err(|e| e.in_record(ROOT_RECORD).named(Name::ROOT.as_str()))?;
         encoder.advance();
         Ok(encoder)
@@ -173,7 +174,7 @@ impl Encoder {
         // the same but for the stage and the admission.
         let subject = Subject::new(object, record_number);
         let encoded = self
-            .write_record(object)
+            .write_record(object, subject.in_front())
             .and_then(|()| object.check_strings(subject))
             .and_then(|()| match self.stage {
                 Stage::Signatures => Err(Error::file_after_signature(record_number)),
@@ -201,14 +202,9 @@ impl Encoder {
         if self.stage == Stage::Done {
             return Err(Error::data_after_trailer(record_number));
         }
-        self.write_record(signature)
-            .and_then(|()| match record_number {
-                Some(record_number) => Field::Mechanism.check_string(
-                    &signature.mechanism,
-                    format_args!("manifest signature object {}", record_number),
-                ),
-                None => Field::Mechanism.check_string(&signature.mechanism, "signature object"),
-            })
+        let subject = Subject::signature(record_number);
+        self.write_record(signature, subject.in_front())
+            .and_then(|()| Field::Mechanism.check_string(&signature.mechanism, subject))
             .map_err(|e| {
                 self.clear_record();
                 e.in_record(record_number)
@@ -224,7 +220,8 @@ impl Encoder {
         if self.stage == Stage::Done {
             return Err(Error::data_after_trailer(record_number));
         }
-        self.write_record(&Trailer).map_err(|e| e.in_record(record_number))?;
+        self.write_record(&Trailer, None)
+            .map_err(|e| e.in_record(record_number))?;
         self.stage = Stage::Done;
         self.advance();
         Ok(())
@@ -232,9 +229,9 @@ impl Encoder {
 
     /// Puts together the record of `object`, in place of the one before.
     /// A record larger than [`MAX_RECORD_SIZE`], its record separator
-    /// included, is refused.
-    fn write_record(&mut self, object: &impl Fields) -> Result<(), Error> {
-        let written = Encoder::put_together(&mut self.record, object);
+    /// included, is refused, as [`Encoder::put_together`] refuses it.
+    fn write_record(&mut self, object: &impl Fields, subject: Option<&dyn fmt::Display>) -> Result<(), Error> {
+        let written = Encoder::put_together(&mut self.record, object, subject);
         if written.is_err() {
             self.clear_record();
         }
@@ -243,8 +240,13 @@ impl Encoder {
 
     /// Puts together the record of `object` in `record`, in place of what
     /// it held. A record larger than [`MAX_RECORD_SIZE`], its record
-    /// separator included, is refused.
-    fn put_together(record: &mut Vec<u8>, object: &impl Fields) -> Result<(), Error> {
+    /// separator included, is refused, about the object that `subject`
+    /// names where it is in no record, see [`Error::record_too_large`].
+    fn put_together(
+        record: &mut Vec<u8>,
+        object: &impl Fields,
+        subject: Option<&dyn fmt::Display>,
+    ) -> Result<(), Error> {
         record.clear();
         record.push(RECORD_SEPARATOR);
         // The JSON goes in as long as there is room for it and the newline,
@@ -254,7 +256,7 @@ impl Encoder {
             record: &mut *record,
             limit: MAX_RECORD_SIZE - 1,
         };
-        serde_json::to_writer(json, &Json(object)).map_err(|_| Error::record_too_large())?;
+        serde_json::to_writer(json, &Json(object)).map_err(|_| Error::record_too_large(subject))?;
         record.push(RECORD_END);
         Ok(())
     }
@@ -378,13 +380,13 @@ impl<M: SerializeMap> FieldWriter<M> {
 impl Field {
     /// Checks `value`, a string in this field of the object `subject`
     /// names: it has none of what the strings of a manifest may not have.
-    fn check_string(self, value: &str, subject: impl fmt::Display) -> Result<(), Error> {
+    fn check_string(self, value: &str, subject: Subject<'_>) -> Result<(), Error> {
         if STRING_RULES.admits(value) {
             return Ok(());
         }
         Err(Error::manifest(
             ManifestProblem::InvalidString,
-            format!("{}: '{}' has a NUL or a noncharacter in a string", subject, self),
+            subject.says(format_args!("'{}' has a NUL or a noncharacter in a string", self)),
         )
         .at(self))
     }
@@ -408,10 +410,11 @@ impl RootObject {
     /// wrong with a record, see [`Encoder::encode_root`]. The error is about
     /// the root, and names no record, since the object is in none yet.
     pub(crate) fn check_alone(&self) -> Result<(), Error> {
-        Encoder::put_together(&mut Vec::new(), self)
-            .and_then(|()| self.check_strings())
-            .and_then(|()| self.check())
-            .and_then(|()| SequenceCheck::new(self.features, self.order).check_root_fields(self))
+        let subject = Subject::root(None);
+        Encoder::put_together(&mut Vec::new(), self, subject.in_front())
+            .and_then(|()| self.check_strings(subject))
+            .and_then(|()| self.check(subject))
+            .and_then(|()| SequenceCheck::new(self.features, self.order).check_root_fields(self, subject))
             .map_err(|e| e.named(Name::ROOT.as_str()))
     }
 
@@ -436,16 +439,16 @@ impl RootObject {
         } else {
             return Ok(());
         };
-        let message = format!("{}: '{}' {}", Subject::root(), field, why);
+        let message = Subject::root(None).says(format_args!("'{}' {}", field, why));
         Err(Error::manifest(ManifestProblem::FieldNotPermitted, message)
             .at(field)
             .named(Name::ROOT.as_str()))
     }
 
-    /// Checks every string the record of the root file object has, in the
-    /// order of the keys, for what the strings of a manifest may not hold.
-    fn check_strings(&self) -> Result<(), Error> {
-        let subject = Subject::root();
+    /// Checks every string the record of the root file object, which
+    /// `subject` names, has, in the order of the keys, for what the strings
+    /// of a manifest may not hold.
+    fn check_strings(&self, subject: Subject<'_>) -> Result<(), Error> {
         self.inode.check_xattr_strings(subject)?;
         if let Some(label) = &self.file_system.label {
             Field::FsLabel.check_string(label, subject)?;
@@ -453,10 +456,10 @@ impl RootObject {
         self.inode.check_owner_strings(subject)
     }
 
-    /// Checks the root file object as a reader does: the value of every
-    /// field, in the order of the keys, and the fields against each other.
-    fn check(&self) -> Result<(), Error> {
-        let subject = Subject::root();
+    /// Checks the root file object, which `subject` names, as a reader
+    /// does: the value of every field, in the order of the keys, and the
+    /// fields against each other.
+    fn check(&self, subject: Subject<'_>) -> Result<(), Error> {
         let inode = &self.inode;
         inode.check_xattr_names(subject)?;
         if let Some(label) = &self.file_system.label {
@@ -478,7 +481,7 @@ impl RootObject {
             FileObject::check_owner_name(Field::UserName, name, subject)?;
         }
         self.validity_window.check_values(subject)?;
-        self.check_consistency()
+        self.check_consistency(subject)
     }
 }
 
@@ -533,7 +536,7 @@ impl FileObject {
     /// error names the object, which is in no record yet.
     pub(crate) fn check_alone(&self, features: Features, order: Order) -> Result<(), Error> {
         let subject = Subject::new(self, None);
-        Encoder::put_together(&mut Vec::new(), self)
+        Encoder::put_together(&mut Vec::new(), self, subject.in_front())
             .and_then(|()| self.check_strings(subject))
             .and_then(|()| self.check(subject))
             .and_then(|()| SequenceCheck::new(features, Some(order)).check_fields(self, Vacant::NONE, subject))
@@ -604,7 +607,7 @@ impl FileObject {
         }
         self.validity_window().check_values(subject)?;
         if self.name().is_root() {
-            return Err(Error::no_name(subject));
+            return Err(Error::no_name());
         }
         self.check_permitted_fields(Vacant::NONE, subject)?;
         // The contents objects were checked above. This is for what
@@ -829,11 +832,10 @@ impl ContentsObject {
             if previous == Some(name) {
                 return Err(Error::manifest(
                     ManifestProblem::DuplicateKey,
-                    format!(
-                        "{}: HTTP header field '{}' is given twice",
-                        subject,
+                    subject.says(format_args!(
+                        "HTTP header field '{}' is given twice",
                         name.escape_debug()
-                    ),
+                    )),
                 )
                 .at(Field::HttpHeaders));
             }
@@ -1343,7 +1345,7 @@ mod tests {
         let e = writer.write_file(&link).unwrap_err();
         assert_eq!(
             e.to_string(),
-            "manifest object 1 (l): 'flagNoDump' is not permitted on a lnk"
+            "manifest record 1 (l): 'flagNoDump' is not permitted on a lnk"
         );
         assert_eq!(
             kind(e),
@@ -1423,7 +1425,7 @@ mod tests {
                 ManifestProblem::FieldOutOfRange,
                 Some(0),
                 Some(Field::Uid),
-                "manifest object 0 (root): uid 4294967295 is out of range".to_string()
+                "manifest record 0: uid 4294967295 is out of range".to_string()
             )
         );
         // The largest time, which C takes for none.
@@ -1438,7 +1440,7 @@ mod tests {
                 ManifestProblem::FieldOutOfRange,
                 Some(0),
                 Some(Field::MtimeNsec),
-                "manifest object 0 (root): mTimeNSec 18446744073709551615 is out of range".to_string()
+                "manifest record 0: mTimeNSec 18446744073709551615 is out of range".to_string()
             )
         );
         let mut root = RootObject::default();
@@ -1449,7 +1451,7 @@ mod tests {
                 ManifestProblem::FieldOutOfRange,
                 Some(0),
                 Some(Field::ValidUntilUsec),
-                "manifest object 0 (root): validUntilUSec 18446744073709551615 is out of range".to_string()
+                "manifest record 0: validUntilUSec 18446744073709551615 is out of range".to_string()
             )
         );
         // The fields of the features the specification has had the
@@ -1466,7 +1468,7 @@ mod tests {
                 Some(0),
                 Some(Field::FatSerial),
                 concat!(
-                    "manifest object 0 (root): 'fatSerial' is a field of the feature 'fat-serial', ",
+                    "manifest record 0: 'fatSerial' is a field of the feature 'fat-serial', ",
                     "which the manifest does not record"
                 )
                 .to_string()
@@ -1485,7 +1487,7 @@ mod tests {
                 ManifestProblem::Contradiction,
                 Some(0),
                 Some(Field::ReadOnly),
-                "manifest object 0 (root): 'readOnly' and 'mode' contradict each other".to_string()
+                "manifest record 0: 'readOnly' and 'mode' contradict each other".to_string()
             )
         );
     }
@@ -1621,7 +1623,7 @@ mod tests {
             ErrorKind::Manifest(ManifestProblem::Contradiction),
             Some(Field::ReadOnly),
             Some(1),
-            "manifest object 1 (x): 'readOnly' and 'mode' contradict each other".to_string(),
+            "manifest record 1 (x): 'readOnly' and 'mode' contradict each other".to_string(),
         );
         assert_eq!(contradiction(read_whole(&given).unwrap_err()), expected);
         let mut object = m.objects[0].clone();
@@ -1638,7 +1640,7 @@ mod tests {
             ErrorKind::Manifest(ManifestProblem::Contradiction),
             Some(Field::ReadOnly),
             Some(0),
-            "manifest object 0 (root): 'readOnly' and 'mode' contradict each other".to_string(),
+            "manifest record 0: 'readOnly' and 'mode' contradict each other".to_string(),
         );
         assert_eq!(
             contradiction(read_whole(&sequence(&[given, TRAILER])).unwrap_err()),
@@ -1880,7 +1882,7 @@ mod tests {
         let mut object = FileObject::new(name("a"));
         object.inode_mut().add_user_xattr("p", vec![1; MAX_RECORD_SIZE]);
         let mut record = Vec::new();
-        let e = Encoder::put_together(&mut record, &object).unwrap_err();
+        let e = Encoder::put_together(&mut record, &object, None).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::TooLarge);
         assert!(record.len() < MAX_RECORD_SIZE, "{}", record.len());
         assert!(record.starts_with(b"\x1e{\"extendedAttributes\":{\"user\":{\"p\":{\"text\":\"\\u0001"));
@@ -2335,7 +2337,7 @@ mod tests {
             (
                 ErrorKind::Manifest(ManifestProblem::InvalidContents),
                 Some(Field::File),
-                "manifest object 1: contents file reference: name is empty: ''".to_string()
+                "manifest record 1 (x): contents file reference: name is empty: ''".to_string()
             )
         );
         // A field of a feature the manifest does not record, also one of
@@ -2653,7 +2655,7 @@ mod tests {
             ErrorKind::Manifest(ManifestProblem::Contradiction),
             Some(Field::Literal),
             Some(1),
-            "manifest object 1 (x): the data in literal contents does not match 'sha256'".to_string(),
+            "manifest record 1 (x): the data in literal contents does not match 'sha256'".to_string(),
         );
         for object in [&contents_first, &hash_first] {
             let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();

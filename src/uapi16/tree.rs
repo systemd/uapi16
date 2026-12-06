@@ -384,7 +384,7 @@ impl Failure {
                     .named(name.as_str())
                     .about_feature(feature);
             }
-            Failure::TooLarge => return Error::record_too_large().named(name.as_str()),
+            Failure::TooLarge => return Error::record_too_large(Some(&TreeSubject(name))).named(name.as_str()),
         };
         Error::new(ErrorKind::Changed, message).named(name.as_str())
     }

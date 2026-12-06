@@ -47,6 +47,7 @@
 //! [`Decoder`]: crate::decoder::Decoder
 
 use std::cmp::Ordering;
+use std::fmt;
 use std::io;
 use std::iter;
 use std::ops::ControlFlow;
@@ -56,6 +57,7 @@ use crate::error::{Error, ErrorKind, Field, ManifestProblem};
 use crate::hardlink::{GroupKey, HardlinkTable, Likeness, Noted, Seen};
 use crate::object::{FileObject, FileSystemIdentity, InodeAttributes, InodeType, RootObject, ValidityWindow};
 use crate::packed::{PackedReader, PackedWriter};
+use crate::record_decoder::Subject;
 use crate::scratch::Scratch;
 use crate::sort::{Merge, Sorter, MAX_BODY_SIZE};
 use crate::sys::OwnFiles;
@@ -394,19 +396,26 @@ impl Listing {
             return Err(Error::manifest(ManifestProblem::NoName, message).at(Field::Name));
         }
         if object.contents().len() > MAX_CONTENTS {
-            return Err(Error::too_many_contents(TreeSubject(name)).named(name.as_str()));
+            return Err(Error::too_many_contents(Subject::new(object, None)).named(name.as_str()));
         }
         Ok(())
     }
 
     /// Puts the body of a record together: the marks `marks` and what
-    /// `write` writes. The record is of the name `name`.
+    /// `write` writes. The record is of the name `name`, and of the object
+    /// that `subject` names as a message names it.
     ///
     /// A body that would be longer than the sort takes is not put
     /// together. It is of a file object whose record is larger than a
     /// record of a manifest may be, see [`MAX_BODY_SIZE`], and is refused as
     /// that.
-    fn fill(&mut self, name: &Name, marks: u8, write: impl FnOnce(&mut PackedWriter<'_>)) -> Result<(), Error> {
+    fn fill(
+        &mut self,
+        name: &Name,
+        subject: &dyn fmt::Display,
+        marks: u8,
+        write: impl FnOnce(&mut PackedWriter<'_>),
+    ) -> Result<(), Error> {
         self.body.clear();
         let mut record = PackedWriter::new(&mut self.body, MAX_BODY_SIZE);
         record.u8(marks);
@@ -414,7 +423,7 @@ impl Listing {
         if record.is_cut() {
             self.body.clear();
             self.body.shrink_to(BODY_KEPT);
-            return Err(Error::record_too_large().named(name.as_str()));
+            return Err(Error::record_too_large(Some(subject)).named(name.as_str()));
         }
         Ok(())
     }
@@ -438,7 +447,7 @@ impl Listing {
         inode: &InodeAttributes,
         file_system: &FileSystemIdentity,
     ) -> Result<(), Error> {
-        self.fill(Name::ROOT, MARK_ROOT, |record| {
+        self.fill(Name::ROOT, &TreeSubject(Name::ROOT), MARK_ROOT, |record| {
             inode.pack(record);
             file_system.pack(record);
             ValidityWindow::default().pack(record);
@@ -460,7 +469,7 @@ impl Listing {
     pub(crate) fn add_given_root(&mut self, root: &RootObject) -> Result<(), Error> {
         root.check_tree_root(self.features)?;
         let (inode, file_system, window) = (root.inode(), root.file_system(), root.validity_window());
-        self.fill(Name::ROOT, MARK_ROOT, |record| {
+        self.fill(Name::ROOT, &Subject::root(None), MARK_ROOT, |record| {
             inode.pack(record);
             file_system.pack(record);
             window.pack(record);
@@ -487,7 +496,7 @@ impl Listing {
         debug_assert!(object.inode_token().is_none(), "the listing hands out the tokens");
         Listing::check(object)?;
         if object.inode_type() == InodeType::Directory {
-            self.fill(name, 0, |record| object.pack(record))?;
+            self.fill(name, &TreeSubject(name), 0, |record| object.pack(record))?;
             return self.push(name);
         }
         let linked = status.nlink > 1 && self.features.contains(Features::HARDLINK);
@@ -501,7 +510,7 @@ impl Listing {
             .into_iter()
             .filter(|(there, _)| *there)
             .fold(MARK_WALKED, |marks, (_, mark)| marks | mark);
-        self.fill(name, marks, |record| {
+        self.fill(name, &TreeSubject(name), marks, |record| {
             if let Some(key) = &key {
                 record.raw(&key.pack());
             }
@@ -533,7 +542,7 @@ impl Listing {
     pub(crate) fn add_given(&mut self, object: &FileObject) -> Result<(), Error> {
         let name = object.name();
         Listing::check(object)?;
-        self.fill(name, 0, |record| object.pack(record))?;
+        self.fill(name, &Subject::new(object, None), 0, |record| object.pack(record))?;
         object.check_alone(self.features, self.order)?;
         if let Some(token) = object
             .inode_token()
@@ -2098,6 +2107,7 @@ mod tests {
             large.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(vec![b'a'; size]))]);
             Add::Given(large)
         };
+        let too_large = format!("file object (large): its record would exceed {} bytes", MAX_RECORD_SIZE);
         // Three bytes of a literal are four in a record, and the size of a
         // large one has seven digits where that of three bytes has one.
         let (small, _) = manifest(Features::DEFAULT, &[literal(3)], Memory::All).unwrap();
@@ -2114,12 +2124,14 @@ mod tests {
                 ("large", Some(fits as u64), 1)
             );
             assert!(read.contents()[0].location == ContentsLocation::Literal(vec![b'a'; fits]));
-            // The next larger one is refused when it is added.
+            // The next larger one is refused when it is added, as the
+            // object in no record yet that it is.
             let tmp = TempDir::new("listing-large");
             let mut listing = listing(Features::DEFAULT, memory, &tmp);
             let e = add(&mut listing, &literal(fits + 3)).unwrap_err();
             assert_eq!(e.kind(), ErrorKind::TooLarge);
             assert_eq!(e.name(), Some("large"));
+            assert_eq!(e.to_string(), too_large);
         }
         // What is larger than the sort takes is refused when it is added,
         // and so is an object with more contents objects than a manifest
@@ -2129,7 +2141,7 @@ mod tests {
         for size in [MAX_BODY_SIZE, 3 * MAX_BODY_SIZE] {
             let e = add(&mut listing, &literal(size)).unwrap_err();
             assert_eq!(e.kind(), ErrorKind::TooLarge);
-            assert_eq!(e.name(), Some("large"));
+            assert_eq!((e.name(), e.to_string()), (Some("large"), too_large.clone()));
             assert!(listing.body.capacity() <= BODY_KEPT, "{}", listing.body.capacity());
         }
         let Add::Given(mut many) = given("many", 0) else {
@@ -2167,6 +2179,8 @@ mod tests {
             (e.kind(), e.name(), e.record_number()),
             (ErrorKind::TooLarge, Some(""), Some(0))
         );
+        let said = format!("manifest record 0: the record exceeds {} bytes", MAX_RECORD_SIZE);
+        assert_eq!(e.to_string(), said);
         let tmp = TempDir::new("listing-large-root");
         let mut listing = listing(features, Memory::All, &tmp);
         let e = add(&mut listing, &root(MAX_BODY_SIZE)).unwrap_err();
@@ -2174,6 +2188,11 @@ mod tests {
             (e.kind(), e.name(), e.record_number()),
             (ErrorKind::TooLarge, Some(""), None)
         );
+        let said = format!(
+            "the root of the tree: its record would exceed {} bytes",
+            MAX_RECORD_SIZE
+        );
+        assert_eq!(e.to_string(), said);
         assert!(listing.body.capacity() <= BODY_KEPT, "{}", listing.body.capacity());
     }
 

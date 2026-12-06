@@ -56,8 +56,7 @@ impl uapi16_writer {
         root.map_or(Ok(()), |root| root.process.check())?;
         // A root that is refused here would have been the first record, as
         // one that the writer refuses.
-        let root = root.map_or_else(|| Ok(RootObject::default()), uapi16_file_object::to_root);
-        let root = root.map_err(|e| e.in_record(ROOT_RECORD))?;
+        let root = root.map_or_else(|| Ok(RootObject::default()), |root| root.to_root(Some(ROOT_RECORD)))?;
         let writer = Writer::begin_with_tee(out, &root, callback)?;
         Ok(uapi16_writer {
             writer: Finishing::Open(writer),

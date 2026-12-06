@@ -125,14 +125,6 @@ impl uapi16_error {
         }
     }
 
-    /// The same error as that of a writer of records that refused the
-    /// record with the number `record_number`: the number the record would
-    /// have had. An error that names a record keeps it.
-    pub(super) fn in_record(mut self, record_number: u64) -> uapi16_error {
-        self.record_number.get_or_insert(record_number);
-        self
-    }
-
     /// The kind and the errno C has for the error `error` of the builder:
     /// the kind of the same name. The match has every kind, so one that is
     /// added does not build until it is here.
@@ -365,13 +357,15 @@ pub(super) unsafe extern "C" fn uapi16_error_problem(error: *const uapi16_error)
 }
 
 /// What the error says, for a person to read. An error of the builder says
-/// what Display says of it in Rust, which names the record, the file and
-/// the field it is about where it has them. An error that the C API makes
-/// itself says what is wrong with the call: an argument it does not take,
-/// a name that is none and why, a negative descriptor, an object of the
-/// parent process, or an object that takes nothing more. Every error says
-/// something, so this is never NULL but for NULL. The string belongs to the
-/// error.
+/// what Display says of it in Rust. One about a record of a manifest names
+/// it first, as uapi16_error_record_number() has it, with the name of the
+/// file where it has one, escaped as a Rust string is, as "manifest record
+/// 5 (EFI/BOOT): ...", and the root as "manifest record 0: ...". An error
+/// that the C API makes itself says what is wrong with the call: an
+/// argument it does not take, a name that is none and why, a negative
+/// descriptor, an object of the parent process, or an object that takes
+/// nothing more. Every error says something, so this is never NULL but for
+/// NULL. The string belongs to the error.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_error_message(error: *const uapi16_error) -> *const c_char {
     // SAFETY: by the rules of the caller `error` is NULL or an error that was

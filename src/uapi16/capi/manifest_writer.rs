@@ -181,7 +181,7 @@ impl uapi16_manifest_writer {
         object.process.check()?;
         let writer = self.writer()?;
         if object.is_root() {
-            writer.add_root(&object.to_root()?)
+            writer.add_root(&object.to_root(None)?)
         } else {
             writer.add_object(object.as_file(None)?)
         }

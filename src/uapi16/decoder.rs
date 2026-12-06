@@ -182,7 +182,7 @@ impl RecordSplitter {
                     return Err(Error::manifest(
                         ManifestProblem::NoRecordSeparator,
                         format!(
-                            "manifest record does not start with a record separator but with byte 0x{:02x}",
+                            "the record does not start with a record separator but with byte 0x{:02x}",
                             first
                         ),
                     ));
@@ -194,12 +194,12 @@ impl RecordSplitter {
                 return Ok(NextRecord::End);
             }
             if end == RecordEnd::Limit {
-                return Err(Error::record_too_large());
+                return Err(Error::record_too_large(None));
             }
             if self.record.contains(&NUL) {
                 return Err(Error::manifest(
                     ManifestProblem::NulByte,
-                    "manifest record contains a NUL byte".into(),
+                    "the record contains a NUL byte".into(),
                 ));
             }
             // Empty records are skipped, as RFC 7464 suggests. Only JSON's
@@ -210,7 +210,7 @@ impl RecordSplitter {
                     Ok(text) => Ok(NextRecord::Text(text)),
                     Err(_) => Err(Error::manifest(
                         ManifestProblem::NotUtf8,
-                        "manifest record is not UTF-8".into(),
+                        "the record is not UTF-8".into(),
                     )),
                 };
             }
@@ -458,7 +458,7 @@ impl Decoder {
         let features = root.features();
         let sequence_check = SequenceCheck::new(features, root.order);
         sequence_check
-            .check_root_fields(&root)
+            .check_root_fields(&root, Subject::root(Some(ROOT_RECORD)))
             .map_err(|e| e.in_record(ROOT_RECORD).named(Name::ROOT.as_str()))?;
         root.fill_in(features);
         self.windows = ValidityStack::of_root(root.validity_window());
@@ -922,7 +922,7 @@ mod tests {
         let e = read(&bom).unwrap_err();
         assert_eq!(
             e.to_string(),
-            "manifest record does not start with a record separator but with byte 0xef"
+            "manifest record 0: the record does not start with a record separator but with byte 0xef"
         );
         // What comes after a record belongs to it up to the next separator.
         let mut junk = sequence(&[ROOT]);
@@ -977,7 +977,7 @@ mod tests {
         assert_eq!(refused(&bytes), (ErrorKind::TooLarge, Some(1)));
         assert_eq!(
             read(&bytes).unwrap_err().to_string(),
-            format!("manifest record exceeds {} bytes", MAX_RECORD_SIZE)
+            format!("manifest record 1: the record exceeds {} bytes", MAX_RECORD_SIZE)
         );
         // A record that is too large is that before it is anything else,
         // and before its end was seen.
@@ -1041,7 +1041,7 @@ mod tests {
             assert_eq!(e.record_number(), Some(0));
             assert_eq!(
                 e.to_string(),
-                "the first object of the manifest is not of the manifest media type"
+                "manifest record 0: the first object of the manifest is not of the manifest media type"
             );
         }
     }
@@ -1293,11 +1293,8 @@ mod tests {
                 assert_eq!(e.record_number(), Some(record), "{} {:?}", fail_at, kind);
                 let cause = e.io_error().unwrap();
                 assert_ne!(cause.kind(), io::ErrorKind::WouldBlock);
-                assert!(
-                    e.to_string().starts_with("handing over the signed part failed: "),
-                    "{}",
-                    e
-                );
+                let failed = format!("manifest record {}: handing over the signed part failed: ", record);
+                assert!(e.to_string().starts_with(&failed), "{}", e);
                 assert_eq!(decoder.process(&mut tee).unwrap(), Step::End);
             }
         }

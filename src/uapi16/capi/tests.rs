@@ -1407,7 +1407,7 @@ fn file_objects() {
     assert_eq!(plain.stated_features(), Features::MODE | Features::SIZE);
     plain.check_validity(0).unwrap();
     plain.as_file(None).unwrap();
-    assert_eq!(plain.to_root().unwrap_err().errno, libc::EINVAL);
+    assert_eq!(plain.to_root(None).unwrap_err().errno, libc::EINVAL);
 }
 
 /// The root is the object with the empty name, a directory. A setter
@@ -1441,7 +1441,7 @@ fn roots() {
         root.stated_features(),
         Features::MODE | Features::FS_LABEL | Features::FAT_SERIAL
     );
-    let written = root.to_root().unwrap();
+    let written = root.to_root(None).unwrap();
     assert_eq!(written.inode().mode().map(Mode::bits), Some(0o755));
     assert_eq!(written.file_system().label(), Some("label"));
     assert_eq!(written.file_system().fat_serial().map(FatSerial::get), Some(7));
@@ -1462,17 +1462,24 @@ fn roots() {
     for (field, set) in setters {
         let mut root = object(c"");
         set(&mut root);
-        assert_eq!(refused(root.to_root().unwrap_err(), field).as_deref(), Some(c""));
+        assert_eq!(refused(root.to_root(None).unwrap_err(), field).as_deref(), Some(c""));
     }
-    // It says what a reader says of such a record.
+    // It says what a reader says of such a record, as the root in no
+    // record yet or as the first record.
     let mut sized = object(c"");
     sized.file_mut().unwrap().set_size(Some(1));
-    let e = sized.to_root().unwrap_err();
+    let e = sized.to_root(None).unwrap_err();
     assert_eq!(
         e.message.as_ref(),
-        c"manifest object 0 (root): 'size' is not permitted on the root file object"
+        c"root file object: 'size' is not permitted on the root file object"
     );
     assert_eq!(e.record_number, None);
+    let e = sized.to_root(Some(ROOT_RECORD)).unwrap_err();
+    assert_eq!(
+        e.message.as_ref(),
+        c"manifest record 0: 'size' is not permitted on the root file object"
+    );
+    assert_eq!(e.record_number, Some(ROOT_RECORD));
 
     // The other way round, in a record and in none yet.
     let mut file = object(c"a/file");
@@ -1485,7 +1492,7 @@ fn roots() {
     let e = file.as_file(Some(3)).unwrap_err();
     assert_eq!(
         e.message.as_ref(),
-        c"manifest object 3 (a/file): 'fsLabel' is only permitted on the root file object"
+        c"manifest record 3 (a/file): 'fsLabel' is only permitted on the root file object"
     );
     assert_eq!(e.record_number, Some(3));
     let e = file.as_file(None).unwrap_err();
@@ -1508,9 +1515,9 @@ fn roots() {
     read.set_features(Features::UID);
     let mut handed_out = uapi16_file_object::of_root(&read);
     assert!(handed_out.is_root());
-    assert_eq!(handed_out.to_root().unwrap(), read);
+    assert_eq!(handed_out.to_root(None).unwrap(), read);
     read.set_order(None);
-    assert_eq!(uapi16_file_object::of_root(&read).to_root().unwrap(), read);
+    assert_eq!(uapi16_file_object::of_root(&read).to_root(None).unwrap(), read);
     // A manifest writer takes the root directory, its file system and
     // the window of the manifest, with the features of the options or
     // the default ones and any order, and no more: it refuses a root
@@ -1519,17 +1526,17 @@ fn roots() {
         let out = File::options().write(true).open("/dev/null").unwrap();
         WriterStage::Adding(ManifestOptions::new().open(Output::NewFile(out)).unwrap())
     };
-    let e = stage().add_root(&handed_out.to_root().unwrap()).unwrap_err();
+    let e = stage().add_root(&handed_out.to_root(None).unwrap()).unwrap_err();
     assert_eq!(
         e.message.as_ref(),
-        c"manifest object 0 (root): 'features' lists other features than the manifest writer records"
+        c"root file object: 'features' lists other features than the manifest writer records"
     );
     assert_eq!(refused(e, c"features").as_deref(), Some(c""));
     handed_out.set_features(Features::DEFAULT).unwrap();
-    let e = stage().add_root(&handed_out.to_root().unwrap()).unwrap_err();
+    let e = stage().add_root(&handed_out.to_root(None).unwrap()).unwrap_err();
     assert_eq!(
         e.message.as_ref(),
-        c"manifest object 0 (root): 'gptDiskUuid' is not permitted on the root file object of a manifest writer"
+        c"root file object: 'gptDiskUuid' is not permitted on the root file object of a manifest writer"
     );
     assert_eq!(refused(e, c"gptDiskUuid").as_deref(), Some(c""));
     type Window = fn(&mut ValidityWindow);
@@ -1544,9 +1551,9 @@ fn roots() {
         set(&mut window);
         read.set_validity_window(window);
         let handed_out = uapi16_file_object::of_root(&read);
-        stage().add_root(&handed_out.to_root().unwrap()).unwrap();
+        stage().add_root(&handed_out.to_root(None).unwrap()).unwrap();
     }
-    root.to_root().unwrap().check_tree_root(Features::DEFAULT).unwrap();
+    root.to_root(None).unwrap().check_tree_root(Features::DEFAULT).unwrap();
 }
 
 /// An error about the root names it: the empty string. A reader says so
@@ -3519,7 +3526,7 @@ fn fed_readers() {
 fn errors_of_fed_readers() {
     use uapi16_error_kind_t::*;
     let x: *const c_void = c"x\x1e".as_ptr().cast();
-    let failed = "manifest record does not start with a record separator but with byte 0x78";
+    let failed = "the record does not start with a record separator but with byte 0x78";
     // SAFETY: each object is made once, freed once, and not used after
     // that. The bytes that are fed are there during each call.
     unsafe {
@@ -3541,12 +3548,13 @@ fn errors_of_fed_readers() {
         assert!(error.is_null() && fed == 2);
         let (mut object, mut signature) = (ptr::null_mut(), ptr::null_mut());
         assert_eq!(uapi16_reader_next(reader, &mut object, &mut error), -libc::EBADMSG);
+        let said = format!("manifest record 0: {}", failed);
         assert_eq!(
             ((*error).record_number, (*error).message.to_str()),
-            (Some(0), Ok(failed))
+            (Some(0), Ok(said.as_str()))
         );
         error = uapi16_error_free(error);
-        let said = format!("an earlier read failed: {}", failed);
+        let said = format!("manifest record 0: an earlier read failed: {}", failed);
         for call in [0, 1, 2, 0, 1, 2] {
             let r = match call {
                 0 => uapi16_reader_feed(reader, x, 1, &mut fed, &mut error),

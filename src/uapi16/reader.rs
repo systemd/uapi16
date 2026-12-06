@@ -118,7 +118,7 @@ impl FailedRead {
         FailedRead {
             record_number: error.record_number(),
             name: error.name().map(str::to_owned),
-            message: format!("an earlier read failed: {}", error),
+            message: format!("an earlier read failed: {}", error.said()),
         }
     }
 
@@ -893,7 +893,7 @@ mod tests {
                 assert_eq!((e.kind(), e.record_number()), (ErrorKind::Ended, Some(6)));
                 assert_eq!(
                     e.to_string(),
-                    "an earlier read failed: manifest contains data after the trailer object"
+                    "manifest record 6: an earlier read failed: data follows the trailer object"
                 );
             }
         }
@@ -912,7 +912,7 @@ mod tests {
             assert_eq!(
                 e.to_string(),
                 concat!(
-                    "an earlier read failed: manifest object 1 (a): 'mTimeNSec' is a field of the feature ",
+                    "manifest record 1 (a): an earlier read failed: 'mTimeNSec' is a field of the feature ",
                     "'mtime', which the manifest does not record"
                 )
             );

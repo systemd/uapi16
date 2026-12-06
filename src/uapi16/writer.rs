@@ -11,43 +11,52 @@ use crate::record_decoder::ROOT_RECORD;
 
 /// A write of a [`Writer`] that failed, or the handing over of what it
 /// wrote to its tee: the number of its record, where the writer knows it,
-/// and what it says of that.
+/// the name of its file object, where it is the record of one, and what it
+/// says of that.
 #[derive(Debug)]
 struct FailedWrite {
     record_number: Option<u64>,
+    name: Option<String>,
     message: String,
 }
 
 impl FailedWrite {
-    /// The write of the record with the number `record_number`, which
+    /// The write of the record with the number `record_number`, where the
+    /// writer knows it, of the file object `name`, where it is one, which
     /// failed with `error`.
-    fn new(record_number: Option<u64>, error: &io::Error) -> FailedWrite {
-        let message = match record_number {
-            Some(record_number) => format!("the write of record {} failed earlier: {}", record_number, error),
-            None => format!("the write of a record failed earlier: {}", error),
-        };
-        FailedWrite { record_number, message }
+    fn new(record_number: Option<u64>, name: Option<&str>, error: &io::Error) -> FailedWrite {
+        let message = format!("an earlier write failed: {}", error);
+        FailedWrite::of(record_number, name, message)
     }
 
-    /// The record with the number `record_number`, which went out, and
-    /// which the tee failed to take with `error`. Only a writer that knows
-    /// the number has a tee that takes something.
-    fn tee(record_number: Option<u64>, error: &io::Error) -> FailedWrite {
-        let message = match record_number {
-            Some(record_number) => format!(
-                "record {} went out, and handing it over failed earlier: {}",
-                record_number, error
-            ),
-            None => format!("a record went out, and handing it over failed earlier: {}", error),
-        };
-        FailedWrite { record_number, message }
+    /// The record with the number `record_number` of the file object
+    /// `name`, where it is one, which went out, and which the tee failed to
+    /// take with `error`. Only a writer that knows the number has a tee
+    /// that takes something.
+    fn tee(record_number: Option<u64>, name: Option<&str>, error: &io::Error) -> FailedWrite {
+        let message = format!("the record went out, and handing it over failed earlier: {}", error);
+        FailedWrite::of(record_number, name, message)
+    }
+
+    /// What failed in the record `record_number` of the file object
+    /// `name`, which says `message`.
+    fn of(record_number: Option<u64>, name: Option<&str>, message: String) -> FailedWrite {
+        FailedWrite {
+            record_number,
+            name: name.map(str::to_owned),
+            message,
+        }
     }
 
     /// The error of a call that comes after the write: one of the kind
-    /// Ended about the record of the write, which says what the write
-    /// failed with.
+    /// Ended about the record of the write and its file object, which says
+    /// what the write failed with.
     fn error(&self) -> Error {
-        Error::new(ErrorKind::Ended, self.message.clone()).in_record(self.record_number)
+        let error = Error::new(ErrorKind::Ended, self.message.clone()).in_record(self.record_number);
+        match &self.name {
+            Some(name) => error.named(name.as_str()),
+            None => error,
+        }
     }
 }
 
@@ -266,7 +275,7 @@ impl<W: Write, T: Write> Writer<W, T> {
             failed: None,
             tee,
         };
-        writer.write_out(Some(ROOT_RECORD), true)?;
+        writer.write_out(Some(ROOT_RECORD), true, None)?;
         Ok(writer)
     }
 
@@ -284,20 +293,21 @@ impl<W: Write, T: Write> Writer<W, T> {
 
     /// Writes the file object `object`.
     pub fn write_file(&mut self, object: &FileObject) -> Result<(), Error> {
-        self.send_record(|encoder| encoder.encode_file(object), true)
+        let name = (!object.name().is_root()).then(|| object.name().as_str());
+        self.send_record(|encoder| encoder.encode_file(object), true, name)
     }
 
     /// Writes a signature object. No file object can follow it: it would
     /// be one the signature does not cover.
     pub fn write_signature(&mut self, signature: &SignatureObject) -> Result<(), Error> {
-        self.send_record(|encoder| encoder.encode_signature(signature), false)
+        self.send_record(|encoder| encoder.encode_signature(signature), false, None)
     }
 
     /// Ends the manifest with the trailer object, flushes what it was
     /// written to and returns it.
     pub fn finish(mut self) -> Result<W, Error> {
         let record_number = self.encoder.next_record_number;
-        self.send_record(Encoder::encode_trailer, false)?;
+        self.send_record(Encoder::encode_trailer, false, None)?;
         self.out.flush().map_err(|e| Error::from(e).in_record(record_number))?;
         Ok(self.out)
     }
@@ -345,17 +355,19 @@ impl<W: Write, T: Write> Writer<W, T> {
     }
 
     /// Writes out the record that `encode` has the encoder put together,
-    /// which is one of the signed part where `signed` says so. After a write
-    /// that failed the encoder is given nothing more.
+    /// which is one of the signed part where `signed` says so, and that of
+    /// the file object `name`, where it is one. After a write that failed
+    /// the encoder is given nothing more.
     fn send_record(
         &mut self,
         encode: impl FnOnce(&mut Encoder) -> Result<(), Error>,
         signed: bool,
+        name: Option<&str>,
     ) -> Result<(), Error> {
         self.check_ended()?;
         let record_number = self.encoder.next_record_number;
         encode(&mut self.encoder)?;
-        self.write_out(record_number, signed)
+        self.write_out(record_number, signed, name)
     }
 
     /// Writes out the record the encoder put together, the one with the
@@ -363,16 +375,24 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// hands it to the tee where `signed` says that it is one of the signed
     /// part. A write that fails is the last one: the encoder has taken the
     /// record by then, and a part of it may be written. So is one that the
-    /// tee fails to take.
-    fn write_out(&mut self, record_number: Option<u64>, signed: bool) -> Result<(), Error> {
+    /// tee fails to take. Their errors name the record, and its file object
+    /// `name` where it is the record of one.
+    fn write_out(&mut self, record_number: Option<u64>, signed: bool, name: Option<&str>) -> Result<(), Error> {
+        let about = |error: Error| {
+            let error = error.in_record(record_number);
+            match name {
+                Some(name) => error.named(name),
+                None => error,
+            }
+        };
         let written = self.out.write_all(&self.encoder.record).map_err(|e| {
-            self.failed = Some(FailedWrite::new(record_number, &e));
-            Error::from(e).in_record(record_number)
+            self.failed = Some(FailedWrite::new(record_number, name, &e));
+            about(Error::from(e))
         });
         let teed = match written {
             Ok(()) if signed => self.tee.write_all(&self.encoder.record).map_err(|e| {
-                self.failed = Some(FailedWrite::tee(record_number, &e));
-                Error::callback(e).in_record(record_number)
+                self.failed = Some(FailedWrite::tee(record_number, name, &e));
+                about(Error::callback(e))
             }),
             written => written,
         };
@@ -424,7 +444,7 @@ mod tests {
         );
         assert_eq!(
             e.to_string(),
-            format!("manifest record exceeds {} bytes", MAX_RECORD_SIZE)
+            format!("manifest record 1 (a): the record exceeds {} bytes", MAX_RECORD_SIZE)
         );
         assert_eq!(writer.get_ref().len(), before);
         assert!(writer.encoder.record.capacity() <= RECORD_CAPACITY);
@@ -599,7 +619,7 @@ mod tests {
             ErrorKind::Ended,
             None,
             None,
-            format!("the write of a record failed earlier: {}", first),
+            format!("an earlier write failed: {}", first),
         );
         assert_eq!(
             facts(&writer.write_signature(&SignatureObject::new("pkcs7")).unwrap_err()),
@@ -621,7 +641,10 @@ mod tests {
             let tee = FullTee { room: root.len(), kind };
             let mut writer = Writer::begin_with_tee(Vec::new(), &unordered_root(), tee).unwrap();
             let e = writer.write_file(&FileObject::new(name("a"))).unwrap_err();
-            assert_eq!((e.kind(), e.record_number()), (ErrorKind::Callback, Some(1)));
+            assert_eq!(
+                (e.kind(), e.record_number(), e.name()),
+                (ErrorKind::Callback, Some(1), Some("a"))
+            );
             assert_eq!(e.io_error().map(io::Error::kind), Some(io::ErrorKind::Other));
             assert_eq!(*writer.get_ref(), sequence(&[ROOT, r#"{"name":"a"}"#]));
             let later = [
@@ -630,11 +653,13 @@ mod tests {
                 writer.finish().map(drop).unwrap_err(),
             ];
             for e in later {
-                assert_eq!((e.kind(), e.record_number()), (ErrorKind::Ended, Some(1)));
+                assert_eq!(
+                    (e.kind(), e.record_number(), e.name()),
+                    (ErrorKind::Ended, Some(1), Some("a"))
+                );
                 assert!(e.io_error().is_none());
-                assert!(e
-                    .to_string()
-                    .starts_with("record 1 went out, and handing it over failed earlier: "));
+                let failed = "manifest record 1 (a): the record went out, and handing it over failed earlier: ";
+                assert!(e.to_string().starts_with(failed), "{}", e);
             }
         }
     }
@@ -678,8 +703,8 @@ mod tests {
         assert_eq!(calls.writes[4], sequence(&[TRAILER]).len());
         assert_eq!(calls.flushes, 1);
         // An error of what is written to is the writer's, about the record
-        // it wrote.
-        for (fail_at, record_number) in [(0, 0), (1, 1)] {
+        // it wrote and its file object.
+        for (fail_at, record_number, named) in [(0, 0, None), (1, 1, Some("a"))] {
             let mut calls = Calls {
                 fail_at: Some(fail_at),
                 ..Calls::default()
@@ -687,7 +712,10 @@ mod tests {
             let e = Writer::begin(&mut calls, &RootObject::default())
                 .and_then(|mut writer| writer.write_file(&FileObject::new(name("a"))))
                 .unwrap_err();
-            assert_eq!((e.kind(), e.record_number()), (ErrorKind::Io, Some(record_number)));
+            assert_eq!(
+                (e.kind(), e.record_number(), e.name()),
+                (ErrorKind::Io, Some(record_number), named)
+            );
             assert_eq!(e.io_error().and_then(io::Error::raw_os_error), Some(libc::ENOSPC));
         }
     }
@@ -704,15 +732,21 @@ mod tests {
     }
 
     /// Makes every later call on `writer`, whose write of the record
-    /// `record_number` failed with `first`: write_file() with `again`,
-    /// write_signature() and finish(). Each fails with an error of the kind
-    /// Ended about that record, which says what the write failed with.
+    /// `record_number` of the file object `again` failed with `first`:
+    /// write_file() with `again`, write_signature() and finish(). Each fails
+    /// with an error of the kind Ended about that record and object, which
+    /// says what the write failed with.
     fn later_calls_fail<W: Write>(mut writer: Writer<W>, again: &FileObject, record_number: u64, first: &io::Error) {
         let ended = (
             ErrorKind::Ended,
             None,
             Some(record_number),
-            format!("the write of record {} failed earlier: {}", record_number, first),
+            format!(
+                "manifest record {} ({}): an earlier write failed: {}",
+                record_number,
+                again.name().as_str(),
+                first
+            ),
         );
         assert_eq!(facts(&writer.write_file(again).unwrap_err()), ended);
         assert_eq!(
@@ -778,10 +812,13 @@ mod tests {
             .find_map(|number| writer.write_file(&small(number)).err().map(|e| (number, e)))
             .unwrap();
         let eagain = io::Error::from_raw_os_error(libc::EAGAIN);
-        assert_eq!(
-            facts(&e),
-            (ErrorKind::Io, Some(libc::EAGAIN), Some(failed), eagain.to_string())
+        let said = format!(
+            "manifest record {} ({}): {}",
+            failed,
+            small(failed).name().as_str(),
+            eagain
         );
+        assert_eq!(facts(&e), (ErrorKind::Io, Some(libc::EAGAIN), Some(failed), said));
         // The pipe is empty again, and has room for the record.
         pipe.drain();
         later_calls_fail(writer, &small(failed), failed, &eagain);
@@ -812,10 +849,8 @@ mod tests {
         let mut writer = Writer::begin(write_end, &root).unwrap();
         let eagain = io::Error::from_raw_os_error(libc::EAGAIN);
         let e = writer.write_file(&large).unwrap_err();
-        assert_eq!(
-            facts(&e),
-            (ErrorKind::Io, Some(libc::EAGAIN), Some(1), eagain.to_string())
-        );
+        let said = format!("manifest record 1 (large): {}", eagain);
+        assert_eq!(facts(&e), (ErrorKind::Io, Some(libc::EAGAIN), Some(1), said));
         // The pipe took the root file object and a part of the record.
         pipe.drain();
         let whole = sequence(&[root_text.as_str(), record(&large).as_str()]);
@@ -877,10 +912,8 @@ mod tests {
         let b = FileObject::new(name("b"));
         let enospc = io::Error::from_raw_os_error(libc::ENOSPC);
         let e = writer.write_file(&b).unwrap_err();
-        assert_eq!(
-            facts(&e),
-            (ErrorKind::Io, Some(libc::ENOSPC), Some(2), enospc.to_string())
-        );
+        let said = format!("manifest record 2 (b): {}", enospc);
+        assert_eq!(facts(&e), (ErrorKind::Io, Some(libc::ENOSPC), Some(2), said));
         // There is room again, which the writer does not use.
         writer.get_mut().room = MAX_RECORD_SIZE;
         later_calls_fail(writer, &b, 2, &enospc);

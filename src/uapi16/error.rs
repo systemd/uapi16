@@ -548,7 +548,8 @@ enum Cause {
 /// [`Error::kind`] says what kind of error it is. The other methods say
 /// what it is about, as far as that is known: the record of the manifest,
 /// the name of the file object, the field. The error prints as a sentence
-/// for a person.
+/// for a person, which names the record it is about first, where it is
+/// about one: `manifest record 5 (EFI/BOOT): ...`.
 ///
 /// The parts live behind one allocation, like those of [`io::Error`], so
 /// that a `Result` stays small.
@@ -684,18 +685,15 @@ impl Error {
         let (problem, message) = match error.kind {
             ParseErrorKind::Syntax => (
                 ManifestProblem::NotJson,
-                format!("manifest record {} is not valid JSON: {}", record_number, error),
+                format!("the record is not valid JSON: {}", error),
             ),
             ParseErrorKind::DuplicateKey => (
                 ManifestProblem::DuplicateKey,
-                format!(
-                    "manifest record {} has a key twice in an object: {}",
-                    record_number, error
-                ),
+                format!("the record has a key twice in an object: {}", error),
             ),
             ParseErrorKind::StringRule => (
                 ManifestProblem::InvalidString,
-                format!("manifest record {} has an invalid string: {}", record_number, error),
+                format!("the record has an invalid string: {}", error),
             ),
         };
         let mut e = Error::manifest(problem, message).in_record(record_number);
@@ -717,10 +715,10 @@ impl Error {
         .at(Field::Type)
     }
 
-    /// A file object after the root file object, which `subject` names,
-    /// that has no name.
-    pub(crate) fn no_name(subject: Subject<'_>) -> Error {
-        Error::manifest(ManifestProblem::NoName, format!("{} has no name", subject)).at(Field::Name)
+    /// A file object after the root file object that has no name, which
+    /// nothing names but the record it is in, where it is in one.
+    pub(crate) fn no_name() -> Error {
+        Error::manifest(ManifestProblem::NoName, "the file object has no name".into()).at(Field::Name)
     }
 
     /// A file object in the record with the number `record_number`, where
@@ -728,7 +726,7 @@ impl Error {
     pub(crate) fn file_after_signature(record_number: impl Into<Option<u64>>) -> Error {
         Error::manifest(
             ManifestProblem::FileAfterSignature,
-            "manifest contains a file object after a signature object".into(),
+            "a file object follows a signature object".into(),
         )
         .in_record(record_number)
     }
@@ -738,26 +736,30 @@ impl Error {
     pub(crate) fn data_after_trailer(record_number: impl Into<Option<u64>>) -> Error {
         Error::manifest(
             ManifestProblem::DataAfterTrailer,
-            "manifest contains data after the trailer object".into(),
+            "data follows the trailer object".into(),
         )
         .in_record(record_number)
     }
 
     /// A record larger than [`MAX_RECORD_SIZE`], its record separator
-    /// counted.
-    pub(crate) fn record_too_large() -> Error {
-        Error::new(
-            ErrorKind::TooLarge,
-            format!("manifest record exceeds {} bytes", MAX_RECORD_SIZE),
-        )
+    /// counted. For None it is the record that is read or written, which
+    /// the error names. `subject` names the object of the record otherwise,
+    /// one that is in no record yet, such as one that a walk found or that
+    /// a manifest writer was given, and its record would be too large.
+    pub(crate) fn record_too_large(subject: Option<&dyn fmt::Display>) -> Error {
+        let message = match subject {
+            Some(subject) => format!("{}: its record would exceed {} bytes", subject, MAX_RECORD_SIZE),
+            None => format!("the record exceeds {} bytes", MAX_RECORD_SIZE),
+        };
+        Error::new(ErrorKind::TooLarge, message)
     }
 
     /// A file object, which `subject` names, with more than
     /// [`MAX_CONTENTS`] contents objects.
-    pub(crate) fn too_many_contents(subject: impl fmt::Display) -> Error {
+    pub(crate) fn too_many_contents(subject: Subject<'_>) -> Error {
         Error::manifest(
             ManifestProblem::InvalidContents,
-            format!("{}: more than {} contents entries", subject, MAX_CONTENTS),
+            subject.says(format_args!("more than {} contents entries", MAX_CONTENTS)),
         )
         .at(Field::Contents)
     }
@@ -767,10 +769,10 @@ impl Error {
     pub(crate) fn offset_beyond_data(subject: Subject<'_>, offset: u64, total: u64) -> Error {
         Error::manifest(
             ManifestProblem::InvalidContents,
-            format!(
-                "{}: contents offset {} is beyond the data size {}",
-                subject, offset, total
-            ),
+            subject.says(format_args!(
+                "contents offset {} is beyond the data size {}",
+                offset, total
+            )),
         )
         .at(Field::Offset)
     }
@@ -780,12 +782,11 @@ impl Error {
     pub(crate) fn invalid_file_reference(subject: Subject<'_>, reason: NameProblem, file: &str) -> Error {
         Error::manifest(
             ManifestProblem::InvalidContents,
-            format!(
-                "{}: contents file reference: {}: '{}'",
-                subject,
+            subject.says(format_args!(
+                "contents file reference: {}: '{}'",
                 reason,
                 file.escape_debug()
-            ),
+            )),
         )
         .at(Field::File)
         .because(reason)
@@ -796,7 +797,11 @@ impl Error {
     pub(crate) fn unpermitted_flag(object: &FileObject, field: Field, subject: Subject<'_>) -> Error {
         Error::manifest(
             ManifestProblem::FieldNotPermitted,
-            format!("{}: '{}' is not permitted on a {}", subject, field, object.inode_type()),
+            subject.says(format_args!(
+                "'{}' is not permitted on a {}",
+                field,
+                object.inode_type()
+            )),
         )
         .at(field)
     }
@@ -866,16 +871,48 @@ impl Error {
             _ => None,
         }
     }
+
+    /// What the error says, without the record it is about in front, which
+    /// its Display names: for an error about the same record that says what
+    /// this one said, such as the one of a call on a reader that this one
+    /// ended.
+    pub(crate) fn said(&self) -> impl fmt::Display + '_ {
+        Said(self)
+    }
 }
 
 impl fmt::Display for Error {
+    /// What the error says, behind the record it is about, where it is
+    /// about one: `manifest record 5`, with the name of the file object
+    /// where the error has one, `manifest record 5 (EFI/BOOT)`. The record
+    /// is named here alone, so every message of an error about one names it
+    /// the same way, and none names it itself.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match (&self.0.kind, &self.0.cause) {
+        if let Some(record_number) = self.0.record_number {
+            write!(f, "manifest record {}", record_number)?;
+            // The root has the empty name.
+            if let Some(name) = self.0.name.as_deref().filter(|name| !name.is_empty()) {
+                write!(f, " ({})", name.escape_debug())?;
+            }
+            f.write_str(": ")?;
+        }
+        fmt::Display::fmt(&self.said(), f)
+    }
+}
+
+/// What an error says, without the record it is about, see
+/// [`Error::said`].
+struct Said<'a>(&'a Error);
+
+impl fmt::Display for Said<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Error(inner) = self.0;
+        match (&inner.kind, &inner.cause) {
             // An I/O error shows as its cause, but for one that says what
             // it was about, such as one of a file of a tree or one of
             // Error::io_about().
-            (ErrorKind::Io, Some(Cause::Io(e))) if self.0.message.is_empty() => e.fmt(f),
-            _ => f.write_str(&self.0.message),
+            (ErrorKind::Io, Some(Cause::Io(e))) if inner.message.is_empty() => e.fmt(f),
+            _ => f.write_str(&inner.message),
         }
     }
 }
@@ -1113,7 +1150,7 @@ mod tests {
             (Some(3), Some("a/b"), Some(Field::MtimeNsec))
         );
         assert_eq!(e.field().unwrap().to_string(), "mTimeNSec");
-        assert_eq!(e.to_string(), "message");
+        assert_eq!(e.to_string(), "manifest record 3 (a/b): message");
         assert!(e.io_error().is_none() && std::error::Error::source(&e).is_none());
         // What only some errors are about.
         assert_eq!(
@@ -1129,9 +1166,35 @@ mod tests {
         assert_eq!(e.record_number(), Some(7));
         assert_eq!(
             e.to_string(),
-            "manifest record 7 is not valid JSON: EOF while parsing an object at byte 1"
+            "manifest record 7: the record is not valid JSON: EOF while parsing an object at byte 1"
         );
         assert!(std::error::Error::source(&e).is_none());
+    }
+
+    /// An error about a record names it in front of what it says, with the
+    /// name of the file object where it has one, and the root as the
+    /// record alone. One about no record says what it says.
+    #[test]
+    fn errors_name_their_records() {
+        let said = |record_number: Option<u64>, name: Option<&str>| {
+            let e = Error::manifest(ManifestProblem::Contradiction, "it is wrong".to_string());
+            let e = e.in_record(record_number);
+            match name {
+                Some(name) => e.named(name),
+                None => e,
+            }
+            .to_string()
+        };
+        assert_eq!(said(Some(5), Some("a/b")), "manifest record 5 (a/b): it is wrong");
+        assert_eq!(said(Some(5), Some("a\nb")), "manifest record 5 (a\\nb): it is wrong");
+        assert_eq!(said(Some(5), None), "manifest record 5: it is wrong");
+        assert_eq!(said(Some(0), Some("")), "manifest record 0: it is wrong");
+        assert_eq!(said(None, Some("a/b")), "it is wrong");
+        assert_eq!(said(None, None), "it is wrong");
+        // An I/O error says what its cause says, behind the record.
+        let io = Error::from(io::Error::from_raw_os_error(libc::EIO)).in_record(2);
+        let cause = io::Error::from_raw_os_error(libc::EIO);
+        assert_eq!(io.to_string(), format!("manifest record 2: {}", cause));
     }
 
     /// The names of the problems the vectors of refused.jsonl do not hold:
