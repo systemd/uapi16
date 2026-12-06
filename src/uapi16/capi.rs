@@ -587,7 +587,7 @@ enum uapi16_accept_flag_t {
     UAPI16_ACCEPT_ENCODING_OTHER = 1 << 7,
     /// The content coding gzip, which the caller decodes. Bit 16 and up are
     /// content codings by their names in the IANA registry, which
-    /// uapi16_accept_encoding() gives.
+    /// uapi16_accept_from_encoding() gives.
     UAPI16_ACCEPT_GZIP = 1 << 16,
     /// The content coding deflate.
     UAPI16_ACCEPT_DEFLATE = 1 << 17,
@@ -7461,7 +7461,7 @@ unsafe extern "C" fn uapi16_file_object_source_http_header(
 /// bit, which only UAPI16_ACCEPT_ENCODING_OTHER takes.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_accept_encoding(name: *const c_char, ret_accept: *mut uapi16_accept_flags_t) -> c_int {
+unsafe extern "C" fn uapi16_accept_from_encoding(name: *const c_char, ret_accept: *mut uapi16_accept_flags_t) -> c_int {
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
@@ -7470,7 +7470,7 @@ unsafe extern "C" fn uapi16_accept_encoding(name: *const c_char, ret_accept: *mu
     let ret_accept = unsafe { Place::new(ret_accept) };
     let stored = match (name.read().map(CStr::to_str), ret_accept.needed()) {
         (Some(Ok(name)), Ok(ret_accept)) => {
-            let bit = Accept::encoding(name).ok_or_else(uapi16_error::absent);
+            let bit = Accept::from_encoding(name).ok_or_else(uapi16_error::absent);
             bit.map(|bit| ret_accept.store(bit.bits()))
         }
         _ => Err(uapi16_error::misuse()),
@@ -13821,13 +13821,16 @@ mod tests {
 
             // The bits of the codings, and the names of the refusals.
             let mut bit = 77u64;
-            assert_eq!(uapi16_accept_encoding(c"GZip".as_ptr(), &mut bit), 0);
+            assert_eq!(uapi16_accept_from_encoding(c"GZip".as_ptr(), &mut bit), 0);
             assert_eq!(bit, uapi16_accept_flag_t::UAPI16_ACCEPT_GZIP as u64);
             bit = 77;
-            assert_eq!(uapi16_accept_encoding(c"xz".as_ptr(), &mut bit), -libc::ENODATA);
-            assert_eq!(uapi16_accept_encoding(c"\xff".as_ptr(), &mut bit), -libc::EINVAL);
-            assert_eq!(uapi16_accept_encoding(ptr::null(), &mut bit), -libc::EINVAL);
-            assert_eq!(uapi16_accept_encoding(c"gzip".as_ptr(), ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_accept_from_encoding(c"xz".as_ptr(), &mut bit), -libc::ENODATA);
+            assert_eq!(uapi16_accept_from_encoding(c"\xff".as_ptr(), &mut bit), -libc::EINVAL);
+            assert_eq!(uapi16_accept_from_encoding(ptr::null(), &mut bit), -libc::EINVAL);
+            assert_eq!(
+                uapi16_accept_from_encoding(c"gzip".as_ptr(), ptr::null_mut()),
+                -libc::EINVAL
+            );
             assert_eq!(bit, 77);
             assert_eq!(CStr::from_ptr(uapi16_refused_name(0)), c"none");
             assert_eq!(CStr::from_ptr(uapi16_refused_name(6)), c"unverifiable");
@@ -13867,7 +13870,12 @@ mod tests {
             ("dcb", uapi16_accept_flag_t::UAPI16_ACCEPT_DCB),
             ("dcz", uapi16_accept_flag_t::UAPI16_ACCEPT_DCZ),
         ] {
-            assert_eq!(Accept::encoding(name).map(Accept::bits), Some(c as u64), "{}", name);
+            assert_eq!(
+                Accept::from_encoding(name).map(Accept::bits),
+                Some(c as u64),
+                "{}",
+                name
+            );
         }
         // The first struct is the one of this library.
         assert_eq!(SourcePlace::SIZE_VER0, size_of::<uapi16_source_t>());

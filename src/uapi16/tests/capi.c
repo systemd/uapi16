@@ -13296,29 +13296,29 @@ static void test_sources(void) {
 
         /* The bits of the content codings, whatever the case of their
          * names. */
-        check_eq(uapi16_accept_encoding("gzip", &bit), 0);
+        check_eq(uapi16_accept_from_encoding("gzip", &bit), 0);
         check_eq(bit, UAPI16_ACCEPT_GZIP);
-        check_eq(uapi16_accept_encoding("GZip", &bit), 0);
+        check_eq(uapi16_accept_from_encoding("GZip", &bit), 0);
         check_eq(bit, UAPI16_ACCEPT_GZIP);
-        check_eq(uapi16_accept_encoding("deflate", &bit), 0);
+        check_eq(uapi16_accept_from_encoding("deflate", &bit), 0);
         check_eq(bit, UAPI16_ACCEPT_DEFLATE);
-        check_eq(uapi16_accept_encoding("br", &bit), 0);
+        check_eq(uapi16_accept_from_encoding("br", &bit), 0);
         check_eq(bit, UAPI16_ACCEPT_BR);
-        check_eq(uapi16_accept_encoding("zstd", &bit), 0);
+        check_eq(uapi16_accept_from_encoding("zstd", &bit), 0);
         check_eq(bit, UAPI16_ACCEPT_ZSTD);
-        check_eq(uapi16_accept_encoding("compress", &bit), 0);
+        check_eq(uapi16_accept_from_encoding("compress", &bit), 0);
         check_eq(bit, UAPI16_ACCEPT_COMPRESS);
-        check_eq(uapi16_accept_encoding("dcb", &bit), 0);
+        check_eq(uapi16_accept_from_encoding("dcb", &bit), 0);
         check_eq(bit, UAPI16_ACCEPT_DCB);
-        check_eq(uapi16_accept_encoding("dcz", &bit), 0);
+        check_eq(uapi16_accept_from_encoding("dcz", &bit), 0);
         check_eq(bit, UAPI16_ACCEPT_DCZ);
         bit = 77;
-        check_eq(uapi16_accept_encoding("xz", &bit), -ENODATA);
-        check_eq(uapi16_accept_encoding("identity", &bit), -ENODATA);
-        check_eq(uapi16_accept_encoding("", &bit), -ENODATA);
-        check_eq(uapi16_accept_encoding("\xff", &bit), -EINVAL);
-        check_eq(uapi16_accept_encoding(NULL, &bit), -EINVAL);
-        check_eq(uapi16_accept_encoding("gzip", NULL), -EINVAL);
+        check_eq(uapi16_accept_from_encoding("xz", &bit), -ENODATA);
+        check_eq(uapi16_accept_from_encoding("identity", &bit), -ENODATA);
+        check_eq(uapi16_accept_from_encoding("", &bit), -ENODATA);
+        check_eq(uapi16_accept_from_encoding("\xff", &bit), -EINVAL);
+        check_eq(uapi16_accept_from_encoding(NULL, &bit), -EINVAL);
+        check_eq(uapi16_accept_from_encoding("gzip", NULL), -EINVAL);
         check_eq(bit, 77);
 
         /* The names of the refusals, which never change. */

@@ -1126,7 +1126,7 @@ enum uapi16_accept_flag_t
         /**
          * The content coding gzip, which the caller decodes. Bit 16 and up are
          * content codings by their names in the IANA registry, which
-         * uapi16_accept_encoding() gives.
+         * uapi16_accept_from_encoding() gives.
          */
         UAPI16_ACCEPT_GZIP = (1 << 16),
         /**
@@ -2924,7 +2924,9 @@ int uapi16_file_object_source_http_header(const uapi16_file_object *object,
  * the case of the name, as HTTP has it. -ENODATA for a name without a
  * bit, which only UAPI16_ACCEPT_ENCODING_OTHER takes.
  */
-UAPI16_NODISCARD int uapi16_accept_encoding(const char *name, uapi16_accept_flags_t *ret_accept);
+UAPI16_NODISCARD
+int uapi16_accept_from_encoding(const char *name,
+                                uapi16_accept_flags_t *ret_accept);
 
 /**
  * The name of the refusal `refused`, such as "unverifiable", which never
