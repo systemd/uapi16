@@ -22,8 +22,8 @@
 //!   NULL or valid for the read of that many bytes, which do not change
 //!   during the call.
 //! - An object that a caller hands over, the `contents` of
-//!   uapi16_file_object_add_contents(), is NULL, or valid for the read and
-//!   the write of a pointer, and that pointer is NULL or an object, as
+//!   uapi16_file_object_add_contents_object(), is NULL, or valid for the read
+//!   and the write of a pointer, and that pointer is NULL or an object, as
 //!   above. The `contents` of uapi16_file_object_set_contents(), which
 //!   hands over `n_contents` objects at once, is the same with `n_contents`
 //!   pointers in a row, unless that count is 0 or more than anything in
@@ -678,7 +678,7 @@ pub const UAPI16_TIME_NONE: u64 = u64::MAX;
 pub const UAPI16_DEVICE_NONE: u64 = u64::MAX;
 
 /// The most contents objects a writer takes for a file object, see
-/// uapi16_file_object_add_contents().
+/// uapi16_file_object_add_contents_object().
 // It is for C, and Rust has MAX_CONTENTS, which the assertion below holds it
 // to. rustc 1.85 doesn't count that as a use.
 #[allow(unreachable_pub, dead_code)]
@@ -2294,8 +2294,8 @@ impl<'a, T: Object> Refill<'a, T> {
 }
 
 /// Where a caller holds an object that it hands over to a call, as
-/// uapi16_file_object_add_contents() takes a contents object. A call that
-/// takes the object sets the place to NULL. One that fails leaves both
+/// uapi16_file_object_add_contents_object() takes a contents object. A call
+/// that takes the object sets the place to NULL. One that fails leaves both
 /// alone, so the object stays the caller's.
 #[derive(Debug)]
 struct Handover<'a, T: Object>(&'a mut *mut T);
@@ -4172,17 +4172,17 @@ impl uapi16_file_object {
         Ok(())
     }
 
-    /// What uapi16_file_object_add_contents() does: the contents object the
-    /// caller hands over goes after those the object has. What a call is
+    /// What uapi16_file_object_add_contents_object() does: the contents object
+    /// the caller hands over goes after those the object has. What a call is
     /// given is checked first, then the process of the object and that of
     /// the contents object, and the contents object is taken only then.
-    fn add_contents(&mut self, contents: Handover<'_, uapi16_contents_object>) -> Result<(), uapi16_error> {
+    fn add_contents_object(&mut self, contents: Handover<'_, uapi16_contents_object>) -> Result<(), uapi16_error> {
         let given = contents.object().ok_or_else(uapi16_error::misuse)?;
         self.process.check()?;
         given.process.check()?;
         let taken = contents.take().ok_or_else(uapi16_error::misuse)?;
         let uapi16_contents_object { contents, .. } = taken;
-        self.object.add_contents(contents);
+        self.object.add_contents_object(contents);
         self.texts.sources.reset();
         Ok(())
     }
@@ -7342,7 +7342,8 @@ unsafe extern "C" fn uapi16_file_object_dos_attributes(
 /// any other pointer with the size 0. An object that is no symbolic link
 /// fails with -EINVAL: the data that a manifest carries for a regular file
 /// is a contents object like any other, see
-/// uapi16_contents_object_set_literal() and uapi16_file_object_add_contents().
+/// uapi16_contents_object_set_literal() and
+/// uapi16_file_object_add_contents_object().
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_symlink_target(
@@ -7499,7 +7500,7 @@ extern "C" fn uapi16_refused_name(refused: RefusedNumber) -> *const c_char {
 /// -ECHILD. Where the call fails, nothing changes, and the caller keeps
 /// every contents object. What a reader filled in from the contents objects
 /// the object had goes with them, and what follows from the new ones is
-/// filled in as uapi16_file_object_add_contents() fills it in. A writer
+/// filled in as uapi16_file_object_add_contents_object() fills it in. A writer
 /// takes UAPI16_CONTENTS_MAX of them at most.
 #[no_mangle]
 #[must_use]
@@ -7525,7 +7526,7 @@ unsafe extern "C" fn uapi16_file_object_set_contents(
 /// Adds the contents object `*contents` after the contents objects of
 /// `object`, as one more place the data of the file can be taken from, and
 /// takes it: the file object frees it, and `*contents` is NULL after the
-/// call, as the add_contents() of the Rust API moves what it is given.
+/// call, as the add_contents_object() of the Rust API moves what it is given.
 /// Where the call fails, nothing changes, and the caller keeps the contents
 /// object. What follows from the contents objects is filled in as a reader
 /// fills it in, such as the size of the data where a contents object gives
@@ -7533,7 +7534,7 @@ unsafe extern "C" fn uapi16_file_object_set_contents(
 /// most.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_add_contents(
+unsafe extern "C" fn uapi16_file_object_add_contents_object(
     object: *mut uapi16_file_object,
     contents: *mut *mut uapi16_contents_object,
 ) -> c_int {
@@ -7546,7 +7547,7 @@ unsafe extern "C" fn uapi16_file_object_add_contents(
     // nothing else uses during the call.
     unsafe {
         uapi16_file_object::change(object, |object| {
-            object.add_contents(contents.ok_or_else(uapi16_error::misuse)?)
+            object.add_contents_object(contents.ok_or_else(uapi16_error::misuse)?)
         })
     }
 }
@@ -9210,8 +9211,8 @@ mod tests {
     }
 
     /// Hands `contents` over to `o`, as a caller in C does with
-    /// uapi16_file_object_add_contents(). Where the call fails, it gives
-    /// the contents object back with the error.
+    /// uapi16_file_object_add_contents_object(). Where the call fails, it
+    /// gives the contents object back with the error.
     fn hand_over(
         o: &mut uapi16_file_object,
         contents: uapi16_contents_object,
@@ -9220,7 +9221,7 @@ mod tests {
         // SAFETY: `held` is a local that holds an object nothing else has,
         // and it is not used after the call took the object.
         let handed = unsafe { Handover::new(&mut held) }.unwrap();
-        match o.add_contents(handed) {
+        match o.add_contents_object(handed) {
             Ok(()) => {
                 assert!(held.is_null());
                 Ok(())
@@ -10440,7 +10441,7 @@ mod tests {
             (c"sha256", |o| o.file_mut().unwrap().set_sha256(Some(Sha256::EMPTY))),
             (c"contents", |o| {
                 let literal = ContentsObject::new(ContentsSource::Literal(b"t".to_vec()));
-                o.file_mut().unwrap().add_contents(literal)
+                o.file_mut().unwrap().add_contents_object(literal)
             }),
             (c"inodeToken", |o| o.set_inode_token(1).unwrap()),
             (c"major", |o| o.file_mut().unwrap().set_major(Some(1))),
@@ -11026,7 +11027,7 @@ mod tests {
         let mut no_contents: *mut uapi16_contents_object = ptr::null_mut();
         // SAFETY: `no_contents` is a local that holds NULL.
         let handed = unsafe { Handover::new(&mut no_contents) }.unwrap();
-        assert_eq!(file.add_contents(handed).unwrap_err().errno, libc::EINVAL);
+        assert_eq!(file.add_contents_object(handed).unwrap_err().errno, libc::EINVAL);
         let mut contents = contents;
         child(contents.set_file(text(c"d")).unwrap_err());
         child(contents.set_url(text(c"https://example.com/")).unwrap_err());
@@ -13398,20 +13399,26 @@ mod tests {
             assert_eq!(uapi16_contents_object_new(&mut c), 0);
             assert_eq!(uapi16_contents_object_set_literal(c, c"hi".as_ptr().cast(), 2), 0);
             // A call that is not valid takes nothing.
-            assert_eq!(uapi16_file_object_add_contents(ptr::null_mut(), &mut c), -libc::EINVAL);
-            assert_eq!(uapi16_file_object_add_contents(o, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(
+                uapi16_file_object_add_contents_object(ptr::null_mut(), &mut c),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_add_contents_object(o, ptr::null_mut()),
+                -libc::EINVAL
+            );
             let mut none: *mut uapi16_contents_object = ptr::null_mut();
-            assert_eq!(uapi16_file_object_add_contents(o, &mut none), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_add_contents_object(o, &mut none), -libc::EINVAL);
             assert!(!c.is_null());
             assert_eq!(got_bytes(uapi16_contents_object_literal, c), Ok(b"hi".to_vec()));
             // One that is takes it.
-            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
             assert!(c.is_null());
             assert_eq!(got(uapi16_file_object_contents, o), Ok(1));
             assert_eq!(uapi16_file_object_contents_object(o, 0, &mut c), 0);
             assert_eq!(got_bytes(uapi16_contents_object_literal, c), Ok(b"hi".to_vec()));
             // The copy goes as well.
-            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
             assert_eq!(got(uapi16_file_object_contents, o), Ok(2));
 
             // A list takes the place of all of them, in its order, and leaves
@@ -13471,11 +13478,11 @@ mod tests {
             assert_eq!(uapi16_file_object_set_contents(o, ptr::null_mut(), 3), 0);
             assert_eq!(got(uapi16_file_object_contents, o), Ok(0));
             assert_eq!(uapi16_contents_object_new(&mut c), 0);
-            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
             assert_eq!(uapi16_file_object_set_contents(o, NonNull::dangling().as_ptr(), 0), 0);
             assert_eq!(got(uapi16_file_object_contents, o), Ok(0));
             assert_eq!(uapi16_contents_object_new(&mut c), 0);
-            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
             assert!(uapi16_file_object_free(o).is_null());
         }
     }
@@ -13561,7 +13568,7 @@ mod tests {
             assert_eq!(uapi16_contents_object_set_file(c, c"blob".as_ptr(), ptr::null_mut()), 0);
             assert_eq!(uapi16_contents_object_set_original_size(c, 9), 0);
             assert_eq!(uapi16_contents_object_set_offset(c, 2), 0);
-            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
             assert_eq!(uapi16_contents_object_new(&mut c), 0);
             assert_eq!(uapi16_contents_object_set_url(c, c"ftp://example.com/x".as_ptr()), 0);
             assert_eq!(uapi16_contents_object_set_encoding(c, c"gzip".as_ptr()), 0);
@@ -13573,12 +13580,12 @@ mod tests {
                 uapi16_contents_object_add_http_header(c, c"B".as_ptr(), c"2".as_ptr()),
                 0
             );
-            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
             assert_eq!(uapi16_contents_object_new(&mut c), 0);
             assert_eq!(uapi16_contents_object_set_literal(c, c"hello".as_ptr().cast(), 5), 0);
-            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
             assert_eq!(uapi16_contents_object_new(&mut c), 0);
-            assert_eq!(uapi16_file_object_add_contents(o, &mut c), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
 
             // All of them in their order, with a struct of the size of the
             // library and one that is larger, whose rest is cleared.
@@ -14704,7 +14711,7 @@ mod tests {
                 uapi16_contents_object_set_file(blob, c"blobs/1".as_ptr(), ptr::null_mut()),
                 0
             );
-            assert_eq!(uapi16_file_object_add_contents(p, &mut blob), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(p, &mut blob), 0);
             assert_eq!(uapi16_file_object_set_name(p, first_source(p).file, ptr::null_mut()), 0);
             assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, p).unwrap()), c"blobs/1");
             assert_eq!(uapi16_file_object_set_contents(p, ptr::null_mut(), 0), 0);
@@ -14718,7 +14725,7 @@ mod tests {
                 uapi16_contents_object_add_http_header(blob, c"Authorization".as_ptr(), c"Bearer t".as_ptr()),
                 0
             );
-            assert_eq!(uapi16_file_object_add_contents(p, &mut blob), 0);
+            assert_eq!(uapi16_file_object_add_contents_object(p, &mut blob), 0);
             let encoding = first_source(p).encoding;
             assert_eq!(uapi16_file_object_set_name(p, encoding, ptr::null_mut()), 0);
             assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, p).unwrap()), c"gzip");

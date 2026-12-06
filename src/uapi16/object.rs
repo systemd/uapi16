@@ -2405,7 +2405,7 @@ impl FileObject {
     /// Adds the contents object `contents` after those the object has, and
     /// fills in what follows from them as [`FileObject::set_contents`]
     /// does.
-    pub fn add_contents(&mut self, contents: ContentsObject) {
+    pub fn add_contents_object(&mut self, contents: ContentsObject) {
         self.drop_filled_in();
         self.contents.push(contents);
         self.state_target();
@@ -2464,7 +2464,8 @@ impl FileObject {
     /// with all contents objects. An object that is no symbolic link takes
     /// no target, fails with [`ErrorKind::InvalidArgument`], and stays as it
     /// is: the data that the manifest carries for a regular file is a
-    /// contents object like any other, see [`FileObject::add_contents`].
+    /// contents object like any other, see
+    /// [`FileObject::add_contents_object`].
     pub fn set_symlink_target(&mut self, target: Option<Vec<u8>>) -> Result<(), Error> {
         if self.inode_type != InodeType::Symlink {
             let message = format!(
@@ -4562,7 +4563,7 @@ mod tests {
             (ErrorKind::InvalidArgument, None, Some("x"))
         );
         assert!(file.contents().is_empty() && file.symlink_target().is_none());
-        file.add_contents(literal(b"data"));
+        file.add_contents_object(literal(b"data"));
         assert_eq!(file.symlink_target(), None);
         assert!(file.set_symlink_target(None).is_err());
         assert_eq!(file.contents().len(), 1);
@@ -4602,8 +4603,8 @@ mod tests {
         let in_file = ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
         link.set_contents(vec![part, encoded, in_file]);
         assert_eq!(link.symlink_target(), None);
-        link.add_contents(literal(b"to"));
-        link.add_contents(literal(b"no"));
+        link.add_contents_object(literal(b"to"));
+        link.add_contents_object(literal(b"no"));
         assert_eq!(link.symlink_target(), Some(&b"to"[..]));
         // Nor is one of another size than the object gives.
         link.set_size(Some(3));

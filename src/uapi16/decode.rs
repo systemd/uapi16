@@ -3258,8 +3258,8 @@ mod tests {
         }
     }
 
-    /// add_contents() adds one contents object at a time, after those the
-    /// object has, and the object is then what set_contents() makes of all
+    /// add_contents_object() adds one contents object at a time, after those
+    /// the object has, and the object is then what set_contents() makes of all
     /// of them: what is filled in, the marks of it and the features the
     /// object states, also where the contents objects contradict each
     /// other, and for a symbolic link.
@@ -3304,7 +3304,7 @@ mod tests {
                 added.set_inode_type(inode_type);
                 added.set_size(Some(5));
                 for one in contents {
-                    added.add_contents(one.clone());
+                    added.add_contents_object(one.clone());
                 }
                 assert_eq!(added, set, "{:?}", contents);
                 assert_eq!(added.stated_features(), set.stated_features(), "{:?}", contents);

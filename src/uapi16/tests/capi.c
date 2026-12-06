@@ -3948,8 +3948,8 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_add_user_xattr(p->file, "k", NULL, 1), -EINVAL);
         check_eq(uapi16_file_object_mode(p->file, NULL), -EINVAL);
         check_eq(uapi16_file_object_set_name(p->file, "a//b", NULL), -EINVAL);
-        check_eq(uapi16_file_object_add_contents(p->file, NULL), -EINVAL);
-        check_eq(uapi16_file_object_add_contents(p->file, &no_contents), -EINVAL);
+        check_eq(uapi16_file_object_add_contents_object(p->file, NULL), -EINVAL);
+        check_eq(uapi16_file_object_add_contents_object(p->file, &no_contents), -EINVAL);
         check_eq(uapi16_file_object_contents(p->file, NULL), -EINVAL);
         check_eq(uapi16_file_object_contents_object(p->file, 1, &no_contents), -EINVAL);
         check_eq(uapi16_file_object_contents_object(p->file, 0, NULL), -EINVAL);
@@ -4307,11 +4307,11 @@ static void check_child(const struct forked *p) {
          * over where a call fails. */
         check_eq(uapi16_contents_object_new(&contents), 0);
         check_eq(uapi16_contents_object_set_url(contents, "https://example.com/child"), 0);
-        check_eq(uapi16_file_object_add_contents(p->file, &contents), -ECHILD);
+        check_eq(uapi16_file_object_add_contents_object(p->file, &contents), -ECHILD);
         check(contents);
-        check_eq(uapi16_file_object_add_contents(own, &contents), 0);
+        check_eq(uapi16_file_object_add_contents_object(own, &contents), 0);
         check(!contents);
-        check_eq(uapi16_file_object_add_contents(own, &their_contents), -ECHILD);
+        check_eq(uapi16_file_object_add_contents_object(own, &their_contents), -ECHILD);
         check(their_contents == p->contents);
         count = 77;
         check_eq(uapi16_file_object_contents(own, &count), 0);
@@ -4520,7 +4520,7 @@ static void test_fork(void) {
 
                 check_eq(uapi16_contents_object_set_url(at_url, "https://example.com/fetched"), 0);
                 check_eq(uapi16_contents_object_add_http_header(at_url, "Accept", "*/*"), 0);
-                check_eq(uapi16_file_object_add_contents(fetched, &at_url), 0);
+                check_eq(uapi16_file_object_add_contents_object(fetched, &at_url), 0);
                 check_eq(uapi16_file_object_next_source(fetched, UAPI16_ACCEPT_URL, &cursor, &source,
                                                         sizeof(source)),
                          1);
@@ -6900,9 +6900,9 @@ static void test_file_objects(void) {
         second = make_contents("blobs/3");
         check_eq(uapi16_contents_object_set_offset(second, 5), 0);
         check_eq(uapi16_file_object_set_contents(o, NULL, 0), 0);
-        check_eq(uapi16_file_object_add_contents(o, &first), 0);
+        check_eq(uapi16_file_object_add_contents_object(o, &first), 0);
         check(!first);
-        check_eq(uapi16_file_object_add_contents(o, &second), 0);
+        check_eq(uapi16_file_object_add_contents_object(o, &second), 0);
         check(!second);
         check_eq(uapi16_file_object_contents(o, &count), 0);
         check_eq(count, 2);
@@ -6931,9 +6931,9 @@ static void test_file_objects(void) {
         check_eq(uapi16_file_object_contents(NULL, &count), -EINVAL);
         check_eq(uapi16_file_object_contents(o, NULL), -EINVAL);
         check_eq(uapi16_file_object_set_contents(NULL, &first, 1), -EINVAL);
-        check_eq(uapi16_file_object_add_contents(NULL, &first), -EINVAL);
-        check_eq(uapi16_file_object_add_contents(o, NULL), -EINVAL);
-        check_eq(uapi16_file_object_add_contents(o, &second), -EINVAL);
+        check_eq(uapi16_file_object_add_contents_object(NULL, &first), -EINVAL);
+        check_eq(uapi16_file_object_add_contents_object(o, NULL), -EINVAL);
+        check_eq(uapi16_file_object_add_contents_object(o, &second), -EINVAL);
         check(!contents && first && !second);
         check_str(file_of(first), "blobs/4");
         check_eq(count, 77);
@@ -7034,11 +7034,11 @@ static void test_file_objects(void) {
         check_eq(uapi16_contents_object_new(&contents), 0);
         check_eq(uapi16_contents_object_set_literal(contents, "gz", 2), 0);
         check_eq(uapi16_contents_object_set_encoding(contents, "gzip"), 0);
-        check_eq(uapi16_file_object_add_contents(o, &contents), 0);
+        check_eq(uapi16_file_object_add_contents_object(o, &contents), 0);
         check(!symlink_target_of(o, &size));
         check_eq(uapi16_contents_object_new(&contents), 0);
         check_eq(uapi16_contents_object_set_literal(contents, "to", 2), 0);
-        check_eq(uapi16_file_object_add_contents(o, &contents), 0);
+        check_eq(uapi16_file_object_add_contents_object(o, &contents), 0);
         value = symlink_target_of(o, &size);
         check_same(value, size, "to", 2);
         check_eq(uapi16_file_object_set_symlink_target(o, target, sizeof(target)), 0);
@@ -12351,8 +12351,8 @@ static void test_contents_objects(void) {
         check_eq(uapi16_contents_object_add_http_header(at_url, "Authorization", "Bearer x"), 0);
         check_eq(uapi16_contents_object_add_http_header(at_url, "Accept", "*/*"), 0);
         check_eq(uapi16_file_object_set_size(part, 2), 0);
-        check_eq(uapi16_file_object_add_contents(part, &in_file), 0);
-        check_eq(uapi16_file_object_add_contents(part, &at_url), 0);
+        check_eq(uapi16_file_object_add_contents_object(part, &in_file), 0);
+        check_eq(uapi16_file_object_add_contents_object(part, &at_url), 0);
         check(!in_file && !at_url);
         {
                 uapi16_source_t s;
@@ -12365,7 +12365,7 @@ static void test_contents_objects(void) {
         }
         check_eq(uapi16_contents_object_new(&literal), 0);
         check_eq(uapi16_contents_object_set_literal(literal, binary, sizeof(binary)), 0);
-        check_eq(uapi16_file_object_add_contents(carried, &literal), 0);
+        check_eq(uapi16_file_object_add_contents_object(carried, &literal), 0);
         check(!literal);
         check_eq(source_kind_of(carried), UAPI16_SOURCE_KIND_LITERAL);
         /* The literal gives the size of the data. */
@@ -12415,14 +12415,14 @@ static void test_contents_objects(void) {
         check_eq(uapi16_contents_object_new(&none), 0);
         check_eq(uapi16_contents_object_set_url(none, "ftp://example.com/blob"), 0);
         check_eq(uapi16_contents_object_set_encoding(none, "identity"), 0);
-        check_eq(uapi16_file_object_add_contents(fetched, &none), 0);
+        check_eq(uapi16_file_object_add_contents_object(fetched, &none), 0);
         /* A scheme is a scheme in any case. */
         check_eq(uapi16_contents_object_new(&none), 0);
         check_eq(uapi16_contents_object_set_url(none, "HTTP://example.com/blob"), 0);
-        check_eq(uapi16_file_object_add_contents(fetched, &none), 0);
+        check_eq(uapi16_file_object_add_contents_object(fetched, &none), 0);
         check_eq(uapi16_contents_object_new(&none), 0);
         check_eq(uapi16_contents_object_set_url(none, "Https://example.com/blob"), 0);
-        check_eq(uapi16_file_object_add_contents(fetched, &none), 0);
+        check_eq(uapi16_file_object_add_contents_object(fetched, &none), 0);
         check_eq(uapi16_writer_write_file(w, fetched, &e), 0);
         check_eq(uapi16_contents_object_new(&none), 0);
         check_eq(uapi16_contents_object_set_original_size(none, 3), 0);
@@ -12434,7 +12434,7 @@ static void test_contents_objects(void) {
         check_eq(uapi16_file_object_set_contents(part, NULL, 0), 0);
         for (size_t i = 0; i < UAPI16_CONTENTS_MAX + 1; i++) {
                 in_file = make_part_in_file();
-                check_eq(uapi16_file_object_add_contents(part, &in_file), 0);
+                check_eq(uapi16_file_object_add_contents_object(part, &in_file), 0);
         }
         check_refused(uapi16_writer_write_file(w, part, &e), &e, "contents", "part", "contents");
         for (size_t i = 0; i < ELEMENTSOF(too_many); i++)
@@ -12449,7 +12449,7 @@ static void test_contents_objects(void) {
         check_eq(uapi16_file_object_set_contents(part, NULL, 0), 0);
         for (size_t i = 0; i < UAPI16_CONTENTS_MAX; i++) {
                 in_file = make_part_in_file();
-                check_eq(uapi16_file_object_add_contents(part, &in_file), 0);
+                check_eq(uapi16_file_object_add_contents_object(part, &in_file), 0);
         }
         check_eq(uapi16_writer_write_file(w, part, &e), 0);
         check_eq(uapi16_writer_finish(w, &e), 0);
@@ -12508,7 +12508,7 @@ static void test_contents_objects(void) {
         check_eq(uapi16_contents_object_set_file(whole, "blobs/hello", &e), 0);
         check_eq(uapi16_contents_object_set_original_size(whole, 5), 0);
         check_eq(uapi16_contents_object_set_original_sha256(whole, &hash), 0);
-        check_eq(uapi16_file_object_add_contents(hashed, &whole), 0);
+        check_eq(uapi16_file_object_add_contents_object(hashed, &whole), 0);
         check_eq(uapi16_file_object_set_size(hashed, 5), 0);
         memset(&read_hash, 0, sizeof(read_hash));
         check_eq(uapi16_file_object_sha256(hashed, &read_hash), 0);
@@ -12633,7 +12633,7 @@ static void test_own_strings(void) {
                 check_eq(uapi16_contents_object_set_url(at_url, "https://example.com/x"), 0);
                 check_eq(uapi16_contents_object_set_encoding(at_url, "gzip"), 0);
                 check_eq(uapi16_contents_object_add_http_header(at_url, "Authorization", "Bearer t"), 0);
-                check_eq(uapi16_file_object_add_contents(p, &at_url), 0);
+                check_eq(uapi16_file_object_add_contents_object(p, &at_url), 0);
                 check_eq(uapi16_file_object_set_name(p, source_of(p).encoding, NULL), 0);
                 check_str(name_of(p), "gzip");
                 check_eq(uapi16_file_object_source_http_header(p, 0, 0, &field), 0);
@@ -12884,7 +12884,7 @@ static uapi16_file_object *make_with_source(const char *name, uint64_t size, con
                 hash_of(data, strlen(data), &hash);
                 check_eq(uapi16_file_object_set_sha256(o, &hash), 0);
         }
-        check_eq(uapi16_file_object_add_contents(o, c), 0);
+        check_eq(uapi16_file_object_add_contents_object(o, c), 0);
         check(!*c);
         return o;
 }
@@ -12957,7 +12957,7 @@ static void test_sources(void) {
          * also with a contents object that names no place. */
         check_eq(next_source(root, SOURCE_KINDS, &cursor, &s), 0);
         c = make_contents(NULL);
-        check_eq(uapi16_file_object_add_contents(root, &c), 0);
+        check_eq(uapi16_file_object_add_contents_object(root, &c), 0);
         only_source(root, SOURCE_KINDS | UAPI16_ACCEPT_UNVERIFIED, &s);
         check_eq(s.kind, UAPI16_SOURCE_KIND_FILE);
         check_eq(s.flags, 0);
@@ -12970,7 +12970,7 @@ static void test_sources(void) {
         c = make_contents("blobs/1");
         check_eq(uapi16_contents_object_set_original_size(c, 5), 0);
         check_eq(uapi16_contents_object_set_original_sha256(c, &hello), 0);
-        check_eq(uapi16_file_object_add_contents(o, &c), 0);
+        check_eq(uapi16_file_object_add_contents_object(o, &c), 0);
         check_eq(uapi16_contents_object_new(&c), 0);
         check_eq(uapi16_contents_object_set_url(c, "https://example.com/x"), 0);
         check_eq(uapi16_contents_object_set_encoding(c, "gzip"), 0);
@@ -12978,12 +12978,12 @@ static void test_sources(void) {
         check_eq(uapi16_contents_object_set_encoded_sha256(c, &stored), 0);
         check_eq(uapi16_contents_object_add_http_header(c, "Authorization", "Bearer t"), 0);
         check_eq(uapi16_contents_object_add_http_header(c, "Accept", "*/*"), 0);
-        check_eq(uapi16_file_object_add_contents(o, &c), 0);
+        check_eq(uapi16_file_object_add_contents_object(o, &c), 0);
         check_eq(uapi16_contents_object_new(&c), 0);
         check_eq(uapi16_contents_object_set_literal(c, "hello", 5), 0);
-        check_eq(uapi16_file_object_add_contents(o, &c), 0);
+        check_eq(uapi16_file_object_add_contents_object(o, &c), 0);
         c = make_contents(NULL);
-        check_eq(uapi16_file_object_add_contents(o, &c), 0);
+        check_eq(uapi16_file_object_add_contents_object(o, &c), 0);
         cursor = 0;
         check_eq(next_source(o, SOURCE_KINDS, &cursor, &first), 1);
         check_eq(cursor, 1);

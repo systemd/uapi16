@@ -256,7 +256,7 @@
 
 /**
  * The most contents objects a writer takes for a file object, see
- * uapi16_file_object_add_contents().
+ * uapi16_file_object_add_contents_object().
  */
 #define UAPI16_CONTENTS_MAX 256
 
@@ -2854,7 +2854,8 @@ int uapi16_file_object_dos_attributes(const uapi16_file_object *object,
  * any other pointer with the size 0. An object that is no symbolic link
  * fails with -EINVAL: the data that a manifest carries for a regular file
  * is a contents object like any other, see
- * uapi16_contents_object_set_literal() and uapi16_file_object_add_contents().
+ * uapi16_contents_object_set_literal() and
+ * uapi16_file_object_add_contents_object().
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_symlink_target(uapi16_file_object *object,
@@ -2949,7 +2950,7 @@ const char *uapi16_refused_name(uapi16_refused_t refused);
  * -ECHILD. Where the call fails, nothing changes, and the caller keeps
  * every contents object. What a reader filled in from the contents objects
  * the object had goes with them, and what follows from the new ones is
- * filled in as uapi16_file_object_add_contents() fills it in. A writer
+ * filled in as uapi16_file_object_add_contents_object() fills it in. A writer
  * takes UAPI16_CONTENTS_MAX of them at most.
  */
 UAPI16_NODISCARD
@@ -2961,7 +2962,7 @@ int uapi16_file_object_set_contents(uapi16_file_object *object,
  * Adds the contents object `*contents` after the contents objects of
  * `object`, as one more place the data of the file can be taken from, and
  * takes it: the file object frees it, and `*contents` is NULL after the
- * call, as the add_contents() of the Rust API moves what it is given.
+ * call, as the add_contents_object() of the Rust API moves what it is given.
  * Where the call fails, nothing changes, and the caller keeps the contents
  * object. What follows from the contents objects is filled in as a reader
  * fills it in, such as the size of the data where a contents object gives
@@ -2969,8 +2970,8 @@ int uapi16_file_object_set_contents(uapi16_file_object *object,
  * most.
  */
 UAPI16_NODISCARD
-int uapi16_file_object_add_contents(uapi16_file_object *object,
-                                    uapi16_contents_object **contents);
+int uapi16_file_object_add_contents_object(uapi16_file_object *object,
+                                           uapi16_contents_object **contents);
 
 /**
  * Stores in `ret_count` how many contents objects the object has. A regular
