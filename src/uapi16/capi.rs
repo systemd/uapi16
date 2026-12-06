@@ -102,7 +102,7 @@ use crate::reader::Object as Record;
 use crate::sys::NewFile;
 use crate::wipe::WipedCString;
 use crate::{
-    Accept, AddFlags, ContentsObject, ContentsSource, FatSerial, Features, Fed, FileObject, FilePath,
+    Accept, AddFlags, ContentsLocation, ContentsObject, FatSerial, Features, Fed, FileObject, FilePath,
     FileSystemIdentity, GptPartition, InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter,
     Mode, Name, NameProblem, Order, Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject,
     SignedManifestWriter, Source, SourceLocation, Uuid, Validity, ValidityWindow, WithTree, Writer,
@@ -4696,8 +4696,8 @@ impl uapi16_contents_object {
 
     /// Makes `source` the place the object names, in place of the one it
     /// named. The strings of that one go with it.
-    fn set_source(&mut self, source: ContentsSource) -> Result<(), uapi16_error> {
-        self.contents_mut()?.set_source(source);
+    fn set_location(&mut self, location: ContentsLocation) -> Result<(), uapi16_error> {
+        self.contents_mut()?.set_location(location);
         self.texts.file.reset();
         self.texts.url.reset();
         Ok(())
@@ -4708,10 +4708,10 @@ impl uapi16_contents_object {
     /// manifest.
     fn set_file(&mut self, file: Text<'_>) -> Result<(), uapi16_error> {
         let Some(file) = file.optional() else {
-            return self.set_source(ContentsSource::Implied);
+            return self.set_location(ContentsLocation::Implied);
         };
         let file = FilePath::of_text(file)?;
-        self.set_source(ContentsSource::File(file.to_owned()))
+        self.set_location(ContentsLocation::File(file.to_owned()))
     }
 
     /// What uapi16_contents_object_file() stores.
@@ -4723,10 +4723,10 @@ impl uapi16_contents_object {
     /// away, and names no place, as it does for a file.
     fn set_url(&mut self, url: Text<'_>) -> Result<(), uapi16_error> {
         let Some(url) = url.optional() else {
-            return self.set_source(ContentsSource::Implied);
+            return self.set_location(ContentsLocation::Implied);
         };
         let url = uapi16_file_object::text(url)?;
-        self.set_source(ContentsSource::Url(url))
+        self.set_location(ContentsLocation::Url(url))
     }
 
     /// What uapi16_contents_object_url() stores.
@@ -4738,10 +4738,10 @@ impl uapi16_contents_object {
     /// the literal away, and names no place, as it does for a file.
     fn set_literal(&mut self, data: Option<Bytes<'_>>) -> Result<(), uapi16_error> {
         let Some(data) = data else {
-            return self.set_source(ContentsSource::Implied);
+            return self.set_location(ContentsLocation::Implied);
         };
         let data = data.get()?.to_vec();
-        self.set_source(ContentsSource::Literal(data))
+        self.set_location(ContentsLocation::Literal(data))
     }
 
     /// What uapi16_contents_object_literal() stores.
@@ -10448,7 +10448,7 @@ mod tests {
             (c"size", |o| o.file_mut().unwrap().set_size(Some(1))),
             (c"sha256", |o| o.file_mut().unwrap().set_sha256(Some(Sha256::EMPTY))),
             (c"contents", |o| {
-                let literal = ContentsObject::new(ContentsSource::Literal(b"t".to_vec()));
+                let literal = ContentsObject::new(ContentsLocation::Literal(b"t".to_vec()));
                 o.file_mut().unwrap().add_contents_object(literal)
             }),
             (c"inodeToken", |o| o.set_inode_token(1).unwrap()),

@@ -1693,7 +1693,7 @@ mod tests {
         let large = |size: usize| {
             let mut object = FileObject::new(testing::name("b"));
             object.set_size(Some(size as u64));
-            let contents = crate::ContentsObject::new(crate::ContentsSource::Literal(vec![7; size]));
+            let contents = crate::ContentsObject::new(crate::ContentsLocation::Literal(vec![7; size]));
             object.put_contents(vec![contents]);
             object
         };
@@ -2239,7 +2239,7 @@ mod tests {
         );
         let literal = crate::ContentsObject {
             original_sha256: Some(Sha256::digest(b"abc")),
-            ..crate::ContentsObject::new(crate::ContentsSource::Literal(b"xyz".to_vec()))
+            ..crate::ContentsObject::new(crate::ContentsLocation::Literal(b"xyz".to_vec()))
         };
         let contents = [(literal, ManifestProblem::Contradiction, crate::Field::Literal)];
         for (contents, problem, field) in contents {
@@ -2888,7 +2888,7 @@ mod tests {
                 let mut object = FileObject::new(testing::name(&format!("large/{:02}", i)));
                 let data = vec![i; 1 << 20];
                 object.set_size(Some(data.len() as u64));
-                object.put_contents(vec![crate::ContentsObject::new(crate::ContentsSource::Literal(data))]);
+                object.put_contents(vec![crate::ContentsObject::new(crate::ContentsLocation::Literal(data))]);
                 object
             })
             .collect()

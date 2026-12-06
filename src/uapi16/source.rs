@@ -7,7 +7,7 @@
 use std::fmt;
 use std::ops::{BitOr, BitOrAssign};
 
-use crate::object::{ContentsObject, ContentsSource, FileObject, InodeType};
+use crate::object::{ContentsLocation, ContentsObject, FileObject, InodeType};
 use crate::wipe::WipedString;
 use crate::{FilePath, Sha256};
 
@@ -478,11 +478,11 @@ impl<'a> Source<'a> {
         } else {
             SourceLocation::File(name.as_file_path())
         };
-        match self.contents().map(ContentsObject::source) {
-            None | Some(ContentsSource::Implied) => own,
-            Some(ContentsSource::File(path)) => SourceLocation::File(path),
-            Some(ContentsSource::Url(url)) => SourceLocation::Url(url),
-            Some(ContentsSource::Literal(literal)) => SourceLocation::Literal(literal),
+        match self.contents().map(ContentsObject::location) {
+            None | Some(ContentsLocation::Implied) => own,
+            Some(ContentsLocation::File(path)) => SourceLocation::File(path),
+            Some(ContentsLocation::Url(url)) => SourceLocation::Url(url),
+            Some(ContentsLocation::Literal(literal)) => SourceLocation::Literal(literal),
         }
     }
 
@@ -1099,7 +1099,7 @@ mod tests {
         // Header fields go with a URL alone. A caller can give them to a
         // contents object of another kind, which a reader and a writer
         // refuse, and its source has none.
-        let mut headed = ContentsObject::new(ContentsSource::File(path("a")));
+        let mut headed = ContentsObject::new(ContentsLocation::File(path("a")));
         headed.add_http_header("Host".into(), "example.com".into());
         let mut o = FileObject::new(name("x"));
         o.set_sha256(hello);
@@ -1124,7 +1124,7 @@ mod tests {
         // The data from the offset on, as long as the object is, has to
         // fit, and an empty part at the very end does.
         let made = |offset: u64, size: Option<u64>| {
-            let mut contents = ContentsObject::new(ContentsSource::Literal(b"hello".to_vec()));
+            let mut contents = ContentsObject::new(ContentsLocation::Literal(b"hello".to_vec()));
             contents.set_offset(offset);
             let mut o = FileObject::new(NameBuf::new("x").unwrap());
             o.set_contents(vec![contents]);

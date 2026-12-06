@@ -1410,11 +1410,11 @@ impl FileSystemIdentity {
     }
 }
 
-/// The source of a contents object: where it says the data is. It names
+/// The location of a contents object: where it says the data is. It names
 /// at most one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum ContentsSource {
+pub enum ContentsLocation {
     /// Neither `file`, `url` nor `literal` is given: the data is in the
     /// file of the object's own name, next to the manifest.
     #[default]
@@ -1444,7 +1444,7 @@ pub enum ContentsSource {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ContentsObject {
-    pub(crate) source: ContentsSource,
+    pub(crate) location: ContentsLocation,
     /// The header fields. A value can carry a credential, so it is
     /// overwritten with zeroes when it goes away.
     pub(crate) http_headers: Vec<(String, WipedString)>,
@@ -1459,11 +1459,11 @@ pub struct ContentsObject {
 }
 
 impl ContentsObject {
-    /// A contents object for data from the source `source`, stored as it
-    /// is.
-    pub fn new(source: ContentsSource) -> ContentsObject {
+    /// A contents object for data from the location `location`, stored as
+    /// it is.
+    pub fn new(location: ContentsLocation) -> ContentsObject {
         ContentsObject {
-            source,
+            location,
             ..ContentsObject::default()
         }
     }
@@ -1471,43 +1471,43 @@ impl ContentsObject {
     /// The data the manifest carries itself, if this is where the data
     /// is.
     pub fn literal(&self) -> Option<&[u8]> {
-        match &self.source {
-            ContentsSource::Literal(data) => Some(data),
+        match &self.location {
+            ContentsLocation::Literal(data) => Some(data),
             _ => None,
         }
     }
 
     /// The file next to the manifest the data is in, if `file` names one.
     pub fn file(&self) -> Option<&FilePath> {
-        match &self.source {
-            ContentsSource::File(path) => Some(path),
+        match &self.location {
+            ContentsLocation::File(path) => Some(path),
             _ => None,
         }
     }
 
     /// The URL the data is at, if this is where the data is.
     pub fn url(&self) -> Option<&str> {
-        match &self.source {
-            ContentsSource::Url(url) => Some(url),
+        match &self.location {
+            ContentsLocation::Url(url) => Some(url),
             _ => None,
         }
     }
 
     /// `file`, `url` or `literal`: where the data is.
-    pub fn source(&self) -> &ContentsSource {
-        &self.source
+    pub fn location(&self) -> &ContentsLocation {
+        &self.location
     }
 
     /// Sets `file`, `url` or `literal`, and drops what a reader filled in.
-    pub fn set_source(&mut self, source: ContentsSource) {
+    pub fn set_location(&mut self, location: ContentsLocation) {
         self.drop_filled_in();
-        self.source = source;
+        self.location = location;
     }
 
     /// `file`, `url` or `literal`, moved out of the contents object, such
     /// as the data of a literal.
-    pub fn into_source(self) -> ContentsSource {
-        self.source
+    pub fn into_location(self) -> ContentsLocation {
+        self.location
     }
 
     /// `httpHeaders`: the header fields of the HTTP requests for the data
@@ -1646,7 +1646,7 @@ impl ContentsObject {
         // Every field is named, so that a new field breaks the build here
         // until it is compared.
         let ContentsObject {
-            source,
+            location,
             http_headers,
             encoding,
             encoded_size,
@@ -1656,7 +1656,7 @@ impl ContentsObject {
             offset,
             filled_in: _,
         } = self;
-        *source == other.source
+        *location == other.location
             && *http_headers == other.http_headers
             && *encoding == other.encoding
             && *encoded_size == other.encoded_size
@@ -2472,7 +2472,7 @@ impl FileObject {
             );
             return Err(Error::new(ErrorKind::InvalidArgument, message).named(self.name.as_str()));
         }
-        let literal = target.map(|target| ContentsObject::new(ContentsSource::Literal(target)));
+        let literal = target.map(|target| ContentsObject::new(ContentsLocation::Literal(target)));
         self.set_contents(literal.into_iter().collect());
         Ok(())
     }
@@ -3663,7 +3663,7 @@ mod tests {
         // The contents of a symbolic link are its target, which a feature
         // records. Those of other files are not.
         let mut object = FileObject::new(NameBuf::new("f").unwrap());
-        object.put_contents(vec![ContentsObject::new(ContentsSource::Literal(b"t".to_vec()))]);
+        object.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(b"t".to_vec()))]);
         assert_eq!(object.stated_features(), Features::NONE);
         object.set_inode_type(InodeType::Symlink);
         assert_eq!(object.stated_features(), Features::SYMLINK);
@@ -3804,7 +3804,7 @@ mod tests {
             ),
             (
                 Features::SYMLINK,
-                |o| o.set_contents(vec![ContentsObject::new(ContentsSource::Literal(b"target".to_vec()))]),
+                |o| o.set_contents(vec![ContentsObject::new(ContentsLocation::Literal(b"target".to_vec()))]),
                 |o| drop(o.take_contents()),
             ),
             (
@@ -4011,7 +4011,7 @@ mod tests {
             }
             /// A target of a symbolic link, or no contents objects.
             fn contents(&mut self) -> Vec<ContentsObject> {
-                let target = ContentsObject::new(ContentsSource::Literal(b"t".to_vec()));
+                let target = ContentsObject::new(ContentsLocation::Literal(b"t".to_vec()));
                 self.value(target).into_iter().collect()
             }
         }
@@ -4110,7 +4110,7 @@ mod tests {
             |o, _| o.set_inode_type(InodeType::Symlink),
             |o, _| o.set_inode_type(InodeType::Regular),
             |o, _| o.set_size(Some(1)),
-            |o, _| o.set_contents(vec![ContentsObject::new(ContentsSource::Literal(b"t".to_vec()))]),
+            |o, _| o.set_contents(vec![ContentsObject::new(ContentsLocation::Literal(b"t".to_vec()))]),
         ];
         // Miri runs the tests of this file too, and takes long for every
         // call.
@@ -4278,7 +4278,7 @@ mod tests {
         );
         let mut link = FileObject::new(NameBuf::new("l").unwrap());
         link.set_inode_type(InodeType::Symlink);
-        link.put_contents(vec![ContentsObject::new(ContentsSource::Literal(b"target".to_vec()))]);
+        link.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(b"target".to_vec()))]);
         let mut kept = link.clone();
         kept.retain_features(Features::SYMLINK);
         assert_eq!(kept, link);
@@ -4450,7 +4450,7 @@ mod tests {
         device.set_minor(Some(3));
         let mut link = FileObject::new(NameBuf::new("link").unwrap());
         link.set_inode_type(InodeType::Symlink);
-        link.set_contents(vec![ContentsObject::new(ContentsSource::Literal(b"target".to_vec()))]);
+        link.set_contents(vec![ContentsObject::new(ContentsLocation::Literal(b"target".to_vec()))]);
         let objects = [directory("a"), everything(), device, link];
         let single = Features::ALL.names().map(|name| name.parse::<Features>().unwrap());
         let sets = single
@@ -4483,17 +4483,17 @@ mod tests {
     #[test]
     fn contents_objects() {
         let contents = ContentsObject::default();
-        assert_eq!(contents.source, ContentsSource::Implied);
+        assert_eq!(contents.location, ContentsLocation::Implied);
         assert_eq!(
             (contents.literal(), contents.file(), contents.url()),
             (None, None, None)
         );
-        let literal = ContentsObject::new(ContentsSource::Literal(b"data".to_vec()));
+        let literal = ContentsObject::new(ContentsLocation::Literal(b"data".to_vec()));
         assert_eq!(literal.literal(), Some(&b"data"[..]));
         assert_eq!((literal.file(), literal.url(), literal.offset), (None, None, 0));
-        let file = ContentsObject::new(ContentsSource::File(FilePathBuf::new("blob").unwrap()));
+        let file = ContentsObject::new(ContentsLocation::File(FilePathBuf::new("blob").unwrap()));
         assert_eq!(file.file().map(FilePath::as_str), Some("blob"));
-        let url = ContentsObject::new(ContentsSource::Url("https://example.com/x".to_string()));
+        let url = ContentsObject::new(ContentsLocation::Url("https://example.com/x".to_string()));
         assert_eq!(url.url(), Some("https://example.com/x"));
     }
 
@@ -4515,7 +4515,7 @@ mod tests {
         // None of them, which says that the file has none.
         inode.set_user_xattrs(Some(BTreeMap::new()));
         assert_eq!(inode.user_xattrs().map(|xattrs| xattrs.len()), Some(0));
-        let mut contents = ContentsObject::new(ContentsSource::Url("https://example.com/x".to_string()));
+        let mut contents = ContentsObject::new(ContentsLocation::Url("https://example.com/x".to_string()));
         contents
             .set_http_headers(vec![("X-B".into(), "2".into()), ("X-A".into(), "1".into())])
             .unwrap();
@@ -4552,7 +4552,7 @@ mod tests {
     /// away. An object of another type takes none, and stays as it was.
     #[test]
     fn symlink_targets() {
-        let literal = |bytes: &[u8]| ContentsObject::new(ContentsSource::Literal(bytes.to_vec()));
+        let literal = |bytes: &[u8]| ContentsObject::new(ContentsLocation::Literal(bytes.to_vec()));
         let mut file = FileObject::new(NameBuf::new("x").unwrap());
         let e = file.set_symlink_target(Some(b"to".to_vec())).unwrap_err();
         assert_eq!(
@@ -4597,7 +4597,7 @@ mod tests {
             encoding: Some("gzip".into()),
             ..literal(b"gz")
         };
-        let in_file = ContentsObject::new(ContentsSource::File(FilePathBuf::new("a").unwrap()));
+        let in_file = ContentsObject::new(ContentsLocation::File(FilePathBuf::new("a").unwrap()));
         link.set_contents(vec![part, encoded, in_file]);
         assert_eq!(link.symlink_target(), None);
         link.add_contents_object(literal(b"to"));
@@ -4726,7 +4726,7 @@ mod tests {
         let object = read(r#"{"name":"a","contents":[{"literal":"aGVsbG8="}]}"#);
         let mut contents = object.contents()[0].clone();
         assert_eq!((contents.encoded_size(), contents.original_size()), (Some(5), Some(5)));
-        contents.set_source(ContentsSource::File(FilePathBuf::new("blob").unwrap()));
+        contents.set_location(ContentsLocation::File(FilePathBuf::new("blob").unwrap()));
         assert_eq!(
             (contents.encoded_size(), contents.original_size(), contents.filled_in()),
             (None, None, none)
@@ -4789,7 +4789,7 @@ mod tests {
             }
         }
         let contents = ContentsObject {
-            source: ContentsSource::Literal(b"hello".to_vec()),
+            location: ContentsLocation::Literal(b"hello".to_vec()),
             http_headers: Vec::new(),
             encoding: None,
             encoded_size: Some(5),
@@ -4861,7 +4861,7 @@ mod tests {
         each_differs(
             &contents,
             &[
-                |c| c.source = ContentsSource::Url("https://example.com/x".into()),
+                |c| c.location = ContentsLocation::Url("https://example.com/x".into()),
                 |c| c.http_headers = vec![("A".into(), "b".into())],
                 |c| c.encoding = Some("gzip".into()),
                 |c| c.encoded_size = None,
