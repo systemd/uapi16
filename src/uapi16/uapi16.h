@@ -2109,11 +2109,11 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
  * before the walk, as does one whose status can't be read, and the writer
  * is as it was: nothing was walked. A walk that fails ends the writer, the
  * one add that does not leave it as it was: a walk can't be undone. It gives
- * back the scratch files of what it kept of the tree, which empties them, and
- * gives up the new file of uapi16_manifest_writer_create_at(), at once, so
- * that nothing of a manifest of half a tree is written or signed. Every later
- * call but uapi16_manifest_writer_free() fails with UAPI16_ERROR_ENDED,
- * uapi16_manifest_writer_finish() included.
+ * back what it kept of the tree in its scratch file, which empties the file,
+ * and gives up the new file of uapi16_manifest_writer_create_at(), at once,
+ * so that nothing of a manifest of half a tree is written or signed. Every
+ * later call but uapi16_manifest_writer_free() fails with
+ * UAPI16_ERROR_ENDED, uapi16_manifest_writer_finish() included.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_add_tree(uapi16_manifest_writer *writer,

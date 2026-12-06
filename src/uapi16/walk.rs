@@ -59,15 +59,15 @@
 //!   counted where the add asks for that, a directory with everything below
 //!   it.
 //! - The files the manifest made itself and has open are passed over
-//!   wherever a walk comes to one, see [`OwnFiles`]: the scratch files of
-//!   the listing, which a file system can show in their directory although
-//!   they have no name, and the manifest where it has a name of its own
-//!   until it is complete. A file is one of them by its inode and by its
-//!   status. A file system can give two files one inode number, and a file
-//!   of the tree that only has the number of one of them is listed like
-//!   any other. No scratch file is closed while the walker is there, also
-//!   not one the listing is done with, so a walk never comes to one that
-//!   is none of them any more.
+//!   wherever a walk comes to one, see [`OwnFiles`]: the scratch file of
+//!   the listing, which a file system can show in its directory although
+//!   it has no name, and the manifest where it has a name of its own until
+//!   it is complete. A file is one of them by its inode and by its status.
+//!   A file system can give two files one inode number, and a file of the
+//!   tree that only has the number of one of them is listed like any
+//!   other. The scratch file is not closed while the walker is there, also
+//!   not once nothing is in it, so a walk never comes to it when it is
+//!   none of them any more.
 //! - A directory that is walked into is opened for its listing before its
 //!   own file object goes to the listing, and its file system is asked for
 //!   the DOS attributes before that where it is the root, which has none

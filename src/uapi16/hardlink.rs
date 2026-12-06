@@ -3138,14 +3138,14 @@ mod tests {
         // The same token for a number and for an inode number are two
         // groups.
         assert!(model.contains_key(&walked(2)) && model.contains_key(&GroupKey::Given(NonZeroU64::new(1).unwrap())));
-        // Nothing has a name in the directory of the scratch files.
+        // Nothing has a name in the directory of the scratch file.
         assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 0);
     }
 
     /// A table stays in memory until its pages and the first names of its
     /// groups, with the pages a round takes for a while, would take more
-    /// than their limit. Then it moves to scratch files as it is, and only
-    /// then is a scratch file made. The round goes on there.
+    /// than their limit. Then it moves to the scratch file as it is, and
+    /// only then is the scratch file made. The round goes on there.
     #[test]
     fn moves_to_disk_once() {
         let (_tmp, mut scratch) = scratch("hardlink-move");

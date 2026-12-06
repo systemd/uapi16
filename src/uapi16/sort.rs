@@ -1062,13 +1062,14 @@ impl Merge {
 mod tests {
     use super::*;
     use crate::sys::faults::{Call, Faults};
-    use crate::sys::ScratchFile;
+    use crate::sys::{OwnFiles, ScratchFile};
     use crate::testing::{OpenFile, TempDir, ST_BLOCKS_UNIT};
     use rustix::fs::SeekFrom;
     use rustix::io::Errno;
     use std::env;
     use std::fmt;
     use std::fs;
+    use std::os::fd::AsFd;
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
     use std::process::Command;
@@ -1083,6 +1084,14 @@ mod tests {
     /// Scratch space in the directory `dir`, with blocks of 1 MiB.
     fn scratch_in(dir: &Path) -> Scratch {
         Scratch::beside(ScratchFile::open_directory(dir).unwrap().into())
+    }
+
+    /// A file without a name in the directory `dir`, which tells what the
+    /// file system there does. It is one of no scratch space, and is closed
+    /// once it is dropped: one of a scratch space would stay open with it.
+    fn probe_in(dir: &Path) -> ScratchFile {
+        let directory = ScratchFile::open_directory(dir).unwrap();
+        ScratchFile::create_in(directory.as_fd(), &mut OwnFiles::default()).unwrap()
     }
 
     /// Scratch space in a directory of its own, with blocks of `size`
@@ -1799,9 +1808,7 @@ mod tests {
     fn merge_with_holes(dir: &Path, punched: bool) {
         const COUNT: usize = 10;
         const MOST: usize = 4;
-        let probe = scratch_in(dir).hand_out().unwrap();
-        let size = probe.block_size().unwrap();
-        drop(probe);
+        let size = probe_in(dir).block_size().unwrap();
         let mut scratch = scratch_in(dir).with_block_size(size);
         // A record takes a quarter of a block and a run six blocks and a
         // bit, so that the records start and end anywhere in a block.
@@ -1869,7 +1876,7 @@ mod tests {
     #[test]
     fn gives_room_back() {
         let tmp = TempDir::new("sort-holes");
-        let probe = scratch_in(&tmp.0).hand_out().unwrap();
+        let probe = probe_in(&tmp.0);
         let block = probe.block_size().unwrap();
         probe.write_all_at(&[1], block).unwrap();
         let punched = probe.punch_hole(0, block).is_ok();
@@ -1942,9 +1949,7 @@ mod tests {
         const TAKEN: u64 = 4 * 1024 * 1024;
         let dir = Path::new(&dir);
         let mut scratch = scratch_in(dir);
-        // A file of a scratch space of its own, which is closed once it is
-        // dropped: one of the scratch space of the sort would stay open.
-        let probe = scratch_in(dir).hand_out().unwrap();
+        let probe = probe_in(dir);
         let block = probe.block_size().unwrap();
         probe.write_all_at(&[1], block).unwrap();
         if probe.punch_hole(0, block).is_err() {
@@ -2605,7 +2610,7 @@ mod tests {
         // give back yet: a block of each of its runs, and the block of the
         // run it makes, and the block of the file system each run ends in.
         if holes {
-            let block = scratch_in(&tmp.0).hand_out().unwrap().block_size().unwrap();
+            let block = probe_in(&tmp.0).block_size().unwrap();
             let held = (runs.min(most) + 1) as u64 * size + 2 * runs as u64 * block;
             assert!(
                 most_data <= written + held,

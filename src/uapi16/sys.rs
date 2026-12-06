@@ -1048,7 +1048,7 @@ impl TemporaryName {
 }
 
 /// The files a manifest that is being built made itself and has open, such
-/// as its scratch files. A walk of a tree that they are in passes over
+/// as its scratch file. A walk of a tree that they are in passes over
 /// them. They are known by their inodes and not by their names: a file
 /// system can keep a file that was unlinked while it is open in its
 /// directory, under a name of its own. NFS does, and so does libfuse for a
@@ -1067,20 +1067,18 @@ impl TemporaryName {
 /// inode is one of them if its status is the status of either.
 ///
 /// A scratch file is one of them from when it is made, and it stays one and
-/// stays open once whoever made it is done with it. It is closed when these
-/// files are dropped, which is not before whoever walks trees for the
-/// manifest is, see
-/// [`Scratch::own_files`](crate::scratch::Scratch::own_files). A file that
-/// was closed could not be one of them: nothing is left that a file with
-/// its inode could be held against. And a file system that keeps an
-/// unlinked file under a name removes that name some time after the file
+/// stays open once nothing is in it any more. It is closed when these files
+/// are dropped, which is not before whoever walks trees for the manifest
+/// is, see [`Scratch::own_files`](crate::scratch::Scratch::own_files). A
+/// file that was closed could not be one of them: nothing is left that a
+/// file with its inode could be held against. And a file system that keeps
+/// an unlinked file under a name removes that name some time after the file
 /// was closed, without anybody waiting for it, as FUSE and NFS do. A walk
 /// that comes to the name in between would list a file of the manifest's
-/// own, or fail because the file is gone when it is opened. So a scratch
-/// file that is given back is only emptied, which gives its room back. It
-/// takes a descriptor and nothing else until it is handed out again, which
-/// it is before a new file is made, see
-/// [`Scratch::hand_out`](crate::scratch::Scratch::hand_out).
+/// own, or fail because the file is gone when it is opened. So the scratch
+/// file is only emptied once nothing is in it, which gives its room back,
+/// and takes a descriptor and nothing else until it is used again, see
+/// [`Scratch::give_block`](crate::scratch::Scratch::give_block).
 ///
 /// The file a manifest is written to is one of them as well, while it has a
 /// name of its own until it gets its name, see [`NewFile::named_file`]. It
@@ -1093,9 +1091,6 @@ pub(crate) struct OwnFiles {
     /// files as well. No file is ever taken out of them, so each of them is
     /// open for as long as this is there.
     open: HashMap<InodeId, Vec<Arc<File>>>,
-    /// The scratch files among them that were given back and emptied, and
-    /// that were not handed out since.
-    given_back: Vec<Arc<File>>,
 }
 
 impl OwnFiles {
@@ -1124,38 +1119,13 @@ impl OwnFiles {
         }
         Ok(false)
     }
-
-    /// Takes back the scratch file `file`, one of the files, which whoever
-    /// had it is done with. It is emptied, which gives its room back, and
-    /// it is handed out again where another one is needed. A file that
-    /// cannot be emptied is kept as it is, and its room with it, until it
-    /// is closed. It is never handed out again.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "the table of the hard links was the last user")
-    )]
-    pub(crate) fn take_back(&mut self, file: ScratchFile) {
-        if file.set_len(0).is_ok() {
-            self.given_back.push(file.file);
-        }
-    }
-
-    /// A scratch file that was given back and emptied, if there is one that
-    /// was not handed out since. It is one of the files as it was, with the
-    /// inode it had.
-    pub(crate) fn hand_out(&mut self) -> Option<ScratchFile> {
-        let file = self.given_back.pop()?;
-        Some(ScratchFile { file })
-    }
 }
 
 /// A file without a name, which the builder keeps in what it cannot keep
 /// in memory. It is read and written at the offsets the caller gives, and
 /// it is gone once it is closed, also when the process dies. It is one of
-/// the files of its builder, which keep it open: one that is given back to
-/// them is emptied and handed out again where another one is needed, see
-/// [`OwnFiles::take_back`], and one that is dropped stays as it is. Both
-/// are closed with them.
+/// the files of its builder, which keep it open, also once it is dropped,
+/// and close it with them.
 #[derive(Debug)]
 pub(crate) struct ScratchFile {
     /// The file, which the files of its builder have as well.
@@ -2176,7 +2146,7 @@ impl From<Errno> for Failure {
 mod tests {
     use super::*;
     use crate::testing::{OpenFile, TempDir, ST_BLOCKS_UNIT};
-    use rustix::fs::{inotify, MemfdFlags, SealFlags, CWD};
+    use rustix::fs::{inotify, CWD};
     use rustix::io::FdFlags;
     use std::fmt;
     use std::fs::{self, OpenOptions};
@@ -3947,9 +3917,9 @@ mod tests {
     /// A scratch file is one of the files of its builder from when it is
     /// made: one made with O_TMPFILE where there is one, and one that lost
     /// its name right away. It is there by the inode and the status a walk
-    /// finds for it, and no other file is. One that is given back is
-    /// emptied, and one that is dropped keeps what it has. Both stay open
-    /// and among the files until those are dropped, which closes them.
+    /// finds for it, and no other file is. One that is dropped keeps what it
+    /// has, and stays open and among the files until those are dropped,
+    /// which closes it.
     #[test]
     fn scratch_files_are_own_files() {
         let tmp = TempDir::new("sys-scratch-own");
@@ -3985,33 +3955,22 @@ mod tests {
         first.write_all_at(DATA, 0).unwrap();
         second.write_all_at(MORE, 0).unwrap();
         assert_eq!(sizes(&open(&[one, other])), [DATA.len() as u64, MORE.len() as u64]);
-        own.take_back(first);
+        // A file that is dropped keeps what it has, and stays open.
+        drop((first, second));
         let files = open(&[one, other]);
-        assert_eq!(sizes(&files), [0, MORE.len() as u64]);
-        assert!(files.iter().all(|file| own.contains(&file.status).unwrap()));
-        own.take_back(second);
-        let files = open(&[one, other]);
-        assert_eq!(sizes(&files), [0, 0]);
-        assert!(files.iter().all(|file| own.contains(&file.status).unwrap()));
-        // A file that is dropped and not given back keeps what it has.
-        let kept = ScratchFile::create_in(directory.as_fd(), &mut own).unwrap();
-        kept.write_all_at(MORE, 0).unwrap();
-        let unused = found(&kept.file).identity.inode_id();
-        drop(kept);
-        let files = open(&[one, other, unused]);
-        assert_eq!(sizes(&files), [0, 0, MORE.len() as u64]);
+        assert_eq!(sizes(&files), [DATA.len() as u64, MORE.len() as u64]);
         assert!(files.iter().all(|file| own.contains(&file.status).unwrap()));
         // A file that is still used outlives the files of its builder.
         let last = ScratchFile::create_in(directory.as_fd(), &mut own).unwrap();
         last.write_all_at(DATA, 0).unwrap();
         let inode = found(&last.file).identity.inode_id();
         drop(own);
-        assert_eq!(sizes(&open(&[one, other, unused, inode])), [DATA.len() as u64]);
+        assert_eq!(sizes(&open(&[one, other, inode])), [DATA.len() as u64]);
         let mut read = [0; DATA.len()];
         last.read_exact_at(&mut read, 0).unwrap();
         assert_eq!(read, DATA);
         drop(last);
-        assert!(open(&[one, other, unused, inode]).is_empty());
+        assert!(open(&[one, other, inode]).is_empty());
     }
 
     /// A file is one of the files of a builder by its inode and by its
@@ -4083,68 +4042,6 @@ mod tests {
         assert_eq!(kept, [found("newer").size, found("older").size]);
         drop(own);
         assert!(OpenFile::made_in(dir).is_empty());
-    }
-
-    /// A scratch file that was given back is handed out again, once: it is
-    /// empty, and it is the file it was, one of the files of its builder
-    /// with the inode it had. The files of another builder hand out none of
-    /// them. A file that could not be emptied when it was given back keeps
-    /// what it has, stays one of the files, and is not handed out again.
-    #[test]
-    fn scratch_files_given_back_are_handed_out_again() {
-        let tmp = TempDir::new("sys-scratch-again");
-        let directory = ScratchFile::open_directory(&tmp.0).unwrap();
-        let mut own = OwnFiles::default();
-        let inode_of = |file: &ScratchFile| InodeId::of(file.file.as_fd()).unwrap();
-        let len_of = |file: &ScratchFile| file.file.metadata().unwrap().len();
-        /// More files than the test makes. A file that is handed out is
-        /// not handed out again, and one that was would be without end.
-        const MOST: usize = 8;
-        // Every file there is to hand out, which stays handed out.
-        let handed_out =
-            |own: &mut OwnFiles| -> Vec<ScratchFile> { std::iter::from_fn(|| own.hand_out()).take(MOST).collect() };
-        assert!(handed_out(&mut own).is_empty());
-        let first = ScratchFile::create_in(directory.as_fd(), &mut own).unwrap();
-        let second = ScratchFile::create_in(directory.as_fd(), &mut own).unwrap();
-        let (one, other) = (inode_of(&first), inode_of(&second));
-        const DATA: &[u8] = b"data";
-        first.write_all_at(DATA, 0).unwrap();
-        second.write_all_at(DATA, 0).unwrap();
-        assert!(handed_out(&mut own).is_empty());
-        own.take_back(first);
-        let mut others = OwnFiles::default();
-        assert!(handed_out(&mut others).is_empty());
-        let again = handed_out(&mut own);
-        assert_eq!(again.len(), 1);
-        assert_eq!((inode_of(&again[0]), len_of(&again[0])), (one, 0));
-        assert!(own.contains(&Status::of(again[0].file.as_fd()).unwrap()).unwrap());
-        // It is used like a new one, and handed out again once it is
-        // given back again.
-        again[0].write_all_at(DATA, 0).unwrap();
-        let mut read = [0; DATA.len()];
-        again[0].read_exact_at(&mut read, 0).unwrap();
-        assert_eq!(read, DATA);
-        again.into_iter().chain([second]).for_each(|file| own.take_back(file));
-        let both = handed_out(&mut own);
-        assert_eq!(both.len(), 2);
-        assert!(both.iter().all(|file| len_of(file) == 0));
-        let handed: Vec<InodeId> = both.iter().map(inode_of).collect();
-        assert!(handed.contains(&one) && handed.contains(&other));
-        // A file in memory that is sealed can't be made shorter.
-        let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
-        let Ok(sealed) = rustix::fs::memfd_create("uapi16-sealed", flags) else {
-            eprintln!("skipping the file that can't be emptied: there is no memfd_create()");
-            return;
-        };
-        let kept = ScratchFile::new(sealed, &mut own).unwrap();
-        kept.write_all_at(DATA, 0).unwrap();
-        rustix::fs::fcntl_add_seals(&kept.file, SealFlags::SHRINK).unwrap();
-        assert_eq!(kept.set_len(0).unwrap_err().raw_os_error(), Some(libc::EPERM));
-        let file = Arc::clone(&kept.file);
-        own.take_back(kept);
-        assert!(handed_out(&mut own).is_empty());
-        assert_eq!(file.metadata().unwrap().len(), DATA.len() as u64);
-        assert!(own.contains(&Status::of(file.as_fd()).unwrap()).unwrap());
     }
 
     /// A file system that has no O_TMPFILE gets a file that loses its name

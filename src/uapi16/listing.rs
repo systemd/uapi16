@@ -611,9 +611,9 @@ pub(crate) struct Writing {
     /// The scratch space of the listing. It hands out the blocks the passes
     /// of the sort write into and takes back those the merge has read, hands
     /// out and takes back the blocks of the table of the hard links, and
-    /// keeps the files of the manifest's own open, also those the listing
-    /// was done with, until the manifest is written or given up: they are
-    /// closed with this, and none before.
+    /// keeps the files of the manifest's own open, the scratch file among
+    /// them also once nothing is in it, until the manifest is written or
+    /// given up: they are closed with this, and none before.
     scratch: Scratch,
     /// What puts the records together, once the root file object went
     /// out.
@@ -941,7 +941,7 @@ mod tests {
     }
 
     /// A listing for `features` that keeps what it is given as `memory`
-    /// says, with its scratch files in `tmp`.
+    /// says, with its scratch file in `tmp`.
     fn listing(features: Features, memory: Memory, tmp: &TempDir) -> Listing {
         let scratch = Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
         let (scratch, sorter, links) = match memory {
@@ -2494,7 +2494,7 @@ mod tests {
         measured(1_000_000);
     }
 
-    /// The same for ten million files, with scratch files of gigabytes.
+    /// The same for ten million files, with a scratch file of gigabytes.
     #[test]
     #[ignore = "lists ten million files"]
     fn memory_is_bounded_for_ten_million_files() {
@@ -2502,18 +2502,18 @@ mod tests {
     }
 
     /// The listing hands on the files of the manifest's own that its
-    /// scratch space makes its files for, and none of its own: a scratch
-    /// file of that scratch space is one of them, and one of another
+    /// scratch space makes its file for, and none of its own: the scratch
+    /// file of that scratch space is one of them, and that of another
     /// scratch space is not.
     #[test]
     fn own_files() {
         let tmp = TempDir::new("listing-own");
         let scratch_in = || Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
         let (mut scratch, mut other) = (scratch_in(), scratch_in());
-        let _file = scratch.hand_out().unwrap();
+        let _block = scratch.take_block().unwrap();
         let made = OpenFile::made_in(&tmp.0);
         assert_eq!(made.len(), 1);
-        let _other_file = other.hand_out().unwrap();
+        let _other_block = other.take_block().unwrap();
         let both = OpenFile::made_in(&tmp.0);
         let others: Vec<_> = both.iter().filter(|file| file.inode != made[0].inode).collect();
         assert_eq!(others.len(), 1);
@@ -2525,12 +2525,14 @@ mod tests {
 
     /// Ending a listing closes nothing. What writes its manifest keeps the
     /// scratch space, and the files of the manifest's own stay open with
-    /// it, also one that was dropped before, until it is dropped itself.
+    /// it, also the scratch file once every block of it is back, until it
+    /// is dropped itself.
     #[test]
     fn the_writing_keeps_the_own_files_open() {
         let tmp = TempDir::new("listing-kept");
         let mut scratch = Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
-        drop(scratch.hand_out().unwrap());
+        let block = scratch.take_block().unwrap();
+        scratch.give_block(block);
         let listing = Listing::new(Features::DEFAULT, Order::Codepoint, scratch);
         let open = OpenFile::made_in(&tmp.0);
         assert_eq!(open.len(), 1);

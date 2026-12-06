@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! Where a manifest that is being built keeps what it cannot keep in
-//! memory: in files without names, which are made when they are first
+//! memory: in a file without a name, which is made when it is first
 //! needed. A manifest of a small tree never needs one, and nothing is
 //! opened for it.
 //!
-//! A manifest that is created as a file keeps them in the directory it is
+//! A manifest that is created as a file keeps it in the directory it is
 //! created in, which has the room for the manifest as well, through the
-//! descriptor the file has of that directory. Any other keeps them in the
+//! descriptor the file has of that directory. Any other keeps it in the
 //! directory `TMPDIR` names, and in /var/tmp where that names none: /tmp is
 //! often memory, and what goes here is what did not fit into memory. A
 //! `TMPDIR` that is set is used as it is, also where it is in memory, which
@@ -14,21 +14,20 @@
 //!
 //! Either directory can be in a tree the manifest lists, and a file
 //! system can show a file without a name in its directory all the same. So
-//! every scratch file is one of the files of the manifest's own, which a
-//! walk passes over, and it stays open with them once it is given back, see
-//! [`OwnFiles`]. A file that was given back is handed out again before a
-//! new one is made. So no more files are made than are used at one time.
+//! the scratch file is one of the files of the manifest's own, which a walk
+//! passes over, and it stays open with them until the manifest is written
+//! or given up, see [`OwnFiles`].
 //!
-//! A file is handed out whole, see [`Scratch::hand_out`], or in blocks of
-//! 1 MiB of one file, which the first block makes, see
-//! [`Scratch::take_block`]. Whoever takes a block has it to itself until
-//! it gives it back, and writes what it reads of it first. A block that is
-//! given back is punched, which gives its room back to the file system
-//! where it can do that, and it is handed out again before the file grows.
-//! So the file is never longer than the most blocks that were used at one
-//! time, also where no hole can be punched. Once every block is back, the
-//! file is emptied, which gives back the room of the blocks that were not
-//! punched as well, and the next block that is taken begins it again.
+//! The file is handed out in blocks of 1 MiB, and the first block makes
+//! it, see [`Scratch::take_block`]. Whoever takes a block has it to itself
+//! until it gives it back, and writes what it reads of it first. A block
+//! that is given back is punched, which gives its room back to the file
+//! system where it can do that, and it is handed out again before the file
+//! grows. So the file is never longer than the most blocks that were used
+//! at one time, also where no hole can be punched. Once every block is
+//! back, the file is emptied, which gives back the room of the blocks that
+//! were not punched as well, and the next block that is taken begins it
+//! again. So a manifest makes one scratch file at most.
 
 use std::env;
 use std::ffi::OsString;
@@ -78,16 +77,15 @@ struct Blocks {
 }
 
 /// The scratch space of a manifest that is being built: the directory its
-/// scratch files are made in, the files of the manifest's own, which they
-/// are among, and the file it hands out in blocks.
+/// scratch file is made in, the files of the manifest's own, which it is
+/// among, and that file, which it hands out in blocks.
 #[derive(Debug)]
 pub(crate) struct Scratch {
     /// The directory, if it was given or if a file was made already. One
     /// that was given is shared with whoever gave it.
     directory: Option<Arc<OwnedFd>>,
-    /// The files the manifest made itself and has open. Every file made
-    /// here is one of them, and they keep it open and hand it out again
-    /// once it was given back.
+    /// The files the manifest made itself and has open. The file made here
+    /// is one of them, and they keep it open.
     own: OwnFiles,
     /// The file that blocks are handed out of, once one was taken.
     blocks: Option<Blocks>,
@@ -126,7 +124,7 @@ impl Scratch {
 
     /// The files the manifest made itself and has open, for whoever walks a
     /// tree for the manifest and passes over them. They are there, and the
-    /// scratch files among them open, until this scratch space is dropped.
+    /// scratch file among them open, until this scratch space is dropped.
     pub(crate) fn own_files(&self) -> &OwnFiles {
         &self.own
     }
@@ -146,17 +144,12 @@ impl Scratch {
         }
     }
 
-    /// Hands out a scratch file, which is empty, and one of the files of
-    /// the manifest's own: one that was made here and given back since, if
-    /// there is one, and a new one otherwise. A file that could not be
-    /// emptied when it was given back is not handed out again. The first
-    /// file in the directory for temporary files opens the directory, and
-    /// where it can't be opened or the file can't be made in it, the error
-    /// says which directory it is.
-    pub(crate) fn hand_out(&mut self) -> io::Result<ScratchFile> {
-        if let Some(file) = self.own.hand_out() {
-            return Ok(file);
-        }
+    /// Makes the file that is handed out in blocks, which is one of the
+    /// files of the manifest's own. Where no directory was given, this opens
+    /// the directory for temporary files first, and where that can't be
+    /// opened or the file can't be made in it, the error says which
+    /// directory it is.
+    fn make_file(&mut self) -> io::Result<ScratchFile> {
         if let Some(directory) = &self.directory {
             return ScratchFile::create_in(directory.as_fd(), &mut self.own);
         }
@@ -171,18 +164,6 @@ impl Scratch {
             first.map_err(|e| Error::io_about(ErrorKind::Io, Scratch::unusable(named, &path), e))?;
         self.directory = Some(Arc::new(directory));
         Ok(file)
-    }
-
-    /// Takes back the scratch file `file`, which was made here and which
-    /// whoever had it is done with. It is emptied, which gives its room
-    /// back, and handed out again before a new file is made. A file that is
-    /// dropped instead is left as it is, and is closed with the others.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "the table of the hard links was the last user")
-    )]
-    pub(crate) fn take_back(&mut self, file: ScratchFile) {
-        self.own.take_back(file);
     }
 
     /// What an error says of `path`, the directory for temporary files,
@@ -215,14 +196,14 @@ impl Scratch {
     /// Hands out a block of the file that is handed out in blocks, see the
     /// documentation of this module: one that was given back, the one that
     /// was given back last, if there is one, and the one behind the others
-    /// otherwise. The first block makes the file, as [`Scratch::hand_out`]
-    /// makes one, and fails as that fails. Nothing else fails here: a block
-    /// past the end of the file is there once it is written.
+    /// otherwise. The first block makes the file, and fails where it can't
+    /// be made. Nothing else fails here: a block past the end of the file is
+    /// there once it is written.
     pub(crate) fn take_block(&mut self) -> io::Result<Block> {
         let blocks = match self.blocks.take() {
             Some(blocks) => blocks,
             None => Blocks {
-                file: self.hand_out()?,
+                file: self.make_file()?,
                 count: 0,
                 given_back: Vec::new(),
                 punch: true,
@@ -402,9 +383,8 @@ mod tests {
     use super::*;
     use crate::sys::faults::{Call, Faults};
     use crate::testing::{OpenFile, TempDir};
-    use crate::tree::InodeId;
     use rustix::io::Errno;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
     use std::fs;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
@@ -444,95 +424,75 @@ mod tests {
         assert_eq!(directory(Some("relative/dir")), Path::new("relative/dir"));
     }
 
-    /// Scratch space next to a manifest makes its files in the directory
-    /// it was given, without a name, and every file is a new one.
+    /// Scratch space next to a manifest makes its file in the directory it
+    /// was given, without a name, once the first block is taken.
     #[test]
     fn beside_a_manifest() {
         let tmp = TempDir::new("scratch-beside");
         let directory = ScratchFile::open_directory(&tmp.0).unwrap();
         let mut scratch = Scratch::beside(directory.into());
         assert_eq!(directory_of(&scratch), identity(&tmp.0));
-        let first = scratch.hand_out().unwrap();
-        let second = scratch.hand_out().unwrap();
-        first.write_all_at(b"first", 0).unwrap();
-        second.write_all_at(b"second", 0).unwrap();
+        assert!(scratch.blocks_file().is_none());
+        let (first, second) = (scratch.take_block().unwrap(), scratch.take_block().unwrap());
+        scratch.write_block(&first, 0, b"first").unwrap();
+        scratch.write_block(&second, 0, b"second").unwrap();
         let mut read = [0; 5];
-        first.read_exact_at(&mut read, 0).unwrap();
+        scratch.read_block(&first, 0, &mut read).unwrap();
         assert_eq!(&read, b"first");
         assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 0);
         assert_eq!(directory_of(&scratch), identity(&tmp.0));
     }
 
-    /// Every file of the scratch space is one of the files of its manifest,
-    /// by the inode and the status a walk finds for it. One that is given
-    /// back is emptied, and it stays open and one of them until the scratch
-    /// space is dropped. Then it is closed. Until then it is handed out
-    /// again, empty, before a new file is made.
+    /// The file of the scratch space is one of the files of its manifest,
+    /// by the inode and the status a walk finds for it, from when the first
+    /// block makes it. Once every block is back it is emptied, and it stays
+    /// open and one of the files, and the next block begins it again: no
+    /// other file is made. The scratch space of another manifest has a file
+    /// of its own. The file is closed with its scratch space.
     #[test]
-    fn files_are_own_files() {
+    fn the_file_is_an_own_file() {
         let tmp = TempDir::new("scratch-own");
         let directory = ScratchFile::open_directory(&tmp.0).unwrap();
         let mut scratch = Scratch::beside(directory.into());
         assert!(OpenFile::made_in(&tmp.0).is_empty());
         const DATA: &[u8] = b"data";
-        let first = scratch.hand_out().unwrap();
-        first.write_all_at(DATA, 0).unwrap();
+        let first = scratch.take_block().unwrap();
+        scratch.write_block(&first, 0, DATA).unwrap();
         let one = OpenFile::made_in(&tmp.0);
         assert_eq!(one.len(), 1);
-        let own = scratch.own_files();
-        assert!(own.contains(&one[0].status).unwrap() && one[0].size == DATA.len() as u64);
-        let second = scratch.hand_out().unwrap();
-        second.write_all_at(DATA, 0).unwrap();
+        assert!(scratch.own_files().contains(&one[0].status).unwrap() && one[0].size == DATA.len() as u64);
+        let second = scratch.take_block().unwrap();
+        scratch.write_block(&second, 0, DATA).unwrap();
         let both = OpenFile::made_in(&tmp.0);
-        assert_eq!(both.len(), 2);
-        let own = scratch.own_files();
-        assert!(both.iter().all(|file| own.contains(&file.status).unwrap()));
-        scratch.take_back(first);
-        let mut left = OpenFile::made_in(&tmp.0);
-        left.sort_by_key(|file| file.size);
-        assert_eq!(left.len(), 2);
-        assert_eq!((left[0].inode, left[0].size), (one[0].inode, 0));
-        assert_eq!(left[1].size, DATA.len() as u64);
-        let own = scratch.own_files();
-        assert!(left.iter().all(|file| own.contains(&file.status).unwrap()));
-        scratch.take_back(second);
+        assert_eq!(both.len(), 1);
+        assert_eq!(both[0].inode, one[0].inode);
+        assert_eq!(both[0].size, scratch.block_size() + DATA.len() as u64);
+        // Once every block is back the file is empty, and it stays open
+        // and one of the files.
+        scratch.give_block(first);
+        assert_eq!(OpenFile::made_in(&tmp.0)[0].size, both[0].size);
+        scratch.give_block(second);
         let left = OpenFile::made_in(&tmp.0);
-        assert_eq!(left.len(), 2);
-        let own = scratch.own_files();
-        assert!(left
-            .iter()
-            .all(|file| file.size == 0 && own.contains(&file.status).unwrap()));
-        // The two that were given back are handed out again before a new
-        // file is made, which the next one is.
-        let inodes = |files: &[OpenFile]| -> HashSet<InodeId> { files.iter().map(|file| file.inode).collect() };
-        let (third, fourth) = (scratch.hand_out().unwrap(), scratch.hand_out().unwrap());
-        third.write_all_at(DATA, 0).unwrap();
-        let mut open = OpenFile::made_in(&tmp.0);
-        open.sort_by_key(|file| file.size);
-        assert_eq!(inodes(&open), inodes(&left));
-        assert_eq!((open[0].size, open[1].size), (0, DATA.len() as u64));
-        let fifth = scratch.hand_out().unwrap();
-        let made = OpenFile::made_in(&tmp.0);
-        assert_eq!(made.len(), 3);
-        let own = scratch.own_files();
-        assert!(made.iter().all(|file| own.contains(&file.status).unwrap()));
-        // The scratch space of another manifest has files of its own, and
-        // hands out none of these.
+        assert_eq!(left.len(), 1);
+        assert_eq!((left[0].inode, left[0].size), (one[0].inode, 0));
+        assert!(scratch.own_files().contains(&left[0].status).unwrap());
+        // The next block begins the same file again.
+        let third = scratch.take_block().unwrap();
+        assert_eq!(third.number(), 0);
+        scratch.write_block(&third, 0, DATA).unwrap();
+        let again = OpenFile::made_in(&tmp.0);
+        assert_eq!(again.len(), 1);
+        assert_eq!((again[0].inode, again[0].size), (one[0].inode, DATA.len() as u64));
+        // The scratch space of another manifest has a file of its own, and
+        // this one is none of its files.
         let mut other = Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
-        assert!(made
-            .iter()
-            .all(|file| !other.own_files().contains(&file.status).unwrap()));
-        scratch.take_back(third);
-        let of_other = other.hand_out().unwrap();
-        assert_eq!(OpenFile::made_in(&tmp.0).len(), 4);
+        assert!(!other.own_files().contains(&again[0].status).unwrap());
+        let of_other = other.take_block().unwrap();
+        assert_eq!(OpenFile::made_in(&tmp.0).len(), 2);
         drop((of_other, other));
-        assert_eq!(inodes(&OpenFile::made_in(&tmp.0)), inodes(&made));
-        // A file that is still used outlives its scratch space, which
-        // closes the others.
-        drop(fourth);
-        drop(scratch);
         assert_eq!(OpenFile::made_in(&tmp.0).len(), 1);
-        drop(fifth);
+        // The file is closed with its scratch space.
+        drop(scratch);
         assert!(OpenFile::made_in(&tmp.0).is_empty());
     }
 
@@ -561,16 +521,16 @@ mod tests {
             };
             let mut scratch = Scratch::temporary();
             assert!(scratch.directory.is_none());
-            match scratch.hand_out() {
-                Ok(file) => {
+            match scratch.take_block() {
+                Ok(block) => {
                     assert_eq!(directory_of(&scratch), identity(expected));
-                    // The first file, which opened the directory, is one of
-                    // the files of the manifest's own as well, and stays
-                    // one, and open, once it is given back.
+                    // The file, which opened the directory, is one of the
+                    // files of the manifest's own as well, and stays one,
+                    // and open, once every block is back.
                     let first = made();
                     assert_eq!(first.len(), 1);
                     assert!(scratch.own_files().contains(&first[0].status).unwrap());
-                    scratch.take_back(file);
+                    scratch.give_block(block);
                     let left = made();
                     assert_eq!(left.len(), 1);
                     assert_eq!((left[0].inode, left[0].size), (first[0].inode, first[0].size));
@@ -628,23 +588,20 @@ mod tests {
     /// Returns whether the file system punched the blocks given back.
     fn blocks_in(dir: &Path) -> bool {
         let directory: Arc<OwnedFd> = ScratchFile::open_directory(dir).unwrap().into();
-        let mut scratch = Scratch::beside(directory);
-        // A file that was given back whole is the one the blocks are in.
-        let whole = scratch.hand_out().unwrap();
-        let size = whole.block_size().unwrap();
-        scratch.take_back(whole);
-        let made = OpenFile::made_in(dir);
-        assert_eq!(made.len(), 1);
-        let mut scratch = scratch.with_block_size(size);
+        // The size of a block of the file system, as a file of its own
+        // that is closed right away says it.
+        let probe = ScratchFile::create_in(directory.as_fd(), &mut OwnFiles::default()).unwrap();
+        let size = probe.block_size().unwrap();
+        drop(probe);
+        let mut scratch = Scratch::beside(directory).with_block_size(size);
+        // The holes that are tried are counted.
+        let faults = Faults::new();
         assert!(scratch.blocks_file().is_none());
         let blocks: Vec<Block> = (0..4).map(|_| scratch.take_block().unwrap()).collect();
         assert_eq!(blocks.iter().map(Block::number).collect::<Vec<_>>(), [0, 1, 2, 3]);
-        let open = OpenFile::made_in(dir);
-        assert_eq!((open.len(), open[0].inode), (1, made[0].inode));
-        assert!(scratch.own_files().contains(&open[0].status).unwrap());
-        // A file handed out whole from now on is another one.
-        let other = scratch.hand_out().unwrap();
-        assert_eq!(OpenFile::made_in(dir).len(), 2);
+        let made = OpenFile::made_in(dir);
+        assert_eq!(made.len(), 1);
+        assert!(scratch.own_files().contains(&made[0].status).unwrap());
         // A block holds what was written into it, and nothing else.
         let data = |number: u64| -> Vec<u8> { (0..size).map(|at| ((at + number) % 251) as u8 + 1).collect() };
         for block in &blocks {
@@ -676,6 +633,7 @@ mod tests {
         let [zero, one, two, three] = <[Block; 4]>::try_from(blocks).unwrap();
         scratch.give_block(one);
         let punched = scratch.punches();
+        assert_eq!(faults.calls(Call::Punch), 1);
         let mut hole = vec![0xff; read.len()];
         scratch.blocks_file().unwrap().read_exact_at(&mut hole, size).unwrap();
         assert_eq!(hole.iter().all(|&byte| byte == 0), punched);
@@ -703,25 +661,28 @@ mod tests {
         assert_eq!(first.number(), 0);
         scratch.write_block(&first, 0, b"x").unwrap();
         let open = OpenFile::made_in(dir);
-        assert_eq!(open.len(), 2);
+        assert_eq!(open.len(), 1);
         assert!(open.iter().any(|file| file.inode == made[0].inode && file.size == 1));
         scratch.give_block(first);
         // The room past the end of the file is tried as the blocks are.
         scratch.release_past();
         assert_eq!(scratch.punches(), punched);
+        // Where the first hole could not be punched, no other one was tried
+        // since: not those of the eight blocks that came back after it, nor
+        // the room past the end.
+        assert_eq!(faults.calls(Call::Punch), if punched { 10 } else { 1 });
         // Nothing has a name in the directory.
         assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
-        drop(other);
         punched
     }
 
     /// Scratch space hands out blocks of one file, which the first block
-    /// makes, or which is a file that was given back whole. Every block is
-    /// another one until it is given back, and holds what was written into
-    /// it. A block that is given back is a hole where the file system
-    /// punches holes, and it is handed out again, the one that was given
-    /// back last first, before the file grows. Once every block is back,
-    /// the file is empty, and the next block begins it again.
+    /// makes. Every block is another one until it is given back, and holds
+    /// what was written into it. A block that is given back is a hole where
+    /// the file system punches holes, and it is handed out again, the one
+    /// that was given back last first, before the file grows. Once every
+    /// block is back, the file is empty, and the next block begins it
+    /// again.
     #[test]
     fn blocks_of_one_file() {
         let tmp = TempDir::new("scratch-blocks");
