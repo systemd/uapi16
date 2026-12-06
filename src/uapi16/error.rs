@@ -881,10 +881,14 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {
+    /// The source of the cause of the error, where it has one. The cause is
+    /// an I/O error, which [`Error::io_error`] gives, or what the JSON
+    /// parser said of a record. What the error says shows it already, and a
+    /// reporter that prints the chain of sources would print it twice.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.0.cause {
-            Some(Cause::Io(e)) => Some(e),
-            Some(Cause::Json(e)) => Some(e),
+            Some(Cause::Io(e)) => e.source(),
+            Some(Cause::Json(e)) => e.source(),
             None => None,
         }
     }
@@ -971,7 +975,7 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Io);
         assert_eq!(e.io_error().and_then(io::Error::raw_os_error), Some(libc::ENOSPC));
         assert_eq!(e.to_string(), io::Error::from_raw_os_error(libc::ENOSPC).to_string());
-        assert!(std::error::Error::source(&e).is_some());
+        assert!(std::error::Error::source(&e).is_none());
         assert_eq!(
             (e.name(), e.hardlink_name(), e.raw_name(), e.name_problem(), e.feature()),
             (None, None, None, None, None)
@@ -1004,7 +1008,7 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Io);
         assert_eq!(e.io_error().and_then(io::Error::raw_os_error), Some(libc::ENOENT));
         assert_eq!(e.to_string(), format!("the directory: {}", enoent()));
-        assert!(std::error::Error::source(&e).is_some());
+        assert!(std::error::Error::source(&e).is_none());
         assert_eq!(io::Error::from(e).raw_os_error(), Some(libc::ENOENT));
     }
 
@@ -1038,6 +1042,54 @@ mod tests {
             "'a//b' is not the name of a file object: name has an empty component"
         );
         assert_eq!((e.name(), e.record_number(), e.field()), (None, None, None));
+    }
+
+    /// What an error says shows its cause, so the chain of its sources
+    /// goes on after the cause, and a reporter that prints the chain prints
+    /// nothing twice. io_error() gives the cause all the same.
+    #[test]
+    fn the_cause_shows_once() {
+        #[derive(Debug)]
+        struct Below;
+        impl fmt::Display for Below {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("below")
+            }
+        }
+        impl std::error::Error for Below {}
+        #[derive(Debug)]
+        struct Above(Below);
+        impl fmt::Display for Above {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("above")
+            }
+        }
+        impl std::error::Error for Above {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let chain = |e: &Error| {
+            let mut said = vec![e.to_string()];
+            let mut next = std::error::Error::source(e);
+            while let Some(source) = next {
+                said.push(source.to_string());
+                next = source.source();
+            }
+            said
+        };
+        let e = Error::from(io::Error::other(Above(Below)));
+        assert_eq!(chain(&e), ["above", "below"]);
+        assert_eq!(e.io_error().map(|io| io.to_string()), Some("above".to_string()));
+        let about = Error::from(Error::io_about(
+            ErrorKind::Io,
+            "a file".to_string(),
+            io::Error::other(Above(Below)),
+        ));
+        assert_eq!(chain(&about), ["a file: above", "below"]);
+        let e = Error::callback(io::Error::from(io::ErrorKind::WouldBlock));
+        assert_eq!(chain(&e).len(), 1, "{:?}", chain(&e));
+        assert!(e.io_error().is_some());
     }
 
     /// An error can be sent to another thread, shared between threads and
@@ -1079,7 +1131,7 @@ mod tests {
             e.to_string(),
             "manifest record 7 is not valid JSON: EOF while parsing an object at byte 1"
         );
-        assert!(std::error::Error::source(&e).is_some());
+        assert!(std::error::Error::source(&e).is_none());
     }
 
     /// The names of the problems the vectors of refused.jsonl do not hold:
