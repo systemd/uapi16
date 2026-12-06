@@ -285,12 +285,12 @@ mod watched {
         }
     }
 
-    /// Runs `f`, and returns how many blocks it freed, and how many of
+    /// Runs `call`, and returns how many blocks it freed, and how many of
     /// them held `marker`.
-    pub(super) fn freed_with(marker: &'static [u8], f: impl FnOnce()) -> (usize, usize) {
+    pub(super) fn freed_with(marker: &'static [u8], call: impl FnOnce()) -> (usize, usize) {
         FREED.with(|freed| freed.set((0, 0)));
         MARKER.with(|watched| watched.set(Some(marker)));
-        f();
+        call();
         MARKER.with(|watched| watched.set(None));
         FREED.with(Cell::get)
     }

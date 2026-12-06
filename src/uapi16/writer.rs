@@ -706,12 +706,12 @@ mod tests {
 
     /// What the tests compare of an error of a writer: its kind, the errno
     /// of its I/O error, the number of its record and what it says.
-    fn facts(e: &Error) -> (ErrorKind, Option<i32>, Option<u64>, String) {
+    fn facts(error: &Error) -> (ErrorKind, Option<i32>, Option<u64>, String) {
         (
-            e.kind(),
-            e.io_error().and_then(io::Error::raw_os_error),
-            e.record_number(),
-            e.to_string(),
+            error.kind(),
+            error.io_error().and_then(io::Error::raw_os_error),
+            error.record_number(),
+            error.to_string(),
         )
     }
 

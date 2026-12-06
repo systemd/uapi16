@@ -433,8 +433,8 @@ impl<W: fmt::Debug> std::error::Error for AddTreeError<W> {}
 
 impl<W> From<AddTreeError<W>> for Error {
     /// What the call failed with. The writer goes.
-    fn from(e: AddTreeError<W>) -> Error {
-        e.error
+    fn from(error: AddTreeError<W>) -> Error {
+        error.error
     }
 }
 
@@ -1106,10 +1106,10 @@ mod tests {
         names
     }
 
-    /// The errno of the I/O error `e`.
-    fn errno(e: &Error) -> Option<i32> {
-        assert_eq!(e.kind(), ErrorKind::Io, "{}", e);
-        e.io_error().and_then(io::Error::raw_os_error)
+    /// The errno of the I/O error `error`.
+    fn errno(error: &Error) -> Option<i32> {
+        assert_eq!(error.kind(), ErrorKind::Io, "{}", error);
+        error.io_error().and_then(io::Error::raw_os_error)
     }
 
     impl ManifestOptions {

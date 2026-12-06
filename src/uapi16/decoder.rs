@@ -435,10 +435,10 @@ impl Decoder {
         self.last_record_number
     }
 
-    /// An error `e` of the input the manifest is read from, as an error
+    /// An error `error` of the input the manifest is read from, as an error
     /// about the record the decoder reads.
-    pub(crate) fn input_error(&self, e: io::Error) -> Error {
-        Error::from(e).in_record(self.next_record_number)
+    pub(crate) fn input_error(&self, error: io::Error) -> Error {
+        Error::from(error).in_record(self.next_record_number)
     }
 
     /// Reads the root file object.
@@ -1114,8 +1114,14 @@ mod tests {
     }
 
     /// What the tests compare of an error.
-    fn described(e: &Error) -> (ErrorKind, Option<u64>, Option<&str>, Option<Field>, String) {
-        (e.kind(), e.record_number(), e.name(), e.field(), e.to_string())
+    fn described(error: &Error) -> (ErrorKind, Option<u64>, Option<&str>, Option<Field>, String) {
+        (
+            error.kind(),
+            error.record_number(),
+            error.name(),
+            error.field(),
+            error.to_string(),
+        )
     }
 
     #[test]
