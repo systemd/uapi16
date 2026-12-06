@@ -138,14 +138,14 @@ impl Order {
             // The order of the names takes the end of a name before the
             // separator and the separator before any other byte. A name
             // has no NUL, so the keys have a NUL for the separator.
-            Order::CodePoint => key.extend(name.map(|byte| if byte == SEPARATOR { KEY_SEPARATOR } else { byte })),
+            Order::Codepoint => key.extend(name.map(|byte| if byte == SEPARATOR { KEY_SEPARATOR } else { byte })),
         }
     }
 
     /// The name the key `key` was made of.
     fn name_of(self, key: &[u8]) -> io::Result<NameBuf> {
         let name: Vec<u8> = match self {
-            Order::CodePoint => key
+            Order::Codepoint => key
                 .iter()
                 .map(|&byte| if byte == KEY_SEPARATOR { SEPARATOR } else { byte })
                 .collect(),
@@ -945,7 +945,7 @@ mod tests {
                 }),
             ),
         };
-        Listing::with_parts(features, Order::CodePoint, scratch, sorter, links)
+        Listing::with_parts(features, Order::Codepoint, scratch, sorter, links)
     }
 
     /// Adds `add` to `listing`.
@@ -1102,7 +1102,7 @@ mod tests {
             panic!("{:?}", root);
         };
         let mut root = (**root).clone();
-        root.order = Some(Order::CodePoint);
+        root.order = Some(Order::Codepoint);
         root.features = Features::DEFAULT;
         let whole = Whole {
             root,
@@ -1203,7 +1203,7 @@ mod tests {
             }
         );
         let whole = read_whole(text.as_bytes()).unwrap();
-        assert_eq!(whole.root.order(), Some(Order::CodePoint));
+        assert_eq!(whole.root.order(), Some(Order::Codepoint));
         assert_eq!(whole.objects.len(), 12);
         for seed in 0..300 {
             let order = shuffled(adds.len(), seed);
@@ -1263,7 +1263,7 @@ mod tests {
         // A reader takes it, and the tokens count up in its order: 1 to
         // 400, each on two names.
         let whole = read_whole(sorted.as_bytes()).unwrap();
-        assert_eq!(whole.root.order(), Some(Order::CodePoint));
+        assert_eq!(whole.root.order(), Some(Order::Codepoint));
         let tokens: Vec<u64> = whole
             .objects
             .iter()
@@ -1373,7 +1373,7 @@ mod tests {
             cached_pages: 1,
         });
         let features = Features::DEFAULT;
-        let mut listing = Listing::with_parts(features, Order::CodePoint, scratch, Sorter::new(), table);
+        let mut listing = Listing::with_parts(features, Order::Codepoint, scratch, Sorter::new(), table);
         // Hard links are added until the table begins to double, which it
         // does a page at a time with this budget. The sort has room.
         let mut adds = Vec::new();
@@ -1433,7 +1433,7 @@ mod tests {
             } else {
                 HardlinkTable::new()
             };
-            let mut listing = Listing::with_parts(features, Order::CodePoint, scratch, Sorter::new(), table);
+            let mut listing = Listing::with_parts(features, Order::Codepoint, scratch, Sorter::new(), table);
             for one in &adds {
                 add(&mut listing, one).unwrap();
             }
@@ -1538,7 +1538,7 @@ mod tests {
             let memory = if seed % 2 == 0 { Memory::Little } else { Memory::All };
             let (text, _) = manifest(Features::DEFAULT, &shuffled, memory).unwrap();
             let whole = read_whole(text.as_bytes()).unwrap();
-            assert_eq!(whole.root.order(), Some(Order::CodePoint));
+            assert_eq!(whole.root.order(), Some(Order::Codepoint));
             let listed: Vec<&str> = whole.objects.iter().map(|object| object.name().as_str()).collect();
             assert_eq!(listed, names);
         }
@@ -1567,7 +1567,7 @@ mod tests {
         let tmp = TempDir::new("listing-options");
         let scratch = Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
         let features = Features::DEFAULT | Features::MTIME;
-        let listing = Listing::new(features, Order::CodePoint, scratch);
+        let listing = Listing::new(features, Order::Codepoint, scratch);
         let (text, _, _, _) = write(listing, u64::MAX).unwrap();
         let whole = read_whole(text.as_bytes()).unwrap();
         assert_eq!(whole.root.features(), features);
@@ -1958,7 +1958,7 @@ mod tests {
         assert_eq!(whole.objects[1], plain("a/b"));
         assert_eq!(whole.root, {
             let mut root = RootObject::default();
-            root.set_order(Some(Order::CodePoint));
+            root.set_order(Some(Order::Codepoint));
             root
         });
         assert_eq!((totals.files, totals.directories), (3, 5));
@@ -2208,7 +2208,7 @@ mod tests {
         let adds = [Add::Root(Box::new(first.clone())), root(0o755), file("f", b"", 70, 1)];
         let (text, totals) = manifest(features, &adds, Memory::Little).unwrap();
         let whole = read_whole(text.as_bytes()).unwrap();
-        first.order = Some(Order::CodePoint);
+        first.order = Some(Order::Codepoint);
         first.features = features;
         assert_eq!(whole.root, first);
         assert_eq!((totals.directories, totals.files), (1, 1));
@@ -2250,7 +2250,7 @@ mod tests {
         let tmp = TempDir::new("listing-measure");
         let scratch = Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
         let before = resident();
-        let mut listing = Listing::new(Features::DEFAULT, Order::CodePoint, scratch);
+        let mut listing = Listing::new(Features::DEFAULT, Order::Codepoint, scratch);
         let started = Instant::now();
         let hash = Sha256::digest(b"data");
         let mut most = 0;
@@ -2389,7 +2389,7 @@ mod tests {
         let both = OpenFile::made_in(&tmp.0);
         let others: Vec<_> = both.iter().filter(|file| file.inode != made[0].inode).collect();
         assert_eq!(others.len(), 1);
-        let listing = Listing::new(Features::DEFAULT, Order::CodePoint, scratch);
+        let listing = Listing::new(Features::DEFAULT, Order::Codepoint, scratch);
         let own = listing.own_files();
         assert!(own.contains(&made[0].status).unwrap() && !own.contains(&others[0].status).unwrap());
         assert!(other.own_files().contains(&others[0].status).unwrap());
@@ -2403,7 +2403,7 @@ mod tests {
         let tmp = TempDir::new("listing-kept");
         let mut scratch = Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
         drop(scratch.file().unwrap());
-        let listing = Listing::new(Features::DEFAULT, Order::CodePoint, scratch);
+        let listing = Listing::new(Features::DEFAULT, Order::Codepoint, scratch);
         let open = OpenFile::made_in(&tmp.0);
         assert_eq!(open.len(), 1);
         let writing = listing.finish(Features::NONE);
@@ -2517,7 +2517,7 @@ mod tests {
             first_pages: 1,
             cached_pages,
         });
-        let mut faulted = Listing::with_parts(Features::DEFAULT, Order::CodePoint, scratch, Sorter::new(), table);
+        let mut faulted = Listing::with_parts(Features::DEFAULT, Order::Codepoint, scratch, Sorter::new(), table);
         // The same adds without a fault, with everything in memory.
         let mut clean = listing(Features::DEFAULT, Memory::All, &clean_tmp);
         let (mut failed, mut refused) = (0, 0);

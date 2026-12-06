@@ -1990,7 +1990,7 @@ impl Order {
     /// order.
     const ALL: [(uapi16_order_t, Option<Order>); 2] = [
         (uapi16_order_t::UAPI16_ORDER_NONE, None),
-        (uapi16_order_t::UAPI16_ORDER_CODEPOINT, Some(Order::CodePoint)),
+        (uapi16_order_t::UAPI16_ORDER_CODEPOINT, Some(Order::Codepoint)),
     ];
 
     /// The order a caller in C passes as `order`: a number of
@@ -9690,7 +9690,7 @@ mod tests {
         for bits in [1 << 3, 1 << 63, u64::MAX] {
             unknown(AddFlags::of_bits(bits).unwrap_err());
         }
-        assert_eq!(Order::of_number(1).unwrap(), Some(Order::CodePoint));
+        assert_eq!(Order::of_number(1).unwrap(), Some(Order::Codepoint));
         assert_eq!(Order::of_number(0).unwrap(), None);
         for number in [2, u64::MAX] {
             unknown(Order::of_number(number).unwrap_err());

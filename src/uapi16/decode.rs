@@ -3112,7 +3112,7 @@ mod tests {
         let identity = &root.file_system;
         assert_eq!(identity.fat_serial, Some(FatSerial(0x1234_abcd)));
         assert_eq!(identity.label.as_deref(), Some("ESP"));
-        assert_eq!(root.order, Some(Order::CodePoint));
+        assert_eq!(root.order, Some(Order::Codepoint));
         // A feature the specification does not have is passed over.
         assert_eq!(root.features, Features::FLAG_IMMUTABLE | Features::SIZE);
         // An order the specification does not have is none.

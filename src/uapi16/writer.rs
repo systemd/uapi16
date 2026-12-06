@@ -979,7 +979,7 @@ mod tests {
                 "user-xattr",
             ])
             .unwrap(),
-            order: Some(Order::CodePoint),
+            order: Some(Order::Codepoint),
             ..RootObject::default()
         };
         root.inode.set_user_xattrs(Some(BTreeMap::new()));
@@ -1142,7 +1142,7 @@ mod tests {
         device.set_major(Some(1));
         device.set_minor(Some(3));
         let (mut root, _) = recording_all();
-        root.order = Some(Order::CodePoint);
+        root.order = Some(Order::Codepoint);
         root.gpt_disk_uuid = Some(Uuid::new([0xab; Uuid::SIZE]));
         root.file_system = FileSystemIdentity {
             uuid: Some(Uuid::new([0xcd; Uuid::SIZE])),

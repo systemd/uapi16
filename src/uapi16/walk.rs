@@ -1169,7 +1169,7 @@ mod tests {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let scratch = TempDir::new(&format!("walk-scratch-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
             let directory = Scratch::beside(ScratchFile::open_directory(&scratch.0).unwrap().into());
-            let listing = Listing::new(features, Order::CodePoint, directory);
+            let listing = Listing::new(features, Order::Codepoint, directory);
             Build {
                 walker: Walker::new(features, listing),
                 _scratch: scratch,
@@ -1229,7 +1229,7 @@ mod tests {
         let mut whole = Whole {
             root: RootObject {
                 features,
-                order: Some(Order::CodePoint),
+                order: Some(Order::Codepoint),
                 ..RootObject::default()
             },
             objects: Vec::new(),
@@ -2181,7 +2181,7 @@ mod tests {
         let mut scratch = Scratch::beside(ScratchFile::open_directory(&scratch_dir.0).unwrap().into());
         let own = scratch.own_files_mut();
         own.keep(inode_of("below/scratch"), open("below/scratch"));
-        let listing = Listing::new(Features::DEFAULT, Order::CodePoint, scratch);
+        let listing = Listing::new(Features::DEFAULT, Order::Codepoint, scratch);
         let mut build = Build {
             walker: Walker::new(Features::DEFAULT, listing),
             _scratch: scratch_dir,

@@ -150,7 +150,7 @@ impl SequenceCheck {
                 format!("{}: the name is listed twice", subject),
             ));
         }
-        if self.order == Some(Order::CodePoint) && pair.ordering().is_ge() {
+        if self.order == Some(Order::Codepoint) && pair.ordering().is_ge() {
             return Err(Error::manifest(
                 ManifestProblem::OutOfOrder,
                 format!(
@@ -249,14 +249,14 @@ mod tests {
         // Without an order a name that comes again later is not found.
         assert_eq!(first_problem(None, &["a", "b", "a"]), None);
         assert_eq!(
-            first_problem(Some(Order::CodePoint), &["a", "b", "a"]),
+            first_problem(Some(Order::Codepoint), &["a", "b", "a"]),
             Some((2, ManifestProblem::OutOfOrder))
         );
     }
 
     #[test]
-    fn code_point_order() {
-        let order = Some(Order::CodePoint);
+    fn codepoint_order() {
+        let order = Some(Order::Codepoint);
         assert_eq!(first_problem(order, &["a/", "a/x", "a-b", "a0", "b/", "b/c"]), None);
         assert_eq!(
             first_problem(order, &["a-b", "a/", "a/x"]),
@@ -294,7 +294,7 @@ mod tests {
         if last.starts_with(&name) {
             return Some(ManifestProblem::DuplicateName);
         }
-        (order == Some(Order::CodePoint) && last >= name).then_some(ManifestProblem::OutOfOrder)
+        (order == Some(Order::Codepoint) && last >= name).then_some(ManifestProblem::OutOfOrder)
     }
 
     /// Every object of a name of a few components may come after every
@@ -302,7 +302,7 @@ mod tests {
     #[test]
     fn checks_by_the_definition() {
         let names = full_tree_names(&["a", "ab", "a b", "a-b", "a.b", "\u{e9}"], 3);
-        for order in [None, Some(Order::CodePoint)] {
+        for order in [None, Some(Order::Codepoint)] {
             for last in &names {
                 for last_type in [InodeType::Regular, InodeType::Directory] {
                     // The root is a directory.
