@@ -1066,7 +1066,7 @@ mod tests {
         fs::rename(dir.join("named"), dir.join("renamed")).unwrap();
         fs::write(dir.join("named"), b"").unwrap();
         let (object, _, _) = read_entry(&mut FeatureReader::new(features), &entry, &top, c"named").unwrap();
-        assert_eq!(object.inode().user_xattr("of the named file"), Some(&b"5"[..]));
+        assert_eq!(object.inode().user_xattr_value("of the named file"), Some(&b"5"[..]));
         assert_eq!(read_attributes(c"named"), attributes(&[]));
         // A writer takes the object, and writes its attributes.
         let root = RootObject {
@@ -1195,13 +1195,13 @@ mod tests {
         let top = open_dir(dir);
         let features = Features::USER_XATTR;
         let object = read_open(features, &top, c"dir").unwrap();
-        assert_eq!(object.inode().user_xattr("of the directory"), Some(&b"2"[..]));
+        assert_eq!(object.inode().user_xattr_value("of the directory"), Some(&b"2"[..]));
         // That of a caller, opened through its handle.
         let own = Entry::of(top.as_fd()).unwrap().reopen(None).unwrap();
         assert!(rustix::fs::fcntl_getfl(own.as_fd()).is_ok_and(|flags| !flags.contains(OFlags::PATH)));
         let file = read_open(features, &top, c"file");
         if reopens {
-            assert_eq!(file.unwrap().inode().user_xattr("of the file"), Some(&b"1"[..]));
+            assert_eq!(file.unwrap().inode().user_xattr_value("of the file"), Some(&b"1"[..]));
         } else {
             let errno = match &file {
                 Err(Failure::Io(e)) => e.raw_os_error(),

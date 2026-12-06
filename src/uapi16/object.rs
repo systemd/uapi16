@@ -1941,7 +1941,7 @@ impl InodeAttributes {
     /// The value of the extended attribute of the `user` namespace whose
     /// name without the `user.` in front is `name`, if the attributes list
     /// it.
-    pub fn user_xattr(&self, name: &str) -> Option<&[u8]> {
+    pub fn user_xattr_value(&self, name: &str) -> Option<&[u8]> {
         self.user_xattrs.as_deref()?.get(name).map(Vec::as_slice)
     }
 
@@ -4501,7 +4501,7 @@ mod tests {
     fn lists() {
         let mut inode = InodeAttributes::default();
         assert!(inode.user_xattrs().is_none());
-        assert_eq!(inode.user_xattr("a"), None);
+        assert_eq!(inode.user_xattr_value("a"), None);
         inode.set_user_xattrs(Some(BTreeMap::from([
             ("b".to_string(), b"2".to_vec()),
             ("a".to_string(), Vec::new()),
@@ -4509,7 +4509,10 @@ mod tests {
         let listed: Vec<(&str, &[u8])> = inode.user_xattrs().unwrap().collect();
         assert_eq!(listed, [("a", &b""[..]), ("b", &b"2"[..])]);
         assert_eq!(inode.user_xattrs().map(|xattrs| xattrs.len()), Some(2));
-        assert_eq!((inode.user_xattr("b"), inode.user_xattr("c")), (Some(&b"2"[..]), None));
+        assert_eq!(
+            (inode.user_xattr_value("b"), inode.user_xattr_value("c")),
+            (Some(&b"2"[..]), None)
+        );
         // None of them, which says that the file has none.
         inode.set_user_xattrs(Some(BTreeMap::new()));
         assert_eq!(inode.user_xattrs().map(|xattrs| xattrs.len()), Some(0));

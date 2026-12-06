@@ -2484,8 +2484,11 @@ mod tests {
         if reopens {
             let (whole, _, _) = walked(&tree, features, AddFlags::NONE).unwrap();
             assert_eq!(names(&whole), ["dir", "dir/file"]);
-            assert_eq!(object(&whole, "dir").inode().user_xattr("of it"), Some(&b"2"[..]));
-            assert_eq!(object(&whole, "dir/file").inode().user_xattr("of it"), Some(&b"1"[..]));
+            assert_eq!(object(&whole, "dir").inode().user_xattr_value("of it"), Some(&b"2"[..]));
+            assert_eq!(
+                object(&whole, "dir/file").inode().user_xattr_value("of it"),
+                Some(&b"1"[..])
+            );
         } else {
             let e = walked(&tree, features, AddFlags::NONE).unwrap_err();
             let errno = e.io_error().and_then(io::Error::raw_os_error);
