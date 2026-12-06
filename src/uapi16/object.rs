@@ -10,9 +10,9 @@ use std::os::unix::fs::FileTypeExt;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::decode::{SizeAndHash, Vacant};
 use crate::error::{Error, ErrorKind, Field, ValidityProblem};
 use crate::hex::Hex;
+use crate::record_decoder::{SizeAndHash, Vacant};
 use crate::wipe::WipedString;
 use crate::{Features, FilePath, FilePathBuf, Name, NameBuf, Order, Sha256, STRING_RULES};
 

@@ -11,13 +11,13 @@ use std::num::NonZeroU64;
 use serde_core::ser::{Serialize, SerializeMap, Serializer};
 
 use crate::base64::Base64;
-use crate::decode::{Subject, Vacant, ROOT_RECORD};
 use crate::error::{Error, Field, ManifestProblem};
 use crate::hex::Hex;
 use crate::object::{
     ContentsObject, FileObject, FileSystemIdentity, FilledIn, FlagSet, FlagStates, GptPartition, InodeAttributes,
     InodeType, RootObject, SignatureObject, Validity, ValidityWindow,
 };
+use crate::record_decoder::{Subject, Vacant, ROOT_RECORD};
 use crate::sequence::SequenceCheck;
 use crate::wipe::WipedString;
 use crate::{

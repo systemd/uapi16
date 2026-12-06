@@ -5,8 +5,8 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
 
-use crate::decode::Subject;
 use crate::object::FileObject;
+use crate::record_decoder::Subject;
 use crate::strict::{ParseError, ParseErrorKind};
 use crate::{Features, NameBuf, NameProblem, MAX_CONTENTS, MAX_RECORD_SIZE};
 

@@ -4,9 +4,9 @@
 use std::fmt;
 use std::io::{self, BufRead, Write};
 
-use crate::decode::{DecodedObject, RecordDecoder, Subject, ROOT_RECORD};
 use crate::error::{Error, ManifestProblem};
 use crate::object::{FileObject, InheritedWindow, InodeType, RootObject, SignatureObject, ValidityWindow};
+use crate::record_decoder::{DecodedObject, RecordDecoder, Subject, ROOT_RECORD};
 use crate::sequence::SequenceCheck;
 use crate::strict::is_whitespace;
 use crate::{MAX_RECORD_SIZE, RECORD_END, RECORD_SEPARATOR};

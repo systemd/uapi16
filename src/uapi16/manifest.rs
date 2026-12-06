@@ -13,13 +13,13 @@ use std::path::Path;
 #[cfg(feature = "capi")]
 use std::sync::Arc;
 
+use crate::encoder::Encoder;
 use crate::error::{Error, ErrorKind, TreeProblem};
 use crate::listing::{Listing, Totals, Writing};
 use crate::scratch::Scratch;
 use crate::sys::NewFile;
 use crate::tree::Failure;
 use crate::walk::{Add, AddFlags, Omitted, Walker, STEP_BUDGET};
-use crate::writer::Encoder;
 use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD_SIZE};
 
 /// How to write the manifest of a tree of files on the host: the features

@@ -2,9 +2,9 @@
 //! The rules for the file objects of a manifest one after the other: which
 //! fields each of them may have, and where it may come.
 
-use crate::decode::{Subject, Vacant};
 use crate::error::{Error, Field, ManifestProblem};
 use crate::name::NamePair;
+use crate::record_decoder::{Subject, Vacant};
 use crate::{Features, FileObject, InodeType, Order, RootObject};
 
 /// The check of the file objects of a manifest one after the other: what

@@ -94,11 +94,11 @@ use std::sync::Arc;
 
 use rustix::fs::IFlags;
 
-use crate::decode::{Subject, ROOT_RECORD};
+use crate::decoder::Object as Record;
 use crate::error::{Error, ErrorKind, Field, ManifestProblem, TreeProblem, ValidityProblem};
 use crate::ioctl::DosAttributes;
 use crate::name::NamePair;
-use crate::reader::Object as Record;
+use crate::record_decoder::{Subject, ROOT_RECORD};
 use crate::sys::NewFile;
 use crate::wipe::WipedCString;
 use crate::{

@@ -44,13 +44,14 @@
 //! [`Encoder`], and whoever drives this sends it on. That is the shape of
 //! the reader's [`Decoder`], which is fed and stepped by its caller.
 //!
-//! [`Decoder`]: crate::reader::Decoder
+//! [`Decoder`]: crate::decoder::Decoder
 
 use std::cmp::Ordering;
 use std::io;
 use std::iter;
 use std::ops::ControlFlow;
 
+use crate::encoder::Encoder;
 use crate::error::{Error, ErrorKind, Field, ManifestProblem, TreeProblem};
 use crate::hardlink::{GroupKey, HardlinkTable, Likeness, Noted, Seen};
 use crate::object::{FileObject, FileSystemIdentity, InodeAttributes, InodeType, RootObject, ValidityWindow};
@@ -59,7 +60,6 @@ use crate::scratch::Scratch;
 use crate::sort::{Merge, Sorter, MAX_BODY};
 use crate::sys::OwnFiles;
 use crate::tree::{Failure, Status, Subject};
-use crate::writer::Encoder;
 use crate::{Features, Name, NameBuf, Order, Sha256, MAX_CONTENTS};
 
 /// What separates the components of a name.
