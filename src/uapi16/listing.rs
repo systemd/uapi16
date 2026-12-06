@@ -107,12 +107,12 @@ fn damaged() -> io::Error {
 impl RootObject {
     /// The root file object of the manifest of a listing: that of a root
     /// with the inode attributes `inode` in the file system `file_system`,
-    /// with the window `validity`, in a manifest that records `features` in
+    /// with the window `window`, in a manifest that records `features` in
     /// the order `order`.
     fn listed(
         inode: InodeAttributes,
         file_system: FileSystemIdentity,
-        validity: ValidityWindow,
+        window: ValidityWindow,
         features: Features,
         order: Order,
     ) -> RootObject {
@@ -122,7 +122,7 @@ impl RootObject {
             gpt_disk_uuid: None,
             order: Some(order),
             features,
-            validity,
+            validity_window: window,
         }
     }
 }
@@ -202,11 +202,11 @@ impl Added {
         if has(ROOT) {
             let inode = InodeAttributes::from_record(&mut record)?;
             let file_system = FileSystemIdentity::from_record(&mut record)?;
-            let validity = ValidityWindow::from_record(&mut record)?;
+            let window = ValidityWindow::from_record(&mut record)?;
             if !record.is_empty() {
                 return Err(damaged());
             }
-            return Ok(Added::Root(Box::new((inode, file_system, validity))));
+            return Ok(Added::Root(Box::new((inode, file_system, window))));
         }
         let walked = if has(WALKED) {
             let key = if has(LINKED) {
@@ -243,7 +243,7 @@ impl Added {
     fn window(&self) -> ValidityWindow {
         match self {
             Added::Root(root) => root.2,
-            Added::File(object, _) => object.validity(),
+            Added::File(object, _) => object.validity_window(),
         }
     }
 
@@ -251,7 +251,7 @@ impl Added {
     fn set_window(&mut self, window: ValidityWindow) {
         match self {
             Added::Root(root) => root.2 = window,
-            Added::File(object, _) => object.set_validity(window),
+            Added::File(object, _) => object.set_validity_window(window),
         }
     }
 
@@ -460,13 +460,13 @@ impl Listing {
     /// [`Listing::add_given`].
     pub(crate) fn add_given_root(&mut self, root: &RootObject) -> Result<(), Error> {
         root.check_tree_root(self.features)?;
-        let (inode, file_system, validity) = (root.inode(), root.file_system(), root.validity());
+        let (inode, file_system, window) = (root.inode(), root.file_system(), root.validity_window());
         self.fill(Name::ROOT, ROOT, |record| {
             inode.to_record(record);
             file_system.to_record(record);
-            validity.to_record(record);
+            window.to_record(record);
         })?;
-        RootObject::listed(inode.clone(), file_system.clone(), validity, self.features, self.order).check_alone()?;
+        RootObject::listed(inode.clone(), file_system.clone(), window, self.features, self.order).check_alone()?;
         self.push(Name::ROOT)
     }
 
@@ -748,15 +748,15 @@ impl Writing {
 
     /// Starts the manifest: appends the root file object, for a root with
     /// the inode attributes `inode` in the file system `file_system`, and
-    /// the window `validity` of the manifest.
+    /// the window `window` of the manifest.
     fn start(
         &mut self,
         inode: InodeAttributes,
         file_system: FileSystemIdentity,
-        validity: ValidityWindow,
+        window: ValidityWindow,
         text: &mut String,
     ) -> Result<&mut Encoder, Error> {
-        let mut root = RootObject::listed(inode, file_system, validity, self.features, self.order);
+        let mut root = RootObject::listed(inode, file_system, window, self.features, self.order);
         if self.dropped != Features::NONE {
             root.retain_features(Features::ALL.without(self.dropped));
         }
@@ -836,8 +836,8 @@ impl Writing {
                 if self.encoder.is_some() {
                     return Err(damaged().into());
                 }
-                let (inode, file_system, validity) = *root;
-                return self.start(inode, file_system, validity, text).map(drop);
+                let (inode, file_system, window) = *root;
+                return self.start(inode, file_system, window, text).map(drop);
             }
             Added::File(object, walked) => (object, walked),
         };

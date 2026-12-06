@@ -446,7 +446,7 @@ impl RootObject {
         if let Some(name) = inode.user_name() {
             FileObject::check_owner_name(Field::UserName, name, subject)?;
         }
-        self.validity.check_values(subject)?;
+        self.validity_window.check_values(subject)?;
         self.check_consistency()
     }
 }
@@ -480,7 +480,7 @@ impl Fields for RootObject {
         fields.bool(Field::ReadOnly, inode.read_only().filter(|&read_only| read_only))?;
         fields.unsigned(Field::Uid, inode.uid().map(u64::from))?;
         fields.string(Field::UserName, inode.user_name())?;
-        self.validity.write_fields(fields)
+        self.validity_window.write_fields(fields)
     }
 }
 
@@ -571,7 +571,7 @@ impl FileObject {
         if let Some(name) = inode.user_name() {
             FileObject::check_owner_name(Field::UserName, name, subject)?;
         }
-        self.validity().check_values(subject)?;
+        self.validity_window().check_values(subject)?;
         if self.name().is_root() {
             return Err(Error::no_name(subject));
         }
@@ -652,7 +652,7 @@ impl Fields for FileObject {
         fields.string(Field::Type, inode_type.map(InodeType::as_str))?;
         fields.unsigned(Field::Uid, inode.uid().map(u64::from))?;
         fields.string(Field::UserName, inode.user_name())?;
-        self.validity().write_fields(fields)
+        self.validity_window().write_fields(fields)
     }
 }
 
@@ -770,8 +770,8 @@ impl ValidityWindow {
     fn write_fields<M: SerializeMap>(&self, fields: &mut FieldWriter<M>) -> Result<(), M::Error> {
         fields.unsigned(Field::ValidSinceUSec, Some(self.since_usec).filter(|&since| since != 0))?;
         fields.unsigned(Field::ValidUntilUSec, self.until_usec)?;
-        let state = Some(self.state).filter(|&state| state != Validity::Good);
-        fields.string(Field::Validity, state.map(Validity::as_str))
+        let validity = Some(self.validity).filter(|&validity| validity != Validity::Good);
+        fields.string(Field::Validity, validity.map(Validity::as_str))
     }
 }
 
@@ -1399,7 +1399,7 @@ mod tests {
             )
         );
         let mut root = RootObject::default();
-        root.validity.set_until_usec(Some(u64::MAX));
+        root.validity_window.set_until_usec(Some(u64::MAX));
         assert_eq!(
             refused(&root),
             (
@@ -2126,7 +2126,7 @@ mod tests {
                 Field::OriginalSize,
             ),
             (
-                |o| o.validity_mut().set_until_usec(Some(u64::MAX)),
+                |o| o.validity_window_mut().set_until_usec(Some(u64::MAX)),
                 Problem::FieldOutOfRange,
                 Field::ValidUntilUSec,
             ),

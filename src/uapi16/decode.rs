@@ -419,7 +419,7 @@ impl Draft {
             gpt_disk_uuid: self.gpt_disk_uuid,
             order: self.order,
             features: self.features.unwrap_or(Features::DEFAULT),
-            validity: self.object.validity(),
+            validity_window: self.object.validity_window(),
         }
     }
 
@@ -1723,14 +1723,14 @@ impl<'a> RecordDecoder<'a> {
             }
             Field::Sha256 => object.put_sha256(self.digest(field, value)),
             Field::ValidSinceUSec => {
-                object.validity_mut().since_usec = self.unsigned(field, value).unwrap_or_default();
+                object.validity_window_mut().since_usec = self.unsigned(field, value).unwrap_or_default();
             }
-            Field::ValidUntilUSec => object.validity_mut().until_usec = self.number(field, value),
+            Field::ValidUntilUSec => object.validity_window_mut().until_usec = self.number(field, value),
             // A value the specification does not have yet is good.
             Field::Validity => {
                 let validity = self.string(field, value);
                 if validity.is_some_and(|validity| validity == Validity::Revoked.as_str()) {
-                    object.validity_mut().state = Validity::Revoked;
+                    object.validity_window_mut().validity = Validity::Revoked;
                 }
             }
             _ => {}
@@ -2309,8 +2309,11 @@ mod tests {
         assert_eq!(o.contents()[1].file().map(FilePath::as_str), Some("blob"));
         assert_eq!((o.contents()[1].offset, o.contents()[1].original_size), (2, Some(7)));
         assert_eq!(o.contents()[1].original_sha256, WORLD.parse().ok());
-        assert_eq!((o.validity().since_usec, o.validity().until_usec), (10, Some(20)));
-        assert_eq!(o.validity().state, Validity::Revoked);
+        assert_eq!(
+            (o.validity_window().since_usec, o.validity_window().until_usec),
+            (10, Some(20))
+        );
+        assert_eq!(o.validity_window().validity, Validity::Revoked);
 
         // The fields of the other inode types.
         let o = object(r#"{"name":"null","type":"chr","major":1,"minor":3,"mode":438}"#);
@@ -2362,7 +2365,7 @@ mod tests {
         );
         assert_eq!(root.inode.read_only(), Some(false));
         assert_eq!(root.gpt_disk_uuid, Some(uuid));
-        assert_eq!(root.validity.until_usec, Some(20));
+        assert_eq!(root.validity_window.until_usec, Some(20));
         // Saying that it has no name or that it is a directory says
         // nothing.
         let root = r#"{"mediaType":"application/vnd.uapi.16.manifest","type":"dir","name":null}"#;
@@ -2646,8 +2649,8 @@ mod tests {
         ] {
             assert_eq!(
                 object(&format!(r#"{{"name":"x","validity":"{}"}}"#, text))
-                    .validity()
-                    .state,
+                    .validity_window()
+                    .validity,
                 validity,
                 "{:?}",
                 text

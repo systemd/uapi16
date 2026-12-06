@@ -650,9 +650,9 @@ pub(crate) mod testing {
             ContentsObject::default(),
         ]);
         object.set_sha256(HELLO.parse().ok());
-        object.validity_mut().since_usec = 6;
-        object.validity_mut().until_usec = Some(7);
-        object.validity_mut().state = Validity::Revoked;
+        object.validity_window_mut().since_usec = 6;
+        object.validity_window_mut().until_usec = Some(7);
+        object.validity_window_mut().validity = Validity::Revoked;
         object
     }
 }

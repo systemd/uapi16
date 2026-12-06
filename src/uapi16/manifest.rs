@@ -2399,13 +2399,13 @@ mod tests {
         };
         let expiring = |usec| {
             let mut root = RootObject::default();
-            root.set_validity(until(usec));
+            root.set_validity_window(until(usec));
             root
         };
         let directory = |name, usec| {
             let mut object = FileObject::new(testing::name(name));
             object.set_inode_type(InodeType::Directory);
-            object.set_validity(until(usec));
+            object.set_validity_window(until(usec));
             object
         };
         // The root and the directory "a" of a manifest.
@@ -2423,9 +2423,9 @@ mod tests {
         writer.add_object(&directory("a", 1000)).unwrap();
         let (root, a) = root_and_a(&writer.finish().unwrap().0);
         assert!(root.inode().eq_ignore_filled_in(walked_root.inode()));
-        assert_eq!(root.validity(), until(2000));
+        assert_eq!(root.validity_window(), until(2000));
         let mut expected = walked_a;
-        expected.set_validity(until(1000));
+        expected.set_validity_window(until(1000));
         assert_eq!(a, expected);
         // Before the walk, the root of the caller says what the root is
         // like, with its window.
@@ -2434,7 +2434,7 @@ mod tests {
         let writer = writer.add_tree(open_path(&tree.0), AddFlags::NONE).unwrap();
         let (root, _) = root_and_a(&writer.finish().unwrap().0);
         assert!(root.inode().eq_ignore_filled_in(&InodeAttributes::default()));
-        assert_eq!(root.validity(), until(2000));
+        assert_eq!(root.validity_window(), until(2000));
         // One window twice is one, and two different ones are two
         // different directories.
         let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
@@ -2444,7 +2444,10 @@ mod tests {
         writer.add_object(&directory("a", 1000)).unwrap();
         writer.add_object(&directory("a", 1000)).unwrap();
         let (root, a) = root_and_a(&writer.finish().unwrap().0);
-        assert_eq!((root.validity(), a.validity()), (until(2000), until(1000)));
+        assert_eq!(
+            (root.validity_window(), a.validity_window()),
+            (until(2000), until(1000))
+        );
         let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
         writer.add_root(&expiring(2000)).unwrap();
         writer.add_root(&expiring(3000)).unwrap();
@@ -2488,7 +2491,10 @@ mod tests {
             e
         );
         let (out, _) = writer.finish().unwrap();
-        assert_eq!(read_whole(&out).unwrap().root.validity(), ValidityWindow::default());
+        assert_eq!(
+            read_whole(&out).unwrap().root.validity_window(),
+            ValidityWindow::default()
+        );
     }
 
     /// The manifest records the features of the options and declares the

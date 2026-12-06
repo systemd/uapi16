@@ -1716,7 +1716,7 @@ mod tests {
         let ignored: [(&str, Change); 10] = [
             ("name", |o| o.set_name(name("second"))),
             ("inodeToken", |o| o.set_inode_token(NonZeroU64::new(7))),
-            ("validity", |o| o.validity_mut().since_usec = 1),
+            ("validity", |o| o.validity_window_mut().since_usec = 1),
             ("readOnly", |o| o.inode_mut().set_read_only(Some(false))),
             ("flagHidden", |o| o.set_flag_hidden(Some(true))),
             ("a cleared flag", |o| o.inode_mut().set_flag_immutable(Some(false))),

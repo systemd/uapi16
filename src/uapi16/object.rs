@@ -253,7 +253,7 @@ impl fmt::Display for Validity {
 pub struct ValidityWindow {
     pub(crate) since_usec: u64,
     pub(crate) until_usec: Option<u64>,
-    pub(crate) state: Validity,
+    pub(crate) validity: Validity,
 }
 
 impl ValidityWindow {
@@ -280,13 +280,13 @@ impl ValidityWindow {
     }
 
     /// `validity`: whether the file is revoked.
-    pub fn state(&self) -> Validity {
-        self.state
+    pub fn validity(&self) -> Validity {
+        self.validity
     }
 
     /// Sets `validity`.
-    pub fn set_state(&mut self, state: Validity) {
-        self.state = state;
+    pub fn set_validity(&mut self, validity: Validity) {
+        self.validity = validity;
     }
 
     /// What keeps what the window is of from being used at the time
@@ -294,7 +294,7 @@ impl ValidityWindow {
     /// says of it: that it is revoked, or that the time is outside the
     /// window. None where nothing does.
     fn problem(&self, now_usec: u64) -> Option<(ValidityProblem, &'static str)> {
-        if self.state == Validity::Revoked {
+        if self.validity == Validity::Revoked {
             Some((ValidityProblem::Revoked, "is revoked"))
         } else if now_usec < self.since_usec {
             Some((ValidityProblem::NotYetValid, "is not valid yet"))
@@ -310,10 +310,7 @@ impl ValidityWindow {
     /// that it is not revoked and that the time is inside the window.
     fn check(&self, now_usec: u64, subject: impl fmt::Display) -> Result<(), Error> {
         match self.problem(now_usec) {
-            Some((reason, state)) => Err(Error::new(
-                ErrorKind::NotValid(reason),
-                format!("{} {}", subject, state),
-            )),
+            Some((reason, said)) => Err(Error::new(ErrorKind::NotValid(reason), format!("{} {}", subject, said))),
             None => Ok(()),
         }
     }
@@ -321,7 +318,7 @@ impl ValidityWindow {
     /// Whether the window lets what it is of be used at any time: it has
     /// no start and no end, and it is not revoked.
     pub(crate) fn is_open(&self) -> bool {
-        self.since_usec == 0 && self.until_usec.is_none() && self.state != Validity::Revoked
+        self.since_usec == 0 && self.until_usec.is_none() && self.validity != Validity::Revoked
     }
 }
 
@@ -351,38 +348,38 @@ pub(crate) struct InheritedWindow {
 const _: () = assert!(Name::MAX_LEN <= u16::MAX as usize);
 
 impl InheritedWindow {
-    /// The window of the root file object, whose window is `validity`.
-    pub(crate) fn of_root(validity: ValidityWindow) -> InheritedWindow {
+    /// The window of the root file object, whose window is `window`.
+    pub(crate) fn of_root(window: ValidityWindow) -> InheritedWindow {
         InheritedWindow {
-            since_usec: validity.since_usec,
-            until_usec: validity.until_usec,
+            since_usec: window.since_usec,
+            until_usec: window.until_usec,
             since_of: 0,
             until_of: 0,
-            revoked_by: (validity.state == Validity::Revoked).then_some(0),
+            revoked_by: (window.validity == Validity::Revoked).then_some(0),
         }
     }
 
-    /// The part of the window that the window `validity` of the directory
+    /// The part of the window that the window `window` of the directory
     /// whose name is `len` bytes long shares: the later start and the
     /// earlier end, each with the window it is of, and a revocation of
     /// either. Where the two are the same, or both are revoked, the one of
     /// this window is kept, which is that of a directory further up or of
     /// the root.
-    pub(crate) fn within(self, len: u16, validity: ValidityWindow) -> InheritedWindow {
-        let mut window = self;
-        if validity.since_usec > self.since_usec {
-            (window.since_usec, window.since_of) = (validity.since_usec, len);
+    pub(crate) fn within(self, len: u16, window: ValidityWindow) -> InheritedWindow {
+        let mut shared = self;
+        if window.since_usec > self.since_usec {
+            (shared.since_usec, shared.since_of) = (window.since_usec, len);
         }
-        if let Some(until) = validity
+        if let Some(until) = window
             .until_usec
             .filter(|&until| self.until_usec.is_none_or(|end| until < end))
         {
-            (window.until_usec, window.until_of) = (Some(until), len);
+            (shared.until_usec, shared.until_of) = (Some(until), len);
         }
-        if validity.state == Validity::Revoked && self.revoked_by.is_none() {
-            window.revoked_by = Some(len);
+        if window.validity == Validity::Revoked && self.revoked_by.is_none() {
+            shared.revoked_by = Some(len);
         }
-        window
+        shared
     }
 
     /// Whether a directory the object is in, or the root, is revoked.
@@ -398,12 +395,12 @@ impl InheritedWindow {
         let window = ValidityWindow {
             since_usec: self.since_usec,
             until_usec: self.until_usec,
-            state: match self.revoked_by {
+            validity: match self.revoked_by {
                 Some(_) => Validity::Revoked,
                 None => Validity::Good,
             },
         };
-        let Some((reason, state)) = window.problem(now_usec) else {
+        let Some((reason, said)) = window.problem(now_usec) else {
             return Ok(());
         };
         let of = match reason {
@@ -416,9 +413,9 @@ impl InheritedWindow {
                 "'{}' is in '{}', which {}",
                 name.escape_debug(),
                 directory.escape_debug(),
-                state
+                said
             ),
-            None => format!("'{}' is in the manifest, which {}", name.escape_debug(), state),
+            None => format!("'{}' is in the manifest, which {}", name.escape_debug(), said),
         };
         Err(Error::new(ErrorKind::NotValid(reason), message))
     }
@@ -2182,10 +2179,10 @@ pub struct FileObject {
     /// object states.
     dos_flags: FlagStates<DosFlags>,
     inode: InodeAttributes,
-    validity: ValidityWindow,
+    validity_window: ValidityWindow,
     /// The window the object inherits from the directories it is in and
     /// from the root, which a reader notes.
-    inherited_validity: InheritedWindow,
+    inherited_window: InheritedWindow,
     /// The size and the hash, where a reader filled them in. `dos_flags`
     /// notes the DOS attributes a reader filled in.
     filled_in: FilledIn,
@@ -2214,8 +2211,8 @@ impl PartialEq for FileObject {
             gpt: _,
             dos_flags,
             inode,
-            validity,
-            inherited_validity: _,
+            validity_window,
+            inherited_window: _,
             filled_in,
             stated,
         } = self;
@@ -2230,7 +2227,7 @@ impl PartialEq for FileObject {
             && self.gpt() == other.gpt()
             && *dos_flags == other.dos_flags
             && *inode == other.inode
-            && *validity == other.validity
+            && *validity_window == other.validity_window
             && *filled_in == other.filled_in
             && *stated == other.stated
     }
@@ -2273,8 +2270,8 @@ impl FileObject {
             gpt: None,
             dos_flags: FlagStates::default(),
             inode: InodeAttributes::default(),
-            validity: ValidityWindow::default(),
-            inherited_validity: InheritedWindow::default(),
+            validity_window: ValidityWindow::default(),
+            inherited_window: InheritedWindow::default(),
             filled_in: FilledIn::default(),
             stated: StatedFeatures::default(),
         }
@@ -2290,7 +2287,7 @@ impl FileObject {
     /// behind, which a reader noted, see [`FileObject::check_validity`].
     pub fn set_name(&mut self, name: NameBuf) {
         if name.parent() != self.name.parent() {
-            self.inherited_validity = InheritedWindow::default();
+            self.inherited_window = InheritedWindow::default();
         }
         self.name = name;
     }
@@ -2593,25 +2590,25 @@ impl FileObject {
 
     /// `validSinceUSec`, `validUntilUSec` and `validity`: when the file may
     /// be used.
-    pub fn validity(&self) -> ValidityWindow {
-        self.validity
+    pub fn validity_window(&self) -> ValidityWindow {
+        self.validity_window
     }
 
     /// Sets `validSinceUSec`, `validUntilUSec` and `validity`.
-    pub fn set_validity(&mut self, validity: ValidityWindow) {
-        self.validity = validity;
+    pub fn set_validity_window(&mut self, validity_window: ValidityWindow) {
+        self.validity_window = validity_window;
     }
 
     /// `validSinceUSec`, `validUntilUSec` and `validity`, to change them in
     /// place.
-    pub(crate) fn validity_mut(&mut self) -> &mut ValidityWindow {
-        &mut self.validity
+    pub(crate) fn validity_window_mut(&mut self) -> &mut ValidityWindow {
+        &mut self.validity_window
     }
 
     /// Notes the window the object inherits from the directories it is in
     /// and from the root, as a reader does.
-    pub(crate) fn set_inherited_validity(&mut self, window: InheritedWindow) {
-        self.inherited_validity = window;
+    pub(crate) fn set_inherited_window(&mut self, window: InheritedWindow) {
+        self.inherited_window = window;
     }
 
     /// The size and the hash, where a reader filled them in: the marks the
@@ -2685,8 +2682,8 @@ impl FileObject {
             gpt: _,
             dos_flags,
             inode,
-            validity,
-            inherited_validity: _,
+            validity_window,
+            inherited_window: _,
             filled_in: _,
             stated: _,
         } = self;
@@ -2708,7 +2705,7 @@ impl FileObject {
             }
             && dos_flags.eq_ignore_filled_in(&other.dos_flags)
             && inode.eq_ignore_filled_in(&other.inode)
-            && *validity == other.validity
+            && *validity_window == other.validity_window
     }
 
     /// Drops the size and the hash a reader filled in, which follow from
@@ -2881,8 +2878,8 @@ impl FileObject {
     /// one that [`FileObject::set_name`] moves to another directory.
     pub fn check_validity(&self, now_usec: u64) -> Result<(), Error> {
         let name = self.name.as_str();
-        let (own, inherited) = (&self.validity, self.inherited_validity);
-        let checked = if own.state != Validity::Revoked && inherited.is_revoked() {
+        let (own, inherited) = (&self.validity_window, self.inherited_window);
+        let checked = if own.validity != Validity::Revoked && inherited.is_revoked() {
             inherited.check(now_usec, name)
         } else {
             own.check(now_usec, format_args!("'{}'", name.escape_debug()))
@@ -2960,7 +2957,7 @@ pub struct RootObject {
     pub(crate) gpt_disk_uuid: Option<Uuid>,
     pub(crate) order: Option<Order>,
     pub(crate) features: Features,
-    pub(crate) validity: ValidityWindow,
+    pub(crate) validity_window: ValidityWindow,
 }
 
 impl Default for RootObject {
@@ -2977,7 +2974,7 @@ impl Default for RootObject {
             gpt_disk_uuid: None,
             order: Some(Order::CodePoint),
             features: Features::DEFAULT,
-            validity: ValidityWindow::default(),
+            validity_window: ValidityWindow::default(),
         }
     }
 }
@@ -3053,13 +3050,13 @@ impl RootObject {
 
     /// `validSinceUSec`, `validUntilUSec` and `validity`: when the
     /// manifest may be used.
-    pub fn validity(&self) -> ValidityWindow {
-        self.validity
+    pub fn validity_window(&self) -> ValidityWindow {
+        self.validity_window
     }
 
     /// Sets `validSinceUSec`, `validUntilUSec` and `validity`.
-    pub fn set_validity(&mut self, validity: ValidityWindow) {
-        self.validity = validity;
+    pub fn set_validity_window(&mut self, validity_window: ValidityWindow) {
+        self.validity_window = validity_window;
     }
 
     /// Whether `other` has the same values: what the getters return, those
@@ -3074,14 +3071,14 @@ impl RootObject {
             gpt_disk_uuid,
             order,
             features,
-            validity,
+            validity_window,
         } = self;
         inode.eq_ignore_filled_in(&other.inode)
             && file_system.eq_ignore_filled_in(&other.file_system)
             && *gpt_disk_uuid == other.gpt_disk_uuid
             && *order == other.order
             && *features == other.features
-            && *validity == other.validity
+            && *validity_window == other.validity_window
     }
 
     /// What a reader filled in of the root: the label of its file system,
@@ -3168,7 +3165,7 @@ impl RootObject {
     /// microseconds since the epoch: that its root file object is not
     /// revoked and that the time is inside its validity window.
     pub fn check_validity(&self, now_usec: u64) -> Result<(), Error> {
-        self.validity.check(now_usec, "the manifest")
+        self.validity_window.check(now_usec, "the manifest")
     }
 }
 
@@ -3424,13 +3421,13 @@ mod tests {
             ("good", "revoked")
         );
         assert_eq!(Validity::Revoked.to_string(), "revoked");
-        assert_eq!(ValidityWindow::default().state, Validity::Good);
+        assert_eq!(ValidityWindow::default().validity, Validity::Good);
         let kind = |object: &FileObject, now| object.check_validity(now).map_err(|e| e.kind());
         let mut object = FileObject::new(NameBuf::new("d/x").unwrap());
         assert_eq!(kind(&object, 0), Ok(()));
         assert_eq!(kind(&object, u64::MAX), Ok(()));
-        object.validity.since_usec = 10;
-        object.validity.until_usec = Some(20);
+        object.validity_window.since_usec = 10;
+        object.validity_window.until_usec = Some(20);
         assert_eq!(kind(&object, 9), Err(ErrorKind::NotValid(ValidityProblem::NotYetValid)));
         assert_eq!(kind(&object, 10), Ok(()));
         assert_eq!(kind(&object, 19), Ok(()));
@@ -3442,7 +3439,7 @@ mod tests {
             "'d/x' is not valid yet"
         );
         // Revoked whatever the time is.
-        object.validity.state = Validity::Revoked;
+        object.validity_window.validity = Validity::Revoked;
         for now in [9, 15, 20] {
             assert_eq!(kind(&object, now), Err(ErrorKind::NotValid(ValidityProblem::Revoked)));
         }
@@ -3450,11 +3447,11 @@ mod tests {
         // The root file object speaks for the manifest, which has no name.
         let mut root = RootObject::default();
         assert_eq!(root.check_validity(u64::MAX).map_err(|e| e.kind()), Ok(()));
-        root.validity.until_usec = Some(1);
+        root.validity_window.until_usec = Some(1);
         let e = root.check_validity(1).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::NotValid(ValidityProblem::Expired));
         assert_eq!((e.name(), e.to_string().as_str()), (None, "the manifest has expired"));
-        root.validity.state = Validity::Revoked;
+        root.validity_window.validity = Validity::Revoked;
         assert_eq!(
             root.check_validity(0).unwrap_err().to_string(),
             "the manifest is revoked"
@@ -4043,7 +4040,7 @@ mod tests {
             |o, n| o.retain_features(n.features()),
             |o, _| o.set_name(NameBuf::new("g").unwrap()),
             |o, n| {
-                o.set_validity(ValidityWindow {
+                o.set_validity_window(ValidityWindow {
                     since_usec: n.below(2) as u64,
                     ..ValidityWindow::default()
                 })
@@ -4107,7 +4104,7 @@ mod tests {
                     .set_marks(n.marks([Field::ReadOnly, Field::ExtendedAttributes]))
             },
             |o, n| o.gpt_or_default().set_flags(n.value(0)),
-            |o, n| o.validity_mut().set_since_usec(n.below(2) as u64),
+            |o, n| o.validity_window_mut().set_since_usec(n.below(2) as u64),
             // The types that a target counts on and does not, the size and
             // the target itself, once more each: they are called most.
             |o, _| o.set_inode_type(InodeType::Symlink),
@@ -4272,11 +4269,11 @@ mod tests {
         let mut object = full.clone();
         object.retain_features(Features::NONE);
         let mut bare = FileObject::new(full.name().to_owned());
-        bare.set_validity(full.validity);
+        bare.set_validity_window(full.validity_window);
         bare.put_contents(full.contents.clone());
         assert_eq!(object, bare);
         assert_eq!(
-            (object.contents().len(), object.validity().state()),
+            (object.contents().len(), object.validity_window().validity()),
             (4, Validity::Revoked)
         );
         let mut link = FileObject::new(NameBuf::new("l").unwrap());
@@ -4846,8 +4843,8 @@ mod tests {
                 filled: DosFlags::default(),
             },
             inode: inode.clone(),
-            validity: ValidityWindow::default(),
-            inherited_validity: InheritedWindow::default(),
+            validity_window: ValidityWindow::default(),
+            inherited_window: InheritedWindow::default(),
             filled_in: FilledIn::default(),
             stated: StatedFeatures(Features::SIZE | Features::SHA256 | Features::HARDLINK | Features::FLAG_HIDDEN),
         };
@@ -4859,7 +4856,7 @@ mod tests {
             gpt_disk_uuid: None,
             order: None,
             features: Features::DEFAULT,
-            validity: ValidityWindow::default(),
+            validity_window: ValidityWindow::default(),
         };
         each_differs(
             &contents,
@@ -4908,7 +4905,7 @@ mod tests {
                 |o| o.set_flag_hidden(None),
                 |o| o.set_flag_hidden(Some(true)),
                 |o| o.inode.set_uid(None),
-                |o| o.validity.state = Validity::Revoked,
+                |o| o.validity_window.validity = Validity::Revoked,
             ],
             FileObject::eq_ignore_filled_in,
         );
@@ -4920,7 +4917,7 @@ mod tests {
                 |r| r.gpt_disk_uuid = Some(Uuid::new([1; Uuid::SIZE])),
                 |r| r.order = Some(Order::CodePoint),
                 |r| r.features = Features::ALL,
-                |r| r.validity.until_usec = Some(1),
+                |r| r.validity_window.until_usec = Some(1),
             ],
             RootObject::eq_ignore_filled_in,
         );
