@@ -2015,7 +2015,7 @@ impl Name {
     /// The name a caller in C passes as `text`: the empty string for the
     /// root of the tree, which has no name, and the name of a file object
     /// for any other file.
-    fn of_text(text: Text<'_>) -> Result<&Name, uapi16_error> {
+    fn from_text(text: Text<'_>) -> Result<&Name, uapi16_error> {
         let text = text.get()?.to_str();
         let text = text.map_err(|_| uapi16_error::bad_name(NameProblem::NotUtf8))?;
         if text.is_empty() {
@@ -2028,7 +2028,7 @@ impl Name {
 impl FilePath {
     /// The path a caller in C passes as `text`: that of a file next to the
     /// manifest.
-    fn of_text(text: Text<'_>) -> Result<&FilePath, uapi16_error> {
+    fn from_text(text: Text<'_>) -> Result<&FilePath, uapi16_error> {
         let text = text.get()?.to_str();
         let text = text.map_err(|_| uapi16_error::bad_name(NameProblem::NotUtf8))?;
         FilePath::new(text).map_err(uapi16_error::bad_name)
@@ -2051,7 +2051,7 @@ impl AddFlags {
     /// The flags a caller in C passes as `bits`: a set of
     /// uapi16_add_flag_t. A bit that is no flag of this library fails, as
     /// one of a later library.
-    fn of_bits(bits: uapi16_add_flags_t) -> Result<AddFlags, uapi16_error> {
+    fn from_bits(bits: uapi16_add_flags_t) -> Result<AddFlags, uapi16_error> {
         let mut flags = AddFlags::NONE;
         let mut known = 0;
         for (c, rust) in uapi16_add_flag_t::ALL {
@@ -3194,7 +3194,7 @@ impl uapi16_manifest_writer {
     /// is none, which no library takes.
     fn add_tree(&mut self, top: Descriptor<'_>, flags: uapi16_add_flags_t) -> Result<(), uapi16_error> {
         let top = top.borrow()?;
-        let flags = AddFlags::of_bits(flags)?;
+        let flags = AddFlags::from_bits(flags)?;
         self.process.check()?;
         let writer = match self.writer.take()? {
             WriterStage::Adding(writer) => writer,
@@ -3739,7 +3739,7 @@ impl uapi16_file_object {
     /// What uapi16_file_object_new() does. A new root is that of a new root
     /// file object, which declares the code point order.
     fn new(name: Text<'_>) -> Result<uapi16_file_object, uapi16_error> {
-        let name = Name::of_text(name)?;
+        let name = Name::from_text(name)?;
         if name.is_root() {
             return Ok(uapi16_file_object::of_root(&RootObject::default()));
         }
@@ -3869,7 +3869,7 @@ impl uapi16_file_object {
 
     /// What uapi16_file_object_set_name() does.
     fn set_name(&mut self, name: Text<'_>) -> Result<(), uapi16_error> {
-        let name = Name::of_text(name)?;
+        let name = Name::from_text(name)?;
         if self.is_root() || name.is_root() {
             return Err(uapi16_error::misuse());
         }
@@ -4710,7 +4710,7 @@ impl uapi16_contents_object {
         let Some(file) = file.optional() else {
             return self.set_location(ContentsLocation::Implied);
         };
-        let file = FilePath::of_text(file)?;
+        let file = FilePath::from_text(file)?;
         self.set_location(ContentsLocation::File(file.to_owned()))
     }
 
@@ -9660,9 +9660,12 @@ mod tests {
                 (uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, libc::EOPNOTSUPP)
             );
         };
-        assert_eq!(Name::of_text(text(c"")).unwrap(), Name::ROOT);
-        assert_eq!(Name::of_text(text(c"a/b")).unwrap().as_str(), "a/b");
-        assert_eq!(misuse(Name::of_text(Text(ptr::null(), PhantomData)).unwrap_err()), None);
+        assert_eq!(Name::from_text(text(c"")).unwrap(), Name::ROOT);
+        assert_eq!(Name::from_text(text(c"a/b")).unwrap().as_str(), "a/b");
+        assert_eq!(
+            misuse(Name::from_text(Text(ptr::null(), PhantomData)).unwrap_err()),
+            None
+        );
         for (name, problem) in [
             (c"a//b", uapi16_name_problem_t::UAPI16_NAME_PROBLEM_EMPTY_COMPONENT),
             (c"a/../b", uapi16_name_problem_t::UAPI16_NAME_PROBLEM_DOT_COMPONENT),
@@ -9671,24 +9674,24 @@ mod tests {
             (c"a\x01", uapi16_name_problem_t::UAPI16_NAME_PROBLEM_CONTROL_CHARACTER),
         ] {
             assert_eq!(
-                misuse(Name::of_text(text(name)).unwrap_err()),
+                misuse(Name::from_text(text(name)).unwrap_err()),
                 Some(problem),
                 "{:?}",
                 name
             );
         }
 
-        assert_eq!(AddFlags::of_bits(0).unwrap(), AddFlags::NONE);
+        assert_eq!(AddFlags::from_bits(0).unwrap(), AddFlags::NONE);
         assert_eq!(
-            AddFlags::of_bits(3).unwrap(),
+            AddFlags::from_bits(3).unwrap(),
             AddFlags::CROSS_MOUNTS | AddFlags::GRACEFUL
         );
         assert_eq!(
-            AddFlags::of_bits(7).unwrap(),
+            AddFlags::from_bits(7).unwrap(),
             AddFlags::CROSS_MOUNTS | AddFlags::GRACEFUL | AddFlags::ONLY_AVAILABLE_FEATURES
         );
         for bits in [1 << 3, 1 << 63, u64::MAX] {
-            unknown(AddFlags::of_bits(bits).unwrap_err());
+            unknown(AddFlags::from_bits(bits).unwrap_err());
         }
         assert_eq!(uapi16_order_t::rust_of(1).unwrap(), Some(Order::Codepoint));
         assert_eq!(uapi16_order_t::rust_of(0).unwrap(), None);

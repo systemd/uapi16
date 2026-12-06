@@ -817,7 +817,7 @@ impl Walker {
                     }
                 }
             }
-            let (inode, omitted) = InodeAttributes::of_status(&status, features);
+            let (inode, omitted) = InodeAttributes::from_status(&status, features);
             let mut root = RootObject {
                 inode,
                 ..RootObject::default()
@@ -832,7 +832,7 @@ impl Walker {
             };
             (Object::Root(Box::new(root)), omitted + left_out)
         } else {
-            let (mut object, omitted) = FileObject::of_status(name, &status, features)?;
+            let (mut object, omitted) = FileObject::from_status(name, &status, features)?;
             let names = loop {
                 match self.reader.read(&entry, place, &mut opened, &mut object) {
                     Ok(names) => break names,
@@ -1048,7 +1048,7 @@ impl Walker {
 
 impl InodeType {
     /// The inode type of a file of the type `file_type`, if it is one.
-    fn of_file_type(file_type: FileType) -> Option<InodeType> {
+    fn from_file_type(file_type: FileType) -> Option<InodeType> {
         Some(match file_type {
             FileType::RegularFile => InodeType::Regular,
             FileType::Directory => InodeType::Directory,
@@ -1070,7 +1070,7 @@ impl InodeAttributes {
     /// the specification does not permit, and a time before 1970 or after
     /// 2554, which `mTimeNSec` cannot express, or in its last nanosecond,
     /// which no manifest has.
-    fn of_status(status: &Status, features: Features) -> (InodeAttributes, u64) {
+    fn from_status(status: &Status, features: Features) -> (InodeAttributes, u64) {
         let mut inode = InodeAttributes::default();
         let mut omitted = 0;
         if features.contains(Features::MODE) && status.file_type != FileType::Symlink {
@@ -1096,15 +1096,15 @@ impl InodeAttributes {
 impl FileObject {
     /// The file object a manifest that records `features` gets for the file
     /// `name` from its status `status`: its type, its inode attributes, see
-    /// [`InodeAttributes::of_status`], the size of a regular file and the
+    /// [`InodeAttributes::from_status`], the size of a regular file and the
     /// device numbers of a device node. Returns it with how many fields
     /// were left out. A file of a type no manifest has fails.
-    fn of_status(name: NameBuf, status: &Status, features: Features) -> Result<(FileObject, u64), Error> {
-        let Some(inode_type) = InodeType::of_file_type(status.file_type) else {
+    fn from_status(name: NameBuf, status: &Status, features: Features) -> Result<(FileObject, u64), Error> {
+        let Some(inode_type) = InodeType::from_file_type(status.file_type) else {
             let unknown = io::Error::new(io::ErrorKind::InvalidData, "the file is of no type a manifest has");
             return Err(Error::from(unknown).named(name.as_str()));
         };
-        let (inode, omitted) = InodeAttributes::of_status(status, features);
+        let (inode, omitted) = InodeAttributes::from_status(status, features);
         let mut object = FileObject::new(name);
         object.set_inode_type(inode_type);
         *object.inode_mut() = inode;
@@ -1683,7 +1683,7 @@ mod tests {
             (made_up(1, 1, time(i64::MAX, 999_999_999)), (Some(1), Some(1), None), 1),
         ];
         for (status, (uid, gid, mtime), left_out) in cases {
-            let (inode, omitted) = InodeAttributes::of_status(&status, features);
+            let (inode, omitted) = InodeAttributes::from_status(&status, features);
             assert_eq!(
                 (inode.uid(), inode.gid(), inode.mtime_nsec()),
                 (uid, gid, mtime),
@@ -1693,7 +1693,7 @@ mod tests {
             assert_eq!(omitted, left_out, "{:?}", status);
         }
         // Without the features nothing is taken, and nothing left out.
-        let (inode, omitted) = InodeAttributes::of_status(&made_up(65535, 65535, time(-1, 0)), Features::NONE);
+        let (inode, omitted) = InodeAttributes::from_status(&made_up(65535, 65535, time(-1, 0)), Features::NONE);
         assert_eq!((inode, omitted), (InodeAttributes::default(), 0));
     }
 
@@ -2117,7 +2117,7 @@ mod tests {
         );
         let status = Status::of(open_path(Path::new("/dev/null")).as_fd()).unwrap();
         let object = |features| {
-            let (object, omitted) = FileObject::of_status(testing::name("null"), &status, features).unwrap();
+            let (object, omitted) = FileObject::from_status(testing::name("null"), &status, features).unwrap();
             assert_eq!(omitted, 0);
             object
         };

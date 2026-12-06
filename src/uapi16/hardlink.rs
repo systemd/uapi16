@@ -307,7 +307,7 @@ impl Seen {
 
     /// What the status `status` says of its file that all names of the
     /// file have to agree in.
-    pub(crate) fn of(status: &Status) -> Seen {
+    pub(crate) fn from_status(status: &Status) -> Seen {
         Seen {
             file_type: status.file_type,
             mode: status.mode,
@@ -1487,7 +1487,7 @@ mod tests {
         status.size = size;
         let mut object = FileObject::new(name("file"));
         object.set_size(Some(size));
-        Likeness::walked(Seen::of(&status), Some(Sha256::digest(data)), &object)
+        Likeness::walked(Seen::from_status(&status), Some(Sha256::digest(data)), &object)
     }
 
     /// A key is in the table as it comes back from it, and no two keys
@@ -1554,8 +1554,8 @@ mod tests {
         let object = FileObject::new(name("a"));
         let all = [
             likeness(5, b"hello"),
-            Likeness::walked(Seen::of(&other), None, &object),
-            Likeness::walked(Seen::of(&status()), None, &object),
+            Likeness::walked(Seen::from_status(&other), None, &object),
+            Likeness::walked(Seen::from_status(&status()), None, &object),
             Likeness::given(&object),
         ];
         for likeness in &all {
@@ -1592,7 +1592,7 @@ mod tests {
         }
         // What statx() says of a file alone comes back the same way.
         for status in [status(), other] {
-            let seen = Seen::of(&status);
+            let seen = Seen::from_status(&status);
             let mut bytes = [0xff; SEEN_SIZE];
             seen.pack(&mut bytes);
             assert_eq!(Seen::unpack(&bytes).unwrap(), seen);
@@ -1608,7 +1608,7 @@ mod tests {
         let before = status();
         let object = FileObject::new(name("file"));
         let hash = Some(Sha256::digest(b"data"));
-        let first = Likeness::walked(Seen::of(&before), hash, &object);
+        let first = Likeness::walked(Seen::from_status(&before), hash, &object);
         assert!(first.same_file(&first));
         type Change = fn(&mut Status);
         let changes: [(&str, Change, bool); 13] = [
@@ -1633,15 +1633,15 @@ mod tests {
         for (what, change, same) in changes {
             let mut later = before;
             change(&mut later);
-            let later = Likeness::walked(Seen::of(&later), hash, &object);
+            let later = Likeness::walked(Seen::from_status(&later), hash, &object);
             assert_eq!(first.same_file(&later), same, "{}", what);
             assert_eq!(later.same_file(&first), same, "{}", what);
         }
-        let other_data = Likeness::walked(Seen::of(&before), Some(Sha256::digest(b"other")), &object);
-        let no_data = Likeness::walked(Seen::of(&before), None, &object);
+        let other_data = Likeness::walked(Seen::from_status(&before), Some(Sha256::digest(b"other")), &object);
+        let no_data = Likeness::walked(Seen::from_status(&before), None, &object);
         let mut recorded = object.clone();
         recorded.inode_mut().set_uid(Some(3));
-        let other_fields = Likeness::walked(Seen::of(&before), hash, &recorded);
+        let other_fields = Likeness::walked(Seen::from_status(&before), hash, &recorded);
         let given = Likeness::given(&object);
         assert!(first.same_file(&no_data) && no_data.same_file(&first));
         for other in [other_data, other_fields, given] {
