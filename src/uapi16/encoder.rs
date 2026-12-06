@@ -81,7 +81,7 @@ impl Encoder {
     /// Starts a manifest with the root file object `root`: appends its
     /// record to `text`.
     pub(crate) fn begin(root: &RootObject, text: &mut String) -> Result<Encoder, Error> {
-        let mut encoder = Encoder::start(root)?;
+        let mut encoder = Encoder::encode_root(root)?;
         encoder.append_to(text);
         Ok(encoder)
     }
@@ -111,7 +111,7 @@ impl Encoder {
 impl Encoder {
     /// An encoder that puts together the record of the root file object
     /// `root` first.
-    pub(crate) fn start(root: &RootObject) -> Result<Encoder, Error> {
+    pub(crate) fn encode_root(root: &RootObject) -> Result<Encoder, Error> {
         let mut encoder = Encoder {
             next_record_number: Some(ROOT_RECORD),
             stage: Stage::Files,
@@ -378,7 +378,7 @@ impl RootObject {
     /// Checks the root file object as a writer does that begins a manifest
     /// with it, on its own: the size of its record, its strings, its
     /// fields and their features, in the order a reader finds what is
-    /// wrong with a record, see [`Encoder::start`]. The error names no
+    /// wrong with a record, see [`Encoder::encode_root`]. The error names no
     /// record, since the object is in none yet.
     pub(crate) fn check_alone(&self) -> Result<(), Error> {
         Encoder::put_together(&mut Vec::new(), self)
@@ -1577,7 +1577,7 @@ mod tests {
         let m = read_whole(&bytes).unwrap();
         for inode in [&m.root.inode, m.objects[0].inode()] {
             assert_eq!(inode.read_only(), Some(false));
-            assert!(inode.marks().contains(Field::ReadOnly));
+            assert!(inode.own_filled_in().contains(Field::ReadOnly));
         }
         assert_eq!(write_whole(&m).unwrap(), bytes);
         // Given, it is refused.

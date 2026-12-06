@@ -32,8 +32,8 @@
 //! the scratch files are in could come to what a file system still shows of
 //! a file that was just closed. The scratch space hands such a file out
 //! again before it makes a new one, see
-//! [`Scratch::file`](crate::scratch::Scratch::file). So a table on disk
-//! takes turns between two files for its pages, however often it doubles,
+//! [`Scratch::hand_out`](crate::scratch::Scratch::hand_out). So a table on
+//! disk takes turns between two files for its pages, however often it doubles,
 //! and has one descriptor more than it uses, for the file that is empty.
 //! Where something else was handed that file meanwhile, as the sort can
 //! be, the next doubling makes one more.
@@ -1129,8 +1129,8 @@ impl HardlinkTable {
         };
         let needed = self.names.in_memory() + Name::MAX_LEN + if full { in_pages * 3 } else { in_pages };
         if in_pages > 0 && needed > self.limits.memory {
-            let pages = scratch.file()?;
-            let names = match scratch.file() {
+            let pages = scratch.hand_out()?;
+            let names = match scratch.hand_out() {
                 Ok(names) => names,
                 Err(e) => {
                     // The first file goes back: the table took neither.
@@ -1150,7 +1150,7 @@ impl HardlinkTable {
                     // The pages are read from the file from here on, and
                     // what held some of them holds those of the new table
                     // while it doubles.
-                    let file = scratch.file()?;
+                    let file = scratch.hand_out()?;
                     let sized = file.set_len(DiskPages::offset(old.pages * 2));
                     match sized.and_then(|()| old.lend_cache()) {
                         Ok(cache) => Store::Disk(DiskPages::with_cache(file, old.pages * 2, cache)),
@@ -1725,12 +1725,12 @@ mod tests {
             }),
             ("a filled-in hash", |o| {
                 o.set_sha256(Some(Sha256::EMPTY));
-                let mut marks = o.marks();
+                let mut marks = o.own_filled_in();
                 marks.insert(Field::Sha256);
-                o.set_marks(marks);
+                o.set_own_filled_in(marks);
             }),
             ("contents", |o| o.put_contents(vec![crate::ContentsObject::default()])),
-            ("gptLabel", |o| o.gpt_or_default().label = Some("esp".into())),
+            ("gptLabel", |o| o.gpt_or_insert_default().label = Some("esp".into())),
         ];
         for (what, change) in ignored {
             let mut changed = base.clone();
@@ -1739,9 +1739,9 @@ mod tests {
         }
         // A size a reader filled in is not in the record.
         let mut filled = base.clone();
-        let mut marks = filled.marks();
+        let mut marks = filled.own_filled_in();
         marks.insert(Field::Size);
-        filled.set_marks(marks);
+        filled.set_own_filled_in(marks);
         let mut without = base.clone();
         without.set_size(None);
         assert_eq!(Likeness::fields(&filled), Likeness::fields(&without));
@@ -2016,7 +2016,7 @@ mod tests {
         let mut none = HardlinkTable::new();
         assert!(none.make_room(&mut scratch, u64::MAX).unwrap() && none.settle(&mut scratch, u64::MAX).unwrap());
         assert_eq!(none.store.pages(), 0);
-        assert!(scratch.file().is_ok());
+        assert!(scratch.hand_out().is_ok());
     }
 
     /// The tokens of a table in memory cost nothing. Those of a table on
@@ -2859,7 +2859,7 @@ mod tests {
             assert_eq!(open.len(), files, "{:?}", open);
             assert!(open.iter().any(|file| file.size > 0), "{:?}", open);
             table.give_back(&mut scratch);
-            let _handed_out: Vec<ScratchFile> = (0..files).map(|_| scratch.file().unwrap()).collect();
+            let _handed_out: Vec<ScratchFile> = (0..files).map(|_| scratch.hand_out().unwrap()).collect();
             let open = OpenFile::made_in(&tmp.0);
             assert_eq!(open.len(), files, "{:?}", open);
             assert!(open.iter().all(|file| file.size == 0), "{:?}", open);

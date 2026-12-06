@@ -1829,13 +1829,13 @@ impl InodeAttributes {
     /// `readOnly` and `extendedAttributes`, where a reader filled them in:
     /// the marks the attributes keep themselves, without those of the
     /// inode flags, which [`InodeAttributes::flags`] has.
-    pub(crate) fn marks(&self) -> FilledIn {
+    pub(crate) fn own_filled_in(&self) -> FilledIn {
         self.filled_in
     }
 
     /// Notes `readOnly` and `extendedAttributes` as filled in by a reader
     /// where `marks` has them, and as given where it does not.
-    pub(crate) fn set_marks(&mut self, marks: FilledIn) {
+    pub(crate) fn set_own_filled_in(&mut self, marks: FilledIn) {
         self.filled_in = marks;
         self.stated
             .put(Features::READ_ONLY, self.has_feature_field(Field::ReadOnly));
@@ -2561,7 +2561,7 @@ impl FileObject {
 
     /// The `gpt` fields to change in place, made first where the object
     /// has none.
-    pub(crate) fn gpt_or_default(&mut self) -> &mut GptPartition {
+    pub(crate) fn gpt_or_insert_default(&mut self) -> &mut GptPartition {
         self.gpt.get_or_insert_with(Box::default)
     }
 
@@ -2612,13 +2612,13 @@ impl FileObject {
     /// The size and the hash, where a reader filled them in: the marks the
     /// object keeps itself, without those of its DOS attributes, which
     /// [`FileObject::dos_flags`] has, and of its inode attributes.
-    pub(crate) fn marks(&self) -> FilledIn {
+    pub(crate) fn own_filled_in(&self) -> FilledIn {
         self.filled_in
     }
 
     /// Notes the size and the hash as filled in by a reader where `marks`
     /// has them, and as given where it does not.
-    pub(crate) fn set_marks(&mut self, marks: FilledIn) {
+    pub(crate) fn set_own_filled_in(&mut self, marks: FilledIn) {
         self.filled_in = marks;
         self.stated.put(Features::SIZE, self.has_feature_field(Field::Size));
         self.stated.put(Features::SHA256, self.has_feature_field(Field::Sha256));
@@ -2833,7 +2833,7 @@ impl FileObject {
         self.inode.fill_in(features, self.inode_type);
         let flags = Features::GPT_FLAGS | Features::GPT_FLAG_NO_AUTO | Features::GPT_FLAG_GROW_FILE_SYSTEM;
         if self.inode_type == InodeType::Regular && features & flags != Features::NONE {
-            self.gpt_or_default().fill_in(features);
+            self.gpt_or_insert_default().fill_in(features);
         }
     }
 
@@ -3671,10 +3671,10 @@ mod tests {
         object.set_sha256(Some(Sha256::EMPTY));
         let mut marks = FilledIn::default();
         marks.insert(Field::Size);
-        object.set_marks(marks);
+        object.set_own_filled_in(marks);
         assert_eq!(object.stated_features(), Features::SHA256);
         marks.insert(Field::Sha256);
-        object.set_marks(marks);
+        object.set_own_filled_in(marks);
         assert_eq!(object.stated_features(), Features::NONE);
         // The fields of the root file object, its inode attributes among
         // them.
@@ -4096,12 +4096,12 @@ mod tests {
             |o, _| o.fill_in_from_contents(),
             |o, n| o.set_dos_flags(n.states()),
             |o, n| o.inode_mut().set_flags(n.states()),
-            |o, n| o.set_marks(n.marks([Field::Size, Field::Sha256])),
+            |o, n| o.set_own_filled_in(n.marks([Field::Size, Field::Sha256])),
             |o, n| {
                 o.inode_mut()
-                    .set_marks(n.marks([Field::ReadOnly, Field::ExtendedAttributes]))
+                    .set_own_filled_in(n.marks([Field::ReadOnly, Field::ExtendedAttributes]))
             },
-            |o, n| o.gpt_or_default().set_flags(n.value(0)),
+            |o, n| o.gpt_or_insert_default().set_flags(n.value(0)),
             |o, n| o.validity_window_mut().set_valid_since_usec(n.below(2) as u64),
             // The types that a target counts on and does not, the size and
             // the target itself, once more each: they are called most.
@@ -4298,7 +4298,7 @@ mod tests {
         let mut object = FileObject::new(NameBuf::new("f").unwrap());
         object.set_gpt(Some(GptPartition::default()));
         assert_eq!(object.gpt(), None);
-        object.gpt_or_default();
+        object.gpt_or_insert_default();
         object.retain_features(Features::NONE);
         assert_eq!(object.gpt(), None);
     }
@@ -4902,7 +4902,7 @@ mod tests {
                 |o| o.set_inode_token(None),
                 |o| o.set_major(Some(1)),
                 |o| o.set_minor(Some(1)),
-                |o| o.gpt_or_default().label = Some(String::new()),
+                |o| o.gpt_or_insert_default().label = Some(String::new()),
                 |o| o.set_flag_hidden(None),
                 |o| o.set_flag_hidden(Some(true)),
                 |o| o.inode.set_uid(None),
@@ -4931,21 +4931,21 @@ mod tests {
         read_only.insert(Field::ReadOnly);
         xattrs.insert(Field::ExtendedAttributes);
         let (mut filled, mut set) = (inode.clone(), inode.clone());
-        filled.set_marks(read_only.union(xattrs));
+        filled.set_own_filled_in(read_only.union(xattrs));
         filled.fill_in(Features::FLAG_NO_COW, InodeType::Regular);
         set.set_flag_no_cow(Some(false));
         assert!(filled.eq_ignore_filled_in(&set) && filled != set);
         let (mut filled, mut set) = (object.clone(), object.clone());
         let mut size = FilledIn::default();
         size.insert(Field::Size);
-        filled.set_marks(size);
+        filled.set_own_filled_in(size);
         filled.contents[0].filled_in.insert(Field::OriginalSize);
-        filled.inode.set_marks(read_only);
+        filled.inode.set_own_filled_in(read_only);
         filled.fill_in(Features::FLAG_ARCHIVE);
         set.set_flag_archive(Some(false));
         assert!(filled.eq_ignore_filled_in(&set) && filled != set);
         let mut filled = root.clone();
-        filled.inode.set_marks(xattrs);
+        filled.inode.set_own_filled_in(xattrs);
         assert!(filled.eq_ignore_filled_in(&root) && filled != root);
     }
 }

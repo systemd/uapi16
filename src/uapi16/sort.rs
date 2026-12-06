@@ -240,7 +240,7 @@ impl Sorter {
                 return Ok(false);
             }
             if self.file.is_none() {
-                self.file = Some(scratch.file()?);
+                self.file = Some(scratch.hand_out()?);
             }
             Sorter::sort(&self.records, &mut self.starts);
             self.spill = Some(Spill {
@@ -1646,7 +1646,7 @@ mod tests {
         const COUNT: usize = 10;
         const MOST: usize = 4;
         let mut scratch = scratch_in(dir);
-        let probe = scratch.file().unwrap();
+        let probe = scratch.hand_out().unwrap();
         let block = probe.block_size().unwrap();
         scratch.take_back(probe);
         // A record takes a quarter of a block and a run six blocks and a
@@ -1737,7 +1737,7 @@ mod tests {
     #[test]
     fn gives_room_back() {
         let tmp = TempDir::new("sort-holes");
-        let probe = scratch_in(&tmp.0).file().unwrap();
+        let probe = scratch_in(&tmp.0).hand_out().unwrap();
         let block = probe.block_size().unwrap();
         probe.write_all_at(&[1], block).unwrap();
         let punched = probe.punch_hole(0, block).is_ok();
@@ -1814,7 +1814,7 @@ mod tests {
         let mut scratch = scratch_in(dir);
         // A file of a scratch space of its own, which is closed once it is
         // dropped: one of the scratch space of the sort would stay open.
-        let probe = scratch_in(dir).file().unwrap();
+        let probe = scratch_in(dir).hand_out().unwrap();
         let block = probe.block_size().unwrap();
         probe.write_all_at(&[1], block).unwrap();
         if probe.punch_hole(0, block).is_err() {

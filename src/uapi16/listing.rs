@@ -264,7 +264,7 @@ impl Added {
     /// comes to a name twice only where its directory changed while it was
     /// listed. Two file objects of a caller are one if they are equal.
     /// Everything else is two different files.
-    fn or(mut self, later: Added) -> Result<Added, Error> {
+    fn collapse(mut self, later: Added) -> Result<Added, Error> {
         let duplicate = |name: &Name, what: &str| {
             let message = format!("{}: was added twice, {}", Subject(name), what);
             Error::new(ErrorKind::Tree(TreeProblem::Duplicate), message).named(name.as_str())
@@ -709,7 +709,7 @@ impl Writing {
                 self.next = self.held.take();
                 return Ok(ControlFlow::Continue(0));
             }
-            self.encoder(text)?;
+            self.started_encoder(text)?;
             return Ok(ControlFlow::Break(()));
         };
         let taken = key.len() + body.len();
@@ -721,7 +721,7 @@ impl Writing {
                     self.next = Some(first);
                     Some(added)
                 }
-                Ordering::Equal => Some(first.or(added)?),
+                Ordering::Equal => Some(first.collapse(added)?),
                 // The sort hands the names out in their order.
                 Ordering::Greater => return Err(damaged().into()),
             },
@@ -731,7 +731,7 @@ impl Writing {
 
     /// What puts the records together. Before the first record this starts
     /// the manifest with a plain root file object, as no root was added.
-    fn encoder(&mut self, text: &mut String) -> Result<&mut Encoder, Error> {
+    fn started_encoder(&mut self, text: &mut String) -> Result<&mut Encoder, Error> {
         match self.encoder {
             Some(ref mut encoder) => Ok(encoder),
             None => {
@@ -818,7 +818,7 @@ impl Writing {
         if self.dropped != Features::NONE {
             object.retain_features(Features::ALL.without(self.dropped));
         }
-        self.encoder(text)?.append_file(&object, text)?;
+        self.started_encoder(text)?.append_file(&object, text)?;
         match object.inode_type() {
             InodeType::Regular => self.totals.files += 1,
             InodeType::Directory => self.totals.directories += 1,
@@ -845,7 +845,7 @@ impl Writing {
             }
             Added::File(object, walked) => (object, walked),
         };
-        self.encoder(text)?;
+        self.started_encoder(text)?;
         if let Some(parent) = self.missing_parent(object.name())? {
             self.next = Some(Added::File(object, walked));
             self.check_made_up(&parent, SAID_BY_ABSENCE)?;
@@ -2390,10 +2390,10 @@ mod tests {
         let tmp = TempDir::new("listing-own");
         let scratch_in = || Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
         let (mut scratch, mut other) = (scratch_in(), scratch_in());
-        let _file = scratch.file().unwrap();
+        let _file = scratch.hand_out().unwrap();
         let made = OpenFile::made_in(&tmp.0);
         assert_eq!(made.len(), 1);
-        let _other_file = other.file().unwrap();
+        let _other_file = other.hand_out().unwrap();
         let both = OpenFile::made_in(&tmp.0);
         let others: Vec<_> = both.iter().filter(|file| file.inode != made[0].inode).collect();
         assert_eq!(others.len(), 1);
@@ -2410,7 +2410,7 @@ mod tests {
     fn the_writing_keeps_the_own_files_open() {
         let tmp = TempDir::new("listing-kept");
         let mut scratch = Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
-        drop(scratch.file().unwrap());
+        drop(scratch.hand_out().unwrap());
         let listing = Listing::new(Features::DEFAULT, Order::Codepoint, scratch);
         let open = OpenFile::made_in(&tmp.0);
         assert_eq!(open.len(), 1);

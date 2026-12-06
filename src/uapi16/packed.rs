@@ -440,7 +440,7 @@ impl InodeAttributes {
             (self.read_only().is_some(), InodeAttributes::HAS_READ_ONLY),
             (self.read_only() == Some(true), InodeAttributes::READ_ONLY_IS_SET),
             (self.flags() != FlagStates::default(), InodeAttributes::HAS_FLAGS),
-            (!self.marks().is_empty(), InodeAttributes::HAS_FILLED_IN),
+            (!self.own_filled_in().is_empty(), InodeAttributes::HAS_FILLED_IN),
         ]));
         if let Some(mode) = self.mode() {
             // A mode has twelve bits.
@@ -465,8 +465,8 @@ impl InodeAttributes {
         if self.flags() != FlagStates::default() {
             writer.flags(&self.flags(), InodeFlags::bits);
         }
-        if !self.marks().is_empty() {
-            writer.u32(self.marks().bits());
+        if !self.own_filled_in().is_empty() {
+            writer.u32(self.own_filled_in().bits());
         }
     }
 
@@ -523,7 +523,7 @@ impl InodeAttributes {
         inode.set_flags(flags.unwrap_or_default());
         // What a reader filled in comes last: a setter takes the mark of
         // its field away.
-        inode.set_marks(FilledIn::from_bits(filled_in.unwrap_or_default()));
+        inode.set_own_filled_in(FilledIn::from_bits(filled_in.unwrap_or_default()));
         Ok(inode)
     }
 }
@@ -618,7 +618,7 @@ impl FileObject {
                 self.validity_window() != ValidityWindow::default(),
                 FileObject::HAS_VALIDITY_WINDOW,
             ),
-            (!self.marks().is_empty(), FileObject::HAS_FILLED_IN),
+            (!self.own_filled_in().is_empty(), FileObject::HAS_FILLED_IN),
         ]));
         if let Some(size) = self.size() {
             writer.u64(size);
@@ -647,8 +647,8 @@ impl FileObject {
         if self.validity_window() != ValidityWindow::default() {
             self.validity_window().pack(writer);
         }
-        if !self.marks().is_empty() {
-            writer.u32(self.marks().bits());
+        if !self.own_filled_in().is_empty() {
+            writer.u32(self.own_filled_in().bits());
         }
         self.inode().pack(writer);
     }
@@ -707,7 +707,7 @@ impl FileObject {
         object.set_validity_window(window.unwrap_or_default());
         // What a reader filled in comes last: a setter takes the mark of
         // its field away.
-        object.set_marks(FilledIn::from_bits(filled_in.unwrap_or_default()));
+        object.set_own_filled_in(FilledIn::from_bits(filled_in.unwrap_or_default()));
         if !reader.is_empty() {
             return Err(damaged());
         }
@@ -748,10 +748,10 @@ mod tests {
             |o| o.set_inode_token(Some(NonZeroU64::MAX)),
             |o| o.set_major(Some(0)),
             |o| o.set_minor(Some(0)),
-            |o| o.gpt_or_default().uuid = Some(Uuid::new([0; Uuid::SIZE])),
-            |o| o.gpt_or_default().flag_no_auto = Some(false),
-            |o| o.gpt_or_default().flag_grow_file_system = Some(true),
-            |o| o.gpt_or_default().label = Some(String::new()),
+            |o| o.gpt_or_insert_default().uuid = Some(Uuid::new([0; Uuid::SIZE])),
+            |o| o.gpt_or_insert_default().flag_no_auto = Some(false),
+            |o| o.gpt_or_insert_default().flag_grow_file_system = Some(true),
+            |o| o.gpt_or_insert_default().label = Some(String::new()),
             |o| o.put_contents(vec![ContentsObject::default()]),
             |o| o.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(Vec::new()))]),
             |o| o.put_contents(vec![ContentsObject::new(ContentsLocation::Url(String::new()))]),
@@ -781,9 +781,9 @@ mod tests {
             |o| o.fill_in(crate::Features::GPT_FLAGS | crate::Features::GPT_FLAG_GROW_FILE_SYSTEM),
             |o| o.validity_window_mut().valid_until_usec = Some(0),
             |o| {
-                let mut marks = o.marks();
+                let mut marks = o.own_filled_in();
                 marks.insert(Field::Size);
-                o.set_marks(marks);
+                o.set_own_filled_in(marks);
             },
         ];
         for change in changes {

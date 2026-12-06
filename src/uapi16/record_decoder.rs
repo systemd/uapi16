@@ -358,7 +358,7 @@ impl Draft {
     /// The fields of a partition, which are made when the first of them is
     /// read.
     fn gpt(&mut self) -> &mut GptPartition {
-        self.object.gpt_or_default()
+        self.object.gpt_or_insert_default()
     }
 
     /// The first field the draft has that only the file objects after the
@@ -1538,7 +1538,7 @@ impl<'a> RecordDecoder<'a> {
 
     /// The hash `value` is. Anything but the hex digits of one is an error,
     /// which is noted.
-    fn digest<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<Sha256> {
+    fn sha256<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<Sha256> {
         let text = self.string(field, value)?;
         let digest = text.parse().ok();
         if digest.is_none() {
@@ -1724,7 +1724,7 @@ impl<'a> RecordDecoder<'a> {
                 draft.root_only.get_or_insert(field);
                 draft.order = self.order(field, value);
             }
-            Field::Sha256 => object.put_sha256(self.digest(field, value)),
+            Field::Sha256 => object.put_sha256(self.sha256(field, value)),
             Field::ValidSinceUsec => {
                 object.validity_window_mut().valid_since_usec = self.unsigned(field, value).unwrap_or_default();
             }
@@ -2083,9 +2083,9 @@ impl<'a> Part<'a> for ContentsElement {
                     }
                 }
                 Field::EncodedSize => contents.encoded_size = decoder.number(field, value),
-                Field::EncodedSha256 => contents.encoded_sha256 = decoder.digest(field, value),
+                Field::EncodedSha256 => contents.encoded_sha256 = decoder.sha256(field, value),
                 Field::OriginalSize => contents.original_size = decoder.number(field, value),
-                Field::OriginalSha256 => contents.original_sha256 = decoder.digest(field, value),
+                Field::OriginalSha256 => contents.original_sha256 = decoder.sha256(field, value),
                 Field::Offset => contents.offset = decoder.unsigned(field, value).unwrap_or_default(),
                 _ => {}
             }
@@ -2758,7 +2758,7 @@ mod tests {
         let (root, object) = (&m.root, &m.objects[0]);
         for inode in [&root.inode, object.inode()] {
             assert_eq!(inode.read_only(), Some(false));
-            assert!(inode.marks().contains(Field::ReadOnly));
+            assert!(inode.own_filled_in().contains(Field::ReadOnly));
             assert!(!inode.is_dos_read_only());
         }
         assert!(root.check_consistency().is_ok());

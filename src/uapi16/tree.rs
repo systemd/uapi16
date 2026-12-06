@@ -382,7 +382,7 @@ impl Failure {
                 );
                 return Error::new(ErrorKind::Tree(TreeProblem::FeatureUnavailable), message)
                     .named(name.as_str())
-                    .about(feature);
+                    .about_feature(feature);
             }
             Failure::TooLarge => return Error::record_too_large().named(name.as_str()),
         };

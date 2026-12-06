@@ -443,7 +443,7 @@ impl FileObject {
 
 impl<'a> Source<'a> {
     /// The contents object of the source, None for the implied one.
-    fn contents(&self) -> Option<&'a ContentsObject> {
+    fn contents_object(&self) -> Option<&'a ContentsObject> {
         self.object.contents().get(self.index)
     }
 
@@ -465,7 +465,7 @@ impl<'a> Source<'a> {
     /// Whether this is the source the specification implies for a regular
     /// file without contents objects.
     pub fn is_implied(&self) -> bool {
-        self.contents().is_none()
+        self.contents_object().is_none()
     }
 
     /// Where the data is. A contents object that names no place, `{}`, has
@@ -478,7 +478,7 @@ impl<'a> Source<'a> {
         } else {
             SourceLocation::File(name.as_file_path())
         };
-        match self.contents().map(ContentsObject::location) {
+        match self.contents_object().map(ContentsObject::location) {
             None | Some(ContentsLocation::Implied) => own,
             Some(ContentsLocation::File(path)) => SourceLocation::File(path),
             Some(ContentsLocation::Url(url)) => SourceLocation::Url(url),
@@ -490,12 +490,12 @@ impl<'a> Source<'a> {
     /// handed out for judges it: the first that applies, in the order of
     /// [`Refused`]. None where it can.
     pub fn refused(&self) -> Option<Refused> {
-        self.refused_by(&self.plan())
+        self.refused_with(&self.plan())
     }
 
     /// The same, for a caller that has the plan of the source, `plan`,
     /// already.
-    pub(crate) fn refused_by(&self, plan: &SourcePlan) -> Option<Refused> {
+    pub(crate) fn refused_with(&self, plan: &SourcePlan) -> Option<Refused> {
         let accept = self.accept;
         let location = self.location();
         if let SourceLocation::Url(url) = location {
@@ -549,7 +549,7 @@ impl<'a> Source<'a> {
     /// The header fields of the HTTP requests for the data at the URL, in
     /// the order of the manifest. A source of another kind has none.
     pub fn http_headers(&self) -> impl ExactSizeIterator<Item = (&'a str, &'a str)> {
-        let headers: &'a [(String, WipedString)] = match (self.location(), self.contents()) {
+        let headers: &'a [(String, WipedString)] = match (self.location(), self.contents_object()) {
             (SourceLocation::Url(_), Some(contents)) => &contents.http_headers,
             _ => &[],
         };
@@ -558,34 +558,34 @@ impl<'a> Source<'a> {
 
     /// The encoding the data is stored in, an HTTP content coding.
     pub fn encoding(&self) -> Option<&'a str> {
-        self.contents().and_then(ContentsObject::encoding)
+        self.contents_object().and_then(ContentsObject::encoding)
     }
 
     /// The size of the data as it is stored.
     pub fn encoded_size(&self) -> Option<u64> {
-        self.contents().and_then(ContentsObject::encoded_size)
+        self.contents_object().and_then(ContentsObject::encoded_size)
     }
 
     /// The hash of the data as it is stored.
     pub fn encoded_sha256(&self) -> Option<Sha256> {
-        self.contents().and_then(ContentsObject::encoded_sha256)
+        self.contents_object().and_then(ContentsObject::encoded_sha256)
     }
 
     /// The size of all of the decoded data, of which the data of the file
     /// object can be a part.
     pub fn original_size(&self) -> Option<u64> {
-        self.contents().and_then(ContentsObject::original_size)
+        self.contents_object().and_then(ContentsObject::original_size)
     }
 
     /// The hash of all of the decoded data.
     pub fn original_sha256(&self) -> Option<Sha256> {
-        self.contents().and_then(ContentsObject::original_sha256)
+        self.contents_object().and_then(ContentsObject::original_sha256)
     }
 
     /// Where the data of the file object starts in the decoded data, and
     /// so in the file where the data is stored as it is.
     pub fn offset(&self) -> u64 {
-        self.contents().map_or(0, ContentsObject::offset)
+        self.contents_object().map_or(0, ContentsObject::offset)
     }
 
     /// How to take the data from the source, see [`SourcePlan`].
@@ -643,7 +643,7 @@ impl<'a> Source<'a> {
                 data_sha256: sha256,
             }
         };
-        SourcePlan::once(plan)
+        SourcePlan::with_each_hash_once(plan)
     }
 
     /// Whether data that starts at `offset` and is `size` long is known to
@@ -669,7 +669,7 @@ impl SourcePlan {
     /// The plan with each hash in it once: in the stored bytes where it is
     /// theirs, else in the data, which a consumer that does not decode
     /// in-process checks, else in the decoded bytes.
-    fn once(mut plan: SourcePlan) -> SourcePlan {
+    fn with_each_hash_once(mut plan: SourcePlan) -> SourcePlan {
         if plan.data_sha256.is_some() && plan.data_sha256 == plan.stored_sha256 {
             plan.data_sha256 = None;
         }

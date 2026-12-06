@@ -1079,7 +1079,7 @@ impl TemporaryName {
 /// file that is given back is only emptied, which gives its room back. It
 /// takes a descriptor and nothing else until it is handed out again, which
 /// it is before a new file is made, see
-/// [`Scratch::file`](crate::scratch::Scratch::file).
+/// [`Scratch::hand_out`](crate::scratch::Scratch::hand_out).
 ///
 /// The file a manifest is written to is one of them as well, while it has a
 /// name of its own until it gets its name, see [`NewFile::named_file`]. It
@@ -1898,7 +1898,7 @@ impl DataHash {
     /// larger than [`DataHash::MAX_SIZE`] with EFBIG, as for systemd's
     /// sha256_fd(). Both come from the status alone, before the file is
     /// opened or anything is read of it.
-    pub(crate) fn admits(status: &Status) -> Result<(), Failure> {
+    pub(crate) fn check_hashable(status: &Status) -> Result<(), Failure> {
         if status.file_type != FileType::RegularFile {
             return Err(Errno::INVAL.into());
         }
@@ -1910,9 +1910,9 @@ impl DataHash {
 
     /// Opens the regular file of `entry` again, through its handle, for the
     /// hash of its data. A file whose data is not hashed fails and is not
-    /// opened, see [`DataHash::admits`].
+    /// opened, see [`DataHash::check_hashable`].
     pub(crate) fn start(entry: &Entry<'_>) -> Result<DataHash, Failure> {
-        DataHash::admits(entry.status())?;
+        DataHash::check_hashable(entry.status())?;
         DataHash::of(entry, entry.reopen(None)?)
     }
 
@@ -1920,9 +1920,9 @@ impl DataHash {
     /// `opened`, which is that file opened again, see [`Entry::reopen`]. So
     /// a file that is open already, for its inode flags for example, is
     /// not opened once more for its data. A file whose data is not hashed
-    /// fails, see [`DataHash::admits`].
+    /// fails, see [`DataHash::check_hashable`].
     pub(crate) fn of(entry: &Entry<'_>, opened: Readable) -> Result<DataHash, Failure> {
-        DataHash::admits(entry.status())?;
+        DataHash::check_hashable(entry.status())?;
         Ok(DataHash {
             file: opened.0,
             before: *entry.status(),
@@ -4160,7 +4160,7 @@ mod tests {
         let tree = open_dir(dir);
         let entry = Entry::open_at(tree.as_fd(), c"file").unwrap();
         assert_eq!(entry.status().size, DataHash::MAX_SIZE + 1);
-        assert_eq!(errno(DataHash::admits(entry.status())), libc::EFBIG);
+        assert_eq!(errno(DataHash::check_hashable(entry.status())), libc::EFBIG);
         assert_eq!(errno(DataHash::start(&entry)), libc::EFBIG);
         let opened = entry.reopen(None).unwrap();
         assert_eq!(errno(DataHash::of(&entry, opened)), libc::EFBIG);
@@ -4171,7 +4171,7 @@ mod tests {
         fs::set_permissions(dir.join("file"), fs::Permissions::from_mode(0o644)).unwrap();
         file.set_len(DataHash::MAX_SIZE).unwrap();
         let entry = Entry::open_at(tree.as_fd(), c"file").unwrap();
-        DataHash::admits(entry.status()).unwrap();
+        DataHash::check_hashable(entry.status()).unwrap();
         let mut buffer = vec![0; DATA_BUFFER_SIZE];
         let begun = DataHash::start(&entry).unwrap().read(&mut buffer, 1).unwrap();
         assert!(matches!(begun, ControlFlow::Continue(hash) if hash.offset == 1));

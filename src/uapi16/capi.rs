@@ -649,6 +649,12 @@ pub const UAPI16_INODE_TOKEN_NONE: uapi16_inode_token_t = 0;
 #[allow(unreachable_pub)]
 pub const UAPI16_SIZE_NONE: u64 = u64::MAX;
 
+/// A string as a setter takes it: UTF-8, which a caller is told to pass.
+fn text_in(text: Text<'_>) -> Result<String, uapi16_error> {
+    let text = text.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
+    Ok(text.to_owned())
+}
+
 /// A size as a setter takes it, where UAPI16_SIZE_NONE is none.
 fn size_in(size: u64) -> Option<u64> {
     (size != UAPI16_SIZE_NONE).then_some(size)
@@ -1592,7 +1598,7 @@ impl Process {
         if self.is(Process::current()) {
             Ok(())
         } else {
-            Err(uapi16_error::refused(
+            Err(uapi16_error::invalid_argument(
                 libc::ECHILD,
                 c"the object is one of another process: the child of a fork() can't use an object of its parent",
             ))
@@ -1810,7 +1816,7 @@ mod lend {
         /// looked up.
         pub(super) fn borrow(self) -> Result<BorrowedFd<'fd>, uapi16_error> {
             if self.0 < 0 {
-                return Err(uapi16_error::refused(
+                return Err(uapi16_error::invalid_argument(
                     uapi16_error::NO_DESCRIPTOR,
                     c"a descriptor is negative, which is no descriptor",
                 ));
@@ -2501,7 +2507,7 @@ impl<'a> Xattrs<'a> {
             // Bytes::new() take them, as whoever made this said, and they
             // are read before the call changes anything.
             let (name, value) = unsafe { (Text::new(xattr.name), Bytes::new(xattr.value, xattr.size)) };
-            let (name, value) = (uapi16_file_object::text(name)?, value.get()?.to_vec());
+            let (name, value) = (text_in(name)?, value.get()?.to_vec());
             if xattrs.insert(name, value).is_some() {
                 return Err(uapi16_error::misuse());
             }
@@ -2969,7 +2975,7 @@ enum Finishing<W, T> {
 impl<W, T> Finishing<W, T> {
     /// What it works with, unless it is finished: one that is takes nothing
     /// more.
-    fn open(&mut self) -> Result<&mut W, uapi16_error> {
+    fn working(&mut self) -> Result<&mut W, uapi16_error> {
         match self {
             Finishing::Open(work) => Ok(work),
             Finishing::Finished(_) | Finishing::Ended => Err(uapi16_error::ended()),
@@ -3169,7 +3175,7 @@ impl uapi16_manifest_writer {
 
     /// The writer, unless it is finished: one that is takes nothing more.
     fn writer(&mut self) -> Result<&mut WriterStage, uapi16_error> {
-        self.writer.open()
+        self.writer.working()
     }
 
     /// What uapi16_manifest_writer_add_object() does. A call that is not
@@ -3180,7 +3186,7 @@ impl uapi16_manifest_writer {
         object.process.check()?;
         let writer = self.writer()?;
         if object.is_root() {
-            writer.add_root(&object.as_root()?)
+            writer.add_root(&object.to_root()?)
         } else {
             writer.add_object(object.as_file(None)?)
         }
@@ -3364,14 +3370,14 @@ impl uapi16_error {
 
     /// The error of a call that is refused for how it was made, before it
     /// did anything, with the errno `errno`, which says `message`.
-    fn refused(errno: c_int, message: &'static CStr) -> uapi16_error {
+    fn invalid_argument(errno: c_int, message: &'static CStr) -> uapi16_error {
         uapi16_error::new(uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, errno, message)
     }
 
     /// The error of a call with an object, a string or a `ret_` argument that
     /// is NULL, or with a flag, a bit or a number that is never valid there.
     fn misuse() -> uapi16_error {
-        uapi16_error::refused(
+        uapi16_error::invalid_argument(
             libc::EINVAL,
             c"the call is not valid: an object, a string or a place for a result is NULL, or a flag, a bit, a number or a size is none the call takes",
         )
@@ -3384,7 +3390,7 @@ impl uapi16_error {
     /// where everything else the call is given is valid, and before its
     /// process.
     fn unknown() -> uapi16_error {
-        uapi16_error::refused(
+        uapi16_error::invalid_argument(
             libc::EOPNOTSUPP,
             c"the call has a feature, an order, a validity state, a flag or a bit that this library does not know, and a later one may",
         )
@@ -3393,7 +3399,7 @@ impl uapi16_error {
     /// The error of a getter of what its object does not have. Such a
     /// getter takes no `reterr_error`, so only its errno gets to a caller.
     fn absent() -> uapi16_error {
-        uapi16_error::refused(uapi16_error::NO_DATA, c"the object does not have what was asked for")
+        uapi16_error::invalid_argument(uapi16_error::NO_DATA, c"the object does not have what was asked for")
     }
 
     /// The error of a call on an object that takes nothing more: a writer
@@ -3772,7 +3778,7 @@ impl uapi16_file_object {
     /// The root file object of what the object says, whatever its name is.
     /// Its order is that of the object, also where that is none, and not
     /// the one a new root file object declares.
-    fn root(&self) -> RootObject {
+    fn unchecked_root(&self) -> RootObject {
         let mut root = RootObject::default();
         *root.inode_mut() = self.object.inode().clone();
         *root.file_system_mut() = self.file_system.clone();
@@ -3812,7 +3818,7 @@ impl uapi16_file_object {
     /// field. An object with another name is no root. The error names the
     /// root as a reader does, and no record: a writer of records puts in
     /// the one of the root.
-    fn as_root(&self) -> Result<RootObject, uapi16_error> {
+    fn to_root(&self) -> Result<RootObject, uapi16_error> {
         if !self.is_root() {
             return Err(uapi16_error::misuse());
         }
@@ -3833,7 +3839,7 @@ impl uapi16_file_object {
         let field = fields.find_map(|(field, has)| has.then_some(field));
         match field.or_else(|| object.gpt().and_then(GptPartition::first_field)) {
             Some(field) => Err(self.not_permitted(field, None, "is not permitted on the root file object")),
-            None => Ok(self.root()),
+            None => Ok(self.unchecked_root()),
         }
     }
 
@@ -3844,7 +3850,7 @@ impl uapi16_file_object {
     /// reader refuses it. The root is passed on as it is: the writer says what
     /// it makes of a file object without a name.
     fn as_file(&self, record_number: Option<u64>) -> Result<&FileObject, uapi16_error> {
-        match self.only_the_root_has() {
+        match self.root_only_field() {
             Some(field) if !self.is_root() => {
                 Err(self.not_permitted(field, record_number, "is only permitted on the root file object"))
             }
@@ -3854,8 +3860,8 @@ impl uapi16_file_object {
 
     /// The first field the object has of those only the root has, which
     /// are kept next to its file object. None for an object without any.
-    fn only_the_root_has(&self) -> Option<Field> {
-        let only_the_root_has = [
+    fn root_only_field(&self) -> Option<Field> {
+        let root_only_fields = [
             (Field::FatSerial, self.file_system.fat_serial().is_some()),
             (Field::Features, self.features.is_some()),
             (Field::FsLabel, self.file_system.label().is_some()),
@@ -3863,7 +3869,7 @@ impl uapi16_file_object {
             (Field::GptDiskUuid, self.gpt_disk_uuid.is_some()),
             (Field::Order, self.order.is_some()),
         ];
-        let mut fields = only_the_root_has.into_iter();
+        let mut fields = root_only_fields.into_iter();
         fields.find(|(_, has)| *has).map(|(field, _)| field)
     }
 
@@ -3949,17 +3955,10 @@ impl uapi16_file_object {
         Ok(&self.file_system)
     }
 
-    /// A string as a setter takes it: UTF-8, which a caller is told to
-    /// pass.
-    fn text(text: Text<'_>) -> Result<String, uapi16_error> {
-        let text = text.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
-        Ok(text.to_owned())
-    }
-
     /// What uapi16_file_object_set_user_name() does: NULL takes the name
     /// away.
     fn set_user_name(&mut self, name: Text<'_>) -> Result<(), uapi16_error> {
-        let name = name.optional().map(uapi16_file_object::text).transpose()?;
+        let name = name.optional().map(text_in).transpose()?;
         self.inode_mut()?.set_user_name(name);
         self.texts.user_name.reset();
         Ok(())
@@ -3973,7 +3972,7 @@ impl uapi16_file_object {
     /// What uapi16_file_object_set_group_name() does: NULL takes the name
     /// away.
     fn set_group_name(&mut self, name: Text<'_>) -> Result<(), uapi16_error> {
-        let name = name.optional().map(uapi16_file_object::text).transpose()?;
+        let name = name.optional().map(text_in).transpose()?;
         self.inode_mut()?.set_group_name(name);
         self.texts.group_name.reset();
         Ok(())
@@ -4010,7 +4009,7 @@ impl uapi16_file_object {
 
     /// What uapi16_file_object_add_user_xattr() does.
     fn add_user_xattr(&mut self, name: Text<'_>, value: Bytes<'_>) -> Result<(), uapi16_error> {
-        let (name, value) = (uapi16_file_object::text(name)?, value.get()?.to_vec());
+        let (name, value) = (text_in(name)?, value.get()?.to_vec());
         self.inode_mut()?.add_user_xattr(name, value);
         self.texts.xattr_names.reset();
         Ok(())
@@ -4288,7 +4287,7 @@ impl uapi16_file_object {
             index: source.index(),
             kind: kind as SourceKindNumber,
             flags: flags.fold(0, |flags, (_, flag)| flags | flag as u64),
-            refused: uapi16_refused_t::of(source.refused_by(&plan)) as RefusedNumber,
+            refused: uapi16_refused_t::of(source.refused_with(&plan)) as RefusedNumber,
             file: c_str(texts.and_then(|texts| texts.file.as_ref())),
             url: c_str(texts.and_then(|texts| texts.url.as_ref())),
             n_http_headers: source.http_headers().len(),
@@ -4346,7 +4345,7 @@ impl uapi16_file_object {
     }
 
     /// What uapi16_file_object_contents() does.
-    fn contents_count(&self) -> Result<usize, uapi16_error> {
+    fn contents(&self) -> Result<usize, uapi16_error> {
         Ok(self.file()?.contents().len())
     }
 
@@ -4362,7 +4361,7 @@ impl uapi16_file_object {
     /// What uapi16_file_object_set_fs_label() does: NULL takes the label
     /// away.
     fn set_fs_label(&mut self, label: Text<'_>) -> Result<(), uapi16_error> {
-        let label = label.optional().map(uapi16_file_object::text).transpose()?;
+        let label = label.optional().map(text_in).transpose()?;
         self.file_system_mut()?.set_label(label);
         self.texts.fs_label.reset();
         Ok(())
@@ -4378,7 +4377,7 @@ impl uapi16_file_object {
     /// none of them first, which is no partition either, see
     /// FileObject::gpt().
     fn change_gpt(&mut self, change: impl FnOnce(&mut GptPartition)) -> Result<(), uapi16_error> {
-        change(self.file_mut()?.gpt_or_default());
+        change(self.file_mut()?.gpt_or_insert_default());
         Ok(())
     }
 
@@ -4397,7 +4396,7 @@ impl uapi16_file_object {
     /// What uapi16_file_object_set_gpt_label() does: NULL takes the label
     /// away.
     fn set_gpt_label(&mut self, label: Text<'_>) -> Result<(), uapi16_error> {
-        let label = label.optional().map(uapi16_file_object::text).transpose()?;
+        let label = label.optional().map(text_in).transpose()?;
         self.change_gpt(|gpt| gpt.set_label(label))?;
         self.texts.gpt_label.reset();
         Ok(())
@@ -4553,7 +4552,7 @@ impl uapi16_file_object {
     /// states no feature of one, and no root is asked: that is every file
     /// object of a manifest but one.
     fn stated_features(&self) -> Features {
-        if self.only_the_root_has().is_none() {
+        if self.root_only_field().is_none() {
             return self.object.stated_features();
         }
         let mut root = RootObject::default();
@@ -4725,7 +4724,7 @@ impl uapi16_contents_object {
         let Some(url) = url.optional() else {
             return self.set_location(ContentsLocation::Implied);
         };
-        let url = uapi16_file_object::text(url)?;
+        let url = text_in(url)?;
         self.set_location(ContentsLocation::Url(url))
     }
 
@@ -4752,7 +4751,7 @@ impl uapi16_contents_object {
     /// What uapi16_contents_object_set_encoding() does: NULL takes the
     /// encoding away.
     fn set_encoding(&mut self, encoding: Text<'_>) -> Result<(), uapi16_error> {
-        let encoding = encoding.optional().map(uapi16_file_object::text).transpose()?;
+        let encoding = encoding.optional().map(text_in).transpose()?;
         self.contents_mut()?.set_encoding(encoding);
         self.texts.encoding.reset();
         Ok(())
@@ -4787,7 +4786,7 @@ impl uapi16_contents_object {
     /// only after both, into the copy the object keeps: a call that fails
     /// leaves no copy of it behind.
     fn add_http_header(&mut self, name: Text<'_>, value: Text<'_>) -> Result<(), uapi16_error> {
-        let name = uapi16_file_object::text(name)?;
+        let name = text_in(name)?;
         let value = value.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
         let contents = self.contents_mut()?;
         contents.add_http_header(name, value.to_owned());
@@ -5045,7 +5044,7 @@ impl uapi16_reader {
     }
 
     /// What uapi16_reader_new() does: a reader that its caller feeds.
-    fn fed(callback: SignedPartFn) -> uapi16_reader {
+    fn new(callback: SignedPartFn) -> uapi16_reader {
         uapi16_reader::of(Input::Fed(Fed::default()), callback)
     }
 
@@ -5274,7 +5273,7 @@ impl uapi16_writer {
         root.map_or(Ok(()), |root| root.process.check())?;
         // A root that is refused here would have been the first record, as
         // one that the writer refuses.
-        let root = root.map_or_else(|| Ok(RootObject::default()), uapi16_file_object::as_root);
+        let root = root.map_or_else(|| Ok(RootObject::default()), uapi16_file_object::to_root);
         let root = root.map_err(|e| e.in_record(ROOT_RECORD))?;
         let writer = Writer::begin_with_tee(out, &root, callback).map_err(|e| uapi16_error::from(e).of_root())?;
         Ok(uapi16_writer {
@@ -5303,7 +5302,7 @@ impl uapi16_writer {
 
     /// The writer, unless it is finished: one that is takes nothing more.
     fn writer(&mut self) -> Result<&mut Writer<Lent<File>, SignedPartFn>, uapi16_error> {
-        self.writer.open()
+        self.writer.working()
     }
 
     /// What uapi16_writer_write_file() does. The object is one of this process
@@ -5385,7 +5384,7 @@ impl uapi16_sha256_context {
     /// one that is takes nothing more.
     fn context(&mut self) -> Result<&mut Sha256Context, uapi16_error> {
         self.process.check()?;
-        self.context.open()
+        self.context.working()
     }
 
     /// What uapi16_sha256_context_update() does.
@@ -6207,7 +6206,7 @@ unsafe extern "C" fn uapi16_reader_new(
     let made = if ret_reader.is_null() {
         Err(uapi16_error::misuse())
     } else {
-        Ok(uapi16_reader::fed(callback))
+        Ok(uapi16_reader::new(callback))
     };
     // SAFETY: by the rules of the caller `ret_reader` is NULL or valid for the
     // write of a pointer.
@@ -7566,7 +7565,7 @@ unsafe extern "C" fn uapi16_file_object_contents(object: *const uapi16_file_obje
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing changes during the call, and `ret_count` is NULL or valid for
     // the write of what is stored there.
-    unsafe { uapi16_file_object::read(object, ret_count, uapi16_file_object::contents_count) }
+    unsafe { uapi16_file_object::read(object, ret_count, uapi16_file_object::contents) }
 }
 
 /// Makes a copy of contents object number `index` of `object`, counting from 0
@@ -9563,14 +9562,14 @@ mod tests {
         assert_eq!(error.hardlink_path.as_deref(), Some(c"a/first"));
         assert_eq!((error.field, error.record_number, error.problem), (None, None, None));
 
-        let error =
-            Error::new(ErrorKind::Tree(TreeProblem::FeatureUnavailable), String::new()).about(Features::USER_XATTR);
+        let error = Error::new(ErrorKind::Tree(TreeProblem::FeatureUnavailable), String::new())
+            .about_feature(Features::USER_XATTR);
         let error = uapi16_error::from(error);
         assert_eq!(error.feature, Some(uapi16_feature_t::UAPI16_FEATURE_USER_XATTR));
 
         let error = Error::new(ErrorKind::Tree(TreeProblem::UnwritableName), String::new())
             .named("a")
-            .raw(OsStr::from_bytes(b"\xff"))
+            .raw_named(OsStr::from_bytes(b"\xff"))
             .because(NameProblem::NotUtf8);
         let error = uapi16_error::from(error);
         assert_eq!(error.raw_name.as_deref(), Some(&b"\xff"[..]));
@@ -9948,13 +9947,13 @@ mod tests {
         assert_eq!((file.features, file.recorded_features()), (None, Features::NONE));
         file.add_feature(mtime).unwrap();
         assert_eq!(file.features, Some(Features::MTIME));
-        assert_eq!(file.only_the_root_has(), Some(Field::Features));
+        assert_eq!(file.root_only_field(), Some(Field::Features));
         file.remove_feature(mtime).unwrap();
         assert_eq!(file.features, None);
         file.set_features(Features::DEFAULT).unwrap();
         assert_eq!(file.features, Some(Features::DEFAULT));
         file.set_features(Features::NONE).unwrap();
-        assert_eq!((file.features, file.only_the_root_has()), (None, None));
+        assert_eq!((file.features, file.root_only_field()), (None, None));
     }
 
     /// The features asked for one at a time: whether a root records one,
@@ -10285,7 +10284,7 @@ mod tests {
             sources == [true]
         };
         assert!(implied(&o));
-        assert_eq!(o.contents_count().unwrap(), 0);
+        assert_eq!(o.contents().unwrap(), 0);
         assert_eq!(o.contents_object(0).unwrap_err().errno, libc::EINVAL);
         let mut part = in_file(c"blobs/1");
         part.contents_mut().unwrap().set_offset(2);
@@ -10293,7 +10292,7 @@ mod tests {
         hand_over(&mut o, in_file(c"blobs/2")).unwrap();
         assert!(!implied(&o));
         assert_eq!(o.object.sources(kinds).count(), 2);
-        assert_eq!(o.contents_count().unwrap(), 2);
+        assert_eq!(o.contents().unwrap(), 2);
         let named = |o: &uapi16_file_object, i| {
             let contents = o.contents_object(i).unwrap();
             // SAFETY: the name is a string of the contents object, which is
@@ -10320,11 +10319,11 @@ mod tests {
         // list takes them all away.
         let second = o.contents_object(1).unwrap();
         hand_over_all(&mut o, vec![in_file(c"blobs/3"), second]).unwrap();
-        assert_eq!(o.contents_count().unwrap(), 2);
+        assert_eq!(o.contents().unwrap(), 2);
         assert_eq!(named(&o, 0), (c"blobs/3".to_owned(), 0));
         assert_eq!(named(&o, 1), (c"blobs/2".to_owned(), 0));
         hand_over_all(&mut o, Vec::new()).unwrap();
-        assert_eq!(o.contents_count().unwrap(), 0);
+        assert_eq!(o.contents().unwrap(), 0);
         assert!(implied(&o));
         let empty = copy.set_file(text(c"")).unwrap_err();
         assert_eq!(
@@ -10409,7 +10408,7 @@ mod tests {
         assert_eq!(plain.stated_features(), Features::MODE | Features::SIZE);
         plain.check_validity(0).unwrap();
         plain.as_file(None).unwrap();
-        assert_eq!(plain.as_root().unwrap_err().errno, libc::EINVAL);
+        assert_eq!(plain.to_root().unwrap_err().errno, libc::EINVAL);
     }
 
     /// The root is the object with the empty name, a directory. A setter
@@ -10443,7 +10442,7 @@ mod tests {
             root.stated_features(),
             Features::MODE | Features::FS_LABEL | Features::FAT_SERIAL
         );
-        let written = root.as_root().unwrap();
+        let written = root.to_root().unwrap();
         assert_eq!(written.inode().mode().map(Mode::bits), Some(0o755));
         assert_eq!(written.file_system().label(), Some("label"));
         assert_eq!(written.file_system().fat_serial().map(FatSerial::get), Some(7));
@@ -10464,12 +10463,12 @@ mod tests {
         for (field, set) in setters {
             let mut root = object(c"");
             set(&mut root);
-            assert_eq!(refused(root.as_root().unwrap_err(), field).as_deref(), Some(c""));
+            assert_eq!(refused(root.to_root().unwrap_err(), field).as_deref(), Some(c""));
         }
         // It says what a reader says of such a record.
         let mut sized = object(c"");
         sized.file_mut().unwrap().set_size(Some(1));
-        let e = sized.as_root().unwrap_err();
+        let e = sized.to_root().unwrap_err();
         assert_eq!(
             e.message.as_ref(),
             c"manifest object 0 (root): 'size' is not permitted on the root file object"
@@ -10510,9 +10509,9 @@ mod tests {
         read.set_features(Features::UID);
         let mut handed_out = uapi16_file_object::of_root(&read);
         assert!(handed_out.is_root());
-        assert_eq!(handed_out.as_root().unwrap(), read);
+        assert_eq!(handed_out.to_root().unwrap(), read);
         read.set_order(None);
-        assert_eq!(uapi16_file_object::of_root(&read).as_root().unwrap(), read);
+        assert_eq!(uapi16_file_object::of_root(&read).to_root().unwrap(), read);
         // A manifest writer takes the root directory, its file system and
         // the window of the manifest, with the features of the options or
         // the default ones and any order, and no more: it refuses a root
@@ -10521,14 +10520,14 @@ mod tests {
             let out = File::options().write(true).open("/dev/null").unwrap();
             WriterStage::Adding(ManifestOptions::new().open(Output::NewFile(out)).unwrap())
         };
-        let e = stage().add_root(&handed_out.as_root().unwrap()).unwrap_err();
+        let e = stage().add_root(&handed_out.to_root().unwrap()).unwrap_err();
         assert_eq!(
             e.message.as_ref(),
             c"manifest object 0 (root): 'features' lists other features than the manifest writer records"
         );
         assert_eq!(refused(e, c"features").as_deref(), Some(c""));
         handed_out.set_features(Features::DEFAULT).unwrap();
-        let e = stage().add_root(&handed_out.as_root().unwrap()).unwrap_err();
+        let e = stage().add_root(&handed_out.to_root().unwrap()).unwrap_err();
         assert_eq!(
             e.message.as_ref(),
             c"manifest object 0 (root): 'gptDiskUuid' is not permitted on the root file object of a manifest writer"
@@ -10546,9 +10545,9 @@ mod tests {
             set(&mut window);
             read.set_validity_window(window);
             let handed_out = uapi16_file_object::of_root(&read);
-            stage().add_root(&handed_out.as_root().unwrap()).unwrap();
+            stage().add_root(&handed_out.to_root().unwrap()).unwrap();
         }
-        root.as_root().unwrap().check_tree_root(Features::DEFAULT).unwrap();
+        root.to_root().unwrap().check_tree_root(Features::DEFAULT).unwrap();
     }
 
     /// An error about the root names it: the empty string. A reader says so
@@ -10674,7 +10673,7 @@ mod tests {
     #[test]
     fn stated_features() {
         type Setter = fn(&mut uapi16_file_object);
-        let only_the_root_has: [(Features, Setter); 4] = [
+        let root_only_fields: [(Features, Setter); 4] = [
             (Features::FS_LABEL, |o| o.set_fs_label(text(c"label")).unwrap()),
             (Features::FS_UUID, |o| {
                 o.file_system_mut().unwrap().set_uuid(Some(Uuid::new([1; Uuid::SIZE])))
@@ -10687,7 +10686,7 @@ mod tests {
             }),
         ];
         for name in [c"", c"dir/file"] {
-            for chosen in 0..1usize << only_the_root_has.len() {
+            for chosen in 0..1usize << root_only_fields.len() {
                 for with_inode_attributes in [false, true] {
                     let mut o = object(name);
                     let mut expected = Features::NONE;
@@ -10697,7 +10696,7 @@ mod tests {
                         o.add_user_xattr(text(c"key"), bytes(b"value")).unwrap();
                         expected |= Features::MODE | Features::USER_XATTR;
                     }
-                    for (place, (feature, set)) in only_the_root_has.iter().enumerate() {
+                    for (place, (feature, set)) in root_only_fields.iter().enumerate() {
                         if chosen & (1 << place) != 0 {
                             set(&mut o);
                             expected |= *feature;
@@ -10706,7 +10705,7 @@ mod tests {
                     assert_eq!(o.stated_features(), expected);
                     assert_eq!(
                         o.stated_features(),
-                        o.object.stated_features() | o.root().stated_features()
+                        o.object.stated_features() | o.unchecked_root().stated_features()
                     );
                 }
             }
@@ -10755,7 +10754,7 @@ mod tests {
                     }
                 }
                 for (now, valid) in TIMES.into_iter().zip(holds) {
-                    let whole = root.root().check_validity(now);
+                    let whole = root.unchecked_root().check_validity(now);
                     let whole = whole.map_err(|e| uapi16_error::from(e).named(Name::ROOT));
                     assert_eq!(root.check_validity(now).is_ok(), valid);
                     assert_eq!(said(root.check_validity(now)), said(whole));
@@ -10994,7 +10993,7 @@ mod tests {
         child(file.set_mode(0o644).unwrap_err());
         child(file.set_name(text(c"b")).unwrap_err());
         child(file.user_xattrs().unwrap_err());
-        child(file.contents_count().unwrap_err());
+        child(file.contents().unwrap_err());
         // SAFETY: NULL is no places.
         let no_places = unsafe { Handovers::new(ptr::null_mut(), 0) }.unwrap();
         child(file.set_contents(no_places).unwrap_err());
@@ -11876,7 +11875,7 @@ mod tests {
             assert!(open(&empty));
 
             let mut writer = uapi16_writer::begin(descriptor(&records), None, SignedPartFn::none()).unwrap();
-            let lent = writer.writer.open().unwrap().get_ref().as_raw_fd();
+            let lent = writer.writer.working().unwrap().get_ref().as_raw_fd();
             assert_eq!(lent, records.as_raw_fd());
             writer.finish().unwrap();
             assert!(open(&records));
@@ -11962,7 +11961,7 @@ mod tests {
             // SAFETY: `into` is open until the writer was dropped.
             let writer = unsafe { uapi16_writer::begin(descriptor(&into), None, SignedPartFn::none()) };
             let mut writer = writer.unwrap();
-            let lent = writer.writer.open().unwrap().get_ref().as_raw_fd();
+            let lent = writer.writer.working().unwrap().get_ref().as_raw_fd();
             assert_eq!(lent, into.as_raw_fd());
             for name in [c"a", c"b"] {
                 writer.write_file(&object(name)).unwrap();
@@ -12395,7 +12394,7 @@ mod tests {
     /// end of the record it reads, and the decoder holds that.
     #[test]
     fn fed_readers_have_no_buffer() {
-        let fed = uapi16_reader::fed(SignedPartFn::none());
+        let fed = uapi16_reader::new(SignedPartFn::none());
         assert_eq!(fed.reader.buffer_capacity(), 0);
     }
 
