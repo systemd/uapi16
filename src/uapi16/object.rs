@@ -2970,7 +2970,7 @@ impl Default for RootObject {
             inode: InodeAttributes::default(),
             file_system: FileSystemIdentity::default(),
             gpt_disk_uuid: None,
-            order: Some(Order::CodePoint),
+            order: Some(Order::Codepoint),
             features: Features::DEFAULT,
             validity_window: ValidityWindow::default(),
         }
@@ -3695,7 +3695,7 @@ mod tests {
         // order and features describe the manifest, no feature records
         // them.
         let mut root = RootObject::default();
-        (root.order, root.features) = (Some(Order::CodePoint), Features::ALL);
+        (root.order, root.features) = (Some(Order::Codepoint), Features::ALL);
         assert_eq!(root.stated_features(), Features::NONE);
     }
 
@@ -4913,7 +4913,7 @@ mod tests {
                 |r| r.inode.set_uid(None),
                 |r| r.file_system.label = Some("ESP".into()),
                 |r| r.gpt_disk_uuid = Some(Uuid::new([1; Uuid::SIZE])),
-                |r| r.order = Some(Order::CodePoint),
+                |r| r.order = Some(Order::Codepoint),
                 |r| r.features = Features::ALL,
                 |r| r.validity_window.valid_until_usec = Some(1),
             ],

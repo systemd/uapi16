@@ -237,7 +237,7 @@ impl ManifestOptions {
     /// The walker of a manifest that keeps in `scratch` what does not fit
     /// into memory.
     fn walker(&self, scratch: Scratch) -> Walker {
-        let listing = Listing::new(self.features, Order::CodePoint, scratch);
+        let listing = Listing::new(self.features, Order::Codepoint, scratch);
         Walker::new(self.features, listing)
     }
 
@@ -1576,7 +1576,7 @@ mod tests {
         let whole = read_whole(&out.data).unwrap();
         let names: Vec<&str> = whole.objects.iter().map(|object| object.name().as_str()).collect();
         assert_eq!(names, ["a", "a/file", "a/linked-too", "link", "linked"]);
-        assert_eq!(whole.root.order(), Some(Order::CodePoint));
+        assert_eq!(whole.root.order(), Some(Order::Codepoint));
         assert_eq!((report.files(), report.directories(), report.others()), (4, 2, 0));
     }
 
@@ -1815,7 +1815,7 @@ mod tests {
         let root = read_whole(&out).unwrap().root;
         assert_eq!(
             (root.features(), root.order()),
-            (Features::DEFAULT, Some(Order::CodePoint))
+            (Features::DEFAULT, Some(Order::Codepoint))
         );
         let (out, _) = ManifestOptions::new()
             .features(Features::DEFAULT | Features::MTIME)
@@ -2317,7 +2317,7 @@ mod tests {
         assert_eq!(whole.root.file_system(), &labeled("ESP"));
         assert_eq!(
             (whole.root.features(), whole.root.order()),
-            (features, Some(Order::CodePoint))
+            (features, Some(Order::Codepoint))
         );
         assert_eq!((whole.objects.len(), report.files(), report.directories()), (1, 1, 1));
         // Roots that are refused: the label is recorded and the
@@ -2528,11 +2528,11 @@ mod tests {
         };
         let expected = written(&root_with(&mtime, &FileSystemIdentity::default()));
         let read = read_whole(&expected).unwrap().root;
-        assert_eq!((read.features(), read.order()), (features, Some(Order::CodePoint)));
+        assert_eq!((read.features(), read.order()), (features, Some(Order::Codepoint)));
         assert_eq!(read.inode().mtime_nsec(), Some(1));
         assert_eq!(written(&read), expected);
         for listed in [Features::DEFAULT, features] {
-            for order in [None, Some(Order::CodePoint)] {
+            for order in [None, Some(Order::Codepoint)] {
                 let mut root = read.clone();
                 root.set_features(listed);
                 root.set_order(order);

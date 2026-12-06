@@ -684,9 +684,9 @@ mod tests {
         let sorted = manifest(&[r#"{"name":"a"}"#, r#"{"name":"b"}"#]);
         let root = read_whole(&sorted).unwrap().root;
         assert_eq!(root.order(), None);
-        assert_eq!(RootObject::default().order(), Some(Order::CodePoint));
+        assert_eq!(RootObject::default().order(), Some(Order::Codepoint));
         // An order the specification does not have, or null, declares none.
-        for order in [r#""later""#, r#""CodePoint""#, "null"] {
+        for order in [r#""later""#, r#""Codepoint""#, "null"] {
             let root = format!(
                 r#"{{"mediaType":"application/vnd.uapi.16.manifest","order":{}}}"#,
                 order
@@ -700,7 +700,7 @@ mod tests {
             TRAILER,
         ]);
         let root = read_whole(&declared).unwrap().root;
-        assert_eq!(root.order(), Some(Order::CodePoint));
+        assert_eq!(root.order(), Some(Order::Codepoint));
     }
 
     #[test]

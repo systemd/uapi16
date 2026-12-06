@@ -194,7 +194,7 @@ fn reads_and_writes_back_every_fixture() {
             "{}",
             path.display()
         );
-        assert_eq!(read.root.order(), Some(Order::CodePoint), "{}", path.display());
+        assert_eq!(read.root.order(), Some(Order::Codepoint), "{}", path.display());
         let written = read.write().unwrap_or_else(|e| panic!("{}: {}", path.display(), e));
         let back = Manifest::read(&written).unwrap();
         assert!(

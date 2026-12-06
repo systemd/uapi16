@@ -317,7 +317,7 @@ fn generate_writes_to_standard_output() {
     let tree = tmp.tree();
     let written = Run::of(&["generate", &tree]).output();
     let manifest = Manifest::read(&written);
-    assert_eq!(manifest.root.order(), Some(Order::CodePoint));
+    assert_eq!(manifest.root.order(), Some(Order::Codepoint));
     // The default features, which a manifest does not list.
     assert_eq!(manifest.root.features(), Features::DEFAULT);
     assert_eq!(manifest.names(), ["dir", "dir/hard", "dir/inner", "file", "link"]);
