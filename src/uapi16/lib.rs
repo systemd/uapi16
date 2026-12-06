@@ -182,17 +182,16 @@ mod wipe;
 mod writer;
 
 pub use decoder::Object;
-pub use digest::{InvalidDigest, Sha256, Sha256Context};
-pub use error::{Error, ErrorKind, Field, ManifestProblem};
-pub use features::{Features, Order, UnknownFeature};
+pub use digest::{Sha256, Sha256Context};
+pub use error::{Error, ErrorKind, Field, InvalidValue, ManifestProblem};
+pub use features::{Features, Order};
 pub use manifest::{
     AddTreeError, ManifestOptions, ManifestReport, ManifestWriter, NoTree, SignedManifestWriter, WithTree,
 };
 pub use name::{FilePath, FilePathBuf, Name, NameBuf, NameError, NameProblem};
 pub use object::{
     ContentsLocation, ContentsObject, FatSerial, FileObject, FileSystemIdentity, FilledIn, GptPartition,
-    InodeAttributes, InodeType, InvalidFatSerial, InvalidMode, InvalidUuid, Mode, RootObject, SignatureObject,
-    UnknownInodeType, Uuid, Validity, ValidityWindow,
+    InodeAttributes, InodeType, Mode, RootObject, SignatureObject, Uuid, Validity, ValidityWindow,
 };
 pub use reader::{Fed, Reader};
 pub use source::{Accept, Refused, Source, SourceLocation, SourcePlan};

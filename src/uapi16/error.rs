@@ -8,7 +8,7 @@ use std::io;
 use crate::object::FileObject;
 use crate::record_decoder::Subject;
 use crate::strict::{ParseError, ParseErrorKind};
-use crate::{Features, NameBuf, NameProblem, MAX_CONTENTS, MAX_RECORD_SIZE};
+use crate::{Features, NameBuf, NameError, NameProblem, MAX_CONTENTS, MAX_RECORD_SIZE};
 
 /// What is wrong with a manifest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -218,8 +218,9 @@ pub enum ErrorKind {
     /// what it does not take: the name of a new manifest file that names no
     /// file below its directory, or options with a feature of partitions,
     /// such as [`Features::GPT_LABEL`], which does not apply to a tree of
-    /// files and which [`Error::feature`] gives. The C API fails such a call
-    /// with -EINVAL, as an invalid argument.
+    /// files and which [`Error::feature`] gives. An [`InvalidValue`] and a
+    /// [`NameError`] are this kind of error too. The C API fails such a
+    /// call with -EINVAL, as an invalid argument.
     InvalidArgument,
     /// A directory is its own ancestor: a mount point below it shows it
     /// again. That can only happen when the walk crosses mount points.
@@ -482,6 +483,58 @@ impl fmt::Display for Field {
         f.write_str(self.as_str())
     }
 }
+
+/// A value that is not one of its type: a string that does not parse into
+/// it, or bits or a file type that are none of it. It says what the value
+/// was to be, and has the string, where it was one: the name that no
+/// feature has, for example. It is the error of the parses of
+/// [`Sha256`](crate::Sha256), [`Uuid`](crate::Uuid),
+/// [`FatSerial`](crate::FatSerial), [`Features`] and
+/// [`InodeType`](crate::InodeType), of [`Mode::new`](crate::Mode::new) and
+/// of an inode type from a [`FileType`](std::fs::FileType).
+///
+/// It converts into an [`Error`] of the kind [`ErrorKind::InvalidArgument`],
+/// so `?` takes it in a function that returns one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvalidValue {
+    /// What the value was to be, such as "a feature of a manifest".
+    expected: &'static str,
+    /// The string that is not such a value, where there is one.
+    text: Option<String>,
+}
+
+impl InvalidValue {
+    /// A value that is none of what `expected` says, which is no string,
+    /// such as bits that are no mode.
+    pub(crate) const fn new(expected: &'static str) -> InvalidValue {
+        InvalidValue { expected, text: None }
+    }
+
+    /// The string `text`, which is none of what `expected` says.
+    pub(crate) fn of_text(expected: &'static str, text: &str) -> InvalidValue {
+        InvalidValue {
+            expected,
+            text: Some(text.to_owned()),
+        }
+    }
+
+    /// The string that is not such a value, such as the name that no
+    /// feature has. None for a value that was no string.
+    pub fn text(&self) -> Option<&str> {
+        self.text.as_deref()
+    }
+}
+
+impl fmt::Display for InvalidValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.text {
+            Some(text) => write!(f, "'{}' is not {}", text.escape_debug(), self.expected),
+            None => write!(f, "not {}", self.expected),
+        }
+    }
+}
+
+impl std::error::Error for InvalidValue {}
 
 /// What an error was caused by.
 #[derive(Debug)]
@@ -785,9 +838,10 @@ impl Error {
 
     /// Which rule of a name the name breaks: for
     /// [`ErrorKind::UnwritableName`] the name [`Error::raw_name`] gives,
-    /// for [`ManifestProblem::InvalidName`] the name of the record, and for
+    /// for [`ManifestProblem::InvalidName`] the name of the record, for
     /// [`ManifestProblem::InvalidContents`] in [`Field::File`] the file a
-    /// contents object refers to.
+    /// contents object refers to, and for the error of a [`NameError`] the
+    /// string that is no name.
     pub fn name_problem(&self) -> Option<NameProblem> {
         self.0.name_problem
     }
@@ -845,6 +899,31 @@ impl From<io::Error> for Error {
             Ok(about) => about.0,
             Err(e) => Error::new(ErrorKind::Io, String::new()).caused_by(e),
         }
+    }
+}
+
+impl From<InvalidValue> for Error {
+    /// The value as the argument of a call that does not take it: an error
+    /// of the kind [`ErrorKind::InvalidArgument`] that says what the value
+    /// was to be.
+    fn from(error: InvalidValue) -> Error {
+        Error::new(ErrorKind::InvalidArgument, error.to_string())
+    }
+}
+
+impl From<NameError> for Error {
+    /// The string as the argument of a call that does not take it: an error
+    /// of the kind [`ErrorKind::InvalidArgument`] that says why it is not
+    /// the name of a file object, with the rule it breaks in
+    /// [`Error::name_problem`].
+    fn from(error: NameError) -> Error {
+        let problem = error.name_problem();
+        let message = format!(
+            "'{}' is not the name of a file object: {}",
+            error.as_str().escape_debug(),
+            problem
+        );
+        Error::new(ErrorKind::InvalidArgument, message).because(problem)
     }
 }
 
@@ -927,6 +1006,38 @@ mod tests {
         assert_eq!(e.to_string(), format!("the directory: {}", enoent()));
         assert!(std::error::Error::source(&e).is_some());
         assert_eq!(io::Error::from(e).raw_os_error(), Some(libc::ENOENT));
+    }
+
+    /// A value that does not parse and a string that is no name are
+    /// invalid arguments, which `?` takes as errors of this crate. The
+    /// error of a value says what it was to be, and gives back the string
+    /// where there was one. That of a name says the rule it breaks, and
+    /// is about no file object.
+    #[test]
+    fn invalid_values_and_names() {
+        fn feature(name: &str) -> Result<Features, Error> {
+            Ok(name.parse()?)
+        }
+        fn name(text: &str) -> Result<NameBuf, Error> {
+            Ok(NameBuf::new(text)?)
+        }
+        let refused = "hash".parse::<Features>().unwrap_err();
+        assert_eq!(refused.text(), Some("hash"));
+        let e = feature("hash").unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(e.to_string(), "'hash' is not a feature of a manifest");
+        assert_eq!(e.to_string(), refused.to_string());
+        assert!(std::error::Error::source(&e).is_none());
+        let e = Error::from(crate::Mode::new(u32::MAX).unwrap_err());
+        assert_eq!(e.to_string(), "not the bits of a mode");
+        let e = name("a//b").unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(e.name_problem(), Some(NameProblem::EmptyComponent));
+        assert_eq!(
+            e.to_string(),
+            "'a//b' is not the name of a file object: name has an empty component"
+        );
+        assert_eq!((e.name(), e.record_number(), e.field()), (None, None, None));
     }
 
     /// An error can be sent to another thread, shared between threads and
