@@ -427,7 +427,8 @@ int main(int argc, char *argv[]) {
                 fprintf(stderr, "%s: %s", argv[0], strerror(-r));
                 if (error) {
                         const char *path = uapi16_error_path(error);
-                        const char *problem = uapi16_error_problem(error);
+                        const char *problem =
+                                uapi16_manifest_problem_name(uapi16_error_manifest_problem(error));
                         const char *field = uapi16_error_field(error);
 
                         if (path)

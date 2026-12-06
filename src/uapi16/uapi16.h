@@ -188,9 +188,9 @@
  *
  * - A NONE value is never the value of a field, so whatever a getter
  *   stores goes back to its setter as it is: a reader refuses a manifest
- *   that has it and a writer an object that has it, with the problem
- *   "fieldRange". inodeToken 0 reads as no token, as the specification
- *   has it.
+ *   that has it and a writer an object that has it, with
+ *   UAPI16_MANIFEST_PROBLEM_FIELD_OUT_OF_RANGE. inodeToken 0 reads as no
+ *   token, as the specification has it.
  *
  * - A setter fails with -EINVAL for an argument it can't take, with
  *   -EOPNOTSUPP for a value that only a later library knows, see above,
@@ -664,8 +664,8 @@ enum uapi16_error_kind_t
          * A record is larger than UAPI16_RECORD_SIZE_MAX: one that a reader
          * reads, or the one that a writer would write, where what a manifest
          * records of a file is more than one of its records has room for, such
-         * as more than 4 MiB of extended attributes. uapi16_error_problem()
-         * names the rule "recordTooLarge". E2BIG.
+         * as more than 4 MiB of extended attributes. Its rule is
+         * UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE. E2BIG.
          */
         UAPI16_ERROR_TOO_LARGE = 12,
         /**
@@ -683,7 +683,7 @@ enum uapi16_error_kind_t
         UAPI16_ERROR_ENDED = 13,
         /**
          * A manifest is malformed, or a file object is not one a manifest can
-         * hold. uapi16_error_problem() names the rule that is broken,
+         * hold. uapi16_error_manifest_problem() gives the rule that is broken,
          * uapi16_error_field() the field and uapi16_error_record_number() the
          * record. EBADMSG.
          */
@@ -768,6 +768,159 @@ enum uapi16_name_problem_t
 typedef enum uapi16_name_problem_t uapi16_name_problem_t;
 #else
 typedef uint64_t uapi16_name_problem_t;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Which rule of the specification a manifest or a file object breaks, as
+ * uapi16_error_manifest_problem() has it. uapi16_manifest_problem_name()
+ * gives the name of each, which never changes.
+ */
+enum uapi16_manifest_problem_t
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint64_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+        /**
+         * A record is not valid JSON.
+         */
+        UAPI16_MANIFEST_PROBLEM_NOT_JSON = 1,
+        /**
+         * An object of a record has a key twice, which the specification does
+         * not permit.
+         */
+        UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY = 2,
+        /**
+         * A string holds what the specification does not permit in strings: a
+         * noncharacter or the NUL character, written as it is or with an
+         * escape.
+         */
+        UAPI16_MANIFEST_PROBLEM_INVALID_STRING = 3,
+        /**
+         * A record is not a JSON object.
+         */
+        UAPI16_MANIFEST_PROBLEM_NOT_OBJECT = 4,
+        /**
+         * A record is not UTF-8.
+         */
+        UAPI16_MANIFEST_PROBLEM_NOT_UTF8 = 5,
+        /**
+         * A record contains a NUL byte.
+         */
+        UAPI16_MANIFEST_PROBLEM_NUL_BYTE = 6,
+        /**
+         * A record does not start with the record separator.
+         */
+        UAPI16_MANIFEST_PROBLEM_NO_RECORD_SEPARATOR = 7,
+        /**
+         * A record is larger than UAPI16_RECORD_SIZE_MAX, the rule of
+         * UAPI16_ERROR_TOO_LARGE.
+         */
+        UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE = 8,
+        /**
+         * The manifest holds no object at all.
+         */
+        UAPI16_MANIFEST_PROBLEM_NO_OBJECTS = 9,
+        /**
+         * The trailer object is missing.
+         */
+        UAPI16_MANIFEST_PROBLEM_NO_TRAILER = 10,
+        /**
+         * Data follows the trailer object.
+         */
+        UAPI16_MANIFEST_PROBLEM_DATA_AFTER_TRAILER = 11,
+        /**
+         * A file object follows a signature object.
+         */
+        UAPI16_MANIFEST_PROBLEM_FILE_AFTER_SIGNATURE = 12,
+        /**
+         * The media type is missing on the first object, is not a string, or
+         * is not the one of a manifest where it has to be.
+         */
+        UAPI16_MANIFEST_PROBLEM_INVALID_MEDIA_TYPE = 13,
+        /**
+         * The root file object has a name.
+         */
+        UAPI16_MANIFEST_PROBLEM_ROOT_HAS_NAME = 14,
+        /**
+         * The root file object is not a directory.
+         */
+        UAPI16_MANIFEST_PROBLEM_ROOT_NOT_DIRECTORY = 15,
+        /**
+         * An object after the first has no name.
+         */
+        UAPI16_MANIFEST_PROBLEM_NO_NAME = 16,
+        /**
+         * A name is not one a file object can have, for the rule
+         * uapi16_error_name_problem() gives.
+         */
+        UAPI16_MANIFEST_PROBLEM_INVALID_NAME = 17,
+        /**
+         * Two objects carry the same name.
+         */
+        UAPI16_MANIFEST_PROBLEM_DUPLICATE_NAME = 18,
+        /**
+         * A file object does not come right after the file object of its
+         * directory: the directory is not listed, or its entries ended.
+         */
+        UAPI16_MANIFEST_PROBLEM_MISPLACED = 19,
+        /**
+         * A file object comes after one it sorts before, in the order the
+         * manifest declares.
+         */
+        UAPI16_MANIFEST_PROBLEM_OUT_OF_ORDER = 20,
+        /**
+         * A file object has a field of a feature the manifest does not list in
+         * `features`, whatever the field holds.
+         */
+        UAPI16_MANIFEST_PROBLEM_UNLISTED_FEATURE = 21,
+        /**
+         * A symbolic link has no target in a manifest that records the targets
+         * of symbolic links.
+         */
+        UAPI16_MANIFEST_PROBLEM_NO_TARGET = 22,
+        /**
+         * An inode type the specification does not have.
+         */
+        UAPI16_MANIFEST_PROBLEM_UNKNOWN_TYPE = 23,
+        /**
+         * A field is of the wrong JSON type or shape.
+         */
+        UAPI16_MANIFEST_PROBLEM_WRONG_FIELD_TYPE = 24,
+        /**
+         * The value of a field is out of range.
+         */
+        UAPI16_MANIFEST_PROBLEM_FIELD_OUT_OF_RANGE = 25,
+        /**
+         * A field the object cannot have, whatever it holds: one its inode type
+         * does not permit, one only the root file object has on another object,
+         * or one only the other file objects have on the root file object.
+         */
+        UAPI16_MANIFEST_PROBLEM_FIELD_NOT_PERMITTED = 26,
+        /**
+         * Two fields contradict each other.
+         */
+        UAPI16_MANIFEST_PROBLEM_CONTRADICTION = 27,
+        /**
+         * A contents object is malformed, there are more than
+         * UAPI16_CONTENTS_MAX of them, or a regular file has `contents` without
+         * one.
+         */
+        UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS = 28,
+        /**
+         * A signature object is malformed.
+         */
+        UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE = 29,
+        /**
+         * The `extendedAttributes` field is malformed.
+         */
+        UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES = 30,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum uapi16_manifest_problem_t uapi16_manifest_problem_t;
+#else
+typedef uint64_t uapi16_manifest_problem_t;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -3667,6 +3820,24 @@ uapi16_feature_t uapi16_feature_next(uapi16_feature_t after);
 bool uapi16_feature_is_default(uapi16_feature_t feature);
 
 /**
+ * The name of the rule `problem` of the specification, which never
+ * changes, such as "noTrailer" for UAPI16_MANIFEST_PROBLEM_NO_TRAILER, for a
+ * caller that passes it on. NULL for a number that is no rule of this
+ * library, 0 among them, which uapi16_error_manifest_problem() returns for
+ * an error about none. The string is a constant of the library.
+ *
+ * The names are "notJson", "duplicateKey", "invalidString", "notObject",
+ * "notUtf8", "nulByte", "recordSeparator", "recordTooLarge", "empty",
+ * "noTrailer", "dataAfterTrailer", "fileAfterSignature", "mediaType",
+ * "firstHasName", "firstNotDirectory", "noName", "invalidName",
+ * "duplicateName", "misplaced", "outOfOrder", "unlistedFeature",
+ * "noTarget", "unknownType", "fieldType", "fieldRange",
+ * "fieldNotPermitted", "contradiction", "contents", "signature" and
+ * "extendedAttributes".
+ */
+const char *uapi16_manifest_problem_name(uapi16_manifest_problem_t problem);
+
+/**
  * What kind of error this is. 0 for NULL.
  */
 uapi16_error_kind_t uapi16_error_kind(const uapi16_error *error);
@@ -3716,6 +3887,13 @@ const void *uapi16_error_raw_name(const uapi16_error *error, size_t *ret_size);
 uapi16_name_problem_t uapi16_error_name_problem(const uapi16_error *error);
 
 /**
+ * For UAPI16_ERROR_MANIFEST and UAPI16_ERROR_TOO_LARGE, the rule of the
+ * specification that a manifest or a file object breaks, which
+ * uapi16_manifest_problem_name() names. 0 for any other error and for NULL.
+ */
+uapi16_manifest_problem_t uapi16_error_manifest_problem(const uapi16_error *error);
+
+/**
  * The field the error is about, as the specification spells it, such as
  * "mode" or "inodeToken". NULL if the error is about no field. The string
  * is a constant of the library.
@@ -3732,23 +3910,6 @@ const char *uapi16_error_field(const uapi16_error *error);
 UAPI16_NODISCARD
 int uapi16_error_record_number(const uapi16_error *error,
                                uint64_t *ret_record_number);
-
-/**
- * For UAPI16_ERROR_MANIFEST and UAPI16_ERROR_TOO_LARGE, the rule of the
- * specification that a manifest or a file object breaks, by a name that
- * never changes. NULL for any other error. The string is a constant of the
- * library.
- *
- * The names are "notJson", "duplicateKey", "invalidString", "notObject",
- * "notUtf8", "nulByte", "recordSeparator", "recordTooLarge", "empty",
- * "noTrailer", "dataAfterTrailer", "fileAfterSignature", "mediaType",
- * "firstHasName", "firstNotDirectory", "noName", "invalidName",
- * "duplicateName", "misplaced", "outOfOrder", "unlistedFeature",
- * "noTarget", "unknownType", "fieldType", "fieldRange",
- * "fieldNotPermitted", "contradiction", "contents", "signature" and
- * "extendedAttributes".
- */
-const char *uapi16_error_problem(const uapi16_error *error);
 
 /**
  * What the error says, for a person to read. An error of the builder says

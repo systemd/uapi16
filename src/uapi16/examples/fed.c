@@ -234,8 +234,9 @@ int main(int argc, char *argv[]) {
         }
         if (r < 0) {
                 fprintf(stderr, "%s: %s", argv[1], strerror(-r));
-                if (error && uapi16_error_problem(error))
-                        fprintf(stderr, ", %s", uapi16_error_problem(error));
+                if (error && uapi16_error_manifest_problem(error))
+                        fprintf(stderr, ", %s",
+                                uapi16_manifest_problem_name(uapi16_error_manifest_problem(error)));
                 fputc('\n', stderr);
                 return 1;
         }

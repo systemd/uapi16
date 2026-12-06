@@ -254,8 +254,9 @@ int main(int argc, char *argv[]) {
                         printf("%s\n", v.names[i]);
         } else {
                 fprintf(stderr, "%s: %s", argv[1], strerror(-r));
-                if (error && uapi16_error_problem(error))
-                        fprintf(stderr, ", %s", uapi16_error_problem(error));
+                if (error && uapi16_error_manifest_problem(error))
+                        fprintf(stderr, ", %s",
+                                uapi16_manifest_problem_name(uapi16_error_manifest_problem(error)));
                 fputc('\n', stderr);
         }
         for (size_t i = 0; i < v.n_names; i++)

@@ -706,6 +706,12 @@ static int retain_features(uapi16_file_object *o, features_t features) {
         return uapi16_file_object_retain_features(o, list, list_of(features, list));
 }
 
+/* The name of the rule of the specification that the error `e` is about,
+ * or NULL for an error about none. */
+static const char *problem_name(const uapi16_error *e) {
+        return uapi16_manifest_problem_name(uapi16_error_manifest_problem(e));
+}
+
 /*
  * Checks that the call that returned `r` failed with the error `e` of the
  * kind `kind` and the errno `error`, about `path`, and that the error says
@@ -747,7 +753,7 @@ static void check_error(int r, const uapi16_error *e, uapi16_error_kind_t kind, 
                 check_eq(record, 77);
         }
         if (!(other & CHECK_PROBLEM))
-                check(!uapi16_error_problem(e));
+                check_eq(uapi16_error_manifest_problem(e), 0);
 }
 
 /* Checks that the error `e` is about the record `record` of a manifest,
@@ -830,7 +836,7 @@ static void check_refused(int r, uapi16_error **e, const char *problem, const ch
                           const char *field) {
         check_error(r, *e, UAPI16_ERROR_MANIFEST, EBADMSG, path, CHECK_FIELD | CHECK_RECORD | CHECK_PROBLEM);
         check(*uapi16_error_message(*e));
-        check_str(uapi16_error_problem(*e), problem);
+        check_str(problem_name(*e), problem);
         if (field)
                 check_str(uapi16_error_field(*e), field);
         else
@@ -1578,7 +1584,7 @@ static void test_misuse(void) {
         check(!uapi16_error_field(NULL));
         check_eq(uapi16_error_record_number(NULL, &record), -EINVAL);
         check_eq(record, 77);
-        check(!uapi16_error_problem(NULL));
+        check_eq(uapi16_error_manifest_problem(NULL), 0);
         check(!uapi16_error_free(NULL));
         check(!uapi16_manifest_writer_free(NULL));
 }
@@ -1898,7 +1904,7 @@ static void test_error_places(void) {
         check_eq(uapi16_error_errno(held), EBADMSG);
         check_str(uapi16_error_path(held), "labelled");
         check_str(uapi16_error_field(held), "fsLabel");
-        check_str(uapi16_error_problem(held), "fieldNotPermitted");
+        check_str(problem_name(held), "fieldNotPermitted");
 
         /* No call made a file, wrote anything or kept a descriptor. */
         check_eq(count_entries(tmp_fd, "places-out"), 0);
@@ -2898,7 +2904,8 @@ static void test_too_large(void) {
         before = size_of(written);
         r = uapi16_writer_write_file(records, large, &e);
         check_error(r, e, UAPI16_ERROR_TOO_LARGE, E2BIG, "large", CHECK_RECORD | CHECK_PROBLEM);
-        check_str(uapi16_error_problem(e), "recordTooLarge");
+        check_eq(uapi16_error_manifest_problem(e), UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE);
+        check_str(problem_name(e), "recordTooLarge");
         e = uapi16_error_free(e);
         check_eq(size_of(written), before);
         check_eq(uapi16_writer_write_file(records, small, &e), 0);
@@ -2911,7 +2918,7 @@ static void test_too_large(void) {
         w = open_writer(o);
         r = uapi16_manifest_writer_add_object(w, literal, &e);
         check_error(r, e, UAPI16_ERROR_TOO_LARGE, E2BIG, "literal", CHECK_PROBLEM);
-        check_str(uapi16_error_problem(e), "recordTooLarge");
+        check_str(problem_name(e), "recordTooLarge");
         e = uapi16_error_free(e);
         check_listed(w, 0, 1, 0);
 
@@ -2926,7 +2933,7 @@ static void test_too_large(void) {
         check(!none);
         check_error(r, e, UAPI16_ERROR_TOO_LARGE, E2BIG, NULL, CHECK_RECORD | CHECK_PROBLEM);
         check_record(e, 1);
-        check_str(uapi16_error_problem(e), "recordTooLarge");
+        check_eq(uapi16_error_manifest_problem(e), UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE);
         check_str(uapi16_error_message(e), "manifest record 1: the record exceeds 4194304 bytes");
         e = uapi16_error_free(e);
 
@@ -2962,7 +2969,7 @@ static void test_too_large(void) {
                 check_eq(rmdir(memory_path), 0);
         }
         check_error(walk, walked, UAPI16_ERROR_TOO_LARGE, E2BIG, "file", CHECK_PROBLEM);
-        check_str(uapi16_error_problem(walked), "recordTooLarge");
+        check_str(problem_name(walked), "recordTooLarge");
         check(!report);
         check_eq(size_of(out), 0);
 }
@@ -6325,7 +6332,7 @@ static void *read_shared(void *argument) {
                 check_eq(uapi16_error_errno(shared->error), EBADMSG);
                 check_str(uapi16_error_path(shared->error), "refused");
                 check_str(uapi16_error_field(shared->error), "fsLabel");
-                check_str(uapi16_error_problem(shared->error), "fieldNotPermitted");
+                check_str(problem_name(shared->error), "fieldNotPermitted");
                 check_eq(uapi16_error_record_number(shared->error, &record), -ENODATA);
         }
         return NULL;
@@ -7561,7 +7568,7 @@ static void test_largest_numbers(void) {
                 check_eq(uapi16_reader_open(refused_fd, NULL, NULL, &none, &e), 0);
                 check_eq(read_first(none, &e), -EBADMSG);
                 none = uapi16_reader_free(none);
-                check_str(uapi16_error_problem(e), "fieldRange");
+                check_str(problem_name(e), "fieldRange");
                 check_str(uapi16_error_field(e), refused_roots[i].field);
                 e = uapi16_error_free(e);
         }
@@ -7698,7 +7705,7 @@ static void test_retained_features(void) {
         w = begin_records(recording, written);
         r = uapi16_writer_write_file(w, o, &e);
         check_eq(r, -EBADMSG);
-        check_str(uapi16_error_problem(e), "unlistedFeature");
+        check_str(problem_name(e), "unlistedFeature");
         e = uapi16_error_free(e);
 
         /* Every feature it has, and every feature there is: nothing
@@ -10201,7 +10208,7 @@ static void check_broken(int r, uapi16_error **e, const char *problem) {
         check(*e);
         check_eq(uapi16_error_kind(*e), UAPI16_ERROR_MANIFEST);
         check_eq(uapi16_error_errno(*e), EBADMSG);
-        check_str(uapi16_error_problem(*e), problem);
+        check_str(problem_name(*e), problem);
         *e = uapi16_error_free(*e);
 }
 
@@ -10596,17 +10603,17 @@ static void test_manifests(void) {
         check_record(e, 2);
         check_str(uapi16_error_path(e), "b");
         field = uapi16_error_field(e);
-        problem = uapi16_error_problem(e);
+        problem = problem_name(e);
         check_str(field, "mode");
         check_str(problem, "unlistedFeature");
-        check(uapi16_error_field(e) == field && uapi16_error_problem(e) == problem);
+        check(uapi16_error_field(e) == field && problem_name(e) == problem);
         reader = uapi16_reader_free(reader);
         reader = open_reader(featured);
         file = next_object(reader, "a");
         file = uapi16_file_object_free(file);
         check_eq(uapi16_reader_next(reader, &file, &again), -EBADMSG);
         check(again && again != e);
-        check(uapi16_error_field(again) == field && uapi16_error_problem(again) == problem);
+        check(uapi16_error_field(again) == field && problem_name(again) == problem);
         e = uapi16_error_free(e);
         again = uapi16_error_free(again);
         check_str(field, "mode");
@@ -11973,7 +11980,7 @@ static void test_error_records(void) {
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         check_eq(uapi16_reader_next(reader, &file, &e), -EBADMSG);
-        check_str(uapi16_error_problem(e), "outOfOrder");
+        check_str(problem_name(e), "outOfOrder");
         record = 77;
         check_eq(uapi16_error_record_number(e, &record), 0);
         check_eq(record, 3);
@@ -11987,7 +11994,7 @@ static void test_error_records(void) {
         reader = open_reader(cut);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         check_eq(uapi16_reader_next(reader, &file, &e), -EBADMSG);
-        check_str(uapi16_error_problem(e), "noTrailer");
+        check_str(problem_name(e), "noTrailer");
         record = 77;
         check_eq(uapi16_error_record_number(e, &record), -ENODATA);
         check_eq(record, 77);
@@ -14276,7 +14283,7 @@ static void test_signing_writer(void) {
         r = uapi16_manifest_writer_add_signature(w, large, &e);
         check_eq(r, -E2BIG);
         check_eq(uapi16_error_kind(e), UAPI16_ERROR_TOO_LARGE);
-        check_str(uapi16_error_problem(e), "recordTooLarge");
+        check_str(problem_name(e), "recordTooLarge");
         check_eq(uapi16_error_record_number(e, &record), 0);
         e = uapi16_error_free(e);
         check_eq(uapi16_manifest_writer_finish(w, &finished, &e), 0);
@@ -15110,6 +15117,48 @@ static void test_numbers(void) {
         check_eq(UAPI16_NAME_PROBLEM_NONCHARACTER, 6);
         check_eq(UAPI16_NAME_PROBLEM_EMPTY_COMPONENT, 7);
         check_eq(UAPI16_NAME_PROBLEM_DOT_COMPONENT, 8);
+
+        /* uapi16_manifest_problem_t, and the names of the rules, which
+         * never change. A number that is no rule has none. */
+        check_eq(UAPI16_MANIFEST_PROBLEM_NOT_JSON, 1);
+        check_eq(UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY, 2);
+        check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_STRING, 3);
+        check_eq(UAPI16_MANIFEST_PROBLEM_NOT_OBJECT, 4);
+        check_eq(UAPI16_MANIFEST_PROBLEM_NOT_UTF8, 5);
+        check_eq(UAPI16_MANIFEST_PROBLEM_NUL_BYTE, 6);
+        check_eq(UAPI16_MANIFEST_PROBLEM_NO_RECORD_SEPARATOR, 7);
+        check_eq(UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE, 8);
+        check_eq(UAPI16_MANIFEST_PROBLEM_NO_OBJECTS, 9);
+        check_eq(UAPI16_MANIFEST_PROBLEM_NO_TRAILER, 10);
+        check_eq(UAPI16_MANIFEST_PROBLEM_DATA_AFTER_TRAILER, 11);
+        check_eq(UAPI16_MANIFEST_PROBLEM_FILE_AFTER_SIGNATURE, 12);
+        check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_MEDIA_TYPE, 13);
+        check_eq(UAPI16_MANIFEST_PROBLEM_ROOT_HAS_NAME, 14);
+        check_eq(UAPI16_MANIFEST_PROBLEM_ROOT_NOT_DIRECTORY, 15);
+        check_eq(UAPI16_MANIFEST_PROBLEM_NO_NAME, 16);
+        check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_NAME, 17);
+        check_eq(UAPI16_MANIFEST_PROBLEM_DUPLICATE_NAME, 18);
+        check_eq(UAPI16_MANIFEST_PROBLEM_MISPLACED, 19);
+        check_eq(UAPI16_MANIFEST_PROBLEM_OUT_OF_ORDER, 20);
+        check_eq(UAPI16_MANIFEST_PROBLEM_UNLISTED_FEATURE, 21);
+        check_eq(UAPI16_MANIFEST_PROBLEM_NO_TARGET, 22);
+        check_eq(UAPI16_MANIFEST_PROBLEM_UNKNOWN_TYPE, 23);
+        check_eq(UAPI16_MANIFEST_PROBLEM_WRONG_FIELD_TYPE, 24);
+        check_eq(UAPI16_MANIFEST_PROBLEM_FIELD_OUT_OF_RANGE, 25);
+        check_eq(UAPI16_MANIFEST_PROBLEM_FIELD_NOT_PERMITTED, 26);
+        check_eq(UAPI16_MANIFEST_PROBLEM_CONTRADICTION, 27);
+        check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS, 28);
+        check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE, 29);
+        check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES, 30);
+        check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_NOT_JSON), "notJson");
+        check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_NO_RECORD_SEPARATOR), "recordSeparator");
+        check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE), "recordTooLarge");
+        check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_ROOT_HAS_NAME), "firstHasName");
+        check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES),
+                  "extendedAttributes");
+        check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) 0));
+        check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) 31));
+        check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) UINT64_MAX));
 
         /* uapi16_read_only_t. */
         check_eq(UAPI16_READ_ONLY_UNSTATED, 0);

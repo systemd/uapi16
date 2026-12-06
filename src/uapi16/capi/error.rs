@@ -301,6 +301,20 @@ pub(super) unsafe extern "C" fn uapi16_error_name_problem(error: *const uapi16_e
     problem.map_or(0, |problem| problem as u64)
 }
 
+/// For UAPI16_ERROR_MANIFEST and UAPI16_ERROR_TOO_LARGE, the rule of the
+/// specification that a manifest or a file object breaks, which
+/// uapi16_manifest_problem_name() names. 0 for any other error and for NULL.
+#[no_mangle]
+pub(super) unsafe extern "C" fn uapi16_error_manifest_problem(error: *const uapi16_error) -> ManifestProblemNumber {
+    // SAFETY: by the rules of the caller `error` is NULL or an error that was
+    // not freed.
+    let error = unsafe { error.as_ref() };
+    let problem = error.and_then(|error| error.problem);
+    problem.map_or(0, |problem| {
+        uapi16_manifest_problem_t::of(problem) as ManifestProblemNumber
+    })
+}
+
 /// The field the error is about, as the specification spells it, such as
 /// "mode" or "inodeToken". NULL if the error is about no field. The string
 /// is a constant of the library.
@@ -332,28 +346,6 @@ pub(super) unsafe extern "C" fn uapi16_error_record_number(
             error.record_number.ok_or_else(uapi16_error::absent)
         })
     }
-}
-
-/// For UAPI16_ERROR_MANIFEST and UAPI16_ERROR_TOO_LARGE, the rule of the
-/// specification that a manifest or a file object breaks, by a name that
-/// never changes. NULL for any other error. The string is a constant of the
-/// library.
-///
-/// The names are "notJson", "duplicateKey", "invalidString", "notObject",
-/// "notUtf8", "nulByte", "recordSeparator", "recordTooLarge", "empty",
-/// "noTrailer", "dataAfterTrailer", "fileAfterSignature", "mediaType",
-/// "firstHasName", "firstNotDirectory", "noName", "invalidName",
-/// "duplicateName", "misplaced", "outOfOrder", "unlistedFeature",
-/// "noTarget", "unknownType", "fieldType", "fieldRange",
-/// "fieldNotPermitted", "contradiction", "contents", "signature" and
-/// "extendedAttributes".
-#[no_mangle]
-pub(super) unsafe extern "C" fn uapi16_error_problem(error: *const uapi16_error) -> *const c_char {
-    // SAFETY: by the rules of the caller `error` is NULL or an error that was
-    // not freed.
-    let error = unsafe { error.as_ref() };
-    let problem = error.and_then(|error| error.problem).and_then(ManifestProblem::c_name);
-    problem.map_or(ptr::null(), CStr::as_ptr)
 }
 
 /// What the error says, for a person to read. An error of the builder says

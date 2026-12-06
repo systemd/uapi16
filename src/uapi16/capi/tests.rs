@@ -538,10 +538,33 @@ fn kinds_and_errnos() {
 fn the_header_names_every_rule() {
     let header = include_str!("../uapi16.h");
     let (_, names) = header.split_once(" * The names are ").unwrap();
-    let (names, _) = names.split_once(".\n */\nconst char *uapi16_error_problem(").unwrap();
+    let (names, _) = names
+        .split_once(".\n */\nconst char *uapi16_manifest_problem_name(")
+        .unwrap();
     let listed: Vec<&str> = names.split('"').skip(1).step_by(2).collect();
     let rules: Vec<&str> = ManifestProblem::ALL.iter().map(|problem| problem.as_str()).collect();
     assert_eq!(listed, rules);
+}
+
+/// Every rule of the specification is an enumerator of
+/// uapi16_manifest_problem_t, numbered from 1 in the order of
+/// [`ManifestProblem::ALL`], and its name is the one Rust has for it. A
+/// number that is no rule has no name, 0 among them.
+#[test]
+fn manifest_problems() {
+    for (i, &problem) in ManifestProblem::ALL.iter().enumerate() {
+        let c = uapi16_manifest_problem_t::of(problem);
+        assert_eq!(c as u64, i as u64 + 1, "{:?}", problem);
+        // SAFETY: the name is a constant of the library, which lives as
+        // long as the process does.
+        let name = unsafe { CStr::from_ptr(uapi16_manifest_problem_name(c as u64)) };
+        assert_eq!(name.to_str(), Ok(problem.as_str()));
+        assert_eq!(uapi16_manifest_problem_name(c as u64), name.as_ptr());
+    }
+    let after = ManifestProblem::ALL.len() as u64 + 1;
+    for number in [0, after, u64::MAX] {
+        assert!(uapi16_manifest_problem_name(number).is_null(), "{}", number);
+    }
 }
 
 /// An error says in C what it says in Rust: the names, the feature, the
@@ -4017,7 +4040,8 @@ fn error_places() {
     // SAFETY: `e` is the error returned() stored, which is freed once.
     unsafe {
         assert_eq!(uapi16_error_kind(e), uapi16_error_kind_t::UAPI16_ERROR_ENDED as u64);
-        assert!(uapi16_error_field(e).is_null() && uapi16_error_problem(e).is_null());
+        assert!(uapi16_error_field(e).is_null());
+        assert_eq!(uapi16_error_manifest_problem(e), 0);
         // It is about no record, and says so without storing one.
         let mut record_number = 77u64;
         assert_eq!(uapi16_error_record_number(e, &mut record_number), -libc::ENODATA);
@@ -5040,6 +5064,12 @@ fn error_messages() {
         assert_eq!(CStr::from_ptr(message).to_str(), Ok(said.as_str()));
         assert_eq!(uapi16_error_message(error), message);
         assert!(uapi16_error_message(ptr::null()).is_null());
+        // The rule it breaks, and the name of that.
+        let problem = uapi16_error_manifest_problem(error);
+        let not_json = uapi16_manifest_problem_t::UAPI16_MANIFEST_PROBLEM_NOT_JSON;
+        assert_eq!(problem, not_json as ManifestProblemNumber);
+        assert_eq!(CStr::from_ptr(uapi16_manifest_problem_name(problem)), c"notJson");
+        assert_eq!(uapi16_error_manifest_problem(ptr::null()), 0);
         assert!(uapi16_error_free(error).is_null());
         let error = uapi16_error::from(with_nul).into_raw();
         assert_eq!(CStr::from_ptr(uapi16_error_message(error)), c"a\\0b");

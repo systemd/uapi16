@@ -217,9 +217,9 @@ after_includes = '''
  *
  * - A NONE value is never the value of a field, so whatever a getter
  *   stores goes back to its setter as it is: a reader refuses a manifest
- *   that has it and a writer an object that has it, with the problem
- *   "fieldRange". inodeToken 0 reads as no token, as the specification
- *   has it.
+ *   that has it and a writer an object that has it, with
+ *   UAPI16_MANIFEST_PROBLEM_FIELD_OUT_OF_RANGE. inodeToken 0 reads as no
+ *   token, as the specification has it.
  *
  * - A setter fails with -EINVAL for an argument it can't take, with
  *   -EOPNOTSUPP for a value that only a later library knows, see above,
@@ -320,6 +320,7 @@ include = [
     "uapi16_add_flag_t",
     "uapi16_error_kind_t",
     "uapi16_name_problem_t",
+    "uapi16_manifest_problem_t",
     "uapi16_read_only_t",
     "uapi16_name_order_t",
     "uapi16_read_t",
@@ -342,6 +343,7 @@ include = [
 "ErrorKindNumber" = "uapi16_error_kind_t"
 "FeatureNumber" = "uapi16_feature_t"
 "NameProblemNumber" = "uapi16_name_problem_t"
+"ManifestProblemNumber" = "uapi16_manifest_problem_t"
 "ReadOnlyNumber" = "uapi16_read_only_t"
 "SourceKindNumber" = "uapi16_source_kind_t"
 "RefusedNumber" = "uapi16_refused_t"
