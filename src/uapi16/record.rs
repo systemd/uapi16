@@ -210,17 +210,17 @@ impl InodeType {
 
 impl ValidityWindow {
     pub(crate) fn to_record(self, record: &mut RecordWriter<'_>) {
-        record.u64(self.since_usec);
-        record.u8(u8::from(self.until_usec.is_some()));
-        record.u64(self.until_usec.unwrap_or_default());
+        record.u64(self.valid_since_usec);
+        record.u8(u8::from(self.valid_until_usec.is_some()));
+        record.u64(self.valid_until_usec.unwrap_or_default());
         record.u8(u8::from(self.validity == Validity::Revoked));
     }
 
     pub(crate) fn from_record(record: &mut RecordReader<'_>) -> io::Result<ValidityWindow> {
-        let since_usec = record.u64()?;
-        let until_usec = match (record.u8()?, record.u64()?) {
+        let valid_since_usec = record.u64()?;
+        let valid_until_usec = match (record.u8()?, record.u64()?) {
             (0, 0) => None,
-            (1, until_usec) => Some(until_usec),
+            (1, valid_until_usec) => Some(valid_until_usec),
             _ => return Err(damaged()),
         };
         let validity = match record.u8()? {
@@ -229,8 +229,8 @@ impl ValidityWindow {
             _ => return Err(damaged()),
         };
         Ok(ValidityWindow {
-            since_usec,
-            until_usec,
+            valid_since_usec,
+            valid_until_usec,
             validity,
         })
     }
@@ -760,7 +760,7 @@ mod tests {
             |o| o.inode_mut().set_read_only(Some(false)),
             |o| o.fill_in(crate::Features::READ_ONLY | crate::Features::USER_XATTR),
             |o| o.fill_in(crate::Features::GPT_FLAGS | crate::Features::GPT_FLAG_GROW_FILE_SYSTEM),
-            |o| o.validity_window_mut().until_usec = Some(0),
+            |o| o.validity_window_mut().valid_until_usec = Some(0),
             |o| {
                 let mut marks = o.marks();
                 marks.insert(Field::Size);
@@ -774,7 +774,7 @@ mod tests {
         }
         let mut revoked = FileObject::new(name("plain"));
         revoked.validity_window_mut().validity = Validity::Revoked;
-        revoked.validity_window_mut().since_usec = 1;
+        revoked.validity_window_mut().valid_since_usec = 1;
         objects.push(revoked);
         objects
     }

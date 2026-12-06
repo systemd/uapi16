@@ -2394,7 +2394,7 @@ mod tests {
         let tree = tree("manifest-windows");
         let until = |usec| {
             let mut window = ValidityWindow::default();
-            window.set_until_usec(Some(usec));
+            window.set_valid_until_usec(Some(usec));
             window
         };
         let expiring = |usec| {
