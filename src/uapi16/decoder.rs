@@ -532,9 +532,9 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::blocking::READ_SIZE;
     use crate::error::{ErrorKind, Field};
     use crate::object::{DosFlags, FlagStates, InodeFlags};
+    use crate::reader::READ_SIZE;
     use crate::testing::{manifest, sequence, ROOT, SIGNATURE, TRAILER};
     use crate::testing::{read_whole, unordered_root, Whole, HELLO, PIECES};
     use crate::{Features, InodeType, Order, Reader, RootObject, Sha256};

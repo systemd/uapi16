@@ -139,7 +139,6 @@
 compile_error!("uapi16 supports Linux only");
 
 mod base64;
-mod blocking;
 // The C API, which is unsafe code as well: C hands over pointers that nothing
 // checks. The module says what it relies on.
 #[cfg(feature = "capi")]
@@ -167,6 +166,7 @@ mod name;
 mod nss;
 mod object;
 mod optional;
+mod reader;
 mod record;
 mod record_decoder;
 mod scratch;
@@ -179,8 +179,8 @@ mod tree;
 mod walk;
 #[allow(unsafe_code)]
 mod wipe;
+mod writer;
 
-pub use blocking::{Fed, Reader, Writer};
 pub use decoder::Object;
 pub use digest::{InvalidDigest, Sha256, Sha256Context};
 pub use error::{Error, ErrorKind, Field, ManifestProblem, TreeProblem, ValidityProblem};
@@ -194,8 +194,10 @@ pub use object::{
     InodeAttributes, InodeType, InvalidFatSerial, InvalidMode, InvalidUuid, Mode, RootObject, SignatureObject,
     UnknownInodeType, Uuid, Validity, ValidityWindow,
 };
+pub use reader::{Fed, Reader};
 pub use source::{Accept, Refused, Source, SourceLocation, SourcePlan};
 pub use walk::AddFlags;
+pub use writer::Writer;
 
 /// The media type of a manifest, which its first object carries.
 pub const MANIFEST_MEDIA_TYPE: &str = "application/vnd.uapi.16.manifest";
@@ -231,7 +233,7 @@ pub(crate) const STRING_RULES: strict::StringRules =
 /// What the tests of this crate build manifests from.
 #[cfg(test)]
 pub(crate) mod testing {
-    use super::blocking::READ_SIZE;
+    use super::reader::READ_SIZE;
     use super::{
         ContentsLocation, ContentsObject, Error, Features, FileObject, FilePathBuf, GptPartition, InodeType, Mode,
         NameBuf, Object, Reader, RootObject, Sha256, SignatureObject, Uuid, Validity, Writer, RECORD_END,
@@ -408,6 +410,28 @@ pub(crate) mod testing {
     /// anywhere: inside a record, inside a character, right in front of a
     /// separator, and around the size a reader reads at a time.
     pub(crate) const PIECES: [usize; 8] = [1, 2, 3, 7, 4096, READ_SIZE - 1, READ_SIZE, READ_SIZE + 1];
+
+    /// Fails every write with an error of the kind `kind`, once it took
+    /// `room` bytes.
+    #[derive(Debug)]
+    pub(crate) struct FullTee {
+        pub(crate) room: usize,
+        pub(crate) kind: std::io::ErrorKind,
+    }
+
+    impl std::io::Write for FullTee {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            if data.len() > self.room {
+                return Err(self.kind.into());
+            }
+            self.room -= data.len();
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 
     /// The JSON text sequence of `records`.
     pub(crate) fn sequence(records: &[&str]) -> Vec<u8> {
