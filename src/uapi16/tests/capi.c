@@ -12951,14 +12951,14 @@ static void test_sources(void) {
         check_eq(cursor, 0);
         /* A directory has no file of its name. */
         check_eq(uapi16_file_object_set_type(d, S_IFDIR), 0);
-        check_eq(next_source(d, SOURCE_KINDS | UAPI16_ACCEPT_UNVERIFIED, &cursor, &s), 0);
+        check_eq(next_source(d, SOURCE_KINDS | UAPI16_ACCEPT_UNVERIFIABLE, &cursor, &s), 0);
         check_eq(cursor, 0);
         /* The root names the directory of the manifest, which is no file,
          * also with a contents object that names no place. */
         check_eq(next_source(root, SOURCE_KINDS, &cursor, &s), 0);
         c = make_contents(NULL);
         check_eq(uapi16_file_object_add_contents_object(root, &c), 0);
-        only_source(root, SOURCE_KINDS | UAPI16_ACCEPT_UNVERIFIED, &s);
+        only_source(root, SOURCE_KINDS | UAPI16_ACCEPT_UNVERIFIABLE, &s);
         check_eq(s.kind, UAPI16_SOURCE_KIND_FILE);
         check_eq(s.flags, 0);
         check(!(s.mask & UAPI16_SOURCE_HAS_FILE) && !s.file);
@@ -13137,7 +13137,7 @@ static void test_sources(void) {
         check_eq(s.mask & UAPI16_SOURCE_HAS_DATA_SHA256, 0);
         only_source(whole, SOURCE_KINDS | UAPI16_ACCEPT_CUT, &s);
         check_eq(s.refused, UAPI16_REFUSED_NONE);
-        /* No hash at all, which UNVERIFIED waives. */
+        /* No hash at all, which UNVERIFIABLE waives. */
         c = make_contents("blobs/1");
         check_eq(uapi16_contents_object_set_original_size(c, 5), 0);
         check_eq(uapi16_contents_object_set_offset(c, 2), 0);
@@ -13145,9 +13145,9 @@ static void test_sources(void) {
         only_source(bare, SOURCE_KINDS | UAPI16_ACCEPT_RANGE, &s);
         check_eq(s.refused, UAPI16_REFUSED_UNVERIFIABLE);
         check_eq(s.mask & (UAPI16_SOURCE_HAS_STORED_SHA256 | UAPI16_SOURCE_HAS_DATA_SHA256), 0);
-        only_source(bare, SOURCE_KINDS | UAPI16_ACCEPT_UNVERIFIED, &s);
+        only_source(bare, SOURCE_KINDS | UAPI16_ACCEPT_UNVERIFIABLE, &s);
         check_eq(s.refused, UAPI16_REFUSED_PART);
-        only_source(bare, SOURCE_KINDS | UAPI16_ACCEPT_UNVERIFIED | UAPI16_ACCEPT_RANGE, &s);
+        only_source(bare, SOURCE_KINDS | UAPI16_ACCEPT_UNVERIFIABLE | UAPI16_ACCEPT_RANGE, &s);
         check_eq(s.refused, UAPI16_REFUSED_NONE);
         /* An encoded part: read all of it, check it, decode it, check that,
          * cut the data out and check it. A URL of another scheme than http
@@ -13270,7 +13270,7 @@ static void test_sources(void) {
                 check_eq(s.kind, UAPI16_SOURCE_KIND_LITERAL);
                 check_eq(retain_features(link, FEATURES(UAPI16_FEATURE_MODE)), 0);
                 check_eq(uapi16_file_object_set_type(link, S_IFREG), 0);
-                only_source(link, SOURCE_KINDS | UAPI16_ACCEPT_UNVERIFIED, &s);
+                only_source(link, SOURCE_KINDS | UAPI16_ACCEPT_UNVERIFIABLE, &s);
                 check_eq(s.kind, UAPI16_SOURCE_KIND_FILE);
                 check(s.mask & UAPI16_SOURCE_HAS_FILE);
                 check_str(s.file, "link");
@@ -15058,7 +15058,7 @@ static void test_numbers(void) {
         check_eq(UAPI16_ACCEPT_FILE, 1 << 0);
         check_eq(UAPI16_ACCEPT_URL, 1 << 1);
         check_eq(UAPI16_ACCEPT_LITERAL, 1 << 2);
-        check_eq(UAPI16_ACCEPT_UNVERIFIED, 1 << 3);
+        check_eq(UAPI16_ACCEPT_UNVERIFIABLE, 1 << 3);
         check_eq(UAPI16_ACCEPT_RANGE, 1 << 4);
         check_eq(UAPI16_ACCEPT_CUT, 1 << 5);
         check_eq(UAPI16_ACCEPT_URL_OTHER, 1 << 6);

@@ -49,7 +49,7 @@ const CLIENT_HEADER_FIELDS: [&str; 19] = [
 /// can do with them, which [`Source::refused`] judges them by. A consumer
 /// can refuse more on its own, but it waives a refusal of the library only
 /// with a bit here: [`Accept::URL_OTHER`], [`Accept::ENCODING_OTHER`],
-/// [`Accept::UNVERIFIED`], [`Accept::RANGE`] or [`Accept::CUT`].
+/// [`Accept::UNVERIFIABLE`], [`Accept::RANGE`] or [`Accept::CUT`].
 ///
 /// The bits are those of the C API, so a set of them is a number there.
 /// Debug names them.
@@ -66,7 +66,7 @@ impl Accept {
     /// Sources that the manifest carries itself.
     pub const LITERAL: Accept = Accept(1 << 2);
     /// Sources that no hash covers.
-    pub const UNVERIFIED: Accept = Accept(1 << 3);
+    pub const UNVERIFIABLE: Accept = Accept(1 << 3);
     /// The consumer can read a range of the bytes a source has stored:
     /// pread(), an HTTP range request. A literal never needs it.
     pub const RANGE: Accept = Accept(1 << 4);
@@ -102,7 +102,7 @@ impl Accept {
         ("FILE", Accept::FILE),
         ("URL", Accept::URL),
         ("LITERAL", Accept::LITERAL),
-        ("UNVERIFIED", Accept::UNVERIFIED),
+        ("UNVERIFIABLE", Accept::UNVERIFIABLE),
         ("RANGE", Accept::RANGE),
         ("CUT", Accept::CUT),
         ("URL_OTHER", Accept::URL_OTHER),
@@ -214,7 +214,7 @@ pub enum Refused {
     /// consumers refuse such a source.
     ClientHeaderField,
     /// No hash covers the data, and the consumer does not take
-    /// [`Accept::UNVERIFIED`]. A literal is covered by the manifest, which
+    /// [`Accept::UNVERIFIABLE`]. A literal is covered by the manifest, which
     /// carries it.
     Unverifiable,
     /// The plan reads a range of the stored bytes and the consumer does not
@@ -534,7 +534,7 @@ impl<'a> Source<'a> {
             return Some(Refused::ClientHeaderField);
         }
         let literal = matches!(location, SourceLocation::Literal(_));
-        if !literal && !plan.has_hash() && !accept.contains(Accept::UNVERIFIED) {
+        if !literal && !plan.has_hash() && !accept.contains(Accept::UNVERIFIABLE) {
             return Some(Refused::Unverifiable);
         }
         if (plan.range && !literal && !accept.contains(Accept::RANGE)) || (plan.cut && !accept.contains(Accept::CUT)) {
@@ -766,7 +766,7 @@ mod tests {
         let source = only(&bare, Accept::FILE);
         assert_eq!(source.plan(), read_as_it_is(false, (0, None), None));
         assert_eq!(source.refused(), Some(Refused::Unverifiable));
-        assert_eq!(only(&bare, Accept::FILE | Accept::UNVERIFIED).refused(), None);
+        assert_eq!(only(&bare, Accept::FILE | Accept::UNVERIFIABLE).refused(), None);
 
         // {} names the file of the object's own name too, as a source of
         // its own.
@@ -835,7 +835,7 @@ mod tests {
         assert_eq!(indexes(Accept::URL), [1, 4]);
         assert_eq!(indexes(Accept::LITERAL), [2]);
         assert_eq!(indexes(Accept::FILE | Accept::LITERAL), [0, 2, 3]);
-        assert!(indexes(Accept::UNVERIFIED | Accept::RANGE | Accept::GZIP).is_empty());
+        assert!(indexes(Accept::UNVERIFIABLE | Accept::RANGE | Accept::GZIP).is_empty());
         let source = o.sources(Accept::URL).next().unwrap();
         assert_eq!(source.location(), SourceLocation::Url("https://example.com/x"));
         assert!(!source.is_implied());
@@ -1213,7 +1213,7 @@ mod tests {
                 takes,
                 None,
             ),
-            // Nothing covers it, which UNVERIFIED waives. A literal is
+            // Nothing covers it, which UNVERIFIABLE waives. A literal is
             // covered by the manifest that carries it.
             (r#"{"file":"a"}]"#.into(), takes, Some(Refused::Unverifiable)),
             (r#"{"url":"https://example.com/x"}]"#.into(), takes, Some(Refused::Unverifiable)),
@@ -1222,7 +1222,7 @@ mod tests {
                 takes | Accept::GZIP,
                 Some(Refused::Unverifiable),
             ),
-            (r#"{"file":"a"}]"#.into(), takes | Accept::UNVERIFIED, None),
+            (r#"{"file":"a"}]"#.into(), takes | Accept::UNVERIFIABLE, None),
             (r#"{"literal":"aGVsbG8="}]"#.into(), takes, None),
             // A part that needs RANGE or CUT, each of which waives what
             // needs it. A literal needs no RANGE.
@@ -1324,8 +1324,8 @@ mod tests {
         );
         let waived = Accept::URL | Accept::ENCODING_OTHER;
         assert_eq!(only(&o, waived).refused(), Some(Refused::Unverifiable));
-        assert_eq!(only(&o, waived | Accept::UNVERIFIED).refused(), Some(Refused::Part));
-        assert_eq!(only(&o, waived | Accept::UNVERIFIED | Accept::CUT).refused(), None);
+        assert_eq!(only(&o, waived | Accept::UNVERIFIABLE).refused(), Some(Refused::Part));
+        assert_eq!(only(&o, waived | Accept::UNVERIFIABLE | Accept::CUT).refused(), None);
     }
 
     /// The names of the refusals, which never change, and the bits of
@@ -1361,7 +1361,7 @@ mod tests {
             (Accept::FILE, 1 << 0),
             (Accept::URL, 1 << 1),
             (Accept::LITERAL, 1 << 2),
-            (Accept::UNVERIFIED, 1 << 3),
+            (Accept::UNVERIFIABLE, 1 << 3),
             (Accept::RANGE, 1 << 4),
             (Accept::CUT, 1 << 5),
             (Accept::URL_OTHER, 1 << 6),
