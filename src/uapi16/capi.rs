@@ -28,11 +28,11 @@
 //!   hands over `n_contents` objects at once, is the same with `n_contents`
 //!   pointers in a row, unless that count is 0 or more than anything in
 //!   memory holds. The caller uses an object no more once a call took it.
-//! - A set of features is NULL, or aligned as a uint64_t and valid for the
-//!   read of its size, which is its first 8 bytes. Where that is a size a
-//!   set can have, the set is valid for the read of as many bytes, and for
-//!   the write of them where the call changes or fills it. Nothing else
-//!   changes them during the call.
+//! - A list of features, the `features` of
+//!   uapi16_manifest_options_set_features() and of the calls like it, is
+//!   NULL, or aligned as a uapi16_feature_t and valid for the read of
+//!   `n_features` features, unless that count is 0 or more than anything
+//!   in memory holds. They do not change during the call.
 //! - Every `ret_` argument is NULL, or valid for the write of what it is
 //!   for. The `ret_object` and the `ret_signature` of the two functions
 //!   that read from a reader are valid for the read of a pointer as well,
@@ -47,27 +47,24 @@
 //! - A descriptor that is not negative is open and stays open during the
 //!   call. One that an object keeps stays open until the object is freed.
 //!
-//! Everything else is checked before it is used: an object, a set, a
-//! string, bytes, an object handed over or a `ret_` argument that is NULL,
+//! Everything else is checked before it is used: an object, a string,
+//! bytes, a list, an object handed over or a `ret_` argument that is NULL,
 //! a `reterr_error` that points to anything but NULL, a descriptor that is
-//! negative, the size of a set or of a source, a flag, a bit or a number
+//! negative, the size of a source, a feature, a flag, a bit or a number
 //! that nothing here knows, a name of a file object that is not UTF-8 or
 //! that is none for another reason, a name of a new file that names none,
-//! and an object that is handed over twice at once. One number is not held
-//! to what the library knows: uapi16_features_add() and
-//! uapi16_features_remove() take any number that the set of the caller has
-//! room for, and a call that takes the set checks its features. The
-//! pointers are turned into references, borrowed descriptors, strings and
-//! slices where a function begins, a string and bytes where a call reads
-//! them, in [`Descriptor`], [`Text`], [`Bytes`], [`Place`], [`Refill`],
-//! [`Handover`], [`Handovers`], [`ErrorPlace`] and [`Object`], and
-//! everything after that is safe code. The exceptions are [`Lent`], which
-//! holds a descriptor that a caller lends to an object, [`SetWords`],
-//! [`SetWordsMut`] and [`SourcePlace`], which read and write a set of
-//! features and a source of a caller a part at a time, since either can be
-//! shorter or longer than the library's, and two types that have nothing
-//! of a caller: [`ForkCheck`], which maps the page that tells a child of a
-//! fork(), and [`OnceBox`], which keeps what is made once.
+//! and an object that is handed over twice at once. The pointers are
+//! turned into references, borrowed descriptors, strings and slices where
+//! a function begins, a string, bytes and a list of features where a call
+//! reads them, in [`Descriptor`], [`Text`], [`Bytes`], [`FeatureList`],
+//! [`Place`], [`Refill`], [`Handover`], [`Handovers`], [`ErrorPlace`] and
+//! [`Object`], and everything after that is safe code. The exceptions are
+//! [`Lent`], which holds a descriptor that a caller lends to an object,
+//! [`SourcePlace`], which writes a source of a caller a part at a time,
+//! since it can be shorter or longer than the library's, and two types
+//! that have nothing of a caller: [`ForkCheck`], which maps the page that
+//! tells a child of a fork(), and [`OnceBox`], which keeps what is made
+//! once.
 //!
 //! A panic does not unwind into C: a function with the C ABI aborts the
 //! process instead. So does an allocation that fails.
@@ -115,19 +112,20 @@ use lend::{Descriptor, Lent};
 
 /// A feature of a manifest: what its file objects record. The features
 /// are those of the specification, which spells them in lower case with
-/// dashes: UAPI16_FEATURE_USER_XATTR is user-xattr. A feature is a number,
-/// and a set of features is a uapi16_features_t. Later versions add
-/// features after the last one.
+/// dashes: UAPI16_FEATURE_USER_XATTR is user-xattr. A feature is a number.
+/// Later versions add features after the last one, with the next numbers,
+/// and never renumber one: a number keeps its feature. A call takes one
+/// feature, or a list of them, and says whether an object has one.
 ///
 /// The features of partitions, UAPI16_FEATURE_GPT_LABEL to
 /// UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM, don't apply to a tree of
 /// files. No manifest writer is made for options that have one of them. The
 /// writer of records takes them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(C)]
+#[repr(u32)]
 enum uapi16_feature_t {
     /// No feature. uapi16_feature_from_name() returns it for a name that no
-    /// feature has.
+    /// feature of this library has.
     UAPI16_FEATURE_NONE = 0,
     /// The access mode.
     UAPI16_FEATURE_MODE = 1,
@@ -291,7 +289,7 @@ enum uapi16_add_flag_t {
     /// its feature all the same, as without the flag. A caller can pass the
     /// flag always, and take a feature it asked for among those dropped for an
     /// error.
-    /// uapi16_manifest_report_features_dropped() says what was dropped.
+    /// uapi16_manifest_report_feature_dropped() says what was dropped.
     /// Nothing else that was asked for is dropped: not what a manifest can't
     /// hold of one file, an extended attribute whose name it can't hold or
     /// what is read from the open file of an automount point, which fails the
@@ -330,11 +328,12 @@ enum uapi16_error_kind_t {
     UAPI16_ERROR_NOT_DIRECTORY = 7,
     /// A feature that was asked for can't be read here. EOPNOTSUPP.
     UAPI16_ERROR_UNSUPPORTED = 8,
-    /// The call is not a valid one. EINVAL for a NULL object, set or
-    /// string, no place for an object other than a report, an unknown flag
-    /// or order and a name that is none. EBADF for a negative descriptor.
-    /// ECHILD in a child of fork(). EINVAL for options with a feature of
-    /// partitions, which a call that makes a manifest writer checks after
+    /// The call is not a valid one. EINVAL for a NULL object or string, no
+    /// place for an object other than a report and a name that is none.
+    /// EBADF for a negative descriptor. EOPNOTSUPP for a flag that this
+    /// library doesn't know and a later one may, which is checked after
+    /// those. ECHILD in a child of fork(). EINVAL for options with a feature
+    /// of partitions, which a call that makes a manifest writer checks after
     /// the process.
     UAPI16_ERROR_INVALID_ARGUMENT = 9,
     /// A directory is one of the directories it is in, because a mount
@@ -613,9 +612,6 @@ enum uapi16_gpt_flag_t {
     /// gptFlagGrowFileSystem.
     UAPI16_GPT_FLAG_GROW_FILE_SYSTEM = 1u64 << 59,
     /// readOnly, see uapi16_file_object_set_read_only().
-    // C has it for readOnly, and Rust in GptPartition, which the assertion
-    // below holds it to. rustc 1.85 doesn't count that as a use.
-    #[allow(dead_code)]
     UAPI16_GPT_FLAG_READ_ONLY = 1u64 << 60,
     /// gptFlagNoAuto.
     UAPI16_GPT_FLAG_NO_AUTO = 1u64 << 63,
@@ -1029,44 +1025,6 @@ struct uapi16_source_t {
     data_sha256: uapi16_sha256_digest_t,
 }
 
-// A word more is a line more in UAPI16_FEATURES_SET(), which is written by
-// hand in cbindgen.toml. A test holds the two together.
-/// The number of 64-bit words of a uapi16_features_t, each with room for 64
-/// features.
-#[allow(unreachable_pub)]
-pub const UAPI16_FEATURES_WORDS: usize = 2;
-/// The first size of a uapi16_features_t in bytes, which every library
-/// takes.
-#[allow(unreachable_pub)]
-pub const UAPI16_FEATURES_SIZE_VER0: usize = 24;
-/// The largest size of a uapi16_features_t in bytes.
-#[allow(unreachable_pub)]
-pub const UAPI16_FEATURES_SIZE_MAX: usize = 4096;
-
-/// A set of features that a program owns. UAPI16_FEATURES_EMPTY and
-/// UAPI16_FEATURES_SET() make one.
-#[repr(C)]
-struct uapi16_features_t {
-    /// sizeof(uapi16_features_t), in bytes.
-    size: u64,
-    /// The features: feature f is bit (f - 1) % 64 of word (f - 1) / 64.
-    words: [u64; UAPI16_FEATURES_WORDS],
-}
-
-// A set is its size and its words, each a uint64_t, with nothing between
-// them, which is how capi.rs reads the set of a caller. The first size is
-// that of the set this library has, and the largest one is a size a set
-// can have.
-const _: () = {
-    assert!(mem::offset_of!(uapi16_features_t, size) == 0);
-    assert!(mem::offset_of!(uapi16_features_t, words) == size_of::<u64>());
-    assert!(size_of::<uapi16_features_t>() == size_of::<u64>() * (1 + UAPI16_FEATURES_WORDS));
-    assert!(size_of::<uapi16_features_t>() == UAPI16_FEATURES_SIZE_VER0);
-    assert!(align_of::<uapi16_features_t>() == align_of::<u64>());
-    assert!(UAPI16_FEATURES_SIZE_MAX >= UAPI16_FEATURES_SIZE_VER0);
-    assert!(UAPI16_FEATURES_SIZE_MAX % size_of::<u64>() == 0);
-};
-
 // This is for C, and Rust has it in GptPartition, which the assertion
 // below holds it to. rustc 1.85 doesn't count that as a use.
 /// The longest label of a partition, in UTF-16 units.
@@ -1102,11 +1060,12 @@ impl uapi16_validity_t {
     }
 
     /// The state a caller in C passes as `validity`, a number of
-    /// uapi16_validity_t. One that is none is no valid argument.
+    /// uapi16_validity_t. One that this library doesn't have can be a state
+    /// of a later one.
     fn rust_of(validity: ValidityNumber) -> Result<Validity, uapi16_error> {
         let mut all = uapi16_validity_t::ALL.into_iter();
         let found = all.find(|(c, _)| *c as ValidityNumber == validity);
-        found.map(|(_, rust)| rust).ok_or_else(uapi16_error::misuse)
+        found.map(|(_, rust)| rust).ok_or_else(uapi16_error::unknown)
     }
 }
 
@@ -1496,6 +1455,43 @@ impl uapi16_feature_t {
         let name = uapi16_feature_t::ALL[place].rust()?.names().next()?;
         FEATURE_NAMES.get(place, name)
     }
+
+    /// The feature Rust has for the number `feature`. None for
+    /// UAPI16_FEATURE_NONE and for a number that is no feature of this
+    /// library.
+    fn rust_of(feature: FeatureNumber) -> Option<Features> {
+        uapi16_feature_t::place_of(feature).and_then(|place| uapi16_feature_t::ALL[place].rust())
+    }
+
+    /// Whether the number `feature` is no feature of any library:
+    /// UAPI16_FEATURE_NONE, or a number above INT_MAX, which no enumerator
+    /// of the plain enum of C has. A later library numbers its features on
+    /// from the last one, so any other number can be one of its features.
+    fn is_none(feature: FeatureNumber) -> bool {
+        feature == uapi16_feature_t::UAPI16_FEATURE_NONE as FeatureNumber || feature > c_int::MAX.unsigned_abs()
+    }
+
+    /// The feature that a call that turns it on is given as the number
+    /// `feature`. A number that is no feature at all fails as an argument
+    /// that the call can't take, and one that this library doesn't have as
+    /// a feature of a later library.
+    fn taken(feature: FeatureNumber) -> Result<Features, uapi16_error> {
+        if uapi16_feature_t::is_none(feature) {
+            return Err(uapi16_error::misuse());
+        }
+        uapi16_feature_t::rust_of(feature).ok_or_else(uapi16_error::unknown)
+    }
+
+    /// The feature that a call that turns it off is given as the number
+    /// `feature`, or None for one that this library doesn't have, which is
+    /// off anyway. A number that is no feature at all fails as an argument
+    /// that the call can't take.
+    fn dropped(feature: FeatureNumber) -> Result<Option<Features>, uapi16_error> {
+        if uapi16_feature_t::is_none(feature) {
+            return Err(uapi16_error::misuse());
+        }
+        Ok(uapi16_feature_t::rust_of(feature))
+    }
 }
 
 // A feature goes between C and Rust as its number, which is its place in
@@ -1506,16 +1502,13 @@ impl uapi16_feature_t {
 // - The match of uapi16_feature_t::rust() gives an enumerator the feature
 //   of Rust of its name. It has every enumerator, so one that is added
 //   does not build until it is there.
-// - Entry i of the table has the number i + 1, and the feature the match
-//   gives it is the bit i and no other. All of them together are every
-//   feature of Rust.
-// So the numbers of the table have no gap, each of its enumerators has
-// the number of the feature of its name, and C has every feature Rust
-// has. A set of C has the bit of a feature where the set of Rust has it,
-// and room for every feature. The plain enum C has for a feature is as
-// wide as the number capi.rs takes for one. None of that builds otherwise.
+// - Entry i of the table has the number i + 1, and no two entries have
+//   the same feature of Rust. All of them together are every feature of
+//   Rust.
+// So the numbers of the table have no gap, and C has every feature Rust
+// has, each once. The plain enum C has for a feature is as wide as the
+// number capi.rs takes for one. None of that builds otherwise.
 const _: () = {
-    assert!(uapi16_feature_t::ALL.len() <= UAPI16_FEATURES_WORDS * u64::BITS as usize);
     assert!(uapi16_feature_t::UAPI16_FEATURE_NONE as u64 == 0);
     assert!(uapi16_feature_t::UAPI16_FEATURE_NONE.rust().is_none());
     let mut all = Features::NONE;
@@ -1527,16 +1520,7 @@ const _: () = {
             Some(rust) => rust,
             None => panic!("an enumerator of the table is no feature"),
         };
-        let mut word = 0;
-        while word < UAPI16_FEATURES_WORDS {
-            let bit = if word == next / u64::BITS as usize {
-                1 << (next % u64::BITS as usize)
-            } else {
-                0
-            };
-            assert!(rust.word(word) == bit);
-            word += 1;
-        }
+        assert!(!all.contains(rust), "two enumerators of the table are one feature");
         all = all.union(rust);
         next += 1;
     }
@@ -2011,12 +1995,12 @@ impl Order {
 
     /// The order a caller in C passes as `order`: a number of
     /// uapi16_order_t, of which UAPI16_ORDER_NONE is no order. Any other
-    /// number fails.
+    /// number fails, as an order of a later library.
     fn of_number(order: OrderNumber) -> Result<Option<Order>, uapi16_error> {
         let mut all = Order::ALL.into_iter();
         all.find(|(c, _)| *c as OrderNumber == order)
             .map(|(_, rust)| rust)
-            .ok_or_else(uapi16_error::misuse)
+            .ok_or_else(uapi16_error::unknown)
     }
 
     /// The number C has for the order `order`, or for none.
@@ -2065,7 +2049,8 @@ impl uapi16_add_flag_t {
 
 impl AddFlags {
     /// The flags a caller in C passes as `bits`: a set of
-    /// uapi16_add_flag_t. A bit that is no flag fails.
+    /// uapi16_add_flag_t. A bit that is no flag of this library fails, as
+    /// one of a later library.
     fn of_bits(bits: uapi16_add_flags_t) -> Result<AddFlags, uapi16_error> {
         let mut flags = AddFlags::NONE;
         let mut known = 0;
@@ -2077,7 +2062,7 @@ impl AddFlags {
             }
         }
         if bits & !known != 0 {
-            return Err(uapi16_error::misuse());
+            return Err(uapi16_error::unknown());
         }
         Ok(flags)
     }
@@ -2590,217 +2575,70 @@ impl<'a> HttpHeaders<'a> {
     }
 }
 
-/// Where the bit of a feature is in a set: the feature with the number f
-/// has bit (f - 1) % 64 of word (f - 1) / 64.
+/// Features as a caller passes them: a pointer to the first and how many
+/// there are, as uapi16_manifest_options_set_features() takes them.
 #[derive(Clone, Copy, Debug)]
-struct FeatureBit {
-    /// The word the bit is in, counted from 0.
-    word: usize,
-    /// The bit, in that word.
-    mask: u64,
-}
+struct FeatureList<'a>(*const FeatureNumber, usize, PhantomData<&'a [FeatureNumber]>);
 
-impl FeatureBit {
-    /// The bit of the feature with the number `feature`. None for
-    /// UAPI16_FEATURE_NONE, which has none.
-    fn of(feature: FeatureNumber) -> Option<FeatureBit> {
-        let bit = feature.checked_sub(1)?;
-        Some(FeatureBit {
-            word: (bit / u64::BITS) as usize,
-            mask: 1 << (bit % u64::BITS),
-        })
-    }
-}
-
-/// The words of a set of features of a caller, to read: where they are and
-/// how many the set has by its size. A set of a caller is as long as its
-/// header says, which can be shorter or longer than the uapi16_features_t
-/// of this library. So no reference to one is ever made: its size and its
-/// words are read through the pointer of the caller, one at a time.
-#[derive(Clone, Copy, Debug)]
-struct SetWords<'a> {
-    first: *const u64,
-    count: usize,
-    set: PhantomData<&'a u64>,
-}
-
-impl<'a> SetWords<'a> {
-    /// The bytes of a word of a set, and of its size.
-    const WORD_SIZE: u64 = size_of::<u64>() as u64;
-
-    /// How many words a set of `size` bytes has. A size above the largest
-    /// one is too large, and a size below the first one or that is no
-    /// multiple of a word is none, in the order clone3() checks its size.
-    fn count_of(size: u64) -> Result<usize, uapi16_error> {
-        if size > UAPI16_FEATURES_SIZE_MAX as u64 {
-            return Err(uapi16_error::too_large());
-        }
-        if size < UAPI16_FEATURES_SIZE_VER0 as u64 || size % SetWords::WORD_SIZE != 0 {
-            return Err(uapi16_error::misuse());
-        }
-        // The size itself is the first word of these.
-        Ok((size / SetWords::WORD_SIZE) as usize - 1)
-    }
-
-    /// The set `features` of a caller, with the words its size says. NULL is
-    /// no set, and neither is one with a size no set has.
+impl<'a> FeatureList<'a> {
+    /// The `count` features at `features` of a caller.
     ///
     /// # Safety
     ///
-    /// `features` is NULL, or aligned as a `u64` and valid for the read of the
-    /// size of a set. Where that is a size a set can have, `features` is valid
-    /// for the read of as many bytes. Nothing writes them for `'a` but a call
-    /// that changes this very set through a [`SetWordsMut`].
-    unsafe fn new(features: *const uapi16_features_t) -> Result<SetWords<'a>, uapi16_error> {
-        if features.is_null() {
-            return Err(uapi16_error::misuse());
-        }
-        let size = features.cast::<u64>();
-        // SAFETY: `features` is not NULL, so its size can be read, as the
-        // caller says.
-        let count = SetWords::count_of(unsafe { size.read() })?;
-        Ok(SetWords {
-            // SAFETY: the size is one a set can have, so the set has words
-            // after it, as the caller says.
-            first: unsafe { size.add(1) },
-            count,
-            set: PhantomData,
-        })
+    /// `features` is NULL, or aligned as a `u32` and valid for the read of
+    /// `count` features unless `count` is 0 or more than anything in memory
+    /// holds. They do not change for `'a`.
+    unsafe fn new(features: *const FeatureNumber, count: usize) -> FeatureList<'a> {
+        FeatureList(features, count, PhantomData)
     }
 
-    /// Word `index` of the set. A word the set does not have counts as 0.
-    fn word(self, index: usize) -> u64 {
-        if index >= self.count {
-            return 0;
-        }
-        // SAFETY: the set has the word, so it can be read, as whoever made
-        // this said.
-        unsafe { self.first.add(index).read() }
-    }
-
-    /// Whether the set has the feature with the number `feature`.
-    fn has(self, feature: FeatureNumber) -> bool {
-        FeatureBit::of(feature).is_some_and(|bit| self.word(bit.word) & bit.mask != 0)
-    }
-
-    /// The lowest feature of the set above `after`, or UAPI16_FEATURE_NONE
-    /// where it has none. It starts at the word of that feature and reads
-    /// every word after it once at most, so a walk over a set with this
-    /// reads each of its words about once.
-    fn next(self, after: FeatureNumber) -> FeatureNumber {
-        // The feature after `after` has the bit with the number `after`.
-        let mut index = (after / u64::BITS) as usize;
-        let mut word = self.word(index) & (u64::MAX << (after % u64::BITS));
-        while index < self.count {
-            if word != 0 {
-                return index as FeatureNumber * u64::BITS + word.trailing_zeros() + 1;
-            }
-            index += 1;
-            word = self.word(index);
-        }
-        uapi16_feature_t::UAPI16_FEATURE_NONE as FeatureNumber
-    }
-
-    /// Whether the set and `other` have the same features, whatever their
-    /// sizes are.
-    fn equals(self, other: SetWords<'_>) -> bool {
-        (0..self.count.max(other.count)).all(|index| self.word(index) == other.word(index))
-    }
-
-    /// The features of the set, as copy_struct_from_user() takes a struct
-    /// of its caller: a word past those of the library that is not 0 makes
-    /// the set too large, and a bit that is the bit of no feature of the
-    /// library fails. Nothing is taken of such a set.
+    /// The features, or none for NULL, whatever the count is, and for a
+    /// count of 0. A feature that comes twice is there once. A count that
+    /// nothing in memory has and a number that is no feature at all fail
+    /// as arguments that the call can't take, wherever they are in the
+    /// list. Only then does a feature that this library doesn't have fail,
+    /// as one of a later library.
     fn features(self) -> Result<Features, uapi16_error> {
-        if (UAPI16_FEATURES_WORDS..self.count).any(|index| self.word(index) != 0) {
-            return Err(uapi16_error::too_large());
+        let mut taken = Features::NONE;
+        for &feature in self.numbers()? {
+            taken |= uapi16_feature_t::taken(feature)?;
         }
-        let mut words = [0; UAPI16_FEATURES_WORDS];
-        for (index, word) in words.iter_mut().enumerate() {
-            *word = self.word(index);
+        Ok(taken)
+    }
+
+    /// The features of this library on the list, for a call that keeps the
+    /// fields of the features of a list. They fail as features() fails, but
+    /// for a feature that this library doesn't have: an object has no fields
+    /// of it, so it is left out.
+    fn known_features(self) -> Result<Features, uapi16_error> {
+        let mut known = Features::NONE;
+        for &feature in self.numbers()? {
+            known |= uapi16_feature_t::rust_of(feature).unwrap_or(Features::NONE);
         }
-        Features::of_words(&words).ok_or_else(uapi16_error::misuse)
-    }
-}
-
-/// The words of a set of features of a caller that a call changes or
-/// fills. The size of the set is read and never written.
-#[derive(Debug)]
-struct SetWordsMut<'a> {
-    first: *mut u64,
-    count: usize,
-    set: PhantomData<&'a mut u64>,
-}
-
-impl<'a> SetWordsMut<'a> {
-    /// The set `features` of a caller, as [`SetWords::new`] takes one.
-    ///
-    /// # Safety
-    ///
-    /// What [`SetWords::new`] asks, and `features` is valid for the write of
-    /// the bytes it is valid for the read of. Nothing else reads or writes
-    /// them for `'a` but a [`SetWords`] of this very set that this one is
-    /// combined with.
-    unsafe fn new(features: *mut uapi16_features_t) -> Result<SetWordsMut<'a>, uapi16_error> {
-        // SAFETY: `features` is what SetWords::new() takes, as the caller
-        // says.
-        let words = unsafe { SetWords::new(features) }?;
-        Ok(SetWordsMut {
-            // SAFETY: the set has words after its size, as above. The
-            // pointer comes from `features`, which can be written through.
-            first: unsafe { features.cast::<u64>().add(1) },
-            count: words.count,
-            set: PhantomData,
-        })
+        Ok(known)
     }
 
-    /// The words, to read.
-    fn words(&self) -> SetWords<'_> {
-        SetWords {
-            first: self.first,
-            count: self.count,
-            set: PhantomData,
+    /// The numbers on the list, none for NULL, whatever the count is, and
+    /// for a count of 0. A count that nothing in memory has and a number
+    /// that is no feature at all fail as arguments that the call can't
+    /// take, wherever they are in the list.
+    fn numbers(self) -> Result<&'a [FeatureNumber], uapi16_error> {
+        let FeatureList(first, count, _) = self;
+        if first.is_null() || count == 0 {
+            return Ok(&[]);
         }
-    }
-
-    /// Makes word `index` of the set `word`. The set has that word.
-    fn put(&mut self, index: usize, word: u64) {
-        assert!(index < self.count);
-        // SAFETY: the set has the word, so it can be written, as whoever
-        // made this said.
-        unsafe { self.first.add(index).write(word) };
-    }
-
-    /// Adds the feature with the number `feature` to the set where `has`
-    /// says so, and takes it out where not. UAPI16_FEATURE_NONE is no
-    /// feature, and neither is a number the set has no room for.
-    fn change(&mut self, feature: FeatureNumber, has: bool) -> Result<(), uapi16_error> {
-        let bit = FeatureBit::of(feature).filter(|bit| bit.word < self.count);
-        let bit = bit.ok_or_else(uapi16_error::misuse)?;
-        let word = self.words().word(bit.word);
-        self.put(bit.word, if has { word | bit.mask } else { word & !bit.mask });
-        Ok(())
-    }
-
-    /// Makes every word of the set what `combine` makes of it and of the
-    /// same word of `other`. The set keeps its size: a word `other` does
-    /// not have counts as 0, and what `other` has past the words of this
-    /// set is dropped. `other` can be this set itself.
-    fn combine(&mut self, other: SetWords<'_>, combine: impl Fn(u64, u64) -> u64) {
-        for index in 0..self.count {
-            let word = combine(self.words().word(index), other.word(index));
-            self.put(index, word);
+        let size = count.checked_mul(size_of::<FeatureNumber>());
+        if size.is_none_or(|size| isize::try_from(size).is_err()) {
+            return Err(uapi16_error::misuse());
         }
-    }
-
-    /// Fills the set with `features`, as copy_struct_to_user() fills a
-    /// struct of its caller: the words both have are copied, the words the
-    /// set has past them are cleared, and what the set has no room for is
-    /// dropped.
-    fn fill(&mut self, features: Features) {
-        for index in 0..self.count {
-            self.put(index, features.word(index));
+        // SAFETY: the pointer is not NULL and the count fits in memory, so
+        // the pointer is aligned and valid for the read of `count` features,
+        // which do not change for `'a`, as whoever made this said.
+        let numbers = unsafe { slice::from_raw_parts(first, count) };
+        if numbers.iter().any(|&feature| uapi16_feature_t::is_none(feature)) {
+            return Err(uapi16_error::misuse());
         }
+        Ok(numbers)
     }
 }
 
@@ -3034,10 +2872,30 @@ impl uapi16_manifest_options {
     }
 
     /// What uapi16_manifest_options_set_features() does, for the features
-    /// of its set.
+    /// of its list.
     fn set_features(&mut self, features: Features) -> Result<(), uapi16_error> {
         self.process.check()?;
         self.options.features(features);
+        Ok(())
+    }
+
+    /// What uapi16_manifest_options_add_feature() does with the feature
+    /// with the number `feature`.
+    fn add_feature(&mut self, feature: FeatureNumber) -> Result<(), uapi16_error> {
+        let feature = uapi16_feature_t::taken(feature)?;
+        self.process.check()?;
+        self.options.features(self.options.features | feature);
+        Ok(())
+    }
+
+    /// What uapi16_manifest_options_remove_feature() does with the feature
+    /// with the number `feature`. One that this library doesn't have is
+    /// off anyway.
+    fn remove_feature(&mut self, feature: FeatureNumber) -> Result<(), uapi16_error> {
+        let feature = uapi16_feature_t::dropped(feature)?;
+        self.process.check()?;
+        let kept = self.options.features.without(feature.unwrap_or(Features::NONE));
+        self.options.features(kept);
         Ok(())
     }
 
@@ -3329,10 +3187,11 @@ impl uapi16_manifest_writer {
     /// walk or wrote its signed part takes none. A `top` that no walk can
     /// start at, such as one that is not a directory, fails before the
     /// walk, and the writer comes back as it was. A walk that fails ends
-    /// the writer.
+    /// the writer. A flag of a later library comes after a descriptor that
+    /// is none, which no library takes.
     fn add_tree(&mut self, top: Descriptor<'_>, flags: uapi16_add_flags_t) -> Result<(), uapi16_error> {
-        let flags = AddFlags::of_bits(flags)?;
         let top = top.borrow()?;
+        let flags = AddFlags::of_bits(flags)?;
         self.process.check()?;
         let writer = match self.writer.take()? {
             WriterStage::Adding(writer) => writer,
@@ -3474,9 +3333,6 @@ impl uapi16_error {
     /// The errno of a getter of what its object does not have: a field of
     /// a file object, and the record of an error that is about none.
     const NO_DATA: c_int = libc::ENODATA;
-    /// The errno of a set of features that is larger than a set can be, or
-    /// that has features in words this library does not have.
-    const TOO_LARGE: c_int = libc::E2BIG;
 }
 
 impl uapi16_error {
@@ -3510,22 +3366,24 @@ impl uapi16_error {
     }
 
     /// The error of a call with an object, a string or a `ret_` argument that
-    /// is NULL, or with a flag, a bit or a number nothing knows.
+    /// is NULL, or with a flag, a bit or a number that is never valid there.
     fn misuse() -> uapi16_error {
         uapi16_error::refused(
             libc::EINVAL,
-            c"the call is not valid: an object, a string or a place for a result is NULL, or a flag, a bit, a number or a size is none this library takes",
+            c"the call is not valid: an object, a string or a place for a result is NULL, or a flag, a bit, a number or a size is none the call takes",
         )
     }
 
-    /// The error of a call with a set of features that is larger than a
-    /// set can be, or that has features in words this library does not
-    /// have. Such a call takes no `reterr_error`, so only its errno gets to a
-    /// caller.
-    fn too_large() -> uapi16_error {
+    /// The error of a call with a value that this library doesn't know and
+    /// a later one may: a feature, an order, a state of validity, a flag or
+    /// a bit of flags that a later header names. A call is checked for it
+    /// after what fails with EINVAL and EBADF, so it fails with it only
+    /// where everything else the call is given is valid, and before its
+    /// process.
+    fn unknown() -> uapi16_error {
         uapi16_error::refused(
-            uapi16_error::TOO_LARGE,
-            c"a set of features is larger than this library takes, and has more than zeros past that",
+            libc::EOPNOTSUPP,
+            c"the call has a feature, an order, a validity state, a flag or a bit that this library does not know, and a later one may",
         )
     }
 
@@ -3781,9 +3639,10 @@ struct uapi16_file_object {
     /// `gptDiskUuid`, which only the root says. A writer refuses any other
     /// object that has it, and a manifest writer the root as well.
     gpt_disk_uuid: Option<Uuid>,
-    /// `features` and `order`, which only the root says. The root records
-    /// the default features where it lists none. A writer refuses any other
-    /// object that has either.
+    /// `features` and `order`, which only the root says. A root that lists
+    /// no features records the default ones, and any other object none, so
+    /// neither lists exactly those. A writer refuses any other object that
+    /// has either.
     features: Option<Features>,
     order: Option<Order>,
     texts: Texts,
@@ -3881,16 +3740,18 @@ impl uapi16_file_object {
     }
 
     /// The object of this process for the root file object `root`, such as
-    /// one that a reader read, with all it says.
+    /// one that a reader read, with all it says. A root that records the
+    /// default features lists none, as a writer writes it.
     fn of_root(root: &RootObject) -> uapi16_file_object {
         let mut object = FileObject::new(Name::ROOT.to_owned());
         object.set_inode_type(InodeType::Directory);
         *object.inode_mut() = root.inode().clone();
         object.set_validity(root.validity());
+        let features = root.features();
         uapi16_file_object {
             file_system: root.file_system().clone(),
             gpt_disk_uuid: root.gpt_disk_uuid(),
-            features: Some(root.features()),
+            features: (features != Features::DEFAULT).then_some(features),
             order: root.order(),
             ..uapi16_file_object::of_file(object)
         }
@@ -4188,8 +4049,21 @@ impl uapi16_file_object {
         Ok(())
     }
 
-    /// What uapi16_file_object_set_inode_flags() does.
+    /// What uapi16_file_object_set_inode_flags() does. A bit of `stated`
+    /// past the int that FS_IOC_GETFLAGS gives is no flag of any library,
+    /// and fails as one that is never valid. Any other bit that is none of
+    /// the flags a manifest has fails as a flag a later library can have a
+    /// field for. So no flag is dropped without a word.
     fn set_inode_flags(&mut self, flags: uapi16_flags_t) -> Result<(), uapi16_error> {
+        if flags.stated > u64::from(u32::MAX) {
+            return Err(uapi16_error::misuse());
+        }
+        let known = uapi16_file_object::INODE_FLAGS
+            .into_iter()
+            .fold(0, |known, (flag, _, _)| known | u64::from(flag.bits()));
+        if flags.stated & !known != 0 {
+            return Err(uapi16_error::unknown());
+        }
         let inode = self.inode_mut()?;
         for (flag, _, put) in uapi16_file_object::INODE_FLAGS {
             let flag = u64::from(flag.bits());
@@ -4213,8 +4087,28 @@ impl uapi16_file_object {
         Ok(flags)
     }
 
-    /// What uapi16_file_object_set_dos_attributes() does.
+    /// What uapi16_file_object_set_dos_attributes() does. A bit of `stated`
+    /// that the call never takes fails as one that is never valid: the
+    /// read-only attribute, which has a setter of its own, the bits that
+    /// say what kind of entry a directory entry of FAT is, and those past
+    /// its byte of attributes. Any other bit that is none of the attributes
+    /// with a field fails as one a later library can have a field for. So
+    /// no attribute is dropped without a word.
     fn set_dos_attributes(&mut self, attributes: uapi16_flags_t) -> Result<(), uapi16_error> {
+        // ATTR_VOLUME and ATTR_DIR, include/uapi/linux/msdos_fs.h: the
+        // entry is the label of the volume, or a directory.
+        const VOLUME: u64 = 0x08;
+        const DIRECTORY: u64 = 0x10;
+        let never = u64::from(DosAttributes::READ_ONLY) | VOLUME | DIRECTORY | !0xff;
+        if attributes.stated & never != 0 {
+            return Err(uapi16_error::misuse());
+        }
+        let known = uapi16_file_object::DOS_ATTRIBUTES
+            .into_iter()
+            .fold(0, |known, (attribute, _, _)| known | u64::from(attribute));
+        if attributes.stated & !known != 0 {
+            return Err(uapi16_error::unknown());
+        }
         let object = self.file_mut()?;
         for (attribute, _, put) in uapi16_file_object::DOS_ATTRIBUTES {
             let attribute = u64::from(attribute);
@@ -4511,13 +4405,18 @@ impl uapi16_file_object {
 
     /// What uapi16_file_object_set_gpt_named_flags() does. A bit of
     /// `stated` that is no flag with a field of its own fails, so a flag
-    /// that is not one of them is never dropped without a word.
+    /// that is not one of them is never dropped without a word: the flag
+    /// readOnly as a bit the call never takes, since it has a setter of
+    /// its own, and any other as one a later library can have a field for.
     fn set_gpt_named_flags(&mut self, flags: uapi16_flags_t) -> Result<(), uapi16_error> {
+        if flags.stated & uapi16_gpt_flag_t::UAPI16_GPT_FLAG_READ_ONLY as u64 != 0 {
+            return Err(uapi16_error::misuse());
+        }
         let named = uapi16_file_object::GPT_FLAGS
             .into_iter()
             .fold(0, |named, (flag, _, _)| named | flag as u64);
         if flags.stated & !named != 0 {
-            return Err(uapi16_error::misuse());
+            return Err(uapi16_error::unknown());
         }
         self.change_gpt(|gpt| {
             for (flag, _, put) in uapi16_file_object::GPT_FLAGS {
@@ -4558,24 +4457,47 @@ impl uapi16_file_object {
         Ok(*uuid.as_bytes())
     }
 
+    /// The features of an object that lists none: the default ones on the
+    /// root, as a manifest that lists none records them, and none on any
+    /// other object, which has features only where a setter gave it some.
+    fn unlisted_features(&self) -> Features {
+        if self.is_root() {
+            Features::DEFAULT
+        } else {
+            Features::NONE
+        }
+    }
+
+    /// The features the object records, as uapi16_file_object_has_feature()
+    /// answers for them: those it lists, or those of an object that lists
+    /// none.
+    fn recorded_features(&self) -> Features {
+        self.features.unwrap_or_else(|| self.unlisted_features())
+    }
+
     /// What uapi16_file_object_set_features() does with the features of its
-    /// set, or with None for NULL.
-    fn set_features(&mut self, features: Option<Features>) -> Result<(), uapi16_error> {
+    /// list. Those of an object that lists none take the list away, as every
+    /// setter takes its field away with what the object has without it.
+    fn set_features(&mut self, features: Features) -> Result<(), uapi16_error> {
         self.process.check()?;
-        self.features = features;
+        self.features = (features != self.unlisted_features()).then_some(features);
         Ok(())
     }
 
-    /// What uapi16_file_object_features() stores: the features the root
-    /// lists, or the default ones where it lists none. Any other object has
-    /// none unless a setter gave it some.
-    fn features(&self) -> Result<Features, uapi16_error> {
-        self.process.check()?;
-        match self.features {
-            Some(features) => Ok(features),
-            None if self.is_root() => Ok(Features::DEFAULT),
-            None => Err(uapi16_error::absent()),
-        }
+    /// What uapi16_file_object_add_feature() does with the feature with the
+    /// number `feature`.
+    fn add_feature(&mut self, feature: FeatureNumber) -> Result<(), uapi16_error> {
+        let feature = uapi16_feature_t::taken(feature)?;
+        self.set_features(self.recorded_features() | feature)
+    }
+
+    /// What uapi16_file_object_remove_feature() does with the feature with
+    /// the number `feature`. One that this library doesn't have is off
+    /// anyway.
+    fn remove_feature(&mut self, feature: FeatureNumber) -> Result<(), uapi16_error> {
+        let feature = uapi16_feature_t::dropped(feature)?;
+        let kept = self.recorded_features().without(feature.unwrap_or(Features::NONE));
+        self.set_features(kept)
     }
 
     /// What uapi16_file_object_set_order() does.
@@ -4613,12 +4535,12 @@ impl uapi16_file_object {
         self.change_validity(|window| window.set_state(state))
     }
 
-    /// What uapi16_file_object_stated_features() stores: the features of
-    /// the fields of a file object, which it keeps as a set, and of those
-    /// only the root has. A root file object knows the features of the
-    /// second. It gets them without what is in them, and gets no inode
-    /// attributes, which the file object counts itself: a field that is
-    /// there states its feature, whatever it holds. So the getter copies
+    /// What uapi16_file_object_has_stated_feature() answers for: the
+    /// features of the fields of a file object, which it keeps as a set,
+    /// and of those only the root has. A root file object knows the features
+    /// of the second. It gets them without what is in them, and gets no
+    /// inode attributes, which the file object counts itself: a field that
+    /// is there states its feature, whatever it holds. So the call copies
     /// neither the extended attributes nor the label of an object, however
     /// large they are. An object without any field that only the root has
     /// states no feature of one, and no root is asked: that is every file
@@ -5499,25 +5421,72 @@ unsafe extern "C" fn uapi16_manifest_options_new(ret_options: *mut *mut uapi16_m
     unsafe { uapi16_manifest_options::returned(made, ret_options, ErrorPlace::NONE) }
 }
 
-/// Sets the features to record to those of the set `features`, and no others.
-/// The features of partitions are taken here, and refused when a manifest
-/// writer is made.
+/// Sets the features to record to the `n_features` at `features`, and no
+/// others. NULL or a count of 0 is none: the manifest records no features
+/// then. A feature that comes twice is recorded once. UAPI16_FEATURE_NONE and
+/// a number above INT_MAX are no feature at all, and fail with -EINVAL,
+/// wherever they are in the list. If the list has neither, a feature that
+/// this library doesn't have fails with -EOPNOTSUPP, as one of a later
+/// library. A call that fails changes nothing. The entry it refused is the
+/// first one that is UAPI16_FEATURE_NONE or above INT_MAX for -EINVAL, and
+/// for -EOPNOTSUPP the first one that uapi16_feature_name() returns NULL
+/// for. The features of partitions are taken here, and refused when a
+/// manifest writer is made.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_options_set_features(
     options: *mut uapi16_manifest_options,
-    features: *const uapi16_features_t,
+    features: *const FeatureNumber,
+    n_features: usize,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `features` is NULL or a set that does
-    // not change during the call.
-    let features = unsafe { SetWords::new(features) }.and_then(SetWords::features);
+    // SAFETY: by the rules of the caller `features` is NULL, or aligned and
+    // valid for the read of `n_features` features, which do not change
+    // during the call.
+    let features = unsafe { FeatureList::new(features, n_features) };
     // SAFETY: by the rules of the caller `options` is NULL or options that
     // nothing else uses during the call.
     let options = unsafe { options.as_mut() };
     let set = options
         .ok_or_else(uapi16_error::misuse)
-        .and_then(|options| options.set_features(features?));
+        .and_then(|options| options.set_features(features.features()?));
     ErrorPlace::NONE.returned(set)
+}
+
+/// Adds the feature `feature` to the features to record, the default ones
+/// of new options or those of uapi16_manifest_options_set_features(). It
+/// fails for a number that is no feature as that call does.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_manifest_options_add_feature(
+    options: *mut uapi16_manifest_options,
+    feature: FeatureNumber,
+) -> c_int {
+    // SAFETY: by the rules of the caller `options` is NULL or options that
+    // nothing else uses during the call.
+    let options = unsafe { options.as_mut() };
+    let added = options
+        .ok_or_else(uapi16_error::misuse)
+        .and_then(|options| options.add_feature(feature));
+    ErrorPlace::NONE.returned(added)
+}
+
+/// Takes the feature `feature` out of the features to record. A feature
+/// that this library doesn't have is not recorded anyway, and changes
+/// nothing. UAPI16_FEATURE_NONE and a number above INT_MAX fail with
+/// -EINVAL.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_manifest_options_remove_feature(
+    options: *mut uapi16_manifest_options,
+    feature: FeatureNumber,
+) -> c_int {
+    // SAFETY: by the rules of the caller `options` is NULL or options that
+    // nothing else uses during the call.
+    let options = unsafe { options.as_mut() };
+    let removed = options
+        .ok_or_else(uapi16_error::misuse)
+        .and_then(|options| options.remove_feature(feature));
+    ErrorPlace::NONE.returned(removed)
 }
 
 /// Sets whether the new file of uapi16_manifest_writer_create_at() is
@@ -5724,7 +5693,9 @@ unsafe extern "C" fn uapi16_manifest_writer_add_object(
 }
 
 /// Walks the directory `top_fd` and everything below it as the root, and
-/// adds what it finds. `flags` is a set of uapi16_add_flag_t.
+/// adds what it finds. `flags` is a set of uapi16_add_flag_t, and a bit that
+/// is no flag of this library fails with -EOPNOTSUPP, as a flag of a later
+/// one, after a `top_fd` that is negative fails with -EBADF.
 /// uapi16_manifest_writer_add_object() may come before and after, and a
 /// writer takes one walk: a second one fails with -EINVAL, as does one after
 /// uapi16_manifest_writer_end_signed_part(). The writer reads `top_fd` during
@@ -6046,28 +6017,21 @@ unsafe extern "C" fn uapi16_manifest_report_fields_omitted(
     unsafe { uapi16_manifest_report::read(report, ret_fields_omitted, |report| Ok(report.report.fields_omitted())) }
 }
 
-/// Stores in `ret_features_dropped` the features that were asked for and that
-/// UAPI16_ADD_AVAILABLE_FEATURES dropped from the manifest, as a file system
-/// of the walk can't provide them. The manifest does not declare them, and no
-/// file object has their fields. None without the flag.
+/// Whether the feature `feature` was asked for and
+/// UAPI16_ADD_AVAILABLE_FEATURES dropped it from the manifest, as a file
+/// system of the walk can't provide it. The manifest does not declare it then,
+/// and no file object has its fields. false without the flag, for a feature
+/// this library doesn't have, for UAPI16_FEATURE_NONE and for NULL.
 #[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_manifest_report_features_dropped(
+unsafe extern "C" fn uapi16_manifest_report_feature_dropped(
     report: *const uapi16_manifest_report,
-    ret_features_dropped: *mut uapi16_features_t,
-) -> c_int {
+    feature: FeatureNumber,
+) -> bool {
     // SAFETY: by the rules of the caller `report` is NULL or a report that was
     // not freed.
     let report = unsafe { report.as_ref() };
-    // SAFETY: by the rules of the caller `ret_features_dropped` is NULL or a
-    // set that nothing else uses during the call.
-    let ret_features_dropped = unsafe { SetWordsMut::new(ret_features_dropped) };
-    let stored = report.ok_or_else(uapi16_error::misuse).and_then(|report| {
-        let mut ret_features_dropped = ret_features_dropped?;
-        ret_features_dropped.fill(report.report.features_dropped());
-        Ok(())
-    });
-    ErrorPlace::NONE.returned(stored)
+    let feature = uapi16_feature_t::rust_of(feature);
+    matches!((report, feature), (Some(report), Some(feature)) if report.report.features_dropped().contains(feature))
 }
 
 /// Frees a report. NULL is fine. Returns NULL.
@@ -6439,7 +6403,7 @@ unsafe extern "C" fn uapi16_reader_free(reader: *mut uapi16_reader) -> *mut uapi
 /// Starts a manifest on the descriptor `fd` with the root `root`, and stores
 /// the writer in `ret_writer`. `root` is an object with the empty name, and
 /// says what the manifest records and the order it lists its file objects
-/// in, see uapi16_file_object_features() and uapi16_file_object_order(). A
+/// in, see uapi16_file_object_has_feature() and uapi16_file_object_order(). A
 /// root whose order is UAPI16_ORDER_NONE makes a manifest that declares no
 /// order. NULL is a new root, see uapi16_file_object_new(), which says
 /// nothing else: the manifest records the default features and declares the
@@ -7254,8 +7218,9 @@ unsafe extern "C" fn uapi16_file_object_user_xattr(
 
 /// Sets whether the file is read-only: UAPI16_READ_ONLY_YES or
 /// UAPI16_READ_ONLY_NO. UAPI16_READ_ONLY_UNSTATED takes the field away. Any
-/// other number fails with -EINVAL. The field stands for the read-only
-/// attribute of DOS too.
+/// other number fails with -EINVAL, and not with -EOPNOTSUPP: readOnly is
+/// true or false, so no later library has another state for it. The field
+/// stands for the read-only attribute of DOS too.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_read_only(
@@ -7291,8 +7256,12 @@ unsafe extern "C" fn uapi16_file_object_read_only(
 /// `stated` of `flags` are the flags the object says something about, and
 /// those in `set` the ones of them that are set. A manifest has
 /// FS_APPEND_FL, FS_IMMUTABLE_FL, FS_NOATIME_FL, FS_NOCOW_FL and
-/// FS_NODUMP_FL. Other bits are not read. A flag that is not in `stated` is
-/// taken away from the object.
+/// FS_NODUMP_FL. A bit of `stated` from bit 32 on fails with -EINVAL, since
+/// FS_IOC_GETFLAGS gives an int. Any other bit of `stated` fails with
+/// -EOPNOTSUPP, as a flag that a later library can have a field for, so
+/// `stated` holds only the flags the caller means to state. The bits of
+/// `set` that are not in `stated` are not read. A flag that is not in
+/// `stated` is taken away from the object.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_inode_flags(
@@ -7322,9 +7291,15 @@ unsafe extern "C" fn uapi16_file_object_inode_flags(
 /// Sets the DOS attributes hidden, system and archive, as the bits a
 /// directory entry of FAT has: 0x02, 0x04 and 0x20. Those in `stated` of
 /// `attributes` are the attributes the object says something about, and
-/// those in `set` the ones of them that are set. Other bits are not read.
-/// An attribute that is not in `stated` is taken away from the object. The
-/// read-only attribute is uapi16_file_object_set_read_only().
+/// those in `set` the ones of them that are set. A bit of `stated` that is
+/// never valid fails with -EINVAL: the read-only attribute, 0x01, which is
+/// uapi16_file_object_set_read_only(), 0x08 and 0x10, which say that an
+/// entry is the label of the volume or a directory and are no attributes,
+/// and a bit from 0x100 on, past the byte of attributes of an entry. Any
+/// other bit of `stated` fails with -EOPNOTSUPP, as an attribute that a
+/// later library can have a field for. The bits of `set` that are not in
+/// `stated` are not read. An attribute that is not in `stated` is taken
+/// away from the object.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_dos_attributes(
@@ -7404,7 +7379,8 @@ unsafe extern "C" fn uapi16_file_object_symlink_target(
 /// then. A caller starts with a cursor of 0. The cursor is no number of a
 /// source: uapi16_source_t.index has that. Sources of other kinds are
 /// passed over without a word, and a bit of `accept` that is no
-/// uapi16_accept_flag_t fails with -EINVAL.
+/// uapi16_accept_flag_t of this library fails with -EOPNOTSUPP, as one a
+/// later library can have.
 ///
 /// `size` is sizeof(*ret_source) as the caller has it, as clone3() and
 /// openat2() take the size of their struct, so the struct needs no
@@ -7436,8 +7412,11 @@ unsafe extern "C" fn uapi16_file_object_next_source(
     // the write of `size` bytes, which nothing else reads or writes during
     // the call: not even through `cursor`, which is none of them.
     let place = unsafe { SourcePlace::new(ret_source, size) };
-    let found = match (object, cursor, place, Accept::from_bits(accept)) {
-        (Some(object), Some(cursor), Ok(place), Some(accept)) => object.next_source(accept, cursor, place),
+    let found = match (object, cursor, place) {
+        (Some(object), Some(cursor), Ok(place)) => match Accept::from_bits(accept) {
+            Some(accept) => object.next_source(accept, cursor, place),
+            None => Err(uapi16_error::unknown()),
+        },
         _ => Err(uapi16_error::misuse()),
     };
     match found {
@@ -7845,10 +7824,11 @@ unsafe extern "C" fn uapi16_file_object_gpt_flags(
 /// UAPI16_GPT_FLAG_NO_AUTO and UAPI16_GPT_FLAG_GROW_FILE_SYSTEM: those in
 /// `stated` of `flags` are the fields the object has, and those in `set`
 /// the ones that are true. A flag that is not in `stated` is taken away.
-/// Any other bit of `stated` fails with -EINVAL, UAPI16_GPT_FLAG_READ_ONLY
-/// as well: readOnly is uapi16_file_object_set_read_only(). The bits of
-/// `set` that are not in `stated` are not read, so `set` can be the whole
-/// attribute field, as gptFlags has it. A flag in `stated` counts as
+/// UAPI16_GPT_FLAG_READ_ONLY in `stated` fails with -EINVAL: readOnly is
+/// uapi16_file_object_set_read_only(). Any other bit of `stated` fails with
+/// -EOPNOTSUPP, as a flag that a later library can have a field for. The
+/// bits of `set` that are not in `stated` are not read, so `set` can be the
+/// whole attribute field, as gptFlags has it. A flag in `stated` counts as
 /// stated, also one that a reader filled in and that the caller hands back
 /// as it got it, so `stated` holds only the flags the caller means to
 /// state. Only a regular file has them.
@@ -7916,61 +7896,91 @@ unsafe extern "C" fn uapi16_file_object_gpt_disk_uuid(
     }
 }
 
-/// Sets features, what the manifest records, to the features of the set
-/// `features`, and no others. NULL takes them away: a manifest that lists
-/// none records the default features. Only the root has them. A writer of
-/// records writes what they are, and a manifest writer takes a root with
-/// the features of its options or the default ones, see
+/// Sets features, what the manifest records, to the `n_features` at
+/// `features`, and no others. NULL or a count of 0 is none: the manifest
+/// records no features then. It fails for a number that is no feature as
+/// uapi16_manifest_options_set_features() does, for the same entry, and
+/// changes nothing then. Only the root has features: the setters take them
+/// on any object, and a writer refuses any object other than the root that
+/// has them. A new root records the default features, as a root that lists
+/// none does. So the default features take the list away from the root,
+/// and no features take it away from any other object. A writer of records
+/// writes what they are, and a manifest writer takes a root with the
+/// features of its options or the default ones, see
 /// uapi16_manifest_writer_add_object().
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_features(
     object: *mut uapi16_file_object,
-    features: *const uapi16_features_t,
+    features: *const FeatureNumber,
+    n_features: usize,
 ) -> c_int {
-    let features = if features.is_null() {
-        Ok(None)
-    } else {
-        // SAFETY: by the rules of the caller `features` is a set that does
-        // not change during the call.
-        unsafe { SetWords::new(features) }
-            .and_then(SetWords::features)
-            .map(Some)
-    };
+    // SAFETY: by the rules of the caller `features` is NULL, or aligned and
+    // valid for the read of `n_features` features, which do not change
+    // during the call.
+    let features = unsafe { FeatureList::new(features, n_features) };
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.set_features(features?)) }
+    unsafe { uapi16_file_object::change(object, |object| object.set_features(features.features()?)) }
 }
 
-/// Stores the features the manifest records in `ret_features`: those the
-/// root lists, or the default ones where it lists none. Any other object
-/// fails with -ENODATA, unless uapi16_file_object_set_features() gave it
-/// some.
+/// Adds the feature `feature` to features, what the manifest records: to
+/// the default ones of a root that lists none, and to none for any other
+/// object. It fails for a number that is no feature as
+/// uapi16_manifest_options_add_feature() does. Only the root has features:
+/// the setters take them on any object, and a writer refuses any object
+/// other than the root that has them.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_file_object_features(
-    object: *const uapi16_file_object,
-    ret_features: *mut uapi16_features_t,
+unsafe extern "C" fn uapi16_file_object_add_feature(object: *mut uapi16_file_object, feature: FeatureNumber) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.add_feature(feature)) }
+}
+
+/// Takes the feature `feature` out of features, what the manifest records:
+/// out of the default ones of a root that lists none, as
+/// uapi16_file_object_add_feature() adds to them. A feature that this
+/// library doesn't have is not recorded anyway, and changes nothing.
+/// UAPI16_FEATURE_NONE and a number above INT_MAX fail with -EINVAL. Only
+/// the root has features: the setters take them on any object, and a
+/// writer refuses any object other than the root that has them.
+#[no_mangle]
+#[must_use]
+unsafe extern "C" fn uapi16_file_object_remove_feature(
+    object: *mut uapi16_file_object,
+    feature: FeatureNumber,
 ) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.remove_feature(feature)) }
+}
+
+/// Whether the manifest records the feature `feature`: whether the root
+/// lists it, or where it lists none, whether it is one of the default
+/// features, see uapi16_feature_is_default(). Any other object records a
+/// feature only where uapi16_file_object_set_features() or
+/// uapi16_file_object_add_feature() gave it one. So a file object that
+/// uapi16_reader_next() reads has none: ask the root of its reader, see
+/// uapi16_reader_root(). false for a feature this library doesn't have, for
+/// UAPI16_FEATURE_NONE and for NULL. It can't fail, so it answers for an
+/// object of the parent in the child of a fork() as well.
+#[no_mangle]
+unsafe extern "C" fn uapi16_file_object_has_feature(object: *const uapi16_file_object, feature: FeatureNumber) -> bool {
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing changes during the call.
     let object = unsafe { object.as_ref() };
-    // SAFETY: by the rules of the caller `ret_features` is NULL or a set that
-    // nothing else uses during the call.
-    let ret_features = unsafe { SetWordsMut::new(ret_features) };
-    let stored = object.ok_or_else(uapi16_error::misuse).and_then(|object| {
-        let mut ret_features = ret_features?;
-        ret_features.fill(object.features()?);
-        Ok(())
-    });
-    ErrorPlace::NONE.returned(stored)
+    let feature = uapi16_feature_t::rust_of(feature);
+    matches!((object, feature), (Some(object), Some(feature)) if object.recorded_features().contains(feature))
 }
 
 /// Sets order, the order the manifest lists its file objects in, to `order`.
 /// UAPI16_ORDER_CODEPOINT is the only one, and UAPI16_ORDER_NONE takes it
 /// away, for a manifest whose file objects come in the order of its writer.
-/// Any other number fails with -EINVAL. Only the root has one, and a new root
-/// declares the code point order, see uapi16_file_object_new().
+/// Any other number fails with -EOPNOTSUPP, as an order of a later library.
+/// Only the root has one: the setter takes it on any object, and a writer
+/// refuses any object other than the root that has one. A new root declares
+/// the code point order, see uapi16_file_object_new().
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_order(object: *mut uapi16_file_object, order: OrderNumber) -> c_int {
@@ -7994,49 +8004,48 @@ unsafe extern "C" fn uapi16_file_object_order(object: *const uapi16_file_object,
     }
 }
 
-/// Stores the features whose fields the object has in `ret_stated_features`.
-/// A manifest records every such feature, or the object is not one of its
-/// file objects. What a reader filled in does not count.
+/// Whether the object has the fields of the feature `feature`. A manifest
+/// records every such feature, or the object is not one of its file objects.
+/// What a reader filled in does not count. false for a feature this library
+/// doesn't have, for UAPI16_FEATURE_NONE and for NULL. It can't fail, so it
+/// answers for an object of the parent in the child of a fork() as well.
 #[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_file_object_stated_features(
+unsafe extern "C" fn uapi16_file_object_has_stated_feature(
     object: *const uapi16_file_object,
-    ret_stated_features: *mut uapi16_features_t,
-) -> c_int {
+    feature: FeatureNumber,
+) -> bool {
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing changes during the call.
     let object = unsafe { object.as_ref() };
-    // SAFETY: by the rules of the caller `ret_stated_features` is NULL or a
-    // set that nothing else uses during the call.
-    let ret_stated_features = unsafe { SetWordsMut::new(ret_stated_features) };
-    let stored = object.ok_or_else(uapi16_error::misuse).and_then(|object| {
-        let mut ret_stated_features = ret_stated_features?;
-        object.process.check()?;
-        ret_stated_features.fill(object.stated_features());
-        Ok(())
-    });
-    ErrorPlace::NONE.returned(stored)
+    let feature = uapi16_feature_t::rust_of(feature);
+    matches!((object, feature), (Some(object), Some(feature)) if object.stated_features().contains(feature))
 }
 
-/// Takes away the fields of every feature that is not in the set `features`.
-/// So a caller sets all it knows of a file and keeps what its manifest
-/// records. The name, the type and what belongs to no feature stay. The target
-/// of a symbolic link goes without UAPI16_FEATURE_SYMLINK. The contents
-/// objects of a regular file belong to no feature, and stay. An object whose
-/// data starts at an offset in a file reaches to the end of it once its size
-/// goes, and a hash that stays no longer fits.
+/// Takes away the fields of every feature that is not among the `n_features`
+/// at `features`. So a caller sets all it knows of a file and keeps what its
+/// manifest records. NULL or a count of 0 keeps none. The list can have a
+/// feature that this library doesn't have: the object has no fields of it,
+/// so keeping it changes nothing, as uapi16_file_object_remove_feature()
+/// takes one away. UAPI16_FEATURE_NONE and a number above INT_MAX fail with
+/// -EINVAL, wherever they are in the list, and the call changes nothing
+/// then. The name, the type and what belongs to no feature stay. The target of a symbolic link goes without UAPI16_FEATURE_SYMLINK.
+/// The contents objects of a regular file belong to no feature, and stay. An
+/// object whose data starts at an offset in a file reaches to the end of it
+/// once its size goes, and a hash that stays no longer fits.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_retain_features(
     object: *mut uapi16_file_object,
-    features: *const uapi16_features_t,
+    features: *const FeatureNumber,
+    n_features: usize,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `features` is NULL or a set that does
-    // not change during the call.
-    let features = unsafe { SetWords::new(features) }.and_then(SetWords::features);
+    // SAFETY: by the rules of the caller `features` is NULL, or aligned and
+    // valid for the read of `n_features` features, which do not change
+    // during the call.
+    let features = unsafe { FeatureList::new(features, n_features) };
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.retain_features(features?)) }
+    unsafe { uapi16_file_object::change(object, |object| object.retain_features(features.known_features()?)) }
 }
 
 /// Sets validSinceUSec, the time from which the file may be used, in
@@ -8115,7 +8124,8 @@ unsafe extern "C" fn uapi16_file_object_valid_until_usec(
 }
 
 /// Sets validity: UAPI16_VALIDITY_REVOKED, or UAPI16_VALIDITY_GOOD, which
-/// takes it away. Any other number fails with -EINVAL.
+/// takes it away. Any other number fails with -EOPNOTSUPP, as a state of a
+/// later library.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_file_object_set_validity(
@@ -8731,93 +8741,6 @@ unsafe extern "C" fn uapi16_name_compare(name: *const c_char, other: *const c_ch
     uapi16_name_order_t::of(NamePair::new(&name, &other).ordering()) as c_int
 }
 
-/// Adds the feature `feature` to the set `features`.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_features_add(features: *mut uapi16_features_t, feature: FeatureNumber) -> c_int {
-    // SAFETY: by the rules of the caller `features` is NULL or a set that
-    // nothing else uses during the call.
-    let set = unsafe { SetWordsMut::new(features) };
-    ErrorPlace::NONE.returned(set.and_then(|mut set| set.change(feature, true)))
-}
-
-/// Takes the feature `feature` out of the set `features`.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_features_remove(features: *mut uapi16_features_t, feature: FeatureNumber) -> c_int {
-    // SAFETY: by the rules of the caller `features` is NULL or a set that
-    // nothing else uses during the call.
-    let set = unsafe { SetWordsMut::new(features) };
-    ErrorPlace::NONE.returned(set.and_then(|mut set| set.change(feature, false)))
-}
-
-/// Whether the feature `feature` is in the set `features`. false for NULL.
-#[no_mangle]
-unsafe extern "C" fn uapi16_features_has(features: *const uapi16_features_t, feature: FeatureNumber) -> bool {
-    // SAFETY: by the rules of the caller `features` is NULL or a set that does
-    // not change during the call.
-    let set = unsafe { SetWords::new(features) };
-    set.is_ok_and(|set| set.has(feature))
-}
-
-/// The lowest feature of the set `features` above `after`. UAPI16_FEATURE_NONE
-/// as `after` gives the first one, and UAPI16_FEATURE_NONE comes back after
-/// the last one, and for NULL.
-#[no_mangle]
-unsafe extern "C" fn uapi16_features_next(features: *const uapi16_features_t, after: FeatureNumber) -> FeatureNumber {
-    // SAFETY: by the rules of the caller `features` is NULL or a set that does
-    // not change during the call.
-    let set = unsafe { SetWords::new(features) };
-    set.map_or(uapi16_feature_t::UAPI16_FEATURE_NONE as FeatureNumber, |set| {
-        set.next(after)
-    })
-}
-
-/// Adds the features of the set `other` to the set `features`.
-#[no_mangle]
-unsafe extern "C" fn uapi16_features_union(features: *mut uapi16_features_t, other: *const uapi16_features_t) {
-    // SAFETY: by the rules of the caller each of the two is NULL or a set,
-    // `features` is one that nothing else uses during the call and `other`
-    // does not change during it but through `features`, which it can be.
-    let (set, other) = unsafe { (SetWordsMut::new(features), SetWords::new(other)) };
-    if let (Ok(mut set), Ok(other)) = (set, other) {
-        set.combine(other, |own, theirs| own | theirs);
-    }
-}
-
-/// Keeps the features of the set `features` that the set `other` has as well.
-#[no_mangle]
-unsafe extern "C" fn uapi16_features_intersect(features: *mut uapi16_features_t, other: *const uapi16_features_t) {
-    // SAFETY: as in uapi16_features_union().
-    let (set, other) = unsafe { (SetWordsMut::new(features), SetWords::new(other)) };
-    if let (Ok(mut set), Ok(other)) = (set, other) {
-        set.combine(other, |own, theirs| own & theirs);
-    }
-}
-
-/// Takes the features of the set `other` out of the set `features`.
-#[no_mangle]
-unsafe extern "C" fn uapi16_features_subtract(features: *mut uapi16_features_t, other: *const uapi16_features_t) {
-    // SAFETY: as in uapi16_features_union().
-    let (set, other) = unsafe { (SetWordsMut::new(features), SetWords::new(other)) };
-    if let (Ok(mut set), Ok(other)) = (set, other) {
-        set.combine(other, |own, theirs| own & !theirs);
-    }
-}
-
-/// Whether the sets `features` and `other` have the same features. false for
-/// NULL.
-#[no_mangle]
-unsafe extern "C" fn uapi16_features_equal(
-    features: *const uapi16_features_t,
-    other: *const uapi16_features_t,
-) -> bool {
-    // SAFETY: by the rules of the caller each of the two is NULL or a set
-    // that does not change during the call.
-    let (features, other) = unsafe { (SetWords::new(features), SetWords::new(other)) };
-    matches!((features, other), (Ok(features), Ok(other)) if features.equals(other))
-}
-
 /// The name the specification has for the feature `feature`, such as
 /// "user-xattr" for UAPI16_FEATURE_USER_XATTR. NULL for a number that is not
 /// one feature of this library. The string is a constant of the library.
@@ -8827,7 +8750,11 @@ extern "C" fn uapi16_feature_name(feature: FeatureNumber) -> *const c_char {
 }
 
 /// The feature with the name `name`, as the specification spells it.
-/// UAPI16_FEATURE_NONE for a name that no feature has, and for NULL.
+/// UAPI16_FEATURE_NONE for a name that no feature of this library has, also
+/// one that only a later library has, and for NULL. So the calls that take
+/// a feature fail with -EINVAL for such a name, and not with -EOPNOTSUPP:
+/// a caller that goes by names checks for UAPI16_FEATURE_NONE itself to
+/// tell that the library is too old.
 #[no_mangle]
 unsafe extern "C" fn uapi16_feature_from_name(name: *const c_char) -> FeatureNumber {
     // SAFETY: by the rules of the caller `name` is NULL or a string that
@@ -8839,25 +8766,27 @@ unsafe extern "C" fn uapi16_feature_from_name(name: *const c_char) -> FeatureNum
     feature.unwrap_or(uapi16_feature_t::UAPI16_FEATURE_NONE) as FeatureNumber
 }
 
-/// Stores the default features in `ret_features`: those of a manifest that
-/// lists none, and those of new options.
+/// The feature that comes after `after` among those of the library that is
+/// loaded, in the order of their numbers. UAPI16_FEATURE_NONE as `after`
+/// gives the first one, and UAPI16_FEATURE_NONE comes back after the last
+/// one, and after a number that is no feature of this library. So a walk
+/// from UAPI16_FEATURE_NONE gives each feature of the library once, which
+/// can be fewer than a later header names.
 #[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_features_default(ret_features: *mut uapi16_features_t) -> c_int {
-    // SAFETY: by the rules of the caller `ret_features` is NULL or a set that
-    // nothing else uses during the call.
-    let ret_features = unsafe { SetWordsMut::new(ret_features) };
-    ErrorPlace::NONE.returned(ret_features.map(|mut ret_features| ret_features.fill(Features::DEFAULT)))
+extern "C" fn uapi16_feature_next(after: FeatureNumber) -> FeatureNumber {
+    let next = after
+        .checked_add(1)
+        .filter(|&next| uapi16_feature_t::place_of(next).is_some());
+    next.unwrap_or(uapi16_feature_t::UAPI16_FEATURE_NONE as FeatureNumber)
 }
 
-/// Stores every feature this library has in `ret_features`.
+/// Whether the feature `feature` is one of the default features: those a
+/// manifest that lists none records, and those of new options and of a new
+/// root, see uapi16_manifest_options_new(). false for a feature this library
+/// doesn't have and for UAPI16_FEATURE_NONE.
 #[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_features_known(ret_features: *mut uapi16_features_t) -> c_int {
-    // SAFETY: by the rules of the caller `ret_features` is NULL or a set that
-    // nothing else uses during the call.
-    let ret_features = unsafe { SetWordsMut::new(ret_features) };
-    ErrorPlace::NONE.returned(ret_features.map(|mut ret_features| ret_features.fill(Features::ALL)))
+extern "C" fn uapi16_feature_is_default(feature: FeatureNumber) -> bool {
+    uapi16_feature_t::rust_of(feature).is_some_and(|feature| Features::DEFAULT.contains(feature))
 }
 
 /// What kind of error this is. 0 for NULL.
@@ -9105,90 +9034,6 @@ mod tests {
         held.map(|c| c as FeatureNumber).collect()
     }
 
-    /// A set of features as a program in C has one: its size, and after it
-    /// its words. It is as long as the test makes it and no longer, so that
-    /// Miri finds a call that reads or writes past it.
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    struct CallerSet(Vec<u64>);
-
-    impl CallerSet {
-        /// How many bits a word has.
-        const BITS: usize = u64::BITS as usize;
-        /// How many words the largest set has.
-        const WORDS_MAX: usize = UAPI16_FEATURES_SIZE_MAX / size_of::<u64>() - 1;
-
-        /// A set of `words` words with the features `features`, with the
-        /// size a header with as many words gives it.
-        fn of(words: usize, features: &[FeatureNumber]) -> CallerSet {
-            let mut set = vec![0; 1 + words];
-            set[0] = (size_of::<u64>() * (1 + words)) as u64;
-            for feature in features {
-                let bit = *feature as usize - 1;
-                set[1 + bit / CallerSet::BITS] |= 1 << (bit % CallerSet::BITS);
-            }
-            CallerSet(set)
-        }
-
-        /// A set with the size `size`, which no set has, and nothing after
-        /// it: nothing of such a set is looked at but its size.
-        fn sized(size: u64) -> CallerSet {
-            CallerSet(vec![size])
-        }
-
-        /// A set with the words `words`, and the size that goes with them.
-        fn with_words(words: &[u64]) -> CallerSet {
-            let mut set = CallerSet::of(words.len(), &[]);
-            set.0[1..].copy_from_slice(words);
-            set
-        }
-
-        fn as_ptr(&self) -> *const uapi16_features_t {
-            self.0.as_ptr().cast()
-        }
-
-        fn as_mut_ptr(&mut self) -> *mut uapi16_features_t {
-            self.0.as_mut_ptr().cast()
-        }
-
-        fn size(&self) -> u64 {
-            self.0[0]
-        }
-
-        fn words(&self) -> &[u64] {
-            &self.0[1..]
-        }
-
-        /// The features of the set, lowest first, as its words have them.
-        fn features(&self) -> Vec<FeatureNumber> {
-            let mut features = Vec::new();
-            for (index, word) in self.words().iter().enumerate() {
-                let first = (index * CallerSet::BITS) as FeatureNumber + 1;
-                let mut bits = *word;
-                while bits != 0 {
-                    features.push(first + bits.trailing_zeros());
-                    bits &= bits - 1;
-                }
-            }
-            features
-        }
-
-        /// The features of the set as a walk with uapi16_features_next()
-        /// gives them.
-        fn walked(&self) -> Vec<FeatureNumber> {
-            let mut features = Vec::new();
-            // SAFETY: the set is one of a caller, as long as its size says.
-            let mut next = unsafe { uapi16_features_next(self.as_ptr(), 0) };
-            while next != 0 {
-                // A walk gives no feature twice.
-                assert!(features.len() < self.words().len() * CallerSet::BITS);
-                features.push(next);
-                // SAFETY: as above.
-                next = unsafe { uapi16_features_next(self.as_ptr(), next) };
-            }
-            features
-        }
-    }
-
     /// The flags `stated`, of which those in `set` are set.
     fn flags(stated: u64, set: u64) -> uapi16_flags_t {
         uapi16_flags_t { stated, set }
@@ -9257,21 +9102,38 @@ mod tests {
         }
     }
 
-    /// Whether the object `o` points to has the fields of the feature
-    /// `feature`: what uapi16_file_object_stated_features() stores for it
-    /// has the feature.
+    /// The features the object `o` points to records, as
+    /// uapi16_file_object_has_feature() answers for each number from
+    /// UAPI16_FEATURE_NONE to one past the last feature, lowest first.
     ///
     /// # Safety
     ///
-    /// `o` is an object of the C API that nothing changes during the call.
-    unsafe fn states(o: *const uapi16_file_object, feature: FeatureNumber) -> bool {
-        let mut stated = CallerSet::of(2, &[]);
-        // SAFETY: `o` is as the caller says, and `stated` is a set of a
-        // caller.
-        unsafe {
-            assert_eq!(uapi16_file_object_stated_features(o, stated.as_mut_ptr()), 0);
-            uapi16_features_has(stated.as_ptr(), feature)
-        }
+    /// `o` is NULL, or an object of the C API that nothing changes during
+    /// the call.
+    unsafe fn recorded(o: *const uapi16_file_object) -> Vec<FeatureNumber> {
+        let numbers = 0..=uapi16_feature_t::ALL.len() as FeatureNumber + 1;
+        numbers
+            .filter(|&feature| {
+                // SAFETY: `o` is as the caller says.
+                unsafe { uapi16_file_object_has_feature(o, feature) }
+            })
+            .collect()
+    }
+
+    /// The same for the features whose fields the object `o` points to has,
+    /// as uapi16_file_object_has_stated_feature() answers for them.
+    ///
+    /// # Safety
+    ///
+    /// As for [`recorded`].
+    unsafe fn stated(o: *const uapi16_file_object) -> Vec<FeatureNumber> {
+        let numbers = 0..=uapi16_feature_t::ALL.len() as FeatureNumber + 1;
+        numbers
+            .filter(|&feature| {
+                // SAFETY: `o` is as the caller says.
+                unsafe { uapi16_file_object_has_stated_feature(o, feature) }
+            })
+            .collect()
     }
 
     /// A copy of the bytes the getter `get` of C stores for the object `o`
@@ -9321,7 +9183,7 @@ mod tests {
     /// A new root of the C API that records `features`.
     fn root_recording(features: Features) -> uapi16_file_object {
         let mut root = object(c"");
-        root.set_features(Some(features)).unwrap();
+        root.set_features(features).unwrap();
         root
     }
 
@@ -9504,7 +9366,10 @@ mod tests {
             assert_eq!(uapi16_validity_t::of(rust), c);
             assert_eq!(uapi16_validity_t::rust_of(c as u64).ok(), Some(rust));
         }
-        assert_eq!(uapi16_validity_t::rust_of(2).unwrap_err().errno, libc::EINVAL);
+        // A state of a later library is none of this one.
+        for number in [2, u64::MAX] {
+            assert_eq!(uapi16_validity_t::rust_of(number).unwrap_err().errno, libc::EOPNOTSUPP);
+        }
         // The flags of a partition, at the bits the Discoverable Partitions
         // Specification has for them.
         for (flag, bit) in [
@@ -9640,6 +9505,12 @@ mod tests {
         assert_eq!(uapi16_error::ended().errno, libc::ESTALE);
         assert_eq!(uapi16_error::absent().errno, libc::ENODATA);
         assert_eq!(uapi16_error::misuse().errno, libc::EINVAL);
+        // A value of a later library is an argument this one does not take.
+        let unknown = uapi16_error::unknown();
+        assert_eq!(
+            (unknown.kind, unknown.errno),
+            (UAPI16_ERROR_INVALID_ARGUMENT, libc::EOPNOTSUPP)
+        );
     }
 
     /// The header lists the names of the rules: every one of
@@ -9652,24 +9523,6 @@ mod tests {
         let listed: Vec<&str> = names.split('"').skip(1).step_by(2).collect();
         let rules: Vec<&str> = Problem::ALL.iter().map(|problem| problem.as_str()).collect();
         assert_eq!(listed, rules);
-    }
-
-    /// UAPI16_FEATURES_SET() is written by hand. It has a line for each
-    /// word of a uapi16_features_t, in their order, and no other.
-    #[test]
-    fn the_macro_fills_every_word() {
-        let header = include_str!("uapi16.h");
-        let (_, set) = header.split_once("#define UAPI16_FEATURES_SET(...) \\\n").unwrap();
-        let (set, _) = set.split_once("        } }\n").unwrap();
-        let mut lines = set.lines();
-        assert_eq!(lines.next(), Some("        { sizeof(uapi16_features_t), { \\"));
-        let words: Vec<&str> = lines
-            .map(|line| line.trim_end_matches(" \\").trim_end_matches(',').trim())
-            .collect();
-        let expected: Vec<String> = (0..UAPI16_FEATURES_WORDS)
-            .map(|word| format!("UAPI16_FEATURES_OR_({}, __VA_ARGS__)", word))
-            .collect();
-        assert_eq!(words, expected);
     }
 
     /// An error says in C what it says in Rust: the names, the feature, the
@@ -9765,498 +9618,6 @@ mod tests {
         }
     }
 
-    /// The size of a set: one above the largest size is too large, one
-    /// below the first size or that is no multiple of 8 is none. Nothing of
-    /// a set with such a size is read but the size, and nothing of it is
-    /// written. The calls without a result take it for a set without
-    /// features and change nothing. No set is none either.
-    #[test]
-    fn sizes_of_sets() {
-        const FIRST: u64 = UAPI16_FEATURES_SIZE_VER0 as u64;
-        const MAX: u64 = UAPI16_FEATURES_SIZE_MAX as u64;
-        const WORD: u64 = SetWords::WORD_SIZE;
-        let words = |size: u64| SetWords::count_of(size).map_err(|e| e.errno);
-        assert_eq!(UAPI16_FEATURES_SIZE_VER0, 24);
-        for (size, expected) in [
-            (FIRST, 2),
-            (FIRST + WORD, 3),
-            (FIRST + 2 * WORD, 4),
-            (MAX - WORD, CallerSet::WORDS_MAX - 1),
-            (MAX, CallerSet::WORDS_MAX),
-        ] {
-            assert_eq!(words(size), Ok(expected), "{}", size);
-        }
-        let no_sizes = [
-            0,
-            1,
-            WORD,
-            FIRST - WORD,
-            FIRST - 1,
-            FIRST + 1,
-            FIRST + WORD / 2,
-            FIRST + WORD - 1,
-            FIRST + WORD + 1,
-            MAX - 1,
-        ];
-        let too_large = [MAX + 1, MAX + WORD, 1 << 32, (1 << 32) + FIRST, u64::MAX - 7, u64::MAX];
-        for size in no_sizes {
-            assert_eq!(words(size), Err(libc::EINVAL), "{}", size);
-        }
-        for size in too_large {
-            assert_eq!(words(size), Err(libc::E2BIG), "{}", size);
-        }
-
-        for (sizes, errno) in [(&no_sizes[..], libc::EINVAL), (&too_large[..], libc::E2BIG)] {
-            for &size in sizes {
-                let mut none = CallerSet::sized(size);
-                let mut some = CallerSet::of(2, &[1, 65]);
-                // SAFETY: each set is as long as it says where its size is
-                // one a set has, and its size can be read where it is not.
-                unsafe {
-                    assert_eq!(uapi16_features_add(none.as_mut_ptr(), 1), -errno);
-                    assert_eq!(uapi16_features_remove(none.as_mut_ptr(), 1), -errno);
-                    assert!(!uapi16_features_has(none.as_ptr(), 1));
-                    assert_eq!(uapi16_features_next(none.as_ptr(), 0), 0);
-                    assert!(!uapi16_features_equal(none.as_ptr(), none.as_ptr()));
-                    assert!(!uapi16_features_equal(none.as_ptr(), some.as_ptr()));
-                    assert!(!uapi16_features_equal(some.as_ptr(), none.as_ptr()));
-                    uapi16_features_union(some.as_mut_ptr(), none.as_ptr());
-                    uapi16_features_intersect(some.as_mut_ptr(), none.as_ptr());
-                    uapi16_features_subtract(some.as_mut_ptr(), none.as_ptr());
-                    assert_eq!(some, CallerSet::of(2, &[1, 65]));
-                    uapi16_features_union(none.as_mut_ptr(), some.as_ptr());
-                    uapi16_features_intersect(none.as_mut_ptr(), some.as_ptr());
-                    uapi16_features_subtract(none.as_mut_ptr(), some.as_ptr());
-                    assert_eq!(uapi16_features_default(none.as_mut_ptr()), -errno);
-                    assert_eq!(uapi16_features_known(none.as_mut_ptr()), -errno);
-                    let taken = SetWords::new(none.as_ptr()).and_then(SetWords::features);
-                    assert_eq!(taken.unwrap_err().errno, errno);
-                    let mut options = uapi16_manifest_options::new();
-                    assert_eq!(
-                        uapi16_manifest_options_set_features(&mut options, none.as_ptr()),
-                        -errno
-                    );
-                    assert_eq!(options.features(), Features::DEFAULT);
-                    let mut file = object(c"file");
-                    file.set_mode(0o644).unwrap();
-                    assert_eq!(uapi16_file_object_retain_features(&mut file, none.as_ptr()), -errno);
-                    assert_eq!(uapi16_file_object_stated_features(&file, none.as_mut_ptr()), -errno);
-                    assert_eq!(file.stated_features(), Features::MODE);
-                }
-                assert_eq!(none, CallerSet::sized(size));
-            }
-        }
-
-        let mut some = CallerSet::of(2, &[1, 65]);
-        // SAFETY: NULL is no set, and the others are sets of a caller.
-        unsafe {
-            assert_eq!(uapi16_features_add(ptr::null_mut(), 1), -libc::EINVAL);
-            assert_eq!(uapi16_features_remove(ptr::null_mut(), 1), -libc::EINVAL);
-            assert!(!uapi16_features_has(ptr::null(), 1));
-            assert_eq!(uapi16_features_next(ptr::null(), 0), 0);
-            assert!(!uapi16_features_equal(ptr::null(), ptr::null()));
-            assert!(!uapi16_features_equal(some.as_ptr(), ptr::null()));
-            assert!(!uapi16_features_equal(ptr::null(), some.as_ptr()));
-            uapi16_features_union(some.as_mut_ptr(), ptr::null());
-            uapi16_features_intersect(some.as_mut_ptr(), ptr::null());
-            uapi16_features_subtract(some.as_mut_ptr(), ptr::null());
-            uapi16_features_union(ptr::null_mut(), some.as_ptr());
-            uapi16_features_intersect(ptr::null_mut(), some.as_ptr());
-            uapi16_features_subtract(ptr::null_mut(), some.as_ptr());
-            assert_eq!(uapi16_features_default(ptr::null_mut()), -libc::EINVAL);
-            assert_eq!(uapi16_features_known(ptr::null_mut()), -libc::EINVAL);
-            let mut options = uapi16_manifest_options::new();
-            assert_eq!(
-                uapi16_manifest_options_set_features(&mut options, ptr::null()),
-                -libc::EINVAL
-            );
-            assert_eq!(
-                uapi16_manifest_options_set_features(ptr::null_mut(), some.as_ptr()),
-                -libc::EINVAL
-            );
-            let mut file = object(c"file");
-            assert_eq!(
-                uapi16_file_object_retain_features(&mut file, ptr::null()),
-                -libc::EINVAL
-            );
-            assert_eq!(
-                uapi16_file_object_retain_features(ptr::null_mut(), some.as_ptr()),
-                -libc::EINVAL
-            );
-            assert_eq!(
-                uapi16_file_object_stated_features(&file, ptr::null_mut()),
-                -libc::EINVAL
-            );
-            assert_eq!(
-                uapi16_file_object_stated_features(ptr::null(), some.as_mut_ptr()),
-                -libc::EINVAL
-            );
-            assert_eq!(
-                uapi16_file_object_features(ptr::null(), some.as_mut_ptr()),
-                -libc::EINVAL
-            );
-            assert_eq!(
-                uapi16_file_object_set_features(ptr::null_mut(), some.as_ptr()),
-                -libc::EINVAL
-            );
-        }
-        assert_eq!(some, CallerSet::of(2, &[1, 65]));
-    }
-
-    /// The bits of a set: a feature is added, asked for and taken out by
-    /// its number, in sets of the first size, of the next one and of the
-    /// largest. UAPI16_FEATURE_NONE is no feature, and neither is a number
-    /// the set has no room for. A walk gives the features in the order of
-    /// their numbers, from any number on, and goes from every word into the
-    /// next one. The size is never written.
-    #[test]
-    fn bits_of_sets() {
-        for words in [2, 3, CallerSet::WORDS_MAX] {
-            let last = (words * CallerSet::BITS) as FeatureNumber;
-            let mut set = CallerSet::of(words, &[]);
-            let size = set.size();
-            let numbers = [1, 2, 31, 32, 63, 64, 65, 100, 128, last - 64, last - 1, last];
-            let mut expected = Vec::new();
-            for feature in numbers {
-                // SAFETY: the set is as long as its size says.
-                unsafe {
-                    assert!(!uapi16_features_has(set.as_ptr(), feature) || expected.contains(&feature));
-                    assert_eq!(uapi16_features_add(set.as_mut_ptr(), feature), 0);
-                    assert_eq!(uapi16_features_add(set.as_mut_ptr(), feature), 0);
-                    assert!(uapi16_features_has(set.as_ptr(), feature));
-                }
-                if !expected.contains(&feature) {
-                    expected.push(feature);
-                }
-                expected.sort_unstable();
-                assert_eq!(set.features(), expected, "{} words, {}", words, feature);
-                assert_eq!(set.walked(), expected);
-            }
-            for none in [0, last + 1, last + 64, 1 << 31, FeatureNumber::MAX] {
-                // SAFETY: as above.
-                unsafe {
-                    assert_eq!(uapi16_features_add(set.as_mut_ptr(), none), -libc::EINVAL);
-                    assert_eq!(uapi16_features_remove(set.as_mut_ptr(), none), -libc::EINVAL);
-                    assert!(!uapi16_features_has(set.as_ptr(), none));
-                }
-            }
-            // A walk goes on from any number, whether the set has it or
-            // not, and ends past the last feature. Miri takes minutes for
-            // every number of the largest set, so there the walk goes on
-            // from the numbers next to every feature and at the two ends
-            // of the set.
-            let every: Vec<FeatureNumber> = if cfg!(miri) {
-                let near = [0, last].into_iter().chain(numbers);
-                near.flat_map(|number| [number.saturating_sub(1), number, number + 1])
-                    .collect()
-            } else {
-                (0..=last + 1).collect()
-            };
-            for after in every {
-                let next = expected.iter().copied().find(|feature| *feature > after);
-                // SAFETY: as above.
-                let walked = unsafe { uapi16_features_next(set.as_ptr(), after) };
-                assert_eq!(walked, next.unwrap_or(0), "{} words, after {}", words, after);
-            }
-            for after in [last + 64, 1 << 31, FeatureNumber::MAX] {
-                // SAFETY: as above.
-                assert_eq!(unsafe { uapi16_features_next(set.as_ptr(), after) }, 0);
-            }
-            for feature in numbers {
-                // SAFETY: as above.
-                unsafe {
-                    assert_eq!(uapi16_features_remove(set.as_mut_ptr(), feature), 0);
-                    assert_eq!(uapi16_features_remove(set.as_mut_ptr(), feature), 0);
-                    assert!(!uapi16_features_has(set.as_ptr(), feature));
-                }
-                expected.retain(|kept| *kept != feature);
-                assert_eq!(set.walked(), expected);
-            }
-            assert_eq!(set, CallerSet::of(words, &[]));
-            assert_eq!(set.size(), size);
-
-            // A walk goes from every word into the next one: over a set
-            // with the first and the last feature of each word it gives
-            // every one of them, each after the one before it.
-            let ends: Vec<FeatureNumber> = (0..words as FeatureNumber)
-                .flat_map(|word| [word * u64::BITS + 1, (word + 1) * u64::BITS])
-                .collect();
-            assert_eq!(CallerSet::of(words, &ends).walked(), ends);
-        }
-    }
-
-    /// Two sets are combined by the sizes they carry: a word a set does not
-    /// have counts as 0, the first set keeps its size, and a union drops
-    /// what the first set has no room for. Two sets are equal that have the
-    /// same features, whatever their sizes are. A set is combined with
-    /// itself as with another.
-    #[test]
-    fn sets_combined() {
-        type Combine = unsafe extern "C" fn(*mut uapi16_features_t, *const uapi16_features_t);
-        // What a call makes of a word of the first set and one of the other.
-        type Words = fn(u64, u64) -> u64;
-        let calls: [(Combine, Words); 3] = [
-            (uapi16_features_union, |own, theirs| own | theirs),
-            (uapi16_features_intersect, |own, theirs| own & theirs),
-            (uapi16_features_subtract, |own, theirs| own & !theirs),
-        ];
-        let patterns: [&[u64]; 6] = [
-            &[0, 0],
-            &[0x8000_0000_4000_0003, 1],
-            &[0x0000_0001_4000_0002, 0x8000_0000_0000_0001],
-            &[1, 0, 0x10],
-            &[0x8000_0000_4000_0003, 1, 0, 0x8000_0000_0000_0000],
-            &[u64::MAX, u64::MAX, u64::MAX],
-        ];
-        let word = |words: &[u64], index: usize| words.get(index).copied().unwrap_or(0);
-        for own in patterns {
-            for theirs in patterns {
-                for (call, combined) in calls {
-                    let mut set = CallerSet::with_words(own);
-                    let other = CallerSet::with_words(theirs);
-                    // SAFETY: both are sets of a caller, as long as their
-                    // sizes say.
-                    unsafe { call(set.as_mut_ptr(), other.as_ptr()) };
-                    let expected: Vec<u64> = (0..own.len())
-                        .map(|index| combined(own[index], word(theirs, index)))
-                        .collect();
-                    assert_eq!(set, CallerSet::with_words(&expected), "{:x?} {:x?}", own, theirs);
-                    assert_eq!(other, CallerSet::with_words(theirs));
-                }
-                let same = (0..own.len().max(theirs.len())).all(|index| word(own, index) == word(theirs, index));
-                let (a, b) = (CallerSet::with_words(own), CallerSet::with_words(theirs));
-                // SAFETY: as above.
-                assert_eq!(unsafe { uapi16_features_equal(a.as_ptr(), b.as_ptr()) }, same);
-            }
-            // With itself: the same set is read and written.
-            for (call, combined) in calls {
-                let mut set = CallerSet::with_words(own);
-                let itself = set.as_mut_ptr();
-                // SAFETY: the set is one of a caller, and both arguments
-                // are this one set.
-                unsafe {
-                    call(itself, itself);
-                    assert!(uapi16_features_equal(itself, itself));
-                }
-                let expected: Vec<u64> = own.iter().map(|word| combined(*word, *word)).collect();
-                assert_eq!(set, CallerSet::with_words(&expected));
-            }
-        }
-        // A set without a feature in its words past the first size is
-        // equal to the shorter one, and the largest set there is to one of
-        // the first size.
-        let largest = CallerSet::of(CallerSet::WORDS_MAX, &[1, 128]);
-        let first = CallerSet::of(2, &[1, 128]);
-        // SAFETY: as above.
-        unsafe {
-            assert!(uapi16_features_equal(largest.as_ptr(), first.as_ptr()));
-            assert!(uapi16_features_equal(first.as_ptr(), largest.as_ptr()));
-            let last = (CallerSet::WORDS_MAX * CallerSet::BITS) as FeatureNumber;
-            let more = CallerSet::of(CallerSet::WORDS_MAX, &[1, 128, last]);
-            assert!(!uapi16_features_equal(more.as_ptr(), first.as_ptr()));
-            assert!(!uapi16_features_equal(first.as_ptr(), more.as_ptr()));
-            let mut union = CallerSet::of(2, &[2]);
-            uapi16_features_union(union.as_mut_ptr(), more.as_ptr());
-            assert_eq!(union, CallerSet::of(2, &[1, 2, 128]));
-        }
-    }
-
-    /// The calls that fill a set and those that take one, with sets that
-    /// are shorter than the set of the library, as long and longer. A set
-    /// is filled by its own size: the words both have are copied, the rest
-    /// of the set is cleared, and its size is never written. A set that is
-    /// taken has no word that is not 0 past those of the library, and no
-    /// bit that is the bit of no feature, and nothing is taken of one that
-    /// has.
-    #[test]
-    fn sets_filled_and_taken() {
-        let known = Features::ALL.word(0);
-        let default = Features::DEFAULT.word(0);
-        assert_eq!(known, (1 << uapi16_feature_t::ALL.len()) - 1);
-        assert_eq!((Features::ALL.word(1), Features::ALL.word(usize::MAX)), (0, 0));
-
-        // Filled: every word of the set is written, and no other.
-        for words in [2, 3, 4, CallerSet::WORDS_MAX] {
-            let ones = vec![u64::MAX; words];
-            let mut expected = vec![0; words];
-            for (stored, fill) in [
-                (default, uapi16_features_default as unsafe extern "C" fn(_) -> _),
-                (known, uapi16_features_known),
-            ] {
-                let mut set = CallerSet::with_words(&ones);
-                // SAFETY: the set is as long as its size says.
-                assert_eq!(unsafe { fill(set.as_mut_ptr()) }, 0);
-                expected[0] = stored;
-                assert_eq!(set, CallerSet::with_words(&expected));
-            }
-            let mut file = object(c"file");
-            file.set_mode(0o644).unwrap();
-            file.file_mut().unwrap().set_size(Some(1));
-            let mut set = CallerSet::with_words(&ones);
-            // SAFETY: as above, and the object is there.
-            let stored = unsafe { uapi16_file_object_stated_features(&file, set.as_mut_ptr()) };
-            assert_eq!(stored, 0);
-            let mode = uapi16_feature_t::UAPI16_FEATURE_MODE as FeatureNumber;
-            let size = uapi16_feature_t::UAPI16_FEATURE_SIZE as FeatureNumber;
-            assert_eq!(set, CallerSet::of(words, &[mode, size]));
-        }
-        // A set that is shorter than the set of the library gets the words
-        // it has room for. No header gives a set that short, so this one
-        // is made by hand.
-        let mut short = [u64::MAX];
-        let mut filled = SetWordsMut {
-            first: short.as_mut_ptr(),
-            count: short.len(),
-            set: PhantomData,
-        };
-        filled.fill(Features::ALL);
-        assert_eq!(short, [known]);
-
-        // Taken: what the library has, in a set of every length.
-        let taken = |words: &[u64]| {
-            let set = CallerSet::with_words(words);
-            // SAFETY: the set is as long as its size says.
-            unsafe { SetWords::new(set.as_ptr()) }
-                .and_then(SetWords::features)
-                .map_err(|e| e.errno)
-        };
-        assert_eq!(taken(&[0, 0]), Ok(Features::NONE));
-        assert_eq!(taken(&[default, 0]), Ok(Features::DEFAULT));
-        assert_eq!(taken(&[known, 0]), Ok(Features::ALL));
-        assert_eq!(taken(&[known, 0, 0]), Ok(Features::ALL));
-        assert_eq!(taken(&[1, 0, 0, 0, 0]), Ok(Features::MODE));
-        let mut largest = vec![0; CallerSet::WORDS_MAX];
-        largest[0] = default;
-        assert_eq!(taken(&largest), Ok(Features::DEFAULT));
-        // A feature the library does not have, in the words it has.
-        for unknown in [[known + 1, 0], [1 << 31, 0], [1 << 63, 0], [0, 1], [known, 1 << 63]] {
-            assert_eq!(taken(&unknown), Err(libc::EINVAL), "{:x?}", unknown);
-            assert_eq!(taken(&[unknown[0], unknown[1], 0]), Err(libc::EINVAL));
-        }
-        // A word past those of the library that is not 0, wherever it is,
-        // also with a feature before it that the library does not have.
-        for at in [2, 3, CallerSet::WORDS_MAX - 1] {
-            for first in [0, default, known + 1] {
-                let mut words = vec![0; CallerSet::WORDS_MAX];
-                words[0] = first;
-                words[at] = 1;
-                assert_eq!(taken(&words[..=at]), Err(libc::E2BIG), "{} {:x}", at, first);
-                assert_eq!(taken(&words), Err(libc::E2BIG));
-            }
-        }
-        // A set that is shorter than the set of the library has no feature
-        // in the words it lacks.
-        let short = [default];
-        let read = SetWords {
-            first: short.as_ptr(),
-            count: short.len(),
-            set: PhantomData,
-        };
-        assert_eq!(read.features().map_err(|e| e.errno), Ok(Features::DEFAULT));
-        assert_eq!((read.word(0), read.word(1), read.word(usize::MAX)), (default, 0, 0));
-        assert!(read.has(1) && !read.has(65) && !read.has(FeatureNumber::MAX));
-        assert_eq!((read.next(0), read.next(64), read.next(FeatureNumber::MAX)), (1, 0, 0));
-        // It is compared and combined with a longer one as any other: the
-        // longer set loses what the shorter one lacks in an intersection,
-        // and keeps it in a union.
-        let equal = CallerSet::with_words(&[default, 0, 0]);
-        let mut longer = CallerSet::with_words(&[default | (1 << 63), 1, 1]);
-        // SAFETY: the sets are as long as their sizes say.
-        unsafe {
-            let equal = SetWords::new(equal.as_ptr()).unwrap();
-            assert!(read.equals(equal) && equal.equals(read) && read.equals(read));
-            let mut own = SetWordsMut::new(longer.as_mut_ptr()).unwrap();
-            assert!(!read.equals(own.words()) && !own.words().equals(read));
-            own.combine(read, |own, theirs| own | theirs);
-            assert!(!read.equals(own.words()));
-            own.combine(read, |own, theirs| own & theirs);
-            assert!(read.equals(own.words()) && own.words().equals(read));
-        }
-        assert_eq!(longer, CallerSet::with_words(&[default, 0, 0]));
-        // And it is changed by its one word: it has room for 64 features,
-        // and takes of a longer set what it has room for.
-        let longer = CallerSet::with_words(&[2, 1, 1]);
-        let mut short = [0];
-        let mut changed = SetWordsMut {
-            first: short.as_mut_ptr(),
-            count: short.len(),
-            set: PhantomData,
-        };
-        assert!(changed.change(64, true).is_ok() && changed.change(1, true).is_ok());
-        assert!(changed.change(1, false).is_ok() && changed.words().has(64));
-        for none in [0, 65, FeatureNumber::MAX] {
-            assert_eq!(changed.change(none, true).unwrap_err().errno, libc::EINVAL);
-            assert_eq!(changed.change(none, false).unwrap_err().errno, libc::EINVAL);
-        }
-        // SAFETY: the set is as long as its size says.
-        let other = unsafe { SetWords::new(longer.as_ptr()) }.unwrap();
-        changed.combine(other, |own, theirs| own | theirs);
-        assert!(!changed.words().equals(other) && !other.equals(changed.words()));
-        assert_eq!((changed.words().next(0), changed.words().next(2)), (2, 64));
-        assert_eq!(changed.words().next(64), 0);
-        changed.combine(other, |own, theirs| own & !theirs);
-        assert_eq!(short, [1 << 63]);
-
-        // Through the calls: the options take the features of a set or
-        // stay as they are, and an object keeps the fields of those of a
-        // set or stays as it is.
-        let mut options = uapi16_manifest_options::new();
-        let mut file = object(c"file");
-        file.set_mode(0o644).unwrap();
-        file.file_mut().unwrap().set_size(Some(1));
-        file.inode_mut().unwrap().set_mtime_nsec(Some(1));
-        let stated = file.stated_features();
-        // SAFETY: the sets are as long as their sizes say, and the options
-        // and the object are there.
-        unsafe {
-            for refused in [
-                CallerSet::with_words(&[known + 1, 0]),
-                CallerSet::with_words(&[1, 1]),
-                CallerSet::with_words(&[1, 0, 1]),
-            ] {
-                let errno = if refused.words().len() > 2 {
-                    libc::E2BIG
-                } else {
-                    libc::EINVAL
-                };
-                assert_eq!(
-                    uapi16_manifest_options_set_features(&mut options, refused.as_ptr()),
-                    -errno
-                );
-                assert_eq!(options.features(), Features::DEFAULT);
-                assert_eq!(uapi16_file_object_retain_features(&mut file, refused.as_ptr()), -errno);
-                assert_eq!(file.stated_features(), stated);
-            }
-            let kept = Features::MODE | Features::MTIME | Features::SHA256;
-            for words in [2, 3, CallerSet::WORDS_MAX] {
-                let set = CallerSet::of(words, &numbers_of(kept));
-                assert_eq!(uapi16_manifest_options_set_features(&mut options, set.as_ptr()), 0);
-                assert_eq!(options.features(), kept);
-                assert_eq!(
-                    uapi16_manifest_options_set_features(&mut options, CallerSet::of(words, &[]).as_ptr()),
-                    0
-                );
-                assert_eq!(options.features(), Features::NONE);
-            }
-            assert_eq!(
-                uapi16_file_object_retain_features(&mut file, CallerSet::of(3, &numbers_of(kept)).as_ptr()),
-                0
-            );
-            assert_eq!(file.stated_features(), Features::MODE | Features::MTIME);
-            // What an object states goes back into it.
-            let mut own = CallerSet::of(2, &[]);
-            assert_eq!(uapi16_file_object_stated_features(&file, own.as_mut_ptr()), 0);
-            assert_eq!(own.features(), numbers_of(Features::MODE | Features::MTIME));
-            assert_eq!(uapi16_file_object_retain_features(&mut file, own.as_ptr()), 0);
-            assert_eq!(file.stated_features(), Features::MODE | Features::MTIME);
-            assert_eq!(
-                uapi16_file_object_retain_features(&mut file, CallerSet::of(2, &[]).as_ptr()),
-                0
-            );
-            assert_eq!(file.stated_features(), Features::NONE);
-        }
-    }
-
     /// What a caller passes is checked before it is used: names, flags,
     /// bits, orders, descriptors, bytes and places.
     #[test]
@@ -10267,6 +9628,13 @@ mod tests {
                 (uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, libc::EINVAL)
             );
             e.name_problem
+        };
+        // A flag or an order that a later library can have.
+        let unknown = |e: uapi16_error| {
+            assert_eq!(
+                (e.kind, e.errno),
+                (uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, libc::EOPNOTSUPP)
+            );
         };
         assert_eq!(Name::of_text(text(c"")).unwrap(), Name::ROOT);
         assert_eq!(Name::of_text(text(c"a/b")).unwrap().as_str(), "a/b");
@@ -10296,12 +9664,12 @@ mod tests {
             AddFlags::CROSS_MOUNTS | AddFlags::GRACEFUL | AddFlags::AVAILABLE_FEATURES
         );
         for bits in [1 << 3, 1 << 63, u64::MAX] {
-            misuse(AddFlags::of_bits(bits).unwrap_err());
+            unknown(AddFlags::of_bits(bits).unwrap_err());
         }
         assert_eq!(Order::of_number(1).unwrap(), Some(Order::CodePoint));
         assert_eq!(Order::of_number(0).unwrap(), None);
         for number in [2, u64::MAX] {
-            misuse(Order::of_number(number).unwrap_err());
+            unknown(Order::of_number(number).unwrap_err());
         }
         for (c, rust) in Order::ALL {
             assert_eq!(Order::number(rust), c);
@@ -10371,6 +9739,306 @@ mod tests {
         // A string that is no UTF-8 has an order all the same.
         assert_eq!(Text(ptr::null(), PhantomData).lossy(), "");
         assert_eq!(text(c"a\xffb").lossy(), "a\u{fffd}b");
+    }
+
+    /// The features a caller passes as a list, and one at a time.
+    /// UAPI16_FEATURE_NONE and a number above INT_MAX are no feature of any
+    /// library, and fail as arguments that are not valid. Any other number
+    /// this library doesn't have can be a feature of a later one, and fails
+    /// for that, but only where the list has nothing that is not valid. A
+    /// list is NULL or empty for none, and a feature that comes twice is
+    /// there once.
+    #[test]
+    fn feature_lists() {
+        let errno = |list: &[FeatureNumber]| {
+            // SAFETY: the list is as long as it says, and stays as it is.
+            let list = unsafe { FeatureList::new(list.as_ptr(), list.len()) };
+            list.features().map_err(|e| e.errno)
+        };
+        let known = |list: &[FeatureNumber]| {
+            // SAFETY: the list is as long as it says, and stays as it is.
+            let list = unsafe { FeatureList::new(list.as_ptr(), list.len()) };
+            list.known_features().map_err(|e| e.errno)
+        };
+        let mode = uapi16_feature_t::UAPI16_FEATURE_MODE as FeatureNumber;
+        let last = uapi16_feature_t::ALL.len() as FeatureNumber;
+        let int_max = c_int::MAX.unsigned_abs();
+        assert_eq!(errno(&[]), Ok(Features::NONE));
+        assert_eq!(errno(&[mode]), Ok(Features::MODE));
+        assert_eq!(errno(&[mode, mode, mode]), Ok(Features::MODE));
+        assert_eq!(errno(&numbers_of(Features::ALL)), Ok(Features::ALL));
+        let mut reversed = numbers_of(Features::DEFAULT);
+        reversed.reverse();
+        assert_eq!(errno(&reversed), Ok(Features::DEFAULT));
+        for none in [0, int_max + 1, 1 << 31, FeatureNumber::MAX] {
+            assert_eq!(errno(&[none]), Err(libc::EINVAL), "{}", none);
+            assert_eq!(errno(&[mode, none]), Err(libc::EINVAL), "{}", none);
+            assert_eq!(errno(&[none, last + 1]), Err(libc::EINVAL), "{}", none);
+            assert_eq!(errno(&[last + 1, none]), Err(libc::EINVAL), "{}", none);
+            assert_eq!(known(&[last + 1, none]), Err(libc::EINVAL), "{}", none);
+        }
+        // A call that keeps the fields of the features of a list leaves out
+        // one of a later library, which an object has no fields of.
+        for later in [last + 1, 64, 128, int_max] {
+            assert_eq!(errno(&[later]), Err(libc::EOPNOTSUPP), "{}", later);
+            assert_eq!(errno(&[mode, later, mode]), Err(libc::EOPNOTSUPP), "{}", later);
+            assert_eq!(known(&[later]), Ok(Features::NONE), "{}", later);
+            assert_eq!(known(&[mode, later, mode]), Ok(Features::MODE), "{}", later);
+        }
+        // NULL is no features, whatever the count is, and so is a count of
+        // 0, whatever the pointer is. A count that nothing in memory has
+        // is not valid: nothing is read for it.
+        let one = [mode];
+        let size_max = isize::MAX.unsigned_abs() / size_of::<FeatureNumber>();
+        // SAFETY: nothing is read for NULL, for a count of 0 and for a count
+        // that nothing in memory has, and `one` is a list of one.
+        unsafe {
+            assert_eq!(FeatureList::new(ptr::null(), 3).features().unwrap(), Features::NONE);
+            assert_eq!(FeatureList::new(one.as_ptr(), 0).features().unwrap(), Features::NONE);
+            assert_eq!(
+                FeatureList::new(ptr::null(), 3).known_features().unwrap(),
+                Features::NONE
+            );
+            for count in [size_max + 1, usize::MAX] {
+                let e = FeatureList::new(one.as_ptr(), count).features().unwrap_err();
+                assert_eq!(e.errno, libc::EINVAL);
+                let e = FeatureList::new(one.as_ptr(), count).known_features().unwrap_err();
+                assert_eq!(e.errno, libc::EINVAL);
+            }
+        }
+
+        // One at a time: a call that turns a feature on fails for one of a
+        // later library, and one that turns it off does not, as it is off
+        // anyway.
+        for (feature, taken, dropped) in [
+            (mode, Ok(Features::MODE), Ok(Some(Features::MODE))),
+            (
+                last,
+                Ok(Features::GPT_FLAG_GROW_FILE_SYSTEM),
+                Ok(Some(Features::GPT_FLAG_GROW_FILE_SYSTEM)),
+            ),
+            (last + 1, Err(libc::EOPNOTSUPP), Ok(None)),
+            (int_max, Err(libc::EOPNOTSUPP), Ok(None)),
+            (0, Err(libc::EINVAL), Err(libc::EINVAL)),
+            (int_max + 1, Err(libc::EINVAL), Err(libc::EINVAL)),
+            (FeatureNumber::MAX, Err(libc::EINVAL), Err(libc::EINVAL)),
+        ] {
+            assert_eq!(uapi16_feature_t::taken(feature).map_err(|e| e.errno), taken);
+            assert_eq!(uapi16_feature_t::dropped(feature).map_err(|e| e.errno), dropped);
+        }
+
+        // New options record the default features. A list takes their
+        // place, and a feature is added to and taken out of what they
+        // record. A call that fails changes nothing.
+        let mut options = uapi16_manifest_options::new();
+        assert_eq!(options.features(), Features::DEFAULT);
+        let mtime = uapi16_feature_t::UAPI16_FEATURE_MTIME as FeatureNumber;
+        options.add_feature(mtime).unwrap();
+        options.add_feature(mtime).unwrap();
+        assert_eq!(options.features(), Features::DEFAULT | Features::MTIME);
+        options.remove_feature(mode).unwrap();
+        options.remove_feature(mode).unwrap();
+        options.remove_feature(last + 1).unwrap();
+        let expected = Features::DEFAULT.without(Features::MODE) | Features::MTIME;
+        assert_eq!(options.features(), expected);
+        assert_eq!(options.add_feature(last + 1).unwrap_err().errno, libc::EOPNOTSUPP);
+        assert_eq!(options.add_feature(0).unwrap_err().errno, libc::EINVAL);
+        assert_eq!(options.remove_feature(0).unwrap_err().errno, libc::EINVAL);
+        assert_eq!(options.features(), expected);
+        // The features of partitions as well: they are refused when a
+        // manifest writer is made.
+        let gpt_label = uapi16_feature_t::UAPI16_FEATURE_GPT_LABEL as FeatureNumber;
+        options.add_feature(gpt_label).unwrap();
+        assert_eq!(options.features(), expected | Features::GPT_LABEL);
+        // SAFETY: each list is as long as it says, and the options are
+        // these, which nothing else uses.
+        unsafe {
+            let list = [mode, last + 1];
+            assert_eq!(
+                uapi16_manifest_options_set_features(&mut options, list.as_ptr(), 2),
+                -libc::EOPNOTSUPP
+            );
+            assert_eq!(options.features(), expected | Features::GPT_LABEL);
+            let list = [mode, 0];
+            assert_eq!(
+                uapi16_manifest_options_set_features(&mut options, list.as_ptr(), 2),
+                -libc::EINVAL
+            );
+            assert_eq!(options.features(), expected | Features::GPT_LABEL);
+            assert_eq!(uapi16_manifest_options_set_features(&mut options, list.as_ptr(), 1), 0);
+            assert_eq!(options.features(), Features::MODE);
+            assert_eq!(uapi16_manifest_options_set_features(&mut options, ptr::null(), 1), 0);
+            assert_eq!(options.features(), Features::NONE);
+            assert_eq!(
+                uapi16_manifest_options_set_features(ptr::null_mut(), list.as_ptr(), 1),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_manifest_options_add_feature(ptr::null_mut(), mode),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_manifest_options_remove_feature(ptr::null_mut(), mode),
+                -libc::EINVAL
+            );
+        }
+
+        // A new root records the default features, and lists none. The
+        // default features take its list away, as every setter takes its
+        // field away with what the object has without it. An empty list is
+        // a list of no features.
+        let mut root = object(c"");
+        assert_eq!((root.features, root.recorded_features()), (None, Features::DEFAULT));
+        root.add_feature(mtime).unwrap();
+        assert_eq!(root.features, Some(Features::DEFAULT | Features::MTIME));
+        root.remove_feature(mtime).unwrap();
+        assert_eq!(root.features, None);
+        root.remove_feature(mode).unwrap();
+        assert_eq!(root.features, Some(Features::DEFAULT.without(Features::MODE)));
+        root.set_features(Features::DEFAULT).unwrap();
+        assert_eq!(root.features, None);
+        root.set_features(Features::NONE).unwrap();
+        assert_eq!(
+            (root.features, root.recorded_features()),
+            (Some(Features::NONE), Features::NONE)
+        );
+        root.remove_feature(last + 1).unwrap();
+        assert_eq!(root.add_feature(last + 1).unwrap_err().errno, libc::EOPNOTSUPP);
+        assert_eq!(root.features, Some(Features::NONE));
+        // A root that a reader read lists exactly what it records, but for
+        // the default features, which it lists as none.
+        let mut read = RootObject::default();
+        assert_eq!(uapi16_file_object::of_root(&read).features, None);
+        read.set_features(Features::NONE);
+        assert_eq!(uapi16_file_object::of_root(&read).features, Some(Features::NONE));
+        // Any other object records none, and lists none where it has no
+        // features. A setter stores them all the same, and a writer
+        // refuses them.
+        let mut file = object(c"file");
+        assert_eq!((file.features, file.recorded_features()), (None, Features::NONE));
+        file.add_feature(mtime).unwrap();
+        assert_eq!(file.features, Some(Features::MTIME));
+        assert_eq!(file.only_the_root_has(), Some(Field::Features));
+        file.remove_feature(mtime).unwrap();
+        assert_eq!(file.features, None);
+        file.set_features(Features::DEFAULT).unwrap();
+        assert_eq!(file.features, Some(Features::DEFAULT));
+        file.set_features(Features::NONE).unwrap();
+        assert_eq!((file.features, file.only_the_root_has()), (None, None));
+    }
+
+    /// The features asked for one at a time: whether a root records one,
+    /// whether an object has its fields, and whether a report has it
+    /// dropped. Each is false for a number that is no feature of this
+    /// library and for NULL. A walk over the features of this library gives
+    /// each of them once, and the default ones are those a root records
+    /// that lists none. An object keeps the fields of a list of features.
+    #[test]
+    fn features_one_at_a_time() {
+        let mode = uapi16_feature_t::UAPI16_FEATURE_MODE as FeatureNumber;
+        let mtime = uapi16_feature_t::UAPI16_FEATURE_MTIME as FeatureNumber;
+        let sha256 = uapi16_feature_t::UAPI16_FEATURE_SHA256 as FeatureNumber;
+        let last = uapi16_feature_t::ALL.len() as FeatureNumber;
+        let none = [0, last + 1, 64, c_int::MAX.unsigned_abs(), FeatureNumber::MAX];
+
+        // The walk gives every feature of this library, in the order of
+        // their numbers, and none after the last one, nor after a number
+        // that is none.
+        let mut walked = Vec::new();
+        let mut next = uapi16_feature_next(0);
+        while next != 0 {
+            assert!(walked.len() < uapi16_feature_t::ALL.len());
+            walked.push(next);
+            next = uapi16_feature_next(next);
+        }
+        assert_eq!(walked, numbers_of(Features::ALL));
+        assert_eq!(uapi16_feature_next(last), 0);
+        for after in none.into_iter().skip(1) {
+            assert_eq!(uapi16_feature_next(after), 0, "{}", after);
+        }
+        let defaults: Vec<_> = (0..=last + 1)
+            .filter(|&feature| uapi16_feature_is_default(feature))
+            .collect();
+        assert_eq!(defaults, numbers_of(Features::DEFAULT));
+        for feature in none {
+            assert!(!uapi16_feature_is_default(feature));
+        }
+
+        // What a root records, and what any other object does, which it
+        // has only from a setter. What an object has fields of.
+        let mut root = object(c"");
+        let mut file = object(c"file");
+        file.set_mode(0o644).unwrap();
+        let report = uapi16_manifest_report {
+            report: ManifestReport::default(),
+        };
+        // SAFETY: the objects and the report are these, which nothing
+        // changes during the calls, and NULL is none.
+        unsafe {
+            assert_eq!(recorded(&root), numbers_of(Features::DEFAULT));
+            assert!(recorded(&file).is_empty());
+            assert_eq!(stated(&file), [mode]);
+            assert!(stated(&root).is_empty());
+            for feature in none {
+                assert!(!uapi16_file_object_has_feature(&root, feature));
+                assert!(!uapi16_file_object_has_stated_feature(&file, feature));
+            }
+            assert!(!uapi16_file_object_has_feature(ptr::null(), mode));
+            assert!(!uapi16_file_object_has_stated_feature(ptr::null(), mode));
+            root.set_features(Features::NONE).unwrap();
+            assert!(recorded(&root).is_empty());
+            root.add_feature(mtime).unwrap();
+            assert_eq!(recorded(&root), [mtime]);
+            file.add_feature(mtime).unwrap();
+            assert_eq!((recorded(&file), stated(&file)), (vec![mtime], vec![mode]));
+            // A report of nothing dropped, and no report.
+            for feature in (0..=last + 1).chain(none) {
+                assert!(!uapi16_manifest_report_feature_dropped(&report, feature));
+            }
+            assert!(!uapi16_manifest_report_feature_dropped(ptr::null(), mode));
+        }
+
+        // An object keeps the fields of a list of features, and of none for
+        // NULL or a count of 0. A list with a number that is no feature at
+        // all fails, also behind a feature of a later library, and changes
+        // nothing. A feature of a later library is one the object has no
+        // fields of.
+        let mut file = object(c"file");
+        file.set_mode(0o644).unwrap();
+        file.file_mut().unwrap().set_size(Some(1));
+        file.inode_mut().unwrap().set_mtime_nsec(Some(1));
+        let had = file.stated_features();
+        // SAFETY: each list is as long as it says, the object is this one,
+        // which nothing else uses, and NULL is none.
+        unsafe {
+            for list in [[mode, 0], [last + 1, FeatureNumber::MAX], [last + 1, 0]] {
+                assert_eq!(
+                    uapi16_file_object_retain_features(&mut file, list.as_ptr(), 2),
+                    -libc::EINVAL
+                );
+                assert_eq!(file.stated_features(), had);
+            }
+            let kept = [mode, mtime, sha256, mtime, last + 1];
+            assert_eq!(uapi16_file_object_retain_features(&mut file, kept.as_ptr(), 5), 0);
+            assert_eq!(file.stated_features(), Features::MODE | Features::MTIME);
+            // What an object has fields of goes back into it.
+            let own = stated(&file);
+            assert_eq!(own, [mode, mtime]);
+            assert_eq!(
+                uapi16_file_object_retain_features(&mut file, own.as_ptr(), own.len()),
+                0
+            );
+            assert_eq!(file.stated_features(), Features::MODE | Features::MTIME);
+            assert_eq!(uapi16_file_object_retain_features(&mut file, kept.as_ptr(), 0), 0);
+            assert_eq!(file.stated_features(), Features::NONE);
+            assert_eq!(
+                uapi16_file_object_retain_features(ptr::null_mut(), kept.as_ptr(), 1),
+                -libc::EINVAL
+            );
+            file.set_mode(0o644).unwrap();
+            assert_eq!(uapi16_file_object_retain_features(&mut file, ptr::null(), 4), 0);
+            assert_eq!(file.stated_features(), Features::NONE);
+        }
     }
 
     /// A file object stores what it is given and gives it back, and what it
@@ -10534,15 +10202,48 @@ mod tests {
         assert_eq!(o.object.inode().read_only(), Some(true));
 
         // The flags of the two kinds: what is stated, and what of it is
-        // set. A flag that is not stated is taken away.
+        // set. A flag that is not stated is taken away, and a bit of `set`
+        // that is not stated is not read. A stated bit that is no flag of a
+        // manifest can be one of a later library. A bit past the field, the
+        // bits of DOS for the kind of an entry and the read-only attribute
+        // of DOS, which has a setter of its own, are no valid ones. Either
+        // fails and changes nothing.
         assert_eq!(o.inode_flags().unwrap(), flags(0, 0));
-        o.set_inode_flags(flags(0x20 | 0x10 | 0x1, 0x20 | 0x40)).unwrap();
+        o.set_inode_flags(flags(0x20 | 0x10, 0x20 | 0x40)).unwrap();
         assert_eq!(o.inode_flags().unwrap(), flags(0x20 | 0x10, 0x20));
+        for (unknown, errno) in [
+            (0x1, libc::EOPNOTSUPP),
+            (0x8, libc::EOPNOTSUPP),
+            (1 << 31, libc::EOPNOTSUPP),
+            (1 << 32, libc::EINVAL),
+            (0x8 | (1 << 32), libc::EINVAL),
+            (u64::MAX, libc::EINVAL),
+        ] {
+            let e = o.set_inode_flags(flags(0x0080_0000 | unknown, 0)).unwrap_err();
+            assert_eq!(e.errno, errno, "{:x}", unknown);
+            assert_eq!(o.inode_flags().unwrap(), flags(0x20 | 0x10, 0x20));
+        }
         o.set_inode_flags(flags(0x0080_0000, 0)).unwrap();
         assert_eq!(o.inode_flags().unwrap(), flags(0x0080_0000, 0));
         assert_eq!(o.dos_attributes().unwrap(), flags(0, 0));
-        o.set_dos_attributes(flags(0x02 | 0x20 | 0x01, 0x20 | 0x04)).unwrap();
+        o.set_dos_attributes(flags(0x02 | 0x20, 0x20 | 0x04 | 0x01)).unwrap();
         assert_eq!(o.dos_attributes().unwrap(), flags(0x02 | 0x20, 0x20));
+        for (unknown, errno) in [
+            (0x40, libc::EOPNOTSUPP),
+            (0x80, libc::EOPNOTSUPP),
+            (0x01, libc::EINVAL),
+            (0x08, libc::EINVAL),
+            (0x10, libc::EINVAL),
+            (0x40 | 0x10, libc::EINVAL),
+            (0x100, libc::EINVAL),
+            (1 << 63, libc::EINVAL),
+            (u64::MAX, libc::EINVAL),
+        ] {
+            let e = o.set_dos_attributes(flags(0x04 | unknown, 0)).unwrap_err();
+            assert_eq!(e.errno, errno, "{:x}", unknown);
+            assert_eq!(o.dos_attributes().unwrap(), flags(0x02 | 0x20, 0x20));
+        }
+        assert_eq!(o.object.inode().read_only(), Some(true));
 
         // Where the data can be taken from. A regular file without contents
         // objects has it in the file of its own name. The object takes the
@@ -10796,7 +10497,7 @@ mod tests {
             c"manifest object 0 (root): 'features' lists other features than the manifest writer records"
         );
         assert_eq!(refused(e, c"features").as_deref(), Some(c""));
-        handed_out.set_features(None).unwrap();
+        handed_out.set_features(Features::DEFAULT).unwrap();
         let e = stage().add_root(&handed_out.as_root().unwrap()).unwrap_err();
         assert_eq!(
             e.message.as_ref(),
@@ -10875,7 +10576,7 @@ mod tests {
             // SAFETY: `into` is open until the writer was dropped.
             let mut writer = unsafe { options.open(descriptor(&into)) }.unwrap();
             let mut refused = object(c"");
-            refused.set_features(Some(features)).unwrap();
+            refused.set_features(features).unwrap();
             refused.set_mode(0o700).unwrap();
             refused
                 .file_system_mut()
@@ -11233,6 +10934,19 @@ mod tests {
         root.process = elsewhere;
 
         child(options.set_features(Features::NONE).unwrap_err());
+        child(
+            options
+                .add_feature(uapi16_feature_t::UAPI16_FEATURE_MTIME as FeatureNumber)
+                .unwrap_err(),
+        );
+        child(
+            options
+                .remove_feature(uapi16_feature_t::UAPI16_FEATURE_MODE as FeatureNumber)
+                .unwrap_err(),
+        );
+        // A feature this library doesn't have is off anyway, but the call
+        // that turns it off fails for the process as well.
+        child(options.remove_feature(64).unwrap_err());
         child(options.set_sync(true).unwrap_err());
         // SAFETY: as above.
         unsafe {
@@ -11252,8 +10966,12 @@ mod tests {
         let no_places = unsafe { Handovers::new(ptr::null_mut(), 0) }.unwrap();
         child(file.set_contents(no_places).unwrap_err());
         child(file.check_validity(0).unwrap_err());
-        child(root.set_features(None).unwrap_err());
-        child(root.features().unwrap_err());
+        child(root.set_features(Features::DEFAULT).unwrap_err());
+        child(
+            root.add_feature(uapi16_feature_t::UAPI16_FEATURE_MTIME as FeatureNumber)
+                .unwrap_err(),
+        );
+        child(root.remove_feature(64).unwrap_err());
         child(
             root.set_order(uapi16_order_t::UAPI16_ORDER_NONE as OrderNumber)
                 .unwrap_err(),
@@ -11315,9 +11033,9 @@ mod tests {
         child(sha256.finish().unwrap_err());
         child(records.file(&object(c"x")).unwrap_err());
         child(records.finish().unwrap_err());
-        // The root of a reader fails for the process where it is asked
-        // what the manifest records and its order.
-        child(reader.root.features().unwrap_err());
+        // The root of a reader fails for the process where it is asked its
+        // order. Whether the manifest records a feature can't fail, and is
+        // answered as in its own process.
         child(reader.root.order().unwrap_err());
         // An object of another process is none to give to an object of
         // this one either: a file object to the two writers, a root to a
@@ -11343,27 +11061,102 @@ mod tests {
             of_records.file(&object(c"x")).unwrap();
             to_descriptor.add_object(&object(c"x")).unwrap();
         }
-        // What a call is given is looked at first.
-        // SAFETY: the options are these, which nothing else uses.
+        // What a call is given is looked at first: a number that is no
+        // feature at all, then a feature of a later library, and only then
+        // the process.
+        let (no_feature, later, mode) = ([0, 1], [64, 1], [1]);
+        // SAFETY: the options are these, which nothing else uses, and each
+        // list is as long as it says.
         let set = unsafe {
             (
-                uapi16_manifest_options_set_features(&mut options, CallerSet::with_words(&[1 << 31, 0]).as_ptr()),
-                uapi16_manifest_options_set_features(&mut options, CallerSet::with_words(&[1, 0, 1]).as_ptr()),
-                uapi16_manifest_options_set_features(&mut options, CallerSet::of(2, &[1]).as_ptr()),
+                uapi16_manifest_options_set_features(&mut options, no_feature.as_ptr(), 2),
+                uapi16_manifest_options_set_features(&mut options, later.as_ptr(), 2),
+                uapi16_manifest_options_set_features(&mut options, mode.as_ptr(), 1),
+                uapi16_manifest_options_set_features(&mut options, ptr::null(), 0),
+                uapi16_manifest_options_add_feature(&mut options, 0),
+                uapi16_manifest_options_add_feature(&mut options, 64),
+                uapi16_manifest_options_remove_feature(&mut options, 0),
             )
         };
-        assert_eq!(set, (-libc::EINVAL, -libc::E2BIG, -libc::ECHILD));
-        // SAFETY: the root is this one, which nothing else uses.
+        let expected = (
+            -libc::EINVAL,
+            -libc::EOPNOTSUPP,
+            -libc::ECHILD,
+            -libc::ECHILD,
+            -libc::EINVAL,
+            -libc::EOPNOTSUPP,
+            -libc::EINVAL,
+        );
+        assert_eq!(set, expected);
+        // SAFETY: the root is this one, which nothing else uses, and each
+        // list is as long as it says.
         let set = unsafe {
             (
-                uapi16_file_object_set_features(&mut root, CallerSet::with_words(&[1 << 31, 0]).as_ptr()),
-                uapi16_file_object_set_features(&mut root, CallerSet::with_words(&[1, 0, 1]).as_ptr()),
-                uapi16_file_object_set_features(&mut root, CallerSet::of(2, &[1]).as_ptr()),
-                uapi16_file_object_set_features(&mut root, ptr::null()),
+                uapi16_file_object_set_features(&mut root, no_feature.as_ptr(), 2),
+                uapi16_file_object_set_features(&mut root, later.as_ptr(), 2),
+                uapi16_file_object_set_features(&mut root, mode.as_ptr(), 1),
+                uapi16_file_object_set_features(&mut root, ptr::null(), 0),
+                uapi16_file_object_add_feature(&mut root, 0),
+                uapi16_file_object_add_feature(&mut root, 64),
+                uapi16_file_object_remove_feature(&mut root, 0),
             )
         };
-        assert_eq!(set, (-libc::EINVAL, -libc::E2BIG, -libc::ECHILD, -libc::ECHILD));
-        assert_eq!(root.set_order(9).unwrap_err().errno, libc::EINVAL);
+        assert_eq!(set, expected);
+        // A value of a later library is one of what a call is given, and
+        // so is one that is never valid, which comes before it.
+        assert_eq!(root.set_order(9).unwrap_err().errno, libc::EOPNOTSUPP);
+        assert_eq!(file.set_validity(2).unwrap_err().errno, libc::EOPNOTSUPP);
+        assert_eq!(file.set_inode_flags(flags(0x8, 0)).unwrap_err().errno, libc::EOPNOTSUPP);
+        assert_eq!(file.set_inode_flags(flags(1 << 32, 0)).unwrap_err().errno, libc::EINVAL);
+        assert_eq!(
+            file.set_dos_attributes(flags(0x40, 0)).unwrap_err().errno,
+            libc::EOPNOTSUPP
+        );
+        assert_eq!(file.set_dos_attributes(flags(0x10, 0)).unwrap_err().errno, libc::EINVAL);
+        assert_eq!(file.set_dos_attributes(flags(0x11, 0)).unwrap_err().errno, libc::EINVAL);
+        let read_only = uapi16_gpt_flag_t::UAPI16_GPT_FLAG_READ_ONLY as u64;
+        assert_eq!(
+            file.set_gpt_named_flags(flags(1, 0)).unwrap_err().errno,
+            libc::EOPNOTSUPP
+        );
+        assert_eq!(
+            file.set_gpt_named_flags(flags(read_only | 1, 0)).unwrap_err().errno,
+            libc::EINVAL
+        );
+        child(file.set_inode_flags(flags(0, 0)).unwrap_err());
+        // SAFETY: as above.
+        let (unknown_flag, no_descriptor) = unsafe {
+            (
+                created.add_tree(descriptor(&dir), 1 << 5).unwrap_err(),
+                created.add_tree(Descriptor::new(-1), 1 << 5).unwrap_err(),
+            )
+        };
+        assert_eq!(
+            (unknown_flag.errno, no_descriptor.errno),
+            (libc::EOPNOTSUPP, libc::EBADF)
+        );
+        let mut cursor = 0;
+        // SAFETY: the object is this one, which nothing changes, and `source`
+        // is a local, as large as a source.
+        let found = unsafe {
+            (
+                uapi16_file_object_next_source(
+                    &fetched,
+                    1 << 63,
+                    &mut cursor,
+                    source.as_mut_ptr(),
+                    size_of::<uapi16_source_t>(),
+                ),
+                uapi16_file_object_next_source(
+                    &fetched,
+                    0,
+                    &mut cursor,
+                    source.as_mut_ptr(),
+                    size_of::<uapi16_source_t>(),
+                ),
+            )
+        };
+        assert_eq!(found, (-libc::EOPNOTSUPP, -libc::ECHILD));
         assert_eq!(file.set_type(0).unwrap_err().errno, libc::EINVAL);
         assert_eq!(file.set_name(text(c"a//b")).unwrap_err().errno, libc::EINVAL);
         assert_eq!(sha256.update(Bytes(None, PhantomData)).unwrap_err().errno, libc::EINVAL);
@@ -11374,9 +11167,19 @@ mod tests {
         let no_descriptor = unsafe { options.open(nowhere_to) }.err().unwrap();
         assert_eq!(no_descriptor.errno, libc::EBADF);
         // A getter fails there as well, and what can't fail gives what the
-        // object has.
+        // object has: whether it records a feature, and whether it has its
+        // fields.
         child(file.name().unwrap_err());
         assert_eq!(file.stated_features(), Features::NONE);
+        // SAFETY: the objects are these, which nothing changes during the
+        // calls.
+        unsafe {
+            assert_eq!(recorded(&root), numbers_of(Features::DEFAULT));
+            assert_eq!(recorded(&reader.root), numbers_of(Features::DEFAULT));
+            assert!(recorded(&file).is_empty());
+            assert!(stated(&file).is_empty());
+            assert!(stated(&link).is_empty());
+        }
 
         // Dropped here they leave the directory as it is: nothing was
         // made, and the name the new file has is its parent's.
@@ -11410,8 +11213,9 @@ mod tests {
         let exists = options.create_manifest(descriptor(&dir), text(c"m"), descriptor(&top), 0);
         let exists = exists.unwrap_err();
         assert_eq!(exists.kind, uapi16_error_kind_t::UAPI16_ERROR_EXISTS);
+        // A flag that only a later library can have.
         let unknown = options.write_manifest(descriptor(&dir), descriptor(&top), 1 << 3);
-        assert_eq!(unknown.unwrap_err().errno, libc::EINVAL);
+        assert_eq!(unknown.unwrap_err().errno, libc::EOPNOTSUPP);
         // A DOS attribute of a file system that is not FAT fails a walk,
         // unless only what the file systems provide is recorded, which
         // drops it, as the report says.
@@ -11427,16 +11231,15 @@ mod tests {
                     .write_manifest(descriptor(&into), descriptor(&top), available)
                     .unwrap();
                 let hidden = uapi16_feature_t::UAPI16_FEATURE_FLAG_HIDDEN as FeatureNumber;
-                let mut set = CallerSet::with_words(&[u64::MAX; UAPI16_FEATURES_WORDS]);
-                // SAFETY: the report is there, and the set is as long as its
-                // size says.
+                let later = uapi16_feature_t::ALL.len() as FeatureNumber + 1;
+                // SAFETY: the report is there, and NULL is none.
                 unsafe {
-                    assert_eq!(uapi16_manifest_report_features_dropped(&made, set.as_mut_ptr()), 0);
-                    assert_eq!(set, CallerSet::of(UAPI16_FEATURES_WORDS, &[hidden]));
-                    let null = uapi16_manifest_report_features_dropped(ptr::null(), set.as_mut_ptr());
-                    assert_eq!(null, -libc::EINVAL);
-                    let nowhere = uapi16_manifest_report_features_dropped(&made, ptr::null_mut());
-                    assert_eq!(nowhere, -libc::EINVAL);
+                    let dropped: Vec<_> = (0..=later)
+                        .filter(|&feature| uapi16_manifest_report_feature_dropped(&made, feature))
+                        .collect();
+                    assert_eq!(dropped, [hidden]);
+                    assert!(!uapi16_manifest_report_feature_dropped(ptr::null(), hidden));
+                    assert!(!uapi16_manifest_report_feature_dropped(&made, FeatureNumber::MAX));
                 }
             }
         }
@@ -12667,9 +12470,7 @@ mod tests {
         // and not used after that. The ends of the pipe are open for as
         // long as the writer and the reader are there.
         unsafe {
-            let mut features = CallerSet::of(2, &[]);
-            assert_eq!(uapi16_features_default(features.as_mut_ptr()), 0);
-            assert_eq!(uapi16_features_add(features.as_mut_ptr(), LABEL), 0);
+            let features = numbers_of(Features::DEFAULT | Features::FS_LABEL);
             let mut root: *mut uapi16_file_object = ptr::null_mut();
             assert_eq!(uapi16_file_object_new(c"".as_ptr(), &mut root, ptr::null_mut()), 0);
             // A new root records the default features and declares the code
@@ -12678,15 +12479,32 @@ mod tests {
             let codepoint = uapi16_order_t::UAPI16_ORDER_CODEPOINT as OrderNumber;
             assert_eq!(uapi16_file_object_set_order(root, none), 0);
             assert_eq!(uapi16_file_object_order(root, &mut 7), -libc::ENODATA);
-            assert_eq!(uapi16_file_object_set_order(root, 2), -libc::EINVAL);
+            // An order of a later library changes nothing.
+            assert_eq!(uapi16_file_object_set_order(root, 2), -libc::EOPNOTSUPP);
+            assert_eq!(uapi16_file_object_order(root, &mut 7), -libc::ENODATA);
             assert_eq!(uapi16_file_object_set_order(root, codepoint), 0);
+            assert_eq!(uapi16_file_object_set_order(root, u64::MAX), -libc::EOPNOTSUPP);
+            assert_eq!(got(uapi16_file_object_order, root), Ok(codepoint));
             assert_eq!(uapi16_file_object_set_order(ptr::null_mut(), none), -libc::EINVAL);
-            assert_eq!(uapi16_file_object_set_features(root, features.as_ptr()), 0);
-            assert_eq!(uapi16_file_object_set_features(root, ptr::null()), 0);
-            let mut defaults = CallerSet::of(2, &[]);
-            assert_eq!(uapi16_file_object_features(root, defaults.as_mut_ptr()), 0);
-            assert_eq!(defaults, CallerSet::of(2, &numbers_of(Features::DEFAULT)));
-            assert_eq!(uapi16_file_object_set_features(root, features.as_ptr()), 0);
+            assert_eq!(uapi16_file_object_set_order(ptr::null_mut(), 2), -libc::EINVAL);
+            // The default features and one more, and without that one the
+            // default ones again, which the root lists none for. NULL is no
+            // features at all.
+            assert_eq!(
+                uapi16_file_object_set_features(root, features.as_ptr(), features.len()),
+                0
+            );
+            assert_eq!(uapi16_file_object_remove_feature(root, LABEL), 0);
+            assert_eq!((*root).features, None);
+            assert_eq!(recorded(root), numbers_of(Features::DEFAULT));
+            assert_eq!(uapi16_file_object_set_features(root, ptr::null(), features.len()), 0);
+            assert_eq!((*root).features, Some(Features::NONE));
+            assert_eq!(uapi16_file_object_add_feature(root, LABEL), 0);
+            assert_eq!((*root).features, Some(Features::FS_LABEL));
+            assert_eq!(
+                uapi16_file_object_set_features(root, features.as_ptr(), features.len()),
+                0
+            );
             assert_eq!(uapi16_file_object_set_fs_label(root, c"label".as_ptr()), 0);
             let mut writer: *mut uapi16_writer = ptr::null_mut();
             let begun = uapi16_writer_begin(
@@ -12729,15 +12547,8 @@ mod tests {
                     CStr::from_ptr(got(uapi16_file_object_fs_label, root).unwrap()),
                     c"label"
                 );
-                let mut stated = CallerSet::of(3, &[1, 129]);
-                assert_eq!(uapi16_file_object_stated_features(root, stated.as_mut_ptr()), 0);
-                assert_eq!(stated, CallerSet::of(3, &[LABEL]));
-                let mut recorded = CallerSet::with_words(&[u64::MAX; 3]);
-                assert_eq!(uapi16_file_object_features(root, recorded.as_mut_ptr()), 0);
-                assert_eq!(
-                    recorded,
-                    CallerSet::of(3, &numbers_of(Features::DEFAULT | Features::FS_LABEL))
-                );
+                assert_eq!(stated(root), [LABEL]);
+                assert_eq!(recorded(root), numbers_of(Features::DEFAULT | Features::FS_LABEL));
                 let codepoint = uapi16_order_t::UAPI16_ORDER_CODEPOINT as OrderNumber;
                 assert_eq!(got(uapi16_file_object_order, root), Ok(codepoint));
             };
@@ -12752,18 +12563,14 @@ mod tests {
             let read = uapi16_reader_next(reader, &mut kept, ptr::null_mut());
             assert_eq!(read, uapi16_read_t::UAPI16_READ_END as c_int);
             check_root();
-            // The features of the manifest, into sets of two sizes.
-            let recorded = numbers_of(Features::DEFAULT | Features::FS_LABEL);
-            for words in [2, 3] {
-                let mut stored = CallerSet::with_words(&vec![u64::MAX; words]);
-                assert_eq!(uapi16_file_object_features(root, stored.as_mut_ptr()), 0);
-                assert_eq!(stored, CallerSet::of(words, &recorded));
+            // A number that is no feature of this library is none that the
+            // manifest records, and NULL records none.
+            for none in [0, LABEL + 64, FeatureNumber::MAX] {
+                assert!(!uapi16_file_object_has_feature(root, none));
+                assert!(!uapi16_file_object_has_stated_feature(root, none));
             }
-            assert_eq!(uapi16_file_object_features(root, ptr::null_mut()), -libc::EINVAL);
-            assert_eq!(
-                uapi16_file_object_features(root, CallerSet::sized(16).as_mut_ptr()),
-                -libc::EINVAL
-            );
+            assert!(!uapi16_file_object_has_feature(ptr::null(), LABEL));
+            assert!(!uapi16_file_object_has_stated_feature(ptr::null(), LABEL));
             assert_eq!(uapi16_file_object_order(root, ptr::null_mut()), -libc::EINVAL);
             check_root();
             uapi16_reader_free(reader);
@@ -13424,6 +13231,130 @@ mod tests {
         }
     }
 
+    /// The features of options and of a root as C sets them: as a list of
+    /// the caller, which is read as far as it is long and no further, and
+    /// one at a time. Each list here is as long as it says, so Miri finds a
+    /// call that reads past one.
+    #[test]
+    fn features_through_pointers() {
+        let mode = uapi16_feature_t::UAPI16_FEATURE_MODE as FeatureNumber;
+        let mtime = uapi16_feature_t::UAPI16_FEATURE_MTIME as FeatureNumber;
+        let later = uapi16_feature_t::ALL.len() as FeatureNumber + 1;
+        let every: Box<[FeatureNumber]> = numbers_of(Features::ALL).into();
+        let twice: Box<[FeatureNumber]> = Box::new([mtime, mode, mtime]);
+        let refused: Box<[FeatureNumber]> = Box::new([mode, later]);
+        let not_valid: Box<[FeatureNumber]> = Box::new([mode, later, 0]);
+        // SAFETY: the pointers are locals, every list is as long as it says,
+        // and every object is used as the functions say: made once, freed
+        // once, and not used after that.
+        unsafe {
+            let mut options: *mut uapi16_manifest_options = ptr::null_mut();
+            assert_eq!(uapi16_manifest_options_new(&mut options), 0);
+            assert_eq!((*options).features(), Features::DEFAULT);
+            assert_eq!(
+                uapi16_manifest_options_set_features(options, every.as_ptr(), every.len()),
+                0
+            );
+            assert_eq!((*options).features(), Features::ALL);
+            assert_eq!(
+                uapi16_manifest_options_set_features(options, twice.as_ptr(), twice.len()),
+                0
+            );
+            assert_eq!((*options).features(), Features::MODE | Features::MTIME);
+            // A list that is refused changes nothing, whatever it has
+            // first.
+            let set = uapi16_manifest_options_set_features(options, refused.as_ptr(), refused.len());
+            assert_eq!(set, -libc::EOPNOTSUPP);
+            let set = uapi16_manifest_options_set_features(options, not_valid.as_ptr(), not_valid.len());
+            assert_eq!(set, -libc::EINVAL);
+            assert_eq!((*options).features(), Features::MODE | Features::MTIME);
+            // As many as fit in memory are read no further than the end of
+            // the list, where the one that is refused fails the call first.
+            let set = uapi16_manifest_options_set_features(options, refused.as_ptr(), 1);
+            assert_eq!(set, 0);
+            assert_eq!((*options).features(), Features::MODE);
+            let set = uapi16_manifest_options_set_features(options, refused.as_ptr(), usize::MAX);
+            assert_eq!(set, -libc::EINVAL);
+            assert_eq!(uapi16_manifest_options_set_features(options, ptr::null(), 2), 0);
+            assert_eq!((*options).features(), Features::NONE);
+            assert_eq!(uapi16_manifest_options_add_feature(options, mtime), 0);
+            assert_eq!(uapi16_manifest_options_add_feature(options, later), -libc::EOPNOTSUPP);
+            assert_eq!(uapi16_manifest_options_remove_feature(options, later), 0);
+            assert_eq!(uapi16_manifest_options_remove_feature(options, 0), -libc::EINVAL);
+            assert_eq!((*options).features(), Features::MTIME);
+            assert_eq!(uapi16_manifest_options_remove_feature(options, mtime), 0);
+            assert_eq!((*options).features(), Features::NONE);
+            assert!(uapi16_manifest_options_free(options).is_null());
+
+            let mut root: *mut uapi16_file_object = ptr::null_mut();
+            assert_eq!(uapi16_file_object_new(c"".as_ptr(), &mut root, ptr::null_mut()), 0);
+            assert_eq!(uapi16_file_object_set_features(root, every.as_ptr(), every.len()), 0);
+            assert_eq!((*root).recorded_features(), Features::ALL);
+            let set = uapi16_file_object_set_features(root, refused.as_ptr(), refused.len());
+            assert_eq!(set, -libc::EOPNOTSUPP);
+            let set = uapi16_file_object_set_features(root, not_valid.as_ptr(), not_valid.len());
+            assert_eq!(set, -libc::EINVAL);
+            assert_eq!((*root).recorded_features(), Features::ALL);
+            assert_eq!(uapi16_file_object_set_features(root, twice.as_ptr(), 0), 0);
+            assert_eq!((*root).features, Some(Features::NONE));
+            assert_eq!(uapi16_file_object_add_feature(root, mode), 0);
+            assert_eq!(uapi16_file_object_add_feature(root, mode), 0);
+            assert_eq!((*root).features, Some(Features::MODE));
+            assert_eq!(uapi16_file_object_add_feature(root, later), -libc::EOPNOTSUPP);
+            assert_eq!(uapi16_file_object_remove_feature(root, later), 0);
+            assert_eq!(uapi16_file_object_remove_feature(root, mode), 0);
+            assert_eq!((*root).features, Some(Features::NONE));
+            assert_eq!(
+                uapi16_file_object_set_features(ptr::null_mut(), every.as_ptr(), 1),
+                -libc::EINVAL
+            );
+            assert_eq!(uapi16_file_object_add_feature(ptr::null_mut(), mode), -libc::EINVAL);
+            assert_eq!(uapi16_file_object_remove_feature(ptr::null_mut(), mode), -libc::EINVAL);
+            // Asked for one at a time, which is false for a number that is
+            // no feature of this library.
+            assert!(!uapi16_file_object_has_feature(root, mode));
+            assert_eq!(uapi16_file_object_set_features(root, twice.as_ptr(), twice.len()), 0);
+            assert!(uapi16_file_object_has_feature(root, mode) && uapi16_file_object_has_feature(root, mtime));
+            assert!(!uapi16_file_object_has_feature(root, later) && !uapi16_file_object_has_feature(root, 0));
+            assert!(uapi16_file_object_free(root).is_null());
+
+            // An object keeps the fields of a list, which is read as far as
+            // it is long, and changes nothing where the list is refused.
+            let mut file: *mut uapi16_file_object = ptr::null_mut();
+            assert_eq!(uapi16_file_object_new(c"file".as_ptr(), &mut file, ptr::null_mut()), 0);
+            assert_eq!(uapi16_file_object_set_mode(file, 0o644), 0);
+            assert_eq!(uapi16_file_object_set_mtime_nsec(file, 1), 0);
+            assert_eq!(uapi16_file_object_set_size(file, 1), 0);
+            let stated = |o| {
+                (0..=later)
+                    .filter(|&f| uapi16_file_object_has_stated_feature(o, f))
+                    .collect::<Vec<_>>()
+            };
+            let size = uapi16_feature_t::UAPI16_FEATURE_SIZE as FeatureNumber;
+            assert_eq!(stated(file), [mode, size, mtime]);
+            let set = uapi16_file_object_retain_features(file, not_valid.as_ptr(), not_valid.len());
+            assert_eq!(set, -libc::EINVAL);
+            let set = uapi16_file_object_retain_features(file, every.as_ptr(), usize::MAX);
+            assert_eq!(set, -libc::EINVAL);
+            assert_eq!(stated(file), [mode, size, mtime]);
+            assert_eq!(uapi16_file_object_retain_features(file, every.as_ptr(), every.len()), 0);
+            assert_eq!(stated(file), [mode, size, mtime]);
+            assert_eq!(uapi16_file_object_retain_features(file, twice.as_ptr(), twice.len()), 0);
+            assert_eq!(stated(file), [mode, mtime]);
+            // A feature of a later library is one the object has no fields
+            // of, so the list keeps what it keeps without it.
+            let set = uapi16_file_object_retain_features(file, refused.as_ptr(), refused.len());
+            assert_eq!(set, 0);
+            assert_eq!(stated(file), [mode]);
+            assert_eq!(uapi16_file_object_retain_features(file, refused.as_ptr(), 1), 0);
+            assert_eq!(stated(file), [mode]);
+            assert_eq!(uapi16_file_object_retain_features(file, ptr::null(), 1), 0);
+            assert!(stated(file).is_empty());
+            assert!(!uapi16_file_object_has_stated_feature(ptr::null(), mode));
+            assert!(uapi16_file_object_free(file).is_null());
+        }
+    }
+
     /// Contents objects that a caller hands over, as C hands them over, one
     /// at a time and in a list: the file object takes them and leaves NULL
     /// in their places, where the call succeeds, and leaves all of them
@@ -13749,8 +13680,22 @@ mod tests {
                 uapi16_file_object_next_source(ptr::null(), kinds, &mut cursor, pattern.as_mut_ptr(), SIZE),
                 -libc::EINVAL
             );
+            // A bit that a later library can have fails after what is not
+            // valid, and stores nothing either.
+            for accept in [1 << 8, 1 << 23, 1 << 63, u64::MAX] {
+                assert_eq!(
+                    uapi16_file_object_next_source(o, accept, &mut cursor, pattern.as_mut_ptr(), SIZE),
+                    -libc::EOPNOTSUPP,
+                    "{:x}",
+                    accept
+                );
+            }
             assert_eq!(
-                uapi16_file_object_next_source(o, 1 << 63, &mut cursor, pattern.as_mut_ptr(), SIZE),
+                uapi16_file_object_next_source(o, 1 << 63, &mut cursor, pattern.as_mut_ptr(), 1),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                uapi16_file_object_next_source(o, 1 << 63, ptr::null_mut(), pattern.as_mut_ptr(), SIZE),
                 -libc::EINVAL
             );
             assert_eq!(cursor, 0);
@@ -13983,7 +13928,7 @@ mod tests {
                 c"not the name of a file object: name has an empty component"
             );
             assert!(uapi16_error_free(error).is_null());
-            for error in [uapi16_error::misuse(), uapi16_error::too_large(), uapi16_error::ended()] {
+            for error in [uapi16_error::misuse(), uapi16_error::unknown(), uapi16_error::ended()] {
                 let error = error.into_raw();
                 assert!(!CStr::from_ptr(uapi16_error_message(error)).is_empty());
                 assert!(uapi16_error_free(error).is_null());
@@ -14026,7 +13971,7 @@ mod tests {
         unsafe {
             let mut o: *mut uapi16_file_object = ptr::null_mut();
             assert_eq!(uapi16_file_object_new(c"esp".as_ptr(), &mut o, ptr::null_mut()), 0);
-            let stated = |o| partitions.map(|feature| states(o, feature));
+            let stated = |o| partitions.map(|feature| uapi16_file_object_has_stated_feature(o, feature));
             let label = |o| got(uapi16_file_object_gpt_label, o).map(|label| CStr::from_ptr(label));
             let uuid_of = |get, o| got(get, o).map(|uuid: uapi16_uuid_t| uuid.bytes);
             let gpt_uuid = |o| uuid_of(uapi16_file_object_gpt_uuid, o);
@@ -14067,7 +14012,7 @@ mod tests {
             assert_eq!(named(o), Ok(flags(no_auto | grow, no_auto)));
             assert_eq!(stated(o), [true; 6]);
             let disk_uuid = UAPI16_FEATURE_GPT_DISK_UUID as FeatureNumber;
-            assert!(!states(o, disk_uuid));
+            assert!(!uapi16_file_object_has_stated_feature(o, disk_uuid));
 
             // The label stays where it is until it is set again, and the
             // setter takes the label of its own object.
@@ -14106,11 +14051,19 @@ mod tests {
             );
             assert_eq!(named(o), Ok(flags(grow, 0)));
             assert_eq!(stated(o)[4..], [false, true]);
-            // Any other bit of `stated` fails, that of readOnly as well, and
-            // changes nothing.
-            for other in [read_only, 1, 1 << 48] {
+            // Any other bit of `stated` fails, and changes nothing: that of
+            // readOnly as no valid one, which no library takes here, and any
+            // other as one a later library can have a field for. A call
+            // with both is not valid.
+            for (other, errno) in [
+                (read_only, libc::EINVAL),
+                (read_only | 1, libc::EINVAL),
+                (1, libc::EOPNOTSUPP),
+                (1 << 48, libc::EOPNOTSUPP),
+                (1 << 62, libc::EOPNOTSUPP),
+            ] {
                 let set = uapi16_file_object_set_gpt_named_flags(o, flags(no_auto | other, all));
-                assert_eq!(set, -libc::EINVAL, "{:#x}", other);
+                assert_eq!(set, -errno, "{:#x}", other);
             }
             assert_eq!(named(o), Ok(flags(grow, 0)));
 
@@ -14171,13 +14124,13 @@ mod tests {
             assert_eq!(uapi16_file_object_set_gpt_uuid(o, &uuid(1)), 0);
             assert_eq!(uapi16_file_object_set_gpt_flags(o, &1), 0);
             assert_eq!(uapi16_file_object_set_gpt_named_flags(o, flags(no_auto, 0)), 0);
-            let kept = CallerSet::of(2, &partitions[1..]);
-            assert_eq!(uapi16_file_object_retain_features(o, kept.as_ptr()), 0);
+            let kept = &partitions[1..];
+            assert_eq!(uapi16_file_object_retain_features(o, kept.as_ptr(), kept.len()), 0);
             assert_eq!(label(o), Err(libc::ENODATA));
             assert_eq!(gpt_uuid(o), Ok([1; UAPI16_UUID_SIZE]));
             assert_eq!(gpt_flags(o), Ok(1));
             assert_eq!(named(o), Ok(flags(no_auto, 0)));
-            assert_eq!(uapi16_file_object_retain_features(o, CallerSet::of(2, &[]).as_ptr()), 0);
+            assert_eq!(uapi16_file_object_retain_features(o, kept.as_ptr(), 0), 0);
             assert!((*o).object.gpt().is_none());
             assert_eq!(named(o), Ok(flags(0, 0)));
 
@@ -14187,7 +14140,7 @@ mod tests {
             assert_eq!(uapi16_file_object_set_gpt_disk_uuid(o, &uuid(9)), 0);
             assert_eq!(uapi16_file_object_gpt_disk_uuid(o, &mut disk), 0);
             assert_eq!(disk.bytes, [9; UAPI16_UUID_SIZE]);
-            assert!(states(o, disk_uuid));
+            assert!(uapi16_file_object_has_stated_feature(o, disk_uuid));
             assert_eq!(
                 uapi16_file_object_set_gpt_disk_uuid(ptr::null_mut(), &uuid(9)),
                 -libc::EINVAL
@@ -14203,6 +14156,8 @@ mod tests {
                 let made_here = mem::replace(&mut (*o).process, elsewhere);
                 let other = flags(read_only, 0);
                 assert_eq!(uapi16_file_object_set_gpt_named_flags(o, other), -libc::EINVAL);
+                let later = flags(1, 0);
+                assert_eq!(uapi16_file_object_set_gpt_named_flags(o, later), -libc::EOPNOTSUPP);
                 assert_eq!(uapi16_file_object_set_gpt_label(o, c"\xff".as_ptr()), -libc::EINVAL);
                 assert_eq!(uapi16_file_object_gpt_flags(o, ptr::null_mut()), -libc::EINVAL);
                 assert_eq!(uapi16_file_object_set_gpt_label(o, c"esp".as_ptr()), -libc::ECHILD);
@@ -14303,11 +14258,13 @@ mod tests {
                 assert_eq!(since(o), Ok(0));
                 assert_eq!((*o).object.validity(), ValidityWindow::default());
 
-                // A state that is none fails, and changes nothing. So does a
-                // call that is not valid, which stores nothing.
+                // A state that this library doesn't have can be one of a
+                // later library. It fails, and changes nothing. So does a call
+                // that is not valid, which stores nothing.
                 assert_eq!(uapi16_file_object_set_validity(o, revoked), 0);
-                assert_eq!(uapi16_file_object_set_validity(o, 2), -libc::EINVAL);
+                assert_eq!(uapi16_file_object_set_validity(o, 2), -libc::EOPNOTSUPP);
                 assert_eq!(state(o), Ok(revoked));
+                assert_eq!(uapi16_file_object_set_validity(ptr::null_mut(), 2), -libc::EINVAL);
                 assert_eq!(
                     uapi16_file_object_set_valid_since_usec(ptr::null_mut(), 1),
                     -libc::EINVAL
@@ -14329,7 +14286,7 @@ mod tests {
                 // that first.
                 if let Some(elsewhere) = Process::elsewhere() {
                     let made_here = mem::replace(&mut (*o).process, elsewhere);
-                    assert_eq!(uapi16_file_object_set_validity(o, 2), -libc::EINVAL);
+                    assert_eq!(uapi16_file_object_set_validity(o, 2), -libc::EOPNOTSUPP);
                     assert_eq!(uapi16_file_object_validity(o, ptr::null_mut()), -libc::EINVAL);
                     assert_eq!(uapi16_file_object_set_valid_since_usec(o, 1), -libc::ECHILD);
                     assert_eq!(uapi16_file_object_set_valid_until_usec(o, 1), -libc::ECHILD);
@@ -14436,18 +14393,18 @@ mod tests {
                 b"gptFlagNoAuto" => uapi16_file_object_set_gpt_named_flags(o, flags(no_auto, no_auto)),
                 _ => uapi16_file_object_set_gpt_named_flags(o, flags(grow, grow)),
             };
-            let mut features = CallerSet::of(2, &[]);
-            assert_eq!(uapi16_features_default(features.as_mut_ptr()), 0);
-            for feature in partitions {
-                assert_eq!(uapi16_features_add(features.as_mut_ptr(), feature as FeatureNumber), 0);
-            }
+            let mut features = numbers_of(Features::DEFAULT);
+            features.extend(partitions.map(|feature| feature as FeatureNumber));
             let mut writer: *mut uapi16_writer = ptr::null_mut();
             let mut e: *mut uapi16_error = ptr::null_mut();
             // The root takes each field, and is no partition.
             for field in fields {
                 let mut root: *mut uapi16_file_object = ptr::null_mut();
                 assert_eq!(uapi16_file_object_new(c"".as_ptr(), &mut root, ptr::null_mut()), 0);
-                assert_eq!(uapi16_file_object_set_features(root, features.as_ptr()), 0);
+                assert_eq!(
+                    uapi16_file_object_set_features(root, features.as_ptr(), features.len()),
+                    0
+                );
                 assert_eq!(set(root, field), 0);
                 let begun = uapi16_writer_begin(into.as_raw_fd(), root, None, ptr::null_mut(), &mut writer, &mut e);
                 assert_eq!(begun, -libc::EBADMSG);
@@ -14457,7 +14414,9 @@ mod tests {
             }
             let mut root: *mut uapi16_file_object = ptr::null_mut();
             assert_eq!(uapi16_file_object_new(c"".as_ptr(), &mut root, ptr::null_mut()), 0);
-            assert_eq!(uapi16_file_object_set_features(root, features.as_ptr()), 0);
+            for feature in partitions {
+                assert_eq!(uapi16_file_object_add_feature(root, feature as FeatureNumber), 0);
+            }
             assert_eq!(uapi16_file_object_set_gpt_disk_uuid(root, &uuid(9)), 0);
             let begun = uapi16_writer_begin(
                 into.as_raw_fd(),

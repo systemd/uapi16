@@ -310,40 +310,13 @@ impl Features {
 /// where nothing is compiled to code, as for `cargo check`.
 const _: [(Features, &str); Features::COUNT] = Features::NAMES;
 
-/// What the C API needs of the set beyond its public API. A set of C has
-/// the words of this one: the feature with the number n is bit (n - 1) % 64
-/// of word (n - 1) / 64.
+/// What the C API needs of the set beyond its public API: C has a number
+/// for each feature.
 #[cfg(feature = "capi")]
 impl Features {
     /// How many features there are.
     pub(crate) const fn count() -> usize {
         Features::COUNT
-    }
-
-    /// Word `index` of the set. A word the set does not have is 0.
-    pub(crate) const fn word(self, index: usize) -> u64 {
-        if index < Features::WORDS {
-            self.0[index]
-        } else {
-            0
-        }
-    }
-
-    /// The features whose bits are set in `words`, from the first word on.
-    /// None where a bit is set that is the bit of no feature.
-    pub(crate) const fn of_words(words: &[u64]) -> Option<Features> {
-        let mut features = Features::NONE;
-        let mut index = 0;
-        while index < words.len() {
-            if words[index] & !Features::ALL.word(index) != 0 {
-                return None;
-            }
-            if index < Features::WORDS {
-                features.0[index] = words[index];
-            }
-            index += 1;
-        }
-        Some(features)
     }
 }
 

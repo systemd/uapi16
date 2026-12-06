@@ -170,7 +170,7 @@ pub(crate) struct DosAttributes(u32);
 
 impl DosAttributes {
     /// `ATTR_RO`, include/uapi/linux/msdos_fs.h: the file is read-only.
-    const READ_ONLY: u32 = 0x01;
+    pub(crate) const READ_ONLY: u32 = 0x01;
     /// `ATTR_HIDDEN`: the file is hidden.
     pub(crate) const HIDDEN: u32 = 0x02;
     /// `ATTR_SYS`: the file is a system file.

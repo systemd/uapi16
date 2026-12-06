@@ -129,13 +129,13 @@ static int add(uapi16_manifest_writer *writer, const struct record *record,
 }
 
 int main(int argc, char *argv[]) {
-        /* What this tool records of every file. */
-        static const uapi16_features_t features =
-                UAPI16_FEATURES_SET(UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID,
-                                    UAPI16_FEATURE_GID, UAPI16_FEATURE_SIZE,
-                                    UAPI16_FEATURE_SHA256,
-                                    UAPI16_FEATURE_SYMLINK,
-                                    UAPI16_FEATURE_HARDLINK);
+        /* What this tool records of every file, and nothing else. */
+        static const uapi16_feature_t features[] = {
+                UAPI16_FEATURE_MODE,    UAPI16_FEATURE_UID,
+                UAPI16_FEATURE_GID,     UAPI16_FEATURE_SIZE,
+                UAPI16_FEATURE_SHA256,  UAPI16_FEATURE_SYMLINK,
+                UAPI16_FEATURE_HARDLINK,
+        };
         /* The writer borrows the descriptor of the directory until it is
          * freed. So the descriptor is declared first, and is closed last. */
         _cleanup_(closep) int out_fd = -1;
@@ -161,7 +161,8 @@ int main(int argc, char *argv[]) {
 
         r = uapi16_manifest_options_new(&options);
         if (r >= 0)
-                r = uapi16_manifest_options_set_features(options, &features);
+                r = uapi16_manifest_options_set_features(
+                        options, features, sizeof(features) / sizeof(features[0]));
         if (r < 0) {
                 fprintf(stderr, "options: %s\n", strerror(-r));
                 return 1;

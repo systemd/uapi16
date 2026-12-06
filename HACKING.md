@@ -47,6 +47,7 @@ pointers under Miri:
     cargo +nightly miri test -p uapi16 --features capi --lib capi::tests::own_strings
 
 The same goes for capi::tests::through_pointers,
+capi::tests::features_through_pointers,
 capi::tests::the_root_of_a_reader, capi::tests::handed_over,
 capi::tests::sources_through_pointers,
 capi::tests::partitions_through_pointers, capi::tests::error_messages,
@@ -67,9 +68,9 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 - A call that can fail returns an int: 0, or a negative errno.
   uapi16_reader_next(), uapi16_reader_next_signature() and
   uapi16_file_object_next_source() return what they read instead.
-- What a call is given is checked first, and fails with -EINVAL, -E2BIG
-  or -EBADF. Then the process, which fails with -ECHILD. Then the state
-  of the object and its fields.
+- What a call is given is checked first, and fails with -EINVAL or
+  -EBADF, and after those with -EOPNOTSUPP, see below. Then the process,
+  which fails with -ECHILD. Then the state of the object and its fields.
 - A call that fails changes nothing and stores nothing, but for one that
   can't be undone: a read or a write that failed, a callback that failed
   and a walk that failed end their object, and
@@ -83,7 +84,9 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   nothing. FileObject::add_contents() can come again only with a clone,
   which it adds. The other add calls replace what has the same name, and
   stay idempotent: uapi16_contents_object_add_http_header(),
-  uapi16_file_object_add_user_xattr(), uapi16_features_add() and
+  uapi16_file_object_add_user_xattr(),
+  uapi16_manifest_options_add_feature(),
+  uapi16_file_object_add_feature() and
   uapi16_manifest_writer_add_object(). uapi16_manifest_writer_add_tree()
   is the other exception: a writer takes one walk, and a second one fails
   with -EINVAL. In Rust it does not compile.
@@ -98,7 +101,8 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   installs no signal handlers, and runs no thread of its own once a call
   returned.
 - In the child of a fork(), every call on an object of the parent that
-  can fail fails with -ECHILD.
+  can fail fails with -ECHILD. A call that can't fail answers there as
+  in the parent, such as uapi16_file_object_has_feature().
 - Descriptors, and the bytes of a reader of memory, are borrowed: the
   caller keeps them open, or alive and unchanged, until the object that
   borrows them is freed. The library never closes a descriptor of the
@@ -111,13 +115,18 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   stores nothing. A few getters store the value of an object without the
   field instead: uapi16_file_object_inode_flags(), dos_attributes() and
   gpt_named_flags() store 0 in both `stated` and `set`,
-  valid_since_usec() stores 0 and validity() UAPI16_VALIDITY_GOOD,
-  features() stores the default features for a root that lists none, and
+  valid_since_usec() stores 0 and validity() UAPI16_VALIDITY_GOOD, and
   the counts uapi16_file_object_contents() and
   uapi16_contents_object_http_headers() store 0. A string of an error is
-  the other exception: its getter can't fail and returns it, or NULL
-  where the error has none, as uapi16_error_path() and
-  uapi16_error_message() do.
+  another exception: its getter can't fail and returns it, or NULL where
+  the error has none, as uapi16_error_path() and uapi16_error_message()
+  do. The features are the last one: they are asked for one at a time,
+  and uapi16_file_object_has_feature(),
+  uapi16_file_object_has_stated_feature() and
+  uapi16_manifest_report_feature_dropped() can't fail and return a bool,
+  false for a feature this library doesn't have, for UAPI16_FEATURE_NONE
+  and for NULL. has_feature() answers for the default features where the
+  root lists none.
 - Strings and bytes that come out belong to the object. They live until
   their field is set again or the object is freed.
 - Bytes come as a pointer and a size. Bytes that are there and empty are
@@ -125,11 +134,14 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   as a pointer to its first element and how many there are, such as the
   extended attributes of uapi16_file_object_set_user_xattrs().
 - Values that belong together come as one fixed struct, such as
-  uapi16_flags_t. A struct that can grow carries its size and follows
-  copy_struct_from_user() and copy_struct_to_user(), as
-  uapi16_features_t does. A struct that only the library fills takes its
-  size as an argument of the call instead, as uapi16_source_t does, so a
-  caller needs no initializer.
+  uapi16_flags_t. A struct that can grow is one that only the library
+  fills. It takes its size as an argument of the call, as uapi16_source_t
+  does, so a caller needs no initializer, and the call fills it as
+  copy_struct_to_user() does.
+- Features go in one at a time, or as a list of uapi16_feature_t as
+  uapi16_manifest_options_set_features() takes it, and come out one at a
+  time, as a bool, as uapi16_file_object_has_feature() gives them. C has
+  no type for a set of them.
 - A struct that the library fills ends at its last field on every ABI,
   with no padding after it. Its pointers and sizes have their natural
   types, as in the options of libbpf and not as the u64 of the kernel's
@@ -144,17 +156,32 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   refuses it on any other.
 - A setter fails with -EINVAL for an argument it can't take, and with
   -ECHILD in a child after fork(), and in no other way.
-  uapi16_manifest_options_set_features(),
-  uapi16_file_object_set_features() and
-  uapi16_file_object_retain_features() fail with -E2BIG as well, for a set
-  of features that is too large.
+- A value that a later header can name and this library doesn't know is
+  the exception: a feature, an order, a state of validity, a flag or a
+  bit of flags of a later library fails with -EOPNOTSUPP instead, so that
+  a program built against a later header can tell a library that is too
+  old from a call that is wrong. That goes for the setters, for the flags
+  of uapi16_manifest_writer_add_tree() and for those of
+  uapi16_file_object_next_source() alike. -EINVAL stays for a value that
+  is never valid: UAPI16_FEATURE_NONE and a number above INT_MAX as a
+  feature, a bit past its field, such as an inode flag from bit 32 on, a
+  bit that is none of the field, such as the DOS bits 0x08 and 0x10 for
+  the kind of a directory entry, and a bit whose field has a setter of
+  its own, such as UAPI16_GPT_FLAG_READ_ONLY in
+  uapi16_file_object_set_gpt_named_flags(). A call that has both fails
+  with -EINVAL. A call that turns a feature off takes one that this
+  library doesn't have, which is off anyway, and so does
+  uapi16_file_object_retain_features(), as an object has no fields of
+  it.
 - Every setter takes its field away, with NULL or with the NONE or
   UNSTATED value of its type, such as UAPI16_SIZE_NONE, or, where the
   getter stores a value for an object without the field, with that
   value. Bytes and lists that are NULL are none, whatever their size.
   What every object has is the exception: the name and the type of a
-  file object, and the features of options. NULL fails with -EINVAL for
-  a name and for the features of options, and a type has no NONE.
+  file object, and the features of options and of the root. NULL fails
+  with -EINVAL for a name, a type has no NONE, and options and a root
+  that are given NULL or a count of 0 as features record none. On the
+  root the default features take the list away.
 - A NONE value is never the value of a field: a reader refuses a
   manifest that has it, and a writer an object that has it, with
   fieldRange, as for the user ID 4294967295. So whatever a getter stores

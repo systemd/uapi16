@@ -531,35 +531,6 @@ jobs:
               done
             done
           done
-          # A program uses the two macros: with constants, with a variable
-          # for a feature, and with as many features as
-          # UAPI16_FEATURES_SET() takes, which expands every helper of it.
-          # The two macros use static_cast in C++, so a C++ program built
-          # with -Wold-style-cast can use them. And every conversion in
-          # them is a cast, so a program built with -Wconversion and
-          # -Wsign-conversion can use them as well, in C and in C++.
-          program=$(printf '%s\n' '#include "uapi16.h"' \
-            'extern const uapi16_features_t some, none, every;' \
-            'const uapi16_features_t some = UAPI16_FEATURES_SET(UAPI16_FEATURE_MTIME, UAPI16_FEATURE_SIZE);' \
-            'const uapi16_features_t none = UAPI16_FEATURES_EMPTY;' \
-            "const uapi16_features_t every = UAPI16_FEATURES_SET($(seq -s ', ' 1 64));" \
-            'uapi16_features_t made(uapi16_feature_t feature, int number);' \
-            'uapi16_features_t made(uapi16_feature_t feature, int number) {' \
-            '        uapi16_features_t set = UAPI16_FEATURES_SET(feature, number);' \
-            '        return set;' \
-            '}')
-          warnings='-Wall -Wextra -Wconversion -Wsign-conversion -Werror'
-          for cc in gcc clang; do
-            for std in c99 c23; do
-              echo "$program" | $cc -std=$std $warnings -I. -x c -fsyntax-only -
-            done
-          done
-          for cxx in g++ clang++; do
-            for std in c++11 c++14 c++17 c++20 c++23; do
-              echo "$program" |
-                $cxx -std=$std $warnings -Wold-style-cast -I. -x c++ -fsyntax-only -
-            done
-          done
 
   capi:
     name: C library (rustc ${{ matrix.rust }})

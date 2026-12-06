@@ -23,11 +23,6 @@ static void closep(int *fd) {
 }
 
 int main(int argc, char *argv[]) {
-        /* What this tool records besides the default features. */
-        static const uapi16_features_t more =
-                UAPI16_FEATURES_SET(UAPI16_FEATURE_MTIME,
-                                    UAPI16_FEATURE_USER_XATTR);
-        uapi16_features_t features = UAPI16_FEATURES_EMPTY;
         _cleanup_(uapi16_manifest_options_freep)
                 uapi16_manifest_options *options = NULL;
         _cleanup_(uapi16_manifest_report_freep)
@@ -58,14 +53,17 @@ int main(int argc, char *argv[]) {
                 return 1;
         }
 
-        /* A setter of options fails only for a call that is not valid. */
+        /* New options record the default features, and this tool records
+         * the times and the extended attributes as well. A setter of
+         * options fails only for a call that is not valid, and for a
+         * feature that the library is too old to have. */
         r = uapi16_manifest_options_new(&options);
         if (r >= 0)
-                r = uapi16_features_default(&features);
-        if (r >= 0) {
-                uapi16_features_union(&features, &more);
-                r = uapi16_manifest_options_set_features(options, &features);
-        }
+                r = uapi16_manifest_options_add_feature(options,
+                                                        UAPI16_FEATURE_MTIME);
+        if (r >= 0)
+                r = uapi16_manifest_options_add_feature(options,
+                                                        UAPI16_FEATURE_USER_XATTR);
         if (r >= 0)
                 /* The file is on disk before it has its name. */
                 r = uapi16_manifest_options_set_sync(options, true);
