@@ -106,7 +106,7 @@ yet.
 ## Signatures
 
 - Verify the signatures of a manifest. Today the library reads the
-  signature objects, and hands the bytes they sign to the tap or the
+  signature objects, and hands the bytes they sign to the tee or the
   callback of the caller, but it verifies none of them. A caller has to
   do that itself.
 

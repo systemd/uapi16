@@ -259,9 +259,9 @@ pub enum ErrorKind {
     /// target for a file object that is no symbolic link. The C API fails
     /// such a call with -EINVAL, as an invalid argument.
     InvalidArgument,
-    /// The tap of the caller failed, which took the signed part of a
+    /// The tee of the caller failed, which took the signed part of a
     /// manifest from a reader or a writer, see
-    /// [`Reader::open_with_tap`](crate::Reader::open_with_tap).
+    /// [`Reader::open_with_tee`](crate::Reader::open_with_tee).
     /// [`Error::io_error`] is its error. The C API has it as the error of
     /// a callback.
     Callback,
@@ -578,9 +578,9 @@ impl Error {
         io::Error::new(kind, IoAbout(Error::new(ErrorKind::Io, message).caused_by(error)))
     }
 
-    /// The error `error` of the tap that takes the signed part of a
-    /// manifest. A reader or a writer whose tap failed is ended: the tap
-    /// missed what it was given. So a tap that would block or was
+    /// The error `error` of the tee that takes the signed part of a
+    /// manifest. A reader or a writer whose tee failed is ended: the tee
+    /// missed what it was given. So a tee that would block or was
     /// interrupted is no exception, unlike an input that would block,
     /// which lost nothing. Its error becomes one of the kind Other, which
     /// keeps it as its source, so that no caller takes the error for one

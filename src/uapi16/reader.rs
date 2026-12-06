@@ -42,14 +42,14 @@ enum NextRecord<'a> {
     End,
 }
 
-/// Hands the record `record` of the signed part of a manifest to `tap`: its
+/// Hands the record `record` of the signed part of a manifest to `tee`: its
 /// record separator, which `record` does not have, and its bytes as they
 /// are, with the whitespace around its text. A record of whitespace alone
 /// is its separator and that whitespace, and an empty one its separator.
-fn sign(tap: &mut impl Write, record: &[u8]) -> Result<(), Error> {
-    tap.write_all(&[RECORD_SEPARATOR]).map_err(Error::callback)?;
+fn sign(tee: &mut impl Write, record: &[u8]) -> Result<(), Error> {
+    tee.write_all(&[RECORD_SEPARATOR]).map_err(Error::callback)?;
     if !record.is_empty() {
-        tap.write_all(record).map_err(Error::callback)?;
+        tee.write_all(record).map_err(Error::callback)?;
     }
     Ok(())
 }
@@ -159,10 +159,10 @@ impl RecordSplitter {
 
     /// The next record that is more than whitespace, once it was read up to
     /// its end. Its text stays as it is until the next call. The records of
-    /// whitespace it passes over go to `tap` where `signing` says that they
+    /// whitespace it passes over go to `tee` where `signing` says that they
     /// are in the signed part.
     #[inline]
-    fn next_record(&mut self, signing: bool, tap: &mut impl Write) -> Result<NextRecord<'_>, Error> {
+    fn next_record(&mut self, signing: bool, tee: &mut impl Write) -> Result<NextRecord<'_>, Error> {
         self.advance();
         if self.wants_input() {
             return Ok(NextRecord::Input);
@@ -213,7 +213,7 @@ impl RecordSplitter {
             }
             // The bytes of an empty record are signed all the same.
             if signing {
-                sign(tap, &self.record)?;
+                sign(tee, &self.record)?;
             }
             self.restart();
         }
@@ -289,10 +289,10 @@ pub(crate) enum Step {
 /// root file object, [`Step::Object`] each object after it, and
 /// [`Step::End`] the end of the manifest.
 ///
-/// [`Decoder::process`] hands the signed part of the manifest to the tap it
-/// is given, see [`Reader::open_with_tap`]: each record of it once it took
+/// [`Decoder::process`] hands the signed part of the manifest to the tee it
+/// is given, see [`Reader::open_with_tee`]: each record of it once it took
 /// the record, with its record separator, the empty ones and the objects of
-/// other media types as well. The tap gets none of it twice, and nothing
+/// other media types as well. The tee gets none of it twice, and nothing
 /// after it.
 ///
 /// A record ends where the next one starts, so an object comes once the
@@ -313,7 +313,7 @@ pub(crate) enum Step {
 ///
 /// [`Read`]: std::io::Read
 /// [`Reader`]: crate::Reader
-/// [`Reader::open_with_tap`]: crate::Reader::open_with_tap
+/// [`Reader::open_with_tee`]: crate::Reader::open_with_tee
 #[derive(Debug)]
 pub(crate) struct Decoder {
     splitter: RecordSplitter,
@@ -410,13 +410,13 @@ impl Decoder {
         self.splitter.end_input();
     }
 
-    /// What comes next. What it takes of the signed part goes to `tap`.
+    /// What comes next. What it takes of the signed part goes to `tee`.
     /// Once it returned an error, it returns [`Step::End`].
     #[inline]
-    pub(crate) fn process(&mut self, tap: &mut impl Write) -> Result<Step, Error> {
+    pub(crate) fn process(&mut self, tee: &mut impl Write) -> Result<Step, Error> {
         let step = match self.stage {
-            Stage::Root => self.root(tap),
-            Stage::Files(_) | Stage::Signatures => self.object(tap),
+            Stage::Root => self.root(tee),
+            Stage::Files(_) | Stage::Signatures => self.object(tee),
             Stage::Done => return Ok(Step::End),
         };
         if matches!(step, Ok(Step::End) | Err(_)) {
@@ -439,8 +439,8 @@ impl Decoder {
     }
 
     /// Reads the root file object.
-    fn root(&mut self, tap: &mut impl Write) -> Result<Step, Error> {
-        let next = self.splitter.next_record(self.signing, tap);
+    fn root(&mut self, tee: &mut impl Write) -> Result<Step, Error> {
+        let next = self.splitter.next_record(self.signing, tee);
         let text = match next.map_err(|e| e.in_record(ROOT_RECORD))? {
             NextRecord::Input => return Ok(Step::Input),
             NextRecord::End => {
@@ -459,17 +459,17 @@ impl Decoder {
             .map_err(|e| e.in_record(ROOT_RECORD))?;
         root.fill_in(features);
         self.validity = ValidityStack::of_root(root.validity());
-        sign(tap, &self.splitter.record).map_err(|e| e.in_record(ROOT_RECORD))?;
+        sign(tee, &self.splitter.record).map_err(|e| e.in_record(ROOT_RECORD))?;
         self.stage = Stage::Files(sequence_check);
         self.next_record = ROOT_RECORD + 1;
         Ok(Step::Root(Box::new(root)))
     }
 
     /// Reads on to the next file or signature object.
-    fn object(&mut self, tap: &mut impl Write) -> Result<Step, Error> {
+    fn object(&mut self, tee: &mut impl Write) -> Result<Step, Error> {
         loop {
             let number = self.next_record;
-            let next = self.splitter.next_record(self.signing, tap);
+            let next = self.splitter.next_record(self.signing, tee);
             let text = match next.map_err(|e| e.in_record(number))? {
                 NextRecord::Input => return Ok(Step::Input),
                 NextRecord::End => {
@@ -491,7 +491,7 @@ impl Decoder {
                 }
                 DecodedObject::Trailer => return Err(Error::data_after_trailer(self.next_record)),
                 DecodedObject::Other if self.signing => {
-                    sign(tap, &self.splitter.record).map_err(|e| e.in_record(number))?;
+                    sign(tee, &self.splitter.record).map_err(|e| e.in_record(number))?;
                 }
                 DecodedObject::Other => {}
                 DecodedObject::Signature(signature) => {
@@ -517,7 +517,7 @@ impl Decoder {
                     checked.map_err(|e| e.in_record(number).named(object.name().as_str()))?;
                     object.fill_in(sequence_check.features());
                     object.set_inherited_validity(inherited);
-                    sign(tap, &self.splitter.record).map_err(|e| e.in_record(number))?;
+                    sign(tee, &self.splitter.record).map_err(|e| e.in_record(number))?;
                     self.last_record = number;
                     return Ok(Step::Object(Object::File(object)));
                 }
@@ -1022,11 +1022,11 @@ mod tests {
     }
 
     /// What [`decode`] returns: the manifest, the number of the record of
-    /// every object after the root file object, and what the tap got of
+    /// every object after the root file object, and what the tee got of
     /// the signed part.
     type Decoded = (Whole, Vec<u64>, Vec<u8>);
 
-    /// A tap that keeps every piece it is given, and holds each to what a
+    /// A tee that keeps every piece it is given, and holds each to what a
     /// piece is: not empty, and no larger than a record.
     #[derive(Debug, Default)]
     struct Pieces(Vec<Vec<u8>>);
@@ -1049,11 +1049,11 @@ mod tests {
         let mut pieces = bytes.chunks(size);
         let mut piece: &[u8] = &[];
         let mut decoder = Decoder::new();
-        let mut tap = Pieces::default();
+        let mut tee = Pieces::default();
         let mut whole = None;
         let mut numbers = Vec::new();
         loop {
-            match decoder.process(&mut tap)? {
+            match decoder.process(&mut tee)? {
                 Step::Input => {
                     if piece.is_empty() {
                         let Some(next) = pieces.next() else {
@@ -1086,7 +1086,7 @@ mod tests {
                 }
                 Step::End => {
                     let whole = whole.expect("the end before the root file object");
-                    return Ok((whole, numbers, tap.0.concat()));
+                    return Ok((whole, numbers, tee.0.concat()));
                 }
             }
         }
@@ -1111,14 +1111,14 @@ mod tests {
         ]);
         let mut bytes = signed.clone();
         bytes.extend(sequence(&[SIGNATURE, SIGNATURE, TRAILER]));
-        let (whole, numbers, tapped) = decode(&bytes, bytes.len()).unwrap();
+        let (whole, numbers, teed) = decode(&bytes, bytes.len()).unwrap();
         assert_eq!(whole, read_whole(&bytes).unwrap());
         assert_eq!((whole.objects.len(), whole.signatures.len()), (3, 2));
         // Records of whitespace do not count, objects that are passed over
         // do.
         assert_eq!(numbers, [1, 2, 4, 5, 6]);
-        assert_eq!(tapped, signed);
-        let decoded = (whole, numbers, tapped);
+        assert_eq!(teed, signed);
+        let decoded = (whole, numbers, teed);
         for size in PIECES {
             assert_eq!(decode(&bytes, size).unwrap(), decoded, "{} at a time", size);
         }
@@ -1145,7 +1145,7 @@ mod tests {
     /// signature object, up to its record separator, or before the record
     /// of the trailer object where there is none: records of whitespace,
     /// also before the root file object, objects that are passed over, and
-    /// the whitespace around the text of a record. The tap gets all of it,
+    /// the whitespace around the text of a record. The tee gets all of it,
     /// each byte once, in whatever pieces the manifest comes, and nothing
     /// behind it. So its hash is the same in every case, and the same as
     /// that of the bytes: what a UUID that is derived from it needs.
@@ -1169,19 +1169,19 @@ mod tests {
         for behind in [&[SIGNATURE, " ", other, SIGNATURE, TRAILER][..], &[TRAILER]] {
             let bytes = [&signed[..], &sequence(behind)].concat();
             for size in PIECES.into_iter().chain([bytes.len()]) {
-                let (.., tapped) = decode(&bytes, size).unwrap();
-                assert_eq!(Sha256::digest(&tapped), hash, "{} at a time", size);
-                assert_eq!(tapped, signed, "{} at a time", size);
+                let (.., teed) = decode(&bytes, size).unwrap();
+                assert_eq!(Sha256::digest(&teed), hash, "{} at a time", size);
+                assert_eq!(teed, signed, "{} at a time", size);
             }
         }
         // A manifest that fails after its signed part had it handed over
         // whole all the same, and nothing behind it.
         let bytes = [&signed[..], &sequence(&[SIGNATURE, r#"{"name":"b"}"#])].concat();
         let mut decoder = Decoder::new();
-        let mut tap = Pieces::default();
+        let mut tee = Pieces::default();
         let mut taken = 0;
         let e = loop {
-            match decoder.process(&mut tap) {
+            match decoder.process(&mut tee) {
                 Ok(Step::Input) if taken == bytes.len() => decoder.end_feed(),
                 Ok(Step::Input) => taken += decoder.feed(&bytes[taken..]),
                 Ok(Step::End) => panic!("the manifest was taken"),
@@ -1190,7 +1190,7 @@ mod tests {
             }
         };
         assert_eq!(e.kind(), ErrorKind::Manifest(Problem::FileAfterSignature));
-        assert_eq!(tap.0.concat(), signed);
+        assert_eq!(tee.0.concat(), signed);
     }
 
     /// Fails its write number `fail_at` with an error of the kind `kind`,
@@ -1216,12 +1216,12 @@ mod tests {
         }
     }
 
-    /// A tap that fails fails the step that handed it over, with an error
+    /// A tee that fails fails the step that handed it over, with an error
     /// of the kind Callback about the record it was given, and the decoder
-    /// takes nothing more: also where the tap would block, which does not
+    /// takes nothing more: also where the tee would block, which does not
     /// say that nothing was lost, as an input that would block does.
     #[test]
-    fn a_tap_that_fails() {
+    fn a_tee_that_fails() {
         // Each record is its separator and its bytes, two writes, the empty
         // one's newline as well. The root takes the writes 1 and 2, the
         // file object "a" 3 and 4, and the empty record and "b", which are
@@ -1234,14 +1234,14 @@ mod tests {
                 io::ErrorKind::Interrupted,
             ] {
                 let mut decoder = Decoder::new();
-                let mut tap = Failing {
+                let mut tee = Failing {
                     writes: 0,
                     fail_at,
                     kind,
                 };
                 let mut taken = 0;
                 let decoded = loop {
-                    match decoder.process(&mut tap) {
+                    match decoder.process(&mut tee) {
                         Ok(Step::Input) if taken == bytes.len() => decoder.end_feed(),
                         Ok(Step::Input) => taken += decoder.feed(&bytes[taken..]),
                         Ok(Step::End) => break Ok(()),
@@ -1251,10 +1251,10 @@ mod tests {
                 };
                 // Interrupted is no failure of a write: write_all() makes
                 // it again, and by the contract of Write nothing was taken
-                // of it before. So the tap gets every piece once.
+                // of it before. So the tee gets every piece once.
                 if kind == io::ErrorKind::Interrupted {
                     assert!(decoded.is_ok(), "{}", fail_at);
-                    assert_eq!(tap.writes, 9, "{}", fail_at);
+                    assert_eq!(tee.writes, 9, "{}", fail_at);
                     continue;
                 }
                 let e = decoded.unwrap_err();
@@ -1267,7 +1267,7 @@ mod tests {
                     "{}",
                     e
                 );
-                assert_eq!(decoder.process(&mut tap).unwrap(), Step::End);
+                assert_eq!(decoder.process(&mut tee).unwrap(), Step::End);
             }
         }
     }

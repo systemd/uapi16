@@ -680,7 +680,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     }
 
     /// Writes the manifest and returns what it was written to and what it
-    /// lists: [`ManifestWriter::finish_signed_part`] without a tap, and
+    /// lists: [`ManifestWriter::finish_signed_part`] without a tee, and
     /// [`SignedManifestWriter::finish`] without signature objects. With
     /// [`ManifestOptions::create_at`] the file gets its name now, unless
     /// something else took it since, which is an [`ErrorKind::Io`] error of
@@ -702,7 +702,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     }
 
     /// Writes the signed part of the manifest, the root and the file
-    /// objects, and hands it to `tap` as it goes, in pieces of at most
+    /// objects, and hands it to `tee` as it goes, in pieces of at most
     /// [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE) bytes. Returns a writer
     /// that takes the signature objects of the manifest, and the report of
     /// what the manifest lists, which is the one
@@ -711,13 +711,13 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// that [`ManifestReport::entries_omitted`] says a graceful walk left
     /// something out of.
     ///
-    /// A signer takes the digest of the signed part in `tap`, makes its
+    /// A signer takes the digest of the signed part in `tee`, makes its
     /// signatures over it, and adds their signature objects with
     /// [`SignedManifestWriter::add_signature`].
     /// [`SignedManifestWriter::finish`] writes them and the trailer.
     ///
     /// What fails here is what [`ManifestWriter::finish`] fails with but for
-    /// the name of a new file, and a tap that fails, with an error of the
+    /// the name of a new file, and a tee that fails, with an error of the
     /// kind [`ErrorKind::Callback`]. Either ends the writer, and gives up
     /// the file of [`ManifestOptions::create_at`]. The writer gives its
     /// scratch files back here, and keeps no more than it needs for the
@@ -748,7 +748,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// let (manifest, _) = writer.finish()?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn finish_signed_part(self, tap: &mut impl Write) -> Result<(SignedManifestWriter<W>, ManifestReport), Error> {
+    pub fn finish_signed_part(self, tee: &mut impl Write) -> Result<(SignedManifestWriter<W>, ManifestReport), Error> {
         let ManifestWriter {
             walker,
             mut out,
@@ -759,7 +759,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
         // closed with it: the scratch files the adds were done with stay
         // open until the signed part is written.
         let (mut writing, omitted) = walker.finish();
-        let written = Self::write_signed_part(&mut writing, &mut out, &new_file, tap);
+        let written = Self::write_signed_part(&mut writing, &mut out, &new_file, tee);
         let encoder = writing.take_encoder();
         // The signed part is written, or it failed. Either way the scratch
         // files go back before they are closed, which empties them: a file
@@ -791,12 +791,12 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
 
     /// What [`ManifestWriter::finish_signed_part`] does with what writes the
     /// manifest, `writing`: writes the signed part to `out`, a step at a
-    /// time, and hands it to `tap`. Returns what the manifest lists.
+    /// time, and hands it to `tee`. Returns what the manifest lists.
     fn write_signed_part(
         writing: &mut Writing,
         out: &mut W,
         new_file: &Option<NewFile>,
-        tap: &mut impl Write,
+        tee: &mut impl Write,
     ) -> Result<Totals, Error> {
         let mut text = String::new();
         loop {
@@ -805,7 +805,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
             // A step appends records until its budget is spent, so it can
             // have more than one record holds.
             for piece in text.as_bytes().chunks(MAX_RECORD_SIZE) {
-                tap.write_all(piece).map_err(Error::callback)?;
+                tee.write_all(piece).map_err(Error::callback)?;
             }
             text.clear();
             if let ControlFlow::Break(totals) = step {
@@ -1612,14 +1612,14 @@ mod tests {
     }
 
     /// The signed part of a sorting writer is the manifest up to its last
-    /// file object. finish_signed_part() writes it, and hands it to the tap in
+    /// file object. finish_signed_part() writes it, and hands it to the tee in
     /// pieces no larger than a record, and the report it gives is the one
     /// of the manifest. The writer it gives takes signature objects, each
     /// once, and refuses one whose record would be too large, naming the
     /// record it would have been. Its finish() writes them and the trailer
-    /// behind the signed part, which a reader hands its tap the same bytes
+    /// behind the signed part, which a reader hands its tee the same bytes
     /// of. Without signature objects the manifest is what finish() writes
-    /// alone. A tap that fails ends the writer, and one that would block is
+    /// alone. A tee that fails ends the writer, and one that would block is
     /// no error that says to come again. One that is interrupted is asked
     /// again, as write_all() does.
     #[test]
@@ -1640,11 +1640,11 @@ mod tests {
         let signed_part = &plain[..plain.len() - trailer.len()];
         let records = 1 + read_whole(&plain).unwrap().objects.len() as u64;
 
-        let mut tap = Counted::default();
-        let (mut signed, report) = writer().finish_signed_part(&mut tap).unwrap();
+        let mut tee = Counted::default();
+        let (mut signed, report) = writer().finish_signed_part(&mut tee).unwrap();
         assert_eq!(report, plain_report);
-        assert!(tap.data == signed_part);
-        assert!(tap.largest <= MAX_RECORD_SIZE, "{}", tap.largest);
+        assert!(tee.data == signed_part);
+        assert!(tee.largest <= MAX_RECORD_SIZE, "{}", tee.largest);
         let mut first = SignatureObject::new("pkcs7");
         first.set_data(Some(Sha256::digest(signed_part).as_bytes().to_vec()));
         let second = SignatureObject::new("openpgp");
@@ -1658,7 +1658,7 @@ mod tests {
         signed.add_signature(&second).unwrap();
         let (out, finished) = signed.finish().unwrap();
         assert_eq!(finished, report);
-        let mut reader = Reader::open_with_tap(&out[..], Vec::new());
+        let mut reader = Reader::open_with_tee(&out[..], Vec::new());
         let signatures: Vec<SignatureObject> = reader
             .by_ref()
             .filter_map(|object| match object.unwrap() {
@@ -1680,9 +1680,9 @@ mod tests {
     }
 
     /// A step of the signed part that is larger than a record goes to the
-    /// tap in pieces no larger than one: a record a few bytes short of
+    /// tee in pieces no larger than one: a record a few bytes short of
     /// MAX_RECORD_SIZE goes out in the same step as a small one, which the
-    /// writer writes in one write. What the tap gets is the signed part all
+    /// writer writes in one write. What the tee gets is the signed part all
     /// the same.
     #[test]
     fn hands_over_a_large_step_in_pieces() {
@@ -1712,13 +1712,13 @@ mod tests {
         ] {
             writer.add_object(&object).unwrap();
         }
-        let mut tap = Counted::default();
-        let (signed, _) = writer.finish_signed_part(&mut tap).unwrap();
+        let mut tee = Counted::default();
+        let (signed, _) = writer.finish_signed_part(&mut tee).unwrap();
         let (out, _) = signed.finish().unwrap();
         assert!(out.largest > MAX_RECORD_SIZE, "{}", out.largest);
-        assert!(tap.largest <= MAX_RECORD_SIZE, "{}", tap.largest);
+        assert!(tee.largest <= MAX_RECORD_SIZE, "{}", tee.largest);
         let trailer = sequence(&[TRAILER]);
-        assert!(tap.data == out.data[..out.data.len() - trailer.len()]);
+        assert!(tee.data == out.data[..out.data.len() - trailer.len()]);
     }
 
     /// A writer takes one walk, with adds before and after it, and lists
@@ -3147,11 +3147,11 @@ mod tests {
         Dropped,
         /// finish_signed_part(), and then finish().
         Signed,
-        /// finish_signed_part() with a tap that fails.
-        TapFailed,
+        /// finish_signed_part() with a tee that fails.
+        TeeFailed,
     }
 
-    /// A tap that takes nothing, and fails with an error of the kind `0`.
+    /// A tee that takes nothing, and fails with an error of the kind `0`.
     struct Refusing(io::ErrorKind);
 
     impl Write for Refusing {
@@ -3167,9 +3167,9 @@ mod tests {
     /// finish() gives the scratch files of its writer back before it closes
     /// them, which empties them, also where it fails, and so do an
     /// add_tree() whose walk fails, and finish_signed_part(), before the
-    /// signature objects come, and where its tap fails. A finish() that
+    /// signature objects come, and where its tee fails. A finish() that
     /// fails before the new file has its name empties it as well, and so do
-    /// a walk and a tap that fail. A writer that is dropped closes its files
+    /// a walk and a tee that fail. A writer that is dropped closes its files
     /// as they are. A writer of open(), which has no new file, gives its
     /// scratch files back as one of create_at() does. It keeps them in the
     /// temporary directory, where other tests have theirs. So the test binary
@@ -3227,7 +3227,7 @@ mod tests {
             (true, End::WalkFailed),
             (true, End::Dropped),
             (true, End::Signed),
-            (true, End::TapFailed),
+            (true, End::TeeFailed),
             (false, End::Finished),
             (false, End::WalkFailed),
             (false, End::Signed),
@@ -3311,7 +3311,7 @@ mod tests {
                     drop(signed.finish().unwrap());
                     assert!(manifest.as_ref().is_none_or(|manifest| size(manifest) > 0));
                 }
-                End::TapFailed => {
+                End::TeeFailed => {
                     let e = writer
                         .finish_signed_part(&mut Refusing(io::ErrorKind::Other))
                         .unwrap_err();

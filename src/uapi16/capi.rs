@@ -704,7 +704,7 @@ type uapi16_signed_part_fn_t =
     Option<unsafe extern "C-unwind" fn(data: *const c_void, size: usize, userdata: *mut c_void) -> c_int>;
 
 /// The callback of a caller that takes the signed part of a manifest, as
-/// the tap of a reader or a writer of the crate, with the pointer the
+/// the tee of a reader or a writer of the crate, with the pointer the
 /// caller passed with it. Without a callback it takes everything.
 ///
 /// It is declared "C-unwind": a callback that unwinds, such as one that a
@@ -3107,15 +3107,15 @@ impl WriterStage {
         added.map_err(|e| uapi16_error::from(e).of_root())
     }
 
-    /// [`ManifestWriter::finish_signed_part`] with the callback `tap`: the
+    /// [`ManifestWriter::finish_signed_part`] with `callback`: the
     /// writer of [`WriterStage::Signed`] and its report.
     fn finish_signed_part(
         self,
-        tap: &mut SignedPartFn,
+        callback: &mut SignedPartFn,
     ) -> Result<(SignedManifestWriter<Output>, ManifestReport), Error> {
         match self {
-            WriterStage::Adding(writer) => writer.finish_signed_part(tap),
-            WriterStage::Walked(writer) => writer.finish_signed_part(tap),
+            WriterStage::Adding(writer) => writer.finish_signed_part(callback),
+            WriterStage::Walked(writer) => writer.finish_signed_part(callback),
             WriterStage::Signed(_) => unreachable!("a writer finishes its signed part once"),
         }
     }
@@ -3218,15 +3218,15 @@ impl uapi16_manifest_writer {
         }
     }
 
-    /// What uapi16_manifest_writer_finish_signed_part() does, with the
-    /// callback `tap`. One that comes again returns what the first one came
+    /// What uapi16_manifest_writer_finish_signed_part() does, with
+    /// `callback`. One that comes again returns what the first one came
     /// to. One that fails finishes the writer with its error.
-    fn finish_signed_part(&mut self, mut tap: SignedPartFn) -> Result<uapi16_manifest_report, uapi16_error> {
+    fn finish_signed_part(&mut self, mut callback: SignedPartFn) -> Result<uapi16_manifest_report, uapi16_error> {
         self.process.check()?;
         if let Some(ended) = &self.signed_part {
             return Ok(uapi16_manifest_report { report: ended.clone()? });
         }
-        match self.writer.take()?.finish_signed_part(&mut tap) {
+        match self.writer.take()?.finish_signed_part(&mut callback) {
             Ok((writer, report)) => {
                 self.writer = Finishing::Open(WriterStage::Signed(writer));
                 self.signed_part = Some(Ok(report));
@@ -4911,7 +4911,7 @@ impl uapi16_signature {
 #[derive(Debug)]
 struct uapi16_reader {
     /// The reader, of what the reader was opened on, with the callback of
-    /// the caller as its tap.
+    /// the caller as its tee.
     reader: Reader<Input, SignedPartFn>,
     /// The root of the manifest as the file object that
     /// uapi16_reader_root() hands out, once uapi16_reader_next() read it,
@@ -5077,7 +5077,7 @@ impl uapi16_reader {
         // A fed reader has what it reads fed to it, and needs no buffer.
         let reader = match input {
             Input::Fed(_) => Reader::unbuffered(input, callback),
-            Input::Lent(_) | Input::Memory(_) => Reader::open_with_tap(input, callback),
+            Input::Lent(_) | Input::Memory(_) => Reader::open_with_tee(input, callback),
         };
         uapi16_reader {
             reader,
@@ -5236,7 +5236,7 @@ impl From<uapi16_error> for Unread {
 #[derive(Debug)]
 struct uapi16_writer {
     /// The writer, of the descriptor the caller lent to
-    /// uapi16_writer_begin(), with the callback of the caller as its tap,
+    /// uapi16_writer_begin(), with the callback of the caller as its tee,
     /// until uapi16_writer_finish() takes it, and what that came to after
     /// that.
     writer: Finishing<Writer<Lent<File>, SignedPartFn>, ()>,
@@ -5271,7 +5271,7 @@ impl uapi16_writer {
         // one that the writer refuses.
         let root = root.map_or_else(|| Ok(RootObject::default()), uapi16_file_object::as_root);
         let root = root.map_err(|e| e.in_record(ROOT_RECORD))?;
-        let writer = Writer::begin_with_tap(out, &root, callback).map_err(|e| uapi16_error::from(e).of_root())?;
+        let writer = Writer::begin_with_tee(out, &root, callback).map_err(|e| uapi16_error::from(e).of_root())?;
         Ok(uapi16_writer {
             writer: Finishing::Open(writer),
             process: Process::current(),
@@ -5832,8 +5832,8 @@ unsafe extern "C" fn uapi16_manifest_writer_finish_signed_part(
             // SAFETY: by the rules of the caller `fn` is NULL or a callback
             // as uapi16_signed_part_fn_t says, which takes `userdata`
             // during the call.
-            let tap = unsafe { SignedPartFn::new(r#fn, userdata) };
-            writer.finish_signed_part(tap)
+            let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
+            writer.finish_signed_part(callback)
         }
         _ => Err(uapi16_error::misuse()),
     };
@@ -12206,8 +12206,8 @@ mod tests {
         // calls it is dropped, and only the callback uses it meanwhile.
         unsafe {
             let taken = Box::into_raw(Box::<Taken>::default());
-            let tap = SignedPartFn::new(Some(take), taken.cast());
-            let mut writer = Writer::begin_with_tap(Vec::new(), &root, tap).unwrap();
+            let callback = SignedPartFn::new(Some(take), taken.cast());
+            let mut writer = Writer::begin_with_tee(Vec::new(), &root, callback).unwrap();
             writer.file(&file).unwrap();
             let signed = writer.get_ref().clone();
             writer.signature(&SignatureObject::new("pkcs7")).unwrap();
@@ -12220,8 +12220,8 @@ mod tests {
                 returns: -libc::EINTR,
                 ..Taken::default()
             }));
-            let tap = SignedPartFn::new(Some(take), taken.cast());
-            let mut writer = Writer::begin_with_tap(Vec::new(), &root, tap).unwrap();
+            let callback = SignedPartFn::new(Some(take), taken.cast());
+            let mut writer = Writer::begin_with_tee(Vec::new(), &root, callback).unwrap();
             let e = uapi16_error::from(writer.file(&file).unwrap_err());
             assert_eq!(
                 (e.kind, e.errno),
@@ -12236,8 +12236,8 @@ mod tests {
             let taken = Box::into_raw(Box::<Taken>::default());
             let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
             writer.add_object(&file).unwrap();
-            let mut tap = SignedPartFn::new(Some(take), taken.cast());
-            let (signed, _) = writer.finish_signed_part(&mut tap).unwrap();
+            let mut callback = SignedPartFn::new(Some(take), taken.cast());
+            let (signed, _) = writer.finish_signed_part(&mut callback).unwrap();
             let (manifest, _) = signed.finish().unwrap();
             assert_eq!((*taken).bytes, manifest[..manifest.len() - trailer.len()]);
             drop(Box::from_raw(taken));
