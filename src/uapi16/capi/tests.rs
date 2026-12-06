@@ -3856,7 +3856,7 @@ fn generations() {
     const CHILDREN: usize = 3;
     const THREADS: usize = 8;
 
-    let check = ForkCheck(&PAGE);
+    let check = ForkCheck::of_page(&PAGE);
     let parent = check.generation().unwrap();
     assert_eq!(check.generation(), Some(parent));
     let mut last = parent;
