@@ -1980,7 +1980,7 @@ impl InodeAttributes {
     }
 
     /// `readOnly`: whether the file is read-only, see
-    /// [`InodeAttributes::is_read_only`]. It stands for the read-only
+    /// [`InodeAttributes::is_dos_read_only`]. It stands for the read-only
     /// attribute of DOS and for [`GptPartition::FLAG_READ_ONLY`] too.
     pub fn read_only(&self) -> Option<bool> {
         self.read_only
@@ -2056,7 +2056,7 @@ impl InodeAttributes {
     /// is not read-only, and a reader fills that in. The read-only flag of
     /// a GPT partition, [`GptPartition::FLAG_READ_ONLY`], is `readOnly`
     /// alone.
-    pub fn is_read_only(&self) -> bool {
+    pub fn is_dos_read_only(&self) -> bool {
         match (self.read_only, self.mode) {
             (Some(read_only), _) => read_only,
             (None, Some(mode)) => !mode.is_writable(),
@@ -3396,20 +3396,20 @@ mod tests {
     #[test]
     fn read_only() {
         let mut inode = InodeAttributes::default();
-        assert!(!inode.is_read_only());
+        assert!(!inode.is_dos_read_only());
         inode.set_mode(Some(Mode::new(0o444).unwrap()));
-        assert!(inode.is_read_only());
+        assert!(inode.is_dos_read_only());
         inode.set_mode(Some(Mode::new(0o464).unwrap()));
-        assert!(!inode.is_read_only());
+        assert!(!inode.is_dos_read_only());
         inode.set_read_only(Some(true));
-        assert!(inode.is_read_only());
+        assert!(inode.is_dos_read_only());
         inode.set_mode(None);
-        assert!(inode.is_read_only());
+        assert!(inode.is_dos_read_only());
         inode.set_read_only(Some(false));
-        assert!(!inode.is_read_only());
+        assert!(!inode.is_dos_read_only());
         // What readOnly says counts, the false a reader fills in too.
         inode.set_mode(Some(Mode::new(0o444).unwrap()));
-        assert!(!inode.is_read_only());
+        assert!(!inode.is_dos_read_only());
     }
 
     #[test]
