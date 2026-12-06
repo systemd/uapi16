@@ -3,7 +3,9 @@
 This file holds the rules the code follows, and how to check a change
 against them. The README of src/uapi16 describes the crate and the C
 library, and the top of uapi16.h what holds for every function of the C
-API.
+API. docs/sort.md and docs/scratch-files.md show with moving pictures
+how the manifest builder sorts, and where it keeps what does not fit
+into memory.
 
 ## Checking a change
 
