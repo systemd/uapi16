@@ -237,35 +237,42 @@ impl ValidityWindow {
 }
 
 impl GptPartition {
-    const LABEL: u16 = 1 << 0;
-    const UUID: u16 = 1 << 1;
-    const TYPE_UUID: u16 = 1 << 2;
-    const FLAGS: u16 = 1 << 3;
-    const NO_AUTO: u16 = 1 << 4;
-    const NO_AUTO_SET: u16 = 1 << 5;
-    const GROW_FILE_SYSTEM: u16 = 1 << 6;
-    const GROW_FILE_SYSTEM_SET: u16 = 1 << 7;
+    const HAS_LABEL: u16 = 1 << 0;
+    const HAS_UUID: u16 = 1 << 1;
+    const HAS_TYPE_UUID: u16 = 1 << 2;
+    const HAS_FLAGS: u16 = 1 << 3;
+    const HAS_FLAG_NO_AUTO: u16 = 1 << 4;
+    const FLAG_NO_AUTO_IS_SET: u16 = 1 << 5;
+    const HAS_FLAG_GROW_FILE_SYSTEM: u16 = 1 << 6;
+    const FLAG_GROW_FILE_SYSTEM_IS_SET: u16 = 1 << 7;
     /// The fields a reader filled in, each with the bit of its value.
     const FILLED_IN: [(Field, u16, u16); 3] = [
-        (Field::GptFlags, GptPartition::FLAGS, 1 << 8),
-        (Field::GptFlagNoAuto, GptPartition::NO_AUTO, 1 << 9),
-        (Field::GptFlagGrowFileSystem, GptPartition::GROW_FILE_SYSTEM, 1 << 10),
+        (Field::GptFlags, GptPartition::HAS_FLAGS, 1 << 8),
+        (Field::GptFlagNoAuto, GptPartition::HAS_FLAG_NO_AUTO, 1 << 9),
+        (
+            Field::GptFlagGrowFileSystem,
+            GptPartition::HAS_FLAG_GROW_FILE_SYSTEM,
+            1 << 10,
+        ),
     ];
     const KNOWN: u16 = (1 << 11) - 1;
 
     fn pack(&self, writer: &mut PackedWriter<'_>) {
         let filled_in = |at: usize| self.filled_in.contains(GptPartition::FILLED_IN[at].0);
         writer.u16(PackedWriter::mask([
-            (self.label.is_some(), GptPartition::LABEL),
-            (self.uuid.is_some(), GptPartition::UUID),
-            (self.type_uuid.is_some(), GptPartition::TYPE_UUID),
-            (self.flags.is_some(), GptPartition::FLAGS),
-            (self.flag_no_auto.is_some(), GptPartition::NO_AUTO),
-            (self.flag_no_auto == Some(true), GptPartition::NO_AUTO_SET),
-            (self.flag_grow_file_system.is_some(), GptPartition::GROW_FILE_SYSTEM),
+            (self.label.is_some(), GptPartition::HAS_LABEL),
+            (self.uuid.is_some(), GptPartition::HAS_UUID),
+            (self.type_uuid.is_some(), GptPartition::HAS_TYPE_UUID),
+            (self.flags.is_some(), GptPartition::HAS_FLAGS),
+            (self.flag_no_auto.is_some(), GptPartition::HAS_FLAG_NO_AUTO),
+            (self.flag_no_auto == Some(true), GptPartition::FLAG_NO_AUTO_IS_SET),
+            (
+                self.flag_grow_file_system.is_some(),
+                GptPartition::HAS_FLAG_GROW_FILE_SYSTEM,
+            ),
             (
                 self.flag_grow_file_system == Some(true),
-                GptPartition::GROW_FILE_SYSTEM_SET,
+                GptPartition::FLAG_GROW_FILE_SYSTEM_IS_SET,
             ),
             (filled_in(0), GptPartition::FILLED_IN[0].2),
             (filled_in(1), GptPartition::FILLED_IN[1].2),
@@ -299,12 +306,17 @@ impl GptPartition {
             }
         }
         Ok(GptPartition {
-            label: reader.optional(mask, GptPartition::LABEL, PackedReader::string)?,
-            uuid: reader.optional(mask, GptPartition::UUID, |reader| reader.array().map(Uuid::new))?,
-            type_uuid: reader.optional(mask, GptPartition::TYPE_UUID, |reader| reader.array().map(Uuid::new))?,
-            flags: reader.optional(mask, GptPartition::FLAGS, PackedReader::u64)?,
-            flag_no_auto: flag(GptPartition::NO_AUTO, GptPartition::NO_AUTO_SET)?,
-            flag_grow_file_system: flag(GptPartition::GROW_FILE_SYSTEM, GptPartition::GROW_FILE_SYSTEM_SET)?,
+            label: reader.optional(mask, GptPartition::HAS_LABEL, PackedReader::string)?,
+            uuid: reader.optional(mask, GptPartition::HAS_UUID, |reader| reader.array().map(Uuid::new))?,
+            type_uuid: reader.optional(mask, GptPartition::HAS_TYPE_UUID, |reader| {
+                reader.array().map(Uuid::new)
+            })?,
+            flags: reader.optional(mask, GptPartition::HAS_FLAGS, PackedReader::u64)?,
+            flag_no_auto: flag(GptPartition::HAS_FLAG_NO_AUTO, GptPartition::FLAG_NO_AUTO_IS_SET)?,
+            flag_grow_file_system: flag(
+                GptPartition::HAS_FLAG_GROW_FILE_SYSTEM,
+                GptPartition::FLAG_GROW_FILE_SYSTEM_IS_SET,
+            )?,
             filled_in,
         })
     }
@@ -317,11 +329,11 @@ impl ContentsObject {
     const LOCATION_URL: u8 = 2;
     const LOCATION_LITERAL: u8 = 3;
 
-    const ENCODING: u16 = 1 << 0;
-    const ENCODED_SIZE: u16 = 1 << 1;
-    const ENCODED_SHA256: u16 = 1 << 2;
-    const ORIGINAL_SIZE: u16 = 1 << 3;
-    const ORIGINAL_SHA256: u16 = 1 << 4;
+    const HAS_ENCODING: u16 = 1 << 0;
+    const HAS_ENCODED_SIZE: u16 = 1 << 1;
+    const HAS_ENCODED_SHA256: u16 = 1 << 2;
+    const HAS_ORIGINAL_SIZE: u16 = 1 << 3;
+    const HAS_ORIGINAL_SHA256: u16 = 1 << 4;
     const KNOWN: u16 = (1 << 5) - 1;
 
     fn pack(&self, writer: &mut PackedWriter<'_>) {
@@ -346,11 +358,11 @@ impl ContentsObject {
             writer.bytes(value.as_bytes());
         }
         writer.u16(PackedWriter::mask([
-            (self.encoding.is_some(), ContentsObject::ENCODING),
-            (self.encoded_size.is_some(), ContentsObject::ENCODED_SIZE),
-            (self.encoded_sha256.is_some(), ContentsObject::ENCODED_SHA256),
-            (self.original_size.is_some(), ContentsObject::ORIGINAL_SIZE),
-            (self.original_sha256.is_some(), ContentsObject::ORIGINAL_SHA256),
+            (self.encoding.is_some(), ContentsObject::HAS_ENCODING),
+            (self.encoded_size.is_some(), ContentsObject::HAS_ENCODED_SIZE),
+            (self.encoded_sha256.is_some(), ContentsObject::HAS_ENCODED_SHA256),
+            (self.original_size.is_some(), ContentsObject::HAS_ORIGINAL_SIZE),
+            (self.original_sha256.is_some(), ContentsObject::HAS_ORIGINAL_SHA256),
         ]));
         if let Some(encoding) = &self.encoding {
             writer.bytes(encoding.as_bytes());
@@ -389,11 +401,11 @@ impl ContentsObject {
         Ok(ContentsObject {
             location,
             http_headers,
-            encoding: reader.optional(mask, ContentsObject::ENCODING, PackedReader::string)?,
-            encoded_size: reader.optional(mask, ContentsObject::ENCODED_SIZE, PackedReader::u64)?,
-            encoded_sha256: reader.optional(mask, ContentsObject::ENCODED_SHA256, sha256)?,
-            original_size: reader.optional(mask, ContentsObject::ORIGINAL_SIZE, PackedReader::u64)?,
-            original_sha256: reader.optional(mask, ContentsObject::ORIGINAL_SHA256, sha256)?,
+            encoding: reader.optional(mask, ContentsObject::HAS_ENCODING, PackedReader::string)?,
+            encoded_size: reader.optional(mask, ContentsObject::HAS_ENCODED_SIZE, PackedReader::u64)?,
+            encoded_sha256: reader.optional(mask, ContentsObject::HAS_ENCODED_SHA256, sha256)?,
+            original_size: reader.optional(mask, ContentsObject::HAS_ORIGINAL_SIZE, PackedReader::u64)?,
+            original_sha256: reader.optional(mask, ContentsObject::HAS_ORIGINAL_SHA256, sha256)?,
             offset: reader.u64()?,
             filled_in: FilledIn::from_bits(reader.u32()?),
         })
@@ -401,34 +413,34 @@ impl ContentsObject {
 }
 
 impl InodeAttributes {
-    const MODE: u16 = 1 << 0;
-    const UID: u16 = 1 << 1;
-    const GID: u16 = 1 << 2;
-    const USER_NAME: u16 = 1 << 3;
-    const GROUP_NAME: u16 = 1 << 4;
-    const MTIME: u16 = 1 << 5;
-    const XATTRS: u16 = 1 << 6;
-    const READ_ONLY: u16 = 1 << 7;
-    const READ_ONLY_SET: u16 = 1 << 8;
-    const FLAGS: u16 = 1 << 9;
-    const FILLED_IN: u16 = 1 << 10;
+    const HAS_MODE: u16 = 1 << 0;
+    const HAS_UID: u16 = 1 << 1;
+    const HAS_GID: u16 = 1 << 2;
+    const HAS_USER_NAME: u16 = 1 << 3;
+    const HAS_GROUP_NAME: u16 = 1 << 4;
+    const HAS_MTIME: u16 = 1 << 5;
+    const HAS_XATTRS: u16 = 1 << 6;
+    const HAS_READ_ONLY: u16 = 1 << 7;
+    const READ_ONLY_IS_SET: u16 = 1 << 8;
+    const HAS_FLAGS: u16 = 1 << 9;
+    const HAS_FILLED_IN: u16 = 1 << 10;
     const KNOWN: u16 = (1 << 11) - 1;
 
     /// Writes the inode attributes, which a file object and the root file
     /// object both have.
     pub(crate) fn pack(&self, writer: &mut PackedWriter<'_>) {
         writer.u16(PackedWriter::mask([
-            (self.mode().is_some(), InodeAttributes::MODE),
-            (self.uid().is_some(), InodeAttributes::UID),
-            (self.gid().is_some(), InodeAttributes::GID),
-            (self.user_name().is_some(), InodeAttributes::USER_NAME),
-            (self.group_name().is_some(), InodeAttributes::GROUP_NAME),
-            (self.mtime_nsec().is_some(), InodeAttributes::MTIME),
-            (self.user_xattr_map().is_some(), InodeAttributes::XATTRS),
-            (self.read_only().is_some(), InodeAttributes::READ_ONLY),
-            (self.read_only() == Some(true), InodeAttributes::READ_ONLY_SET),
-            (self.flags() != FlagStates::default(), InodeAttributes::FLAGS),
-            (!self.marks().is_empty(), InodeAttributes::FILLED_IN),
+            (self.mode().is_some(), InodeAttributes::HAS_MODE),
+            (self.uid().is_some(), InodeAttributes::HAS_UID),
+            (self.gid().is_some(), InodeAttributes::HAS_GID),
+            (self.user_name().is_some(), InodeAttributes::HAS_USER_NAME),
+            (self.group_name().is_some(), InodeAttributes::HAS_GROUP_NAME),
+            (self.mtime_nsec().is_some(), InodeAttributes::HAS_MTIME),
+            (self.user_xattr_map().is_some(), InodeAttributes::HAS_XATTRS),
+            (self.read_only().is_some(), InodeAttributes::HAS_READ_ONLY),
+            (self.read_only() == Some(true), InodeAttributes::READ_ONLY_IS_SET),
+            (self.flags() != FlagStates::default(), InodeAttributes::HAS_FLAGS),
+            (!self.marks().is_empty(), InodeAttributes::HAS_FILLED_IN),
         ]));
         if let Some(mode) = self.mode() {
             // A mode has twelve bits.
@@ -461,17 +473,17 @@ impl InodeAttributes {
     /// Reads the inode attributes back.
     pub(crate) fn unpack(reader: &mut PackedReader<'_>) -> io::Result<InodeAttributes> {
         let mask = reader.mask(InodeAttributes::KNOWN)?;
-        let mode = reader.optional(mask, InodeAttributes::MODE, PackedReader::u16)?;
+        let mode = reader.optional(mask, InodeAttributes::HAS_MODE, PackedReader::u16)?;
         let mode = mode
             .map(|mode| Mode::new(u32::from(mode)))
             .transpose()
             .map_err(|_| damaged())?;
-        let uid = reader.optional(mask, InodeAttributes::UID, PackedReader::u32)?;
-        let gid = reader.optional(mask, InodeAttributes::GID, PackedReader::u32)?;
-        let user_name = reader.optional(mask, InodeAttributes::USER_NAME, PackedReader::string)?;
-        let group_name = reader.optional(mask, InodeAttributes::GROUP_NAME, PackedReader::string)?;
-        let mtime_nsec = reader.optional(mask, InodeAttributes::MTIME, PackedReader::u64)?;
-        let user_xattrs = reader.optional(mask, InodeAttributes::XATTRS, |reader| {
+        let uid = reader.optional(mask, InodeAttributes::HAS_UID, PackedReader::u32)?;
+        let gid = reader.optional(mask, InodeAttributes::HAS_GID, PackedReader::u32)?;
+        let user_name = reader.optional(mask, InodeAttributes::HAS_USER_NAME, PackedReader::string)?;
+        let group_name = reader.optional(mask, InodeAttributes::HAS_GROUP_NAME, PackedReader::string)?;
+        let mtime_nsec = reader.optional(mask, InodeAttributes::HAS_MTIME, PackedReader::u64)?;
+        let user_xattrs = reader.optional(mask, InodeAttributes::HAS_XATTRS, |reader| {
             let mut xattrs = BTreeMap::new();
             for _ in 0..reader.u32()? {
                 // The attributes are written in the order of their names,
@@ -485,17 +497,17 @@ impl InodeAttributes {
             Ok(xattrs)
         })?;
         let read_only = match (
-            mask & InodeAttributes::READ_ONLY != 0,
-            mask & InodeAttributes::READ_ONLY_SET != 0,
+            mask & InodeAttributes::HAS_READ_ONLY != 0,
+            mask & InodeAttributes::READ_ONLY_IS_SET != 0,
         ) {
             (true, set) => Some(set),
             (false, false) => None,
             (false, true) => return Err(damaged()),
         };
-        let flags = reader.optional(mask, InodeAttributes::FLAGS, |reader| {
+        let flags = reader.optional(mask, InodeAttributes::HAS_FLAGS, |reader| {
             reader.flags(InodeFlags::from_bits)
         })?;
-        let filled_in = reader.optional(mask, InodeAttributes::FILLED_IN, PackedReader::u32)?;
+        let filled_in = reader.optional(mask, InodeAttributes::HAS_FILLED_IN, PackedReader::u32)?;
         if flags == Some(FlagStates::default()) || filled_in == Some(0) {
             return Err(damaged());
         }
@@ -517,23 +529,23 @@ impl InodeAttributes {
 }
 
 impl FileSystemIdentity {
-    const UUID: u16 = 1 << 0;
-    const LABEL: u16 = 1 << 1;
-    const FAT_SERIAL: u16 = 1 << 2;
+    const HAS_UUID: u16 = 1 << 0;
+    const HAS_LABEL: u16 = 1 << 1;
+    const HAS_FAT_SERIAL: u16 = 1 << 2;
     /// The label is one a reader filled in.
-    const LABEL_FILLED_IN: u16 = 1 << 3;
+    const LABEL_IS_FILLED_IN: u16 = 1 << 3;
     const KNOWN: u16 = (1 << 4) - 1;
 
     /// Writes the identity of a file system, which the root of a tree
     /// has.
     pub(crate) fn pack(&self, writer: &mut PackedWriter<'_>) {
         writer.u16(PackedWriter::mask([
-            (self.uuid.is_some(), FileSystemIdentity::UUID),
-            (self.label.is_some(), FileSystemIdentity::LABEL),
-            (self.fat_serial.is_some(), FileSystemIdentity::FAT_SERIAL),
+            (self.uuid.is_some(), FileSystemIdentity::HAS_UUID),
+            (self.label.is_some(), FileSystemIdentity::HAS_LABEL),
+            (self.fat_serial.is_some(), FileSystemIdentity::HAS_FAT_SERIAL),
             (
                 self.filled_in.contains(Field::FsLabel),
-                FileSystemIdentity::LABEL_FILLED_IN,
+                FileSystemIdentity::LABEL_IS_FILLED_IN,
             ),
         ]));
         if let Some(uuid) = &self.uuid {
@@ -552,16 +564,18 @@ impl FileSystemIdentity {
         let mask = reader.mask(FileSystemIdentity::KNOWN)?;
         // A label that was filled in is there.
         let mut filled_in = FilledIn::default();
-        if mask & FileSystemIdentity::LABEL_FILLED_IN != 0 {
-            if mask & FileSystemIdentity::LABEL == 0 {
+        if mask & FileSystemIdentity::LABEL_IS_FILLED_IN != 0 {
+            if mask & FileSystemIdentity::HAS_LABEL == 0 {
                 return Err(damaged());
             }
             filled_in.insert(Field::FsLabel);
         }
         Ok(FileSystemIdentity {
-            uuid: reader.optional(mask, FileSystemIdentity::UUID, |reader| reader.array().map(Uuid::new))?,
-            label: reader.optional(mask, FileSystemIdentity::LABEL, PackedReader::string)?,
-            fat_serial: reader.optional(mask, FileSystemIdentity::FAT_SERIAL, |reader| {
+            uuid: reader.optional(mask, FileSystemIdentity::HAS_UUID, |reader| {
+                reader.array().map(Uuid::new)
+            })?,
+            label: reader.optional(mask, FileSystemIdentity::HAS_LABEL, PackedReader::string)?,
+            fat_serial: reader.optional(mask, FileSystemIdentity::HAS_FAT_SERIAL, |reader| {
                 reader.u32().map(FatSerial::new)
             })?,
             filled_in,
@@ -570,16 +584,16 @@ impl FileSystemIdentity {
 }
 
 impl FileObject {
-    const SIZE: u16 = 1 << 0;
-    const SHA256: u16 = 1 << 1;
-    const INODE_TOKEN: u16 = 1 << 2;
-    const MAJOR: u16 = 1 << 3;
-    const MINOR: u16 = 1 << 4;
-    const GPT: u16 = 1 << 5;
-    const CONTENTS: u16 = 1 << 6;
-    const DOS_FLAGS: u16 = 1 << 7;
-    const VALIDITY: u16 = 1 << 8;
-    const FILLED_IN: u16 = 1 << 9;
+    const HAS_SIZE: u16 = 1 << 0;
+    const HAS_SHA256: u16 = 1 << 1;
+    const HAS_INODE_TOKEN: u16 = 1 << 2;
+    const HAS_MAJOR: u16 = 1 << 3;
+    const HAS_MINOR: u16 = 1 << 4;
+    const HAS_GPT: u16 = 1 << 5;
+    const HAS_CONTENTS: u16 = 1 << 6;
+    const HAS_DOS_FLAGS: u16 = 1 << 7;
+    const HAS_VALIDITY_WINDOW: u16 = 1 << 8;
+    const HAS_FILLED_IN: u16 = 1 << 9;
     const KNOWN: u16 = (1 << 10) - 1;
 
     /// Writes everything the object says but its name, which is what it
@@ -592,19 +606,19 @@ impl FileObject {
     pub(crate) fn pack(&self, writer: &mut PackedWriter<'_>) {
         self.inode_type().pack(writer);
         writer.u16(PackedWriter::mask([
-            (self.size().is_some(), FileObject::SIZE),
-            (self.sha256().is_some(), FileObject::SHA256),
-            (self.inode_token().is_some(), FileObject::INODE_TOKEN),
-            (self.major().is_some(), FileObject::MAJOR),
-            (self.minor().is_some(), FileObject::MINOR),
-            (self.gpt().is_some(), FileObject::GPT),
-            (!self.contents().is_empty(), FileObject::CONTENTS),
-            (self.dos_flags() != FlagStates::default(), FileObject::DOS_FLAGS),
+            (self.size().is_some(), FileObject::HAS_SIZE),
+            (self.sha256().is_some(), FileObject::HAS_SHA256),
+            (self.inode_token().is_some(), FileObject::HAS_INODE_TOKEN),
+            (self.major().is_some(), FileObject::HAS_MAJOR),
+            (self.minor().is_some(), FileObject::HAS_MINOR),
+            (self.gpt().is_some(), FileObject::HAS_GPT),
+            (!self.contents().is_empty(), FileObject::HAS_CONTENTS),
+            (self.dos_flags() != FlagStates::default(), FileObject::HAS_DOS_FLAGS),
             (
                 self.validity_window() != ValidityWindow::default(),
-                FileObject::VALIDITY,
+                FileObject::HAS_VALIDITY_WINDOW,
             ),
-            (!self.marks().is_empty(), FileObject::FILLED_IN),
+            (!self.marks().is_empty(), FileObject::HAS_FILLED_IN),
         ]));
         if let Some(size) = self.size() {
             writer.u64(size);
@@ -643,15 +657,15 @@ impl FileObject {
     pub(crate) fn unpack(name: NameBuf, reader: &mut PackedReader<'_>) -> io::Result<FileObject> {
         let inode_type = InodeType::unpack(reader)?;
         let mask = reader.mask(FileObject::KNOWN)?;
-        let size = reader.optional(mask, FileObject::SIZE, PackedReader::u64)?;
-        let sha256 = reader.optional(mask, FileObject::SHA256, |reader| reader.array().map(Sha256::from))?;
-        let inode_token = reader.optional(mask, FileObject::INODE_TOKEN, |reader| {
+        let size = reader.optional(mask, FileObject::HAS_SIZE, PackedReader::u64)?;
+        let sha256 = reader.optional(mask, FileObject::HAS_SHA256, |reader| reader.array().map(Sha256::from))?;
+        let inode_token = reader.optional(mask, FileObject::HAS_INODE_TOKEN, |reader| {
             NonZeroU64::new(reader.u64()?).ok_or_else(damaged)
         })?;
-        let major = reader.optional(mask, FileObject::MAJOR, PackedReader::u64)?;
-        let minor = reader.optional(mask, FileObject::MINOR, PackedReader::u64)?;
-        let gpt = reader.optional(mask, FileObject::GPT, GptPartition::unpack)?;
-        let contents = reader.optional(mask, FileObject::CONTENTS, |reader| {
+        let major = reader.optional(mask, FileObject::HAS_MAJOR, PackedReader::u64)?;
+        let minor = reader.optional(mask, FileObject::HAS_MINOR, PackedReader::u64)?;
+        let gpt = reader.optional(mask, FileObject::HAS_GPT, GptPartition::unpack)?;
+        let contents = reader.optional(mask, FileObject::HAS_CONTENTS, |reader| {
             // A contents object is much larger in memory than its bytes
             // are, and no object that was kept has more of them than
             // this.
@@ -665,9 +679,11 @@ impl FileObject {
             }
             Ok(contents)
         })?;
-        let dos_flags = reader.optional(mask, FileObject::DOS_FLAGS, |reader| reader.flags(DosFlags::from_bits))?;
-        let window = reader.optional(mask, FileObject::VALIDITY, ValidityWindow::unpack)?;
-        let filled_in = reader.optional(mask, FileObject::FILLED_IN, PackedReader::u32)?;
+        let dos_flags = reader.optional(mask, FileObject::HAS_DOS_FLAGS, |reader| {
+            reader.flags(DosFlags::from_bits)
+        })?;
+        let window = reader.optional(mask, FileObject::HAS_VALIDITY_WINDOW, ValidityWindow::unpack)?;
+        let filled_in = reader.optional(mask, FileObject::HAS_FILLED_IN, PackedReader::u32)?;
         // What is there says something: nothing is written that an
         // object without it would not say as well.
         if contents.as_ref().is_some_and(Vec::is_empty)
