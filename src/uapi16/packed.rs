@@ -353,7 +353,7 @@ impl ContentsObject {
             }
         }
         writer.u32(u32::try_from(self.http_headers.len()).unwrap_or(u32::MAX));
-        for (name, value) in &self.http_headers {
+        for (name, value) in self.http_headers.iter() {
             writer.bytes(name.as_bytes());
             writer.bytes(value.as_bytes());
         }
@@ -400,7 +400,7 @@ impl ContentsObject {
         let sha256 = |reader: &mut PackedReader<'_>| reader.array().map(Sha256::from);
         Ok(ContentsObject {
             location,
-            http_headers,
+            http_headers: http_headers.into(),
             encoding: reader.optional(mask, ContentsObject::HAS_ENCODING, PackedReader::string)?,
             encoded_size: reader.optional(mask, ContentsObject::HAS_ENCODED_SIZE, PackedReader::u64)?,
             encoded_sha256: reader.optional(mask, ContentsObject::HAS_ENCODED_SHA256, sha256)?,

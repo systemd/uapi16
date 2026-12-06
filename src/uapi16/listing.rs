@@ -1846,7 +1846,7 @@ mod tests {
             (
                 |o| {
                     o.put_contents(vec![ContentsObject {
-                        http_headers: vec![("A".into(), "b".into()), ("A".into(), "c".into())],
+                        http_headers: vec![("A".into(), "b".into()), ("A".into(), "c".into())].into(),
                         ..ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()))
                     }]);
                 },
@@ -1855,7 +1855,7 @@ mod tests {
             (
                 |o| {
                     o.put_contents(vec![ContentsObject {
-                        http_headers: vec![("A".into(), "b".into())],
+                        http_headers: vec![("A".into(), "b".into())].into(),
                         ..ContentsObject::new(ContentsLocation::File(path("a")))
                     }]);
                 },

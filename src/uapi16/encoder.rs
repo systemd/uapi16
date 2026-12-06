@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io::{self, Write};
 use std::num::NonZeroU64;
 
 use serde_core::ser::{Serialize, SerializeMap, Serializer};
@@ -246,11 +247,15 @@ impl Encoder {
     fn put_together(record: &mut Vec<u8>, object: &impl Fields) -> Result<(), Error> {
         record.clear();
         record.push(RECORD_SEPARATOR);
-        serde_json::to_writer(&mut *record, &Json(object)).expect("a record serializes into a Vec");
+        // The JSON goes in as long as there is room for it and the newline,
+        // so that an object far larger than a record is refused before all
+        // of it is written. Nothing but that fails.
+        let json = Limited {
+            record: &mut *record,
+            limit: MAX_RECORD_SIZE - 1,
+        };
+        serde_json::to_writer(json, &Json(object)).map_err(|_| Error::record_too_large())?;
         record.push(RECORD_END);
-        if record.len() > MAX_RECORD_SIZE {
-            return Err(Error::record_too_large());
-        }
         Ok(())
     }
 
@@ -259,6 +264,28 @@ impl Encoder {
     pub(crate) fn clear_record(&mut self) {
         self.record.clear();
         self.record.shrink_to(RECORD_CAPACITY);
+    }
+}
+
+/// What the JSON of a record is written to: the record, which takes it as
+/// long as it is at most `limit` bytes long. A write that would make it
+/// longer fails, and writes nothing.
+struct Limited<'a> {
+    record: &'a mut Vec<u8>,
+    limit: usize,
+}
+
+impl Write for Limited<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > self.limit.saturating_sub(self.record.len()) {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        self.record.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -1277,7 +1304,10 @@ mod tests {
         (literal.encoded_size, literal.original_size) = (Some(5), Some(5));
         literal.filled_in.insert(Field::EncodedSize);
         literal.filled_in.insert(Field::OriginalSize);
-        expected[1].contents_mut()[1].http_headers.sort();
+        let headers = &mut expected[1].contents_mut()[1].http_headers;
+        let mut sorted = headers.to_vec();
+        sorted.sort();
+        *headers = sorted.into();
         for object in &mut expected {
             // A flag that is cleared goes out as no field at all, and the
             // reader fills it in.
@@ -1837,6 +1867,21 @@ mod tests {
         );
     }
 
+    /// A record stops where it would be larger than MAX_RECORD_SIZE, so an
+    /// object far larger than that is refused before all of it is written:
+    /// here a value of control characters, which take six bytes each as
+    /// text.
+    #[test]
+    fn stops_where_the_record_is_too_large() {
+        let mut object = FileObject::new(name("a"));
+        object.inode_mut().add_user_xattr("p", vec![1; MAX_RECORD_SIZE]);
+        let mut record = Vec::new();
+        let e = Encoder::put_together(&mut record, &object).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::RecordTooLarge));
+        assert!(record.len() < MAX_RECORD_SIZE, "{}", record.len());
+        assert!(record.starts_with(b"\x1e{\"extendedAttributes\":{\"user\":{\"p\":{\"text\":\"\\u0001"));
+    }
+
     /// An object with two faults is refused for the one a reader finds
     /// first in its record, by a reader and by the writer. The one fault
     /// they do not share is an encoding that is not in lower case, which a
@@ -1888,7 +1933,7 @@ mod tests {
                     .into(),
                 |o| {
                     o.put_contents(vec![ContentsObject {
-                        http_headers: vec![("A".into(), "b".into()), ("A".into(), "c".into())],
+                        http_headers: vec![("A".into(), "b".into()), ("A".into(), "c".into())].into(),
                         ..ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()))
                     }]);
                     o.inode_mut().set_uid(Some(65535));
@@ -1916,7 +1961,7 @@ mod tests {
                 r#"{"contents":[{"file":"a","httpHeaders":{"A":"b"}}],"name":"x","uid":65535}"#.into(),
                 |o| {
                     o.put_contents(vec![ContentsObject {
-                        http_headers: vec![("A".into(), "b".into())],
+                        http_headers: vec![("A".into(), "b".into())].into(),
                         ..ContentsObject::new(ContentsLocation::File(path("a")))
                     }]);
                     o.inode_mut().set_uid(Some(65535));
@@ -2075,7 +2120,8 @@ mod tests {
                 http_headers: headers
                     .iter()
                     .map(|&(name, value)| (name.into(), value.into()))
-                    .collect(),
+                    .collect::<Vec<_>>()
+                    .into(),
                 ..ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()))
             }
         }
@@ -2499,7 +2545,7 @@ mod tests {
             (
                 |o| {
                     o.put_contents(vec![ContentsObject {
-                        http_headers: vec![("A".into(), "b".into())],
+                        http_headers: vec![("A".into(), "b".into())].into(),
                         ..file()
                     }]);
                 },

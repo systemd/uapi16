@@ -120,6 +120,22 @@ pub(crate) struct ContentsData {
     pub(crate) original: SizeAndHash,
 }
 
+/// What a fill-in from the contents objects of a file object found of
+/// them, which the next one goes on from, see
+/// [`FileObject::fill_in_from_contents`]. A file object keeps it with its
+/// contents objects, as long as nothing but adds changed them.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ContentsChecked {
+    /// How many contents objects, from the first on, were checked, and
+    /// filled in where a reader takes them.
+    count: usize,
+    /// Whether a reader refuses one of those.
+    refused: bool,
+    /// The size the object gave and the hash of its data, where the
+    /// literals of those agree with the hash as parts of that size.
+    literals: Option<(Option<u64>, Sha256)>,
+}
+
 impl<'a> Subject<'a> {
     /// The file object `object` of the record with the number
     /// `record_number`. For None, it is one that is in no manifest yet, or
@@ -532,7 +548,10 @@ impl FileObject {
     /// them. Nothing is filled in for an object of a type that has no data,
     /// which a writer refuses with any of them. `readOnly` and `mode` play no
     /// part, as the size and the hash follow from neither, see
-    /// [`FileObject::check_data`].
+    /// [`FileObject::check_data`]. What the last fill-in found is kept where
+    /// only adds changed the contents objects since, see [`ContentsChecked`]:
+    /// a contents object is checked once, and a literal that agreed with the
+    /// same hash is not hashed again.
     pub(crate) fn fill_in_from_contents(&mut self) {
         if !self.inode_type().has_data() {
             return;
@@ -545,8 +564,11 @@ impl FileObject {
         // The object is in no record, and what is wrong with it is not
         // shown, so the number of the record does not matter.
         let subject = Subject::new(self, ROOT_RECORD);
-        let data: Vec<_> = self
-            .contents()
+        // The contents objects that the last fill-in checked are as it left
+        // them, as nothing but adds changed them since. So only those that
+        // were added after them are checked and filled in.
+        let before = self.contents_checked();
+        let data: Vec<_> = self.contents()[before.count..]
             .iter()
             .map(|contents| {
                 contents
@@ -555,21 +577,39 @@ impl FileObject {
                     .ok()
             })
             .collect();
-        let taken = data.iter().all(Option::is_some);
-        for (contents, data) in self.contents_mut().iter_mut().zip(data) {
+        let refused = before.refused || data.iter().any(Option::is_none);
+        let (contents, checked) = self.contents_checked_mut();
+        for (contents, data) in contents[before.count..].iter_mut().zip(data) {
             if let Some(data) = data {
                 contents.fill_in(data);
             }
         }
+        *checked = ContentsChecked {
+            count: contents.len(),
+            refused,
+            literals: None,
+        };
         // A contents object a reader refuses gives nothing for the object
         // either. A reader refuses its record.
-        if !taken {
+        if refused {
             return;
         }
         let subject = Subject::new(self, ROOT_RECORD);
-        if let Ok(data) = self.check_data(subject, self.contents().iter().map(ContentsObject::data)) {
-            self.fill_in_data(data);
+        let contents_data = self.contents().iter().map(ContentsObject::data);
+        let Ok(data) = self.check_sizes_and_hashes(subject, contents_data.clone()) else {
+            return;
+        };
+        if let Some(sha256) = data.sha256 {
+            // A literal that agreed with the same hash, as the part of the
+            // same size, still does, and is not hashed again.
+            let literals = Some((self.size(), sha256));
+            let agreed = if literals == before.literals { before.count } else { 0 };
+            if self.check_literals(sha256, contents_data, agreed, subject).is_err() {
+                return;
+            }
+            self.contents_checked_mut().1.literals = literals;
         }
+        self.fill_in_data(data);
     }
 
     /// Checks that the fields of the object agree with each other, as the
@@ -603,6 +643,22 @@ impl FileObject {
         subject: Subject<'_>,
         contents_data: impl Iterator<Item = ContentsData> + Clone,
     ) -> Result<SizeAndHash, Error> {
+        let data = self.check_sizes_and_hashes(subject, contents_data.clone())?;
+        if let Some(sha256) = data.sha256 {
+            self.check_literals(sha256, contents_data, 0, subject)?;
+        }
+        Ok(data)
+    }
+
+    /// What [`FileObject::check_data`] checks but for the data in the
+    /// literals: the size and the hash of the object and those of its
+    /// contents objects. Returns the size and the hash of the data, as that
+    /// does.
+    fn check_sizes_and_hashes(
+        &self,
+        subject: Subject<'_>,
+        contents_data: impl Iterator<Item = ContentsData>,
+    ) -> Result<SizeAndHash, Error> {
         // The size and the hash of the object and those of its contents
         // objects have to agree where they are about the same data. A part
         // of the data of a contents object, of the size the object gives,
@@ -614,7 +670,7 @@ impl FileObject {
             size: self.size(),
             sha256: self.sha256(),
         };
-        for (contents, contents_data) in self.contents().iter().zip(contents_data.clone()) {
+        for (contents, contents_data) in self.contents().iter().zip(contents_data) {
             let original = contents_data.original;
             let Some(total) = original.size else {
                 continue;
@@ -665,9 +721,6 @@ impl FileObject {
         // What the size and the hash were given or follow from has to agree.
         data.reconcile()
             .map_err(|conflict| conflict.into_error(subject, Field::Sha256, Field::Size))?;
-        if let Some(sha256) = data.sha256 {
-            self.check_literals(sha256, contents_data, subject)?;
-        }
         Ok(data)
     }
 
@@ -685,19 +738,21 @@ impl FileObject {
 
     /// Checks that the data of the object in each of its literals without an
     /// encoding has the hash `sha256`, the one
-    /// [`FileObject::check_consistency`] found for the object. The data is
-    /// the part of the literal from the offset on, as long as the object
-    /// is, see [`FileObject::data_in_literal`]. `contents_data` gives
-    /// what each contents object says of its data. A literal that is all of
-    /// the data and has a hash of its own was held against that hash, which
-    /// the hash of the object agrees with, and is not hashed again.
+    /// [`FileObject::check_consistency`] found for the object, from contents
+    /// object number `from` on. The data is the part of the literal from the
+    /// offset on, as long as the object is, see
+    /// [`FileObject::data_in_literal`]. `contents_data` gives what each
+    /// contents object says of its data. A literal that is all of the data
+    /// and has a hash of its own was held against that hash, which the hash
+    /// of the object agrees with, and is not hashed again.
     fn check_literals(
         &self,
         sha256: Sha256,
         contents_data: impl Iterator<Item = ContentsData>,
+        from: usize,
         subject: Subject<'_>,
     ) -> Result<(), Error> {
-        for (contents, contents_data) in self.contents().iter().zip(contents_data) {
+        for (contents, contents_data) in self.contents().iter().zip(contents_data).skip(from) {
             let Some(literal) = contents.literal().filter(|_| contents.encoding.is_none()) else {
                 continue;
             };
@@ -2032,7 +2087,7 @@ impl<'a> Part<'a> for ContentsElement {
                     format!("{}: '{}' is not an object", subject, field)
                 });
                 headers = fields.is_some();
-                contents.http_headers = fields.unwrap_or_default();
+                contents.http_headers = fields.unwrap_or_default().into();
                 continue;
             }
             let value = members.value(decoder.seed(Scalar))?;
@@ -2823,7 +2878,7 @@ mod tests {
         let mut beyond = hello();
         beyond.offset = 7;
         let mut headers = ContentsObject::new(ContentsLocation::File(FilePathBuf::new("a").unwrap()));
-        headers.http_headers = vec![("A".to_string(), "b".into())];
+        headers.http_headers = vec![("A".to_string(), "b".into())].into();
         let mut empty = file(Some(3), hello());
         empty.put_contents(Vec::new());
         empty.set_sha256(EMPTY.parse().ok());
@@ -3350,6 +3405,93 @@ mod tests {
         }
     }
 
+    /// add_contents_object() checks the contents object it adds, and keeps
+    /// what was found of those before it. The object is still what
+    /// set_contents() makes of all of them with the type, the size and the
+    /// hash it has in the end, also where these changed between adds: a
+    /// literal is held against the hash again where the hash or the size
+    /// changed since, or where a contents object added after it gives the
+    /// hash. One that a reader refuses gives nothing for the object, also
+    /// once more are added, and nothing is checked while the type has no
+    /// data.
+    #[test]
+    fn add_contents_object_between_other_changes() {
+        /// A change of an object.
+        #[derive(Clone, Debug)]
+        enum Change {
+            Add(Box<ContentsObject>),
+            SetType(InodeType),
+            SetSize(Option<u64>),
+            SetSha256(Option<Sha256>),
+        }
+        use Change::*;
+        let hello: Option<Sha256> = HELLO.parse().ok();
+        let world: Option<Sha256> = WORLD.parse().ok();
+        let he = Some(Sha256::digest(b"he"));
+        let literal = |data: &[u8]| Add(Box::new(ContentsObject::new(ContentsLocation::Literal(data.to_vec()))));
+        let whole = Add(Box::new(ContentsObject {
+            original_size: Some(5),
+            original_sha256: hello,
+            ..ContentsObject::new(ContentsLocation::File(FilePathBuf::new("a").unwrap()))
+        }));
+        let refused = Add(Box::new(ContentsObject::new(ContentsLocation::Url("no URI".into()))));
+        let cases = [
+            vec![SetSha256(hello), literal(b"hello"), SetSha256(world)],
+            vec![SetSha256(hello), literal(b"hello"), SetSha256(world), SetSha256(hello)],
+            vec![SetSha256(he), SetSize(Some(2)), literal(b"hello"), SetSize(None)],
+            vec![
+                SetSha256(he),
+                SetSize(Some(2)),
+                literal(b"hello"),
+                literal(b"hex"),
+                SetSize(Some(3)),
+            ],
+            vec![literal(b"hello"), whole.clone()],
+            vec![literal(b"world"), whole.clone()],
+            vec![
+                SetSha256(hello),
+                literal(b"hello"),
+                literal(b"hello"),
+                literal(b"world"),
+            ],
+            vec![refused.clone(), literal(b"hello"), whole.clone()],
+            vec![literal(b"hello"), refused, whole.clone()],
+            vec![
+                SetType(InodeType::Fifo),
+                literal(b"hello"),
+                whole.clone(),
+                SetType(InodeType::Regular),
+            ],
+            vec![
+                literal(b"world"),
+                SetType(InodeType::Fifo),
+                whole,
+                SetType(InodeType::Regular),
+            ],
+        ];
+        for changes in cases {
+            let mut added = FileObject::new(NameBuf::new("x").unwrap());
+            let mut set = FileObject::new(NameBuf::new("x").unwrap());
+            let mut contents = Vec::new();
+            for change in &changes {
+                for object in [&mut added, &mut set] {
+                    match change {
+                        Add(_) => {}
+                        SetType(inode_type) => object.set_inode_type(*inode_type),
+                        SetSize(size) => object.set_size(*size),
+                        SetSha256(sha256) => object.set_sha256(*sha256),
+                    }
+                }
+                if let Add(one) = change {
+                    added.add_contents_object(ContentsObject::clone(one));
+                    contents.push(ContentsObject::clone(one));
+                }
+            }
+            set.set_contents(contents);
+            assert_eq!(added, set, "{:?}", changes);
+        }
+    }
+
     /// set_contents() fills in what a reader fills in for the same record,
     /// marks and all. Where a contents object has fields that contradict
     /// each other or a value a reader refuses, a reader refuses the record,
@@ -3466,7 +3608,7 @@ mod tests {
                     None,
                     None,
                     vec![ContentsObject {
-                        http_headers: vec![("A".into(), "b".into())],
+                        http_headers: vec![("A".into(), "b".into())].into(),
                         original_size: Some(5),
                         ..ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()))
                     }],
@@ -3545,7 +3687,7 @@ mod tests {
             (
                 r#"{"name":"x","contents":[{"url":"https://example.com/x","httpHeaders":{"bad name":"b"},"originalSize":5}]}"#,
                 ContentsObject {
-                    http_headers: vec![("bad name".into(), "b".into())],
+                    http_headers: vec![("bad name".into(), "b".into())].into(),
                     original_size: Some(5),
                     ..https()
                 },

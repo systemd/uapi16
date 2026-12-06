@@ -22,13 +22,18 @@ pub(super) struct Texts {
     group_name: OnceBox<Option<CString>>,
     fs_label: OnceBox<Option<CString>>,
     gpt_label: OnceBox<Option<CString>>,
-    /// The names of the extended attributes, in their order.
-    xattr_names: OnceBox<Box<[CString]>>,
+    /// The names of the extended attributes, in their order. An add puts
+    /// the name of a new one where it goes among them, and the others stay
+    /// where they are.
+    xattr_names: OnceBox<Vec<CString>>,
     /// The strings of the sources, each at its number, made for all of
     /// them when a caller first asks for one. They go when the contents
-    /// objects or the name of the object change. A change of the type
-    /// changes none of them, see [`uapi16_file_object::source_texts`].
-    sources: OnceBox<Box<[SourceTexts]>>,
+    /// objects are set or the name of the object changes. An add puts
+    /// those of the new source after them, and the others stay where they
+    /// are, but for the source of the object's own name, which the first
+    /// contents object takes the place of. A change of the type changes
+    /// none of them, see [`uapi16_file_object::source_texts`].
+    sources: OnceBox<Vec<SourceTexts>>,
 }
 
 /// The strings of a source as C takes them, see [`Texts`].
@@ -48,6 +53,24 @@ struct SourceTexts {
     http_headers: Box<[(CString, WipedCString)]>,
 }
 
+impl SourceTexts {
+    /// The strings of the source `source`.
+    fn of(source: &Source<'_>) -> SourceTexts {
+        let text = |text: &str| CString::new(text).unwrap_or_default();
+        let (file, url) = match source.location() {
+            SourceLocation::File(path) => (Some(text(path.as_str())), None),
+            SourceLocation::Url(url) => (None, Some(text(url))),
+            SourceLocation::NoFile | SourceLocation::Literal(_) => (None, None),
+        };
+        SourceTexts {
+            file,
+            url,
+            encoding: source.encoding().map(text),
+            http_headers: source.http_headers().map(Texts::header_field).collect(),
+        }
+    }
+}
+
 impl Texts {
     /// The string `text` as a getter stores it, which `slot` keeps:
     /// -ENODATA where there is none, and for one with a NUL, which C can't
@@ -55,6 +78,11 @@ impl Texts {
     pub(super) fn stored(slot: &OnceBox<Option<CString>>, text: Option<&str>) -> Result<*const c_char, uapi16_error> {
         let kept = slot.get_or_init(|| text.and_then(|text| CString::new(text).ok()));
         kept.as_deref().map(CStr::as_ptr).ok_or_else(uapi16_error::absent)
+    }
+
+    /// The name and the value of a header field as C takes them.
+    pub(super) fn header_field((name, value): (&str, &str)) -> (CString, WipedCString) {
+        (CString::new(name).unwrap_or_default(), WipedCString::new(value))
     }
 }
 
@@ -455,8 +483,17 @@ impl uapi16_file_object {
     /// What uapi16_file_object_add_user_xattr() does.
     pub(super) fn add_user_xattr(&mut self, name: Text<'_>, value: Bytes<'_>) -> Result<(), uapi16_error> {
         let (name, value) = (text_in(name)?, value.get()?.to_vec());
-        self.inode_mut()?.add_user_xattr(name, value);
-        self.texts.xattr_names.reset();
+        let inode = self.inode_mut()?;
+        let text = CString::new(name.as_str()).unwrap_or_default();
+        inode.add_user_xattr(name, value);
+        // The names that were handed out stay where they are, and the one
+        // of a new attribute goes where it is in their order. A name has
+        // no NUL, so the strings are in the order of the names.
+        if let Some(names) = self.texts.xattr_names.get_mut() {
+            if let Err(at) = names.binary_search(&text) {
+                names.insert(at, text);
+            }
+        }
         Ok(())
     }
 
@@ -467,9 +504,10 @@ impl uapi16_file_object {
     }
 
     /// What uapi16_file_object_user_xattr() stores: the extended attribute
-    /// number `index`. The names are copied once for all of them, and a value
-    /// is looked up by its name, so that going through all of them does not
-    /// look at each one for every other.
+    /// number `index`. The names are copied once for all of them, and an
+    /// add copies the name it adds alone. A value is looked up by its name,
+    /// so that going through all of them does not look at each one for
+    /// every other.
     pub(super) fn user_xattr(&self, index: usize) -> Result<uapi16_xattr_t, uapi16_error> {
         let inode = self.file.inode();
         // What a call is given comes first, then the process, and the
@@ -480,7 +518,7 @@ impl uapi16_file_object {
         self.process.check()?;
         let listed = || match inode.user_xattrs() {
             Some(xattrs) => xattrs.map(|(name, _)| CString::new(name).unwrap_or_default()).collect(),
-            None => Box::default(),
+            None => Vec::new(),
         };
         let name = self.texts.xattr_names.get_or_init(listed).get(index);
         let name = name.ok_or_else(uapi16_error::misuse)?;
@@ -633,8 +671,16 @@ impl uapi16_file_object {
         given.process.check()?;
         let taken = contents.take().ok_or_else(uapi16_error::misuse)?;
         let uapi16_contents_object { contents, .. } = taken;
+        let added = self.file.contents().len();
         self.file.add_contents_object(contents);
-        self.texts.sources.reset();
+        // The strings of the sources that were handed out stay where they
+        // are, and those of the new one go after them. Where the object had
+        // no contents objects, the new one takes the place of the source of
+        // its own name.
+        match (self.texts.sources.get_mut(), self.file.source(added, Accept::NONE)) {
+            (Some(texts), Some(source)) if added > 0 => texts.push(SourceTexts::of(&source)),
+            _ => self.texts.sources.reset(),
+        }
         Ok(())
     }
 
@@ -646,36 +692,18 @@ impl uapi16_file_object {
     fn source_texts(&self) -> &[SourceTexts] {
         let made = || {
             let object = &self.file;
-            let text = |text: &str| CString::new(text).unwrap_or_default();
             if object.contents().is_empty() {
                 // The root's own name is the directory of the manifest,
                 // which is no file.
                 let name = object.name();
                 let own = SourceTexts {
-                    file: (!name.is_root()).then(|| text(name.as_str())),
+                    file: (!name.is_root()).then(|| CString::new(name.as_str()).unwrap_or_default()),
                     ..SourceTexts::default()
                 };
-                return Box::from([own]);
+                return vec![own];
             }
-            let texts = (0..object.contents().len()).filter_map(|index| object.source(index, Accept::NONE));
-            texts
-                .map(|source| {
-                    let (file, url) = match source.location() {
-                        SourceLocation::File(path) => (Some(text(path.as_str())), None),
-                        SourceLocation::Url(url) => (None, Some(text(url))),
-                        SourceLocation::NoFile | SourceLocation::Literal(_) => (None, None),
-                    };
-                    SourceTexts {
-                        file,
-                        url,
-                        encoding: source.encoding().map(text),
-                        http_headers: source
-                            .http_headers()
-                            .map(|(name, value)| (text(name), WipedCString::new(value)))
-                            .collect(),
-                    }
-                })
-                .collect()
+            let sources = (0..object.contents().len()).filter_map(|index| object.source(index, Accept::NONE));
+            sources.map(|source| SourceTexts::of(&source)).collect()
         };
         self.texts.sources.get_or_init(made)
     }

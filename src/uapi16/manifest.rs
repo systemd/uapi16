@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! Building the manifest of a tree of files on the host.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Write};
@@ -788,6 +789,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
             report,
             signatures: Vec::new(),
             records: Vec::new(),
+            added: HashSet::new(),
         };
         Ok((signed, report))
     }
@@ -897,6 +899,8 @@ pub struct SignedManifestWriter<W> {
     /// writes.
     signatures: Vec<SignatureObject>,
     records: Vec<u8>,
+    /// The same signature objects, to find one that is added again.
+    added: HashSet<SignatureObject>,
 }
 
 impl<W: fmt::Debug> fmt::Debug for SignedManifestWriter<W> {
@@ -923,13 +927,14 @@ impl<W: Write> SignedManifestWriter<W> {
     /// and the writer is as it was. One that is the same as one added before
     /// is not added again.
     pub fn add_signature(&mut self, signature: &SignatureObject) -> Result<(), Error> {
-        if self.signatures.contains(signature) {
+        if self.added.contains(signature) {
             return Ok(());
         }
         self.encoder.encode_signature(signature)?;
         self.records.extend_from_slice(&self.encoder.record);
         self.encoder.clear_record();
         self.signatures.push(signature.clone());
+        self.added.insert(signature.clone());
         Ok(())
     }
 
@@ -1681,6 +1686,46 @@ mod tests {
             assert_eq!(e.kind(), ErrorKind::Callback);
             assert_eq!(e.io_error().map(io::Error::kind), Some(io::ErrorKind::Other));
         }
+    }
+
+    /// A signature object that was added before is not added again, also
+    /// among many. One that differs from it in its mechanism, in its key or
+    /// in its data alone is another one, also where one of them has an
+    /// empty key or data and the other none. They are written in the order
+    /// they were first added in.
+    #[test]
+    fn adds_a_signature_object_once() {
+        let signature = |mechanism: &str, key: Option<&[u8]>, data: Option<&[u8]>| {
+            let mut signature = SignatureObject::new(mechanism);
+            signature.set_key(key.map(<[u8]>::to_vec));
+            signature.set_data(data.map(<[u8]>::to_vec));
+            signature
+        };
+        let mut distinct = Vec::new();
+        for i in 0..64_u8 {
+            let i = &[i][..];
+            distinct.push(signature("pkcs7", None, Some(i)));
+            distinct.push(signature("pkcs7", Some(i), Some(i)));
+            distinct.push(signature("pkcs7", Some(i), None));
+            distinct.push(signature("openpgp", None, Some(i)));
+        }
+        distinct.push(signature("pkcs7", None, None));
+        distinct.push(signature("pkcs7", Some(&[]), None));
+        distinct.push(signature("pkcs7", None, Some(&[])));
+        let writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        let (mut signed, _) = writer.finish_signed_part(&mut io::sink()).unwrap();
+        for signature in distinct.iter().chain(distinct.iter().rev()) {
+            signed.add_signature(signature).unwrap();
+            signed.add_signature(signature).unwrap();
+        }
+        let (out, _) = signed.finish().unwrap();
+        let written: Vec<SignatureObject> = Reader::open(&out[..])
+            .filter_map(|object| match object.unwrap() {
+                Object::Signature(signature) => Some(signature),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(written, distinct);
     }
 
     /// A step of the signed part that is larger than a record goes to the
