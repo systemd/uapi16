@@ -145,7 +145,7 @@ impl<'a> Subject<'a> {
     pub(crate) fn root() -> Subject<'static> {
         Subject {
             record_number: Some(ROOT_RECORD),
-            name: Some(ROOT_NAME),
+            name: Some(ROOT_IN_MESSAGES),
         }
     }
 }
@@ -207,7 +207,7 @@ impl SizeHashConflict {
     }
 }
 
-impl Field {
+impl FieldTable {
     /// The fields of a file object this crate reads, the most common
     /// first.
     const FILE_OBJECT: FieldTable = FieldTable::new(&[
@@ -253,7 +253,7 @@ impl Field {
         Field::Validity,
     ]);
     /// The fields of a contents object.
-    const CONTENTS: FieldTable = FieldTable::new(&[
+    const CONTENTS_OBJECT: FieldTable = FieldTable::new(&[
         Field::File,
         Field::Url,
         Field::Literal,
@@ -266,9 +266,9 @@ impl Field {
         Field::HttpHeaders,
     ]);
     /// The fields of the value of an extended attribute.
-    const EXTENDED_ATTRIBUTE: FieldTable = FieldTable::new(&[Field::Text, Field::Base64]);
+    const XATTR_VALUE: FieldTable = FieldTable::new(&[Field::Text, Field::Base64]);
     /// The fields of a signature object.
-    const SIGNATURE: FieldTable = FieldTable::new(&[Field::Mechanism, Field::Key, Field::Data]);
+    const SIGNATURE_OBJECT: FieldTable = FieldTable::new(&[Field::Mechanism, Field::Key, Field::Data]);
 }
 
 /// An object as far as its record was read: what does not go into a
@@ -1179,7 +1179,7 @@ impl FileSystemIdentity {
 /// root file object.
 pub(crate) const ROOT_RECORD: u64 = 0;
 /// What a message calls the root file object, which has no name.
-const ROOT_NAME: &str = "root";
+const ROOT_IN_MESSAGES: &str = "root";
 
 /// Reads one record, member by member, into the object it holds.
 pub(crate) struct RecordDecoder<'a> {
@@ -1457,13 +1457,13 @@ impl<'a> RecordDecoder<'a> {
 
     /// Notes the error `problem` in `field`, which `message` describes,
     /// unless an error was noted before.
-    fn note_error(&mut self, problem: ManifestProblem, field: Field, message: impl FnOnce() -> String) {
+    fn note_problem(&mut self, problem: ManifestProblem, field: Field, message: impl FnOnce() -> String) {
         self.note(|| Error::manifest(problem, message()).at(field));
     }
 
     /// The value `checked` holds, or None after noting its error, unless an
     /// error was noted before.
-    fn note_err<T>(&mut self, checked: Result<T, Error>) -> Option<T> {
+    fn ok_or_note<T>(&mut self, checked: Result<T, Error>) -> Option<T> {
         checked
             .map_err(|e| {
                 self.first_error.get_or_insert(e);
@@ -1494,7 +1494,7 @@ impl<'a> RecordDecoder<'a> {
             Value::Part(part) => Some(part),
             Value::Null => None,
             _ => {
-                self.note_error(problem, field, message);
+                self.note_problem(problem, field, message);
                 None
             }
         }
@@ -1503,7 +1503,7 @@ impl<'a> RecordDecoder<'a> {
     /// The string `value` is. Any other value is an error, which is noted.
     fn string<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<Cow<'a, str>> {
         let Value::String(value) = value else {
-            self.note_error(ManifestProblem::WrongFieldType, field, || {
+            self.note_problem(ManifestProblem::WrongFieldType, field, || {
                 format!("manifest field '{}' is not a string", field)
             });
             return None;
@@ -1514,7 +1514,7 @@ impl<'a> RecordDecoder<'a> {
     /// The boolean `value` is. Any other value is an error, which is noted.
     fn bool<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<bool> {
         let Value::Bool(value) = value else {
-            self.note_error(ManifestProblem::WrongFieldType, field, || {
+            self.note_problem(ManifestProblem::WrongFieldType, field, || {
                 format!("manifest field '{}' is not a boolean", field)
             });
             return None;
@@ -1528,7 +1528,7 @@ impl<'a> RecordDecoder<'a> {
     /// string of digits too.
     fn unsigned<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<u64> {
         let Value::Unsigned(value) = value else {
-            self.note_error(ManifestProblem::WrongFieldType, field, || {
+            self.note_problem(ManifestProblem::WrongFieldType, field, || {
                 format!("manifest field '{}' is not an unsigned integer", field)
             });
             return None;
@@ -1542,7 +1542,7 @@ impl<'a> RecordDecoder<'a> {
         let text = self.string(field, value)?;
         let digest = text.parse().ok();
         if digest.is_none() {
-            self.note_error(ManifestProblem::WrongFieldType, field, || {
+            self.note_problem(ManifestProblem::WrongFieldType, field, || {
                 format!("manifest field '{}' is not a SHA-256 hash", field)
             });
         }
@@ -1555,7 +1555,7 @@ impl<'a> RecordDecoder<'a> {
         let bits = self.unsigned(field, value)?;
         let mode = u32::try_from(bits).ok().and_then(|bits| Mode::new(bits).ok());
         if mode.is_none() {
-            self.note_error(ManifestProblem::FieldOutOfRange, field, || {
+            self.note_problem(ManifestProblem::FieldOutOfRange, field, || {
                 format!("manifest field '{}' is out of range: {}", field, bits)
             });
         }
@@ -1565,21 +1565,21 @@ impl<'a> RecordDecoder<'a> {
     /// The user or group ID `value` is.
     fn id<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<u32> {
         let id = self.unsigned(field, value)?;
-        self.note_err(FileObject::check_id(field, id, self.subject()))
+        self.ok_or_note(FileObject::check_id(field, id, self.subject()))
     }
 
     /// The size, the time or the device number `value` is, which is any
     /// unsigned integer but the largest, see [`FileObject::check_number`].
     fn number<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<u64> {
         let number = self.unsigned(field, value)?;
-        self.note_err(FileObject::check_number(field, number, self.subject()))
+        self.ok_or_note(FileObject::check_number(field, number, self.subject()))
     }
 
     /// The name of a user or of a group `value` is.
     fn user_or_group_name<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<String> {
         let name = self.string(field, value)?;
         let checked = FileObject::check_owner_name(field, &name, self.subject());
-        self.note_err(checked).map(|()| name.into_owned())
+        self.ok_or_note(checked).map(|()| name.into_owned())
     }
 
     /// The UUID `value` is.
@@ -1588,7 +1588,7 @@ impl<'a> RecordDecoder<'a> {
         let uuid = text.parse().ok();
         if uuid.is_none() {
             let subject = self.subject();
-            self.note_error(ManifestProblem::WrongFieldType, field, || {
+            self.note_problem(ManifestProblem::WrongFieldType, field, || {
                 format!("{}: {} '{}' is not a UUID", subject, field, text.escape_debug())
             });
         }
@@ -1599,7 +1599,7 @@ impl<'a> RecordDecoder<'a> {
     fn gpt_label<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<String> {
         let label = self.string(field, value)?;
         let checked = GptPartition::check_label(&label, self.subject());
-        self.note_err(checked).map(|()| label.into_owned())
+        self.ok_or_note(checked).map(|()| label.into_owned())
     }
 
     /// The FAT volume serial number `value` is, `1234-ABCD`.
@@ -1608,7 +1608,7 @@ impl<'a> RecordDecoder<'a> {
         let serial = text.parse().ok();
         if serial.is_none() {
             let subject = self.subject();
-            self.note_error(ManifestProblem::WrongFieldType, field, || {
+            self.note_problem(ManifestProblem::WrongFieldType, field, || {
                 format!(
                     "{}: {} '{}' is not a FAT volume serial number",
                     subject,
@@ -1624,7 +1624,7 @@ impl<'a> RecordDecoder<'a> {
     fn fs_label<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<String> {
         let label = self.string(field, value)?;
         let checked = FileSystemIdentity::check_label(&label, self.subject());
-        self.note_err(checked).map(|()| label.into_owned())
+        self.ok_or_note(checked).map(|()| label.into_owned())
     }
 
     /// The order `value`, the value of `order`, declares. A value the
@@ -1661,7 +1661,7 @@ impl<'a> RecordDecoder<'a> {
                     draft.inode_type = name.parse().ok();
                     if draft.inode_type.is_none() {
                         let subject = self.subject();
-                        self.note_error(ManifestProblem::UnknownType, field, || {
+                        self.note_problem(ManifestProblem::UnknownType, field, || {
                             format!("{}: unknown inode type '{}'", subject, name.escape_debug())
                         });
                     }
@@ -1761,7 +1761,7 @@ impl<'a> Part<'a> for FileObjectRecord {
         let subject = decoder.subject();
         let mut media_type = Some(MediaType::Absent);
         let mut draft = Draft::new();
-        let mut members = Members::new(map, &Field::FILE_OBJECT, &mut decoder.json);
+        let mut members = Members::new(map, &FieldTable::FILE_OBJECT, &mut decoder.json);
         while let Some(key) = members.next_key(&mut decoder.json)? {
             let Key::Field(field) = key else {
                 members.skip(&mut decoder.json)?;
@@ -1822,7 +1822,7 @@ impl<'a> Part<'a> for FeatureNames {
         let mut names = HashSet::new();
         while let Some(value) = seq.next_element_seed(decoder.seed(Scalar))? {
             let Value::String(name) = value else {
-                decoder.note_error(ManifestProblem::WrongFieldType, field, || {
+                decoder.note_problem(ManifestProblem::WrongFieldType, field, || {
                     format!("{}: '{}' is not an array of strings", subject, field)
                 });
                 continue;
@@ -1831,7 +1831,7 @@ impl<'a> Part<'a> for FeatureNames {
                 features |= feature;
             }
             if names.contains(&name) {
-                decoder.note_error(ManifestProblem::FieldOutOfRange, field, || {
+                decoder.note_problem(ManifestProblem::FieldOutOfRange, field, || {
                     format!("{}: '{}' lists '{}' twice", subject, field, name.escape_debug())
                 });
             }
@@ -1888,7 +1888,10 @@ impl<'a> Part<'a> for UserXattrs {
         while let Some(name) = members.next_name(&mut decoder.json)? {
             let value = members.value(decoder.seed(XattrValue))?;
             // An attribute that is null is not there.
-            if matches!(value, Value::Null) || decoder.note_err(FileObject::check_xattr_name(&name, subject)).is_none()
+            if matches!(value, Value::Null)
+                || decoder
+                    .ok_or_note(FileObject::check_xattr_name(&name, subject))
+                    .is_none()
             {
                 continue;
             }
@@ -1904,7 +1907,7 @@ impl<'a> Part<'a> for UserXattrs {
             let value = match (text, base64) {
                 (StringMember::String(text), StringMember::Absent) => Some(text.into_owned().into_bytes()),
                 (StringMember::NotString, StringMember::Absent) => {
-                    decoder.note_error(ManifestProblem::WrongFieldType, Field::Text, || {
+                    decoder.note_problem(ManifestProblem::WrongFieldType, Field::Text, || {
                         format!("manifest field '{}' is not a string", Field::Text)
                     });
                     None
@@ -1912,7 +1915,7 @@ impl<'a> Part<'a> for UserXattrs {
                 (StringMember::Absent, StringMember::String(base64)) => {
                     let value = Base64::decode(&base64);
                     if value.is_none() {
-                        decoder.note_error(ManifestProblem::InvalidExtendedAttributes, field, || {
+                        decoder.note_problem(ManifestProblem::InvalidExtendedAttributes, field, || {
                             format!(
                                 "{}: extended attribute '{}' is not valid Base64",
                                 subject,
@@ -1923,13 +1926,13 @@ impl<'a> Part<'a> for UserXattrs {
                     value
                 }
                 (StringMember::Absent, StringMember::NotString) => {
-                    decoder.note_error(ManifestProblem::WrongFieldType, Field::Base64, || {
+                    decoder.note_problem(ManifestProblem::WrongFieldType, Field::Base64, || {
                         format!("manifest field '{}' is not a string", Field::Base64)
                     });
                     None
                 }
                 _ => {
-                    decoder.note_error(ManifestProblem::InvalidExtendedAttributes, field, || {
+                    decoder.note_problem(ManifestProblem::InvalidExtendedAttributes, field, || {
                         format!(
                             "{}: extended attribute '{}' needs exactly one of 'text' and 'base64'",
                             subject,
@@ -1956,7 +1959,7 @@ impl<'a> Part<'a> for XattrValue {
 
     fn object<A: MapAccess<'a>>(self, decoder: &mut RecordDecoder<'a>, map: A) -> Parsed<'a, Self::Value, A::Error> {
         let (mut text, mut base64) = (StringMember::Absent, StringMember::Absent);
-        let mut members = Members::new(map, &Field::EXTENDED_ATTRIBUTE, &mut decoder.json);
+        let mut members = Members::new(map, &FieldTable::XATTR_VALUE, &mut decoder.json);
         while let Some(key) = members.next_key(&mut decoder.json)? {
             match key {
                 Key::Field(Field::Text) => text = members.value(decoder.seed(Scalar))?.into(),
@@ -1983,7 +1986,7 @@ impl<'a> Part<'a> for ContentsArray {
             let contents = match value {
                 Value::Part(contents) => contents,
                 _ => {
-                    decoder.note_error(ManifestProblem::InvalidContents, Field::Contents, || {
+                    decoder.note_problem(ManifestProblem::InvalidContents, Field::Contents, || {
                         format!("{}: contents entry is not an object", subject)
                     });
                     ContentsObject::default()
@@ -2016,7 +2019,7 @@ impl<'a> Part<'a> for ContentsElement {
         let mut places = 0;
         // Whether it has httpHeaders, which may hold no header field.
         let mut headers = false;
-        let mut members = Members::new(map, &Field::CONTENTS, &mut decoder.json);
+        let mut members = Members::new(map, &FieldTable::CONTENTS_OBJECT, &mut decoder.json);
         while let Some(key) = members.next_key(&mut decoder.json)? {
             let Key::Field(field) = key else {
                 members.skip(&mut decoder.json)?;
@@ -2041,7 +2044,7 @@ impl<'a> Part<'a> for ContentsElement {
                     if let Some(file) = decoder.string(field, value) {
                         let path = FilePath::new(file.as_ref())
                             .map_err(|reason| Error::invalid_file_reference(subject, reason, &file));
-                        if let Some(path) = decoder.note_err(path) {
+                        if let Some(path) = decoder.ok_or_note(path) {
                             contents.location = ContentsLocation::File(path.to_owned());
                             places += 1;
                         }
@@ -2049,7 +2052,7 @@ impl<'a> Part<'a> for ContentsElement {
                 }
                 Field::Url => {
                     if let Some(url) = decoder.string(field, value) {
-                        if decoder.note_err(ContentsObject::check_url(&url, subject)).is_some() {
+                        if decoder.ok_or_note(ContentsObject::check_url(&url, subject)).is_some() {
                             contents.location = ContentsLocation::Url(url.into_owned());
                             places += 1;
                         }
@@ -2062,7 +2065,7 @@ impl<'a> Part<'a> for ContentsElement {
                                 contents.location = ContentsLocation::Literal(literal);
                                 places += 1;
                             }
-                            None => decoder.note_error(ManifestProblem::InvalidContents, field, || {
+                            None => decoder.note_problem(ManifestProblem::InvalidContents, field, || {
                                 format!("{}: literal contents are not Base64", subject)
                             }),
                         }
@@ -2072,7 +2075,7 @@ impl<'a> Part<'a> for ContentsElement {
                     if let Some(encoding) = decoder.string(field, value) {
                         let encoding = encoding.to_ascii_lowercase();
                         if decoder
-                            .note_err(ContentsObject::check_encoding(&encoding, subject))
+                            .ok_or_note(ContentsObject::check_encoding(&encoding, subject))
                             .is_some()
                         {
                             contents.encoding = Some(encoding);
@@ -2127,7 +2130,7 @@ impl<'a> Part<'a> for HeaderFields {
                 // A header field that is null is not there.
                 Value::Null => {}
                 Value::String(value) => headers.push((name.into_owned(), WipedString::from(value.into_owned()))),
-                _ => decoder.note_error(ManifestProblem::InvalidContents, field, || {
+                _ => decoder.note_problem(ManifestProblem::InvalidContents, field, || {
                     format!(
                         "{}: the value of HTTP header field '{}' is not a string",
                         subject,
@@ -2136,7 +2139,7 @@ impl<'a> Part<'a> for HeaderFields {
                 }),
             }
         }
-        decoder.note_err(ContentsObject::check_headers(&headers, subject));
+        decoder.ok_or_note(ContentsObject::check_headers(&headers, subject));
         Ok(Value::Part(headers))
     }
 }
@@ -2161,7 +2164,7 @@ impl<'a> Part<'a> for SignatureRecord {
             key: StringMember::Absent,
             data: StringMember::Absent,
         };
-        let mut members = Members::new(map, &Field::SIGNATURE, &mut decoder.json);
+        let mut members = Members::new(map, &FieldTable::SIGNATURE_OBJECT, &mut decoder.json);
         while let Some(key) = members.next_key(&mut decoder.json)? {
             let found = match key {
                 Key::Field(Field::Mechanism) => &mut signature.mechanism,
@@ -3885,7 +3888,7 @@ mod tests {
             | Field::Sha256
             | Field::ValidSinceUsec
             | Field::ValidUntilUsec
-            | Field::Validity => &Field::FILE_OBJECT,
+            | Field::Validity => &FieldTable::FILE_OBJECT,
             Field::File
             | Field::Url
             | Field::Literal
@@ -3895,9 +3898,9 @@ mod tests {
             | Field::OriginalSize
             | Field::OriginalSha256
             | Field::Offset
-            | Field::HttpHeaders => &Field::CONTENTS,
-            Field::Text | Field::Base64 => &Field::EXTENDED_ATTRIBUTE,
-            Field::Mechanism | Field::Key | Field::Data => &Field::SIGNATURE,
+            | Field::HttpHeaders => &FieldTable::CONTENTS_OBJECT,
+            Field::Text | Field::Base64 => &FieldTable::XATTR_VALUE,
+            Field::Mechanism | Field::Key | Field::Data => &FieldTable::SIGNATURE_OBJECT,
         }
     }
 
@@ -3906,10 +3909,10 @@ mod tests {
     #[test]
     fn fields_are_read_by_their_names() {
         let tables = [
-            &Field::FILE_OBJECT,
-            &Field::CONTENTS,
-            &Field::EXTENDED_ATTRIBUTE,
-            &Field::SIGNATURE,
+            &FieldTable::FILE_OBJECT,
+            &FieldTable::CONTENTS_OBJECT,
+            &FieldTable::XATTR_VALUE,
+            &FieldTable::SIGNATURE_OBJECT,
         ];
         let mut names = HashSet::new();
         for table in tables {

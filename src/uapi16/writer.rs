@@ -303,7 +303,7 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// Ends the manifest with the trailer object, flushes what it was
     /// written to and returns it.
     pub fn finish(mut self) -> Result<W, Error> {
-        let record_number = self.encoder.next_record;
+        let record_number = self.encoder.next_record_number;
         self.send_record(Encoder::encode_trailer, false)?;
         self.out.flush().map_err(|e| Error::from(e).in_record(record_number))?;
         Ok(self.out)
@@ -328,8 +328,8 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// API names that record in an error about an object that it refuses
     /// itself. A writer behind a signed part does not know it.
     #[cfg(feature = "capi")]
-    pub(crate) fn next_record(&self) -> Option<u64> {
-        self.encoder.next_record
+    pub(crate) fn next_record_number(&self) -> Option<u64> {
+        self.encoder.next_record_number
     }
 
     /// What the manifest is written to. Every method writes its record to
@@ -359,7 +359,7 @@ impl<W: Write, T: Write> Writer<W, T> {
         if let Some(failed) = &self.failed {
             return Err(failed.error());
         }
-        let record_number = self.encoder.next_record;
+        let record_number = self.encoder.next_record_number;
         encode(&mut self.encoder)?;
         self.write_out(record_number, signed)
     }

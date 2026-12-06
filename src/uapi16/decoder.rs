@@ -46,7 +46,7 @@ enum NextRecord<'a> {
 /// record separator, which `record` does not have, and its bytes as they
 /// are, with the whitespace around its text. A record of whitespace alone
 /// is its separator and that whitespace, and an empty one its separator.
-fn sign(tee: &mut impl Write, record: &[u8]) -> Result<(), Error> {
+fn tee_record(tee: &mut impl Write, record: &[u8]) -> Result<(), Error> {
     tee.write_all(&[RECORD_SEPARATOR]).map_err(Error::callback)?;
     if !record.is_empty() {
         tee.write_all(record).map_err(Error::callback)?;
@@ -159,10 +159,10 @@ impl RecordSplitter {
 
     /// The next record that is more than whitespace, once it was read up to
     /// its end. Its text stays as it is until the next call. The records of
-    /// whitespace it passes over go to `tee` where `signing` says that they
-    /// are in the signed part.
+    /// whitespace it passes over go to `tee` where `in_signed_part` says that
+    /// they are in the signed part.
     #[inline]
-    fn next_record(&mut self, signing: bool, tee: &mut impl Write) -> Result<NextRecord<'_>, Error> {
+    fn next_record(&mut self, in_signed_part: bool, tee: &mut impl Write) -> Result<NextRecord<'_>, Error> {
         self.advance();
         if self.wants_input() {
             return Ok(NextRecord::Input);
@@ -215,8 +215,8 @@ impl RecordSplitter {
                 };
             }
             // The bytes of an empty record are signed all the same.
-            if signing {
-                sign(tee, &self.record)?;
+            if in_signed_part {
+                tee_record(tee, &self.record)?;
             }
             self.restart();
         }
@@ -273,7 +273,7 @@ enum Stage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
     /// More of the manifest: [`Decoder::feed`] takes it, and
-    /// [`Decoder::end_feed`] says that the input ended.
+    /// [`Decoder::feed_end`] says that the input ended.
     Input,
     /// The root file object. It comes first, once.
     Root(Box<RootObject>),
@@ -288,7 +288,7 @@ pub(crate) enum Step {
 ///
 /// [`Decoder::process`] says what comes next. [`Step::Input`] asks for more
 /// of the manifest: [`Decoder::feed`] takes the bytes that come next, and
-/// [`Decoder::end_feed`] says that there are no more. [`Step::Root`] is the
+/// [`Decoder::feed_end`] says that there are no more. [`Step::Root`] is the
 /// root file object, [`Step::Object`] each object after it, and
 /// [`Step::End`] the end of the manifest.
 ///
@@ -299,9 +299,9 @@ pub(crate) enum Step {
 /// after it.
 ///
 /// A record ends where the next one starts, so an object comes once the
-/// separator of the record after it was fed, or [`Decoder::end_feed`] was
+/// separator of the record after it was fed, or [`Decoder::feed_end`] was
 /// called. Nothing may follow the trailer object, so [`Step::End`] comes
-/// only after [`Decoder::end_feed`]. [`Decoder::process`] reads a whole
+/// only after [`Decoder::feed_end`]. [`Decoder::process`] reads a whole
 /// record, of up to [`MAX_RECORD_SIZE`] bytes with its record separator, in
 /// one call.
 ///
@@ -321,13 +321,13 @@ pub(crate) enum Step {
 pub(crate) struct Decoder {
     splitter: RecordSplitter,
     /// The number of the record that is read next.
-    next_record: u64,
+    next_record_number: u64,
     /// The number of the record the object handed out last came from.
-    last_record: u64,
+    last_record_number: u64,
     stage: Stage,
     /// Whether the signed part goes on: no signature object and no trailer
     /// object was read yet.
-    signing: bool,
+    in_signed_part: bool,
     /// The windows of validity that the file objects inherit.
     windows: ValidityStack,
 }
@@ -389,10 +389,10 @@ impl Decoder {
     pub(crate) fn new() -> Decoder {
         Decoder {
             splitter: RecordSplitter::default(),
-            next_record: ROOT_RECORD,
-            last_record: ROOT_RECORD,
+            next_record_number: ROOT_RECORD,
+            last_record_number: ROOT_RECORD,
             stage: Stage::Root,
-            signing: true,
+            in_signed_part: true,
             windows: ValidityStack::default(),
         }
     }
@@ -409,7 +409,7 @@ impl Decoder {
 
     /// Says that the input ended, after [`Step::Input`].
     #[inline]
-    pub(crate) fn end_feed(&mut self) {
+    pub(crate) fn feed_end(&mut self) {
         self.splitter.end_input();
     }
 
@@ -432,18 +432,18 @@ impl Decoder {
     /// record of the root file object is number 0. Records that are empty
     /// do not count.
     pub(crate) fn record_number(&self) -> u64 {
-        self.last_record
+        self.last_record_number
     }
 
     /// An error `e` of the input the manifest is read from, as an error
     /// about the record the decoder reads.
     pub(crate) fn input_error(&self, e: io::Error) -> Error {
-        Error::from(e).in_record(self.next_record)
+        Error::from(e).in_record(self.next_record_number)
     }
 
     /// Reads the root file object.
     fn root(&mut self, tee: &mut impl Write) -> Result<Step, Error> {
-        let next = self.splitter.next_record(self.signing, tee);
+        let next = self.splitter.next_record(self.in_signed_part, tee);
         let text = match next.map_err(|e| e.in_record(ROOT_RECORD))? {
             NextRecord::Input => return Ok(Step::Input),
             NextRecord::End => {
@@ -462,18 +462,18 @@ impl Decoder {
             .map_err(|e| e.in_record(ROOT_RECORD))?;
         root.fill_in(features);
         self.windows = ValidityStack::of_root(root.validity_window());
-        sign(tee, &self.splitter.record).map_err(|e| e.in_record(ROOT_RECORD))?;
+        tee_record(tee, &self.splitter.record).map_err(|e| e.in_record(ROOT_RECORD))?;
         self.stage = Stage::Files(sequence_check);
-        self.next_record = ROOT_RECORD + 1;
+        self.next_record_number = ROOT_RECORD + 1;
         Ok(Step::Root(Box::new(root)))
     }
 
     /// Reads on to the next file or signature object.
     fn object(&mut self, tee: &mut impl Write) -> Result<Step, Error> {
         loop {
-            let number = self.next_record;
-            let next = self.splitter.next_record(self.signing, tee);
-            let text = match next.map_err(|e| e.in_record(number))? {
+            let record_number = self.next_record_number;
+            let next = self.splitter.next_record(self.in_signed_part, tee);
+            let text = match next.map_err(|e| e.in_record(record_number))? {
                 NextRecord::Input => return Ok(Step::Input),
                 NextRecord::End => {
                     return Err(Error::manifest(
@@ -483,45 +483,45 @@ impl Decoder {
                 }
                 NextRecord::Text(text) => text,
             };
-            let decoded = RecordDecoder::record(text, number)?;
-            self.next_record += 1;
+            let decoded = RecordDecoder::record(text, record_number)?;
+            self.next_record_number += 1;
             match decoded {
                 // Nothing may come behind the trailer, not even an empty
                 // record or whitespace.
                 DecodedObject::Trailer if self.splitter.ends_with_trailer() => {
-                    self.signing = false;
+                    self.in_signed_part = false;
                     return Ok(Step::End);
                 }
-                DecodedObject::Trailer => return Err(Error::data_after_trailer(self.next_record)),
-                DecodedObject::Other if self.signing => {
-                    sign(tee, &self.splitter.record).map_err(|e| e.in_record(number))?;
+                DecodedObject::Trailer => return Err(Error::data_after_trailer(self.next_record_number)),
+                DecodedObject::Other if self.in_signed_part => {
+                    tee_record(tee, &self.splitter.record).map_err(|e| e.in_record(record_number))?;
                 }
                 DecodedObject::Other => {}
                 DecodedObject::Signature(signature) => {
                     // The signed part ends in front of the first one.
                     self.stage = Stage::Signatures;
-                    self.signing = false;
-                    self.last_record = number;
+                    self.in_signed_part = false;
+                    self.last_record_number = record_number;
                     return Ok(Step::Object(Object::Signature(signature)));
                 }
                 DecodedObject::File(object) => {
                     // A file object behind a signature is one the signature
                     // does not cover.
                     let Stage::Files(sequence_check) = &mut self.stage else {
-                        return Err(Error::file_after_signature(number));
+                        return Err(Error::file_after_signature(record_number));
                     };
                     let (mut object, vacant) = object?;
                     // The window is taken before the object is the last
                     // one, against the name of the one before it.
                     let inherited = self.windows.admit(sequence_check.last(), &object);
                     let checked = sequence_check
-                        .check_fields(&object, vacant, Subject::new(&object, number))
-                        .and_then(|()| sequence_check.admit(&object, number));
-                    checked.map_err(|e| e.in_record(number).named(object.name().as_str()))?;
+                        .check_fields(&object, vacant, Subject::new(&object, record_number))
+                        .and_then(|()| sequence_check.admit(&object, record_number));
+                    checked.map_err(|e| e.in_record(record_number).named(object.name().as_str()))?;
                     object.fill_in(sequence_check.features());
                     object.set_inherited_window(inherited);
-                    sign(tee, &self.splitter.record).map_err(|e| e.in_record(number))?;
-                    self.last_record = number;
+                    tee_record(tee, &self.splitter.record).map_err(|e| e.in_record(record_number))?;
+                    self.last_record_number = record_number;
                     return Ok(Step::Object(Object::File(object)));
                 }
             }
@@ -1078,7 +1078,7 @@ mod tests {
                 Step::Input => {
                     if piece.is_empty() {
                         let Some(next) = pieces.next() else {
-                            decoder.end_feed();
+                            decoder.feed_end();
                             continue;
                         };
                         piece = next;
@@ -1203,7 +1203,7 @@ mod tests {
         let mut taken = 0;
         let e = loop {
             match decoder.process(&mut tee) {
-                Ok(Step::Input) if taken == bytes.len() => decoder.end_feed(),
+                Ok(Step::Input) if taken == bytes.len() => decoder.feed_end(),
                 Ok(Step::Input) => taken += decoder.feed(&bytes[taken..]),
                 Ok(Step::End) => panic!("the manifest was taken"),
                 Ok(_) => {}
@@ -1263,7 +1263,7 @@ mod tests {
                 let mut taken = 0;
                 let decoded = loop {
                     match decoder.process(&mut tee) {
-                        Ok(Step::Input) if taken == bytes.len() => decoder.end_feed(),
+                        Ok(Step::Input) if taken == bytes.len() => decoder.feed_end(),
                         Ok(Step::Input) => taken += decoder.feed(&bytes[taken..]),
                         Ok(Step::End) => break Ok(()),
                         Ok(_) => {}
@@ -1312,7 +1312,7 @@ mod tests {
             let mut taken = 0;
             loop {
                 match decoder.process(&mut io::sink()).unwrap() {
-                    Step::Input if taken == bytes.len() => decoder.end_feed(),
+                    Step::Input if taken == bytes.len() => decoder.feed_end(),
                     Step::Input => taken += decoder.feed(&bytes[taken..][..size.min(bytes.len() - taken)]),
                     Step::Object(_) => assert_eq!(decoder.splitter.record.len(), MAX_RECORD_TEXT),
                     Step::Root(_) => {}
@@ -1400,7 +1400,7 @@ mod tests {
                 let mut taken = 0;
                 let e = loop {
                     match decoder.process(&mut io::sink()) {
-                        Ok(Step::Input) if taken == bytes.len() => decoder.end_feed(),
+                        Ok(Step::Input) if taken == bytes.len() => decoder.feed_end(),
                         Ok(Step::Input) => taken += decoder.feed(&bytes[taken..][..size.min(bytes.len() - taken)]),
                         Ok(Step::Root(_)) => {}
                         Ok(step) => panic!("{} at a time: {:?}", size, step),

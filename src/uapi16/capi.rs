@@ -94,7 +94,7 @@ use std::sync::Arc;
 
 use rustix::fs::IFlags;
 
-use crate::decoder::Object as Record;
+use crate::decoder::Object as ReadObject;
 use crate::error::{Error, ErrorKind, Field, ManifestProblem, TreeProblem, ValidityProblem};
 use crate::ioctl::DosAttributes;
 use crate::name::NamePair;
@@ -1122,7 +1122,7 @@ impl uapi16_read_only_t {
 
     /// What a file object says of `readOnly` for the number `read_only` of
     /// a caller. A number that is none of the enum fails.
-    fn of_number(read_only: ReadOnlyNumber) -> Result<Option<bool>, uapi16_error> {
+    fn rust_of(read_only: ReadOnlyNumber) -> Result<Option<bool>, uapi16_error> {
         let mut all = uapi16_read_only_t::ALL.into_iter();
         let found = all.find(|(c, _)| *c as ReadOnlyNumber == read_only);
         found.map(|(_, rust)| rust).ok_or_else(uapi16_error::misuse)
@@ -1475,7 +1475,7 @@ impl uapi16_feature_t {
     /// `feature`. A number that is no feature at all fails as an argument
     /// that the call can't take, and one that this library doesn't have as
     /// a feature of a later library.
-    fn taken(feature: FeatureNumber) -> Result<Features, uapi16_error> {
+    fn added(feature: FeatureNumber) -> Result<Features, uapi16_error> {
         if uapi16_feature_t::is_none(feature) {
             return Err(uapi16_error::misuse());
         }
@@ -1486,7 +1486,7 @@ impl uapi16_feature_t {
     /// `feature`, or None for one that this library doesn't have, which is
     /// off anyway. A number that is no feature at all fails as an argument
     /// that the call can't take.
-    fn dropped(feature: FeatureNumber) -> Result<Option<Features>, uapi16_error> {
+    fn removed(feature: FeatureNumber) -> Result<Option<Features>, uapi16_error> {
         if uapi16_feature_t::is_none(feature) {
             return Err(uapi16_error::misuse());
         }
@@ -1985,7 +1985,7 @@ impl<'a> Text<'a> {
     }
 }
 
-impl Order {
+impl uapi16_order_t {
     /// Every order, as C has it and as Rust has it. UAPI16_ORDER_NONE is no
     /// order.
     const ALL: [(uapi16_order_t, Option<Order>); 2] = [
@@ -1996,16 +1996,16 @@ impl Order {
     /// The order a caller in C passes as `order`: a number of
     /// uapi16_order_t, of which UAPI16_ORDER_NONE is no order. Any other
     /// number fails, as an order of a later library.
-    fn of_number(order: OrderNumber) -> Result<Option<Order>, uapi16_error> {
-        let mut all = Order::ALL.into_iter();
+    fn rust_of(order: OrderNumber) -> Result<Option<Order>, uapi16_error> {
+        let mut all = uapi16_order_t::ALL.into_iter();
         all.find(|(c, _)| *c as OrderNumber == order)
             .map(|(_, rust)| rust)
             .ok_or_else(uapi16_error::unknown)
     }
 
     /// The number C has for the order `order`, or for none.
-    fn number(order: Option<Order>) -> uapi16_order_t {
-        let mut all = Order::ALL.into_iter();
+    fn of(order: Option<Order>) -> uapi16_order_t {
+        let mut all = uapi16_order_t::ALL.into_iter();
         all.find(|(_, rust)| *rust == order)
             .map_or(uapi16_order_t::UAPI16_ORDER_NONE, |(c, _)| c)
     }
@@ -2601,7 +2601,7 @@ impl<'a> FeatureList<'a> {
     fn features(self) -> Result<Features, uapi16_error> {
         let mut taken = Features::NONE;
         for &feature in self.numbers()? {
-            taken |= uapi16_feature_t::taken(feature)?;
+            taken |= uapi16_feature_t::added(feature)?;
         }
         Ok(taken)
     }
@@ -2836,7 +2836,7 @@ impl InodeType {
 
     /// The type the bits of the file type in `st_mode` are, if they are
     /// one.
-    fn of_st_mode(st_mode: u32) -> Option<InodeType> {
+    fn from_st_mode(st_mode: u32) -> Option<InodeType> {
         let bits = st_mode & libc::S_IFMT;
         let mut all = InodeType::ST_MODES.into_iter();
         all.find(|(_, known)| *known == bits).map(|(inode_type, _)| inode_type)
@@ -2882,7 +2882,7 @@ impl uapi16_manifest_options {
     /// What uapi16_manifest_options_add_feature() does with the feature
     /// with the number `feature`.
     fn add_feature(&mut self, feature: FeatureNumber) -> Result<(), uapi16_error> {
-        let feature = uapi16_feature_t::taken(feature)?;
+        let feature = uapi16_feature_t::added(feature)?;
         self.process.check()?;
         self.options.features(self.options.features | feature);
         Ok(())
@@ -2892,7 +2892,7 @@ impl uapi16_manifest_options {
     /// with the number `feature`. One that this library doesn't have is
     /// off anyway.
     fn remove_feature(&mut self, feature: FeatureNumber) -> Result<(), uapi16_error> {
-        let feature = uapi16_feature_t::dropped(feature)?;
+        let feature = uapi16_feature_t::removed(feature)?;
         self.process.check()?;
         let kept = self.options.features.without(feature.unwrap_or(Features::NONE));
         self.options.features(kept);
@@ -3431,7 +3431,7 @@ impl uapi16_error {
 
     /// The same error, about the file `name` where it names none. The root
     /// is the empty string in C, where Rust names no file.
-    fn about(mut self, name: &Name) -> uapi16_error {
+    fn named(mut self, name: &Name) -> uapi16_error {
         if self.path.is_none() {
             self.path = CString::new(name.as_str()).ok();
         }
@@ -3451,7 +3451,7 @@ impl uapi16_error {
     /// root.
     fn of_root(self) -> uapi16_error {
         if self.problem.is_some() {
-            self.about(Name::ROOT)
+            self.named(Name::ROOT)
         } else {
             self
         }
@@ -3463,7 +3463,7 @@ impl uapi16_error {
     /// no file.
     fn of_root_record(self) -> uapi16_error {
         if self.field.is_some() {
-            self.about(Name::ROOT)
+            self.named(Name::ROOT)
         } else {
             self
         }
@@ -3889,7 +3889,7 @@ impl uapi16_file_object {
 
     /// What uapi16_file_object_set_type() does.
     fn set_type(&mut self, st_mode: u32) -> Result<(), uapi16_error> {
-        let inode_type = InodeType::of_st_mode(st_mode).ok_or_else(uapi16_error::misuse)?;
+        let inode_type = InodeType::from_st_mode(st_mode).ok_or_else(uapi16_error::misuse)?;
         if self.is_root() && inode_type != InodeType::Directory {
             return Err(uapi16_error::misuse());
         }
@@ -4051,7 +4051,7 @@ impl uapi16_file_object {
 
     /// What uapi16_file_object_set_read_only() does.
     fn set_read_only(&mut self, read_only: ReadOnlyNumber) -> Result<(), uapi16_error> {
-        let read_only = uapi16_read_only_t::of_number(read_only)?;
+        let read_only = uapi16_read_only_t::rust_of(read_only)?;
         self.inode_mut()?.set_read_only(read_only);
         Ok(())
     }
@@ -4494,7 +4494,7 @@ impl uapi16_file_object {
     /// What uapi16_file_object_add_feature() does with the feature with the
     /// number `feature`.
     fn add_feature(&mut self, feature: FeatureNumber) -> Result<(), uapi16_error> {
-        let feature = uapi16_feature_t::taken(feature)?;
+        let feature = uapi16_feature_t::added(feature)?;
         self.set_features(self.recorded_features() | feature)
     }
 
@@ -4502,14 +4502,14 @@ impl uapi16_file_object {
     /// the number `feature`. One that this library doesn't have is off
     /// anyway.
     fn remove_feature(&mut self, feature: FeatureNumber) -> Result<(), uapi16_error> {
-        let feature = uapi16_feature_t::dropped(feature)?;
+        let feature = uapi16_feature_t::removed(feature)?;
         let kept = self.recorded_features().without(feature.unwrap_or(Features::NONE));
         self.set_features(kept)
     }
 
     /// What uapi16_file_object_set_order() does.
     fn set_order(&mut self, order: OrderNumber) -> Result<(), uapi16_error> {
-        let order = Order::of_number(order)?;
+        let order = uapi16_order_t::rust_of(order)?;
         self.process.check()?;
         self.order = order;
         Ok(())
@@ -4519,7 +4519,7 @@ impl uapi16_file_object {
     fn order(&self) -> Result<uapi16_order_t, uapi16_error> {
         self.process.check()?;
         let order = self.order.ok_or_else(uapi16_error::absent)?;
-        Ok(Order::number(Some(order)))
+        Ok(uapi16_order_t::of(Some(order)))
     }
 
     /// Changes when the object may be used with `change`, in the process
@@ -4618,7 +4618,7 @@ impl uapi16_file_object {
             let mut root = RootObject::default();
             root.set_validity_window(self.object.validity_window());
             let checked = root.check_validity(now_usec);
-            checked.map_err(|e| uapi16_error::from(e).about(Name::ROOT))?;
+            checked.map_err(|e| uapi16_error::from(e).named(Name::ROOT))?;
         } else {
             self.object.check_validity(now_usec)?;
         }
@@ -5098,7 +5098,7 @@ impl uapi16_reader {
     /// crate, which says so. The one that does not is that of a descriptor
     /// that does not block and has nothing right now: the reader lost
     /// nothing then, and reads on with the next call.
-    fn pull(&mut self) -> Result<Option<Record>, Unread> {
+    fn pull(&mut self) -> Result<Option<ReadObject>, Unread> {
         match self.reader.next() {
             Some(Ok(object)) => Ok(Some(object)),
             None => {
@@ -5128,7 +5128,7 @@ impl uapi16_reader {
                 Stage::End => return Ok(uapi16_read_t::UAPI16_READ_END),
                 // An error of the record of the root is about the root.
                 Stage::Root => match self.pull().map_err(Unread::of_root_record)? {
-                    Some(Record::Root(root)) => {
+                    Some(ReadObject::Root(root)) => {
                         self.root = uapi16_file_object::of_root(&root);
                         self.has_root = true;
                         self.stage = Stage::Files;
@@ -5137,11 +5137,11 @@ impl uapi16_reader {
                     other => unreachable!("a reader returns the root first, not {:?}", other),
                 },
                 Stage::Files => match self.pull()? {
-                    Some(Record::File(object)) => {
+                    Some(ReadObject::File(object)) => {
                         kept.store(uapi16_file_object::of_file(*object));
                         return Ok(uapi16_read_t::UAPI16_READ_FILE);
                     }
-                    Some(Record::Signature(signature)) => {
+                    Some(ReadObject::Signature(signature)) => {
                         self.stage = Stage::Signatures(Some(signature));
                         return Ok(uapi16_read_t::UAPI16_READ_SIGNATURES_BEGIN);
                     }
@@ -5177,7 +5177,7 @@ impl uapi16_reader {
             let signature = match signature {
                 Some(signature) => Some(signature),
                 None => match self.pull()? {
-                    Some(Record::Signature(signature)) => Some(signature),
+                    Some(ReadObject::Signature(signature)) => Some(signature),
                     // The reader refuses a file object after a signature
                     // object, and returns the root once, so neither comes
                     // here.
@@ -5314,7 +5314,7 @@ impl uapi16_writer {
         self.process.check()?;
         object.process.check()?;
         let writer = self.writer()?;
-        let file = object.as_file(writer.next_record())?;
+        let file = object.as_file(writer.next_record_number())?;
         let written = writer.write_file(file);
         let ended = writer.has_failed();
         self.written(written, ended)
@@ -9693,13 +9693,13 @@ mod tests {
         for bits in [1 << 3, 1 << 63, u64::MAX] {
             unknown(AddFlags::of_bits(bits).unwrap_err());
         }
-        assert_eq!(Order::of_number(1).unwrap(), Some(Order::Codepoint));
-        assert_eq!(Order::of_number(0).unwrap(), None);
+        assert_eq!(uapi16_order_t::rust_of(1).unwrap(), Some(Order::Codepoint));
+        assert_eq!(uapi16_order_t::rust_of(0).unwrap(), None);
         for number in [2, u64::MAX] {
-            unknown(Order::of_number(number).unwrap_err());
+            unknown(uapi16_order_t::rust_of(number).unwrap_err());
         }
-        for (c, rust) in Order::ALL {
-            assert_eq!(Order::number(rust), c);
+        for (c, rust) in uapi16_order_t::ALL {
+            assert_eq!(uapi16_order_t::of(rust), c);
         }
 
         for none in [-1, libc::AT_FDCWD, c_int::MIN] {
@@ -9837,7 +9837,7 @@ mod tests {
         // One at a time: a call that turns a feature on fails for one of a
         // later library, and one that turns it off does not, as it is off
         // anyway.
-        for (feature, taken, dropped) in [
+        for (feature, added, removed) in [
             (mode, Ok(Features::MODE), Ok(Some(Features::MODE))),
             (
                 last,
@@ -9850,8 +9850,8 @@ mod tests {
             (int_max + 1, Err(libc::EINVAL), Err(libc::EINVAL)),
             (FeatureNumber::MAX, Err(libc::EINVAL), Err(libc::EINVAL)),
         ] {
-            assert_eq!(uapi16_feature_t::taken(feature).map_err(|e| e.errno), taken);
-            assert_eq!(uapi16_feature_t::dropped(feature).map_err(|e| e.errno), dropped);
+            assert_eq!(uapi16_feature_t::added(feature).map_err(|e| e.errno), added);
+            assert_eq!(uapi16_feature_t::removed(feature).map_err(|e| e.errno), removed);
         }
 
         // New options record the default features. A list takes their
@@ -10753,7 +10753,7 @@ mod tests {
                 }
                 for (now, valid) in TIMES.into_iter().zip(holds) {
                     let whole = root.root().check_validity(now);
-                    let whole = whole.map_err(|e| uapi16_error::from(e).about(Name::ROOT));
+                    let whole = whole.map_err(|e| uapi16_error::from(e).named(Name::ROOT));
                     assert_eq!(root.check_validity(now).is_ok(), valid);
                     assert_eq!(said(root.check_validity(now)), said(whole));
                     let itself = file.object.check_validity(now).map_err(uapi16_error::from);

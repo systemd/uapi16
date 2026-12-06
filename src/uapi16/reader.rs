@@ -437,7 +437,7 @@ impl<R: Read, T: Write> Reader<R, T> {
             }
         };
         if input.is_empty() {
-            self.decoder.end_feed();
+            self.decoder.feed_end();
         } else {
             let taken = self.decoder.feed(input);
             self.input.consume(taken);

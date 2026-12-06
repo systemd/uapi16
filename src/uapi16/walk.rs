@@ -960,7 +960,7 @@ impl Walker {
         } = *reading;
         let name = match object {
             Object::Root(root) => {
-                self.listing.add_root(&root.inode, &root.file_system)?;
+                self.listing.add_walked_root(&root.inode, &root.file_system)?;
                 NameBuf::default()
             }
             Object::File(object) => {
