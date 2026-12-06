@@ -153,7 +153,7 @@ Options:
                    that may not be read, a directory with everything
                    below it, instead of failing. A file whose data may
                    not be read is recorded without its hash.
-  --available-features
+  --only-available-features
                    Record only the features that the file systems
                    provide, and leave out every other one of LIST
                    instead of failing. A feature one of them can't
@@ -210,7 +210,7 @@ none for no features.
                 },
                 Long("cross-mounts") => flags |= AddFlags::CROSS_MOUNTS,
                 Long("graceful") => flags |= AddFlags::GRACEFUL,
-                Long("available-features") => flags |= AddFlags::AVAILABLE_FEATURES,
+                Long("only-available-features") => flags |= AddFlags::ONLY_AVAILABLE_FEATURES,
                 Long("help") => return Command::flag(&mut parser, "--help", Command::Help(Generate::HELP)),
                 Short('h') => return Command::flag(&mut parser, "-h", Command::Help(Generate::HELP)),
                 Value(path) if dir.is_none() => dir = Some(PathBuf::from(path)),
@@ -387,12 +387,12 @@ mod tests {
             (Features::DEFAULT, both)
         );
         assert_eq!(
-            asked(&["dir", "--available-features"]),
-            (Features::DEFAULT, AddFlags::AVAILABLE_FEATURES)
+            asked(&["dir", "--only-available-features"]),
+            (Features::DEFAULT, AddFlags::ONLY_AVAILABLE_FEATURES)
         );
-        let all = both | AddFlags::AVAILABLE_FEATURES;
+        let all = both | AddFlags::ONLY_AVAILABLE_FEATURES;
         assert_eq!(
-            asked(&["--available-features", "--graceful", "dir", "--cross-mounts"]),
+            asked(&["--only-available-features", "--graceful", "dir", "--cross-mounts"]),
             (Features::DEFAULT, all)
         );
         assert_eq!(asked(&["--features=mtime", "dir"]), (Features::MTIME, AddFlags::NONE));
@@ -420,8 +420,8 @@ mod tests {
             (&["dir", "--graceful=yes"], "--graceful"),
             (&["--cross-mounts=yes", "dir"], "--cross-mounts"),
             (&["dir", "--cross-mounts=yes"], "--cross-mounts"),
-            (&["--available-features=yes", "dir"], "--available-features"),
-            (&["dir", "--available-features=yes"], "--available-features"),
+            (&["--only-available-features=yes", "dir"], "--only-available-features"),
+            (&["dir", "--only-available-features=yes"], "--only-available-features"),
             (&["--help=yes"], "--help"),
             (&["dir", "--help=yes"], "--help"),
             (&["-h=yes"], "-h"),

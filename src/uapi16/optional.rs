@@ -219,19 +219,19 @@ impl FeatureReader {
     /// of a descriptor of a caller, which has no name to be opened by.
     /// Returns how many fields were left out: the names of owners that have
     /// none, and the UUID and the volume serial number of a file system
-    /// that has one that the kernel doesn't tell. Where `available` says so
-    /// it drops the feature of such a UUID or volume serial number instead
-    /// of counting it, see [`FeatureReader::drop_feature`].
+    /// that has one that the kernel doesn't tell. Where `only_available` says
+    /// so it drops the feature of such a UUID or volume serial number
+    /// instead of counting it, see [`FeatureReader::drop_feature`].
     pub(crate) fn read_root(
         &mut self,
         entry: &Entry<'_>,
         opened: &mut Option<Readable>,
         root: &mut RootObject,
-        available: bool,
+        only_available: bool,
     ) -> Result<u64, Failure> {
         debug_assert_eq!(entry.status().file_type, FileType::Directory);
         self.read_inode_flags(entry, None, opened, &mut root.inode)?;
-        let identity = self.read_identity(entry, opened, &mut root.file_system, available)?;
+        let identity = self.read_identity(entry, opened, &mut root.file_system, only_available)?;
         let names = self.read_inode(entry, opened, None, &mut root.inode)?;
         Ok(identity + names)
     }
@@ -435,8 +435,8 @@ impl FeatureReader {
     /// see [`FeatureReader::uuid`] and [`FeatureReader::fat_serial`], and
     /// so are both of an automount point, which is not opened. One the file
     /// system doesn't have leaves nothing out. Returns how many of the two
-    /// were left out. Where `available` says so, the feature of one that
-    /// the kernel doesn't tell is dropped instead, see
+    /// were left out. Where `only_available` says so, the feature of one
+    /// that the kernel doesn't tell is dropped instead, see
     /// [`FeatureReader::drop_feature`], but not of an automount point,
     /// which is not opened. That a file system has none is an answer, and
     /// drops nothing.
@@ -445,7 +445,7 @@ impl FeatureReader {
         entry: &Entry<'_>,
         opened: &mut Option<Readable>,
         identity: &mut FileSystemIdentity,
-        available: bool,
+        only_available: bool,
     ) -> Result<u64, Failure> {
         if (self.features & FeatureReader::IDENTITY) == Features::NONE {
             return Ok(0);
@@ -464,7 +464,7 @@ impl FeatureReader {
                 };
                 let (serial, left_out) = FeatureReader::fat_serial(kind, answer);
                 identity.fat_serial = serial;
-                if available && left_out {
+                if only_available && left_out {
                     self.drop_feature(Features::FAT_SERIAL);
                 } else {
                     omitted += u64::from(left_out);
@@ -484,7 +484,7 @@ impl FeatureReader {
                 let answer = if kind.can_have_uuid() { root.fs_uuid()? } else { None };
                 let (uuid, left_out) = FeatureReader::uuid(kind, answer);
                 identity.uuid = uuid;
-                if available && left_out {
+                if only_available && left_out {
                     self.drop_feature(Features::FS_UUID);
                 } else {
                     omitted += u64::from(left_out);
@@ -1621,10 +1621,10 @@ mod tests {
         if rustix::fs::statfs("/proc").is_ok_and(|proc| proc.f_type == rustix::fs::PROC_SUPER_MAGIC) {
             let process = root_entry(Path::new("/proc/self"));
             assert_eq!(process.reopen(None).unwrap().fs_kind().unwrap(), FsKind::Anonymous);
-            let read = |features, available| {
+            let read = |features, only_available| {
                 let mut root = RootObject::default();
                 let mut reader = FeatureReader::new(features);
-                let read = reader.read_root(&process, &mut None, &mut root, available);
+                let read = reader.read_root(&process, &mut None, &mut root, only_available);
                 read.map(|omitted| (root, omitted, reader.dropped()))
             };
             assert_eq!(
@@ -1639,8 +1639,8 @@ mod tests {
                 Features::FAT_SERIAL,
                 Features::FS_UUID | Features::FAT_SERIAL,
             ] {
-                for available in [false, true] {
-                    let (root, omitted, dropped) = read(features, available).unwrap();
+                for only_available in [false, true] {
+                    let (root, omitted, dropped) = read(features, only_available).unwrap();
                     assert_eq!(
                         (root.file_system(), omitted, dropped),
                         (&FileSystemIdentity::default(), 0, Features::NONE),

@@ -478,7 +478,8 @@ impl<W: Write> ManifestWriter<W> {
     /// Where the features record [`Features::FLAG_HIDDEN`],
     /// [`Features::FLAG_SYSTEM`] or [`Features::FLAG_ARCHIVE`], a tree on a
     /// file system without DOS attributes fails before anything is read,
-    /// unless `flags` has [`AddFlags::AVAILABLE_FEATURES`], which drops them.
+    /// unless `flags` has [`AddFlags::ONLY_AVAILABLE_FEATURES`], which drops
+    /// them.
     ///
     /// A file below `top` is listed as what it is: a regular file, a
     /// directory, a symbolic link, a device node, a FIFO or a socket.
@@ -549,7 +550,8 @@ impl<W: Write> ManifestWriter<W> {
     /// A feature the options ask for and that a file system of the walk
     /// can't provide, such as the DOS attributes of a file system that is
     /// not FAT, is [`TreeProblem::FeatureUnavailable`], unless `flags` has
-    /// [`AddFlags::AVAILABLE_FEATURES`], which drops it from the manifest.
+    /// [`AddFlags::ONLY_AVAILABLE_FEATURES`], which drops it from the
+    /// manifest.
     ///
     /// A file that changes while it is read is [`TreeProblem::Changed`],
     /// where the change shows: its size, its modification time, its change
@@ -1055,15 +1057,16 @@ impl ManifestReport {
     /// number of a file system that the kernel doesn't tell, see
     /// [`ManifestOptions`]. One that the file system doesn't have is not
     /// counted, and neither is a field of a feature that
-    /// [`AddFlags::AVAILABLE_FEATURES`] dropped.
+    /// [`AddFlags::ONLY_AVAILABLE_FEATURES`] dropped.
     pub fn fields_omitted(&self) -> u64 {
         self.fields_omitted
     }
 
     /// The features that were asked for and that
-    /// [`AddFlags::AVAILABLE_FEATURES`] dropped from the manifest, as a file
-    /// system of the walk can't provide them. The manifest does not declare
-    /// them, and no file object has their fields. None without the flag.
+    /// [`AddFlags::ONLY_AVAILABLE_FEATURES`] dropped from the manifest, as a
+    /// file system of the walk can't provide them. The manifest does not
+    /// declare them, and no file object has their fields. None without the
+    /// flag.
     pub fn features_dropped(&self) -> Features {
         self.features_dropped
     }
@@ -2677,8 +2680,10 @@ mod tests {
             // declared, as that it has none is an answer.
             let asked = Features::DEFAULT | Features::FS_UUID | Features::FAT_SERIAL;
             options.features(asked);
-            let available = AddFlags::AVAILABLE_FEATURES;
-            let (out, report) = options.write_manifest(Vec::new(), open_path(tree), available).unwrap();
+            let only_available = AddFlags::ONLY_AVAILABLE_FEATURES;
+            let (out, report) = options
+                .write_manifest(Vec::new(), open_path(tree), only_available)
+                .unwrap();
             let root: RootObject = read_whole(&out).unwrap().root;
             let unknown = [
                 (kind.can_have_uuid() && told.is_none(), Features::FS_UUID),
@@ -2747,8 +2752,10 @@ mod tests {
                 );
                 // That it has neither is an answer, which drops nothing
                 // where only what the file system provides is recorded.
-                let available = AddFlags::AVAILABLE_FEATURES;
-                let (out, report) = options.write_manifest(Vec::new(), open_path(&tree), available).unwrap();
+                let only_available = AddFlags::ONLY_AVAILABLE_FEATURES;
+                let (out, report) = options
+                    .write_manifest(Vec::new(), open_path(&tree), only_available)
+                    .unwrap();
                 let root: RootObject = read_whole(&out).unwrap().root;
                 assert_eq!(
                     (report.features_dropped(), root.features(), root.file_system()),
@@ -2948,8 +2955,10 @@ mod tests {
         let features = Features::DEFAULT | dos | Features::FS_UUID | Features::FAT_SERIAL | Features::FS_LABEL;
         let mut options = ManifestOptions::new();
         options.features(features);
-        let available = AddFlags::AVAILABLE_FEATURES;
-        let (out, report) = options.write_manifest(Vec::new(), open_path(&tree), available).unwrap();
+        let only_available = AddFlags::ONLY_AVAILABLE_FEATURES;
+        let (out, report) = options
+            .write_manifest(Vec::new(), open_path(&tree), only_available)
+            .unwrap();
         let root: RootObject = read_whole(&out).unwrap().root;
         let dropped = if labelled { Features::NONE } else { Features::FS_LABEL };
         assert_eq!((report.features_dropped(), report.fields_omitted()), (dropped, 0));

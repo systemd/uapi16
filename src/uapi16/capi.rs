@@ -300,7 +300,7 @@ enum uapi16_add_flag_t {
     /// what a file system provides and UAPI16_ADD_GRACEFUL about what the walk
     /// may read and what a manifest can hold of one file, and the two are
     /// independent of each other.
-    UAPI16_ADD_AVAILABLE_FEATURES = 1 << 2,
+    UAPI16_ADD_ONLY_AVAILABLE_FEATURES = 1 << 2,
 }
 
 /// What kind of error a uapi16_error is, with the errno of each kind.
@@ -2041,8 +2041,8 @@ impl uapi16_add_flag_t {
         (uapi16_add_flag_t::UAPI16_ADD_CROSS_MOUNTS, AddFlags::CROSS_MOUNTS),
         (uapi16_add_flag_t::UAPI16_ADD_GRACEFUL, AddFlags::GRACEFUL),
         (
-            uapi16_add_flag_t::UAPI16_ADD_AVAILABLE_FEATURES,
-            AddFlags::AVAILABLE_FEATURES,
+            uapi16_add_flag_t::UAPI16_ADD_ONLY_AVAILABLE_FEATURES,
+            AddFlags::ONLY_AVAILABLE_FEATURES,
         ),
     ];
 }
@@ -5724,7 +5724,7 @@ unsafe extern "C" fn uapi16_manifest_writer_add_object(
 /// Where the features record UAPI16_FEATURE_FLAG_HIDDEN,
 /// UAPI16_FEATURE_FLAG_SYSTEM or UAPI16_FEATURE_FLAG_ARCHIVE, a tree on a
 /// file system without DOS attributes fails before anything is read, unless
-/// `flags` has UAPI16_ADD_AVAILABLE_FEATURES, which drops them.
+/// `flags` has UAPI16_ADD_ONLY_AVAILABLE_FEATURES, which drops them.
 ///
 /// A regular file whose data is hashed, or that is opened for its inode
 /// flags or its DOS attributes, is opened again through its handle: with
@@ -6010,7 +6010,7 @@ unsafe extern "C" fn uapi16_manifest_report_entries_omitted(
 /// UAPI16_ADD_GRACEFUL may not read, and a UUID or a volume serial number of
 /// a file system that the kernel doesn't tell, see UAPI16_FEATURE_FS_UUID.
 /// One that the file system doesn't have is not counted, and neither is a
-/// field of a feature that UAPI16_ADD_AVAILABLE_FEATURES dropped.
+/// field of a feature that UAPI16_ADD_ONLY_AVAILABLE_FEATURES dropped.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_report_fields_omitted(
@@ -6024,7 +6024,7 @@ unsafe extern "C" fn uapi16_manifest_report_fields_omitted(
 }
 
 /// Whether the feature `feature` was asked for and
-/// UAPI16_ADD_AVAILABLE_FEATURES dropped it from the manifest, as a file
+/// UAPI16_ADD_ONLY_AVAILABLE_FEATURES dropped it from the manifest, as a file
 /// system of the walk can't provide it. The manifest does not declare it then,
 /// and no file object has its fields. false without the flag, for a feature
 /// this library doesn't have, for UAPI16_FEATURE_NONE and for NULL.
@@ -9290,7 +9290,7 @@ mod tests {
         assert_eq!(uapi16_add_flag_t::UAPI16_ADD_NONE as u64, 0);
         assert_eq!(uapi16_add_flag_t::UAPI16_ADD_CROSS_MOUNTS as u64, 1);
         assert_eq!(uapi16_add_flag_t::UAPI16_ADD_GRACEFUL as u64, 2);
-        assert_eq!(uapi16_add_flag_t::UAPI16_ADD_AVAILABLE_FEATURES as u64, 4);
+        assert_eq!(uapi16_add_flag_t::UAPI16_ADD_ONLY_AVAILABLE_FEATURES as u64, 4);
         assert_eq!(UAPI16_INODE_TOKEN_NONE, 0);
         let kinds = [
             (UAPI16_ERROR_IO, 1),
@@ -9679,7 +9679,7 @@ mod tests {
         );
         assert_eq!(
             AddFlags::of_bits(7).unwrap(),
-            AddFlags::CROSS_MOUNTS | AddFlags::GRACEFUL | AddFlags::AVAILABLE_FEATURES
+            AddFlags::CROSS_MOUNTS | AddFlags::GRACEFUL | AddFlags::ONLY_AVAILABLE_FEATURES
         );
         for bits in [1 << 3, 1 << 63, u64::MAX] {
             unknown(AddFlags::of_bits(bits).unwrap_err());
@@ -11244,9 +11244,9 @@ mod tests {
             Ok(_) => eprintln!("skipping the features dropped: the temporary directory is on FAT"),
             Err(e) => {
                 assert_eq!(e.kind, uapi16_error_kind_t::UAPI16_ERROR_FEATURE_UNAVAILABLE);
-                let available = uapi16_add_flag_t::UAPI16_ADD_AVAILABLE_FEATURES as u64;
+                let only_available = uapi16_add_flag_t::UAPI16_ADD_ONLY_AVAILABLE_FEATURES as u64;
                 let made = hidden
-                    .write_manifest(descriptor(&into), descriptor(&top), available)
+                    .write_manifest(descriptor(&into), descriptor(&top), only_available)
                     .unwrap();
                 let hidden = uapi16_feature_t::UAPI16_FEATURE_FLAG_HIDDEN as FeatureNumber;
                 let later = uapi16_feature_t::ALL.len() as FeatureNumber + 1;

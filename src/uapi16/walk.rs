@@ -234,7 +234,7 @@ impl AddFlags {
     /// [`AddFlags::GRACEFUL`] about what the walk may read and what a
     /// manifest can hold of one file, and the two are independent of each
     /// other.
-    pub const AVAILABLE_FEATURES: AddFlags = AddFlags(1 << 2);
+    pub const ONLY_AVAILABLE_FEATURES: AddFlags = AddFlags(1 << 2);
 
     /// Whether every flag of `flags` is among these.
     pub const fn contains(self, flags: AddFlags) -> bool {
@@ -296,7 +296,7 @@ pub(crate) struct Omitted {
     /// opened. What a file system does not have is none of them.
     pub(crate) fields: u64,
     /// The features that were dropped from the manifest, as a file system
-    /// can't provide them, see [`AddFlags::AVAILABLE_FEATURES`].
+    /// can't provide them, see [`AddFlags::ONLY_AVAILABLE_FEATURES`].
     pub(crate) features: Features,
 }
 
@@ -786,7 +786,7 @@ impl Walker {
         let left_out = |failure: &Failure| graceful && (failure.is_denied() || failure.is_unwritable());
         // A feature that a file system can't provide is dropped, and what
         // was read of the file is read again without it.
-        let available = flags.contains(AddFlags::AVAILABLE_FEATURES);
+        let only_available = flags.contains(AddFlags::ONLY_AVAILABLE_FEATURES);
         let xattrs = features.contains(Features::USER_XATTR) && status.file_type != FileType::Symlink;
         // A directory that is walked into is opened for its listing before
         // anything else is read of it, and so before its object goes to the
@@ -812,7 +812,7 @@ impl Walker {
                     match self.reader.check_dos_attributes(&entry, &mut opened) {
                         Ok(()) => break,
                         Err(Failure::Unavailable(feature, why))
-                            if available && why.is_of_file_system() && self.reader.drop_feature(feature) => {}
+                            if only_available && why.is_of_file_system() && self.reader.drop_feature(feature) => {}
                         Err(failure) => return Err(failure.into_error(&name)),
                     }
                 }
@@ -823,10 +823,10 @@ impl Walker {
                 ..RootObject::default()
             };
             let left_out = loop {
-                match self.reader.read_root(&entry, &mut opened, &mut root, available) {
+                match self.reader.read_root(&entry, &mut opened, &mut root, only_available) {
                     Ok(left_out) => break left_out,
                     Err(Failure::Unavailable(feature, why))
-                        if available && why.is_of_file_system() && self.reader.drop_feature(feature) => {}
+                        if only_available && why.is_of_file_system() && self.reader.drop_feature(feature) => {}
                     Err(failure) => return Err(failure.into_error(&name)),
                 }
             };
@@ -837,7 +837,7 @@ impl Walker {
                 match self.reader.read(&entry, place, &mut opened, &mut object) {
                     Ok(names) => break names,
                     Err(Failure::Unavailable(feature, why))
-                        if available && why.is_of_file_system() && self.reader.drop_feature(feature) => {}
+                        if only_available && why.is_of_file_system() && self.reader.drop_feature(feature) => {}
                     Err(failure) if left_out(&failure) => return Ok(None),
                     Err(failure) => return Err(failure.into_error(object.name())),
                 }
@@ -1555,10 +1555,10 @@ mod tests {
         assert_eq!((omitted.entries, omitted.fields), (1, 0));
         // It is about the file, not about what its file system provides:
         // nothing is dropped for it.
-        let available = AddFlags::AVAILABLE_FEATURES;
-        let e = walked(dir, features, available).unwrap_err();
+        let only_available = AddFlags::ONLY_AVAILABLE_FEATURES;
+        let e = walked(dir, features, only_available).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureUnavailable), "{}", e);
-        let (whole, _, omitted) = walked(dir, features, available | AddFlags::GRACEFUL).unwrap();
+        let (whole, _, omitted) = walked(dir, features, only_available | AddFlags::GRACEFUL).unwrap();
         assert_eq!(names(&whole), ["plain"]);
         assert_eq!((omitted.entries, omitted.features), (1, Features::NONE));
         assert_eq!(whole.root.features(), features);
@@ -1566,17 +1566,17 @@ mod tests {
 
     /// What the file system of the temporary directory can't provide fails
     /// a walk, and is dropped from the whole manifest with
-    /// [`AddFlags::AVAILABLE_FEATURES`]: the DOS attributes of a file system
-    /// that is not FAT, every one that was asked for, and its label where it
-    /// can't tell it. The volume serial number it has none of is an answer,
-    /// and stays declared.
+    /// [`AddFlags::ONLY_AVAILABLE_FEATURES`]: the DOS attributes of a file
+    /// system that is not FAT, every one that was asked for, and its label
+    /// where it can't tell it. The volume serial number it has none of is an
+    /// answer, and stays declared.
     /// The manifest declares none of them, and no file object has their
     /// fields, not even one a caller adds after the walk. Nothing that was
     /// dropped counts as a field left out, and what the file system
     /// provides stays. It is skipped where the temporary directory is on
     /// FAT.
     #[test]
-    fn available_features() {
+    fn only_available_features() {
         let tmp = TempDir::new("walk-available");
         let dir = &tmp.0;
         fs::create_dir(dir.join("dir")).unwrap();
@@ -1593,7 +1593,7 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureUnavailable), "{}", e);
         let mut build = Build::new(features);
         build
-            .add_all(open_path(dir).as_fd(), AddFlags::AVAILABLE_FEATURES)
+            .add_all(open_path(dir).as_fd(), AddFlags::ONLY_AVAILABLE_FEATURES)
             .unwrap();
         let mut given = FileObject::new(testing::name("given"));
         given.set_flag_hidden(Some(true));
@@ -1615,7 +1615,7 @@ mod tests {
         }
         assert!(object(&whole, "dir/file").sha256().is_some());
         // Without what it can't provide nothing is dropped.
-        let (whole, _, omitted) = walked(dir, Features::DEFAULT, AddFlags::AVAILABLE_FEATURES).unwrap();
+        let (whole, _, omitted) = walked(dir, Features::DEFAULT, AddFlags::ONLY_AVAILABLE_FEATURES).unwrap();
         assert_eq!(omitted.features, Features::NONE);
         assert_eq!(whole.root.features(), Features::DEFAULT);
     }
@@ -2596,14 +2596,14 @@ mod tests {
             Err(e) => assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureUnavailable), "{}", e),
         }
         // Nor is anything dropped for it, also not at the root.
-        let available = AddFlags::AVAILABLE_FEATURES;
-        let e = walked(point.parent().unwrap(), flagged, available).unwrap_err();
+        let only_available = AddFlags::ONLY_AVAILABLE_FEATURES;
+        let e = walked(point.parent().unwrap(), flagged, only_available).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureUnavailable), "{}", e);
         for flags in [
             AddFlags::NONE,
             AddFlags::GRACEFUL,
-            available,
-            available | AddFlags::GRACEFUL,
+            only_available,
+            only_available | AddFlags::GRACEFUL,
         ] {
             let e = walked(point, flagged, flags).unwrap_err();
             assert_eq!(
@@ -2621,7 +2621,7 @@ mod tests {
         // read from the open file as well, and are left out and counted as
         // where a file system has none.
         let identified = Features::MODE | Features::FS_UUID | Features::FAT_SERIAL;
-        for flags in [AddFlags::NONE, AddFlags::AVAILABLE_FEATURES] {
+        for flags in [AddFlags::NONE, AddFlags::ONLY_AVAILABLE_FEATURES] {
             let (whole, _, omitted) = walked(point, identified, flags).unwrap();
             assert!(whole.root.file_system().is_empty());
             assert_eq!((omitted.fields, omitted.features), (2, Features::NONE));

@@ -2660,7 +2660,7 @@ static void test_errors(void) {
                 /* Where only what the file systems provide is recorded, the
                  * feature is dropped from the manifest instead, which does
                  * not declare it, and the report says so. */
-                r = write_manifest(o, fd, tree, UAPI16_ADD_AVAILABLE_FEATURES, &report, &e);
+                r = write_manifest(o, fd, tree, UAPI16_ADD_ONLY_AVAILABLE_FEATURES, &report, &e);
                 check_eq(r, 0);
                 {
                         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = open_reader(fd);
@@ -2710,7 +2710,7 @@ static void test_errors(void) {
                  * nothing counts as left out. That the file system has no
                  * volume serial number is an answer, which keeps its feature
                  * declared. */
-                check_eq(write_manifest(o, fd, tree, UAPI16_ADD_AVAILABLE_FEATURES, &report, &e), 0);
+                check_eq(write_manifest(o, fd, tree, UAPI16_ADD_ONLY_AVAILABLE_FEATURES, &report, &e), 0);
                 {
                         _cleanup_(uapi16_reader_freep) uapi16_reader *available = open_reader(fd);
                         features_t kept = FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FAT_SERIAL);
@@ -3160,7 +3160,7 @@ static void test_fat(void) {
         check_eq(set_features(o, FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_FS_UUID, UAPI16_FEATURE_FAT_SERIAL,
                                           UAPI16_FEATURE_FLAG_HIDDEN, UAPI16_FEATURE_FLAG_ARCHIVE)),
                  0);
-        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_AVAILABLE_FEATURES, &report, &e), 0);
+        check_eq(write_manifest(o, fd, tree, UAPI16_ADD_ONLY_AVAILABLE_FEATURES, &report, &e), 0);
         check_dropped(report, features_none());
         check_eq(fields_omitted_of(report), 0);
         reader = open_reader(fd);
@@ -14963,7 +14963,7 @@ static void test_numbers(void) {
         check_eq(UAPI16_ADD_NONE, 0);
         check_eq(UAPI16_ADD_CROSS_MOUNTS, 1 << 0);
         check_eq(UAPI16_ADD_GRACEFUL, 1 << 1);
-        check_eq(UAPI16_ADD_AVAILABLE_FEATURES, 1 << 2);
+        check_eq(UAPI16_ADD_ONLY_AVAILABLE_FEATURES, 1 << 2);
 
         /* uapi16_error_kind_t: 1 to 21, without 15 to 18, which were kinds
          * of errors of the data of files and are no others. */

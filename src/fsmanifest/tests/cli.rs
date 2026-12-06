@@ -521,14 +521,14 @@ fn generate_records_what_the_file_systems_provide() {
     }
     let said = run.failure();
     assert!(said.contains("'flag-archive' cannot be read"), "{}", said);
-    // With --available-features both are left out, for all files.
-    let written = Run::of(&["generate", asked, "--available-features", &tree])
+    // With --only-available-features both are left out, for all files.
+    let written = Run::of(&["generate", asked, "--only-available-features", &tree])
         .output_with("left out the features flag-archive,flag-hidden, which a file system can't provide");
     let manifest = Manifest::read(&written);
     assert_eq!(manifest.root.features(), Features::DEFAULT);
     assert_eq!(manifest.names(), ["dir", "dir/hard", "dir/inner", "file", "link"]);
     // What the file systems provide leaves nothing out.
-    let written = Run::of(&["generate", "--available-features", &tree]).output();
+    let written = Run::of(&["generate", "--only-available-features", &tree]).output();
     assert_eq!(written, Run::of(&["generate", &tree]).output());
 }
 
