@@ -11024,7 +11024,7 @@ static void check_same_sources(const uapi16_file_object *a, const uapi16_file_ob
                 check_eq(s_a.refused, s_b.refused);
                 check_same_text(s_a.file, s_b.file);
                 check_same_text(s_a.url, s_b.url);
-                check_eq(s_a.http_headers, s_b.http_headers);
+                check_eq(s_a.n_http_headers, s_b.n_http_headers);
                 check(!s_a.literal == !s_b.literal);
                 if (s_a.literal)
                         check_same(s_a.literal, s_a.literal_size, s_b.literal, s_b.literal_size);
@@ -13004,7 +13004,7 @@ static void test_sources(void) {
         check_eq(s.index, 1);
         check_eq(s.kind, UAPI16_SOURCE_KIND_URL);
         check_str(s.url, "https://example.com/x");
-        check_eq(s.http_headers, 2);
+        check_eq(s.n_http_headers, 2);
         check_str(s.encoding, "gzip");
         /* The caller decodes gzip or refuses it. */
         check_eq(s.refused, UAPI16_REFUSED_ENCODING);
