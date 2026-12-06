@@ -118,7 +118,7 @@ fn every_fixture_parses() {
     assert_eq!(uki.size(), Some(6395));
     assert_eq!(uki.inode().mode().map(u32::from), Some(0o664));
     assert_eq!(uki.inode().mtime_nsec(), Some(1_700_000_002_000_000_000));
-    assert!(!uki.inode().is_read_only());
+    assert!(!uki.inode().is_dos_read_only());
     assert!(uki.contents().is_empty());
 
     // The signature does not change the file objects.
@@ -161,7 +161,7 @@ fn every_fixture_parses() {
     assert_eq!(hardlinks, vec!["sub/hl_a", "sub/hl_b"]);
     let readonly = special.files.iter().find(|e| e.name() == "sub/readonly.bin").unwrap();
     assert_eq!(readonly.inode().mode().map(u32::from), Some(0o444));
-    assert!(readonly.inode().is_read_only());
+    assert!(readonly.inode().is_dos_read_only());
     assert!(special.names().contains(&"sub/\u{fc}mlaut \u{221e}.txt"));
     let empty = special.files.iter().find(|e| e.name() == "empty").unwrap();
     assert_eq!((empty.size(), empty.sha256()), (Some(0), Some(Sha256::EMPTY)));

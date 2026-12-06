@@ -2756,7 +2756,7 @@ mod tests {
         for inode in [&root.inode, object.inode()] {
             assert_eq!(inode.read_only(), Some(false));
             assert!(inode.marks().contains(Field::ReadOnly));
-            assert!(!inode.is_read_only());
+            assert!(!inode.is_dos_read_only());
         }
         assert!(root.check_consistency().is_ok());
         let subject = Subject::new(object, 1);
