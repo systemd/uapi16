@@ -33,7 +33,7 @@ use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD
 /// [`ManifestWriter`], which takes the files the manifest lists, a tree of
 /// them with [`ManifestWriter::add_tree`], and whose
 /// [`ManifestWriter::finish`] writes it. A signer ends the signed part with
-/// [`ManifestWriter::end_signed_part`] instead, and adds its signature
+/// [`ManifestWriter::finish_signed_part`] instead, and adds its signature
 /// objects to the [`SignedManifestWriter`] that gives.
 ///
 /// Every feature that systemd-manifest make records can be asked for.
@@ -158,7 +158,7 @@ impl ManifestOptions {
     /// [`ManifestWriter::finish`] or [`SignedManifestWriter::finish`], with
     /// the whole manifest in it. Until then nothing has the name, and a
     /// writer that is dropped instead leaves nothing behind. The file holds
-    /// the signed part from [`ManifestWriter::end_signed_part`] on, see
+    /// the signed part from [`ManifestWriter::finish_signed_part`] on, see
     /// there.
     ///
     /// A name with more than one component names a file in a directory
@@ -191,7 +191,7 @@ impl ManifestOptions {
 
     /// A manifest that is written to `out`. Nothing is written to `out`
     /// before [`ManifestWriter::finish`], or before
-    /// [`ManifestWriter::end_signed_part`], which writes the signed part,
+    /// [`ManifestWriter::finish_signed_part`], which writes the signed part,
     /// and what that wrote stays there, whatever comes after. The manifest
     /// is complete once `finish()` returns. A manifest that `finish()` fails
     /// to write is incomplete, and readers refuse it, unless all it lacks is
@@ -322,7 +322,7 @@ impl Default for ManifestOptions {
 /// An add that fails leaves the writer as it was, as if the add had not
 /// been. A walk that fails is the one exception, see
 /// [`ManifestWriter::add_tree`]. A writer that is dropped before
-/// [`ManifestWriter::finish`] or [`ManifestWriter::end_signed_part`] writes
+/// [`ManifestWriter::finish`] or [`ManifestWriter::finish_signed_part`] writes
 /// nothing.
 ///
 /// `Tree` says whether a tree was walked into the writer: [`NoTree`] for
@@ -680,7 +680,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     }
 
     /// Writes the manifest and returns what it was written to and what it
-    /// lists: [`ManifestWriter::end_signed_part`] without a tap, and
+    /// lists: [`ManifestWriter::finish_signed_part`] without a tap, and
     /// [`SignedManifestWriter::finish`] without signature objects. With
     /// [`ManifestOptions::create_at`] the file gets its name now, unless
     /// something else took it since, which is an [`ErrorKind::Io`] error of
@@ -697,7 +697,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// what [`Writer::file`](crate::Writer::file) refuses of a file object
     /// of a caller where it comes.
     pub fn finish(self) -> Result<(W, ManifestReport), Error> {
-        let (signed, _) = self.end_signed_part(&mut io::sink())?;
+        let (signed, _) = self.finish_signed_part(&mut io::sink())?;
         signed.finish()
     }
 
@@ -738,7 +738,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// let mut writer = ManifestOptions::new().open(Vec::new())?;
     /// writer.add_object(&FileObject::new(NameBuf::new("a")?))?;
     /// let mut digest = Sha256Context::new();
-    /// let (mut writer, report) = writer.end_signed_part(&mut digest)?;
+    /// let (mut writer, report) = writer.finish_signed_part(&mut digest)?;
     /// assert_eq!(report.files(), 1);
     /// let digest = digest.finalize();
     /// let mut signature = SignatureObject::new("pkcs7");
@@ -748,7 +748,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// let (manifest, _) = writer.finish()?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn end_signed_part(self, tap: &mut impl Write) -> Result<(SignedManifestWriter<W>, ManifestReport), Error> {
+    pub fn finish_signed_part(self, tap: &mut impl Write) -> Result<(SignedManifestWriter<W>, ManifestReport), Error> {
         let ManifestWriter {
             walker,
             mut out,
@@ -789,7 +789,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
         Ok((signed, report))
     }
 
-    /// What [`ManifestWriter::end_signed_part`] does with what writes the
+    /// What [`ManifestWriter::finish_signed_part`] does with what writes the
     /// manifest, `writing`: writes the signed part to `out`, a step at a
     /// time, and hands it to `tap`. Returns what the manifest lists.
     fn write_signed_part(
@@ -853,12 +853,12 @@ fn failed(new_file: &Option<NewFile>, error: io::Error) -> io::Error {
 }
 
 /// A [`ManifestWriter`] that wrote the signed part of its manifest, see
-/// [`ManifestWriter::end_signed_part`]: it takes the signature objects,
+/// [`ManifestWriter::finish_signed_part`]: it takes the signature objects,
 /// and [`SignedManifestWriter::finish`] writes them and the trailer object
 /// behind the signed part.
 ///
 /// A writer that is dropped before [`SignedManifestWriter::finish`] leaves
-/// what [`ManifestWriter::end_signed_part`] wrote to the writer of
+/// what [`ManifestWriter::finish_signed_part`] wrote to the writer of
 /// [`ManifestOptions::open`], which is no manifest: it has no trailer. The
 /// file of [`ManifestOptions::create_at`] goes away with it, as it never
 /// got its name.
@@ -876,7 +876,7 @@ fn failed(new_file: &Option<NewFile>, error: io::Error) -> io::Error {
 /// ```compile_fail
 /// # use uapi16::{FileObject, ManifestOptions, NameBuf};
 /// let writer = ManifestOptions::new().open(Vec::new())?;
-/// let (mut writer, _) = writer.end_signed_part(&mut std::io::sink())?;
+/// let (mut writer, _) = writer.finish_signed_part(&mut std::io::sink())?;
 /// writer.add_object(&FileObject::new(NameBuf::new("a")?))?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -933,7 +933,7 @@ impl<W: Write> SignedManifestWriter<W> {
     /// Writes the signature objects that were added and the trailer object
     /// behind the signed part, flushes what the manifest was written to,
     /// and returns it with the report of
-    /// [`ManifestWriter::end_signed_part`]. With
+    /// [`ManifestWriter::finish_signed_part`]. With
     /// [`ManifestOptions::create_at`] the file gets its name now, as
     /// [`ManifestWriter::finish`] says, and a write that fails gives the
     /// file up.
@@ -1612,7 +1612,7 @@ mod tests {
     }
 
     /// The signed part of a sorting writer is the manifest up to its last
-    /// file object. end_signed_part() writes it, and hands it to the tap in
+    /// file object. finish_signed_part() writes it, and hands it to the tap in
     /// pieces no larger than a record, and the report it gives is the one
     /// of the manifest. The writer it gives takes signature objects, each
     /// once, and refuses one whose record would be too large, naming the
@@ -1641,7 +1641,7 @@ mod tests {
         let records = 1 + read_whole(&plain).unwrap().objects.len() as u64;
 
         let mut tap = Counted::default();
-        let (mut signed, report) = writer().end_signed_part(&mut tap).unwrap();
+        let (mut signed, report) = writer().finish_signed_part(&mut tap).unwrap();
         assert_eq!(report, plain_report);
         assert!(tap.data == signed_part);
         assert!(tap.largest <= MAX_RECORD_SIZE, "{}", tap.largest);
@@ -1669,11 +1669,11 @@ mod tests {
         assert_eq!(signatures, [first, second]);
         assert!(reader.into_parts().1 == signed_part);
 
-        let (signed, _) = writer().end_signed_part(&mut io::sink()).unwrap();
+        let (signed, _) = writer().finish_signed_part(&mut io::sink()).unwrap();
         assert!(signed.finish().unwrap().0 == plain);
 
         for kind in [io::ErrorKind::Other, io::ErrorKind::WouldBlock] {
-            let e = writer().end_signed_part(&mut Refusing(kind)).unwrap_err();
+            let e = writer().finish_signed_part(&mut Refusing(kind)).unwrap_err();
             assert_eq!(e.kind(), ErrorKind::Callback);
             assert_eq!(e.io_error().map(io::Error::kind), Some(io::ErrorKind::Other));
         }
@@ -1713,7 +1713,7 @@ mod tests {
             writer.add_object(&object).unwrap();
         }
         let mut tap = Counted::default();
-        let (signed, _) = writer.end_signed_part(&mut tap).unwrap();
+        let (signed, _) = writer.finish_signed_part(&mut tap).unwrap();
         let (out, _) = signed.finish().unwrap();
         assert!(out.largest > MAX_RECORD_SIZE, "{}", out.largest);
         assert!(tap.largest <= MAX_RECORD_SIZE, "{}", tap.largest);
@@ -3145,9 +3145,9 @@ mod tests {
         NameTaken,
         WalkFailed,
         Dropped,
-        /// end_signed_part(), and then finish().
+        /// finish_signed_part(), and then finish().
         Signed,
-        /// end_signed_part() with a tap that fails.
+        /// finish_signed_part() with a tap that fails.
         TapFailed,
     }
 
@@ -3166,7 +3166,7 @@ mod tests {
 
     /// finish() gives the scratch files of its writer back before it closes
     /// them, which empties them, also where it fails, and so do an
-    /// add_tree() whose walk fails, and end_signed_part(), before the
+    /// add_tree() whose walk fails, and finish_signed_part(), before the
     /// signature objects come, and where its tap fails. A finish() that
     /// fails before the new file has its name empties it as well, and so do
     /// a walk and a tap that fail. A writer that is dropped closes its files
@@ -3304,7 +3304,7 @@ mod tests {
                 }
                 End::Dropped => drop(writer),
                 End::Signed => {
-                    let (signed, _) = writer.end_signed_part(&mut io::sink()).unwrap();
+                    let (signed, _) = writer.finish_signed_part(&mut io::sink()).unwrap();
                     assert!(sizes().iter().all(|&size| size == 0), "{:?}: {:?}", case, sizes());
                     // The new file has the signed part, and gets the rest.
                     assert!(manifest.as_ref().is_none_or(|manifest| size(manifest) > 0));
@@ -3312,7 +3312,9 @@ mod tests {
                     assert!(manifest.as_ref().is_none_or(|manifest| size(manifest) > 0));
                 }
                 End::TapFailed => {
-                    let e = writer.end_signed_part(&mut Refusing(io::ErrorKind::Other)).unwrap_err();
+                    let e = writer
+                        .finish_signed_part(&mut Refusing(io::ErrorKind::Other))
+                        .unwrap_err();
                     assert_eq!(e.kind(), ErrorKind::Callback);
                     assert_eq!(manifest.as_ref().map(size), Some(0));
                 }

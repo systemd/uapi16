@@ -3011,7 +3011,7 @@ impl<W, T: Clone> Finishing<W, T> {
 ///
 /// The calls come in an order: the adds, of which the walk of
 /// uapi16_manifest_writer_add_tree() comes once, then
-/// uapi16_manifest_writer_end_signed_part() where the manifest is signed,
+/// uapi16_manifest_writer_finish_signed_part() where the manifest is signed,
 /// and uapi16_manifest_writer_add_signature() any number of times, then
 /// uapi16_manifest_writer_finish(). A call out of that order fails with
 /// -EINVAL, and changes nothing.
@@ -3028,14 +3028,14 @@ impl<W, T: Clone> Finishing<W, T> {
 struct uapi16_manifest_writer {
     /// The writer, until uapi16_manifest_writer_finish() takes it, and
     /// what that came to after that. A walk that failed ends it, and
-    /// uapi16_manifest_writer_end_signed_part() that failed finishes it
+    /// uapi16_manifest_writer_finish_signed_part() that failed finishes it
     /// with its error.
     writer: Finishing<WriterStage, ManifestReport>,
     /// The directory the caller lent to uapi16_manifest_writer_create_at(),
     /// in which the new file gets its name. The writer shares it, and is
     /// dropped before it: it comes first.
     directory: Option<Lent<Arc<OwnedFd>>>,
-    /// What uapi16_manifest_writer_end_signed_part() came to, once it was
+    /// What uapi16_manifest_writer_finish_signed_part() came to, once it was
     /// called, which a call that comes again returns.
     signed_part: Option<Result<ManifestReport, uapi16_error>>,
     process: Process,
@@ -3081,7 +3081,7 @@ enum WriterStage {
     /// adds.
     Walked(ManifestWriter<Output, WithTree>),
     /// Its signed part is written, see
-    /// uapi16_manifest_writer_end_signed_part(), and it takes signature
+    /// uapi16_manifest_writer_finish_signed_part(), and it takes signature
     /// objects.
     Signed(SignedManifestWriter<Output>),
 }
@@ -3107,12 +3107,15 @@ impl WriterStage {
         added.map_err(|e| uapi16_error::from(e).of_root())
     }
 
-    /// [`ManifestWriter::end_signed_part`] with the callback `tap`: the
+    /// [`ManifestWriter::finish_signed_part`] with the callback `tap`: the
     /// writer of [`WriterStage::Signed`] and its report.
-    fn end_signed_part(self, tap: &mut SignedPartFn) -> Result<(SignedManifestWriter<Output>, ManifestReport), Error> {
+    fn finish_signed_part(
+        self,
+        tap: &mut SignedPartFn,
+    ) -> Result<(SignedManifestWriter<Output>, ManifestReport), Error> {
         match self {
-            WriterStage::Adding(writer) => writer.end_signed_part(tap),
-            WriterStage::Walked(writer) => writer.end_signed_part(tap),
+            WriterStage::Adding(writer) => writer.finish_signed_part(tap),
+            WriterStage::Walked(writer) => writer.finish_signed_part(tap),
             WriterStage::Signed(_) => unreachable!("a writer ends its signed part once"),
         }
     }
@@ -3215,15 +3218,15 @@ impl uapi16_manifest_writer {
         }
     }
 
-    /// What uapi16_manifest_writer_end_signed_part() does, with the
+    /// What uapi16_manifest_writer_finish_signed_part() does, with the
     /// callback `tap`. One that comes again returns what the first one came
     /// to. One that fails finishes the writer with its error.
-    fn end_signed_part(&mut self, mut tap: SignedPartFn) -> Result<uapi16_manifest_report, uapi16_error> {
+    fn finish_signed_part(&mut self, mut tap: SignedPartFn) -> Result<uapi16_manifest_report, uapi16_error> {
         self.process.check()?;
         if let Some(ended) = &self.signed_part {
             return Ok(uapi16_manifest_report { report: ended.clone()? });
         }
-        match self.writer.take()?.end_signed_part(&mut tap) {
+        match self.writer.take()?.finish_signed_part(&mut tap) {
             Ok((writer, report)) => {
                 self.writer = Finishing::Open(WriterStage::Signed(writer));
                 self.signed_part = Some(Ok(report));
@@ -3248,7 +3251,7 @@ impl uapi16_manifest_writer {
     /// What uapi16_manifest_writer_finish() does. The writer is finished
     /// after that, also where it failed, and a finish that comes again
     /// returns what the first one came to, as does one after
-    /// uapi16_manifest_writer_end_signed_part() that failed. Where the
+    /// uapi16_manifest_writer_finish_signed_part() that failed. Where the
     /// manifest goes to a new file, EEXIST says that its name is taken.
     fn finish(&mut self) -> Result<uapi16_manifest_report, uapi16_error> {
         self.process.check()?;
@@ -3283,7 +3286,7 @@ impl Drop for uapi16_manifest_writer {
 }
 
 /// What a manifest lists, counted per file object: a file with three names
-/// counts three times. Made by uapi16_manifest_writer_end_signed_part() and
+/// counts three times. Made by uapi16_manifest_writer_finish_signed_part() and
 /// uapi16_manifest_writer_finish(), and freed by
 /// uapi16_manifest_report_free().
 #[derive(Debug)]
@@ -5528,7 +5531,7 @@ unsafe extern "C" fn uapi16_manifest_options_free(
 /// uapi16_manifest_writer_finish() gives it its name, with the whole
 /// manifest in it. Until then nothing has the name, and a writer that is
 /// freed instead leaves nothing behind. The file holds the signed part from
-/// uapi16_manifest_writer_end_signed_part() on, see there.
+/// uapi16_manifest_writer_finish_signed_part() on, see there.
 ///
 /// The writer borrows `dir_fd` until it is freed: the caller keeps it open
 /// until then, and closes it itself.
@@ -5598,8 +5601,8 @@ unsafe extern "C" fn uapi16_manifest_writer_create_at(
 /// Makes a writer for a manifest that is written to the descriptor `fd`, and
 /// stores it in `ret_writer`. Nothing is written before
 /// uapi16_manifest_writer_finish(), or before
-/// uapi16_manifest_writer_end_signed_part(), which writes the signed part, and
-/// what that wrote stays on `fd` whatever comes after. The manifest is
+/// uapi16_manifest_writer_finish_signed_part(), which writes the signed part,
+/// and what that wrote stays on `fd` whatever comes after. The manifest is
 /// complete once uapi16_manifest_writer_finish() returns 0. The writer borrows
 /// `fd` until it is freed: the caller keeps it open until then, and closes it
 /// itself.
@@ -5698,8 +5701,8 @@ unsafe extern "C" fn uapi16_manifest_writer_add_object(
 /// one, after a `top_fd` that is negative fails with -EBADF.
 /// uapi16_manifest_writer_add_object() may come before and after, and a
 /// writer takes one walk: a second one fails with -EINVAL, as does one after
-/// uapi16_manifest_writer_end_signed_part(). The writer reads `top_fd` during
-/// the call only.
+/// uapi16_manifest_writer_finish_signed_part(). The writer reads `top_fd`
+/// during the call only.
 ///
 /// Symbolic links are recorded and never followed. Mount points are not
 /// crossed unless UAPI16_ADD_CROSS_MOUNTS is given: one that is a
@@ -5810,7 +5813,7 @@ unsafe extern "C" fn uapi16_manifest_writer_add_tree(
 /// whatever comes after.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_manifest_writer_end_signed_part(
+unsafe extern "C" fn uapi16_manifest_writer_finish_signed_part(
     writer: *mut uapi16_manifest_writer,
     r#fn: uapi16_signed_part_fn_t,
     userdata: *mut c_void,
@@ -5830,7 +5833,7 @@ unsafe extern "C" fn uapi16_manifest_writer_end_signed_part(
             // as uapi16_signed_part_fn_t says, which takes `userdata`
             // during the call.
             let tap = unsafe { SignedPartFn::new(r#fn, userdata) };
-            writer.end_signed_part(tap)
+            writer.finish_signed_part(tap)
         }
         _ => Err(uapi16_error::misuse()),
     };
@@ -5846,7 +5849,7 @@ unsafe extern "C" fn uapi16_manifest_writer_end_signed_part(
 /// is refused is not added. One that is the same as one added before is not
 /// added again. The writer keeps a copy: the caller can change the signature
 /// object, or free it. Fails with -EINVAL before
-/// uapi16_manifest_writer_end_signed_part().
+/// uapi16_manifest_writer_finish_signed_part().
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_writer_add_signature(
@@ -5870,7 +5873,7 @@ unsafe extern "C" fn uapi16_manifest_writer_add_signature(
 
 /// Writes the manifest, and stores a report of what it lists in `ret_report`,
 /// unless that is NULL: the signed part, where
-/// uapi16_manifest_writer_end_signed_part() did not write it, then the
+/// uapi16_manifest_writer_finish_signed_part() did not write it, then the
 /// signature objects of uapi16_manifest_writer_add_signature() and the
 /// trailer. With uapi16_manifest_writer_create_at() the file gets its name
 /// now, unless something took the name since, which is
@@ -5887,7 +5890,7 @@ unsafe extern "C" fn uapi16_manifest_writer_add_signature(
 /// later finish writes nothing and returns what this one returned, with a
 /// report of its own in `ret_report`. Every later add fails with
 /// UAPI16_ERROR_ENDED, and uapi16_manifest_writer_free() frees it. After
-/// uapi16_manifest_writer_end_signed_part() that failed, this returns its
+/// uapi16_manifest_writer_finish_signed_part() that failed, this returns its
 /// error, and after a walk that failed, UAPI16_ERROR_ENDED.
 #[no_mangle]
 #[must_use]
@@ -5913,7 +5916,7 @@ unsafe extern "C" fn uapi16_manifest_writer_finish(
 }
 
 /// Frees a writer. One that was not finished writes nothing more and leaves
-/// no file behind. What uapi16_manifest_writer_end_signed_part() wrote to
+/// no file behind. What uapi16_manifest_writer_finish_signed_part() wrote to
 /// the descriptor of uapi16_manifest_writer_open() stays there, and is no
 /// manifest: it has no trailer. NULL is fine. Returns NULL. The descriptor
 /// of the caller stays open.
@@ -12234,7 +12237,7 @@ mod tests {
             let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
             writer.add_object(&file).unwrap();
             let mut tap = SignedPartFn::new(Some(take), taken.cast());
-            let (signed, _) = writer.end_signed_part(&mut tap).unwrap();
+            let (signed, _) = writer.finish_signed_part(&mut tap).unwrap();
             let (manifest, _) = signed.finish().unwrap();
             assert_eq!((*taken).bytes, manifest[..manifest.len() - trailer.len()]);
             drop(Box::from_raw(taken));
@@ -12303,8 +12306,13 @@ mod tests {
             uapi16_error_free(error);
             let mut reports = [ptr::null_mut(); 2];
             for report in &mut reports {
-                let ended =
-                    uapi16_manifest_writer_end_signed_part(sorting, Some(take), taken.cast(), report, ptr::null_mut());
+                let ended = uapi16_manifest_writer_finish_signed_part(
+                    sorting,
+                    Some(take),
+                    taken.cast(),
+                    report,
+                    ptr::null_mut(),
+                );
                 assert_eq!(ended, 0);
                 let mut files = 0;
                 assert_eq!(uapi16_manifest_report_files(*report, &mut files), 0);

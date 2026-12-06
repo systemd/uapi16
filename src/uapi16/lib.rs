@@ -107,7 +107,7 @@
 //! the bytes they sign to the caller, who verifies or signs them:
 //! [`Reader::open_with_tap`] while the reader reads them,
 //! [`Writer::begin_with_tap`] while a writer of records writes them, and
-//! [`ManifestWriter::end_signed_part`] for a manifest of a tree, whose
+//! [`ManifestWriter::finish_signed_part`] for a manifest of a tree, whose
 //! [`SignedManifestWriter`] takes the signature objects behind them.
 //! [`Writer::begin_signatures`] adds a signature to a manifest that was
 //! signed before.
