@@ -444,7 +444,7 @@ enum uapi16_read_t {
     /// The file objects have ended, and signature objects follow. The
     /// callback of the reader has had all that they sign, see
     /// uapi16_reader_open().
-    UAPI16_READ_SIGNATURES = 2,
+    UAPI16_READ_SIGNATURES_BEGIN = 2,
     /// One signature object was read, and is in `ret_signature`. Only
     /// uapi16_reader_next_signature() returns this.
     UAPI16_READ_SIGNATURE = 3,
@@ -4897,10 +4897,10 @@ impl uapi16_signature_object {
 /// the root, then the file objects. It returns UAPI16_READ_END once it has
 /// read and checked the trailer: then the manifest is complete. Where
 /// signature objects follow the file objects, it returns
-/// UAPI16_READ_SIGNATURES first. A caller that wants them reads them with
-/// uapi16_reader_next_signature() then. A caller that does not goes on with
-/// uapi16_reader_next(), which passes over them. The signature objects are
-/// checked and not verified.
+/// UAPI16_READ_SIGNATURES_BEGIN first. A caller that wants them reads them
+/// with uapi16_reader_next_signature() then. A caller that does not goes on
+/// with uapi16_reader_next(), which passes over them. The signature objects
+/// are checked and not verified.
 ///
 /// The reader hands the signed part of the manifest to the callback of its
 /// caller as it reads it, see uapi16_reader_open().
@@ -5139,7 +5139,7 @@ impl uapi16_reader {
                     }
                     Some(Record::Signature(signature)) => {
                         self.stage = Stage::Signatures(Some(signature));
-                        return Ok(uapi16_read_t::UAPI16_READ_SIGNATURES);
+                        return Ok(uapi16_read_t::UAPI16_READ_SIGNATURES_BEGIN);
                     }
                     Some(other) => unreachable!("a reader returns the root once, not {:?}", other),
                     None => {}
@@ -6073,7 +6073,7 @@ unsafe extern "C" fn uapi16_manifest_report_free(report: *mut uapi16_manifest_re
 /// what the piece belongs to, a record or what is between records, and
 /// never anything past the signed part. The pieces are in a buffer of the
 /// reader, never in memory of the caller. Once uapi16_reader_next() returned
-/// UAPI16_READ_SIGNATURES or UAPI16_READ_END, `fn` has had all of the
+/// UAPI16_READ_SIGNATURES_BEGIN or UAPI16_READ_END, `fn` has had all of the
 /// signed part.
 ///
 /// `fn` runs inside uapi16_reader_next(), on the thread that calls it, and
@@ -6095,9 +6095,9 @@ unsafe extern "C" fn uapi16_manifest_report_free(report: *mut uapi16_manifest_re
 /// Nothing the reader hands out is checked against a signature. What the
 /// objects say counts once a signature checked out over what `fn` got and
 /// uapi16_reader_next() returned UAPI16_READ_END: the reader can still
-/// refuse the manifest after UAPI16_READ_SIGNATURES, such as for a trailer
-/// that is none. A manifest that comes to UAPI16_READ_END without
-/// UAPI16_READ_SIGNATURES is not signed.
+/// refuse the manifest after UAPI16_READ_SIGNATURES_BEGIN, such as for a
+/// trailer that is none. A manifest that comes to UAPI16_READ_END without
+/// UAPI16_READ_SIGNATURES_BEGIN is not signed.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_reader_open(
@@ -6300,7 +6300,7 @@ unsafe extern "C" fn uapi16_reader_root(
 /// - UAPI16_READ_ROOT: the root was read and checked. This comes first,
 ///   once, and uapi16_reader_root() has the root from now on.
 /// - UAPI16_READ_FILE: one file object, which is in `*ret_object`.
-/// - UAPI16_READ_SIGNATURES: the file objects have ended, and signature
+/// - UAPI16_READ_SIGNATURES_BEGIN: the file objects have ended, and signature
 ///   objects follow. The next call passes over them, and checks them.
 /// - UAPI16_READ_END: the trailer was read and checked, and the manifest is
 ///   complete. Every later call returns this again.
@@ -6367,10 +6367,11 @@ unsafe extern "C" fn uapi16_reader_next(
 ///   uapi16_reader_next().
 ///
 /// The signature objects come after the file objects: a call before
-/// uapi16_reader_next() returned UAPI16_READ_SIGNATURES or UAPI16_READ_END
-/// fails with -EINVAL. `ret_signature` points to NULL or to a signature object
-/// of the caller, and is used as uapi16_reader_next() uses its
-/// `ret_signature`. The object is freed with uapi16_signature_object_free().
+/// uapi16_reader_next() returned UAPI16_READ_SIGNATURES_BEGIN or
+/// UAPI16_READ_END fails with -EINVAL. `ret_signature` points to NULL or to a
+/// signature object of the caller, and is used as uapi16_reader_next() uses
+/// its `ret_signature`. The object is freed with
+/// uapi16_signature_object_free().
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_reader_next_signature(
@@ -9395,7 +9396,7 @@ mod tests {
         }
         assert_eq!(uapi16_read_t::UAPI16_READ_END as u64, 0);
         assert_eq!(uapi16_read_t::UAPI16_READ_FILE as u64, 1);
-        assert_eq!(uapi16_read_t::UAPI16_READ_SIGNATURES as u64, 2);
+        assert_eq!(uapi16_read_t::UAPI16_READ_SIGNATURES_BEGIN as u64, 2);
         assert_eq!(uapi16_read_t::UAPI16_READ_SIGNATURE as u64, 3);
         // What a manifest has of the two kinds of flags is what the kernel
         // has for them.
@@ -11583,7 +11584,7 @@ mod tests {
             let file = manifest(&["openpgp", "pkcs7"], trailer);
             // SAFETY: as above.
             let mut reader = unsafe { reader_of(&file) };
-            assert_eq!(files(&mut reader).1, UAPI16_READ_SIGNATURES);
+            assert_eq!(files(&mut reader).1, UAPI16_READ_SIGNATURES_BEGIN);
             assert_eq!(next(&mut reader).unwrap(), UAPI16_READ_END);
         }
 
@@ -11593,7 +11594,7 @@ mod tests {
             let file = manifest(&["openpgp", "pkcs7"], trailer);
             // SAFETY: as above.
             let mut reader = unsafe { reader_of(&file) };
-            assert_eq!(files(&mut reader).1, UAPI16_READ_SIGNATURES);
+            assert_eq!(files(&mut reader).1, UAPI16_READ_SIGNATURES_BEGIN);
             let mut kept = Kept::new();
             for mechanism in ["openpgp", "pkcs7"] {
                 assert_eq!(reader.next_signature(kept.place()).unwrap(), UAPI16_READ_SIGNATURE);
@@ -11611,7 +11612,7 @@ mod tests {
             let file = manifest(&["openpgp", "pkcs7"], trailer);
             // SAFETY: as above.
             let mut reader = unsafe { reader_of(&file) };
-            assert_eq!(files(&mut reader).1, UAPI16_READ_SIGNATURES);
+            assert_eq!(files(&mut reader).1, UAPI16_READ_SIGNATURES_BEGIN);
             assert_eq!(next_signature(&mut reader).unwrap(), UAPI16_READ_SIGNATURE);
             assert_eq!(next(&mut reader).unwrap(), UAPI16_READ_END);
         }
@@ -11624,7 +11625,7 @@ mod tests {
             let file = manifest(&["openpgp"], late);
             // SAFETY: as above.
             let mut reader = unsafe { reader_of(&file) };
-            assert_eq!(files(&mut reader).1, UAPI16_READ_SIGNATURES);
+            assert_eq!(files(&mut reader).1, UAPI16_READ_SIGNATURES_BEGIN);
             let failed = if take {
                 assert_eq!(next_signature(&mut reader).unwrap(), UAPI16_READ_SIGNATURE);
                 next_signature(&mut reader).unwrap_err()
@@ -12137,7 +12138,7 @@ mod tests {
                 loop {
                     let read = uapi16_reader_next(reader, &mut object, &mut error);
                     reads.push(read);
-                    if read == UAPI16_READ_SIGNATURES as c_int || read == UAPI16_READ_END as c_int {
+                    if read == UAPI16_READ_SIGNATURES_BEGIN as c_int || read == UAPI16_READ_END as c_int {
                         break;
                     }
                 }

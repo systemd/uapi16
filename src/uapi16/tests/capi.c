@@ -1875,7 +1875,7 @@ static void test_error_places(void) {
          * says that signature objects follow, and hands out the first of
          * them. */
         first = next_object(reader, "a");
-        check_eq(uapi16_reader_next(reader, &no_object, NULL), UAPI16_READ_SIGNATURES);
+        check_eq(uapi16_reader_next(reader, &no_object, NULL), UAPI16_READ_SIGNATURES_BEGIN);
         check_eq(uapi16_reader_next_signature(reader, &no_signature, NULL), UAPI16_READ_SIGNATURE);
         check_str(mechanism_of(no_signature), "openpgp");
 
@@ -4291,7 +4291,7 @@ static void check_child(const struct forked *p) {
         read_root(reader);
         check_eq(uapi16_reader_next(reader, &no_object, &e), UAPI16_READ_FILE);
         check_str(name_of(no_object), "mine");
-        check_eq(uapi16_reader_next(reader, &no_object, &e), UAPI16_READ_SIGNATURES);
+        check_eq(uapi16_reader_next(reader, &no_object, &e), UAPI16_READ_SIGNATURES_BEGIN);
         check_misuse(uapi16_reader_next_signature(reader, &their_signature, &e), &e, ECHILD);
         check(their_signature == p->signature);
         check_eq(uapi16_signature_object_mechanism(p->signature, &text), -ECHILD);
@@ -4492,7 +4492,7 @@ static void test_fork(void) {
         signing = open_reader(with_signature);
         got = next_object(signing, "a");
         got = uapi16_file_object_free(got);
-        check_eq(uapi16_reader_next(signing, &got, &e), UAPI16_READ_SIGNATURES);
+        check_eq(uapi16_reader_next(signing, &got, &e), UAPI16_READ_SIGNATURES_BEGIN);
 
         /* A writer of records that has written one, and one that is
          * finished. */
@@ -4634,7 +4634,7 @@ static void test_fork(void) {
         written_back = open_reader(written);
         got = next_object(written_back, "hello");
         got = uapi16_file_object_free(got);
-        check_eq(uapi16_reader_next(written_back, &got, &e), UAPI16_READ_SIGNATURES);
+        check_eq(uapi16_reader_next(written_back, &got, &e), UAPI16_READ_SIGNATURES_BEGIN);
         check_eq(uapi16_reader_next_signature(written_back, &read_signature, &e), UAPI16_READ_SIGNATURE);
         key = key_of(read_signature, &key_size);
         check_same(key, key_size, "key", 3);
@@ -9727,7 +9727,7 @@ static void test_records(void) {
         got = uapi16_file_object_free(got);
         got = next_object(reader, "m");
         got = uapi16_file_object_free(got);
-        check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_SIGNATURES);
+        check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_SIGNATURES_BEGIN);
         /* The callback of the reader has what the writer wrote before the
          * first signature object. */
         check_same(taken.bytes, taken.size, records, signed_size);
@@ -10212,7 +10212,7 @@ static void test_reading(void) {
         read_root(reader);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         file = uapi16_file_object_free(file);
-        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
+        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES_BEGIN);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_END);
         reader = uapi16_reader_free(reader);
 
@@ -10221,7 +10221,7 @@ static void test_reading(void) {
         read_root(reader);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         file = uapi16_file_object_free(file);
-        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
+        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES_BEGIN);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
         check_str(mechanism_of(signature), "openpgp");
         signature = uapi16_signature_object_free(signature);
@@ -10236,7 +10236,7 @@ static void test_reading(void) {
         read_root(reader);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         file = uapi16_file_object_free(file);
-        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
+        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES_BEGIN);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
         check_str(mechanism_of(signature), "openpgp");
         signature = uapi16_signature_object_free(signature);
@@ -10251,7 +10251,7 @@ static void test_reading(void) {
         read_root(reader);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         file = uapi16_file_object_free(file);
-        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
+        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES_BEGIN);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
         signature = uapi16_signature_object_free(signature);
         r = uapi16_reader_next_signature(reader, &signature, &e);
@@ -10271,7 +10271,7 @@ static void test_reading(void) {
         read_root(reader);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         file = uapi16_file_object_free(file);
-        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
+        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES_BEGIN);
         r = uapi16_reader_next(reader, &file, &e);
         check_record(e, RECORD_AFTER_SIGNATURE);
         check_broken(r, &e, "fileAfterSignature");
@@ -10294,7 +10294,7 @@ static void test_reading(void) {
         read_root(reader);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         file = uapi16_file_object_free(file);
-        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
+        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES_BEGIN);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
         signature = uapi16_signature_object_free(signature);
         check_broken(uapi16_reader_next_signature(reader, &signature, &e), &e, "noTrailer");
@@ -10305,7 +10305,7 @@ static void test_reading(void) {
         read_root(reader);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         file = uapi16_file_object_free(file);
-        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
+        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES_BEGIN);
         check_broken(uapi16_reader_next(reader, &file, &e), &e, "noTrailer");
         check_ended(uapi16_reader_next(reader, &file, &e), &e);
         check(!e);
@@ -10374,7 +10374,7 @@ static void test_no_blocking(void) {
         check_eq(size, 7);
         /* uapi16_reader_next_signature() waits the same way: the trailer is
          * the last record only once the input ended. */
-        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
+        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES_BEGIN);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
         check_str(mechanism_of(signature), "pkcs7");
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), -EAGAIN);
@@ -11304,7 +11304,7 @@ static void check_no_manifest(int fd) {
 
         while (r >= 0) {
                 r = uapi16_reader_next(reader, &o, &e);
-                check(r != UAPI16_READ_END && r != UAPI16_READ_SIGNATURES);
+                check(r != UAPI16_READ_END && r != UAPI16_READ_SIGNATURES_BEGIN);
         }
         check(e);
 }
@@ -11548,7 +11548,7 @@ static void test_refilled_objects(void) {
                 check_eq(size, 0);
                 check_stated(kept, features_none());
         }
-        check_eq(r, UAPI16_READ_SIGNATURES);
+        check_eq(r, UAPI16_READ_SIGNATURES_BEGIN);
         check(kept == first);
 
         /* The same for the signature objects: one object for both, which
@@ -11630,7 +11630,7 @@ static void test_refilled_objects(void) {
         check(key_of(mine, &size));
         check(signature_data_of(mine, &size));
         first_signature = mine;
-        check_eq(uapi16_reader_next(reader, &full, &e), UAPI16_READ_SIGNATURES);
+        check_eq(uapi16_reader_next(reader, &full, &e), UAPI16_READ_SIGNATURES_BEGIN);
         check_eq(uapi16_reader_next_signature(reader, &mine, &e), UAPI16_READ_SIGNATURE);
         check(mine == first_signature);
         check_str(mechanism_of(mine), "pkcs7");
@@ -11733,7 +11733,7 @@ static void test_kept_objects(void) {
 
         /* The end of the file objects leaves it, and stores nothing where
          * there is no object. */
-        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
+        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES_BEGIN);
         check(file == was);
         check_str(name_of(file), "b");
 
@@ -11807,7 +11807,7 @@ static void test_kept_objects(void) {
          * the read, which leaves the one of the caller as it was. */
         reader = open_reader(late);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
-        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
+        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES_BEGIN);
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
         check(signature == was_signature);
         r = uapi16_reader_next_signature(reader, &signature, &e);
@@ -12082,7 +12082,7 @@ static void test_signatures(void) {
         w = uapi16_writer_free(w);
 
         reader = open_reader(written);
-        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
+        check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES_BEGIN);
         check_eq(uapi16_reader_next_signature(reader, &got, &e), UAPI16_READ_SIGNATURE);
         check_str(mechanism_of(got), "openpgp");
         bytes = key_of(got, &size);
@@ -13377,10 +13377,10 @@ static void check_signed_part(const char *text, const char *signed_part, const u
                 read_root(reader);
                 while ((r = uapi16_reader_next(reader, &o, NULL)) == UAPI16_READ_FILE)
                         ;
-                check(r == UAPI16_READ_SIGNATURES || r == UAPI16_READ_END);
+                check(r == UAPI16_READ_SIGNATURES_BEGIN || r == UAPI16_READ_END);
                 /* It has all of the signed part by now. */
                 check_same(taken.bytes, taken.size, signed_part, strlen(signed_part));
-                if (r == UAPI16_READ_SIGNATURES && fds[i] == from_pipe) {
+                if (r == UAPI16_READ_SIGNATURES_BEGIN && fds[i] == from_pipe) {
                         while (uapi16_reader_next_signature(reader, &signature, NULL) == UAPI16_READ_SIGNATURE)
                                 ;
                 } else {
@@ -13449,7 +13449,7 @@ static void test_signed_part(void) {
                 check_eq(uapi16_reader_open(cut, keep_piece, &taken, &reader, NULL), 0);
                 read_root(reader);
                 check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
-                check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES);
+                check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES_BEGIN);
                 check_broken(uapi16_reader_next(reader, &file, &e), &e, "noTrailer");
                 check_same(taken.bytes, taken.size, hashed, strlen(hashed));
                 reader = uapi16_reader_free(reader);
@@ -13485,12 +13485,12 @@ static void test_signed_part(void) {
                         check(memcmp(taken.bytes, hashed, taken.size) == 0);
                         check(taken.size >= whole);
                         whole = taken.size;
-                        while ((r = uapi16_reader_next(reader, &file, NULL)) > 0 && r != UAPI16_READ_SIGNATURES)
+                        while ((r = uapi16_reader_next(reader, &file, NULL)) > 0 && r != UAPI16_READ_SIGNATURES_BEGIN)
                                 ;
-                        if (r == UAPI16_READ_SIGNATURES)
+                        if (r == UAPI16_READ_SIGNATURES_BEGIN)
                                 break;
                 }
-                check_eq(r, UAPI16_READ_SIGNATURES);
+                check_eq(r, UAPI16_READ_SIGNATURES_BEGIN);
                 check_same(taken.bytes, taken.size, hashed, strlen(hashed));
                 reader = uapi16_reader_free(reader);
         }
@@ -13520,7 +13520,7 @@ static void test_signed_part(void) {
                                 if (r == -EAGAIN || r == UAPI16_READ_END)
                                         break;
                                 check(r > 0);
-                                in_signatures = in_signatures || r == UAPI16_READ_SIGNATURES;
+                                in_signatures = in_signatures || r == UAPI16_READ_SIGNATURES_BEGIN;
                                 signatures += r == UAPI16_READ_SIGNATURE;
                         }
                         if (i == strlen(text))
@@ -13639,7 +13639,7 @@ static int read_fed(uapi16_reader *reader, bool *in_signatures, size_t *count) {
                         return r;
                 if (r == UAPI16_READ_END)
                         return 1;
-                if (r == UAPI16_READ_SIGNATURES)
+                if (r == UAPI16_READ_SIGNATURES_BEGIN)
                         *in_signatures = true;
                 else
                         (*count)++;
@@ -13856,9 +13856,9 @@ static void test_written_signed_part(void) {
 
                 whole = read_all(fd, &whole_size);
                 check_eq(uapi16_reader_open_memory(whole, whole_size, keep_piece, &read, &reader, NULL), 0);
-                while ((r = uapi16_reader_next(reader, &object, NULL)) > 0 && r != UAPI16_READ_SIGNATURES)
+                while ((r = uapi16_reader_next(reader, &object, NULL)) > 0 && r != UAPI16_READ_SIGNATURES_BEGIN)
                         ;
-                check_eq(r, UAPI16_READ_SIGNATURES);
+                check_eq(r, UAPI16_READ_SIGNATURES_BEGIN);
                 check_same(read.bytes, read.size, signed_part, size);
                 reader = uapi16_reader_free(reader);
         }
@@ -13944,7 +13944,7 @@ static int sign_again(const char *text, int out, uapi16_sha256_digest_t *ret_dig
         if (r < 0)
                 return r;
         check_eq(uapi16_writer_begin_signatures(out, &w, e), 0);
-        if (r == UAPI16_READ_SIGNATURES)
+        if (r == UAPI16_READ_SIGNATURES_BEGIN)
                 while ((r = uapi16_reader_next_signature(reader, &signature, e)) == UAPI16_READ_SIGNATURE)
                         check_eq(uapi16_writer_write_signature(w, signature, e), 0);
         if (r < 0)
@@ -14001,7 +14001,7 @@ static void test_second_signer(void) {
                 check_eq(uapi16_reader_open_memory(copy, size, keep_piece, &read, &reader, NULL), 0);
                 while ((r = uapi16_reader_next(reader, &o, NULL)) == UAPI16_READ_ROOT || r == UAPI16_READ_FILE)
                         ;
-                check_eq(r, UAPI16_READ_SIGNATURES);
+                check_eq(r, UAPI16_READ_SIGNATURES_BEGIN);
                 check_same(read.bytes, read.size, signed_part, strlen(signed_part));
                 while ((r = uapi16_reader_next_signature(reader, &signature, NULL)) == UAPI16_READ_SIGNATURE) {
                         signatures++;
@@ -14172,7 +14172,7 @@ static void test_signing_writer(void) {
         check_eq(uapi16_reader_open(fd, keep_piece, &read, &reader, NULL), 0);
         while ((r = uapi16_reader_next(reader, &o_read, NULL)) == UAPI16_READ_ROOT || r == UAPI16_READ_FILE)
                 ;
-        check_eq(r, UAPI16_READ_SIGNATURES);
+        check_eq(r, UAPI16_READ_SIGNATURES_BEGIN);
         check_same(read.bytes, read.size, taken.bytes, taken.size);
         /* The signature object is the record after the signed part. */
         check_eq(record, 1 + files_of(expected) + directories_of(expected) + others_of(expected));
@@ -14499,7 +14499,7 @@ static int read_verified(const struct crypto *c, size_t n, const struct test_key
                 }
                 if (r < 0 || r == UAPI16_READ_END)
                         break;
-                if (r == UAPI16_READ_SIGNATURES)
+                if (r == UAPI16_READ_SIGNATURES_BEGIN)
                         in_signatures = true;
                 else if (r == UAPI16_READ_SIGNATURE)
                         for (size_t i = 0; i < n; i++)
@@ -14574,7 +14574,7 @@ static int sign_again_with(const struct crypto *c, const struct test_key *key, c
                 ;
         if (r >= 0)
                 check_eq(uapi16_writer_begin_signatures(fd, &w, NULL), 0);
-        if (r == UAPI16_READ_SIGNATURES)
+        if (r == UAPI16_READ_SIGNATURES_BEGIN)
                 while ((r = uapi16_reader_next_signature(reader, &signature, NULL)) == UAPI16_READ_SIGNATURE)
                         check_eq(uapi16_writer_write_signature(w, signature, NULL), 0);
         if (r == UAPI16_READ_END) {
@@ -15009,7 +15009,7 @@ static void test_numbers(void) {
         /* uapi16_read_t. */
         check_eq(UAPI16_READ_END, 0);
         check_eq(UAPI16_READ_FILE, 1);
-        check_eq(UAPI16_READ_SIGNATURES, 2);
+        check_eq(UAPI16_READ_SIGNATURES_BEGIN, 2);
         check_eq(UAPI16_READ_SIGNATURE, 3);
 
         /* uapi16_source_kind_t. */

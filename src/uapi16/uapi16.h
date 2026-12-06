@@ -852,7 +852,7 @@ enum uapi16_read_t
          * callback of the reader has had all that they sign, see
          * uapi16_reader_open().
          */
-        UAPI16_READ_SIGNATURES = 2,
+        UAPI16_READ_SIGNATURES_BEGIN = 2,
         /**
          * One signature object was read, and is in `ret_signature`. Only
          * uapi16_reader_next_signature() returns this.
@@ -1349,10 +1349,10 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  * the root, then the file objects. It returns UAPI16_READ_END once it has
  * read and checked the trailer: then the manifest is complete. Where
  * signature objects follow the file objects, it returns
- * UAPI16_READ_SIGNATURES first. A caller that wants them reads them with
- * uapi16_reader_next_signature() then. A caller that does not goes on with
- * uapi16_reader_next(), which passes over them. The signature objects are
- * checked and not verified.
+ * UAPI16_READ_SIGNATURES_BEGIN first. A caller that wants them reads them
+ * with uapi16_reader_next_signature() then. A caller that does not goes on
+ * with uapi16_reader_next(), which passes over them. The signature objects
+ * are checked and not verified.
  *
  * The reader hands the signed part of the manifest to the callback of its
  * caller as it reads it, see uapi16_reader_open().
@@ -2158,7 +2158,7 @@ uapi16_manifest_report *uapi16_manifest_report_free(uapi16_manifest_report *repo
  * what the piece belongs to, a record or what is between records, and
  * never anything past the signed part. The pieces are in a buffer of the
  * reader, never in memory of the caller. Once uapi16_reader_next() returned
- * UAPI16_READ_SIGNATURES or UAPI16_READ_END, `fn` has had all of the
+ * UAPI16_READ_SIGNATURES_BEGIN or UAPI16_READ_END, `fn` has had all of the
  * signed part.
  *
  * `fn` runs inside uapi16_reader_next(), on the thread that calls it, and
@@ -2180,9 +2180,9 @@ uapi16_manifest_report *uapi16_manifest_report_free(uapi16_manifest_report *repo
  * Nothing the reader hands out is checked against a signature. What the
  * objects say counts once a signature checked out over what `fn` got and
  * uapi16_reader_next() returned UAPI16_READ_END: the reader can still
- * refuse the manifest after UAPI16_READ_SIGNATURES, such as for a trailer
- * that is none. A manifest that comes to UAPI16_READ_END without
- * UAPI16_READ_SIGNATURES is not signed.
+ * refuse the manifest after UAPI16_READ_SIGNATURES_BEGIN, such as for a
+ * trailer that is none. A manifest that comes to UAPI16_READ_END without
+ * UAPI16_READ_SIGNATURES_BEGIN is not signed.
  */
 UAPI16_NODISCARD
 int uapi16_reader_open(int fd,
@@ -2281,7 +2281,7 @@ int uapi16_reader_root(const uapi16_reader *reader,
  * - UAPI16_READ_ROOT: the root was read and checked. This comes first,
  *   once, and uapi16_reader_root() has the root from now on.
  * - UAPI16_READ_FILE: one file object, which is in `*ret_object`.
- * - UAPI16_READ_SIGNATURES: the file objects have ended, and signature
+ * - UAPI16_READ_SIGNATURES_BEGIN: the file objects have ended, and signature
  *   objects follow. The next call passes over them, and checks them.
  * - UAPI16_READ_END: the trailer was read and checked, and the manifest is
  *   complete. Every later call returns this again.
@@ -2331,10 +2331,11 @@ int uapi16_reader_next(uapi16_reader *reader,
  *   uapi16_reader_next().
  *
  * The signature objects come after the file objects: a call before
- * uapi16_reader_next() returned UAPI16_READ_SIGNATURES or UAPI16_READ_END
- * fails with -EINVAL. `ret_signature` points to NULL or to a signature object
- * of the caller, and is used as uapi16_reader_next() uses its
- * `ret_signature`. The object is freed with uapi16_signature_object_free().
+ * uapi16_reader_next() returned UAPI16_READ_SIGNATURES_BEGIN or
+ * UAPI16_READ_END fails with -EINVAL. `ret_signature` points to NULL or to a
+ * signature object of the caller, and is used as uapi16_reader_next() uses
+ * its `ret_signature`. The object is freed with
+ * uapi16_signature_object_free().
  */
 UAPI16_NODISCARD
 int uapi16_reader_next_signature(uapi16_reader *reader,

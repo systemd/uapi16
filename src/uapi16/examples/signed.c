@@ -166,7 +166,7 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
         }
         /* A later library can return a number that this program does not
          * know, which is an error here. */
-        if (r != UAPI16_READ_SIGNATURES) {
+        if (r != UAPI16_READ_SIGNATURES_BEGIN) {
                 fprintf(stderr,
                         "uapi16_reader_next() returned %d, which this program "
                         "does not know\n",
@@ -174,7 +174,7 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
                 return -EOPNOTSUPP;
         }
 
-        /* UAPI16_READ_SIGNATURES: signature objects follow, and the
+        /* UAPI16_READ_SIGNATURES_BEGIN: signature objects follow, and the
          * callback had all that they sign. That is the start of the
          * manifest, up to the first of them. */
         r = uapi16_sha256_context_finish(sha, &digest);
