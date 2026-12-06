@@ -90,14 +90,14 @@
  *
  * - A callback of the caller, a uapi16_signed_part_fn_t, runs inside a
  *   call of the library, on the thread that makes it. It may use the
- *   library on other objects, such as uapi16_sha256_update() on a hash.
- *   It uses neither the object of that call, a reader or a writer, its
- *   free function included, nor anything that object owns, such as the
- *   root of a reader. It changes nothing the call was given, such as the
- *   file object of uapi16_writer_file(), and touches no place the call
- *   stores something in, such as `*ret_object`. The call holds all of
- *   them while the callback runs, and such a use is undefined, as using
- *   an object from two threads at once is.
+ *   library on other objects, such as uapi16_sha256_context_update() on a
+ *   computation. It uses neither the object of that call, a reader or a
+ *   writer, its free function included, nor anything that object owns,
+ *   such as the root of a reader. It changes nothing the call was given,
+ *   such as the file object of uapi16_writer_file(), and touches no
+ *   place the call stores something in, such as `*ret_object`. The call
+ *   holds all of them while the callback runs, and such a use is
+ *   undefined, as using an object from two threads at once is.
  *
  * - After fork(), the child can't use the objects of its parent: a
  *   function that can fail fails with -ECHILD there. Reports and errors
@@ -1366,10 +1366,10 @@ typedef struct uapi16_reader uapi16_reader;
 
 /**
  * Computes the SHA-256 hash of data that comes in pieces, such as the data
- * of a file while it is copied into an image. Made by uapi16_sha256_new(),
- * and freed by uapi16_sha256_free().
+ * of a file while it is copied into an image. Made by
+ * uapi16_sha256_context_new(), and freed by uapi16_sha256_context_free().
  */
-typedef struct uapi16_sha256 uapi16_sha256;
+typedef struct uapi16_sha256_context uapi16_sha256_context;
 
 /**
  * A signature object: a signature over the manifest up to the first
@@ -2170,7 +2170,7 @@ uapi16_manifest_report *uapi16_manifest_report_free(uapi16_manifest_report *repo
  * nothing was lost, and a number below -4095 become -EIO, and the error
  * says what `fn` returned. So `userdata` lives until the reader is freed
  * or ended. `fn` may use the library on other objects, such as
- * uapi16_sha256_update() on its hash, but not on the reader, its free
+ * uapi16_sha256_context_update() on its hash, but not on the reader, its free
  * function included, nor on anything the reader owns, such as the root
  * that uapi16_reader_root() returns, and it does not touch `*ret_object`
  * of the uapi16_reader_next() that runs it, as the rules at the top say.
@@ -3567,20 +3567,25 @@ int uapi16_contents_object_http_header(const uapi16_contents_object *contents,
 
 /**
  * Makes a computation that has taken no data yet, and stores it in
- * `ret_sha256`. It is freed with uapi16_sha256_free().
+ * `ret_sha256`. It is freed with uapi16_sha256_context_free().
  */
-UAPI16_NODISCARD int uapi16_sha256_new(uapi16_sha256 **ret_sha256);
+UAPI16_NODISCARD int uapi16_sha256_context_new(uapi16_sha256_context **ret_sha256);
 
 /**
  * Takes the `size` bytes at `data` as more of the data.
  */
-UAPI16_NODISCARD int uapi16_sha256_update(uapi16_sha256 *sha256, const void *data, size_t size);
+UAPI16_NODISCARD
+int uapi16_sha256_context_update(uapi16_sha256_context *sha256,
+                                 const void *data,
+                                 size_t size);
 
 /**
  * Takes `size` zero bytes as more of the data, such as a hole of a sparse
  * file that the caller did not read.
  */
-UAPI16_NODISCARD int uapi16_sha256_update_zeros(uapi16_sha256 *sha256, uint64_t size);
+UAPI16_NODISCARD
+int uapi16_sha256_context_update_zeros(uapi16_sha256_context *sha256,
+                                       uint64_t size);
 
 /**
  * Ends the computation and stores the hash of all the data in `ret_digest`. A
@@ -3588,13 +3593,13 @@ UAPI16_NODISCARD int uapi16_sha256_update_zeros(uapi16_sha256 *sha256, uint64_t 
  * -ESTALE.
  */
 UAPI16_NODISCARD
-int uapi16_sha256_finish(uapi16_sha256 *sha256,
-                         uapi16_sha256_digest_t *ret_digest);
+int uapi16_sha256_context_finish(uapi16_sha256_context *sha256,
+                                 uapi16_sha256_digest_t *ret_digest);
 
 /**
  * Frees a computation. NULL is fine. Returns NULL.
  */
-uapi16_sha256 *uapi16_sha256_free(uapi16_sha256 *sha256);
+uapi16_sha256_context *uapi16_sha256_context_free(uapi16_sha256_context *sha256);
 
 /**
  * Compares two names the way a manifest in code point order lists its file
@@ -3795,9 +3800,9 @@ static inline void uapi16_signature_object_freep(uapi16_signature_object **signa
                 *signature = uapi16_signature_object_free(*signature);
 }
 
-static inline void uapi16_sha256_freep(uapi16_sha256 **sha256) {
+static inline void uapi16_sha256_context_freep(uapi16_sha256_context **sha256) {
         if (*sha256)
-                *sha256 = uapi16_sha256_free(*sha256);
+                *sha256 = uapi16_sha256_context_free(*sha256);
 }
 
 static inline void uapi16_reader_freep(uapi16_reader **reader) {
