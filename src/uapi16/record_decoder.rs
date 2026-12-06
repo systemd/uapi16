@@ -1264,7 +1264,8 @@ impl Candidate {
         };
         checked.map_err(|e| self.annotate(e))?;
         let root = self.draft.into_root();
-        root.check_consistency().map_err(|e| e.in_record(self.record_number))?;
+        let checked = root.check_consistency();
+        checked.map_err(|e| e.in_record(self.record_number).named(Name::ROOT.as_str()))?;
         Ok(root)
     }
 
@@ -1280,11 +1281,13 @@ impl Candidate {
     }
 
     /// Annotates `error` as an error about the record: with its number, and
-    /// with the name of the object as the record states it.
+    /// with the name of the object as the record states it, or with the
+    /// empty name of the root for the first record, which states none.
     fn annotate(&self, error: Error) -> Error {
         let error = error.in_record(self.record_number);
         match self.draft.stated_name() {
             Some(name) => error.named(name),
+            None if self.record_number == ROOT_RECORD => error.named(Name::ROOT.as_str()),
             None => error,
         }
     }
@@ -2475,7 +2478,7 @@ mod tests {
                 (
                     ErrorKind::Manifest(ManifestProblem::FieldNotPermitted),
                     Some(ROOT_RECORD),
-                    None,
+                    Some(""),
                     Some(field)
                 ),
                 "{}",

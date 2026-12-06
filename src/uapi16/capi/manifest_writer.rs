@@ -100,14 +100,12 @@ impl WriterStage {
     }
 
     /// [`ManifestWriter::add_root`], which comes before the signed part.
-    /// The root that is refused is the one of the error.
     pub(super) fn add_root(&mut self, root: &RootObject) -> Result<(), uapi16_error> {
-        let added = match self {
-            WriterStage::Adding(writer) => writer.add_root(root),
-            WriterStage::Walked(writer) => writer.add_root(root),
-            WriterStage::Signed(_) => return Err(uapi16_error::misuse()),
-        };
-        added.map_err(|e| uapi16_error::from(e).of_root())
+        match self {
+            WriterStage::Adding(writer) => Ok(writer.add_root(root)?),
+            WriterStage::Walked(writer) => Ok(writer.add_root(root)?),
+            WriterStage::Signed(_) => Err(uapi16_error::misuse()),
+        }
     }
 
     /// [`ManifestWriter::finish_signed_part`] with `callback`: the

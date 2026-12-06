@@ -3249,9 +3249,11 @@ impl RootObject {
 
     /// Checks that the manifest may be used at the time `now_usec`, in
     /// microseconds since the epoch: that its root file object is not
-    /// revoked and that the time is inside its validity window.
+    /// revoked and that the time is inside its validity window. The error
+    /// is about the root, whose name is the empty one.
     pub fn check_validity(&self, now_usec: u64) -> Result<(), Error> {
-        self.validity_window.check(now_usec, "the manifest")
+        let checked = self.validity_window.check(now_usec, "the manifest");
+        checked.map_err(|e| e.named(Name::ROOT.as_str()))
     }
 }
 
@@ -3534,13 +3536,17 @@ mod tests {
             assert_eq!(kind(&object, now), Err(ErrorKind::Revoked));
         }
         assert_eq!(object.check_validity(15).unwrap_err().to_string(), "'d/x' is revoked");
-        // The root file object speaks for the manifest, which has no name.
+        // The root file object speaks for the manifest. Its name is the
+        // empty one.
         let mut root = RootObject::default();
         assert_eq!(root.check_validity(u64::MAX).map_err(|e| e.kind()), Ok(()));
         root.validity_window.valid_until_usec = Some(1);
         let e = root.check_validity(1).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Expired);
-        assert_eq!((e.name(), e.to_string().as_str()), (None, "the manifest has expired"));
+        assert_eq!(
+            (e.name(), e.to_string().as_str()),
+            (Some(""), "the manifest has expired")
+        );
         root.validity_window.validity = Validity::Revoked;
         assert_eq!(
             root.check_validity(0).unwrap_err().to_string(),

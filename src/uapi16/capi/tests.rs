@@ -1754,7 +1754,7 @@ fn validity_checks() {
             }
             for (now, valid) in TIMES.into_iter().zip(holds) {
                 let whole = root.unchecked_root().check_validity(now);
-                let whole = whole.map_err(|e| uapi16_error::from(e).named(Name::ROOT));
+                let whole = whole.map_err(uapi16_error::from);
                 assert_eq!(root.check_validity(now).is_ok(), valid);
                 assert_eq!(said(root.check_validity(now)), said(whole));
                 let itself = file.file.check_validity(now).map_err(uapi16_error::from);

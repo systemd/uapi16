@@ -9,7 +9,7 @@ use crate::object::{FileObject, InheritedWindow, InodeType, RootObject, Signatur
 use crate::record_decoder::{DecodedObject, RecordDecoder, Subject, ROOT_RECORD};
 use crate::sequence::SequenceCheck;
 use crate::strict::is_whitespace;
-use crate::{MAX_RECORD_SIZE, RECORD_END, RECORD_SEPARATOR};
+use crate::{Name, MAX_RECORD_SIZE, RECORD_END, RECORD_SEPARATOR};
 
 /// The most bytes a record has behind its record separator, which counts
 /// as a part of the record.
@@ -459,7 +459,7 @@ impl Decoder {
         let sequence_check = SequenceCheck::new(features, root.order);
         sequence_check
             .check_root_fields(&root)
-            .map_err(|e| e.in_record(ROOT_RECORD))?;
+            .map_err(|e| e.in_record(ROOT_RECORD).named(Name::ROOT.as_str()))?;
         root.fill_in(features);
         self.windows = ValidityStack::of_root(root.validity_window());
         tee_record(tee, &self.splitter.record).map_err(|e| e.in_record(ROOT_RECORD))?;

@@ -1101,8 +1101,7 @@ impl uapi16_file_object {
         if self.is_root() {
             let mut root = RootObject::default();
             root.set_validity_window(self.file.validity_window());
-            let checked = root.check_validity(now_usec);
-            checked.map_err(|e| uapi16_error::from(e).named(Name::ROOT))?;
+            root.check_validity(now_usec)?;
         } else {
             self.file.check_validity(now_usec)?;
         }

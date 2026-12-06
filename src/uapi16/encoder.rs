@@ -22,7 +22,7 @@ use crate::record_decoder::{Subject, Vacant, ROOT_RECORD};
 use crate::sequence::SequenceCheck;
 use crate::wipe::WipedString;
 use crate::{
-    Features, FilePath, Order, Sha256, MANIFEST_MEDIA_TYPE, MAX_CONTENTS, MAX_RECORD_SIZE, RECORD_END,
+    Features, FilePath, Name, Order, Sha256, MANIFEST_MEDIA_TYPE, MAX_CONTENTS, MAX_RECORD_SIZE, RECORD_END,
     RECORD_SEPARATOR, SIGNATURE_MEDIA_TYPE, STRING_RULES, TRAILER_MEDIA_TYPE, USER_NAMESPACE,
 };
 
@@ -120,13 +120,13 @@ impl Encoder {
             record: Vec::new(),
         };
         // In the order a reader finds what is wrong with the record, see
-        // Encoder::encode_file().
+        // Encoder::encode_file(). What is wrong is about the root.
         encoder
             .write_record(root)
             .and_then(|()| root.check_strings())
             .and_then(|()| root.check())
             .and_then(|()| encoder.sequence_check.check_root_fields(root))
-            .map_err(|e| e.in_record(ROOT_RECORD))?;
+            .map_err(|e| e.in_record(ROOT_RECORD).named(Name::ROOT.as_str()))?;
         encoder.advance();
         Ok(encoder)
     }
@@ -405,13 +405,14 @@ impl RootObject {
     /// Checks the root file object as a writer does that begins a manifest
     /// with it, on its own: the size of its record, its strings, its
     /// fields and their features, in the order a reader finds what is
-    /// wrong with a record, see [`Encoder::encode_root`]. The error names no
-    /// record, since the object is in none yet.
+    /// wrong with a record, see [`Encoder::encode_root`]. The error is about
+    /// the root, and names no record, since the object is in none yet.
     pub(crate) fn check_alone(&self) -> Result<(), Error> {
         Encoder::put_together(&mut Vec::new(), self)
             .and_then(|()| self.check_strings())
             .and_then(|()| self.check())
             .and_then(|()| SequenceCheck::new(self.features, self.order).check_root_fields(self))
+            .map_err(|e| e.named(Name::ROOT.as_str()))
     }
 
     /// Checks that the root file object says no more than a manifest writer
@@ -422,7 +423,8 @@ impl RootObject {
     /// declares. So a root with other features than those of the writer or
     /// the default ones, which a root that lists none has, is refused, and
     /// so is one with a GPT disk UUID, which a tree has none of. The error
-    /// names no record, as that of [`RootObject::check_alone`].
+    /// is about the root and names no record, as that of
+    /// [`RootObject::check_alone`].
     pub(crate) fn check_tree_root(&self, features: Features) -> Result<(), Error> {
         let (field, why) = if ![features, Features::DEFAULT].contains(&self.features) {
             (Field::Features, "lists other features than the manifest writer records")
@@ -435,7 +437,9 @@ impl RootObject {
             return Ok(());
         };
         let message = format!("{}: '{}' {}", Subject::root(), field, why);
-        Err(Error::manifest(ManifestProblem::FieldNotPermitted, message).at(field))
+        Err(Error::manifest(ManifestProblem::FieldNotPermitted, message)
+            .at(field)
+            .named(Name::ROOT.as_str()))
     }
 
     /// Checks every string the record of the root file object has, in the

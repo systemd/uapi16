@@ -125,44 +125,12 @@ impl uapi16_error {
         }
     }
 
-    /// The same error, about the file `name` where it names none. The root
-    /// is the empty string in C, where Rust names no file.
-    pub(super) fn named(mut self, name: &Name) -> uapi16_error {
-        if self.path.is_none() {
-            self.path = CString::new(name.as_str()).ok();
-        }
-        self
-    }
-
     /// The same error as that of a writer of records that refused the
     /// record with the number `record_number`: the number the record would
     /// have had. An error that names a record keeps it.
     pub(super) fn in_record(mut self, record_number: u64) -> uapi16_error {
         self.record_number.get_or_insert(record_number);
         self
-    }
-
-    /// The same error as that of a call that was given the root. Where a
-    /// rule of the specification refuses the root, the error is about the
-    /// root.
-    pub(super) fn of_root(self) -> uapi16_error {
-        if self.problem.is_some() {
-            self.named(Name::ROOT)
-        } else {
-            self
-        }
-    }
-
-    /// The same error as that of a reader that read the record of the
-    /// root. An error about a field of that record is about the root. One
-    /// about the record as a whole, such as text that is no JSON, is about
-    /// no file.
-    pub(super) fn of_root_record(self) -> uapi16_error {
-        if self.field.is_some() {
-            self.named(Name::ROOT)
-        } else {
-            self
-        }
     }
 
     /// The kind and the errno C has for the error `error` of the builder:

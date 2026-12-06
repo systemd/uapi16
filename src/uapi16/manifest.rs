@@ -2428,7 +2428,7 @@ mod tests {
             let e = writer.add_root(&root_with(inode, file_system)).unwrap_err();
             assert_eq!(
                 (e.kind(), e.field(), e.name(), e.record_number()),
-                (kind, field, None, None),
+                (kind, field, Some(""), None),
                 "{}",
                 e
             );
@@ -2553,7 +2553,7 @@ mod tests {
                 (
                     ErrorKind::Manifest(ManifestProblem::FieldNotPermitted),
                     Some(field),
-                    None,
+                    Some(""),
                     None
                 ),
                 "{}",
@@ -2618,7 +2618,7 @@ mod tests {
                 (
                     ErrorKind::Manifest(ManifestProblem::FieldNotPermitted),
                     Some(crate::Field::Features),
-                    None,
+                    Some(""),
                     None
                 ),
                 "{:?}",

@@ -218,8 +218,7 @@ impl uapi16_reader {
             match self.stage {
                 Stage::Failed => return Err(self.ended().into()),
                 Stage::End => return Ok(uapi16_read_t::UAPI16_READ_END),
-                // An error of the record of the root is about the root.
-                Stage::Root => match self.pull().map_err(Unread::of_root_record)? {
+                Stage::Root => match self.pull()? {
                     Some(ReadObject::Root(root)) => {
                         self.root = uapi16_file_object::of_root(&root);
                         self.has_root = true;
@@ -298,17 +297,6 @@ pub(super) enum Unread {
     Again,
     /// What went wrong.
     Failed(uapi16_error),
-}
-
-impl Unread {
-    /// The same, about the record of the root, see
-    /// [`uapi16_error::of_root_record`].
-    fn of_root_record(self) -> Unread {
-        match self {
-            Unread::Failed(error) => Unread::Failed(error.of_root_record()),
-            Unread::Again => Unread::Again,
-        }
-    }
 }
 
 impl From<uapi16_error> for Unread {

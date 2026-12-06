@@ -414,12 +414,7 @@ impl Listing {
         if record.is_cut() {
             self.body.clear();
             self.body.shrink_to(BODY_KEPT);
-            let too_large = Error::record_too_large();
-            return Err(if name.is_root() {
-                too_large
-            } else {
-                too_large.named(name.as_str())
-            });
+            return Err(Error::record_too_large().named(name.as_str()));
         }
         Ok(())
     }
@@ -2151,6 +2146,35 @@ mod tests {
         let (text, totals, _, _) = write(listing, u64::MAX).unwrap();
         assert_eq!(read_whole(text.as_bytes()).unwrap().objects.len(), 1);
         assert_eq!(totals.files, 1);
+    }
+
+    /// The root of a tree whose record is larger than a record of a
+    /// manifest may be, for its extended attributes, is refused as a file
+    /// object is: when it is written, or already when it is added if it is
+    /// larger than anything a writer takes. The error names it as the root,
+    /// with the empty name.
+    #[test]
+    fn large_roots() {
+        let root = |size: usize| {
+            let mut root = RootObject::default();
+            let xattrs = [("large".to_owned(), vec![b'x'; size])];
+            root.inode.set_user_xattrs(Some(xattrs.into_iter().collect()));
+            Add::WalkedRoot(Box::new(root))
+        };
+        let features = Features::DEFAULT | Features::USER_XATTR;
+        let e = manifest(features, &[root(MAX_RECORD_SIZE)], Memory::All).unwrap_err();
+        assert_eq!(
+            (e.kind(), e.name(), e.record_number()),
+            (ErrorKind::TooLarge, Some(""), Some(0))
+        );
+        let tmp = TempDir::new("listing-large-root");
+        let mut listing = listing(features, Memory::All, &tmp);
+        let e = add(&mut listing, &root(MAX_BODY_SIZE)).unwrap_err();
+        assert_eq!(
+            (e.kind(), e.name(), e.record_number()),
+            (ErrorKind::TooLarge, Some(""), None)
+        );
+        assert!(listing.body.capacity() <= BODY_KEPT, "{}", listing.body.capacity());
     }
 
     /// What a manifest lists is counted for each file object, and the

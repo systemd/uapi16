@@ -58,7 +58,7 @@ impl uapi16_writer {
         // one that the writer refuses.
         let root = root.map_or_else(|| Ok(RootObject::default()), uapi16_file_object::to_root);
         let root = root.map_err(|e| e.in_record(ROOT_RECORD))?;
-        let writer = Writer::begin_with_tee(out, &root, callback).map_err(|e| uapi16_error::from(e).of_root())?;
+        let writer = Writer::begin_with_tee(out, &root, callback)?;
         Ok(uapi16_writer {
             writer: Finishing::Open(writer),
             process: Process::current(),
