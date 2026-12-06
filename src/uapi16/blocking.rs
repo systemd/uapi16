@@ -102,8 +102,8 @@ pub struct Reader<R, T = io::Sink> {
     /// kind WouldBlock of the input, which ends nothing.
     failed: bool,
     /// What the signed part of the manifest goes to, see
-    /// [`Reader::open_with_tap`].
-    tap: T,
+    /// [`Reader::open_with_tee`].
+    tee: T,
 }
 
 impl<R: Read> Reader<R> {
@@ -111,7 +111,7 @@ impl<R: Read> Reader<R> {
     /// the first call of [`Reader::next`] reads the root file object and
     /// returns it as [`Object::Root`].
     pub fn open(input: R) -> Reader<R> {
-        Reader::open_with_tap(input, io::sink())
+        Reader::open_with_tee(input, io::sink())
     }
 }
 
@@ -152,7 +152,7 @@ impl Read for Fed {
 impl<T: Write> Reader<Fed, T> {
     /// A reader of a manifest that its caller feeds, such as one whose
     /// bytes come in the callbacks of a download, which hands the signed
-    /// part to `tap`, see [`Reader::open_with_tap`]. [`Reader::feed`] gives
+    /// part to `tee`, see [`Reader::open_with_tee`]. [`Reader::feed`] gives
     /// it the bytes and [`Reader::feed_end`] says that they ended. Where it
     /// needs more of them, [`Reader::next`] returns an error of the kind
     /// [`WouldBlock`](io::ErrorKind::WouldBlock), after which it reads on
@@ -194,10 +194,10 @@ impl<T: Write> Reader<Fed, T> {
     /// assert_eq!(names, ["a"]);
     /// # Ok::<(), uapi16::Error>(())
     /// ```
-    pub fn new(tap: T) -> Reader<Fed, T> {
+    pub fn new(tee: T) -> Reader<Fed, T> {
         // The reader feeds the decoder what it is fed itself, so a buffer
         // would hold nothing.
-        Reader::unbuffered(Fed::default(), tap)
+        Reader::unbuffered(Fed::default(), tee)
     }
 
     /// Gives the reader the bytes `bytes`, or as many of them as it takes
@@ -238,7 +238,7 @@ impl<T: Write> Reader<Fed, T> {
 
 impl<R: Read, T: Write> Reader<R, T> {
     /// A reader of the manifest that `input` holds, as [`Reader::open`]
-    /// makes one, that hands the signed part of the manifest to `tap` as it
+    /// makes one, that hands the signed part of the manifest to `tee` as it
     /// reads it. The signed part is what the signature objects sign: all
     /// that comes before the record separator of the first of them, or in
     /// a manifest without one all that comes before the record separator
@@ -246,24 +246,24 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// one on: the record separators, empty records and whitespace, and
     /// the objects of other media types that the reader passes over.
     ///
-    /// The tap gets them in order, each byte once, in pieces that are never
+    /// The tee gets them in order, each byte once, in pieces that are never
     /// empty and never larger than [`MAX_RECORD_SIZE`]. It gets each piece
     /// once the reader took what it belongs to, a record or what is between
     /// records, from the reader's own buffer, and never more than the
     /// signed part. Once [`Reader::next`] returned the first signature
-    /// object, or None in a manifest without one, the tap has had all of
-    /// it. So a caller that verifies a signature hashes what its tap gets,
+    /// object, or None in a manifest without one, the tee has had all of
+    /// it. So a caller that verifies a signature hashes what its tee gets,
     /// and checks the signature objects against that hash. What the objects
     /// say counts only once the signature checked out and the reader
     /// returned None: the reader can still refuse the manifest after the
     /// first signature object, such as for a trailer that is none. A
     /// manifest that ends without a signature object is not signed.
     ///
-    /// A tap that fails fails the call of [`Reader::next`] that handed it
+    /// A tee that fails fails the call of [`Reader::next`] that handed it
     /// the piece, with an error of the kind [`ErrorKind::Callback`], and
-    /// ends the reading. A tap that would block ends it as well, unlike an
+    /// ends the reading. A tee that would block ends it as well, unlike an
     /// input that would block: [`Error::io_error`] of the error is one of
-    /// the kind Other then, which has the error of the tap as its source.
+    /// the kind Other then, which has the error of the tee as its source.
     ///
     /// ```
     /// use uapi16::{Object, Reader, Sha256, Sha256Context};
@@ -278,14 +278,14 @@ impl<R: Read, T: Write> Reader<R, T> {
     ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.signature\",\"mechanism\":\"pkcs7\",\"data\":\"AAAA\"}\n",
     ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
     /// );
-    /// let mut reader = Reader::open_with_tap(manifest.as_bytes(), Sha256Context::new());
+    /// let mut reader = Reader::open_with_tee(manifest.as_bytes(), Sha256Context::new());
     /// let mut signatures = Vec::new();
     /// for object in &mut reader {
     ///     if let Object::Signature(signature) = object? {
     ///         signatures.push(signature);
     ///     }
     /// }
-    /// // The reader returned None: the manifest is complete, and the tap
+    /// // The reader returned None: the manifest is complete, and the tee
     /// // had all that the signatures sign.
     /// let (_, hash) = reader.into_parts();
     /// assert_eq!(hash.finalize(), Sha256::digest(signed.as_bytes()));
@@ -295,26 +295,26 @@ impl<R: Read, T: Write> Reader<R, T> {
     ///
     /// [`Error::io_error`]: crate::Error::io_error
     /// [`MAX_RECORD_SIZE`]: crate::MAX_RECORD_SIZE
-    pub fn open_with_tap(input: R, tap: T) -> Reader<R, T> {
+    pub fn open_with_tee(input: R, tee: T) -> Reader<R, T> {
         Reader {
             input: BufReader::with_capacity(READ_SIZE, input),
             decoder: Decoder::new(),
             root: None,
             failed: false,
-            tap,
+            tee,
         }
     }
 
     /// A reader of `input` without a buffer, for an input that is fed:
     /// [`Fed`], and the input of the C API, which is fed for its fed
     /// reader, as [`Reader::new`] has it.
-    pub(crate) fn unbuffered(input: R, tap: T) -> Reader<R, T> {
+    pub(crate) fn unbuffered(input: R, tee: T) -> Reader<R, T> {
         Reader {
             input: BufReader::with_capacity(0, input),
             decoder: Decoder::new(),
             root: None,
             failed: false,
-            tap,
+            tee,
         }
     }
 
@@ -345,19 +345,19 @@ impl<R: Read, T: Write> Reader<R, T> {
         self.input.get_mut()
     }
 
-    /// The tap of the reader, see [`Reader::open_with_tap`], such as to
+    /// The tee of the reader, see [`Reader::open_with_tee`], such as to
     /// finish a hash of the signed part once the reader returned the first
     /// signature object.
-    pub fn tap_mut(&mut self) -> &mut T {
-        &mut self.tap
+    pub fn tee_mut(&mut self) -> &mut T {
+        &mut self.tee
     }
 
-    /// What the manifest is read from and the tap of the reader. What the
+    /// What the manifest is read from and the tee of the reader. What the
     /// reader read ahead of the objects it returned is lost, but for a
     /// reader that returned None after the last of them, which read the
     /// input to its end.
     pub fn into_parts(self) -> (R, T) {
-        (self.input.into_inner(), self.tap)
+        (self.input.into_inner(), self.tee)
     }
 
     /// The number of the record the object returned last came from. The
@@ -391,11 +391,11 @@ impl<R: Read, T: Write> Reader<R, T> {
     }
 
     /// Feeds the decoder until it takes a step other than [`Step::Input`].
-    /// An error of the decoder ends the reading, one of the tap as well,
+    /// An error of the decoder ends the reading, one of the tee as well,
     /// and so does one of the input, see [`Reader::fill`].
     fn pull(&mut self) -> Result<Step, Error> {
         loop {
-            match self.decoder.process(&mut self.tap) {
+            match self.decoder.process(&mut self.tee) {
                 Ok(Step::Input) => self.fill()?,
                 Ok(step) => return Ok(step),
                 Err(e) => {
@@ -458,7 +458,7 @@ impl<R: Read, T: Write> Iterator for Reader<R, T> {
 impl<R: Read, T: Write> FusedIterator for Reader<R, T> {}
 
 /// A write of a [`Writer`] that failed, or the handing over of what it
-/// wrote to its tap: the number of its record, where the writer knows it,
+/// wrote to its tee: the number of its record, where the writer knows it,
 /// and what it says of that.
 #[derive(Debug)]
 struct FailedWrite {
@@ -481,9 +481,9 @@ impl FailedWrite {
     }
 
     /// The record with the number `record_number`, which went out, and
-    /// which the tap failed to take with `error`. Only a writer that knows
-    /// the number has a tap that takes something.
-    fn tap(record_number: Option<u64>, error: &io::Error) -> FailedWrite {
+    /// which the tee failed to take with `error`. Only a writer that knows
+    /// the number has a tee that takes something.
+    fn tee(record_number: Option<u64>, error: &io::Error) -> FailedWrite {
         let said = match record_number {
             Some(record_number) => format!(
                 "record {} went out, and handing it over failed earlier: {}",
@@ -535,7 +535,7 @@ impl FailedWrite {
 /// refuses is not written, and the writer goes on as if it had not been
 /// given it. A write that fails ends the writer: every later call fails
 /// with an [`ErrorKind::Io`] error that names the write that failed. So
-/// does a tap that fails, see [`Writer::begin_with_tap`].
+/// does a tee that fails, see [`Writer::begin_with_tee`].
 ///
 /// A new root file object, [`RootObject::default`], records the default
 /// features and declares the code point order. One without an order makes
@@ -619,18 +619,18 @@ pub struct Writer<W, T = io::Sink> {
     encoder: Encoder,
     /// The write that failed, which ended the writer.
     failed: Option<FailedWrite>,
-    /// What the signed part goes to, see [`Writer::begin_with_tap`].
-    tap: T,
+    /// What the signed part goes to, see [`Writer::begin_with_tee`].
+    tee: T,
 }
 
 impl<W: Write> Writer<W> {
     /// Starts a manifest in `out` with the root file object `root`.
     pub fn begin(out: W, root: &RootObject) -> Result<Writer<W>, Error> {
-        Writer::begin_with_tap(out, root, io::sink())
+        Writer::begin_with_tee(out, root, io::sink())
     }
 
     /// Starts a writer behind a signed part that the caller wrote to `out`
-    /// itself, byte for byte as the tap of a [`Reader`] got it: a signer
+    /// itself, byte for byte as the tee of a [`Reader`] got it: a signer
     /// that adds a signature to a manifest that another program wrote, or
     /// that was signed before, copies the signed part, then the signature
     /// objects it read, and adds its own. The writer writes signature
@@ -645,8 +645,8 @@ impl<W: Write> Writer<W> {
     /// # let manifest = b"\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n\
     /// #     \x1e{\"mechanism\":\"pkcs7\",\"mediaType\":\"application/vnd.uapi.16.signature\"}\n\
     /// #     \x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
-    /// // The tap copies the signed part.
-    /// let mut reader = Reader::open_with_tap(&manifest[..], Vec::new());
+    /// // The tee copies the signed part.
+    /// let mut reader = Reader::open_with_tee(&manifest[..], Vec::new());
     /// let mut signatures = Vec::new();
     /// for object in reader.by_ref() {
     ///     if let Object::Signature(signature) = object? {
@@ -673,33 +673,33 @@ impl<W: Write> Writer<W> {
 impl<W: Write, T: Write> Writer<W, T> {
     /// Starts a manifest in `out` with the root file object `root`, as
     /// [`Writer::begin`] does, and hands what it writes of the signed part
-    /// to `tap`: the record of the root here, and that of each file object
-    /// as [`Writer::file`] writes it. The tap gets each record once it went
+    /// to `tee`: the record of the root here, and that of each file object
+    /// as [`Writer::file`] writes it. The tee gets each record once it went
     /// out, whole, so it has all of the signed part before the first call
     /// of [`Writer::signature`]: a signer finishes its digest then, and
     /// makes the signature that it passes to that call. A record of a
     /// signature object or of the trailer is no part of the signed part, and
-    /// the tap gets none of them.
+    /// the tee gets none of them.
     ///
-    /// A tap that fails ends the writer as a write that fails does: the
-    /// record went out all the same, and the tap missed it. The call that
+    /// A tee that fails ends the writer as a write that fails does: the
+    /// record went out all the same, and the tee missed it. The call that
     /// handed it the record fails with an error of the kind
     /// [`ErrorKind::Callback`], every later call with one of the kind
-    /// [`ErrorKind::Io`] that says so. A tap that fails here fails this
+    /// [`ErrorKind::Io`] that says so. A tee that fails here fails this
     /// call: the root went out, and there is no writer.
     ///
-    /// A digest that the tap computes is finished through
-    /// [`Writer::tap_mut`] before the call of [`Writer::signature`]. One that
+    /// A digest that the tee computes is finished through
+    /// [`Writer::tee_mut`] before the call of [`Writer::signature`]. One that
     /// has to be taken to be finished is taken out with [`std::mem::take`]
     /// where its type has a [`Default`]:
     ///
     /// ```
     /// use uapi16::{FileObject, NameBuf, RootObject, Sha256, Sha256Context, SignatureObject, Writer};
     ///
-    /// let mut writer = Writer::begin_with_tap(Vec::new(), &RootObject::default(), Sha256Context::new())?;
+    /// let mut writer = Writer::begin_with_tee(Vec::new(), &RootObject::default(), Sha256Context::new())?;
     /// writer.file(&FileObject::new(NameBuf::new("a")?))?;
     /// let signed = writer.get_ref().clone();
-    /// let digest = std::mem::take(writer.tap_mut()).finalize();
+    /// let digest = std::mem::take(writer.tee_mut()).finalize();
     /// assert_eq!(digest, Sha256::digest(&signed));
     /// let mut signature = SignatureObject::new("pkcs7");
     /// // A signer makes the data of the signature from the digest.
@@ -708,27 +708,27 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// writer.finish()?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn begin_with_tap(out: W, root: &RootObject, tap: T) -> Result<Writer<W, T>, Error> {
+    pub fn begin_with_tee(out: W, root: &RootObject, tee: T) -> Result<Writer<W, T>, Error> {
         let encoder = Encoder::start(root)?;
         let mut writer = Writer {
             out,
             encoder,
             failed: None,
-            tap,
+            tee,
         };
         writer.write_out(Some(ROOT_RECORD), true)?;
         Ok(writer)
     }
 
-    /// What [`Writer::begin_signatures`] makes, with the tap `tap`, which
+    /// What [`Writer::begin_signatures`] makes, with the tee `tee`, which
     /// gets nothing: the writer writes nothing of the signed part. The C
     /// API has the type of its writer of records take its callback.
-    pub(crate) fn behind_signed_part(out: W, tap: T) -> Writer<W, T> {
+    pub(crate) fn behind_signed_part(out: W, tee: T) -> Writer<W, T> {
         Writer {
             out,
             encoder: Encoder::behind_signed_part(),
             failed: None,
-            tap,
+            tee,
         }
     }
 
@@ -752,14 +752,14 @@ impl<W: Write, T: Write> Writer<W, T> {
         Ok(self.out)
     }
 
-    /// The tap of the writer, see [`Writer::begin_with_tap`], such as to
+    /// The tee of the writer, see [`Writer::begin_with_tee`], such as to
     /// finish a digest of the signed part before the first signature
     /// object.
-    pub fn tap_mut(&mut self) -> &mut T {
-        &mut self.tap
+    pub fn tee_mut(&mut self) -> &mut T {
+        &mut self.tee
     }
 
-    /// Whether a write that failed ended the writer, or the tap that failed
+    /// Whether a write that failed ended the writer, or the tee that failed
     /// to take what it wrote.
     #[cfg(feature = "capi")]
     pub(crate) fn has_failed(&self) -> bool {
@@ -809,24 +809,24 @@ impl<W: Write, T: Write> Writer<W, T> {
 
     /// Writes out the record the encoder put together, the one with the
     /// number `record_number`, where the writer knows it, in one write, and
-    /// hands it to the tap where `signed` says that it is one of the signed
+    /// hands it to the tee where `signed` says that it is one of the signed
     /// part. A write that fails is the last one: the encoder has taken the
     /// record by then, and a part of it may be written. So is one that the
-    /// tap fails to take.
+    /// tee fails to take.
     fn write_out(&mut self, record_number: Option<u64>, signed: bool) -> Result<(), Error> {
         let written = self.out.write_all(&self.encoder.record).map_err(|e| {
             self.failed = Some(FailedWrite::new(record_number, &e));
             Error::from(e).in_record(record_number)
         });
-        let tapped = match written {
-            Ok(()) if signed => self.tap.write_all(&self.encoder.record).map_err(|e| {
-                self.failed = Some(FailedWrite::tap(record_number, &e));
+        let teed = match written {
+            Ok(()) if signed => self.tee.write_all(&self.encoder.record).map_err(|e| {
+                self.failed = Some(FailedWrite::tee(record_number, &e));
                 Error::callback(e).in_record(record_number)
             }),
             written => written,
         };
         self.encoder.clear_record();
-        tapped
+        teed
     }
 }
 
@@ -856,14 +856,14 @@ mod tests {
             SIGNATURE,
             TRAILER,
         ]);
-        let mut reader = Reader::open_with_tap(&bytes[..], Vec::new());
+        let mut reader = Reader::open_with_tee(&bytes[..], Vec::new());
         // Nothing is read before the first call, which returns the root.
         assert_eq!(reader.root(), None);
-        assert!(reader.tap_mut().is_empty());
+        assert!(reader.tee_mut().is_empty());
         assert!(matches!(reader.next(), Some(Ok(Object::Root(root))) if *root == unordered_root()));
         assert_eq!(reader.root(), Some(&unordered_root()));
         assert_eq!(reader.record_number(), 0);
-        assert_eq!(*reader.tap_mut(), sequence(&[ROOT]));
+        assert_eq!(*reader.tee_mut(), sequence(&[ROOT]));
         // Records of whitespace do not count, objects that are passed over
         // do.
         assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.name() == "a"));
@@ -886,8 +886,8 @@ mod tests {
             r#"{"mediaType":"application/x-other"}"#,
             r#"{"name":"b","type":"dir"}"#,
         ]);
-        let (_, tapped) = reader.into_parts();
-        assert_eq!(tapped, signed);
+        let (_, teed) = reader.into_parts();
+        assert_eq!(teed, signed);
         assert_eq!(
             &bytes[signed.len()..][..1 + SIGNATURE.len()],
             [&[RECORD_SEPARATOR][..], SIGNATURE.as_bytes()].concat()
@@ -954,14 +954,14 @@ mod tests {
                 step,
                 calls: 0,
             };
-            let mut reader = Reader::open_with_tap(trickle, Vec::new());
+            let mut reader = Reader::open_with_tee(trickle, Vec::new());
             assert!(matches!(reader.next(), Some(Ok(Object::Root(_)))));
             for name in ["a", "long", "b"] {
                 assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.name() == name));
             }
             for _ in 0..2 {
                 assert!(matches!(reader.next(), Some(Ok(Object::Signature(_)))));
-                assert_eq!(*reader.tap_mut(), bytes[..signed], "{} at a time", step);
+                assert_eq!(*reader.tee_mut(), bytes[..signed], "{} at a time", step);
             }
             let e = reader.next().unwrap().unwrap_err();
             assert_eq!(e.kind(), ErrorKind::Manifest(Problem::ContainsNulByte));
@@ -1035,13 +1035,13 @@ mod tests {
         ]);
         let whole = read_whole(&bytes).unwrap();
         // The number of the record of every object, and how much of the
-        // signed part its tap had after it, as a reader says that never sees
+        // signed part its tee had after it, as a reader says that never sees
         // a WouldBlock.
         let mut unblocked = Vec::new();
-        let mut reader = Reader::open_with_tap(&bytes[..], Vec::new());
+        let mut reader = Reader::open_with_tee(&bytes[..], Vec::new());
         while let Some(object) = reader.next() {
             object.unwrap();
-            unblocked.push((reader.record_number(), reader.tap_mut().len()));
+            unblocked.push((reader.record_number(), reader.tee_mut().len()));
         }
         let would_block = |e: &Error| e.io_error().map(io::Error::kind) == Some(io::ErrorKind::WouldBlock);
         for step in [1, 7, 4096, READ_SIZE + 1] {
@@ -1053,7 +1053,7 @@ mod tests {
                 blocking: true,
                 said: false,
             };
-            let mut reader = Reader::open_with_tap(hiccups, Vec::new());
+            let mut reader = Reader::open_with_tee(hiccups, Vec::new());
             let mut read = Whole {
                 root: RootObject::default(),
                 objects: Vec::new(),
@@ -1062,12 +1062,12 @@ mod tests {
             let mut blocked = 0;
             let mut numbers = Vec::new();
             // What the reader said after the last object, and the number of
-            // the record it reads next. The tap gets no piece twice, and none
+            // the record it reads next. The tee gets no piece twice, and none
             // of a record that is not read whole.
-            let mut last = (reader.record_number(), reader.tap_mut().len());
+            let mut last = (reader.record_number(), reader.tee_mut().len());
             let mut next = 0;
             while let Some(object) = reader.next() {
-                let now = (reader.record_number(), reader.tap_mut().len());
+                let now = (reader.record_number(), reader.tee_mut().len());
                 match object {
                     Ok(Object::Root(root)) => read.root = *root,
                     Ok(Object::File(object)) => read.objects.push(*object),
@@ -1139,7 +1139,7 @@ mod tests {
     }
 
     /// A reader that its caller feeds reads what it is fed as any reader
-    /// does, in pieces of any size, and hands the signed part to its tap.
+    /// does, in pieces of any size, and hands the signed part to its tee.
     /// It takes bytes up to the end of the record it reads, and none after
     /// that until it needs more. It ends the manifest only after its input
     /// ended, and takes nothing after that. A manifest whose input ends
@@ -1164,7 +1164,7 @@ mod tests {
             assert!(e.is_none(), "{} at a time: {:?}", size, e);
             assert!(matches!(&objects[0], Object::Root(root) if **root == whole.root));
             assert_eq!(objects.len(), 1 + whole.objects.len() + whole.signatures.len());
-            assert_eq!(*reader.tap_mut(), signed, "{} at a time", size);
+            assert_eq!(*reader.tee_mut(), signed, "{} at a time", size);
             // It takes nothing more.
             let e = reader.feed(b"\x1e").unwrap_err();
             assert_eq!(e.kind(), ErrorKind::InvalidArgument);
@@ -1216,12 +1216,12 @@ mod tests {
     /// Fails every write with an error of the kind `kind`, once it took
     /// `room` bytes.
     #[derive(Debug)]
-    struct FullTap {
+    struct FullTee {
         room: usize,
         kind: io::ErrorKind,
     }
 
-    impl Write for FullTap {
+    impl Write for FullTee {
         fn write(&mut self, data: &[u8]) -> io::Result<usize> {
             if data.len() > self.room {
                 return Err(self.kind.into());
@@ -1235,19 +1235,19 @@ mod tests {
         }
     }
 
-    /// A tap that fails ends the reader where it failed: at the root, at a
+    /// A tee that fails ends the reader where it failed: at the root, at a
     /// file object or at the last record of the signed part. The reader
-    /// returns its error, and then nothing more, also where the tap would
+    /// returns its error, and then nothing more, also where the tee would
     /// block: that is not the reader's input, which lost nothing. So no
     /// caller takes the end of the reader for the end of the manifest.
     #[test]
-    fn a_tap_that_fails_ends_the_reader() {
+    fn a_tee_that_fails_ends_the_reader() {
         let bytes = manifest(&[r#"{"name":"a"}"#, r#"{"name":"b"}"#]);
         let root = sequence(&[ROOT]).len();
         let record = sequence(&[r#"{"name":"a"}"#]).len();
         for (room, failed_at) in [(0, 0), (root, 1), (root + record, 2)] {
             for kind in [io::ErrorKind::Other, io::ErrorKind::WouldBlock] {
-                let mut reader = Reader::open_with_tap(&bytes[..], FullTap { room, kind });
+                let mut reader = Reader::open_with_tee(&bytes[..], FullTee { room, kind });
                 let mut read = 0;
                 let e = loop {
                     match reader.next() {
@@ -1346,8 +1346,8 @@ mod tests {
         signature.data = Some(hash.as_bytes().to_vec());
         writer.signature(&signature).unwrap();
         let bytes = writer.finish().unwrap();
-        // A reader hands the same bytes to its tap.
-        let mut reader = Reader::open_with_tap(&bytes[..], Sha256Context::new());
+        // A reader hands the same bytes to its tee.
+        let mut reader = Reader::open_with_tee(&bytes[..], Sha256Context::new());
         let objects: Vec<_> = reader.by_ref().collect::<Result<_, _>>().unwrap();
         assert_eq!(objects.len(), 3);
         assert_eq!(reader.into_parts().1.finalize(), hash);
@@ -1365,30 +1365,30 @@ mod tests {
         assert_eq!(writer.finish().unwrap(), sequence(&[ROOT, TRAILER]));
     }
 
-    /// The tap of a writer gets the records of the signed part as they go
+    /// The tee of a writer gets the records of the signed part as they go
     /// out, whole: the root and the file objects, and no signature object
     /// and no trailer. So it has all of the signed part before the first
     /// signature object, in a manifest of the root alone as well, and a
-    /// reader hands its tap the same bytes.
+    /// reader hands its tee the same bytes.
     #[test]
-    fn the_tap_of_a_writer() {
+    fn the_tee_of_a_writer() {
         for files in [0, 2] {
-            let mut writer = Writer::begin_with_tap(Vec::new(), &RootObject::default(), Vec::new()).unwrap();
+            let mut writer = Writer::begin_with_tee(Vec::new(), &RootObject::default(), Vec::new()).unwrap();
             for i in 0..files {
                 writer.file(&FileObject::new(name(&format!("f{}", i)))).unwrap();
             }
             let signed = writer.get_ref().clone();
-            assert_eq!(*writer.tap_mut(), signed);
+            assert_eq!(*writer.tee_mut(), signed);
             writer.signature(&SignatureObject::new("pkcs7")).unwrap();
-            assert_eq!(*writer.tap_mut(), signed);
+            assert_eq!(*writer.tee_mut(), signed);
             let bytes = writer.finish().unwrap();
-            let mut reader = Reader::open_with_tap(&bytes[..], Vec::new());
+            let mut reader = Reader::open_with_tee(&bytes[..], Vec::new());
             assert!(reader.by_ref().all(|object| object.is_ok()));
             assert_eq!(reader.into_parts().1, signed);
         }
     }
 
-    /// A second signer copies a signed manifest: the signed part as the tap
+    /// A second signer copies a signed manifest: the signed part as the tee
     /// of its reader got it, then, once the reader read the trailer, a
     /// writer behind it with the signature objects it read and its own.
     /// Both sign the same bytes. So does a signer of a manifest that was
@@ -1403,7 +1403,7 @@ mod tests {
         let signatures = [&sequence(&[SIGNATURE])[..], &[]];
         for signature in signatures {
             let bytes = [&signed[..], signature, &sequence(&[TRAILER])].concat();
-            let mut reader = Reader::open_with_tap(&bytes[..], Vec::new());
+            let mut reader = Reader::open_with_tee(&bytes[..], Vec::new());
             let mut read = Vec::new();
             for object in reader.by_ref() {
                 if let Object::Signature(signature) = object.unwrap() {
@@ -1420,7 +1420,7 @@ mod tests {
             writer.signature(&second).unwrap();
             let copied = writer.finish().unwrap();
 
-            let mut reader = Reader::open_with_tap(&copied[..], Vec::new());
+            let mut reader = Reader::open_with_tee(&copied[..], Vec::new());
             let objects: Vec<Object> = reader.by_ref().collect::<Result<_, _>>().unwrap();
             assert_eq!(reader.into_parts().1, signed);
             let got: Vec<&SignatureObject> = objects
@@ -1462,7 +1462,7 @@ mod tests {
         let pkcs7 = r#"{"mechanism":"pkcs7","mediaType":"application/vnd.uapi.16.signature"}"#;
         assert_eq!(writer.finish().unwrap(), sequence(&[pkcs7, TRAILER]));
 
-        let out = FullTap {
+        let out = FullTee {
             room: 0,
             kind: io::ErrorKind::Other,
         };
@@ -1483,18 +1483,18 @@ mod tests {
         assert_eq!(facts(&writer.finish().map(drop).unwrap_err()), ended);
     }
 
-    /// A tap that fails ends the writer as a write that fails does: at the
+    /// A tee that fails ends the writer as a write that fails does: at the
     /// root, which leaves no writer, and at a file object, whose record went
     /// out all the same. Every later call fails, and says why.
     #[test]
-    fn a_tap_that_fails_ends_the_writer() {
+    fn a_tee_that_fails_ends_the_writer() {
         let root = sequence(&[ROOT]);
         for kind in [io::ErrorKind::Other, io::ErrorKind::WouldBlock] {
-            let tap = FullTap { room: 0, kind };
-            let e = Writer::begin_with_tap(Vec::new(), &unordered_root(), tap).unwrap_err();
+            let tee = FullTee { room: 0, kind };
+            let e = Writer::begin_with_tee(Vec::new(), &unordered_root(), tee).unwrap_err();
             assert_eq!((e.kind(), e.record_number()), (ErrorKind::Callback, Some(0)));
-            let tap = FullTap { room: root.len(), kind };
-            let mut writer = Writer::begin_with_tap(Vec::new(), &unordered_root(), tap).unwrap();
+            let tee = FullTee { room: root.len(), kind };
+            let mut writer = Writer::begin_with_tee(Vec::new(), &unordered_root(), tee).unwrap();
             let e = writer.file(&FileObject::new(name("a"))).unwrap_err();
             assert_eq!((e.kind(), e.record_number()), (ErrorKind::Callback, Some(1)));
             assert_eq!(e.io_error().map(io::Error::kind), Some(io::ErrorKind::Other));
