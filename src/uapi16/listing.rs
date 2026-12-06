@@ -608,13 +608,12 @@ pub(crate) struct Writing {
     order: Order,
     links: HardlinkTable,
     merge: Merge,
-    /// The scratch space of the listing, which no file is made in any
-    /// more. It hands out the blocks the passes of the sort write into and
-    /// takes back those the merge has read, takes back the files of a move
-    /// of the table of the hard links to disk that fails, and keeps the
-    /// files of the manifest's own open, also those the listing was done
-    /// with, until the manifest is written or given up: they are closed
-    /// with this, and none before.
+    /// The scratch space of the listing. It hands out the blocks the passes
+    /// of the sort write into and takes back those the merge has read, hands
+    /// out and takes back the blocks of the table of the hard links, and
+    /// keeps the files of the manifest's own open, also those the listing
+    /// was done with, until the manifest is written or given up: they are
+    /// closed with this, and none before.
     scratch: Scratch,
     /// What puts the records together, once the root file object went
     /// out.
@@ -646,7 +645,7 @@ impl Writing {
     /// the sort or appends one, and goes on while there is budget left. So
     /// with any budget it gets further, and without one it does nothing. A
     /// hard link is appended with its token, and what the table of the hard
-    /// links reads from its scratch file and writes to it for that token
+    /// links reads from the scratch file and writes to it for that token
     /// comes out of the budget as well, see [`HardlinkTable::token_cost`].
     /// What the sort has to do before it hands out its first record is
     /// done the same way, a part in each step and for the same budget: it
@@ -887,15 +886,19 @@ impl Writing {
         self.encoder.take()
     }
 
-    /// Gives the scratch files of the manifest back to the scratch space,
-    /// which empties them: those of the table of the hard links and that
-    /// of the sort. They are closed with this then. Whoever writes the
-    /// manifest calls this once it is written or failed, and so does
-    /// whoever gives up a manifest that is not written. A Writing that is
-    /// dropped closes the files as they are.
+    /// Gives the blocks of the scratch file back to the scratch space: those
+    /// of the sort, and then those of the table of the hard links together.
+    /// Once every block is back the scratch space empties the file, which is
+    /// closed with this then. Where the manifest was written, the sort gave
+    /// its blocks back as it read them, so the table's are the last ones out
+    /// and none of them is punched first, which xfs and btrfs would write out
+    /// before they punch it, see [`Scratch::give_blocks`]. Whoever writes the
+    /// manifest calls this once it is written or failed, and so does whoever
+    /// gives up a manifest that is not written. A Writing that is dropped
+    /// closes the file as it is.
     pub(crate) fn give_back(mut self) {
-        self.links.give_back(&mut self.scratch);
         self.merge.give_back(&mut self.scratch);
+        self.links.give_back(&mut self.scratch);
     }
 }
 
@@ -905,6 +908,7 @@ mod tests {
     use crate::hardlink::TableLimits;
     use crate::object::{ContentsLocation, ContentsObject, Mode};
     use crate::sort::SortLimits;
+    use crate::sys::faults::{Call, Faults};
     use crate::sys::ScratchFile;
     use crate::testing::{name, path, read_whole, write_whole, OpenFile, TempDir, Whole};
     use crate::tree::{DeviceNumber, Identity, MountId, Timestamp};
@@ -1409,7 +1413,7 @@ mod tests {
         assert!(text == expected);
     }
 
-    /// A step pays for the pages the table of the hard links reads from its
+    /// A step pays for the pages the table of the hard links reads from the
     /// scratch file and writes to it for the tokens it hands out. So a step
     /// over a table on disk that holds one page in memory reads and writes
     /// about its budget for them, and appends few hard links. The tokens of
@@ -1483,6 +1487,75 @@ mod tests {
                 assert!(steps >= paid / (BUDGET + OVER), "{} {}", steps, paid);
             }
         }
+    }
+
+    /// Once the manifest is written, the sort gave its blocks back as it
+    /// read them, so the blocks of the table of the hard links are the last
+    /// ones out. They go back together, and the scratch file is emptied
+    /// without a hole punched for any of them.
+    #[test]
+    fn a_written_manifest_punches_none_of_the_table() {
+        /// Hard links enough for a table of several pages.
+        const LINKS: u64 = 500;
+        let tmp = TempDir::new("listing-unpunched");
+        let mut listing = listing(Features::DEFAULT, Memory::Little, &tmp);
+        for inode in 0..LINKS {
+            add(&mut listing, &file(&format!("f{:05}", inode), b"x", 5000 + inode, 2)).unwrap();
+        }
+        let mut writing = listing.finish(Features::NONE);
+        let mut text = String::new();
+        while writing.step(u64::MAX, &mut text).unwrap().is_continue() {}
+        end(&mut writing, &mut text);
+        // What is left are the table's blocks.
+        assert!(writing.scratch.blocks_in_use() > 0);
+        let faults = Faults::new();
+        writing.give_back();
+        assert_eq!((faults.calls(Call::Punch), faults.calls(Call::Truncate)), (0, 1));
+    }
+
+    /// A manifest that is given up before it is written still has the
+    /// blocks of the sort out. Those go back first, one at a time, each
+    /// punched where the file system punches holes, since the table's are
+    /// still out. The table's go back after them, together and the last ones
+    /// out, and the scratch file is emptied without a hole punched for any
+    /// of them.
+    #[test]
+    fn a_manifest_given_up_punches_the_sort_alone() {
+        /// Hard links enough for a table of several pages.
+        const LINKS: u64 = 500;
+        let adds: Vec<Add> = (0..LINKS)
+            .map(|inode| file(&format!("f{:05}", inode), b"x", 5000 + inode, 2))
+            .collect();
+        // The blocks the sort holds once the adds are done, which a listing
+        // whose table stays in memory holds alone.
+        let tmp = TempDir::new("listing-sort-alone");
+        let mut alone = listing(Features::DEFAULT, Memory::Little, &tmp);
+        alone.links = HardlinkTable::new();
+        for one in &adds {
+            add(&mut alone, one).unwrap();
+        }
+        let sorted = alone.finish(Features::NONE).scratch.blocks_in_use();
+        let tmp = TempDir::new("listing-given-up");
+        let mut listing = listing(Features::DEFAULT, Memory::Little, &tmp);
+        for one in &adds {
+            add(&mut listing, one).unwrap();
+        }
+        let writing = listing.finish(Features::NONE);
+        // The table's blocks are out as well.
+        assert!(sorted > 1 && writing.scratch.blocks_in_use() > sorted);
+        let punching = writing.scratch.punches();
+        let faults = Faults::new();
+        writing.give_back();
+        // Every block of the sort is punched, or only the first one is tried
+        // where the file system cannot punch holes.
+        let punches = faults.calls(Call::Punch);
+        let expected = if punching {
+            punches == sorted || punches == 1
+        } else {
+            punches == 0
+        };
+        assert!(expected, "{} punches for {} blocks of the sort", punches, sorted);
+        assert_eq!(faults.calls(Call::Truncate), 1);
     }
 
     /// A manifest that failed fails from there on: no later step goes on
@@ -2505,18 +2578,18 @@ mod tests {
             .is_ok_and(|status| status.success())
     }
 
-    /// An add of a file object of a caller that fails for the scratch files
-    /// of the table of the hard links adds nothing and leaves the listing
-    /// as it was: the adds go on, and the manifest is that of the adds that
-    /// went through. Here every write to a file fails for every third add,
-    /// once with one page of the table in memory and once with all of
-    /// them, so that an add fails where the table writes a page out for
-    /// the one it needs and where it writes the first names of its groups
-    /// out. The sort keeps its records in memory, so that the table alone
-    /// writes. The test binary runs this test again in a process of its
-    /// own, which ignores SIGXFSZ and sets its own limit with prlimit(1).
-    /// It is skipped where that can't be done, and where a write past the
-    /// limit does not fail.
+    /// An add of a file object of a caller that fails where the table of
+    /// the hard links writes to the scratch file adds nothing and leaves the
+    /// listing as it was: the adds go on, and the manifest is that of the
+    /// adds that went through. Here every write to a file fails for every
+    /// third add, once with one page of the table in memory and once with
+    /// all of them, so that an add fails where the table writes a page out
+    /// for the one it needs and where it writes the first names of its
+    /// groups out. The sort keeps its records in memory, so that the table
+    /// alone writes. The test binary runs this test again in a process of
+    /// its own, which ignores SIGXFSZ and sets its own limit with
+    /// prlimit(1). It is skipped where that can't be done, and where a write
+    /// past the limit does not fail.
     #[test]
     fn adds_that_fail_for_the_table() {
         if env::var_os(FAILING_WRITES).is_some() {

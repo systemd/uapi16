@@ -1130,6 +1130,10 @@ impl OwnFiles {
     /// it is handed out again where another one is needed. A file that
     /// cannot be emptied is kept as it is, and its room with it, until it
     /// is closed. It is never handed out again.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "the table of the hard links was the last user")
+    )]
     pub(crate) fn take_back(&mut self, file: ScratchFile) {
         if file.set_len(0).is_ok() {
             self.given_back.push(file.file);

@@ -3159,10 +3159,10 @@ mod tests {
     }
 
     /// A writer has every scratch file it made open for as long as it is
-    /// there. The table of the hard links keeps its pages in the one file
-    /// it moved them to, which grows as the table does. So the table has two
-    /// scratch files however large it gets, its pages and its names. A
-    /// writer that is dropped closes all of them, and so does finish().
+    /// there. The table of the hard links keeps its pages and its names in
+    /// blocks of the one scratch file of the writer, which grows as the
+    /// table does. So the writer has one scratch file however large the
+    /// table gets. A writer that is dropped closes it, and so does finish().
     #[test]
     fn keeps_its_scratch_files_open() {
         /// Far more hard links than move the table of the hard links to
@@ -3171,8 +3171,9 @@ mod tests {
         /// How many hard links are added before the scratch files are
         /// looked at again.
         const BATCH: u64 = 1000;
-        /// The scratch files of a table on disk: its pages and its names.
-        const FILES: usize = 2;
+        /// The scratch files of a writer whose table is on disk: the one
+        /// that has its pages and its names.
+        const FILES: usize = 1;
         let tmp = TempDir::new("manifest-kept");
         let dir = &tmp.0;
         for finish in [false, true] {
@@ -3184,17 +3185,17 @@ mod tests {
             let new_file = OpenFile::made_in(dir);
             let scratch_files = || open_but(dir, &new_file);
             assert!(scratch_files().is_empty());
-            // Until the table on disk has four times the pages it moved
-            // there with, all of them in one file, the largest one.
+            // Until the scratch file holds four times what it held when it
+            // first held something, and is the same file all along.
             let mut token = 0;
-            let mut pages: Option<(InodeId, u64)> = None;
+            let mut first: Option<(InodeId, u64)> = None;
             let files = loop {
                 let files = scratch_files();
                 assert!(files.len() <= FILES, "{:?}", files);
-                if let Some(largest) = files.iter().max_by_key(|file| file.size) {
-                    let (inode, moved) = *pages.get_or_insert((largest.inode, largest.size));
+                if let Some(largest) = files.iter().max_by_key(|file| file.size).filter(|file| file.size > 0) {
+                    let (inode, held) = *first.get_or_insert((largest.inode, largest.size));
                     assert_eq!(largest.inode, inode, "{:?}", files);
-                    if largest.size >= 4 * moved {
+                    if largest.size >= 4 * held {
                         break files;
                     }
                 }
@@ -3206,7 +3207,7 @@ mod tests {
                     }
                 }
             };
-            // The pages and the names of the table, and no other file.
+            // The scratch file, and no other one.
             assert_eq!(files.len(), FILES, "{:?}", files);
             if finish {
                 writer.finish().unwrap();
@@ -3272,9 +3273,10 @@ mod tests {
     fn gives_its_scratch_files_back() {
         /// More hard links than take the table of the hard links to disk.
         const LINKS: u64 = 20_000;
-        /// The scratch files of the table that hold something then: its
-        /// pages and its names.
-        const FILES: usize = 2;
+        /// The scratch files that hold something then: the one file, with
+        /// the pages and the names of the table, and the runs of the sort
+        /// where there are any.
+        const FILES: usize = 1;
         /// The variable that names the temporary directory.
         const TMPDIR: &str = "TMPDIR";
         /// The size of a sparse file that takes a walk seconds to hash, and
@@ -3335,8 +3337,8 @@ mod tests {
             for object in (1..=LINKS).flat_map(linked) {
                 writer.add_object(&object).unwrap();
             }
-            // One of them has the scratch file of the sort as well. That
-            // takes file objects of more than 32 MiB, and a while.
+            // One of them has runs of the sort in the scratch file as well.
+            // That takes file objects of more than 32 MiB, and a while.
             let runs = created && end == End::WalkFailed;
             if runs {
                 for object in &large_objects() {
@@ -3348,7 +3350,7 @@ mod tests {
             let sizes = || -> Vec<u64> { held.iter().map(size).collect() };
             let before = sizes();
             let with_data = before.iter().filter(|&&size| size > 0).count();
-            assert_eq!(with_data, FILES + usize::from(runs), "{:?}", before);
+            assert_eq!(with_data, FILES, "{:?}", before);
             match end {
                 End::Finished => drop(writer.finish().unwrap()),
                 End::StepFailed => {

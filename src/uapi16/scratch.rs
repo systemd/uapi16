@@ -177,6 +177,10 @@ impl Scratch {
     /// whoever had it is done with. It is emptied, which gives its room
     /// back, and handed out again before a new file is made. A file that is
     /// dropped instead is left as it is, and is closed with the others.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "the table of the hard links was the last user")
+    )]
     pub(crate) fn take_back(&mut self, file: ScratchFile) {
         self.own.take_back(file);
     }
@@ -263,6 +267,28 @@ impl Scratch {
         if blocks.given_back.len() as u64 == blocks.count && blocks.file.set_len(0).is_ok() {
             blocks.given_back.clear();
             blocks.count = 0;
+        }
+    }
+
+    /// Takes back the blocks `given` together. Where they are the last ones
+    /// out, the file is emptied at once, and none of them is punched first:
+    /// xfs and btrfs write out what they punch before they punch it, where
+    /// emptying a file drops what it holds unwritten. Where they are not the
+    /// last ones out, or the file can't be emptied, each goes back as
+    /// [`Scratch::give_block`] takes it back, with the emptying tried again
+    /// at the last one.
+    pub(crate) fn give_blocks(&mut self, given: Vec<Block>) {
+        if let Some(blocks) = &mut self.blocks {
+            debug_assert!(given.iter().all(|block| block.number < blocks.count));
+            let last = blocks.given_back.len() as u64 + given.len() as u64 == blocks.count;
+            if !given.is_empty() && last && blocks.file.set_len(0).is_ok() {
+                blocks.given_back.clear();
+                blocks.count = 0;
+                return;
+            }
+        }
+        for block in given {
+            self.give_block(block);
         }
     }
 
@@ -724,6 +750,58 @@ mod tests {
             return;
         };
         assert!(!blocks_in(Path::new(&dir)));
+    }
+
+    /// Blocks that go back together and are the last ones out empty the
+    /// file, and none of them is punched. Blocks that go back together while
+    /// others are out are punched one after the other, where the file system
+    /// punches holes, and so are the last ones out where the file can't be
+    /// emptied: then each goes back as with give_block(), whose emptying at
+    /// the last one goes through.
+    #[test]
+    fn blocks_given_back_together() {
+        let tmp = TempDir::new("scratch-together");
+        let directory = ScratchFile::open_directory(&tmp.0).unwrap();
+        let mut scratch = Scratch::beside(directory.into()).with_block_size(4096);
+        let faults = Faults::new();
+        // Blocks that hold something.
+        let take = |scratch: &mut Scratch, count: usize| -> Vec<Block> {
+            (0..count)
+                .map(|_| {
+                    let block = scratch.take_block().unwrap();
+                    scratch.write_block(&block, 0, b"data").unwrap();
+                    block
+                })
+                .collect()
+        };
+        let len = |scratch: &Scratch| scratch.blocks_file().unwrap().metadata().unwrap().len();
+        let blocks = take(&mut scratch, 8);
+        scratch.give_blocks(blocks);
+        assert_eq!(faults.calls(Call::Punch), 0);
+        assert_eq!((len(&scratch), scratch.block_count()), (0, 0));
+        // Five of eight, and then the other three.
+        let mut blocks = take(&mut scratch, 8);
+        let rest = blocks.split_off(5);
+        scratch.give_blocks(blocks);
+        let punched = scratch.punches();
+        assert_eq!(faults.calls(Call::Punch), if punched { 5 } else { 1 });
+        assert_eq!(scratch.given_back_blocks().len(), 5);
+        assert!(len(&scratch) > 0);
+        let punches = faults.calls(Call::Punch);
+        scratch.give_blocks(rest);
+        assert_eq!(faults.calls(Call::Punch), punches);
+        assert_eq!((len(&scratch), scratch.block_count()), (0, 0));
+        assert!(scratch.given_back_blocks().is_empty());
+        // The last ones out, but the file can't be emptied.
+        let blocks = take(&mut scratch, 4);
+        let (punches, truncates) = (faults.calls(Call::Punch), faults.calls(Call::Truncate));
+        faults.fail(Call::Truncate, truncates + 1, Errno::IO);
+        scratch.give_blocks(blocks);
+        assert!(faults.failed());
+        assert_eq!(faults.calls(Call::Truncate), truncates + 2);
+        assert_eq!(faults.calls(Call::Punch) - punches, if punched { 4 } else { 0 });
+        assert_eq!((len(&scratch), scratch.block_count()), (0, 0));
+        assert!(scratch.given_back_blocks().is_empty());
     }
 
     /// A number that is as good as random, from the number `seed`.
