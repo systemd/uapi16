@@ -1202,6 +1202,8 @@ impl ScratchFile {
     /// says EOPNOTSUPP then, and a kernel that does not know O_TMPFILE tries
     /// to open the directory for writing and says EISDIR.
     pub(crate) fn create_in(dir: BorrowedFd<'_>, own: &mut OwnFiles) -> io::Result<ScratchFile> {
+        #[cfg(test)]
+        faults::check(faults::Call::Create)?;
         match ScratchFile::create_unnamed(dir, own) {
             Ok(file) => Ok(file),
             Err(Errno::OPNOTSUPP | Errno::ISDIR) => ScratchFile::create_and_unlink(dir, own),
@@ -1241,6 +1243,8 @@ impl ScratchFile {
     /// Makes the file `len` bytes long. What it gains reads as zeroes and
     /// takes no room until it is written.
     pub(crate) fn set_len(&self, len: u64) -> io::Result<()> {
+        #[cfg(test)]
+        faults::check(faults::Call::Truncate)?;
         Ok(retry_on_intr(|| rustix::fs::ftruncate(&self.file, len))?)
     }
 
@@ -1264,6 +1268,8 @@ impl ScratchFile {
     /// Not every file system can punch holes. One that cannot fails with
     /// EOPNOTSUPP and leaves the file as it was.
     pub(crate) fn punch_hole(&self, offset: u64, len: u64) -> io::Result<()> {
+        #[cfg(test)]
+        faults::check(faults::Call::Punch)?;
         Ok(retry_on_intr(|| {
             rustix::fs::fallocate(&self.file, ScratchFile::PUNCH_FLAGS, offset, len)
         })?)
@@ -1273,6 +1279,8 @@ impl ScratchFile {
     /// before the buffer is full fails: nothing that was written is ever
     /// that short.
     pub(crate) fn read_exact_at(&self, mut buffer: &mut [u8], mut offset: u64) -> io::Result<()> {
+        #[cfg(test)]
+        faults::check(faults::Call::Read)?;
         while !buffer.is_empty() {
             match rustix::io::pread(&self.file, &mut *buffer, offset) {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
@@ -1289,7 +1297,15 @@ impl ScratchFile {
     }
 
     /// Writes all of `data` into the file at `offset`.
-    pub(crate) fn write_all_at(&self, mut data: &[u8], mut offset: u64) -> io::Result<()> {
+    pub(crate) fn write_all_at(&self, data: &[u8], offset: u64) -> io::Result<()> {
+        #[cfg(test)]
+        faults::check_write(data, |half| self.write_all_unchecked(half, offset))?;
+        self.write_all_unchecked(data, offset)
+    }
+
+    /// What [`ScratchFile::write_all_at`] does, which the tests can make
+    /// fail.
+    fn write_all_unchecked(&self, mut data: &[u8], mut offset: u64) -> io::Result<()> {
         while !data.is_empty() {
             match rustix::io::pwrite(&self.file, data, offset) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
@@ -1302,6 +1318,123 @@ impl ScratchFile {
             }
         }
         Ok(())
+    }
+}
+
+/// Calls of scratch files that a test makes fail, and how many of them
+/// there were, see [`Faults`](faults::Faults).
+#[cfg(test)]
+pub(crate) mod faults {
+    use std::cell::Cell;
+    use std::io;
+
+    use rustix::io::Errno;
+
+    /// A call of a scratch file that a test can make fail.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Call {
+        /// [`ScratchFile::create_in`](super::ScratchFile::create_in), which
+        /// makes a file.
+        Create,
+        /// [`ScratchFile::read_exact_at`](super::ScratchFile::read_exact_at).
+        Read,
+        /// [`ScratchFile::write_all_at`](super::ScratchFile::write_all_at).
+        Write,
+        /// [`ScratchFile::punch_hole`](super::ScratchFile::punch_hole).
+        Punch,
+        /// [`ScratchFile::set_len`](super::ScratchFile::set_len), which
+        /// empties a file as well.
+        Truncate,
+    }
+
+    impl Call {
+        /// Every kind of call, in the order of their counts.
+        pub(crate) const ALL: [Call; 5] = [Call::Create, Call::Read, Call::Write, Call::Punch, Call::Truncate];
+    }
+
+    thread_local! {
+        /// How many calls of each kind the scratch files of this thread made,
+        /// in the order of [`Call::ALL`].
+        static CALLS: Cell<[u64; 5]> = const { Cell::new([0; 5]) };
+        /// The call that fails: its kind, how many calls of that kind it
+        /// makes, and its error.
+        static FAILING: Cell<Option<(Call, u64, Errno)>> = const { Cell::new(None) };
+        /// Whether that call failed.
+        static FAILED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// The failures a test puts into the calls of the scratch files of its
+    /// thread, and how many calls of each kind they made. Nothing fails
+    /// before [`Faults::fail`], and the counts begin with this. Both end
+    /// with it, also where the test panics, so the next test on the thread
+    /// finds nothing of them.
+    #[derive(Debug)]
+    pub(crate) struct Faults(());
+
+    impl Faults {
+        /// Begins counting the calls of the scratch files of this thread.
+        pub(crate) fn new() -> Faults {
+            reset();
+            Faults(())
+        }
+
+        /// Makes the call of the kind `call` fail with `errno` that is the
+        /// `nth` of its kind since this began counting, and no other one.
+        /// A write that fails writes the first half of its bytes first, as
+        /// a write that runs out of room half way does.
+        pub(crate) fn fail(&self, call: Call, nth: u64, errno: Errno) {
+            FAILING.set(Some((call, nth, errno)));
+            FAILED.set(false);
+        }
+
+        /// How many calls of the kind `call` were made since this began
+        /// counting, the one that failed among them.
+        pub(crate) fn calls(&self, call: Call) -> u64 {
+            CALLS.get()[call as usize]
+        }
+
+        /// Whether the call that [`Faults::fail`] asked for failed.
+        pub(crate) fn failed(&self) -> bool {
+            FAILED.get()
+        }
+    }
+
+    impl Drop for Faults {
+        fn drop(&mut self) {
+            reset();
+        }
+    }
+
+    /// Counts from 0 again, with nothing that fails.
+    fn reset() {
+        CALLS.set([0; 5]);
+        FAILING.set(None);
+        FAILED.set(false);
+    }
+
+    /// Counts a call of the kind `call`, and fails it where it is the one
+    /// that fails.
+    pub(super) fn check(call: Call) -> io::Result<()> {
+        let mut calls = CALLS.get();
+        calls[call as usize] += 1;
+        CALLS.set(calls);
+        match FAILING.get() {
+            Some((failing, nth, errno)) if failing == call && nth == calls[call as usize] => {
+                FAILED.set(true);
+                Err(io::Error::from_raw_os_error(errno.raw_os_error()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Counts a write of `data`, and fails it where it is the one that
+    /// fails, once `write` wrote the first half of `data`.
+    pub(super) fn check_write(data: &[u8], write: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<()> {
+        let Err(e) = check(Call::Write) else {
+            return Ok(());
+        };
+        write(&data[..data.len() / 2])?;
+        Err(e)
     }
 }
 
@@ -4159,6 +4292,98 @@ mod tests {
         file.read_exact_at(&mut read, 0).unwrap();
         assert!(read == data);
         assert_eq!(room_of(&file), before);
+    }
+
+    /// A test can make any one call of the scratch files of its thread fail
+    /// with the error it picks, and count the calls of each kind: here the
+    /// second of three of each kind, with each of the errors the tests of
+    /// the builder use. Only that call fails. A write that fails wrote the
+    /// first half of its bytes, a read that fails read nothing, and a file
+    /// that fails to be made is no file of the manifest's own. Nothing of
+    /// it is left once the test is done with it, and the calls of another
+    /// thread neither count nor fail.
+    #[test]
+    fn failed_calls_of_scratch_files() {
+        use super::faults::{Call, Faults};
+        let tmp = TempDir::new("sys-scratch-faults");
+        let directory = ScratchFile::open_directory(&tmp.0).unwrap();
+        let mut own = OwnFiles::default();
+        let file = ScratchFile::create_in(directory.as_fd(), &mut own).unwrap();
+        file.set_len(4096).unwrap();
+        let punches = file.punch_hole(0, 4096).is_ok();
+        if !punches {
+            eprintln!("skipping the punches that go through: the temporary directory cannot punch holes");
+        }
+        let errnos = [Errno::IO, Errno::NOSPC, Errno::FBIG];
+        for call in Call::ALL {
+            for errno in errnos {
+                let faults = Faults::new();
+                faults.fail(call, 2, errno);
+                for nth in 1..=3 {
+                    let data = [b'0' + nth as u8; 8];
+                    let mut read = [0xff; 8];
+                    let done = match call {
+                        Call::Create => ScratchFile::create_in(directory.as_fd(), &mut own).map(drop),
+                        Call::Read => file.read_exact_at(&mut read, 0),
+                        Call::Write => file.write_all_at(&data, 0),
+                        Call::Punch => file.punch_hole(0, 4096),
+                        Call::Truncate => file.set_len(4096),
+                    };
+                    match done {
+                        Err(e) if nth == 2 => {
+                            assert_eq!(e.raw_os_error(), Some(errno.raw_os_error()), "{:?}", call);
+                            assert!(faults.failed());
+                            if call == Call::Read {
+                                assert_eq!(read, [0xff; 8]);
+                            }
+                        }
+                        Err(e) if call == Call::Punch && !punches => {
+                            assert_eq!(e.raw_os_error(), Some(libc::EOPNOTSUPP));
+                        }
+                        done => {
+                            assert!(done.is_ok() && nth != 2, "{:?} {} {:?}", call, nth, done);
+                            assert_eq!(faults.failed(), nth > 2);
+                        }
+                    }
+                    if call == Call::Write {
+                        let mut written = [0; 8];
+                        file.read_exact_at(&mut written, 0).unwrap();
+                        let expected = match nth {
+                            2 => *b"22221111",
+                            _ => data,
+                        };
+                        assert_eq!(written, expected);
+                    }
+                }
+                for other in Call::ALL {
+                    let reads = u64::from(call == Call::Write) * 3;
+                    let expected = if other == call {
+                        3
+                    } else if other == Call::Read {
+                        reads
+                    } else {
+                        0
+                    };
+                    assert_eq!(faults.calls(other), expected, "{:?} {:?}", call, other);
+                }
+            }
+        }
+        // Three files were made for each error, two of which are the
+        // manifest's own, and the one that failed is none.
+        let made = OpenFile::made_in(&tmp.0);
+        assert!(made.iter().all(|file| own.contains(&file.status).unwrap()));
+        let errors = errnos.len();
+        assert_eq!(made.len(), 1 + 2 * errors, "{:?}", made);
+        // Nothing fails and nothing counts once a test is done with it, and
+        // the calls of another thread are none of its business.
+        let faults = Faults::new();
+        faults.fail(Call::Write, 1, Errno::IO);
+        thread::scope(|scope| {
+            scope.spawn(|| file.write_all_at(b"x", 0).unwrap());
+        });
+        assert_eq!((faults.calls(Call::Write), faults.failed()), (0, false));
+        drop(faults);
+        file.write_all_at(b"x", 0).unwrap();
     }
 
     /// The data of a file of procfs goes on after its size, which is 0,
