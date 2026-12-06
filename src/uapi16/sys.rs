@@ -547,7 +547,7 @@ impl FsKind {
     const ANONYMOUS: [u32; 2] = [0x9fa0, 0x8584_58f6];
 
     /// The kind of the file system of the type `f_type`.
-    fn of_type(f_type: FsWord) -> FsKind {
+    fn from_f_type(f_type: FsWord) -> FsKind {
         match fs_magic(f_type) {
             FsKind::MSDOS_SUPER_MAGIC => FsKind::Fat,
             FsKind::EXFAT_SUPER_MAGIC => FsKind::ExFat,
@@ -658,7 +658,7 @@ impl Readable {
     /// What statfs(2) says the file system the file is in is.
     pub(crate) fn fs_kind(&self) -> io::Result<FsKind> {
         let file_system = retry_on_intr(|| rustix::fs::fstatfs(&self.0))?;
-        Ok(FsKind::of_type(file_system.f_type))
+        Ok(FsKind::from_f_type(file_system.f_type))
     }
 
     /// The entries of the directory this is, which lists them from the
@@ -2024,7 +2024,7 @@ mod tests {
             (0xef53, FsKind::Other),
             (0x0102_1994, FsKind::Other),
         ] {
-            assert_eq!(FsKind::of_type(f_type), kind, "{:#x}", f_type);
+            assert_eq!(FsKind::from_f_type(f_type), kind, "{:#x}", f_type);
         }
     }
 

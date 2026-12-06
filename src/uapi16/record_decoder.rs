@@ -1269,7 +1269,7 @@ impl<'a, T> From<Value<'a, T>> for StringMember<'a> {
 impl MediaType {
     /// What the `mediaType` `value` says the record is. None is a media
     /// type that is not a string.
-    fn of<T>(value: Value<'_, T>) -> Option<MediaType> {
+    fn from_value<T>(value: Value<'_, T>) -> Option<MediaType> {
         let Value::String(media_type) = value else {
             return None;
         };
@@ -1798,7 +1798,7 @@ impl<'a> Part<'a> for FileObjectRecord {
                 }
                 _ => match members.value(decoder.seed(Scalar))? {
                     Value::Null => {}
-                    value if field == Field::MediaType => media_type = MediaType::of(value),
+                    value if field == Field::MediaType => media_type = MediaType::from_value(value),
                     value => decoder.file_field(field, value, &mut draft),
                 },
             }

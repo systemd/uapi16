@@ -517,7 +517,7 @@ impl Listing {
         })?;
         if let Some(key) = &key {
             // The hash is in the object where the manifest records it.
-            let likeness = Likeness::walked(Seen::of(status), data.or(object.sha256()), object);
+            let likeness = Likeness::walked(Seen::from_status(status), data.or(object.sha256()), object);
             let noted = self.links.note(&mut self.scratch, key, name, &likeness)?;
             noted.check(name)?;
         }
