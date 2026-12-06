@@ -2338,7 +2338,7 @@ static void test_graceful_xattr_names(void) {
         }
         check_eq(set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_USER_XATTR)), 0);
         r = write_manifest(o, fd, tree, UAPI16_ADD_NONE, NULL, &e);
-        check_error(r, e, UAPI16_ERROR_UNSUPPORTED, EOPNOTSUPP, "odd", CHECK_FEATURE);
+        check_error(r, e, UAPI16_ERROR_FEATURE_UNAVAILABLE, EOPNOTSUPP, "odd", CHECK_FEATURE);
         check_eq(uapi16_error_feature(e), UAPI16_FEATURE_USER_XATTR);
         e = uapi16_error_free(e);
         check_eq(write_manifest(o, fd, tree, UAPI16_ADD_GRACEFUL, &report, &e), 0);
@@ -2642,17 +2642,17 @@ static void test_errors(void) {
         check(!report);
         w = uapi16_manifest_writer_free(w);
 
-        /* UAPI16_ERROR_UNSUPPORTED: a feature that can't be read here, such
-         * as a DOS attribute of a file system that is not FAT. */
+        /* UAPI16_ERROR_FEATURE_UNAVAILABLE: a feature that can't be read here,
+         * such as a DOS attribute of a file system that is not FAT. */
         r = set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_FLAG_HIDDEN));
         check_eq(r, 0);
         r = write_manifest(o, fd, tree, UAPI16_ADD_NONE, &report, &e);
         if (r == 0) {
-                fprintf(stderr, "skipping UAPI16_ERROR_UNSUPPORTED: the temporary directory is on FAT\n");
+                fprintf(stderr, "skipping UAPI16_ERROR_FEATURE_UNAVAILABLE: the temporary directory is on FAT\n");
                 report = uapi16_manifest_report_free(report);
                 empty(fd);
         } else {
-                check_error(r, e, UAPI16_ERROR_UNSUPPORTED, EOPNOTSUPP, "", CHECK_FEATURE);
+                check_error(r, e, UAPI16_ERROR_FEATURE_UNAVAILABLE, EOPNOTSUPP, "", CHECK_FEATURE);
                 check_eq(uapi16_error_feature(e), UAPI16_FEATURE_FLAG_HIDDEN);
                 check_eq(size_of(fd), 0);
                 e = uapi16_error_free(e);
@@ -14974,7 +14974,7 @@ static void test_numbers(void) {
         check_eq(UAPI16_ERROR_HARDLINK_MISMATCH, 5);
         check_eq(UAPI16_ERROR_UNWRITABLE_NAME, 6);
         check_eq(UAPI16_ERROR_NOT_DIRECTORY, 7);
-        check_eq(UAPI16_ERROR_UNSUPPORTED, 8);
+        check_eq(UAPI16_ERROR_FEATURE_UNAVAILABLE, 8);
         check_eq(UAPI16_ERROR_INVALID_ARGUMENT, 9);
         check_eq(UAPI16_ERROR_LOOP, 10);
         check_eq(UAPI16_ERROR_MISSING_PARENT, 11);

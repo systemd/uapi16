@@ -266,12 +266,12 @@ enum uapi16_add_flag_t {
     UAPI16_ADD_GRACEFUL = 1 << 1,
     /// Record only the features the file systems of the walk provide.
     /// Without the flag a feature that was asked for and that a file system
-    /// can't provide fails the walk with UAPI16_ERROR_UNSUPPORTED. With it
-    /// the feature is dropped from the whole manifest, since a manifest
-    /// records a feature for all of its files: it is not declared, and no
-    /// file object has its fields, not even those collected before it was
-    /// dropped, the root's among them. One file system that can't provide it
-    /// drops it, also below a mount point the walk crosses. A file system
+    /// can't provide fails the walk with UAPI16_ERROR_FEATURE_UNAVAILABLE.
+    /// With it the feature is dropped from the whole manifest, since a
+    /// manifest records a feature for all of its files: it is not declared,
+    /// and no file object has its fields, not even those collected before it
+    /// was dropped, the root's among them. One file system that can't provide
+    /// it drops it, also below a mount point the walk crosses. A file system
     /// can't provide the inode flags where it has none, which drops every
     /// inode flag that was asked for, the DOS attributes where it has none,
     /// which drops every one of hidden, system and archive that was asked
@@ -327,7 +327,7 @@ enum uapi16_error_kind_t {
     /// ENOTDIR.
     UAPI16_ERROR_NOT_DIRECTORY = 7,
     /// A feature that was asked for can't be read here. EOPNOTSUPP.
-    UAPI16_ERROR_UNSUPPORTED = 8,
+    UAPI16_ERROR_FEATURE_UNAVAILABLE = 8,
     /// The call is not a valid one. EINVAL for a NULL object or string, no
     /// place for an object other than a report and a name that is none.
     /// EBADF for a negative descriptor. EOPNOTSUPP for a flag that this
@@ -3491,7 +3491,9 @@ impl uapi16_error {
                     (uapi16_error_kind_t::UAPI16_ERROR_UNWRITABLE_NAME, errno)
                 }
                 TreeProblem::NotDirectory => (uapi16_error_kind_t::UAPI16_ERROR_NOT_DIRECTORY, libc::ENOTDIR),
-                TreeProblem::FeatureUnavailable => (uapi16_error_kind_t::UAPI16_ERROR_UNSUPPORTED, libc::EOPNOTSUPP),
+                TreeProblem::FeatureUnavailable => {
+                    (uapi16_error_kind_t::UAPI16_ERROR_FEATURE_UNAVAILABLE, libc::EOPNOTSUPP)
+                }
                 TreeProblem::FeatureNotForTrees => (uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, libc::EINVAL),
                 TreeProblem::Loop => (uapi16_error_kind_t::UAPI16_ERROR_LOOP, libc::ELOOP),
                 TreeProblem::MissingParent => (uapi16_error_kind_t::UAPI16_ERROR_MISSING_PARENT, libc::ENOENT),
@@ -8846,8 +8848,8 @@ unsafe extern "C" fn uapi16_error_hardlink_path(error: *const uapi16_error) -> *
     path.map_or(ptr::null(), CStr::as_ptr)
 }
 
-/// The feature the error is about: for UAPI16_ERROR_UNSUPPORTED the one
-/// that can't be read, and for a feature of partitions that feature.
+/// The feature the error is about: for UAPI16_ERROR_FEATURE_UNAVAILABLE the
+/// one that can't be read, and for a feature of partitions that feature.
 /// UAPI16_FEATURE_NONE if the error is about no feature.
 #[no_mangle]
 unsafe extern "C" fn uapi16_error_feature(error: *const uapi16_error) -> FeatureNumber {
@@ -9298,7 +9300,7 @@ mod tests {
             (UAPI16_ERROR_HARDLINK_MISMATCH, 5),
             (UAPI16_ERROR_UNWRITABLE_NAME, 6),
             (UAPI16_ERROR_NOT_DIRECTORY, 7),
-            (UAPI16_ERROR_UNSUPPORTED, 8),
+            (UAPI16_ERROR_FEATURE_UNAVAILABLE, 8),
             (UAPI16_ERROR_INVALID_ARGUMENT, 9),
             (UAPI16_ERROR_LOOP, 10),
             (UAPI16_ERROR_MISSING_PARENT, 11),
@@ -9440,7 +9442,7 @@ mod tests {
             ),
             (
                 ErrorKind::Tree(TreeProblem::FeatureUnavailable),
-                UAPI16_ERROR_UNSUPPORTED,
+                UAPI16_ERROR_FEATURE_UNAVAILABLE,
                 libc::EOPNOTSUPP,
             ),
             (
@@ -11244,7 +11246,7 @@ mod tests {
         match hidden.write_manifest(descriptor(&into), descriptor(&top), 0) {
             Ok(_) => eprintln!("skipping the features dropped: the temporary directory is on FAT"),
             Err(e) => {
-                assert_eq!(e.kind, uapi16_error_kind_t::UAPI16_ERROR_UNSUPPORTED);
+                assert_eq!(e.kind, uapi16_error_kind_t::UAPI16_ERROR_FEATURE_UNAVAILABLE);
                 let available = uapi16_add_flag_t::UAPI16_ADD_AVAILABLE_FEATURES as u64;
                 let made = hidden
                     .write_manifest(descriptor(&into), descriptor(&top), available)
