@@ -743,7 +743,7 @@ static void check_error(int r, const uapi16_error *e, uapi16_error_kind_t kind, 
         if (!(other & CHECK_RECORD)) {
                 uint64_t record = 77;
 
-                check_eq(uapi16_error_record(e, &record), -ENODATA);
+                check_eq(uapi16_error_record_number(e, &record), -ENODATA);
                 check_eq(record, 77);
         }
         if (!(other & CHECK_PROBLEM))
@@ -755,7 +755,7 @@ static void check_error(int r, const uapi16_error *e, uapi16_error_kind_t kind, 
 static void check_record(const uapi16_error *e, uint64_t record) {
         uint64_t got = UINT64_MAX;
 
-        check_eq(uapi16_error_record(e, &got), 0);
+        check_eq(uapi16_error_record_number(e, &got), 0);
         check_eq(got, record);
 }
 
@@ -1539,7 +1539,7 @@ static void test_misuse(void) {
         check(!uapi16_error_raw_name(NULL, NULL));
         check_eq(uapi16_error_name_problem(NULL), 0);
         check(!uapi16_error_field(NULL));
-        check_eq(uapi16_error_record(NULL, &record), -EINVAL);
+        check_eq(uapi16_error_record_number(NULL, &record), -EINVAL);
         check_eq(record, 77);
         check(!uapi16_error_problem(NULL));
         check(!uapi16_error_free(NULL));
@@ -1984,7 +1984,7 @@ static void test_error_messages(void) {
         check_eq(uapi16_writer_write_file(w, x, &e), -EBADMSG);
         check_str(uapi16_error_message(e),
                   "manifest object 1 (x): 'fsLabel' is only permitted on the root file object");
-        check_eq(uapi16_error_record(e, &record), 0);
+        check_eq(uapi16_error_record_number(e, &record), 0);
         check_eq(record, 1);
         check_str(uapi16_error_path(e), "x");
         check_str(uapi16_error_field(e), "fsLabel");
@@ -1992,14 +1992,14 @@ static void test_error_messages(void) {
         check_eq(uapi16_manifest_writer_open(o, out, &listing, &e), 0);
         check_eq(uapi16_manifest_writer_add_object(listing, x, &e), -EBADMSG);
         check_str(uapi16_error_message(e), "file object (x): 'fsLabel' is only permitted on the root file object");
-        check_eq(uapi16_error_record(e, &record), -ENODATA);
+        check_eq(uapi16_error_record_number(e, &record), -ENODATA);
         e = uapi16_error_free(e);
         /* A field that only another object has, on the root. */
         w = uapi16_writer_free(w);
         check_eq(uapi16_file_object_set_size(root, 5), 0);
         check_eq(uapi16_writer_begin(out, root, NULL, NULL, &w, &e), -EBADMSG);
         check_str(uapi16_error_message(e), "manifest object 0 (root): 'size' is not permitted on the root file object");
-        check_eq(uapi16_error_record(e, &record), 0);
+        check_eq(uapi16_error_record_number(e, &record), 0);
         check_eq(record, 0);
         check_str(uapi16_error_path(e), "");
 }
@@ -3964,7 +3964,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_sha256_context_update(p->sha, NULL, 1), -EINVAL);
         check_eq(uapi16_sha256_context_finish(p->sha, NULL), -EINVAL);
         check_eq(uapi16_sha256_context_update_zeros(NULL, 1), -EINVAL);
-        check_eq(uapi16_error_record(p->error, NULL), -EINVAL);
+        check_eq(uapi16_error_record_number(p->error, NULL), -EINVAL);
 
         /* So does one whose `reterr` points to something, here to the
          * error of the parent, which stays where it is. */
@@ -4257,7 +4257,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_error_kind(p->error), UAPI16_ERROR_INVALID_ARGUMENT);
         check_eq(uapi16_error_errno(p->error), EINVAL);
         check_eq(uapi16_error_name_problem(p->error), UAPI16_NAME_PROBLEM_EMPTY_COMPONENT);
-        check_eq(uapi16_error_record(p->error, &number), -ENODATA);
+        check_eq(uapi16_error_record_number(p->error, &number), -ENODATA);
         check_str(uapi16_error_message(p->error), "not the name of a file object: name has an empty component");
 
         /* What the child makes itself is its own, and works. */
@@ -6251,7 +6251,7 @@ static void *read_shared(void *argument) {
                 check_str(uapi16_error_path(shared->error), "refused");
                 check_str(uapi16_error_field(shared->error), "fsLabel");
                 check_str(uapi16_error_problem(shared->error), "fieldNotPermitted");
-                check_eq(uapi16_error_record(shared->error, &record), -ENODATA);
+                check_eq(uapi16_error_record_number(shared->error, &record), -ENODATA);
         }
         return NULL;
 }
@@ -9479,7 +9479,7 @@ static void test_refused_objects(void) {
         /* A mode, which the manifest does not record. */
         check_eq(uapi16_file_object_set_mode(refused, 0644), 0);
         r = uapi16_manifest_writer_add_object(w, refused, &e);
-        check_eq(uapi16_error_record(e, &record), -ENODATA);
+        check_eq(uapi16_error_record_number(e, &record), -ENODATA);
         check_refused(r, &e, "unlistedFeature", "refused", "mode");
 
         /* A symbolic link without its target, which the manifest
@@ -11279,7 +11279,7 @@ static int fill_writer(uapi16_writer *w, size_t size, int full, int look, off_t 
                 /* The error names the record that was not written, the
                  * root being record 0. */
                 check_error(r, e, UAPI16_ERROR_IO, full, NULL, CHECK_RECORD);
-                check_eq(uapi16_error_record(e, &record), 0);
+                check_eq(uapi16_error_record_number(e, &record), 0);
                 check_eq(record, (uint64_t) i + 1);
                 e = uapi16_error_free(e);
                 *written = bytes_in(look);
@@ -11829,9 +11829,9 @@ static void test_kept_objects(void) {
 }
 
 /*
- * uapi16_error_record() stores the number of the record of a manifest that
- * an error is about, counting from 0, which is the record of the root. For
- * a reader that is the record that failed, and for a writer of records the
+ * uapi16_error_record_number() stores the number of the record of a manifest
+ * that an error is about, counting from 0, which is the record of the root.
+ * For a reader that is the record that failed, and for a writer of records the
  * number the record it refused would have had. An error about no record
  * has none, as no error of a manifest writer has, and the call fails with
  * -ENODATA. It needs an error and a place, and stores nothing where it
@@ -11865,14 +11865,14 @@ static void test_error_records(void) {
         check_eq(read_first(none, &e), -EBADMSG);
         none = uapi16_reader_free(none);
         check(e);
-        check_eq(uapi16_error_record(e, &record), 0);
+        check_eq(uapi16_error_record_number(e, &record), 0);
         check_eq(record, 0);
         e = uapi16_error_free(e);
         check_eq(uapi16_reader_open(sized_root, NULL, NULL, &none, &e), 0);
         check_eq(read_first(none, &e), -EBADMSG);
         none = uapi16_reader_free(none);
         record = 77;
-        check_eq(uapi16_error_record(e, &record), 0);
+        check_eq(uapi16_error_record_number(e, &record), 0);
         check_eq(record, 0);
         check_str(uapi16_error_field(e), "size");
         e = uapi16_error_free(e);
@@ -11886,9 +11886,9 @@ static void test_error_records(void) {
         check_eq(uapi16_reader_next(reader, &file, &e), -EBADMSG);
         check_str(uapi16_error_problem(e), "outOfOrder");
         record = 77;
-        check_eq(uapi16_error_record(e, &record), 0);
+        check_eq(uapi16_error_record_number(e, &record), 0);
         check_eq(record, 3);
-        check_eq(uapi16_error_record(e, NULL), -EINVAL);
+        check_eq(uapi16_error_record_number(e, NULL), -EINVAL);
         e = uapi16_error_free(e);
         reader = uapi16_reader_free(reader);
 
@@ -11900,13 +11900,13 @@ static void test_error_records(void) {
         check_eq(uapi16_reader_next(reader, &file, &e), -EBADMSG);
         check_str(uapi16_error_problem(e), "noTrailer");
         record = 77;
-        check_eq(uapi16_error_record(e, &record), -ENODATA);
+        check_eq(uapi16_error_record_number(e, &record), -ENODATA);
         check_eq(record, 77);
-        check_eq(uapi16_error_record(e, NULL), -EINVAL);
+        check_eq(uapi16_error_record_number(e, NULL), -EINVAL);
         e = uapi16_error_free(e);
         check_eq(uapi16_file_object_new("a//b", &no_object, &e), -EINVAL);
         check(e && !no_object);
-        check_eq(uapi16_error_record(e, &record), -ENODATA);
+        check_eq(uapi16_error_record_number(e, &record), -ENODATA);
         check_eq(record, 77);
         e = uapi16_error_free(e);
 
@@ -11959,12 +11959,12 @@ static void test_error_records(void) {
         check_eq(set_features(o, FEATURES(DEFAULT_FEATURES)), 0);
         check_eq(uapi16_manifest_writer_open(o, listed, &w, &e), 0);
         r = uapi16_manifest_writer_add_object(w, given, &e);
-        check_eq(uapi16_error_record(e, &record), -ENODATA);
+        check_eq(uapi16_error_record_number(e, &record), -ENODATA);
         check_refused(r, &e, "fieldNotPermitted", "c", "fsLabel");
         check_eq(retain_features(root, features_none()), 0);
         check_eq(uapi16_file_object_set_size(root, 1), 0);
         r = uapi16_manifest_writer_add_object(w, root, &e);
-        check_eq(uapi16_error_record(e, &record), -ENODATA);
+        check_eq(uapi16_error_record_number(e, &record), -ENODATA);
         check_refused(r, &e, "fieldNotPermitted", "", "size");
         check_eq(retain_features(given, features_none()), 0);
         check_eq(uapi16_file_object_set_size(given, 1), 0);
@@ -11977,8 +11977,8 @@ static void test_error_records(void) {
         check_eq(record, 77);
 
         /* No error is none to ask. */
-        check_eq(uapi16_error_record(NULL, &record), -EINVAL);
-        check_eq(uapi16_error_record(NULL, NULL), -EINVAL);
+        check_eq(uapi16_error_record_number(NULL, &record), -EINVAL);
+        check_eq(uapi16_error_record_number(NULL, NULL), -EINVAL);
         check_eq(record, 77);
 }
 
@@ -14040,7 +14040,7 @@ static void test_second_signer(void) {
         {
                 int r = uapi16_writer_write_file(w, b, &e);
 
-                check_eq(uapi16_error_record(e, &record), -ENODATA);
+                check_eq(uapi16_error_record_number(e, &record), -ENODATA);
                 check_eq(record, 77);
                 check_refused(r, &e, "fileAfterSignature", "b", NULL);
         }
@@ -14161,7 +14161,7 @@ static void test_signing_writer(void) {
         check_eq(r, -E2BIG);
         check_eq(uapi16_error_kind(e), UAPI16_ERROR_TOO_LARGE);
         check_str(uapi16_error_problem(e), "recordTooLarge");
-        check_eq(uapi16_error_record(e, &record), 0);
+        check_eq(uapi16_error_record_number(e, &record), 0);
         e = uapi16_error_free(e);
         check_eq(uapi16_manifest_writer_finish(w, &finished, &e), 0);
         check_same_report(finished, expected);

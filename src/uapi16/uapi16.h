@@ -679,8 +679,8 @@ enum uapi16_error_kind_t
         /**
          * A manifest is malformed, or a file object is not one a manifest can
          * hold. uapi16_error_problem() names the rule that is broken,
-         * uapi16_error_field() the field and uapi16_error_record() the record.
-         * EBADMSG.
+         * uapi16_error_field() the field and uapi16_error_record_number() the
+         * record. EBADMSG.
          */
         UAPI16_ERROR_MANIFEST = 14,
         /**
@@ -3706,13 +3706,15 @@ uapi16_name_problem_t uapi16_error_name_problem(const uapi16_error *error);
 const char *uapi16_error_field(const uapi16_error *error);
 
 /**
- * Stores in `ret_record` the number of the record the error is about,
+ * Stores in `ret_record_number` the number of the record the error is about,
  * counting from 0, which is the record of the root. For a reader that is the
  * record that failed, and for a writer of records the number the record it
  * refused would have had. -ENODATA if the error is about no record, as no
  * error of a manifest writer is.
  */
-UAPI16_NODISCARD int uapi16_error_record(const uapi16_error *error, uint64_t *ret_record);
+UAPI16_NODISCARD
+int uapi16_error_record_number(const uapi16_error *error,
+                               uint64_t *ret_record_number);
 
 /**
  * For UAPI16_ERROR_MANIFEST and UAPI16_ERROR_TOO_LARGE, the rule of the
