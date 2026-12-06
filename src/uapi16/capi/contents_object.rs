@@ -12,8 +12,10 @@ struct ContentsTexts {
     encoding: OnceBox<Option<CString>>,
     /// The names and the values of the header fields, in their order. A
     /// value is overwritten with zeroes when it goes, as the one of the
-    /// contents object is.
-    http_headers: OnceBox<Box<[(CString, WipedCString)]>>,
+    /// contents object is. An add puts those of a new field after them, or
+    /// those of the field it gives a value in their place, and the others
+    /// stay where they are.
+    http_headers: OnceBox<Vec<(CString, WipedCString)>>,
 }
 
 /// A contents object: one place the data of a file object can be taken
@@ -167,8 +169,17 @@ impl uapi16_contents_object {
         let name = text_in(name)?;
         let value = value.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
         let contents = self.contents_mut()?;
-        contents.add_http_header(name, value.to_owned());
-        self.texts.http_headers.reset();
+        let field = contents.add_http_header_numbered(name, value.to_owned());
+        // The strings of the other fields that were handed out stay where
+        // they are.
+        if let Some(headers) = self.texts.http_headers.get_mut() {
+            let (name, value) = &self.contents.http_headers[field];
+            let texts = Texts::header_field((name, value));
+            match headers.get_mut(field) {
+                Some(had) => *had = texts,
+                None => headers.push(texts),
+            }
+        }
         Ok(())
     }
 
@@ -178,7 +189,8 @@ impl uapi16_contents_object {
     }
 
     /// What uapi16_contents_object_http_header() stores: header field number
-    /// `index`. The header fields are copied once for all of them.
+    /// `index`. The header fields are copied once for all of them, and an
+    /// add copies the field it adds alone.
     pub(super) fn http_header(&self, index: usize) -> Result<uapi16_http_header_t, uapi16_error> {
         // What a call is given comes first, then the process, and the
         // strings are made after both.
@@ -186,13 +198,7 @@ impl uapi16_contents_object {
             return Err(uapi16_error::misuse());
         }
         self.process.check()?;
-        let listed = || {
-            let text = |text: &str| CString::new(text).unwrap_or_default();
-            let headers = self.contents.http_headers();
-            headers
-                .map(|(name, value)| (text(name), WipedCString::new(value)))
-                .collect()
-        };
+        let listed = || self.contents.http_headers().map(Texts::header_field).collect();
         let headers = self.texts.http_headers.get_or_init(listed);
         let (name, value) = headers.get(index).ok_or_else(uapi16_error::misuse)?;
         Ok(uapi16_http_header_t {

@@ -3773,8 +3773,9 @@ fn no_order() {
 /// whoever asks after that gets the same one. A thread that asks while
 /// another one is still making its value does not wait for it: it makes
 /// one itself, and the thread whose value comes second drops it and
-/// takes the first. A cell that is reset has its value made anew, and
-/// one that is dropped drops its value.
+/// takes the first. A value that was made can be changed in place. A
+/// cell that is reset has its value made anew, and one that is dropped
+/// drops its value.
 #[test]
 fn once_boxes() {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -3797,11 +3798,16 @@ fn once_boxes() {
     }
 
     let mut cell = OnceBox::new();
+    assert!(cell.get_mut().is_none());
     assert_eq!(cell.get_or_init(|| Counted::new(1)).0, 1);
     assert_eq!(cell.get_or_init(|| Counted::new(2)).0, 1);
     assert_eq!(LIVE.load(SeqCst), 1);
+    cell.get_mut().unwrap().0 = 7;
+    assert_eq!(cell.get_or_init(|| Counted::new(2)).0, 7);
+    assert_eq!(LIVE.load(SeqCst), 1);
     cell.reset();
     assert_eq!(LIVE.load(SeqCst), 0);
+    assert!(cell.get_mut().is_none());
     cell.reset();
     assert_eq!(cell.get_or_init(|| Counted::new(3)).0, 3);
     assert_eq!(LIVE.load(SeqCst), 1);
@@ -5877,5 +5883,138 @@ fn own_strings() {
         assert_eq!(uapi16_signature_object_data(s, &mut data, &mut size), 0);
         assert_eq!(slice::from_raw_parts(data.cast::<u8>(), size), b"ata");
         assert!(uapi16_signature_object_free(s).is_null());
+    }
+}
+
+/// An add keeps the strings of a list that were handed out where they
+/// are, and the getters hand out those of what it added with them: the
+/// name of a new extended attribute goes where it is in the order of
+/// the names, a header field that an add gives a value has new strings,
+/// and the first contents object takes the place of the source of the
+/// object's own name. Miri holds the strings that stay to that.
+#[test]
+fn lists_after_adds() {
+    let mut xattr = uapi16_xattr_t {
+        name: ptr::null(),
+        value: ptr::null(),
+        size: 0,
+    };
+    let none = uapi16_http_header_t {
+        name: ptr::null(),
+        value: ptr::null(),
+    };
+    let mut header = none;
+    let kinds = Accept::FILE.bits() | Accept::URL.bits();
+    // SAFETY: every object is made once, used as the functions say, and
+    // freed once. A string that was handed out is read only while the
+    // object has it.
+    unsafe {
+        let mut o: *mut uapi16_file_object = ptr::null_mut();
+        assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut o, ptr::null_mut()), 0);
+        // The names in their order, each with the string handed out for
+        // it.
+        let mut names: BTreeMap<&CStr, *const c_char> = BTreeMap::new();
+        for (name, value) in [(c"m", b"1"), (c"c", b"2"), (c"x", b"3"), (c"m", b"4"), (c"a", b"5")] {
+            assert_eq!(
+                uapi16_file_object_add_user_xattr(o, name.as_ptr(), value.as_ptr().cast(), 1),
+                0
+            );
+            names.entry(name).or_insert(ptr::null());
+            for (index, (&name, handed_out)) in names.iter_mut().enumerate() {
+                assert_eq!(uapi16_file_object_user_xattr(o, index, &mut xattr), 0);
+                assert_eq!(CStr::from_ptr(xattr.name), name);
+                if !handed_out.is_null() {
+                    assert_eq!((xattr.name, CStr::from_ptr(*handed_out)), (*handed_out, name));
+                }
+                *handed_out = xattr.name;
+            }
+        }
+        assert_eq!(uapi16_file_object_user_xattr(o, 2, &mut xattr), 0);
+        assert_eq!(slice::from_raw_parts(xattr.value.cast::<u8>(), xattr.size), b"4");
+        assert!(uapi16_file_object_free(o).is_null());
+
+        let mut c: *mut uapi16_contents_object = ptr::null_mut();
+        assert_eq!(uapi16_contents_object_new(&mut c), 0);
+        assert_eq!(uapi16_contents_object_set_url(c, c"https://example.com/".as_ptr()), 0);
+        // The fields, each with the strings handed out for it. The one
+        // of the name "a" is the one of "A".
+        let mut fields: Vec<(&CStr, &CStr, uapi16_http_header_t)> = Vec::new();
+        for (name, value) in [(c"A", c"1"), (c"B", c"2"), (c"a", c"3"), (c"C", c"4")] {
+            assert_eq!(
+                uapi16_contents_object_add_http_header(c, name.as_ptr(), value.as_ptr()),
+                0
+            );
+            let same = |(had, _, _): &(&CStr, &CStr, _)| had.to_bytes().eq_ignore_ascii_case(name.to_bytes());
+            match fields.iter().position(same) {
+                Some(field) => fields[field] = (name, value, none),
+                None => fields.push((name, value, none)),
+            }
+            for (index, (name, value, handed_out)) in fields.iter_mut().enumerate() {
+                assert_eq!(uapi16_contents_object_http_header(c, index, &mut header), 0);
+                assert_eq!(
+                    (CStr::from_ptr(header.name), CStr::from_ptr(header.value)),
+                    (*name, *value)
+                );
+                if !handed_out.name.is_null() {
+                    assert_eq!((header.name, header.value), (handed_out.name, handed_out.value));
+                }
+                *handed_out = header;
+            }
+        }
+        let names: Vec<&CStr> = fields.iter().map(|&(name, _, _)| name).collect();
+        assert_eq!(names, [c"a", c"B", c"C"]);
+        assert!(uapi16_contents_object_free(c).is_null());
+
+        // The sources: the file of its own name, then one contents
+        // object after the other, one at a URL with a header field.
+        let mut p: *mut uapi16_file_object = ptr::null_mut();
+        assert_eq!(uapi16_file_object_new(c"f".as_ptr(), &mut p, ptr::null_mut()), 0);
+        assert_eq!(CStr::from_ptr(first_source(p).file), c"f");
+        let mut handed_out: Vec<(*const c_char, *const c_char)> = Vec::new();
+        for (number, file) in [c"blobs/1", c"blobs/2", c"blobs/3"].into_iter().enumerate() {
+            let mut blob: *mut uapi16_contents_object = ptr::null_mut();
+            assert_eq!(uapi16_contents_object_new(&mut blob), 0);
+            if number == 1 {
+                assert_eq!(
+                    uapi16_contents_object_set_url(blob, c"https://example.com/".as_ptr()),
+                    0
+                );
+                assert_eq!(
+                    uapi16_contents_object_add_http_header(blob, c"Accept".as_ptr(), c"*/*".as_ptr()),
+                    0
+                );
+            } else {
+                assert_eq!(uapi16_contents_object_set_file(blob, file.as_ptr(), ptr::null_mut()), 0);
+            }
+            assert_eq!(uapi16_file_object_add_contents_object(p, &mut blob), 0);
+            handed_out.push((ptr::null(), ptr::null()));
+            for (index, had) in handed_out.iter_mut().enumerate() {
+                let mut source = MaybeUninit::<uapi16_source_t>::uninit();
+                let mut cursor = index;
+                let size = size_of::<uapi16_source_t>();
+                assert_eq!(
+                    uapi16_file_object_next_source(p, kinds, &mut cursor, source.as_mut_ptr(), size),
+                    1
+                );
+                let source = source.assume_init();
+                let place = if index == 1 { source.url } else { source.file };
+                if index == 1 {
+                    assert_eq!(uapi16_file_object_source_http_header(p, 1, 0, &mut header), 0);
+                }
+                let strings = (place, if index == 1 { header.name } else { ptr::null() });
+                if !had.0.is_null() {
+                    assert_eq!(strings, *had);
+                }
+                *had = strings;
+            }
+        }
+        let (url, accept) = handed_out[1];
+        assert_eq!(
+            (CStr::from_ptr(url), CStr::from_ptr(accept)),
+            (c"https://example.com/", c"Accept")
+        );
+        let files: Vec<&CStr> = [0, 2].map(|index| CStr::from_ptr(handed_out[index].0)).into();
+        assert_eq!(files, [c"blobs/1", c"blobs/3"]);
+        assert!(uapi16_file_object_free(p).is_null());
     }
 }

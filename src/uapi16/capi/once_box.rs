@@ -41,6 +41,17 @@ impl<T> OnceBox<T> {
             drop(unsafe { Box::from_raw(value) });
         }
     }
+
+    /// The value, to change it, where one was made.
+    pub(super) fn get_mut(&mut self) -> Option<&mut T> {
+        let value = *self.value.get_mut();
+        // SAFETY: a value that is not null came from Box::into_raw() in
+        // get_or_init() and was stored, so the cell owns it. Nothing else
+        // borrows it: every borrow of it is one of the cell, which is
+        // borrowed mutably here. A caller that passes a part of it back to
+        // a call has it read and copied before, see Text.
+        unsafe { value.as_mut() }
+    }
 }
 
 // A value can be made by one thread and dropped by another, and several

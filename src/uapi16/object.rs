@@ -1560,7 +1560,13 @@ impl ContentsObject {
     /// whatever its case, the name `name` and the value `value` where the
     /// object has it already. The value it had is overwritten with zeroes.
     pub fn add_http_header(&mut self, name: String, value: String) {
-        self.http_headers.add(name, WipedString::from(value));
+        self.add_http_header_numbered(name, value);
+    }
+
+    /// What [`ContentsObject::add_http_header`] does. Returns the number of
+    /// the field that has the value now, counting from 0.
+    pub(crate) fn add_http_header_numbered(&mut self, name: String, value: String) -> usize {
+        self.http_headers.add(name, WipedString::from(value))
     }
 
     /// `encoding`: the HTTP content coding the data is stored in, in
@@ -1699,8 +1705,8 @@ impl HeaderList {
     /// Adds the field `name` with the value `value` after the others, or
     /// gives the field of that name, whatever its case, the name `name` and
     /// the value `value` where there is one. The value it had is
-    /// overwritten with zeroes.
-    fn add(&mut self, name: String, value: WipedString) {
+    /// overwritten with zeroes. Returns the number of the field.
+    fn add(&mut self, name: String, value: WipedString) -> usize {
         let positions = self.positions.get_or_insert_with(|| {
             let mut positions = HashMap::with_capacity(self.fields.len());
             for (at, (name, _)) in self.fields.iter().enumerate() {
@@ -1710,10 +1716,15 @@ impl HeaderList {
             positions
         });
         match positions.entry(name.to_ascii_lowercase()) {
-            Entry::Occupied(at) => self.fields[*at.get()] = (name, value),
+            Entry::Occupied(at) => {
+                let at = *at.get();
+                self.fields[at] = (name, value);
+                at
+            }
             Entry::Vacant(at) => {
                 at.insert(self.fields.len());
                 self.fields.push((name, value));
+                self.fields.len() - 1
             }
         }
     }
