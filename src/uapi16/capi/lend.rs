@@ -8,6 +8,9 @@
 //! [`Descriptor::lend`], and gets what a `Lent` holds as a shared
 //! reference only, through which nothing can take it out and drop it,
 //! which would close the descriptor.
+//!
+//! The bytes a caller lends to a reader are a [`LentBytes`], which only its
+//! unsafe [`LentBytes::new`] makes.
 
 use std::ffi::c_int;
 use std::fs::File;
@@ -16,6 +19,7 @@ use std::marker::PhantomData;
 use std::mem::{self, ManuallyDrop};
 use std::ops::Deref;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::slice;
 use std::sync::Arc;
 
 use super::uapi16_error;
@@ -164,5 +168,57 @@ impl Write for Lent<File> {
 
     fn flush(&mut self) -> io::Result<()> {
         (&**self).flush()
+    }
+}
+
+/// The bytes that a caller lent to uapi16_reader_open_memory(): where they
+/// are, how many there are, and how many of them were read. They stay
+/// where they are and as they are until the reader is freed, which drops
+/// this. No reference to them is kept but for each read.
+#[derive(Debug)]
+pub(super) struct LentBytes {
+    at: *const u8,
+    size: usize,
+    read: usize,
+}
+
+// SAFETY: the bytes stay as they are while this has them, as whoever made
+// it said, so any thread can read them. A reader, which has this, is used
+// by one thread at a time.
+unsafe impl Send for LentBytes {}
+
+impl LentBytes {
+    /// The bytes `bytes` of a caller, to read until this is dropped.
+    ///
+    /// # Safety
+    ///
+    /// The bytes stay where they are and as they are until this is
+    /// dropped, not only for the lifetime of `bytes`.
+    pub(super) unsafe fn new(bytes: &[u8]) -> LentBytes {
+        LentBytes {
+            at: bytes.as_ptr(),
+            size: bytes.len(),
+            read: 0,
+        }
+    }
+
+    /// Where the bytes are and how many there are.
+    #[cfg(test)]
+    pub(super) fn lent(&self) -> (*const u8, usize) {
+        (self.at, self.size)
+    }
+}
+
+impl Read for LentBytes {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // SAFETY: the pointer and the size are those of a slice, whose
+        // bytes stay where they are and as they are until this is dropped,
+        // as whoever made this said.
+        let bytes = unsafe { slice::from_raw_parts(self.at, self.size) };
+        let rest = bytes.get(self.read..).unwrap_or_default();
+        let count = rest.len().min(buf.len());
+        buf[..count].copy_from_slice(&rest[..count]);
+        self.read += count;
+        Ok(count)
     }
 }

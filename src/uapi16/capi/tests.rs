@@ -692,7 +692,8 @@ fn checks_what_a_caller_passes() {
     assert_eq!(Name::from_text(text(c"")).unwrap(), Name::ROOT);
     assert_eq!(Name::from_text(text(c"a/b")).unwrap().as_str(), "a/b");
     assert_eq!(
-        misuse(Name::from_text(Text(ptr::null(), PhantomData)).unwrap_err()),
+        // SAFETY: NULL is no string.
+        misuse(Name::from_text(unsafe { Text::new(ptr::null()) }).unwrap_err()),
         None
     );
     for (name, problem) in [
@@ -751,7 +752,8 @@ fn checks_what_a_caller_passes() {
     for name in [c"", c"/m", c"./m", c"../m", c"sub/../m", c"sub/"] {
         misuse(file_name(name).unwrap_err());
     }
-    misuse(uapi16_manifest_options::file_name(Text(ptr::null(), PhantomData)).unwrap_err());
+    // SAFETY: NULL is no string.
+    misuse(uapi16_manifest_options::file_name(unsafe { Text::new(ptr::null()) }).unwrap_err());
 
     // No bytes are no pointer to look at. Some bytes need one.
     // SAFETY: nothing is read for a size of 0, and NULL is not read
@@ -793,7 +795,8 @@ fn checks_what_a_caller_passes() {
     unsafe { Place::<u64>::new(ptr::null_mut()) }.store(1);
 
     // A string that is no UTF-8 has an order all the same.
-    assert_eq!(Text(ptr::null(), PhantomData).lossy(), "");
+    // SAFETY: NULL is no string.
+    assert_eq!(unsafe { Text::new(ptr::null()) }.lossy(), "");
     assert_eq!(text(c"a\xffb").lossy(), "a\u{fffd}b");
 }
 
@@ -1151,7 +1154,8 @@ fn file_objects() {
     assert_eq!(o.set_user_name(text(c"\xff")).unwrap_err().errno, libc::EINVAL);
     assert_eq!(o.file.inode().user_name(), Some("root"));
     // NULL takes the name away.
-    o.set_user_name(Text(ptr::null(), PhantomData)).unwrap();
+    // SAFETY: NULL is no string.
+    o.set_user_name(unsafe { Text::new(ptr::null()) }).unwrap();
     assert_eq!(o.file.inode().user_name(), None);
     absent(o.user_name().unwrap_err());
     o.set_user_name(text(c"root")).unwrap();
@@ -2218,7 +2222,11 @@ fn another_process() {
     assert_eq!(found, (-libc::EOPNOTSUPP, -libc::ECHILD));
     assert_eq!(file.set_type(0).unwrap_err().errno, libc::EINVAL);
     assert_eq!(file.set_name(text(c"a//b")).unwrap_err().errno, libc::EINVAL);
-    assert_eq!(sha256.update(Bytes(None, PhantomData)).unwrap_err().errno, libc::EINVAL);
+    assert_eq!(
+        // SAFETY: NULL is no bytes, whatever the size.
+        sha256.update(unsafe { Bytes::new(ptr::null(), 1) }).unwrap_err().errno,
+        libc::EINVAL
+    );
     // SAFETY: -1 is negative, and only a number that is not has to be
     // open.
     let nowhere_to = unsafe { Descriptor::new(-1) };
@@ -2489,7 +2497,7 @@ fn readers_of_memory() {
             0
         );
         match (*reader).reader.get_ref() {
-            Input::Memory(bytes) => assert_eq!((bytes.at, bytes.size), (lent.as_ptr(), lent.len())),
+            Input::Memory(bytes) => assert_eq!(bytes.lent(), (lent.as_ptr(), lent.len())),
             Input::Lent(_) | Input::Fed(_) => panic!("the reader reads from no memory"),
         }
         // It has no root before it read it.
@@ -4831,11 +4839,8 @@ fn sources_through_pointers() {
         assert_eq!(ends.iter().fold(0, |all, &(bit, _)| all | bit as u64), made.mask);
         for size in (size_of::<u64>()..=SIZE).step_by(4) {
             let mut bytes = [0x5a_u8; SIZE + 8];
-            let place = SourcePlace {
-                to: bytes.as_mut_ptr(),
-                size,
-                place: PhantomData,
-            };
+            let place = SourcePlace::from(&mut bytes[..size]);
+
             place.store(full());
             let fitting = ends.iter().filter(|&&(_, end)| end <= size);
             let expected = fitting.fold(0, |all, &(bit, _)| all | bit as u64);
