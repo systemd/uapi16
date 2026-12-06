@@ -198,7 +198,7 @@ impl RecordSplitter {
             }
             if self.record.contains(&NUL) {
                 return Err(Error::manifest(
-                    ManifestProblem::ContainsNulByte,
+                    ManifestProblem::NulByte,
                     "manifest record contains a NUL byte".into(),
                 ));
             }
@@ -935,7 +935,7 @@ mod tests {
         // A NUL byte and bytes that are not UTF-8. Behind the trailer they
         // are data behind the trailer like any other.
         for (bad, expected) in [
-            (&b"\0"[..], ManifestProblem::ContainsNulByte),
+            (&b"\0"[..], ManifestProblem::NulByte),
             (&b"\xff"[..], ManifestProblem::NotUtf8),
         ] {
             let mut bytes = sequence(&[ROOT]);
@@ -953,7 +953,7 @@ mod tests {
         let mut bytes = sequence(&[ROOT]);
         bytes.extend([RECORD_SEPARATOR, b' ', 0, b' ']);
         bytes.extend(sequence(&[TRAILER]));
-        assert_eq!(problem(&bytes), (ManifestProblem::ContainsNulByte, Some(1)));
+        assert_eq!(problem(&bytes), (ManifestProblem::NulByte, Some(1)));
     }
 
     #[test]

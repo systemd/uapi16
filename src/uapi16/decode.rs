@@ -2723,7 +2723,7 @@ mod tests {
         // says why it is not one. A file that belongs to the manifest is
         // one, which no file object can be.
         for (file, reason) in [
-            ("../x", NameProblem::ContainsDotComponent),
+            ("../x", NameProblem::DotComponent),
             ("a//b", NameProblem::EmptyComponent),
             ("", NameProblem::Empty),
         ] {

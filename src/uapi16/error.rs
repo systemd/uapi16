@@ -28,7 +28,7 @@ pub enum ManifestProblem {
     /// A record is not UTF-8.
     NotUtf8,
     /// A record contains a NUL byte.
-    ContainsNulByte,
+    NulByte,
     /// A record does not start with the record separator.
     NoRecordSeparator,
     /// A record is larger than [`MAX_RECORD_SIZE`], its record separator
@@ -99,7 +99,7 @@ impl ManifestProblem {
         ManifestProblem::InvalidString,
         ManifestProblem::NotObject,
         ManifestProblem::NotUtf8,
-        ManifestProblem::ContainsNulByte,
+        ManifestProblem::NulByte,
         ManifestProblem::NoRecordSeparator,
         ManifestProblem::RecordTooLarge,
         ManifestProblem::NoObjects,
@@ -137,7 +137,7 @@ impl ManifestProblem {
             ManifestProblem::InvalidString => "invalidString",
             ManifestProblem::NotObject => "notObject",
             ManifestProblem::NotUtf8 => "notUtf8",
-            ManifestProblem::ContainsNulByte => "nulByte",
+            ManifestProblem::NulByte => "nulByte",
             ManifestProblem::NoRecordSeparator => "recordSeparator",
             ManifestProblem::RecordTooLarge => "recordTooLarge",
             ManifestProblem::NoObjects => "empty",
@@ -973,7 +973,7 @@ mod tests {
             ManifestProblem::InvalidString => const { position_in_all(ManifestProblem::InvalidString) },
             ManifestProblem::NotObject => const { position_in_all(ManifestProblem::NotObject) },
             ManifestProblem::NotUtf8 => const { position_in_all(ManifestProblem::NotUtf8) },
-            ManifestProblem::ContainsNulByte => const { position_in_all(ManifestProblem::ContainsNulByte) },
+            ManifestProblem::NulByte => const { position_in_all(ManifestProblem::NulByte) },
             ManifestProblem::NoRecordSeparator => const { position_in_all(ManifestProblem::NoRecordSeparator) },
             ManifestProblem::RecordTooLarge => const { position_in_all(ManifestProblem::RecordTooLarge) },
             ManifestProblem::NoObjects => const { position_in_all(ManifestProblem::NoObjects) },

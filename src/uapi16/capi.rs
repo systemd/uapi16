@@ -1539,11 +1539,11 @@ impl uapi16_name_problem_t {
             NameProblem::Empty => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_EMPTY,
             NameProblem::TooLong => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_TOO_LONG,
             NameProblem::Reserved => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_RESERVED,
-            NameProblem::ContainsControlCharacter => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_CONTROL_CHARACTER,
-            NameProblem::ContainsNoncharacter => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_NONCHARACTER,
+            NameProblem::ControlCharacter => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_CONTROL_CHARACTER,
+            NameProblem::Noncharacter => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_NONCHARACTER,
             NameProblem::EmptyComponent => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_EMPTY_COMPONENT,
-            NameProblem::ContainsDotComponent => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_DOT_COMPONENT,
-            NameProblem::ContainsSeparator => return None,
+            NameProblem::DotComponent => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_DOT_COMPONENT,
+            NameProblem::Separator => return None,
         })
     }
 }
@@ -9505,7 +9505,7 @@ mod tests {
         for (problem, errno) in [
             (NameProblem::NotUtf8, libc::EILSEQ),
             (NameProblem::TooLong, libc::ENAMETOOLONG),
-            (NameProblem::ContainsControlCharacter, libc::EINVAL),
+            (NameProblem::ControlCharacter, libc::EINVAL),
         ] {
             let error = of(ErrorKind::Tree(TreeProblem::UnwritableName)).because(problem);
             assert_eq!(
