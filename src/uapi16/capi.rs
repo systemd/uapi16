@@ -4040,7 +4040,7 @@ impl uapi16_file_object {
         };
         let name = self.texts.xattr_names.get_or_init(listed).get(index);
         let name = name.ok_or_else(uapi16_error::misuse)?;
-        let value = name.to_str().ok().and_then(|name| inode.user_xattr(name));
+        let value = name.to_str().ok().and_then(|name| inode.user_xattr_value(name));
         let value = value.unwrap_or_default();
         Ok(uapi16_xattr_t {
             name: name.as_ptr(),
