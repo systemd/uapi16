@@ -490,12 +490,12 @@ impl<'a> Source<'a> {
     /// handed out for judges it: the first that applies, in the order of
     /// [`Refused`]. None where it can.
     pub fn refused(&self) -> Option<Refused> {
-        self.refused_by(&self.plan())
+        self.refused_with(&self.plan())
     }
 
     /// The same, for a caller that has the plan of the source, `plan`,
     /// already.
-    pub(crate) fn refused_by(&self, plan: &SourcePlan) -> Option<Refused> {
+    pub(crate) fn refused_with(&self, plan: &SourcePlan) -> Option<Refused> {
         let accept = self.accept;
         let location = self.location();
         if let SourceLocation::Url(url) = location {
@@ -643,7 +643,7 @@ impl<'a> Source<'a> {
                 data_sha256: sha256,
             }
         };
-        SourcePlan::once(plan)
+        SourcePlan::with_each_hash_once(plan)
     }
 
     /// Whether data that starts at `offset` and is `size` long is known to
@@ -669,7 +669,7 @@ impl SourcePlan {
     /// The plan with each hash in it once: in the stored bytes where it is
     /// theirs, else in the data, which a consumer that does not decode
     /// in-process checks, else in the decoded bytes.
-    fn once(mut plan: SourcePlan) -> SourcePlan {
+    fn with_each_hash_once(mut plan: SourcePlan) -> SourcePlan {
         if plan.data_sha256.is_some() && plan.data_sha256 == plan.stored_sha256 {
             plan.data_sha256 = None;
         }

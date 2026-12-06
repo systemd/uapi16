@@ -97,7 +97,7 @@ impl Scratch {
     /// file in the directory for temporary files opens the directory, and
     /// where it can't be opened or the file can't be made in it, the error
     /// says which directory it is.
-    pub(crate) fn file(&mut self) -> io::Result<ScratchFile> {
+    pub(crate) fn hand_out(&mut self) -> io::Result<ScratchFile> {
         if let Some(file) = self.own.hand_out() {
             return Ok(file);
         }
@@ -195,8 +195,8 @@ mod tests {
         let directory = ScratchFile::open_directory(&tmp.0).unwrap();
         let mut scratch = Scratch::beside(directory.into());
         assert_eq!(directory_of(&scratch), identity(&tmp.0));
-        let first = scratch.file().unwrap();
-        let second = scratch.file().unwrap();
+        let first = scratch.hand_out().unwrap();
+        let second = scratch.hand_out().unwrap();
         first.write_all_at(b"first", 0).unwrap();
         second.write_all_at(b"second", 0).unwrap();
         let mut read = [0; 5];
@@ -218,13 +218,13 @@ mod tests {
         let mut scratch = Scratch::beside(directory.into());
         assert!(OpenFile::made_in(&tmp.0).is_empty());
         const DATA: &[u8] = b"data";
-        let first = scratch.file().unwrap();
+        let first = scratch.hand_out().unwrap();
         first.write_all_at(DATA, 0).unwrap();
         let one = OpenFile::made_in(&tmp.0);
         assert_eq!(one.len(), 1);
         let own = scratch.own_files();
         assert!(own.contains(&one[0].status).unwrap() && one[0].size == DATA.len() as u64);
-        let second = scratch.file().unwrap();
+        let second = scratch.hand_out().unwrap();
         second.write_all_at(DATA, 0).unwrap();
         let both = OpenFile::made_in(&tmp.0);
         assert_eq!(both.len(), 2);
@@ -248,13 +248,13 @@ mod tests {
         // The two that were given back are handed out again before a new
         // file is made, which the next one is.
         let inodes = |files: &[OpenFile]| -> HashSet<InodeId> { files.iter().map(|file| file.inode).collect() };
-        let (third, fourth) = (scratch.file().unwrap(), scratch.file().unwrap());
+        let (third, fourth) = (scratch.hand_out().unwrap(), scratch.hand_out().unwrap());
         third.write_all_at(DATA, 0).unwrap();
         let mut open = OpenFile::made_in(&tmp.0);
         open.sort_by_key(|file| file.size);
         assert_eq!(inodes(&open), inodes(&left));
         assert_eq!((open[0].size, open[1].size), (0, DATA.len() as u64));
-        let fifth = scratch.file().unwrap();
+        let fifth = scratch.hand_out().unwrap();
         let made = OpenFile::made_in(&tmp.0);
         assert_eq!(made.len(), 3);
         let own = scratch.own_files();
@@ -266,7 +266,7 @@ mod tests {
             .iter()
             .all(|file| !other.own_files().contains(&file.status).unwrap()));
         scratch.take_back(third);
-        let of_other = other.file().unwrap();
+        let of_other = other.hand_out().unwrap();
         assert_eq!(OpenFile::made_in(&tmp.0).len(), 4);
         drop((of_other, other));
         assert_eq!(inodes(&OpenFile::made_in(&tmp.0)), inodes(&made));
@@ -304,7 +304,7 @@ mod tests {
             };
             let mut scratch = Scratch::temporary();
             assert!(scratch.directory.is_none());
-            match scratch.file() {
+            match scratch.hand_out() {
                 Ok(file) => {
                     assert_eq!(directory_of(&scratch), identity(expected));
                     // The first file, which opened the directory, is one of

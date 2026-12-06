@@ -378,7 +378,7 @@ struct Level {
 impl Level {
     /// Fails unless the directory, whose name in the manifest is `name`, is
     /// what it was when it was opened, with the same entries.
-    fn unchanged(&self, name: &Name) -> Result<(), Error> {
+    fn check_unchanged(&self, name: &Name) -> Result<(), Error> {
         let now = self.entries.status().map_err(|failure| failure.into_error(name))?;
         if now.changed_since(&self.status) {
             return Err(Failure::Changed.into_error(name));
@@ -673,7 +673,7 @@ impl Walker {
             None => {
                 *left -= TURN;
                 // It is compared once more after its last entry was read.
-                level.unchanged(&walk.directory)?;
+                level.check_unchanged(&walk.directory)?;
                 return Ok(if walk.pop() { Next::List } else { Next::Done });
             }
         };
@@ -682,7 +682,7 @@ impl Walker {
         // it was opened. A rename in it can give an entry that was read the
         // next name readdir() returned, or make readdir() return the entry
         // again under its new name, and none is read twice.
-        level.unchanged(&walk.directory)?;
+        level.check_unchanged(&walk.directory)?;
         Ok(self.entry(walk, &listed, task.flags)?.unwrap_or(Next::List))
     }
 
@@ -778,7 +778,7 @@ impl Walker {
         let status = *entry.status();
         let hashed = self.hashes(&status);
         if hashed {
-            DataHash::admits(&status).map_err(|failure| failure.into_error(&name))?;
+            DataHash::check_hashable(&status).map_err(|failure| failure.into_error(&name))?;
         }
         // What a graceful walk may not read of a file below the root leaves
         // it out.

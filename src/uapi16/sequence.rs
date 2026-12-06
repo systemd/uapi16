@@ -438,10 +438,10 @@ mod tests {
             (|o| o.set_size(Some(1)), Field::Size),
             (|o| o.set_major(Some(1)), Field::Major),
             (|o| o.set_inode_token(NonZeroU64::new(1)), Field::InodeToken),
-            (|o| o.gpt_or_default().label = Some("l".into()), Field::GptLabel),
-            (|o| o.gpt_or_default().flags = Some(0), Field::GptFlags),
+            (|o| o.gpt_or_insert_default().label = Some("l".into()), Field::GptLabel),
+            (|o| o.gpt_or_insert_default().flags = Some(0), Field::GptFlags),
             (
-                |o| o.gpt_or_default().flag_grow_file_system = Some(false),
+                |o| o.gpt_or_insert_default().flag_grow_file_system = Some(false),
                 Field::GptFlagGrowFileSystem,
             ),
         ];

@@ -2561,7 +2561,7 @@ impl FileObject {
 
     /// The `gpt` fields to change in place, made first where the object
     /// has none.
-    pub(crate) fn gpt_or_default(&mut self) -> &mut GptPartition {
+    pub(crate) fn gpt_or_insert_default(&mut self) -> &mut GptPartition {
         self.gpt.get_or_insert_with(Box::default)
     }
 
@@ -2833,7 +2833,7 @@ impl FileObject {
         self.inode.fill_in(features, self.inode_type);
         let flags = Features::GPT_FLAGS | Features::GPT_FLAG_NO_AUTO | Features::GPT_FLAG_GROW_FILE_SYSTEM;
         if self.inode_type == InodeType::Regular && features & flags != Features::NONE {
-            self.gpt_or_default().fill_in(features);
+            self.gpt_or_insert_default().fill_in(features);
         }
     }
 
@@ -4101,7 +4101,7 @@ mod tests {
                 o.inode_mut()
                     .set_marks(n.marks([Field::ReadOnly, Field::ExtendedAttributes]))
             },
-            |o, n| o.gpt_or_default().set_flags(n.value(0)),
+            |o, n| o.gpt_or_insert_default().set_flags(n.value(0)),
             |o, n| o.validity_window_mut().set_valid_since_usec(n.below(2) as u64),
             // The types that a target counts on and does not, the size and
             // the target itself, once more each: they are called most.
@@ -4298,7 +4298,7 @@ mod tests {
         let mut object = FileObject::new(NameBuf::new("f").unwrap());
         object.set_gpt(Some(GptPartition::default()));
         assert_eq!(object.gpt(), None);
-        object.gpt_or_default();
+        object.gpt_or_insert_default();
         object.retain_features(Features::NONE);
         assert_eq!(object.gpt(), None);
     }
@@ -4902,7 +4902,7 @@ mod tests {
                 |o| o.set_inode_token(None),
                 |o| o.set_major(Some(1)),
                 |o| o.set_minor(Some(1)),
-                |o| o.gpt_or_default().label = Some(String::new()),
+                |o| o.gpt_or_insert_default().label = Some(String::new()),
                 |o| o.set_flag_hidden(None),
                 |o| o.set_flag_hidden(Some(true)),
                 |o| o.inode.set_uid(None),

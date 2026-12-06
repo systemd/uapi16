@@ -358,7 +358,7 @@ impl Draft {
     /// The fields of a partition, which are made when the first of them is
     /// read.
     fn gpt(&mut self) -> &mut GptPartition {
-        self.object.gpt_or_default()
+        self.object.gpt_or_insert_default()
     }
 
     /// The first field the draft has that only the file objects after the

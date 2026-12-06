@@ -649,6 +649,12 @@ pub const UAPI16_INODE_TOKEN_NONE: uapi16_inode_token_t = 0;
 #[allow(unreachable_pub)]
 pub const UAPI16_SIZE_NONE: u64 = u64::MAX;
 
+/// A string as a setter takes it: UTF-8, which a caller is told to pass.
+fn text_in(text: Text<'_>) -> Result<String, uapi16_error> {
+    let text = text.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
+    Ok(text.to_owned())
+}
+
 /// A size as a setter takes it, where UAPI16_SIZE_NONE is none.
 fn size_in(size: u64) -> Option<u64> {
     (size != UAPI16_SIZE_NONE).then_some(size)
@@ -2501,7 +2507,7 @@ impl<'a> Xattrs<'a> {
             // Bytes::new() take them, as whoever made this said, and they
             // are read before the call changes anything.
             let (name, value) = unsafe { (Text::new(xattr.name), Bytes::new(xattr.value, xattr.size)) };
-            let (name, value) = (uapi16_file_object::text(name)?, value.get()?.to_vec());
+            let (name, value) = (text_in(name)?, value.get()?.to_vec());
             if xattrs.insert(name, value).is_some() {
                 return Err(uapi16_error::misuse());
             }
@@ -2969,7 +2975,7 @@ enum Finishing<W, T> {
 impl<W, T> Finishing<W, T> {
     /// What it works with, unless it is finished: one that is takes nothing
     /// more.
-    fn open(&mut self) -> Result<&mut W, uapi16_error> {
+    fn working(&mut self) -> Result<&mut W, uapi16_error> {
         match self {
             Finishing::Open(work) => Ok(work),
             Finishing::Finished(_) | Finishing::Ended => Err(uapi16_error::ended()),
@@ -3169,7 +3175,7 @@ impl uapi16_manifest_writer {
 
     /// The writer, unless it is finished: one that is takes nothing more.
     fn writer(&mut self) -> Result<&mut WriterStage, uapi16_error> {
-        self.writer.open()
+        self.writer.working()
     }
 
     /// What uapi16_manifest_writer_add_object() does. A call that is not
@@ -3180,7 +3186,7 @@ impl uapi16_manifest_writer {
         object.process.check()?;
         let writer = self.writer()?;
         if object.is_root() {
-            writer.add_root(&object.as_root()?)
+            writer.add_root(&object.to_root()?)
         } else {
             writer.add_object(object.as_file(None)?)
         }
@@ -3772,7 +3778,7 @@ impl uapi16_file_object {
     /// The root file object of what the object says, whatever its name is.
     /// Its order is that of the object, also where that is none, and not
     /// the one a new root file object declares.
-    fn root(&self) -> RootObject {
+    fn unchecked_root(&self) -> RootObject {
         let mut root = RootObject::default();
         *root.inode_mut() = self.object.inode().clone();
         *root.file_system_mut() = self.file_system.clone();
@@ -3812,7 +3818,7 @@ impl uapi16_file_object {
     /// field. An object with another name is no root. The error names the
     /// root as a reader does, and no record: a writer of records puts in
     /// the one of the root.
-    fn as_root(&self) -> Result<RootObject, uapi16_error> {
+    fn to_root(&self) -> Result<RootObject, uapi16_error> {
         if !self.is_root() {
             return Err(uapi16_error::misuse());
         }
@@ -3833,7 +3839,7 @@ impl uapi16_file_object {
         let field = fields.find_map(|(field, has)| has.then_some(field));
         match field.or_else(|| object.gpt().and_then(GptPartition::first_field)) {
             Some(field) => Err(self.not_permitted(field, None, "is not permitted on the root file object")),
-            None => Ok(self.root()),
+            None => Ok(self.unchecked_root()),
         }
     }
 
@@ -3949,17 +3955,10 @@ impl uapi16_file_object {
         Ok(&self.file_system)
     }
 
-    /// A string as a setter takes it: UTF-8, which a caller is told to
-    /// pass.
-    fn text(text: Text<'_>) -> Result<String, uapi16_error> {
-        let text = text.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
-        Ok(text.to_owned())
-    }
-
     /// What uapi16_file_object_set_user_name() does: NULL takes the name
     /// away.
     fn set_user_name(&mut self, name: Text<'_>) -> Result<(), uapi16_error> {
-        let name = name.optional().map(uapi16_file_object::text).transpose()?;
+        let name = name.optional().map(text_in).transpose()?;
         self.inode_mut()?.set_user_name(name);
         self.texts.user_name.reset();
         Ok(())
@@ -3973,7 +3972,7 @@ impl uapi16_file_object {
     /// What uapi16_file_object_set_group_name() does: NULL takes the name
     /// away.
     fn set_group_name(&mut self, name: Text<'_>) -> Result<(), uapi16_error> {
-        let name = name.optional().map(uapi16_file_object::text).transpose()?;
+        let name = name.optional().map(text_in).transpose()?;
         self.inode_mut()?.set_group_name(name);
         self.texts.group_name.reset();
         Ok(())
@@ -4010,7 +4009,7 @@ impl uapi16_file_object {
 
     /// What uapi16_file_object_add_user_xattr() does.
     fn add_user_xattr(&mut self, name: Text<'_>, value: Bytes<'_>) -> Result<(), uapi16_error> {
-        let (name, value) = (uapi16_file_object::text(name)?, value.get()?.to_vec());
+        let (name, value) = (text_in(name)?, value.get()?.to_vec());
         self.inode_mut()?.add_user_xattr(name, value);
         self.texts.xattr_names.reset();
         Ok(())
@@ -4288,7 +4287,7 @@ impl uapi16_file_object {
             index: source.index(),
             kind: kind as SourceKindNumber,
             flags: flags.fold(0, |flags, (_, flag)| flags | flag as u64),
-            refused: uapi16_refused_t::of(source.refused_by(&plan)) as RefusedNumber,
+            refused: uapi16_refused_t::of(source.refused_with(&plan)) as RefusedNumber,
             file: c_str(texts.and_then(|texts| texts.file.as_ref())),
             url: c_str(texts.and_then(|texts| texts.url.as_ref())),
             n_http_headers: source.http_headers().len(),
@@ -4362,7 +4361,7 @@ impl uapi16_file_object {
     /// What uapi16_file_object_set_fs_label() does: NULL takes the label
     /// away.
     fn set_fs_label(&mut self, label: Text<'_>) -> Result<(), uapi16_error> {
-        let label = label.optional().map(uapi16_file_object::text).transpose()?;
+        let label = label.optional().map(text_in).transpose()?;
         self.file_system_mut()?.set_label(label);
         self.texts.fs_label.reset();
         Ok(())
@@ -4378,7 +4377,7 @@ impl uapi16_file_object {
     /// none of them first, which is no partition either, see
     /// FileObject::gpt().
     fn change_gpt(&mut self, change: impl FnOnce(&mut GptPartition)) -> Result<(), uapi16_error> {
-        change(self.file_mut()?.gpt_or_default());
+        change(self.file_mut()?.gpt_or_insert_default());
         Ok(())
     }
 
@@ -4397,7 +4396,7 @@ impl uapi16_file_object {
     /// What uapi16_file_object_set_gpt_label() does: NULL takes the label
     /// away.
     fn set_gpt_label(&mut self, label: Text<'_>) -> Result<(), uapi16_error> {
-        let label = label.optional().map(uapi16_file_object::text).transpose()?;
+        let label = label.optional().map(text_in).transpose()?;
         self.change_gpt(|gpt| gpt.set_label(label))?;
         self.texts.gpt_label.reset();
         Ok(())
@@ -4725,7 +4724,7 @@ impl uapi16_contents_object {
         let Some(url) = url.optional() else {
             return self.set_location(ContentsLocation::Implied);
         };
-        let url = uapi16_file_object::text(url)?;
+        let url = text_in(url)?;
         self.set_location(ContentsLocation::Url(url))
     }
 
@@ -4752,7 +4751,7 @@ impl uapi16_contents_object {
     /// What uapi16_contents_object_set_encoding() does: NULL takes the
     /// encoding away.
     fn set_encoding(&mut self, encoding: Text<'_>) -> Result<(), uapi16_error> {
-        let encoding = encoding.optional().map(uapi16_file_object::text).transpose()?;
+        let encoding = encoding.optional().map(text_in).transpose()?;
         self.contents_mut()?.set_encoding(encoding);
         self.texts.encoding.reset();
         Ok(())
@@ -4787,7 +4786,7 @@ impl uapi16_contents_object {
     /// only after both, into the copy the object keeps: a call that fails
     /// leaves no copy of it behind.
     fn add_http_header(&mut self, name: Text<'_>, value: Text<'_>) -> Result<(), uapi16_error> {
-        let name = uapi16_file_object::text(name)?;
+        let name = text_in(name)?;
         let value = value.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
         let contents = self.contents_mut()?;
         contents.add_http_header(name, value.to_owned());
@@ -5274,7 +5273,7 @@ impl uapi16_writer {
         root.map_or(Ok(()), |root| root.process.check())?;
         // A root that is refused here would have been the first record, as
         // one that the writer refuses.
-        let root = root.map_or_else(|| Ok(RootObject::default()), uapi16_file_object::as_root);
+        let root = root.map_or_else(|| Ok(RootObject::default()), uapi16_file_object::to_root);
         let root = root.map_err(|e| e.in_record(ROOT_RECORD))?;
         let writer = Writer::begin_with_tee(out, &root, callback).map_err(|e| uapi16_error::from(e).of_root())?;
         Ok(uapi16_writer {
@@ -5303,7 +5302,7 @@ impl uapi16_writer {
 
     /// The writer, unless it is finished: one that is takes nothing more.
     fn writer(&mut self) -> Result<&mut Writer<Lent<File>, SignedPartFn>, uapi16_error> {
-        self.writer.open()
+        self.writer.working()
     }
 
     /// What uapi16_writer_write_file() does. The object is one of this process
@@ -5385,7 +5384,7 @@ impl uapi16_sha256_context {
     /// one that is takes nothing more.
     fn context(&mut self) -> Result<&mut Sha256Context, uapi16_error> {
         self.process.check()?;
-        self.context.open()
+        self.context.working()
     }
 
     /// What uapi16_sha256_context_update() does.
@@ -10406,7 +10405,7 @@ mod tests {
         assert_eq!(plain.stated_features(), Features::MODE | Features::SIZE);
         plain.check_validity(0).unwrap();
         plain.as_file(None).unwrap();
-        assert_eq!(plain.as_root().unwrap_err().errno, libc::EINVAL);
+        assert_eq!(plain.to_root().unwrap_err().errno, libc::EINVAL);
     }
 
     /// The root is the object with the empty name, a directory. A setter
@@ -10440,7 +10439,7 @@ mod tests {
             root.stated_features(),
             Features::MODE | Features::FS_LABEL | Features::FAT_SERIAL
         );
-        let written = root.as_root().unwrap();
+        let written = root.to_root().unwrap();
         assert_eq!(written.inode().mode().map(Mode::bits), Some(0o755));
         assert_eq!(written.file_system().label(), Some("label"));
         assert_eq!(written.file_system().fat_serial().map(FatSerial::get), Some(7));
@@ -10461,12 +10460,12 @@ mod tests {
         for (field, set) in setters {
             let mut root = object(c"");
             set(&mut root);
-            assert_eq!(refused(root.as_root().unwrap_err(), field).as_deref(), Some(c""));
+            assert_eq!(refused(root.to_root().unwrap_err(), field).as_deref(), Some(c""));
         }
         // It says what a reader says of such a record.
         let mut sized = object(c"");
         sized.file_mut().unwrap().set_size(Some(1));
-        let e = sized.as_root().unwrap_err();
+        let e = sized.to_root().unwrap_err();
         assert_eq!(
             e.message.as_ref(),
             c"manifest object 0 (root): 'size' is not permitted on the root file object"
@@ -10507,9 +10506,9 @@ mod tests {
         read.set_features(Features::UID);
         let mut handed_out = uapi16_file_object::of_root(&read);
         assert!(handed_out.is_root());
-        assert_eq!(handed_out.as_root().unwrap(), read);
+        assert_eq!(handed_out.to_root().unwrap(), read);
         read.set_order(None);
-        assert_eq!(uapi16_file_object::of_root(&read).as_root().unwrap(), read);
+        assert_eq!(uapi16_file_object::of_root(&read).to_root().unwrap(), read);
         // A manifest writer takes the root directory, its file system and
         // the window of the manifest, with the features of the options or
         // the default ones and any order, and no more: it refuses a root
@@ -10518,14 +10517,14 @@ mod tests {
             let out = File::options().write(true).open("/dev/null").unwrap();
             WriterStage::Adding(ManifestOptions::new().open(Output::NewFile(out)).unwrap())
         };
-        let e = stage().add_root(&handed_out.as_root().unwrap()).unwrap_err();
+        let e = stage().add_root(&handed_out.to_root().unwrap()).unwrap_err();
         assert_eq!(
             e.message.as_ref(),
             c"manifest object 0 (root): 'features' lists other features than the manifest writer records"
         );
         assert_eq!(refused(e, c"features").as_deref(), Some(c""));
         handed_out.set_features(Features::DEFAULT).unwrap();
-        let e = stage().add_root(&handed_out.as_root().unwrap()).unwrap_err();
+        let e = stage().add_root(&handed_out.to_root().unwrap()).unwrap_err();
         assert_eq!(
             e.message.as_ref(),
             c"manifest object 0 (root): 'gptDiskUuid' is not permitted on the root file object of a manifest writer"
@@ -10543,9 +10542,9 @@ mod tests {
             set(&mut window);
             read.set_validity_window(window);
             let handed_out = uapi16_file_object::of_root(&read);
-            stage().add_root(&handed_out.as_root().unwrap()).unwrap();
+            stage().add_root(&handed_out.to_root().unwrap()).unwrap();
         }
-        root.as_root().unwrap().check_tree_root(Features::DEFAULT).unwrap();
+        root.to_root().unwrap().check_tree_root(Features::DEFAULT).unwrap();
     }
 
     /// An error about the root names it: the empty string. A reader says so
@@ -10703,7 +10702,7 @@ mod tests {
                     assert_eq!(o.stated_features(), expected);
                     assert_eq!(
                         o.stated_features(),
-                        o.object.stated_features() | o.root().stated_features()
+                        o.object.stated_features() | o.unchecked_root().stated_features()
                     );
                 }
             }
@@ -10752,7 +10751,7 @@ mod tests {
                     }
                 }
                 for (now, valid) in TIMES.into_iter().zip(holds) {
-                    let whole = root.root().check_validity(now);
+                    let whole = root.unchecked_root().check_validity(now);
                     let whole = whole.map_err(|e| uapi16_error::from(e).named(Name::ROOT));
                     assert_eq!(root.check_validity(now).is_ok(), valid);
                     assert_eq!(said(root.check_validity(now)), said(whole));
@@ -11873,7 +11872,7 @@ mod tests {
             assert!(open(&empty));
 
             let mut writer = uapi16_writer::begin(descriptor(&records), None, SignedPartFn::none()).unwrap();
-            let lent = writer.writer.open().unwrap().get_ref().as_raw_fd();
+            let lent = writer.writer.working().unwrap().get_ref().as_raw_fd();
             assert_eq!(lent, records.as_raw_fd());
             writer.finish().unwrap();
             assert!(open(&records));
@@ -11959,7 +11958,7 @@ mod tests {
             // SAFETY: `into` is open until the writer was dropped.
             let writer = unsafe { uapi16_writer::begin(descriptor(&into), None, SignedPartFn::none()) };
             let mut writer = writer.unwrap();
-            let lent = writer.writer.open().unwrap().get_ref().as_raw_fd();
+            let lent = writer.writer.working().unwrap().get_ref().as_raw_fd();
             assert_eq!(lent, into.as_raw_fd());
             for name in [c"a", c"b"] {
                 writer.write_file(&object(name)).unwrap();

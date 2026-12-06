@@ -266,7 +266,7 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn begin_with_tee(out: W, root: &RootObject, tee: T) -> Result<Writer<W, T>, Error> {
-        let encoder = Encoder::start(root)?;
+        let encoder = Encoder::encode_root(root)?;
         let mut writer = Writer {
             out,
             encoder,
