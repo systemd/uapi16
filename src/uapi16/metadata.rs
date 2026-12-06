@@ -136,7 +136,7 @@ mod tests {
                     let target = fs::read_link(path).unwrap().into_os_string().into_vec();
                     object.set_contents(vec![ContentsObject::new(ContentsSource::Literal(target))]);
                 }
-                writer.file(&object).unwrap_or_else(|e| panic!("{}: {}", name, e));
+                writer.write_file(&object).unwrap_or_else(|e| panic!("{}: {}", name, e));
             }
             writer.finish().unwrap();
         }
@@ -233,7 +233,7 @@ mod tests {
             let mut root = RootObject::default();
             root.set_features(features);
             let mut writer = Writer::begin(Vec::new(), &root).unwrap();
-            writer.file(&object).unwrap();
+            writer.write_file(&object).unwrap();
             // With the ID that was left out, the writer refuses the object.
             for (field, left_out) in [(Field::Uid, meta.uid()), (Field::Gid, meta.gid())] {
                 if left_out != NO_ID {
@@ -245,7 +245,7 @@ mod tests {
                     Field::Uid => refused.inode_mut().set_uid(Some(meta.uid())),
                     _ => refused.inode_mut().set_gid(Some(meta.gid())),
                 }
-                let e = writer.file(&refused).unwrap_err();
+                let e = writer.write_file(&refused).unwrap_err();
                 assert_eq!(
                     (e.kind(), e.field()),
                     (ErrorKind::Manifest(Problem::FieldOutOfRange), Some(field))

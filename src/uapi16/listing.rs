@@ -814,7 +814,7 @@ impl Writing {
         if self.dropped != Features::NONE {
             object.retain_features(Features::ALL.without(self.dropped));
         }
-        self.encoder(text)?.file(&object, text)?;
+        self.encoder(text)?.append_file(&object, text)?;
         match object.inode_type() {
             InodeType::Regular => self.totals.files += 1,
             InodeType::Directory => self.totals.directories += 1,

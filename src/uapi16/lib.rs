@@ -508,10 +508,10 @@ pub(crate) mod testing {
     pub(crate) fn write_whole(whole: &Whole) -> Result<Vec<u8>, Error> {
         let mut writer = Writer::begin(Vec::new(), &whole.root)?;
         for object in &whole.objects {
-            writer.file(object)?;
+            writer.write_file(object)?;
         }
         for signature in &whole.signatures {
-            writer.signature(signature)?;
+            writer.write_signature(signature)?;
         }
         writer.finish()
     }
@@ -575,9 +575,9 @@ pub(crate) mod testing {
             .collect();
         let mut records = written(&root, |writer| {
             for directory in &directories {
-                writer.file(directory).unwrap();
+                writer.write_file(directory).unwrap();
             }
-            writer.file(object).unwrap();
+            writer.write_file(object).unwrap();
         });
         assert_eq!(records.len(), directories.len() + 3);
         assert_eq!(records[0], root_text);

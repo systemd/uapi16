@@ -874,7 +874,7 @@ mod tests {
         // A writer takes the objects for a manifest of these features, and
         // writes the flags that are set.
         let (file, _, _) = read(all, &top, c"file").unwrap();
-        let records = written(&root, |writer| writer.file(&file).unwrap());
+        let records = written(&root, |writer| writer.write_file(&file).unwrap());
         let of_file = flags_of(c"file");
         let fields: Vec<String> = [
             (IFlags::APPEND, "flagAppendOnly"),
@@ -1074,7 +1074,7 @@ mod tests {
             ..RootObject::default()
         };
         let (file, _, _) = read(features, &top, c"file").unwrap();
-        let records = written(&root, |writer| writer.file(&file).unwrap());
+        let records = written(&root, |writer| writer.write_file(&file).unwrap());
         assert!(records[1].contains(r#""first":{"text":"1"}"#), "{}", records[1]);
         // A manifest lists all attributes of a file or none, so a name it
         // cannot hold fails: one that is not UTF-8, and one with a control
@@ -1527,7 +1527,7 @@ mod tests {
             features: both,
             ..RootObject::default()
         };
-        written(&root, |writer| writer.file(&object).unwrap());
+        written(&root, |writer| writer.write_file(&object).unwrap());
     }
 
     /// What a file system says of its label, as a manifest records it: an

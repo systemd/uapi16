@@ -94,7 +94,7 @@
  *   computation. It uses neither the object of that call, a reader or a
  *   writer, its free function included, nor anything that object owns,
  *   such as the root of a reader. It changes nothing the call was given,
- *   such as the file object of uapi16_writer_file(), and touches no
+ *   such as the file object of uapi16_writer_write_file(), and touches no
  *   place the call stores something in, such as `*ret_object`. The call
  *   holds all of them while the callback runs, and such a use is
  *   undefined, as using an object from two threads at once is.
@@ -2361,11 +2361,11 @@ uapi16_reader *uapi16_reader_free(uapi16_reader *reader);
  *
  * Unless `fn` is NULL, the writer hands what it writes of the signed part
  * to `fn` with `userdata`: the record of the root, which this call writes,
- * and the record of each file object, which uapi16_writer_file() writes.
- * `fn` gets each record once it went out, whole, and no signature object
- * and no trailer, which are no part of the signed part. So `fn` has all of
- * the signed part before the first uapi16_writer_signature(): a signer
- * finishes its digest then, and passes the signature it made to that
+ * and the record of each file object, which uapi16_writer_write_file()
+ * writes. `fn` gets each record once it went out, whole, and no signature
+ * object and no trailer, which are no part of the signed part. So `fn` has
+ * all of the signed part before the first uapi16_writer_write_signature(): a
+ * signer finishes its digest then, and passes the signature it made to that
  * call. `fn` returns and has `userdata` live as uapi16_reader_open()
  * says, here until the writer is freed or ended. It may use the library
  * on other objects, but not on the writer, its free function included,
@@ -2394,7 +2394,7 @@ int uapi16_writer_begin(int fd,
  * `fd`, and once the reader read the trailer, which says that the manifest
  * is whole, the writer writes the signature objects that the reader read
  * and the one of the signer, then the trailer. It writes signature objects
- * and the trailer only: uapi16_writer_file() fails on it as after a
+ * and the trailer only: uapi16_writer_write_file() fails on it as after a
  * signature object. This call writes nothing. The writer does not know
  * how many records the signed part has, so its errors name no record. It
  * borrows `fd` as uapi16_writer_begin() does.
@@ -2416,9 +2416,9 @@ int uapi16_writer_begin_signatures(int fd,
  * it names is still refused. One that comes again later is not found.
  */
 UAPI16_NODISCARD
-int uapi16_writer_file(uapi16_writer *writer,
-                       const uapi16_file_object *object,
-                       uapi16_error **reterr_error);
+int uapi16_writer_write_file(uapi16_writer *writer,
+                             const uapi16_file_object *object,
+                             uapi16_error **reterr_error);
 
 /**
  * Writes the signature object `signature`. No file object can follow it: it
@@ -2427,9 +2427,9 @@ int uapi16_writer_file(uapi16_writer *writer,
  * writer wrote to its descriptor before the first call of this.
  */
 UAPI16_NODISCARD
-int uapi16_writer_signature(uapi16_writer *writer,
-                            const uapi16_signature_object *signature,
-                            uapi16_error **reterr_error);
+int uapi16_writer_write_signature(uapi16_writer *writer,
+                                  const uapi16_signature_object *signature,
+                                  uapi16_error **reterr_error);
 
 /**
  * Ends the manifest with its trailer. The writer is finished after this,
@@ -2708,8 +2708,8 @@ int uapi16_file_object_minor(const uapi16_file_object *object,
  * UAPI16_INODE_TOKEN_NONE takes the token away.
  * uapi16_manifest_writer_add_object() takes the numbers of the caller as
  * they are and gives the files the numbers the specification asks for.
- * uapi16_writer_file() writes the token as it is, so its caller numbers the
- * files itself: from 1, in the order they first come in the manifest.
+ * uapi16_writer_write_file() writes the token as it is, so its caller numbers
+ * the files itself: from 1, in the order they first come in the manifest.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_inode_token(uapi16_file_object *object,
