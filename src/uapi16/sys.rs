@@ -1256,6 +1256,13 @@ impl ScratchFile {
         Ok(u64::from(statx.stx_blksize))
     }
 
+    /// What the file system says of the file: how long it is and how much
+    /// room it takes, for the tests of those who use it.
+    #[cfg(test)]
+    pub(crate) fn metadata(&self) -> io::Result<std::fs::Metadata> {
+        self.file.metadata()
+    }
+
     /// Gives the room of the `len` bytes of the file at `offset` back to
     /// the file system, as a hole: the bytes read as zeroes from then on,
     /// and the file stays as long as it is. `len` is not 0.

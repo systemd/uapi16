@@ -18,6 +18,17 @@
 //! walk passes over, and it stays open with them once it is given back, see
 //! [`OwnFiles`]. A file that was given back is handed out again before a
 //! new one is made. So no more files are made than are used at one time.
+//!
+//! A file is handed out whole, see [`Scratch::hand_out`], or in blocks of
+//! 1 MiB of one file, which the first block makes, see
+//! [`Scratch::take_block`]. Whoever takes a block has it to itself until
+//! it gives it back, and writes what it reads of it first. A block that is
+//! given back is punched, which gives its room back to the file system
+//! where it can do that, and it is handed out again before the file grows.
+//! So the file is never longer than the most blocks that were used at one
+//! time, also where no hole can be punched. Once every block is back, the
+//! file is emptied, which gives back the room of the blocks that were not
+//! punched as well, and the next block that is taken begins it again.
 
 use std::env;
 use std::ffi::OsString;
@@ -29,9 +40,49 @@ use std::sync::Arc;
 use crate::error::{Error, ErrorKind};
 use crate::sys::{OwnFiles, ScratchFile};
 
+/// How many bytes a block of the scratch file has. A run of the sort takes
+/// whole blocks and leaves the end of its last one empty, which is little
+/// next to the 32 MiB of a run, and a merge gives the room of a run back a
+/// block at a time.
+const BLOCK_SIZE: u64 = 1024 * 1024;
+
+/// How far past its end a file system can have taken room for a file that
+/// grows at its end, for what it expects to be written there: xfs takes up
+/// to 2^21 blocks, 8 GiB with blocks of 4 KiB and 128 GiB with the largest
+/// ones.
+#[cfg_attr(not(test), allow(dead_code, reason = "the sort is the first user"))]
+const AHEAD: u64 = 128 * 1024 * 1024 * 1024;
+
+/// A block of the scratch file, see [`Scratch::take_block`]. Whoever has it
+/// has it to itself, until it gives it back. It can't be copied, so that it
+/// is given back once at most.
+#[cfg_attr(not(test), allow(dead_code, reason = "the sort is the first user"))]
+#[derive(Debug)]
+pub(crate) struct Block {
+    /// Which block of the file it is, from 0 on.
+    number: u64,
+}
+
+/// The file that blocks are handed out of, and which of them are given
+/// back.
+#[cfg_attr(not(test), allow(dead_code, reason = "the sort is the first user"))]
+#[derive(Debug)]
+struct Blocks {
+    file: ScratchFile,
+    /// How many blocks were handed out of the file, used or given back:
+    /// those from 0 up to this one.
+    count: u64,
+    /// The blocks that were given back and not handed out since, the one
+    /// that was given back last at the end.
+    given_back: Vec<u64>,
+    /// Whether a block that is given back is punched: until a hole could
+    /// not be punched.
+    punch: bool,
+}
+
 /// The scratch space of a manifest that is being built: the directory its
-/// scratch files are made in, and the files of the manifest's own, which
-/// they are among.
+/// scratch files are made in, the files of the manifest's own, which they
+/// are among, and the file it hands out in blocks.
 #[derive(Debug)]
 pub(crate) struct Scratch {
     /// The directory, if it was given or if a file was made already. One
@@ -41,6 +92,12 @@ pub(crate) struct Scratch {
     /// here is one of them, and they keep it open and hand it out again
     /// once it was given back.
     own: OwnFiles,
+    /// The file that blocks are handed out of, once one was taken.
+    #[cfg_attr(not(test), allow(dead_code, reason = "the sort is the first user"))]
+    blocks: Option<Blocks>,
+    /// How many bytes a block has.
+    #[cfg_attr(not(test), allow(dead_code, reason = "the sort is the first user"))]
+    block_size: u64,
 }
 
 impl Scratch {
@@ -55,6 +112,8 @@ impl Scratch {
         Scratch {
             directory: Some(directory),
             own: OwnFiles::default(),
+            blocks: None,
+            block_size: BLOCK_SIZE,
         }
     }
 
@@ -65,6 +124,8 @@ impl Scratch {
         Scratch {
             directory: None,
             own: OwnFiles::default(),
+            blocks: None,
+            block_size: BLOCK_SIZE,
         }
     }
 
@@ -144,17 +205,186 @@ impl Scratch {
     }
 }
 
+/// The file that is handed out in blocks, see the documentation of this
+/// module.
+#[cfg_attr(not(test), allow(dead_code, reason = "the sort is the first user"))]
+impl Scratch {
+    /// How many bytes a block has, see [`Scratch::take_block`].
+    pub(crate) fn block_size(&self) -> u64 {
+        self.block_size
+    }
+
+    /// Hands out a block of the file that is handed out in blocks, see the
+    /// documentation of this module: one that was given back, the one that
+    /// was given back last, if there is one, and the one behind the others
+    /// otherwise. The first block makes the file, as [`Scratch::hand_out`]
+    /// makes one, and fails as that fails. Nothing else fails here: a block
+    /// past the end of the file is there once it is written.
+    pub(crate) fn take_block(&mut self) -> io::Result<Block> {
+        let blocks = match self.blocks.take() {
+            Some(blocks) => blocks,
+            None => Blocks {
+                file: self.hand_out()?,
+                count: 0,
+                given_back: Vec::new(),
+                punch: true,
+            },
+        };
+        let blocks = self.blocks.insert(blocks);
+        let number = match blocks.given_back.pop() {
+            Some(number) => number,
+            None => {
+                blocks.count += 1;
+                blocks.count - 1
+            }
+        };
+        Ok(Block { number })
+    }
+
+    /// Takes back the block `block`, which whoever took it is done with.
+    /// Its room goes back to the file system where that can punch a hole
+    /// into the file, and it is handed out again before the file grows.
+    ///
+    /// A hole that cannot be punched is no error, and it is the last one
+    /// that is tried: the file system cannot punch holes, or cannot punch
+    /// this one, and the room of the block stays taken until it is written
+    /// again. Once every block is back, the file is emptied, which gives
+    /// that room back as well, and the next block begins the file again. A
+    /// file that cannot be emptied keeps its blocks for the next ones.
+    pub(crate) fn give_block(&mut self, block: Block) {
+        let Some(blocks) = &mut self.blocks else {
+            return;
+        };
+        // Only take_block() makes a block, of this file, and the file is
+        // emptied only once every block is back.
+        debug_assert!(block.number < blocks.count, "{} {}", block.number, blocks.count);
+        if blocks.punch {
+            let punched = block
+                .number
+                .checked_mul(self.block_size)
+                .is_some_and(|at| blocks.file.punch_hole(at, self.block_size).is_ok());
+            blocks.punch = punched;
+        }
+        blocks.given_back.push(block.number);
+        if blocks.given_back.len() as u64 == blocks.count && blocks.file.set_len(0).is_ok() {
+            blocks.given_back.clear();
+            blocks.count = 0;
+        }
+    }
+
+    /// Writes `data` into the block `block`, `offset` bytes from where it
+    /// starts. What would go past the end of the block is refused as
+    /// invalid input, and nothing of it is written.
+    pub(crate) fn write_block(&self, block: &Block, offset: u64, data: &[u8]) -> io::Result<()> {
+        let (file, at) = self.place(block, offset, data.len())?;
+        file.write_all_at(data, at)
+    }
+
+    /// Fills `buffer` with what the block `block` has `offset` bytes from
+    /// where it starts, which was written to it. What would go past the
+    /// end of the block is refused as invalid input.
+    pub(crate) fn read_block(&self, block: &Block, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        let (file, at) = self.place(block, offset, buffer.len())?;
+        file.read_exact_at(buffer, at)
+    }
+
+    /// The file and where in it the `len` bytes are that are `offset` bytes
+    /// into the block `block`. Bytes past the end of the block are those of
+    /// another block, and are invalid input.
+    fn place(&self, block: &Block, offset: u64, len: usize) -> io::Result<(&ScratchFile, u64)> {
+        let end = offset.checked_add(len as u64);
+        let start = block.number.checked_mul(self.block_size);
+        let at = start.and_then(|start| start.checked_add(offset));
+        match (&self.blocks, end, at) {
+            (Some(blocks), Some(end), Some(at)) if end <= self.block_size => Ok((&blocks.file, at)),
+            _ => Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }
+
+    /// Gives back the room the file system took past the end of the file
+    /// for what it expected to be written there, see [`AHEAD`]. Whoever
+    /// knows that the file does not grow for a while asks for this, as the
+    /// sort does once its passes are over. It is a hole past the end of the
+    /// file, which stays as long as it is, and it is tried as the holes of
+    /// the blocks are, see [`Scratch::give_block`].
+    pub(crate) fn release_past(&mut self) {
+        let Some(blocks) = &mut self.blocks else {
+            return;
+        };
+        if blocks.punch {
+            let punched = blocks
+                .count
+                .checked_mul(self.block_size)
+                .is_some_and(|end| blocks.file.punch_hole(end, AHEAD).is_ok());
+            blocks.punch = punched;
+        }
+    }
+}
+
+/// What the tests of the users of blocks look at, and how they make the
+/// blocks small.
+#[cfg(test)]
+impl Scratch {
+    /// The same scratch space with blocks of `size` bytes instead of 1 MiB,
+    /// so that a test needs few bytes for many blocks. A block that is no
+    /// whole block of the file system is punched all the same, which then
+    /// only writes zeroes over a part of one.
+    pub(crate) fn with_block_size(mut self, size: u64) -> Scratch {
+        assert!(size > 0 && self.blocks.is_none(), "{}", size);
+        self.block_size = size;
+        self
+    }
+
+    /// The file that blocks are handed out of, once one was taken.
+    pub(crate) fn blocks_file(&self) -> Option<&ScratchFile> {
+        self.blocks.as_ref().map(|blocks| &blocks.file)
+    }
+
+    /// How many blocks were handed out of the file, used or given back.
+    pub(crate) fn block_count(&self) -> u64 {
+        self.blocks.as_ref().map_or(0, |blocks| blocks.count)
+    }
+
+    /// The blocks that were given back and not handed out since, the one
+    /// that was given back last at the end.
+    pub(crate) fn given_back_blocks(&self) -> &[u64] {
+        self.blocks.as_ref().map_or(&[], |blocks| &blocks.given_back)
+    }
+
+    /// How many blocks are used: handed out, and not given back since.
+    pub(crate) fn blocks_in_use(&self) -> u64 {
+        self.block_count() - self.given_back_blocks().len() as u64
+    }
+
+    /// Whether a block that is given back is punched, which it is until a
+    /// hole could not be punched.
+    pub(crate) fn punches(&self) -> bool {
+        self.blocks.as_ref().is_none_or(|blocks| blocks.punch)
+    }
+}
+
+#[cfg(test)]
+impl Block {
+    /// Which block of the file it is.
+    pub(crate) fn number(&self) -> u64 {
+        self.number
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sys::faults::{Call, Faults};
     use crate::testing::{OpenFile, TempDir};
     use crate::tree::InodeId;
-    use std::collections::HashSet;
+    use rustix::io::Errno;
+    use std::collections::{HashMap, HashSet};
     use std::fs;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
     use std::process::Command;
+    use std::time::{Duration, Instant};
 
     /// The variable that tells the test binary, run again by
     /// [`temporary_directory_of_the_environment`], which directory the
@@ -365,6 +595,456 @@ mod tests {
         };
         run(None, expected);
         run(Some(Path::new("")), expected);
+    }
+
+    /// Hands out blocks of the size of a block of the file system in the
+    /// directory `dir`, and checks what scratch space promises of them.
+    /// Returns whether the file system punched the blocks given back.
+    fn blocks_in(dir: &Path) -> bool {
+        let directory: Arc<OwnedFd> = ScratchFile::open_directory(dir).unwrap().into();
+        let mut scratch = Scratch::beside(directory);
+        // A file that was given back whole is the one the blocks are in.
+        let whole = scratch.hand_out().unwrap();
+        let size = whole.block_size().unwrap();
+        scratch.take_back(whole);
+        let made = OpenFile::made_in(dir);
+        assert_eq!(made.len(), 1);
+        let mut scratch = scratch.with_block_size(size);
+        assert!(scratch.blocks_file().is_none());
+        let blocks: Vec<Block> = (0..4).map(|_| scratch.take_block().unwrap()).collect();
+        assert_eq!(blocks.iter().map(Block::number).collect::<Vec<_>>(), [0, 1, 2, 3]);
+        let open = OpenFile::made_in(dir);
+        assert_eq!((open.len(), open[0].inode), (1, made[0].inode));
+        assert!(scratch.own_files().contains(&open[0].status).unwrap());
+        // A file handed out whole from now on is another one.
+        let other = scratch.hand_out().unwrap();
+        assert_eq!(OpenFile::made_in(dir).len(), 2);
+        // A block holds what was written into it, and nothing else.
+        let data = |number: u64| -> Vec<u8> { (0..size).map(|at| ((at + number) % 251) as u8 + 1).collect() };
+        for block in &blocks {
+            scratch.write_block(block, 0, &data(block.number())).unwrap();
+        }
+        let mut read = vec![0; usize::try_from(size).unwrap()];
+        for block in &blocks {
+            scratch.read_block(block, 0, &mut read).unwrap();
+            assert!(read == data(block.number()));
+        }
+        // What goes past the end of a block is another block's, and is
+        // refused. It writes nothing anywhere.
+        scratch.write_block(&blocks[0], size - 2, b"ab").unwrap();
+        scratch.read_block(&blocks[0], size - 2, &mut read[..2]).unwrap();
+        assert_eq!(&read[..2], b"ab");
+        for (offset, len) in [(size - 1, 2), (size, 1), (u64::MAX, 1)] {
+            let refused = scratch.write_block(&blocks[1], offset, &vec![9; len]).unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
+            let refused = scratch.read_block(&blocks[1], offset, &mut read[..len]).unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
+        }
+        for number in [1, 2] {
+            scratch.read_block(&blocks[number], 0, &mut read).unwrap();
+            assert!(read == data(number as u64));
+        }
+        // A block that is given back is a hole where the file system
+        // punches one, and it is handed out again before the file grows,
+        // the one given back last first.
+        let [zero, one, two, three] = <[Block; 4]>::try_from(blocks).unwrap();
+        scratch.give_block(one);
+        let punched = scratch.punches();
+        let mut hole = vec![0xff; read.len()];
+        scratch.blocks_file().unwrap().read_exact_at(&mut hole, size).unwrap();
+        assert_eq!(hole.iter().all(|&byte| byte == 0), punched);
+        let again = scratch.take_block().unwrap();
+        assert_eq!((again.number(), scratch.block_count()), (1, 4));
+        scratch.give_block(two);
+        scratch.give_block(three);
+        assert_eq!(scratch.given_back_blocks(), [2, 3]);
+        let (four, five) = (scratch.take_block().unwrap(), scratch.take_block().unwrap());
+        assert_eq!((four.number(), five.number(), scratch.block_count()), (3, 2, 4));
+        let six = scratch.take_block().unwrap();
+        assert_eq!((six.number(), scratch.block_count()), (4, 5));
+        // Once every block is back, the file is empty, and the next block
+        // begins it again.
+        for block in [zero, again, four, five] {
+            scratch.give_block(block);
+            assert!(scratch.blocks_file().unwrap().metadata().unwrap().len() > 0);
+        }
+        assert_eq!(scratch.blocks_in_use(), 1);
+        scratch.give_block(six);
+        let file = scratch.blocks_file().unwrap();
+        assert_eq!((file.metadata().unwrap().len(), scratch.block_count()), (0, 0));
+        assert!(scratch.given_back_blocks().is_empty());
+        let first = scratch.take_block().unwrap();
+        assert_eq!(first.number(), 0);
+        scratch.write_block(&first, 0, b"x").unwrap();
+        let open = OpenFile::made_in(dir);
+        assert_eq!(open.len(), 2);
+        assert!(open.iter().any(|file| file.inode == made[0].inode && file.size == 1));
+        scratch.give_block(first);
+        // The room past the end of the file is tried as the blocks are.
+        scratch.release_past();
+        assert_eq!(scratch.punches(), punched);
+        // Nothing has a name in the directory.
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+        drop(other);
+        punched
+    }
+
+    /// Scratch space hands out blocks of one file, which the first block
+    /// makes, or which is a file that was given back whole. Every block is
+    /// another one until it is given back, and holds what was written into
+    /// it. A block that is given back is a hole where the file system
+    /// punches holes, and it is handed out again, the one that was given
+    /// back last first, before the file grows. Once every block is back,
+    /// the file is empty, and the next block begins it again.
+    #[test]
+    fn blocks_of_one_file() {
+        let tmp = TempDir::new("scratch-blocks");
+        if !blocks_in(&tmp.0) {
+            eprintln!("skipping the holes: the temporary directory cannot punch them");
+        }
+    }
+
+    /// The variable that names a directory of a file system that cannot
+    /// punch holes, in which the test binary runs [`blocks_without_holes`]
+    /// again.
+    const NO_HOLES_DIR: &str = "UAPI16_TEST_SCRATCH_NO_HOLES_DIR";
+
+    /// Where no hole can be punched, a block that is given back keeps what
+    /// was written into it, and the first hole that fails is the last one
+    /// that is tried. Its block is handed out again before the file grows
+    /// all the same, and the file is empty once every block is back. The
+    /// test binary runs this test again with its directory on a ramfs,
+    /// which cannot punch holes, and it is skipped where that cannot be
+    /// mounted.
+    #[test]
+    fn blocks_without_holes() {
+        let Some(dir) = env::var_os(NO_HOLES_DIR) else {
+            let tmp = TempDir::new("scratch-no-holes");
+            tmp.rerun_on("ramfs", None, "scratch::tests::blocks_without_holes", NO_HOLES_DIR);
+            return;
+        };
+        assert!(!blocks_in(Path::new(&dir)));
+    }
+
+    /// A number that is as good as random, from the number `seed`.
+    fn mix(seed: u64) -> u64 {
+        let mut x = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ (x >> 31)
+    }
+
+    /// Numbers that are as good as random, from the seed it is made with.
+    struct Random(u64);
+
+    impl Random {
+        /// The next number, below `bound`, which is not 0.
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 = mix(self.0);
+            self.0 % bound
+        }
+    }
+
+    /// The sizes of the blocks the tests hand out: one smaller than most
+    /// writes of the sort, one that is no power of two, a block of most
+    /// file systems, and the one of the builder.
+    const BLOCK_SIZES: [u64; 4] = [64, 100, 4096, BLOCK_SIZE];
+
+    /// Scratch space in the directory `tmp` with blocks of `size` bytes.
+    fn scratch_with(tmp: &TempDir, size: u64) -> Scratch {
+        Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into()).with_block_size(size)
+    }
+
+    /// A block a user of [`random_blocks`] has, and what was written into
+    /// it: the bytes by where they are in the block, and where each write
+    /// went.
+    struct Held {
+        block: Block,
+        bytes: HashMap<u64, u8>,
+        writes: Vec<(u64, usize)>,
+    }
+
+    /// A run of [`random_blocks`]: what its users have, and what scratch
+    /// space is to have done, how many blocks it handed out of its file and
+    /// which ones it has back, the one given back last at the end. Where a
+    /// call of the file fails, `faults` says which kind of call it is.
+    struct BlockRun<'a> {
+        scratch: &'a mut Scratch,
+        faults: Option<(&'a Faults, Call)>,
+        users: Vec<Vec<Held>>,
+        count: u64,
+        given_back: Vec<u64>,
+    }
+
+    impl BlockRun<'_> {
+        /// Whether the call of the kind `call` failed that `faults` makes
+        /// fail, where it had not before: `before` says whether it had.
+        fn failed_now(faults: Option<(&Faults, Call)>, before: bool, call: Call) -> bool {
+            faults.is_some_and(|(faults, failing)| failing == call && !before && faults.failed())
+        }
+
+        /// Whether the call failed that `faults` makes fail.
+        fn failed(faults: Option<(&Faults, Call)>) -> bool {
+            faults.is_some_and(|(faults, _)| faults.failed())
+        }
+
+        /// The user `user` takes a block. Only the file can fail to be
+        /// made, and then nothing has changed and the next try makes it.
+        fn take(&mut self, user: usize) {
+            let before = BlockRun::failed(self.faults);
+            let block = self.scratch.take_block().or_else(|e| {
+                assert!(BlockRun::failed_now(self.faults, before, Call::Create), "{}", e);
+                assert!(self.scratch.blocks_file().is_none());
+                self.scratch.take_block()
+            });
+            let block = block.unwrap();
+            let expected = self.given_back.pop().unwrap_or_else(|| {
+                self.count += 1;
+                self.count - 1
+            });
+            assert_eq!(block.number(), expected);
+            let held = self.users.iter().flatten();
+            assert!(held.clone().all(|held| held.block.number() != expected));
+            self.users[user].push(Held {
+                block,
+                bytes: HashMap::new(),
+                writes: Vec::new(),
+            });
+        }
+
+        /// The user `user` gives its block `index` back. Once every block
+        /// is back the file is empty, unless emptying it failed, which
+        /// leaves every block in the file, given back.
+        fn give(&mut self, user: usize, index: usize) {
+            let held = self.users[user].swap_remove(index);
+            let number = held.block.number();
+            let before = BlockRun::failed(self.faults);
+            self.scratch.give_block(held.block);
+            self.given_back.push(number);
+            if self.given_back.len() as u64 == self.count {
+                let file = self.scratch.blocks_file().unwrap();
+                let len = file.metadata().unwrap().len();
+                if BlockRun::failed_now(self.faults, before, Call::Truncate) {
+                    assert_eq!(self.scratch.blocks_in_use(), 0);
+                } else {
+                    assert_eq!(len, 0);
+                    (self.count, self.given_back) = (0, Vec::new());
+                }
+            }
+        }
+
+        /// The user `user` writes bytes `random` picks into its block
+        /// `index`. A write that fails leaves the blocks as they were and
+        /// goes through when it is tried again.
+        fn write(&mut self, random: &mut Random, user: usize, index: usize) {
+            let size = self.scratch.block_size();
+            let offset = random.below(size);
+            let len = 1 + random.below((size - offset).min(300)) as usize;
+            let data: Vec<u8> = (0..len).map(|_| random.below(256) as u8).collect();
+            let held = &mut self.users[user][index];
+            let before = BlockRun::failed(self.faults);
+            if let Err(e) = self.scratch.write_block(&held.block, offset, &data) {
+                assert!(BlockRun::failed_now(self.faults, before, Call::Write), "{}", e);
+                self.scratch.write_block(&held.block, offset, &data).unwrap();
+            }
+            for (at, byte) in (offset..).zip(data) {
+                held.bytes.insert(at, byte);
+            }
+            held.writes.push((offset, len));
+        }
+
+        /// The user `user` reads a part of what it wrote into its block
+        /// `index`, which `random` picks, and finds what it wrote last
+        /// there. A read that fails goes through when it is tried again.
+        fn read(&mut self, random: &mut Random, user: usize, index: usize) {
+            let held = &self.users[user][index];
+            if held.writes.is_empty() {
+                return;
+            }
+            let (offset, len) = held.writes[random.below(held.writes.len() as u64) as usize];
+            let start = random.below(len as u64);
+            let mut read = vec![0; 1 + random.below(len as u64 - start) as usize];
+            let before = BlockRun::failed(self.faults);
+            if let Err(e) = self.scratch.read_block(&held.block, offset + start, &mut read) {
+                assert!(BlockRun::failed_now(self.faults, before, Call::Read), "{}", e);
+                self.scratch.read_block(&held.block, offset + start, &mut read).unwrap();
+            }
+            for (at, byte) in (offset + start..).zip(read) {
+                assert_eq!(held.bytes[&at], byte, "{} in block {}", at, held.block.number());
+            }
+        }
+
+        /// The user `user` writes and reads past the end of its block
+        /// `index`, which is refused before anything is read or written.
+        fn refused(&mut self, user: usize, index: usize) {
+            let size = self.scratch.block_size();
+            let held = &self.users[user][index];
+            let refused = self.scratch.write_block(&held.block, size - 1, &[1, 2]).unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
+            let refused = self.scratch.read_block(&held.block, size, &mut [0]).unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
+        }
+
+        /// Checks that scratch space did what it is to have done, and that
+        /// its file is no longer than its blocks.
+        fn check(&self) {
+            assert_eq!(self.scratch.block_count(), self.count);
+            assert_eq!(self.scratch.given_back_blocks(), self.given_back);
+            if let Some(file) = self.scratch.blocks_file() {
+                let len = file.metadata().unwrap().len();
+                assert!(len <= self.count * self.scratch.block_size(), "{} {}", len, self.count);
+            }
+        }
+    }
+
+    /// Has `users` users take blocks of `scratch`, write into them, read
+    /// what they wrote and give them back, `turns` times, as the seed
+    /// `seed` picks, and holds what scratch space does against what it
+    /// promises: no block goes to two users at once, a block that was given
+    /// back is handed out again before the file grows, the one that was
+    /// given back last first, a read finds what was written last, and what
+    /// goes past the end of a block is refused. Once every block is back,
+    /// the file is empty.
+    ///
+    /// Where `faults` makes a call of the file fail, what failed leaves the
+    /// blocks as they were, and goes through when it is tried again. A
+    /// punch that fails is the last one that is tried, and an emptying that
+    /// fails leaves every block in the file, given back.
+    fn random_blocks(scratch: &mut Scratch, seed: u64, users: usize, turns: usize, faults: Option<(&Faults, Call)>) {
+        let mut random = Random(seed);
+        let mut run = BlockRun {
+            scratch,
+            faults,
+            users: (0..users).map(|_| Vec::new()).collect(),
+            count: 0,
+            given_back: Vec::new(),
+        };
+        for _ in 0..turns {
+            let user = random.below(users as u64) as usize;
+            let has = run.users[user].len() as u64;
+            let what = random.below(100);
+            if has == 0 || what < 20 {
+                run.take(user);
+            } else {
+                let index = random.below(has) as usize;
+                match what {
+                    20..35 => run.give(user, index),
+                    35..65 => run.write(&mut random, user, index),
+                    65..95 => run.read(&mut random, user, index),
+                    95..98 => run.refused(user, index),
+                    _ => run.scratch.release_past(),
+                }
+            }
+            run.check();
+        }
+        // Every block back, in an order that is as good as random.
+        while let Some(user) = (0..users).find(|&user| !run.users[user].is_empty()) {
+            let index = random.below(run.users[user].len() as u64) as usize;
+            run.give(user, index);
+            run.check();
+        }
+        assert_eq!(run.scratch.blocks_in_use(), 0);
+    }
+
+    /// Runs of [`random_blocks`] with many seeds, with every size of block
+    /// and one to four users.
+    #[test]
+    fn blocks_against_a_model() {
+        let tmp = TempDir::new("scratch-model");
+        for seed in 0..400 {
+            let size = BLOCK_SIZES[seed as usize % BLOCK_SIZES.len()];
+            random_blocks(&mut scratch_with(&tmp, size), seed, 1 + seed as usize % 4, 600, None);
+        }
+        assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 0);
+    }
+
+    /// The errors a call of a scratch file fails with in the tests: one of
+    /// the device, one of a file system that is full, and one of a file
+    /// that is as long as it can get, which FAT has at 4 GiB.
+    const ERRNOS: [Errno; 3] = [Errno::IO, Errno::NOSPC, Errno::FBIG];
+
+    /// Every call of the file of the blocks fails once, in a run of
+    /// [`random_blocks`] each, for every call such a run makes: the one
+    /// that makes the file, every read and every write, every punch and
+    /// every emptying. What failed leaves the blocks as they were, see
+    /// [`random_blocks`], and once every block is back none is in use and
+    /// the file is empty, unless emptying it failed.
+    #[test]
+    fn failed_calls_of_blocks() {
+        let tmp = TempDir::new("scratch-faults");
+        let mut failed = 0;
+        for (seed, size) in [(1, 64), (2, 4096)] {
+            let calls = {
+                let faults = Faults::new();
+                random_blocks(&mut scratch_with(&tmp, size), seed, 3, 300, None);
+                Call::ALL.map(|call| faults.calls(call))
+            };
+            assert!(calls.iter().all(|&count| count > 0), "{:?}", calls);
+            for (call, count) in Call::ALL.into_iter().zip(calls) {
+                for nth in 1..=count {
+                    let faults = Faults::new();
+                    faults.fail(call, nth, ERRNOS[nth as usize % ERRNOS.len()]);
+                    random_blocks(&mut scratch_with(&tmp, size), seed, 3, 300, Some((&faults, call)));
+                    assert!(faults.failed(), "{:?} {}", call, nth);
+                    failed += 1;
+                }
+            }
+        }
+        eprintln!("failed_calls_of_blocks: {} calls failed, one in each run", failed);
+    }
+
+    /// The variable that says for how many seconds the soak tests run, of
+    /// this module and of the sort.
+    const SOAK: &str = "UAPI16_TEST_SOAK_SECONDS";
+
+    /// Says which seed a run had where it failed.
+    struct Seed(u64);
+
+    impl Drop for Seed {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!("the run with the seed {} failed", self.0);
+            }
+        }
+    }
+
+    /// Runs of [`random_blocks`] whose seeds, sizes of blocks, numbers of
+    /// users and turns, and failures are as good as random, half of them
+    /// with a call that fails, for as many seconds as the variable says.
+    /// It is skipped without it.
+    #[test]
+    fn soak() {
+        let Some(seconds) = env::var(SOAK).ok() else {
+            eprintln!("skipping: {} says for how many seconds to run", SOAK);
+            return;
+        };
+        let seconds: u64 = seconds.parse().unwrap();
+        let tmp = TempDir::new("scratch-soak");
+        let started = Instant::now();
+        let first = mix(u64::from(started.elapsed().subsec_nanos()) ^ u64::from(std::process::id()));
+        let mut random = Random(first);
+        let (mut runs, mut failed) = (0u64, 0u64);
+        while started.elapsed() < Duration::from_secs(seconds) {
+            let seed = random.below(u64::MAX);
+            let _seed = Seed(seed);
+            let mut picks = Random(seed);
+            let size = BLOCK_SIZES[picks.below(BLOCK_SIZES.len() as u64) as usize];
+            let users = 1 + picks.below(4) as usize;
+            let turns = 1 + picks.below(3000) as usize;
+            let faults = Faults::new();
+            let failing = (picks.below(2) == 0).then(|| Call::ALL[picks.below(5) as usize]);
+            if let Some(call) = failing {
+                let errno = ERRNOS[picks.below(3) as usize];
+                faults.fail(call, 1 + picks.below(400), errno);
+            }
+            let failing = failing.map(|call| (&faults, call));
+            random_blocks(&mut scratch_with(&tmp, size), seed, users, turns, failing);
+            (runs, failed) = (runs + 1, failed + u64::from(faults.failed()));
+        }
+        eprintln!(
+            "soak: {} runs of blocks in {} s, {} of them with a call that failed, from the seed {}",
+            runs, seconds, failed, first
+        );
     }
 
     /// The scratch space of a manifest can go to another thread.
