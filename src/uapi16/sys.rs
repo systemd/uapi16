@@ -1801,12 +1801,12 @@ impl NewFile {
         Ok(self.give_name(|| rustix::fs::linkat(directory, from, directory, name, AtFlags::empty()))?)
     }
 
-    /// Whether the errno `e` says that the file system has no such call:
+    /// Whether the errno `error` says that the file system has no such call:
     /// EINVAL, ENOSYS and EOPNOTSUPP, which renameat2() fails with where
     /// the file system has no RENAME_NOREPLACE. A call that fails with one
     /// of them did nothing.
-    fn no_such_call(e: Errno) -> bool {
-        matches!(e, Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP)
+    fn no_such_call(error: Errno) -> bool {
+        matches!(error, Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP)
     }
 
     /// Makes `give`, which gives the file its name without replacing
@@ -3485,10 +3485,10 @@ mod tests {
         assert_eq!(told, Err(Unnamed::Failed(Errno::EXIST)));
     }
 
-    /// The errno of the I/O error `e` of a new file, which says what file
+    /// The errno of the I/O error `error` of a new file, which says what file
     /// it is of, see Error::io_about().
-    fn new_file_errno(e: io::Error) -> Option<i32> {
-        Error::from(e).io_error().and_then(io::Error::raw_os_error)
+    fn new_file_errno(error: io::Error) -> Option<i32> {
+        Error::from(error).io_error().and_then(io::Error::raw_os_error)
     }
 
     /// Without RENAME_NOREPLACE a new file gets a link of its own name, and

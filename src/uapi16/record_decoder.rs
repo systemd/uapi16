@@ -1224,13 +1224,13 @@ impl Candidate {
         Ok((self.draft.object, self.draft.vacant))
     }
 
-    /// Annotates `e` as an error about the record: with its number, and
+    /// Annotates `error` as an error about the record: with its number, and
     /// with the name of the object as the record states it.
-    fn annotate(&self, e: Error) -> Error {
-        let e = e.in_record(self.record_number);
+    fn annotate(&self, error: Error) -> Error {
+        let error = error.in_record(self.record_number);
         match self.draft.stated_name() {
-            Some(name) => e.named(name),
-            None => e,
+            Some(name) => error.named(name),
+            None => error,
         }
     }
 }

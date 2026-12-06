@@ -9106,75 +9106,75 @@ mod tests {
         }
     }
 
-    /// What the getter `get` of C stores for the object `o` points to, or
+    /// What the getter `get` of C stores for the object `object` points to, or
     /// the errno it fails with.
     ///
     /// # Safety
     ///
     /// `get` is a getter of this module, which stores a `T` where it
-    /// returns 0. `o` is NULL, or an object that nothing changes during the
-    /// call.
-    unsafe fn got<O, T>(get: unsafe extern "C" fn(*const O, *mut T) -> c_int, o: *const O) -> Result<T, c_int> {
+    /// returns 0. `object` is NULL, or an object that nothing changes during
+    /// the call.
+    unsafe fn got<O, T>(get: unsafe extern "C" fn(*const O, *mut T) -> c_int, object: *const O) -> Result<T, c_int> {
         let mut value = MaybeUninit::uninit();
-        // SAFETY: `o` is as the caller says, and `value` is a place for a
+        // SAFETY: `object` is as the caller says, and `value` is a place for a
         // `T`.
-        match unsafe { get(o, value.as_mut_ptr()) } {
+        match unsafe { get(object, value.as_mut_ptr()) } {
             // SAFETY: a getter that returns 0 stored a `T`.
             0 => Ok(unsafe { value.assume_init() }),
             r => Err(-r),
         }
     }
 
-    /// The features the object `o` points to records, as
+    /// The features the object `object` points to records, as
     /// uapi16_file_object_has_feature() answers for each number from
     /// UAPI16_FEATURE_NONE to one past the last feature, lowest first.
     ///
     /// # Safety
     ///
-    /// `o` is NULL, or an object of the C API that nothing changes during
+    /// `object` is NULL, or an object of the C API that nothing changes during
     /// the call.
-    unsafe fn recorded(o: *const uapi16_file_object) -> Vec<FeatureNumber> {
+    unsafe fn recorded(object: *const uapi16_file_object) -> Vec<FeatureNumber> {
         let numbers = 0..=uapi16_feature_t::ALL.len() as FeatureNumber + 1;
         numbers
             .filter(|&feature| {
-                // SAFETY: `o` is as the caller says.
-                unsafe { uapi16_file_object_has_feature(o, feature) }
+                // SAFETY: `object` is as the caller says.
+                unsafe { uapi16_file_object_has_feature(object, feature) }
             })
             .collect()
     }
 
-    /// The same for the features whose fields the object `o` points to has,
-    /// as uapi16_file_object_has_stated_feature() answers for them.
+    /// The same for the features whose fields the object `object` points to
+    /// has, as uapi16_file_object_has_stated_feature() answers for them.
     ///
     /// # Safety
     ///
     /// As for [`recorded`].
-    unsafe fn stated(o: *const uapi16_file_object) -> Vec<FeatureNumber> {
+    unsafe fn stated(object: *const uapi16_file_object) -> Vec<FeatureNumber> {
         let numbers = 0..=uapi16_feature_t::ALL.len() as FeatureNumber + 1;
         numbers
             .filter(|&feature| {
-                // SAFETY: `o` is as the caller says.
-                unsafe { uapi16_file_object_has_stated_feature(o, feature) }
+                // SAFETY: `object` is as the caller says.
+                unsafe { uapi16_file_object_has_stated_feature(object, feature) }
             })
             .collect()
     }
 
-    /// A copy of the bytes the getter `get` of C stores for the object `o`
-    /// points to, or the errno it fails with.
+    /// A copy of the bytes the getter `get` of C stores for the object
+    /// `object` points to, or the errno it fails with.
     ///
     /// # Safety
     ///
     /// `get` is a getter of this module, which stores where `size` bytes of
-    /// the object are where it returns 0. `o` is NULL, or an object that
+    /// the object are where it returns 0. `object` is NULL, or an object that
     /// nothing changes during the call.
     unsafe fn got_bytes<O>(
         get: unsafe extern "C" fn(*const O, *mut *const c_void, *mut usize) -> c_int,
-        o: *const O,
+        object: *const O,
     ) -> Result<Vec<u8>, c_int> {
         let (mut data, mut size) = (ptr::null(), 0);
-        // SAFETY: `o` is as the caller says, and the two are places for a
+        // SAFETY: `object` is as the caller says, and the two are places for a
         // pointer and a size.
-        match unsafe { get(o, &mut data, &mut size) } {
+        match unsafe { get(object, &mut data, &mut size) } {
             // SAFETY: a getter that returns 0 stored where `size` bytes of
             // the object are, and nothing changed the object since.
             0 => Ok(unsafe { slice::from_raw_parts(data.cast(), size) }.to_vec()),
@@ -9217,18 +9217,18 @@ mod tests {
         contents
     }
 
-    /// Hands `contents` over to `o`, as a caller in C does with
+    /// Hands `contents` over to `object`, as a caller in C does with
     /// uapi16_file_object_add_contents_object(). Where the call fails, it
     /// gives the contents object back with the error.
     fn hand_over(
-        o: &mut uapi16_file_object,
+        object: &mut uapi16_file_object,
         contents: uapi16_contents_object,
     ) -> Result<(), Box<(uapi16_error, uapi16_contents_object)>> {
         let mut held = contents.into_raw();
         // SAFETY: `held` is a local that holds an object nothing else has,
         // and it is not used after the call took the object.
         let handed = unsafe { Handover::new(&mut held) }.unwrap();
-        match o.add_contents_object(handed) {
+        match object.add_contents_object(handed) {
             Ok(()) => {
                 assert!(held.is_null());
                 Ok(())
@@ -9239,19 +9239,19 @@ mod tests {
         }
     }
 
-    /// Hands the contents objects `contents` over to `o` at once, in place
-    /// of those it has, as a caller in C does with
+    /// Hands the contents objects `contents` over to `object` at once, in
+    /// place of those it has, as a caller in C does with
     /// uapi16_file_object_set_contents(). Where the call fails, it gives
     /// them back with the error, in their order.
     fn hand_over_all(
-        o: &mut uapi16_file_object,
+        object: &mut uapi16_file_object,
         contents: Vec<uapi16_contents_object>,
     ) -> Result<(), Box<(uapi16_error, Vec<uapi16_contents_object>)>> {
         let mut held: Vec<_> = contents.into_iter().map(Object::into_raw).collect();
         // SAFETY: `held` is a local that holds objects nothing else has,
         // each once, and none of them is used after the call took them.
         let handed = unsafe { Handovers::new(held.as_mut_ptr(), held.len()) }.unwrap();
-        match o.set_contents(handed) {
+        match object.set_contents(handed) {
             Ok(()) => {
                 assert!(held.iter().all(|c| c.is_null()));
                 Ok(())
@@ -14593,19 +14593,19 @@ mod tests {
         }
     }
 
-    /// The first source of the file object `o`, of any kind.
+    /// The first source of the file object `object`, of any kind.
     ///
     /// # Safety
     ///
-    /// `o` is an object, which has a source.
-    unsafe fn first_source(o: *const uapi16_file_object) -> uapi16_source_t {
+    /// `object` is an object, which has a source.
+    unsafe fn first_source(object: *const uapi16_file_object) -> uapi16_source_t {
         let mut source = MaybeUninit::<uapi16_source_t>::uninit();
         let mut cursor = 0;
         let kinds = Accept::FILE.bits() | Accept::URL.bits() | Accept::LITERAL.bits();
         let size = size_of::<uapi16_source_t>();
-        // SAFETY: `o` is an object, as the caller says, and the source and
-        // the cursor are locals.
-        let found = unsafe { uapi16_file_object_next_source(o, kinds, &mut cursor, source.as_mut_ptr(), size) };
+        // SAFETY: `object` is an object, as the caller says, and the source
+        // and the cursor are locals.
+        let found = unsafe { uapi16_file_object_next_source(object, kinds, &mut cursor, source.as_mut_ptr(), size) };
         assert_eq!(found, 1);
         // SAFETY: the call filled the source.
         unsafe { source.assume_init() }

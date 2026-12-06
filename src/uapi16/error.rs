@@ -806,11 +806,11 @@ impl std::error::Error for Error {
 }
 
 impl From<io::Error> for Error {
-    fn from(e: io::Error) -> Error {
+    fn from(error: io::Error) -> Error {
         // An error of this crate that says what an I/O error was about,
         // which the I/O error carried on its way up, see Error::io_about(),
         // is that error again.
-        match e.downcast::<IoAbout>() {
+        match error.downcast::<IoAbout>() {
             Ok(about) => about.0,
             Err(e) => Error::new(ErrorKind::Io, String::new()).caused_by(e),
         }
@@ -837,8 +837,8 @@ impl std::error::Error for IoAbout {
 impl From<Error> for io::Error {
     /// An I/O error comes back as it went in. Any other error becomes
     /// the payload of an I/O error of the kind `InvalidData`.
-    fn from(e: Error) -> io::Error {
-        match *e.0 {
+    fn from(error: Error) -> io::Error {
+        match *error.0 {
             Inner {
                 kind: ErrorKind::Io,
                 cause: Some(Cause::Io(e)),
