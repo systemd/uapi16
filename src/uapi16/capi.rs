@@ -8071,7 +8071,7 @@ unsafe extern "C" fn uapi16_file_object_set_valid_since_usec(object: *mut uapi16
     // nothing else uses during the call.
     unsafe {
         uapi16_file_object::change(object, |object| {
-            object.change_validity_window(|window| window.set_since_usec(usec))
+            object.change_validity_window(|window| window.set_valid_since_usec(usec))
         })
     }
 }
@@ -8092,7 +8092,7 @@ unsafe extern "C" fn uapi16_file_object_valid_since_usec(
     // valid for the write of what is stored there.
     unsafe {
         uapi16_file_object::read(object, ret_valid_since_usec, |object| {
-            Ok(object.validity_window()?.since_usec())
+            Ok(object.validity_window()?.valid_since_usec())
         })
     }
 }
@@ -8108,7 +8108,7 @@ unsafe extern "C" fn uapi16_file_object_set_valid_until_usec(object: *mut uapi16
     // nothing else uses during the call.
     unsafe {
         uapi16_file_object::change(object, |object| {
-            object.change_validity_window(|window| window.set_until_usec(usec))
+            object.change_validity_window(|window| window.set_valid_until_usec(usec))
         })
     }
 }
@@ -8129,7 +8129,10 @@ unsafe extern "C" fn uapi16_file_object_valid_until_usec(
     // valid for the write of what is stored there.
     unsafe {
         uapi16_file_object::read(object, ret_valid_until_usec, |object| {
-            object.validity_window()?.until_usec().ok_or_else(uapi16_error::absent)
+            object
+                .validity_window()?
+                .valid_until_usec()
+                .ok_or_else(uapi16_error::absent)
         })
     }
 }
@@ -10528,8 +10531,8 @@ mod tests {
         assert_eq!(refused(e, c"gptDiskUuid").as_deref(), Some(c""));
         type Window = fn(&mut ValidityWindow);
         let windows: [Window; 3] = [
-            |window| window.set_since_usec(1),
-            |window| window.set_until_usec(Some(2)),
+            |window| window.set_valid_since_usec(1),
+            |window| window.set_valid_until_usec(Some(2)),
             |window| window.set_validity(Validity::Revoked),
         ];
         for set in windows {
@@ -10717,8 +10720,11 @@ mod tests {
         // Each with the times of TIMES at which it holds.
         let windows: [(Window, [bool; TIMES.len()]); 4] = [
             (|_| {}, [true, true, true, true]),
-            (|window| window.set_since_usec(10), [false, true, true, true]),
-            (|window| window.set_until_usec(Some(20)), [true, true, false, false]),
+            (|window| window.set_valid_since_usec(10), [false, true, true, true]),
+            (
+                |window| window.set_valid_until_usec(Some(20)),
+                [true, true, false, false],
+            ),
             (
                 |window| window.set_validity(Validity::Revoked),
                 [false, false, false, false],
@@ -14243,8 +14249,8 @@ mod tests {
         let good = uapi16_validity_t::UAPI16_VALIDITY_GOOD as ValidityNumber;
         let revoked = uapi16_validity_t::UAPI16_VALIDITY_REVOKED as ValidityNumber;
         let mut window = ValidityWindow::default();
-        window.set_since_usec(10);
-        window.set_until_usec(Some(20));
+        window.set_valid_since_usec(10);
+        window.set_valid_until_usec(Some(20));
         window.set_validity(Validity::Revoked);
         let bytes = crate::testing::sequence(&[
             r#"{"mediaType":"application/vnd.uapi.16.manifest","validity":"revoked"}"#,

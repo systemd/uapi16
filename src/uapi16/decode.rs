@@ -1723,9 +1723,9 @@ impl<'a> RecordDecoder<'a> {
             }
             Field::Sha256 => object.put_sha256(self.digest(field, value)),
             Field::ValidSinceUSec => {
-                object.validity_window_mut().since_usec = self.unsigned(field, value).unwrap_or_default();
+                object.validity_window_mut().valid_since_usec = self.unsigned(field, value).unwrap_or_default();
             }
-            Field::ValidUntilUSec => object.validity_window_mut().until_usec = self.number(field, value),
+            Field::ValidUntilUSec => object.validity_window_mut().valid_until_usec = self.number(field, value),
             // A value the specification does not have yet is good.
             Field::Validity => {
                 let validity = self.string(field, value);
@@ -2310,7 +2310,10 @@ mod tests {
         assert_eq!((o.contents()[1].offset, o.contents()[1].original_size), (2, Some(7)));
         assert_eq!(o.contents()[1].original_sha256, WORLD.parse().ok());
         assert_eq!(
-            (o.validity_window().since_usec, o.validity_window().until_usec),
+            (
+                o.validity_window().valid_since_usec,
+                o.validity_window().valid_until_usec
+            ),
             (10, Some(20))
         );
         assert_eq!(o.validity_window().validity, Validity::Revoked);
@@ -2365,7 +2368,7 @@ mod tests {
         );
         assert_eq!(root.inode.read_only(), Some(false));
         assert_eq!(root.gpt_disk_uuid, Some(uuid));
-        assert_eq!(root.validity_window.until_usec, Some(20));
+        assert_eq!(root.validity_window.valid_until_usec, Some(20));
         // Saying that it has no name or that it is a directory says
         // nothing.
         let root = r#"{"mediaType":"application/vnd.uapi.16.manifest","type":"dir","name":null}"#;

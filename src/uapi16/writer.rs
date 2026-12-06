@@ -757,7 +757,7 @@ impl ValidityWindow {
     /// reader does: `validUntilUSec` is any time but the largest, see
     /// [`FileObject::check_number`].
     fn check_values(&self, subject: Subject<'_>) -> Result<(), Error> {
-        match self.until_usec {
+        match self.valid_until_usec {
             Some(usec) => FileObject::check_number(Field::ValidUntilUSec, usec, subject).map(drop),
             None => Ok(()),
         }
@@ -768,8 +768,11 @@ impl ValidityWindow {
     /// `validSinceUSec` of 0 and a `validity` of good are what the
     /// specification implies.
     fn write_fields<M: SerializeMap>(&self, fields: &mut FieldWriter<M>) -> Result<(), M::Error> {
-        fields.unsigned(Field::ValidSinceUSec, Some(self.since_usec).filter(|&since| since != 0))?;
-        fields.unsigned(Field::ValidUntilUSec, self.until_usec)?;
+        fields.unsigned(
+            Field::ValidSinceUSec,
+            Some(self.valid_since_usec).filter(|&since| since != 0),
+        )?;
+        fields.unsigned(Field::ValidUntilUSec, self.valid_until_usec)?;
         let validity = Some(self.validity).filter(|&validity| validity != Validity::Good);
         fields.string(Field::Validity, validity.map(Validity::as_str))
     }
@@ -1399,7 +1402,7 @@ mod tests {
             )
         );
         let mut root = RootObject::default();
-        root.validity_window.set_until_usec(Some(u64::MAX));
+        root.validity_window.set_valid_until_usec(Some(u64::MAX));
         assert_eq!(
             refused(&root),
             (
@@ -2126,7 +2129,7 @@ mod tests {
                 Field::OriginalSize,
             ),
             (
-                |o| o.validity_window_mut().set_until_usec(Some(u64::MAX)),
+                |o| o.validity_window_mut().set_valid_until_usec(Some(u64::MAX)),
                 Problem::FieldOutOfRange,
                 Field::ValidUntilUSec,
             ),
