@@ -338,7 +338,7 @@ mod tests {
             (e.kind(), e.field()),
             (
                 ErrorKind::Manifest(ManifestProblem::UnlistedFeature),
-                Some(Field::MTimeNSec)
+                Some(Field::MtimeNsec)
             )
         );
         assert_eq!(

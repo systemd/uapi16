@@ -294,7 +294,7 @@ pub enum Field {
     /// `minor` of a file object.
     Minor,
     /// `mTimeNSec` of a file object.
-    MTimeNSec,
+    MtimeNsec,
     /// `inodeToken` of a file object.
     InodeToken,
     /// `extendedAttributes` of a file object.
@@ -346,9 +346,9 @@ pub enum Field {
     /// `sha256` of a file object.
     Sha256,
     /// `validSinceUSec` of a file object.
-    ValidSinceUSec,
+    ValidSinceUsec,
     /// `validUntilUSec` of a file object.
-    ValidUntilUSec,
+    ValidUntilUsec,
     /// `validity` of a file object.
     Validity,
     /// `file` of a contents object.
@@ -398,7 +398,7 @@ impl Field {
             Field::GroupName => "groupName",
             Field::Major => "major",
             Field::Minor => "minor",
-            Field::MTimeNSec => "mTimeNSec",
+            Field::MtimeNsec => "mTimeNSec",
             Field::InodeToken => "inodeToken",
             Field::ExtendedAttributes => "extendedAttributes",
             Field::GptLabel => "gptLabel",
@@ -424,8 +424,8 @@ impl Field {
             Field::Features => "features",
             Field::Contents => "contents",
             Field::Sha256 => "sha256",
-            Field::ValidSinceUSec => "validSinceUSec",
-            Field::ValidUntilUSec => "validUntilUSec",
+            Field::ValidSinceUsec => "validSinceUSec",
+            Field::ValidUntilUsec => "validUntilUSec",
             Field::Validity => "validity",
             Field::File => "file",
             Field::Url => "url",
@@ -903,14 +903,14 @@ mod tests {
     #[test]
     fn what_an_error_is_about() {
         let e = Error::manifest(ManifestProblem::WrongFieldType, "message".to_string())
-            .at(Field::MTimeNSec)
+            .at(Field::MtimeNsec)
             .in_record(3)
             .in_record(4)
             .named("a/b");
         assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::WrongFieldType));
         assert_eq!(
             (e.record_number(), e.name(), e.field()),
-            (Some(3), Some("a/b"), Some(Field::MTimeNSec))
+            (Some(3), Some("a/b"), Some(Field::MtimeNsec))
         );
         assert_eq!(e.field().unwrap().to_string(), "mTimeNSec");
         assert_eq!(e.to_string(), "message");
