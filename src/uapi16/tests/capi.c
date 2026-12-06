@@ -1617,7 +1617,7 @@ static void test_walk(void) {
                         check_eq(size, 5);
                         check_eq(uapi16_file_object_sha256(file, &hash), 0);
                         check_hash(&hash, st.st_nlink > 1 ? SHA256_OF_TWICE : SHA256_OF_HELLO);
-                        check_eq(source_kind_of(file), UAPI16_SOURCE_FILE);
+                        check_eq(source_kind_of(file), UAPI16_SOURCE_KIND_FILE);
                         check(!literal_of(file, NULL));
                         break;
                 case S_IFLNK:
@@ -1627,7 +1627,7 @@ static void test_walk(void) {
                         target = symlink_target_of(file, &target_size);
                         check(target);
                         check_same(target, target_size, "a", 1);
-                        check_eq(source_kind_of(file), UAPI16_SOURCE_LITERAL);
+                        check_eq(source_kind_of(file), UAPI16_SOURCE_KIND_LITERAL);
                         check_eq(uapi16_file_object_size(file, &size), 0);
                         check_eq(size, 1);
                         check_eq(uapi16_file_object_mode(file, &mode), -ENODATA);
@@ -6881,7 +6881,7 @@ static void test_file_objects(void) {
          * name next to the manifest, unless a contents object names
          * another place. */
         count = size = 77;
-        check_eq(source_kind_of(o), UAPI16_SOURCE_FILE);
+        check_eq(source_kind_of(o), UAPI16_SOURCE_KIND_FILE);
         check(!literal_of(o, &size));
         check_eq(size, 0);
         check(!literal_of(o, NULL));
@@ -6890,7 +6890,7 @@ static void test_file_objects(void) {
         check_eq(uapi16_file_object_contents_object(o, 0, &contents), -EINVAL);
         check(!contents);
         check_eq(set_contents_file(o, "blobs/1", &e), 0);
-        check_eq(source_kind_of(o), UAPI16_SOURCE_FILE);
+        check_eq(source_kind_of(o), UAPI16_SOURCE_KIND_FILE);
         check(!literal_of(o, &size));
         check_stated(o, features);
         check_contents_file(o, "blobs/1", 0);
@@ -6965,7 +6965,7 @@ static void test_file_objects(void) {
         check_eq(set_literal(o, target, sizeof(target)), 0);
         check_eq(uapi16_file_object_symlink_target(o, &value, &size), -ENODATA);
         check(!value && size == 77);
-        check_eq(source_kind_of(o), UAPI16_SOURCE_LITERAL);
+        check_eq(source_kind_of(o), UAPI16_SOURCE_KIND_LITERAL);
         check_stated(o, features);
         /* The size of a symbolic link is that of its target, which follows
          * from it while the object gives none. */
@@ -7013,7 +7013,7 @@ static void test_file_objects(void) {
         size = 77;
         check(symlink_target_of(o, &size));
         check_eq(size, 0);
-        check_eq(source_kind_of(o), UAPI16_SOURCE_LITERAL);
+        check_eq(source_kind_of(o), UAPI16_SOURCE_KIND_LITERAL);
         check_stated(o, features);
         check_eq(uapi16_file_object_set_symlink_target(o, NULL, 1), 0);
         check(!symlink_target_of(o, &size));
@@ -7022,7 +7022,7 @@ static void test_file_objects(void) {
         check_eq(uapi16_file_object_set_symlink_target(o, NULL, 0), 0);
         check(!symlink_target_of(o, &size));
         check_eq(uapi16_file_object_set_symlink_target(o, unreadable(), 0), 0);
-        check_eq(source_kind_of(o), UAPI16_SOURCE_LITERAL);
+        check_eq(source_kind_of(o), UAPI16_SOURCE_KIND_LITERAL);
         check_stated(o, features);
         /* The target is the literal the manifest carries whole and as it
          * is: not a part of one, and not one in an encoding. */
@@ -7052,10 +7052,10 @@ static void test_file_objects(void) {
         check_same(value, size, target, sizeof(target));
         /* What is neither a regular file nor a symbolic link with a target
          * has no data, and no object is no data. */
-        check_eq(source_kind_of(other), UAPI16_SOURCE_FILE);
+        check_eq(source_kind_of(other), UAPI16_SOURCE_KIND_FILE);
         for (size_t i = 0; i < ELEMENTSOF(types); i++) {
                 check_eq(uapi16_file_object_set_type(other, types[i]), 0);
-                check_eq(source_kind_of(other), types[i] == S_IFREG ? UAPI16_SOURCE_FILE : NO_SOURCE);
+                check_eq(source_kind_of(other), types[i] == S_IFREG ? UAPI16_SOURCE_KIND_FILE : NO_SOURCE);
                 check(!literal_of(other, &size));
         }
 
@@ -7697,7 +7697,7 @@ static void test_retained_features(void) {
         check(name_of(o) == name);
         check_str(name, "file");
         check_eq(type_of(o), S_IFREG);
-        check_eq(source_kind_of(o), UAPI16_SOURCE_FILE);
+        check_eq(source_kind_of(o), UAPI16_SOURCE_KIND_FILE);
 
         /* The writer takes it now, with the file its data is in. */
         check_eq(uapi16_writer_write_file(w, o, &e), 0);
@@ -7727,7 +7727,7 @@ static void test_retained_features(void) {
         check_eq(flags.stated, 0);
         check(name_of(o) == name);
         check_eq(type_of(o), S_IFREG);
-        check_eq(source_kind_of(o), UAPI16_SOURCE_FILE);
+        check_eq(source_kind_of(o), UAPI16_SOURCE_KIND_FILE);
         /* The file the data of a regular file is in belongs to no feature,
          * and stays. */
         check_contents_file(o, "blobs/1", 0);
@@ -7741,7 +7741,7 @@ static void test_retained_features(void) {
         check_eq(retain_features(link, FEATURES(UAPI16_FEATURE_SYMLINK, UAPI16_FEATURE_MODE)), 0);
         value = literal_of(link, &size);
         check_same(value, size, "to", 2);
-        check_eq(source_kind_of(link), UAPI16_SOURCE_LITERAL);
+        check_eq(source_kind_of(link), UAPI16_SOURCE_KIND_LITERAL);
         check_eq(retain_features(link, FEATURES(UAPI16_FEATURE_MODE)), 0);
         size = 77;
         check(!literal_of(link, &size));
@@ -7765,7 +7765,7 @@ static void test_retained_features(void) {
         check_eq(retain_features(literal, features_none()), 0);
         value = literal_of(literal, &size);
         check_same(value, size, "data", 4);
-        check_eq(source_kind_of(literal), UAPI16_SOURCE_LITERAL);
+        check_eq(source_kind_of(literal), UAPI16_SOURCE_KIND_LITERAL);
 
         /* What only the root has goes and stays by its features as well:
          * the label, the UUID and the volume serial number of the file
@@ -9392,7 +9392,7 @@ static void test_added_objects(void) {
                 check_eq(type_of(got), S_IFLNK);
                 target = literal_of(got, &target_size);
                 check_same(target, target_size, "tool", 4);
-                check_eq(source_kind_of(got), UAPI16_SOURCE_LITERAL);
+                check_eq(source_kind_of(got), UAPI16_SOURCE_KIND_LITERAL);
                 check_eq(uapi16_file_object_size(got, &size), 0);
                 check_eq(size, 4);
                 check_eq(uapi16_file_object_mode(got, &mode), -ENODATA);
@@ -9428,7 +9428,7 @@ static void test_added_objects(void) {
                 check_hash(&hash, SHA256_OF_HELLO);
                 check_eq(uapi16_file_object_inode_token(got, &token), 0);
                 check_eq(token, 2);
-                check_eq(source_kind_of(got), UAPI16_SOURCE_FILE);
+                check_eq(source_kind_of(got), UAPI16_SOURCE_KIND_FILE);
                 check(!literal_of(got, NULL));
                 check_stated(got, of_a_regular_file);
         }
@@ -10591,7 +10591,7 @@ static void test_manifests(void) {
          * the object. */
         reader = open_reader(data);
         file = next_object(reader, "literal");
-        check_eq(source_kind_of(file), UAPI16_SOURCE_LITERAL);
+        check_eq(source_kind_of(file), UAPI16_SOURCE_KIND_LITERAL);
         literal = literal_of(file, &size);
         check_same(literal, size, "hello", 5);
         check_eq(uapi16_file_object_size(file, &number), 0);
@@ -10604,15 +10604,15 @@ static void test_manifests(void) {
         check_stated(file, FEATURES(UAPI16_FEATURE_SIZE));
         file = uapi16_file_object_free(file);
         file = next_object(reader, "other");
-        check_eq(source_kind_of(file), UAPI16_SOURCE_FILE);
+        check_eq(source_kind_of(file), UAPI16_SOURCE_KIND_FILE);
         check(!literal_of(file, &size));
         check_eq(size, 0);
         file = uapi16_file_object_free(file);
         file = next_object(reader, "own");
-        check_eq(source_kind_of(file), UAPI16_SOURCE_FILE);
+        check_eq(source_kind_of(file), UAPI16_SOURCE_KIND_FILE);
         file = uapi16_file_object_free(file);
         file = next_object(reader, "remote");
-        check_eq(source_kind_of(file), UAPI16_SOURCE_URL);
+        check_eq(source_kind_of(file), UAPI16_SOURCE_KIND_URL);
         check(!literal_of(file, &size));
         number = 77;
         check_eq(uapi16_file_object_size(file, &number), -ENODATA);
@@ -11209,7 +11209,7 @@ static void check_bare_object(const uapi16_file_object *o, const char *name) {
         check_eq(flags.set, 0);
         /* The data of a regular file that says nothing is in the file of
          * its own name, which takes no contents object. */
-        check_eq(source_kind_of(o), UAPI16_SOURCE_FILE);
+        check_eq(source_kind_of(o), UAPI16_SOURCE_KIND_FILE);
         check_eq(uapi16_file_object_contents(o, &contents_count), 0);
         check_eq(contents_count, 0);
         check_eq(uapi16_file_object_contents_object(o, 0, &contents), -EINVAL);
@@ -11543,7 +11543,7 @@ static void test_refilled_objects(void) {
                 check_eq(uapi16_file_object_dos_attributes(kept, &flags), 0);
                 check_eq(flags.stated, DOS_ATTRIBUTES);
                 check_eq(flags.set, 0);
-                check_eq(source_kind_of(kept), UAPI16_SOURCE_FILE);
+                check_eq(source_kind_of(kept), UAPI16_SOURCE_KIND_FILE);
                 check(!literal_of(kept, &size));
                 check_eq(size, 0);
                 check_stated(kept, features_none());
@@ -12359,7 +12359,7 @@ static void test_contents_objects(void) {
 
                 /* One that decodes nothing can take neither. */
                 check(first_source(part, SOURCE_KINDS, &s));
-                check_eq(s.kind, UAPI16_SOURCE_FILE);
+                check_eq(s.kind, UAPI16_SOURCE_KIND_FILE);
                 check_str(s.encoding, "gzip");
                 check_eq(s.refused, UAPI16_REFUSED_ENCODING);
         }
@@ -12367,7 +12367,7 @@ static void test_contents_objects(void) {
         check_eq(uapi16_contents_object_set_literal(literal, binary, sizeof(binary)), 0);
         check_eq(uapi16_file_object_add_contents(carried, &literal), 0);
         check(!literal);
-        check_eq(source_kind_of(carried), UAPI16_SOURCE_LITERAL);
+        check_eq(source_kind_of(carried), UAPI16_SOURCE_KIND_LITERAL);
         /* The literal gives the size of the data. */
         check_eq(uapi16_file_object_size(carried, &number), 0);
         check_eq(number, sizeof(binary));
@@ -12929,8 +12929,8 @@ static void test_sources(void) {
         check_eq(next_source(o, SOURCE_KINDS, &cursor, &s), 1);
         check_eq(cursor, 1);
         check_eq(s.index, 0);
-        check_eq(s.kind, UAPI16_SOURCE_FILE);
-        check_eq(s.flags, UAPI16_SOURCE_IMPLIED);
+        check_eq(s.kind, UAPI16_SOURCE_KIND_FILE);
+        check_eq(s.flags, UAPI16_SOURCE_FLAG_IMPLIED);
         check_eq(s.refused, UAPI16_REFUSED_NONE);
         check_eq(s.mask, UAPI16_SOURCE_HAS_FILE | UAPI16_SOURCE_HAS_STORED_SIZE | UAPI16_SOURCE_HAS_STORED_SHA256 |
                                  UAPI16_SOURCE_HAS_DATA_SIZE);
@@ -12959,7 +12959,7 @@ static void test_sources(void) {
         c = make_contents(NULL);
         check_eq(uapi16_file_object_add_contents(root, &c), 0);
         only_source(root, SOURCE_KINDS | UAPI16_ACCEPT_UNVERIFIED, &s);
-        check_eq(s.kind, UAPI16_SOURCE_FILE);
+        check_eq(s.kind, UAPI16_SOURCE_KIND_FILE);
         check_eq(s.flags, 0);
         check(!(s.mask & UAPI16_SOURCE_HAS_FILE) && !s.file);
         check_eq(s.refused, UAPI16_REFUSED_NO_FILE);
@@ -12988,7 +12988,7 @@ static void test_sources(void) {
         check_eq(next_source(o, SOURCE_KINDS, &cursor, &first), 1);
         check_eq(cursor, 1);
         check_eq(first.index, 0);
-        check_eq(first.kind, UAPI16_SOURCE_FILE);
+        check_eq(first.kind, UAPI16_SOURCE_KIND_FILE);
         check_eq(first.flags, 0);
         check_str(first.file, "blobs/1");
         check_eq(first.mask & UAPI16_SOURCE_HAS_ORIGINAL_SIZE, UAPI16_SOURCE_HAS_ORIGINAL_SIZE);
@@ -13002,7 +13002,7 @@ static void test_sources(void) {
         check_eq(next_source(o, SOURCE_KINDS, &cursor, &s), 1);
         check_eq(cursor, 2);
         check_eq(s.index, 1);
-        check_eq(s.kind, UAPI16_SOURCE_URL);
+        check_eq(s.kind, UAPI16_SOURCE_KIND_URL);
         check_str(s.url, "https://example.com/x");
         check_eq(s.http_headers, 2);
         check_str(s.encoding, "gzip");
@@ -13017,12 +13017,12 @@ static void test_sources(void) {
         check_same_hash(&s.data_sha256, &hello);
         check_eq(next_source(o, SOURCE_KINDS, &cursor, &s), 1);
         check_eq(s.index, 2);
-        check_eq(s.kind, UAPI16_SOURCE_LITERAL);
+        check_eq(s.kind, UAPI16_SOURCE_KIND_LITERAL);
         check_same(s.literal, s.literal_size, "hello", 5);
         check_eq(s.refused, UAPI16_REFUSED_NONE);
         check_eq(next_source(o, SOURCE_KINDS, &cursor, &s), 1);
         check_eq(s.index, 3);
-        check_eq(s.kind, UAPI16_SOURCE_FILE);
+        check_eq(s.kind, UAPI16_SOURCE_KIND_FILE);
         check_eq(s.flags, 0);
         check_str(s.file, "x");
         check_eq(next_source(o, SOURCE_KINDS, &cursor, &s), 0);
@@ -13095,7 +13095,7 @@ static void test_sources(void) {
         /* Taking the contents objects away leaves the file of the own name. */
         check_eq(uapi16_file_object_set_contents(o, NULL, 0), 0);
         only_source(o, SOURCE_KINDS, &s);
-        check_eq(s.flags, UAPI16_SOURCE_IMPLIED);
+        check_eq(s.flags, UAPI16_SOURCE_FLAG_IMPLIED);
         check_str(s.file, "x");
         check_eq(uapi16_file_object_set_name(o, "y", NULL), 0);
         only_source(o, SOURCE_KINDS, &s);
@@ -13108,7 +13108,7 @@ static void test_sources(void) {
         check_eq(uapi16_contents_object_set_offset(c, 2), 0);
         part = make_with_source("part", 2, "ll", &c);
         only_source(part, SOURCE_KINDS, &s);
-        check_eq(s.flags, UAPI16_SOURCE_RANGE);
+        check_eq(s.flags, UAPI16_SOURCE_FLAG_RANGE);
         check_eq(s.refused, UAPI16_REFUSED_PART);
         check_eq(s.offset, 2);
         check_eq(s.stored_offset, 2);
@@ -13127,7 +13127,7 @@ static void test_sources(void) {
         check_eq(uapi16_contents_object_set_offset(c, 2), 0);
         whole = make_with_source("whole", 2, NULL, &c);
         only_source(whole, SOURCE_KINDS | UAPI16_ACCEPT_RANGE, &s);
-        check_eq(s.flags, UAPI16_SOURCE_CUT);
+        check_eq(s.flags, UAPI16_SOURCE_FLAG_CUT);
         check_eq(s.refused, UAPI16_REFUSED_PART);
         check_eq(s.stored_offset, 0);
         check_eq(s.stored_size, 5);
@@ -13170,7 +13170,7 @@ static void test_sources(void) {
         only_source(encoded, UAPI16_ACCEPT_URL | UAPI16_ACCEPT_URL_OTHER | UAPI16_ACCEPT_ZSTD | UAPI16_ACCEPT_CUT,
                     &s);
         check_eq(s.refused, UAPI16_REFUSED_NONE);
-        check_eq(s.flags, UAPI16_SOURCE_CUT);
+        check_eq(s.flags, UAPI16_SOURCE_FLAG_CUT);
         check_eq(s.mask, UAPI16_SOURCE_HAS_URL | UAPI16_SOURCE_HAS_ENCODING | UAPI16_SOURCE_HAS_ENCODED_SIZE |
                                  UAPI16_SOURCE_HAS_ENCODED_SHA256 | UAPI16_SOURCE_HAS_ORIGINAL_SIZE |
                                  UAPI16_SOURCE_HAS_ORIGINAL_SHA256 | UAPI16_SOURCE_HAS_STORED_SIZE |
@@ -13198,7 +13198,7 @@ static void test_sources(void) {
                 check_eq(uapi16_contents_object_set_original_sha256(c, &hello), 0);
                 unsized = make_with_source("unsized", 2, NULL, &c);
                 only_source(unsized, SOURCE_KINDS | UAPI16_ACCEPT_RANGE, &s);
-                check_eq(s.flags, UAPI16_SOURCE_CUT);
+                check_eq(s.flags, UAPI16_SOURCE_FLAG_CUT);
                 check_eq(s.refused, UAPI16_REFUSED_PART);
                 check_eq(s.mask & (UAPI16_SOURCE_HAS_STORED_SIZE | UAPI16_SOURCE_HAS_DATA_SHA256), 0);
                 check_same_hash(&s.stored_sha256, &hello);
@@ -13211,7 +13211,7 @@ static void test_sources(void) {
                 check_eq(uapi16_contents_object_set_original_sha256(c, &hello), 0);
                 zipped = make_with_source("zipped", 2, NULL, &c);
                 only_source(zipped, SOURCE_KINDS | UAPI16_ACCEPT_GZIP | UAPI16_ACCEPT_RANGE, &s);
-                check_eq(s.flags, UAPI16_SOURCE_CUT);
+                check_eq(s.flags, UAPI16_SOURCE_FLAG_CUT);
                 check_eq(s.refused, UAPI16_REFUSED_PART);
                 check_same_hash(&s.decoded_sha256, &hello);
                 check_eq(s.data_size, 2);
@@ -13227,7 +13227,7 @@ static void test_sources(void) {
                 check_eq(uapi16_contents_object_set_offset(c, 2), 0);
                 carried = make_with_source("carried", 2, NULL, &c);
                 only_source(carried, SOURCE_KINDS, &s);
-                check_eq(s.flags, UAPI16_SOURCE_RANGE);
+                check_eq(s.flags, UAPI16_SOURCE_FLAG_RANGE);
                 check_eq(s.refused, UAPI16_REFUSED_NONE);
                 check_eq(s.stored_offset, 2);
                 check_eq(s.stored_size, 2);
@@ -13267,11 +13267,11 @@ static void test_sources(void) {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *link = make_link("link", "target");
 
                 only_source(link, SOURCE_KINDS, &s);
-                check_eq(s.kind, UAPI16_SOURCE_LITERAL);
+                check_eq(s.kind, UAPI16_SOURCE_KIND_LITERAL);
                 check_eq(retain_features(link, FEATURES(UAPI16_FEATURE_MODE)), 0);
                 check_eq(uapi16_file_object_set_type(link, S_IFREG), 0);
                 only_source(link, SOURCE_KINDS | UAPI16_ACCEPT_UNVERIFIED, &s);
-                check_eq(s.kind, UAPI16_SOURCE_FILE);
+                check_eq(s.kind, UAPI16_SOURCE_KIND_FILE);
                 check(s.mask & UAPI16_SOURCE_HAS_FILE);
                 check_str(s.file, "link");
         }
@@ -13288,7 +13288,7 @@ static void test_sources(void) {
         check_str(field.value, "1");
         check_eq(uapi16_reader_next(reader, &read, NULL), UAPI16_READ_FILE);
         only_source(read, SOURCE_KINDS, &s);
-        check_eq(s.kind, UAPI16_SOURCE_LITERAL);
+        check_eq(s.kind, UAPI16_SOURCE_KIND_LITERAL);
         check_same(s.literal, s.literal_size, "to", 2);
         check_eq(s.refused, UAPI16_REFUSED_NONE);
         check_eq(uapi16_file_object_source_http_header(read, 0, 0, &field), -EINVAL);
@@ -15013,14 +15013,14 @@ static void test_numbers(void) {
         check_eq(UAPI16_READ_SIGNATURE, 3);
 
         /* uapi16_source_kind_t. */
-        check_eq(UAPI16_SOURCE_FILE, 0);
-        check_eq(UAPI16_SOURCE_URL, 1);
-        check_eq(UAPI16_SOURCE_LITERAL, 2);
+        check_eq(UAPI16_SOURCE_KIND_FILE, 0);
+        check_eq(UAPI16_SOURCE_KIND_URL, 1);
+        check_eq(UAPI16_SOURCE_KIND_LITERAL, 2);
 
         /* uapi16_source_flag_t. */
-        check_eq(UAPI16_SOURCE_IMPLIED, 1 << 0);
-        check_eq(UAPI16_SOURCE_RANGE, 1 << 1);
-        check_eq(UAPI16_SOURCE_CUT, 1 << 2);
+        check_eq(UAPI16_SOURCE_FLAG_IMPLIED, 1 << 0);
+        check_eq(UAPI16_SOURCE_FLAG_RANGE, 1 << 1);
+        check_eq(UAPI16_SOURCE_FLAG_CUT, 1 << 2);
 
         /* uapi16_source_has_t. */
         check_eq(UAPI16_SOURCE_HAS_FILE, 1 << 0);

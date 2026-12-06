@@ -884,15 +884,15 @@ enum uapi16_source_kind_t
         /**
          * A file below the directory of the manifest.
          */
-        UAPI16_SOURCE_FILE = 0,
+        UAPI16_SOURCE_KIND_FILE = 0,
         /**
          * A URL, an absolute URI, which the caller fetches.
          */
-        UAPI16_SOURCE_URL = 1,
+        UAPI16_SOURCE_KIND_URL = 1,
         /**
          * Bytes that the manifest carries.
          */
-        UAPI16_SOURCE_LITERAL = 2,
+        UAPI16_SOURCE_KIND_LITERAL = 2,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -914,18 +914,18 @@ enum uapi16_source_flag_t
          * No contents object: the source a regular file without any has, the
          * file of the object's own name.
          */
-        UAPI16_SOURCE_IMPLIED = (1 << 0),
+        UAPI16_SOURCE_FLAG_IMPLIED = (1 << 0),
         /**
          * The data is known to be a part of the stored bytes: read just
          * [stored_offset, stored_offset + stored_size).
          */
-        UAPI16_SOURCE_RANGE = (1 << 1),
+        UAPI16_SOURCE_FLAG_RANGE = (1 << 1),
         /**
          * The data is known to be a part of the source: read all of it, check
          * it, decode it if it is encoded, and cut out
          * [cut_offset, cut_offset + data_size).
          */
-        UAPI16_SOURCE_CUT = (1 << 2),
+        UAPI16_SOURCE_FLAG_CUT = (1 << 2),
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -1053,9 +1053,9 @@ enum uapi16_refused_t
          */
         UAPI16_REFUSED_UNVERIFIABLE = 6,
         /**
-         * The plan has UAPI16_SOURCE_RANGE and `accept` lacks
-         * UAPI16_ACCEPT_RANGE, or it has UAPI16_SOURCE_CUT and `accept` lacks
-         * UAPI16_ACCEPT_CUT. A literal never needs UAPI16_ACCEPT_RANGE.
+         * The plan has UAPI16_SOURCE_FLAG_RANGE and `accept` lacks
+         * UAPI16_ACCEPT_RANGE, or it has UAPI16_SOURCE_FLAG_CUT and `accept`
+         * lacks UAPI16_ACCEPT_CUT. A literal never needs UAPI16_ACCEPT_RANGE.
          */
         UAPI16_REFUSED_PART = 7,
         /**
@@ -1497,15 +1497,15 @@ typedef uint64_t uapi16_accept_flags_t;
  * cut_offset, and is data_size long. A consumer that hands the work to
  * systemd-pull passes those as --source-offset and --source-size.
  *
- * UAPI16_SOURCE_RANGE is set where the data is known to be a part of the
+ * UAPI16_SOURCE_FLAG_RANGE is set where the data is known to be a part of the
  * stored bytes: it starts past 0, or the size of all of them is known and
  * larger. A plan without it reads the stored bytes from their start, as
  * many as stored_size says, and stored_sha256 finds more where the mask
- * has it. UAPI16_SOURCE_CUT is set where the plan reads all of the source
- * and the data is not known to be all of what that gives: it starts past
- * 0, or it has a size and all of it has none or another one. Where
- * data_sha256 checks the data, UAPI16_SOURCE_CUT is set only where the
- * data is known to be a part, as UAPI16_SOURCE_RANGE is: a caller that
+ * has it. UAPI16_SOURCE_FLAG_CUT is set where the plan reads all of the
+ * source and the data is not known to be all of what that gives: it starts
+ * past 0, or it has a size and all of it has none or another one. Where
+ * data_sha256 checks the data, UAPI16_SOURCE_FLAG_CUT is set only where the
+ * data is known to be a part, as UAPI16_SOURCE_FLAG_RANGE is: a caller that
  * does not cut keeps all of what it read and decoded, and data_sha256
  * finds more. Without it, a caller that does not cut would keep more than
  * the data and nothing would find it, so the source is refused to it with
@@ -1522,10 +1522,10 @@ typedef uint64_t uapi16_accept_flags_t;
  *
  * Every plan keeps to these rules, so a caller need not check them:
  *
- * - UAPI16_SOURCE_RANGE comes neither with an encoding nor with
- *   UAPI16_SOURCE_CUT.
- * - A plan with UAPI16_SOURCE_CUT has stored_offset 0, and one without it
- *   cut_offset 0. So at most one of the two is not 0, and with neither
+ * - UAPI16_SOURCE_FLAG_RANGE comes neither with an encoding nor with
+ *   UAPI16_SOURCE_FLAG_CUT.
+ * - A plan with UAPI16_SOURCE_FLAG_CUT has stored_offset 0, and one without
+ *   it cut_offset 0. So at most one of the two is not 0, and with neither
  *   flag both are 0: the data starts at the start of the source, as it
  *   does for the implied one.
  * - Only a source with an encoding has decoded_size and decoded_sha256.
@@ -1575,8 +1575,8 @@ typedef struct {
          */
         uapi16_source_kind_t kind;
         /**
-         * Always: UAPI16_SOURCE_IMPLIED, UAPI16_SOURCE_RANGE and
-         * UAPI16_SOURCE_CUT.
+         * Always: UAPI16_SOURCE_FLAG_IMPLIED, UAPI16_SOURCE_FLAG_RANGE and
+         * UAPI16_SOURCE_FLAG_CUT.
          */
         uint64_t flags;
         /**
@@ -1585,14 +1585,14 @@ typedef struct {
         uapi16_refused_t refused;
         /**
          * UAPI16_SOURCE_HAS_FILE: the path of the file of a source of
-         * UAPI16_SOURCE_FILE, relative to the directory of the manifest. It
+         * UAPI16_SOURCE_KIND_FILE, relative to the directory of the manifest. It
          * is UTF-8 without a NUL or another control character, at most 4095
          * bytes long, and none of its components is "", "." or "..".
          */
         const char *file;
         /**
-         * UAPI16_SOURCE_HAS_URL: the URL of a source of UAPI16_SOURCE_URL, an
-         * absolute URI of any scheme.
+         * UAPI16_SOURCE_HAS_URL: the URL of a source of UAPI16_SOURCE_KIND_URL,
+         * an absolute URI of any scheme.
          */
         const char *url;
         /**
@@ -1602,7 +1602,7 @@ typedef struct {
         size_t http_headers;
         /**
          * UAPI16_SOURCE_HAS_LITERAL: the bytes of a source of
-         * UAPI16_SOURCE_LITERAL, as they are stored.
+         * UAPI16_SOURCE_KIND_LITERAL, as they are stored.
          */
         const void *literal;
         /**

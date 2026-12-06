@@ -459,11 +459,11 @@ enum uapi16_read_t {
 #[repr(u64)]
 enum uapi16_source_kind_t {
     /// A file below the directory of the manifest.
-    UAPI16_SOURCE_FILE = 0,
+    UAPI16_SOURCE_KIND_FILE = 0,
     /// A URL, an absolute URI, which the caller fetches.
-    UAPI16_SOURCE_URL = 1,
+    UAPI16_SOURCE_KIND_URL = 1,
     /// Bytes that the manifest carries.
-    UAPI16_SOURCE_LITERAL = 2,
+    UAPI16_SOURCE_KIND_LITERAL = 2,
 }
 
 /// A flag of uapi16_source_t.flags.
@@ -472,14 +472,14 @@ enum uapi16_source_kind_t {
 enum uapi16_source_flag_t {
     /// No contents object: the source a regular file without any has, the
     /// file of the object's own name.
-    UAPI16_SOURCE_IMPLIED = 1 << 0,
+    UAPI16_SOURCE_FLAG_IMPLIED = 1 << 0,
     /// The data is known to be a part of the stored bytes: read just
     /// [stored_offset, stored_offset + stored_size).
-    UAPI16_SOURCE_RANGE = 1 << 1,
+    UAPI16_SOURCE_FLAG_RANGE = 1 << 1,
     /// The data is known to be a part of the source: read all of it, check
     /// it, decode it if it is encoded, and cut out
     /// [cut_offset, cut_offset + data_size).
-    UAPI16_SOURCE_CUT = 1 << 2,
+    UAPI16_SOURCE_FLAG_CUT = 1 << 2,
 }
 
 /// A bit of uapi16_source_t.mask: a field the library filled in. A field
@@ -542,9 +542,9 @@ enum uapi16_refused_t {
     /// No hash covers the data, and UAPI16_ACCEPT_UNVERIFIED is not in
     /// `accept`. The manifest covers a literal.
     UAPI16_REFUSED_UNVERIFIABLE = 6,
-    /// The plan has UAPI16_SOURCE_RANGE and `accept` lacks
-    /// UAPI16_ACCEPT_RANGE, or it has UAPI16_SOURCE_CUT and `accept` lacks
-    /// UAPI16_ACCEPT_CUT. A literal never needs UAPI16_ACCEPT_RANGE.
+    /// The plan has UAPI16_SOURCE_FLAG_RANGE and `accept` lacks
+    /// UAPI16_ACCEPT_RANGE, or it has UAPI16_SOURCE_FLAG_CUT and `accept`
+    /// lacks UAPI16_ACCEPT_CUT. A literal never needs UAPI16_ACCEPT_RANGE.
     UAPI16_REFUSED_PART = 7,
     /// The source is a literal that is too short for the plan:
     /// [stored_offset, stored_offset + stored_size) does not lie inside
@@ -897,15 +897,15 @@ struct uapi16_http_header_t {
 /// cut_offset, and is data_size long. A consumer that hands the work to
 /// systemd-pull passes those as --source-offset and --source-size.
 ///
-/// UAPI16_SOURCE_RANGE is set where the data is known to be a part of the
+/// UAPI16_SOURCE_FLAG_RANGE is set where the data is known to be a part of the
 /// stored bytes: it starts past 0, or the size of all of them is known and
 /// larger. A plan without it reads the stored bytes from their start, as
 /// many as stored_size says, and stored_sha256 finds more where the mask
-/// has it. UAPI16_SOURCE_CUT is set where the plan reads all of the source
-/// and the data is not known to be all of what that gives: it starts past
-/// 0, or it has a size and all of it has none or another one. Where
-/// data_sha256 checks the data, UAPI16_SOURCE_CUT is set only where the
-/// data is known to be a part, as UAPI16_SOURCE_RANGE is: a caller that
+/// has it. UAPI16_SOURCE_FLAG_CUT is set where the plan reads all of the
+/// source and the data is not known to be all of what that gives: it starts
+/// past 0, or it has a size and all of it has none or another one. Where
+/// data_sha256 checks the data, UAPI16_SOURCE_FLAG_CUT is set only where the
+/// data is known to be a part, as UAPI16_SOURCE_FLAG_RANGE is: a caller that
 /// does not cut keeps all of what it read and decoded, and data_sha256
 /// finds more. Without it, a caller that does not cut would keep more than
 /// the data and nothing would find it, so the source is refused to it with
@@ -922,10 +922,10 @@ struct uapi16_http_header_t {
 ///
 /// Every plan keeps to these rules, so a caller need not check them:
 ///
-/// - UAPI16_SOURCE_RANGE comes neither with an encoding nor with
-///   UAPI16_SOURCE_CUT.
-/// - A plan with UAPI16_SOURCE_CUT has stored_offset 0, and one without it
-///   cut_offset 0. So at most one of the two is not 0, and with neither
+/// - UAPI16_SOURCE_FLAG_RANGE comes neither with an encoding nor with
+///   UAPI16_SOURCE_FLAG_CUT.
+/// - A plan with UAPI16_SOURCE_FLAG_CUT has stored_offset 0, and one without
+///   it cut_offset 0. So at most one of the two is not 0, and with neither
 ///   flag both are 0: the data starts at the start of the source, as it
 ///   does for the implied one.
 /// - Only a source with an encoding has decoded_size and decoded_sha256.
@@ -968,24 +968,24 @@ struct uapi16_source_t {
     index: usize,
     /// Always: a uapi16_source_kind_t.
     kind: SourceKindNumber,
-    /// Always: UAPI16_SOURCE_IMPLIED, UAPI16_SOURCE_RANGE and
-    /// UAPI16_SOURCE_CUT.
+    /// Always: UAPI16_SOURCE_FLAG_IMPLIED, UAPI16_SOURCE_FLAG_RANGE and
+    /// UAPI16_SOURCE_FLAG_CUT.
     flags: u64,
     /// Always: why the caller can't take it, or UAPI16_REFUSED_NONE.
     refused: RefusedNumber,
     /// UAPI16_SOURCE_HAS_FILE: the path of the file of a source of
-    /// UAPI16_SOURCE_FILE, relative to the directory of the manifest. It
+    /// UAPI16_SOURCE_KIND_FILE, relative to the directory of the manifest. It
     /// is UTF-8 without a NUL or another control character, at most 4095
     /// bytes long, and none of its components is "", "." or "..".
     file: *const c_char,
-    /// UAPI16_SOURCE_HAS_URL: the URL of a source of UAPI16_SOURCE_URL, an
-    /// absolute URI of any scheme.
+    /// UAPI16_SOURCE_HAS_URL: the URL of a source of UAPI16_SOURCE_KIND_URL,
+    /// an absolute URI of any scheme.
     url: *const c_char,
     /// UAPI16_SOURCE_HAS_URL: how many header fields the HTTP requests for
     /// the data have, see uapi16_file_object_source_http_header().
     http_headers: usize,
     /// UAPI16_SOURCE_HAS_LITERAL: the bytes of a source of
-    /// UAPI16_SOURCE_LITERAL, as they are stored.
+    /// UAPI16_SOURCE_KIND_LITERAL, as they are stored.
     literal: *const c_void,
     /// UAPI16_SOURCE_HAS_LITERAL: how many there are.
     literal_size: usize,
@@ -4244,9 +4244,9 @@ impl uapi16_file_object {
         let plan = source.plan();
         let location = source.location();
         let (kind, literal, literal_size): (Kind, *const c_void, usize) = match location {
-            SourceLocation::File(_) | SourceLocation::NoFile => (Kind::UAPI16_SOURCE_FILE, ptr::null(), 0),
-            SourceLocation::Url(_) => (Kind::UAPI16_SOURCE_URL, ptr::null(), 0),
-            SourceLocation::Literal(bytes) => (Kind::UAPI16_SOURCE_LITERAL, bytes.as_ptr().cast(), bytes.len()),
+            SourceLocation::File(_) | SourceLocation::NoFile => (Kind::UAPI16_SOURCE_KIND_FILE, ptr::null(), 0),
+            SourceLocation::Url(_) => (Kind::UAPI16_SOURCE_KIND_URL, ptr::null(), 0),
+            SourceLocation::Literal(bytes) => (Kind::UAPI16_SOURCE_KIND_LITERAL, bytes.as_ptr().cast(), bytes.len()),
         };
         // The root's own name is the directory of the manifest, which is no
         // file, so the source has none.
@@ -4273,9 +4273,9 @@ impl uapi16_file_object {
             (plan.data_sha256.is_some(), Has::UAPI16_SOURCE_HAS_DATA_SHA256),
         ];
         let flags = [
-            (source.is_implied(), uapi16_source_flag_t::UAPI16_SOURCE_IMPLIED),
-            (plan.range, uapi16_source_flag_t::UAPI16_SOURCE_RANGE),
-            (plan.cut, uapi16_source_flag_t::UAPI16_SOURCE_CUT),
+            (source.is_implied(), uapi16_source_flag_t::UAPI16_SOURCE_FLAG_IMPLIED),
+            (plan.range, uapi16_source_flag_t::UAPI16_SOURCE_FLAG_RANGE),
+            (plan.cut, uapi16_source_flag_t::UAPI16_SOURCE_FLAG_CUT),
         ];
         let has = has.into_iter().filter(|&(there, _)| there);
         let flags = flags.into_iter().filter(|&(set, _)| set);
@@ -9325,12 +9325,12 @@ mod tests {
             assert_eq!(problem as u64, number, "{:?}", problem);
         }
         // Those of the sources.
-        assert_eq!(uapi16_source_kind_t::UAPI16_SOURCE_FILE as u64, 0);
-        assert_eq!(uapi16_source_kind_t::UAPI16_SOURCE_URL as u64, 1);
-        assert_eq!(uapi16_source_kind_t::UAPI16_SOURCE_LITERAL as u64, 2);
-        assert_eq!(uapi16_source_flag_t::UAPI16_SOURCE_IMPLIED as u64, 1 << 0);
-        assert_eq!(uapi16_source_flag_t::UAPI16_SOURCE_RANGE as u64, 1 << 1);
-        assert_eq!(uapi16_source_flag_t::UAPI16_SOURCE_CUT as u64, 1 << 2);
+        assert_eq!(uapi16_source_kind_t::UAPI16_SOURCE_KIND_FILE as u64, 0);
+        assert_eq!(uapi16_source_kind_t::UAPI16_SOURCE_KIND_URL as u64, 1);
+        assert_eq!(uapi16_source_kind_t::UAPI16_SOURCE_KIND_LITERAL as u64, 2);
+        assert_eq!(uapi16_source_flag_t::UAPI16_SOURCE_FLAG_IMPLIED as u64, 1 << 0);
+        assert_eq!(uapi16_source_flag_t::UAPI16_SOURCE_FLAG_RANGE as u64, 1 << 1);
+        assert_eq!(uapi16_source_flag_t::UAPI16_SOURCE_FLAG_CUT as u64, 1 << 2);
         let has = [
             (uapi16_source_has_t::UAPI16_SOURCE_HAS_FILE, 0),
             (uapi16_source_has_t::UAPI16_SOURCE_HAS_URL, 1),
@@ -13522,8 +13522,11 @@ mod tests {
             );
             let s = source.assume_init_read();
             assert_eq!(cursor, 1);
-            assert_eq!((s.index, s.kind), (0, uapi16_source_kind_t::UAPI16_SOURCE_FILE as u64));
-            assert_eq!(s.flags, uapi16_source_flag_t::UAPI16_SOURCE_IMPLIED as u64);
+            assert_eq!(
+                (s.index, s.kind),
+                (0, uapi16_source_kind_t::UAPI16_SOURCE_KIND_FILE as u64)
+            );
+            assert_eq!(s.flags, uapi16_source_flag_t::UAPI16_SOURCE_FLAG_IMPLIED as u64);
             assert_eq!(s.refused, uapi16_refused_t::UAPI16_REFUSED_NONE as u64);
             let has = Has::UAPI16_SOURCE_HAS_FILE as u64
                 | Has::UAPI16_SOURCE_HAS_STORED_SIZE as u64
@@ -13597,9 +13600,9 @@ mod tests {
                 larger.more = [0xff; 24];
             }
             let (file_kind, url_kind, literal_kind) = (
-                uapi16_source_kind_t::UAPI16_SOURCE_FILE as u64,
-                uapi16_source_kind_t::UAPI16_SOURCE_URL as u64,
-                uapi16_source_kind_t::UAPI16_SOURCE_LITERAL as u64,
+                uapi16_source_kind_t::UAPI16_SOURCE_KIND_FILE as u64,
+                uapi16_source_kind_t::UAPI16_SOURCE_KIND_URL as u64,
+                uapi16_source_kind_t::UAPI16_SOURCE_KIND_LITERAL as u64,
             );
             assert_eq!(
                 seen,
@@ -13735,8 +13738,8 @@ mod tests {
             let full = || uapi16_source_t {
                 mask: (1 << 14) - 1,
                 index: 1,
-                kind: uapi16_source_kind_t::UAPI16_SOURCE_URL as u64,
-                flags: uapi16_source_flag_t::UAPI16_SOURCE_CUT as u64,
+                kind: uapi16_source_kind_t::UAPI16_SOURCE_KIND_URL as u64,
+                flags: uapi16_source_flag_t::UAPI16_SOURCE_FLAG_CUT as u64,
                 refused: uapi16_refused_t::UAPI16_REFUSED_PART as u64,
                 file: c"file".as_ptr(),
                 url: c"url".as_ptr(),
