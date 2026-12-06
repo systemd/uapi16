@@ -1251,6 +1251,7 @@ impl ScratchFile {
     /// The size of a block of the file in bytes, as statx() reports it: the
     /// block size of the file system, or several blocks where the file
     /// system does its I/O in more than one.
+    #[cfg(test)]
     pub(crate) fn block_size(&self) -> io::Result<u64> {
         let statx = retry_on_intr(|| rustix::fs::statx(&self.file, c"", Status::OF_DESCRIPTOR, StatxFlags::empty()))?;
         Ok(u64::from(statx.stx_blksize))
@@ -1269,8 +1270,8 @@ impl ScratchFile {
     ///
     /// A file system gives back whole blocks. What the range has of a
     /// block that is not all in it is only written over with zeroes, so a
-    /// caller that wants room back asks for whole blocks, see
-    /// [`ScratchFile::block_size`].
+    /// caller that wants room back asks for whole blocks, as those of a
+    /// scratch space are, see the module scratch.
     ///
     /// Not every file system can punch holes. One that cannot fails with
     /// EOPNOTSUPP and leaves the file as it was.

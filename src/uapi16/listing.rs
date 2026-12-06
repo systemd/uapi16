@@ -608,11 +608,13 @@ pub(crate) struct Writing {
     order: Order,
     links: HardlinkTable,
     merge: Merge,
-    /// The scratch space of the listing, which nothing is made in any
-    /// more. It takes back the files of a move of the table of the hard
-    /// links to disk that fails, and keeps the files of the manifest's own
-    /// open, also those the listing was done with, until the manifest is
-    /// written or given up: they are closed with this, and none before.
+    /// The scratch space of the listing, which no file is made in any
+    /// more. It hands out the blocks the passes of the sort write into and
+    /// takes back those the merge has read, takes back the files of a move
+    /// of the table of the hard links to disk that fails, and keeps the
+    /// files of the manifest's own open, also those the listing was done
+    /// with, until the manifest is written or given up: they are closed
+    /// with this, and none before.
     scratch: Scratch,
     /// What puts the records together, once the root file object went
     /// out.
@@ -681,7 +683,7 @@ impl Writing {
         }
         // The sort hands out its first record once its runs are few enough
         // for one merge.
-        if !self.merge.prepare(budget)? {
+        if !self.merge.prepare(&mut self.scratch, budget)? {
             return Ok(ControlFlow::Continue(()));
         }
         let mut left = budget;
@@ -707,7 +709,7 @@ impl Writing {
             self.write(next, text)?;
             return Ok(ControlFlow::Continue(0));
         }
-        let Some((key, body)) = self.merge.next()? else {
+        let Some((key, body)) = self.merge.next(&mut self.scratch)? else {
             // What the last name was added as, and then the end, behind the
             // root at least.
             if self.held.is_some() {
@@ -926,7 +928,8 @@ mod tests {
     /// How a test has a listing keep what it is given: all of it in
     /// memory, or as little as there can be. With little, every record is
     /// a run of its own and a merge takes two runs, so that the sort merges
-    /// in as many passes as there can be.
+    /// in as many passes as there can be, and the blocks of the scratch file
+    /// are smaller than a record.
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Memory {
         All,
@@ -937,15 +940,15 @@ mod tests {
     /// says, with its scratch files in `tmp`.
     fn listing(features: Features, memory: Memory, tmp: &TempDir) -> Listing {
         let scratch = Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
-        let (sorter, links) = match memory {
-            Memory::All => (Sorter::new(), HardlinkTable::new()),
+        let (scratch, sorter, links) = match memory {
+            Memory::All => (scratch, Sorter::new(), HardlinkTable::new()),
             Memory::Little => (
+                scratch.with_block_size(64),
                 Sorter::with_limits(SortLimits {
                     memory: 1,
                     run_buffer_size: 1,
                     write_buffer_size: 1,
                     runs: 2,
-                    hole: 1,
                 }),
                 HardlinkTable::with_limits(TableLimits {
                     memory: 1,
@@ -1320,7 +1323,7 @@ mod tests {
             // the last two passes moves all that are in a run.
             let mut writing = added().finish(Features::NONE);
             let mut before = 0u64;
-            while !writing.merge.prepare(budget).unwrap() {
+            while !writing.merge.prepare(&mut writing.scratch, budget).unwrap() {
                 before += 1;
             }
             assert_eq!(before > 0, budget < u64::MAX, "{}", before);
@@ -1770,8 +1773,8 @@ mod tests {
             let mut listing = listing(features, Memory::All, &tmp);
             self::add(&mut listing, add).unwrap();
             let mut writing = listing.finish(Features::NONE);
-            while !writing.merge.prepare(u64::MAX).unwrap() {}
-            let (_, body) = writing.merge.next().unwrap().unwrap();
+            while !writing.merge.prepare(&mut writing.scratch, u64::MAX).unwrap() {}
+            let (_, body) = writing.merge.next(&mut writing.scratch).unwrap().unwrap();
             body.to_vec()
         };
         let bytes = |object: &FileObject| {

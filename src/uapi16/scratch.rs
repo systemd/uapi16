@@ -50,13 +50,11 @@ const BLOCK_SIZE: u64 = 1024 * 1024;
 /// grows at its end, for what it expects to be written there: xfs takes up
 /// to 2^21 blocks, 8 GiB with blocks of 4 KiB and 128 GiB with the largest
 /// ones.
-#[cfg_attr(not(test), allow(dead_code, reason = "the sort is the first user"))]
 const AHEAD: u64 = 128 * 1024 * 1024 * 1024;
 
 /// A block of the scratch file, see [`Scratch::take_block`]. Whoever has it
 /// has it to itself, until it gives it back. It can't be copied, so that it
 /// is given back once at most.
-#[cfg_attr(not(test), allow(dead_code, reason = "the sort is the first user"))]
 #[derive(Debug)]
 pub(crate) struct Block {
     /// Which block of the file it is, from 0 on.
@@ -65,7 +63,6 @@ pub(crate) struct Block {
 
 /// The file that blocks are handed out of, and which of them are given
 /// back.
-#[cfg_attr(not(test), allow(dead_code, reason = "the sort is the first user"))]
 #[derive(Debug)]
 struct Blocks {
     file: ScratchFile,
@@ -93,10 +90,8 @@ pub(crate) struct Scratch {
     /// once it was given back.
     own: OwnFiles,
     /// The file that blocks are handed out of, once one was taken.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the sort is the first user"))]
     blocks: Option<Blocks>,
     /// How many bytes a block has.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the sort is the first user"))]
     block_size: u64,
 }
 
@@ -207,7 +202,6 @@ impl Scratch {
 
 /// The file that is handed out in blocks, see the documentation of this
 /// module.
-#[cfg_attr(not(test), allow(dead_code, reason = "the sort is the first user"))]
 impl Scratch {
     /// How many bytes a block has, see [`Scratch::take_block`].
     pub(crate) fn block_size(&self) -> u64 {
@@ -365,6 +359,12 @@ impl Scratch {
 
 #[cfg(test)]
 impl Block {
+    /// The block `number`, which no scratch space handed out, for a test
+    /// that needs blocks and no file. It never goes to a scratch space.
+    pub(crate) fn numbered(number: u64) -> Block {
+        Block { number }
+    }
+
     /// Which block of the file it is.
     pub(crate) fn number(&self) -> u64 {
         self.number
