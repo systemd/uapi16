@@ -136,7 +136,7 @@ impl Accept {
     /// The bit of the content coding `name`, whatever its case, as HTTP
     /// takes it. None for one without a bit, which only
     /// [`Accept::ENCODING_OTHER`] takes.
-    pub fn encoding(name: &str) -> Option<Accept> {
+    pub fn from_encoding(name: &str) -> Option<Accept> {
         let mut known = Accept::ENCODINGS.into_iter();
         known
             .find(|(known, _)| known.eq_ignore_ascii_case(name))
@@ -517,7 +517,7 @@ impl<'a> Source<'a> {
             return Some(Refused::NoFile);
         }
         if let Some(encoding) = self.encoding() {
-            let taken = match Accept::encoding(encoding) {
+            let taken = match Accept::from_encoding(encoding) {
                 Some(bit) => accept.contains(bit),
                 None => accept.contains(Accept::ENCODING_OTHER),
             };
@@ -1398,10 +1398,10 @@ mod tests {
             ("dcb", Accept::DCB),
             ("dcz", Accept::DCZ),
         ] {
-            assert_eq!(Accept::encoding(name), Some(bit), "{}", name);
+            assert_eq!(Accept::from_encoding(name), Some(bit), "{}", name);
         }
         for name in ["", "identity", "xz", "x-gzip", "gzip "] {
-            assert_eq!(Accept::encoding(name), None, "{}", name);
+            assert_eq!(Accept::from_encoding(name), None, "{}", name);
         }
     }
 }
