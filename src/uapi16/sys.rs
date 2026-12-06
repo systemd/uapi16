@@ -112,7 +112,7 @@ static OPEN_TREE: AtomicU8 = AtomicU8::new(OpenTree::CALLED);
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PinnedFile<'fd> {
     handle: BorrowedFd<'fd>,
-    directory: bool,
+    is_directory: bool,
 }
 
 impl<'fd> PinnedFile<'fd> {
@@ -130,7 +130,7 @@ impl<'fd> PinnedFile<'fd> {
     pub(crate) fn new(handle: BorrowedFd<'fd>, file_type: FileType) -> PinnedFile<'fd> {
         PinnedFile {
             handle,
-            directory: file_type == FileType::Directory,
+            is_directory: file_type == FileType::Directory,
         }
     }
 
@@ -157,7 +157,7 @@ impl<'fd> PinnedFile<'fd> {
                 Err(e) => return Err(e.into()),
             }
         }
-        if self.directory {
+        if self.is_directory {
             return Ok(self.reopen_dot()?);
         }
         self.reopen_procfs()
@@ -694,7 +694,7 @@ pub(crate) struct Entries {
 
 impl Entries {
     /// The names a directory has for itself and for the one above it.
-    const ITSELF_AND_PARENT: [&'static [u8]; 2] = [b".", b".."];
+    const CURRENT_AND_PARENT: [&'static [u8]; 2] = [b".", b".."];
     /// How many bytes getdents() reads into the first time, and the most it
     /// reads into. It reads twice as much each time up to that, so that a
     /// small directory takes little memory while a walk is below it, and a
@@ -778,7 +778,7 @@ impl Iterator for Entries {
             if let Some(len) = rest.iter().position(|&byte| byte == 0) {
                 self.next += len + 1;
                 let name = &rest[..len];
-                if !Entries::ITSELF_AND_PARENT.contains(&name) {
+                if !Entries::CURRENT_AND_PARENT.contains(&name) {
                     let name = CString::new(name).expect("a name getdents() gives ends at its NUL");
                     return Some(Ok(Listed(name)));
                 }
@@ -1179,7 +1179,7 @@ impl ScratchFile {
     const MODE: rustix::fs::Mode = rustix::fs::Mode::RUSR.union(rustix::fs::Mode::WUSR);
     /// The name a directory has in itself, which a file without a name is
     /// made in.
-    const ITSELF: &'static CStr = c".";
+    const CURRENT: &'static CStr = c".";
     /// What the name of a file that loses its name right away starts with.
     const NAME_PREFIX: &'static str = ".uapi16-";
     /// How the room of a part of a file is given back: as a hole, which
@@ -1211,7 +1211,7 @@ impl ScratchFile {
     /// Makes a file without a name with O_TMPFILE.
     fn create_unnamed(dir: BorrowedFd<'_>, own: &mut OwnFiles) -> rustix::io::Result<ScratchFile> {
         let file = retry_on_intr(|| {
-            rustix::fs::openat(dir, ScratchFile::ITSELF, ScratchFile::UNNAMED_FLAGS, ScratchFile::MODE)
+            rustix::fs::openat(dir, ScratchFile::CURRENT, ScratchFile::UNNAMED_FLAGS, ScratchFile::MODE)
         })?;
         ScratchFile::new(file, own)
     }
@@ -1369,7 +1369,7 @@ impl NewFile {
     const SEPARATOR: u8 = b'/';
     /// The names a directory has for itself and for the one above it, which
     /// no file gets.
-    const ITSELF_AND_PARENT: [&'static [u8]; 2] = [b".", b".."];
+    const CURRENT_AND_PARENT: [&'static [u8]; 2] = [b".", b".."];
     /// How a directory on the way to the file is opened, and the one the
     /// file is in: as a handle, for a directory and nothing else, and not
     /// through a symbolic link.
@@ -1403,7 +1403,7 @@ impl NewFile {
         .union(rustix::fs::Mode::WOTH);
     /// The name a directory has in itself, which a file without a name is
     /// made in.
-    const ITSELF: &'static CStr = c".";
+    const CURRENT: &'static CStr = c".";
     /// What a name nobody can guess starts with.
     const NAME_PREFIX: &'static str = ".#uapi16-";
 
@@ -1418,10 +1418,10 @@ impl NewFile {
             Some(at) => (Some(&path[..at]), &path[at + 1..]),
             None => (None, path),
         };
-        let names_file = !file_name.is_empty() && !NewFile::ITSELF_AND_PARENT.contains(&file_name);
+        let names_file = !file_name.is_empty() && !NewFile::CURRENT_AND_PARENT.contains(&file_name);
         let absolute = path.first() == Some(&NewFile::SEPARATOR);
         let below = parent.is_none_or(|parent| {
-            NewFile::components(parent).all(|component| !NewFile::ITSELF_AND_PARENT.contains(&component))
+            NewFile::components(parent).all(|component| !NewFile::CURRENT_AND_PARENT.contains(&component))
         });
         (names_file && !absolute && below).then_some((parent, file_name))
     }
@@ -1539,7 +1539,7 @@ impl NewFile {
             Err(e) => return Err(e.into()),
         }
         let unnamed =
-            retry_on_intr(|| rustix::fs::openat(&directory, NewFile::ITSELF, NewFile::UNNAMED_FLAGS, NewFile::MODE));
+            retry_on_intr(|| rustix::fs::openat(&directory, NewFile::CURRENT, NewFile::UNNAMED_FLAGS, NewFile::MODE));
         let (file, temporary) = match unnamed {
             Ok(file) => (file, None),
             // A file system without O_TMPFILE, and a kernel that does not
@@ -1703,7 +1703,7 @@ impl NewFile {
             let directory = retry_on_intr(|| {
                 rustix::fs::openat(
                     &self.directory,
-                    NewFile::ITSELF,
+                    NewFile::CURRENT,
                     NewFile::SYNC_FLAGS,
                     rustix::fs::Mode::empty(),
                 )
@@ -3339,7 +3339,7 @@ mod tests {
     /// The checks of [`new_files_without_descriptors`] in `dir`.
     fn check_new_files_without_descriptors(dir: &Path) {
         let directory = File::open(dir).unwrap();
-        let unnamed = rustix::fs::openat(&directory, NewFile::ITSELF, NewFile::UNNAMED_FLAGS, NewFile::MODE);
+        let unnamed = rustix::fs::openat(&directory, NewFile::CURRENT, NewFile::UNNAMED_FLAGS, NewFile::MODE);
         assert_eq!(unnamed.unwrap_err(), Errno::OPNOTSUPP);
         // Two descriptors are left, for the directory and for the file,
         // which has its name then. None is left for writing it.

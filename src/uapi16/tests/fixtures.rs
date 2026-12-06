@@ -14,7 +14,7 @@ use uapi16::{Error, FileObject, InodeType, Object, Order, Reader, RootObject, Sh
 #[derive(Debug, PartialEq)]
 struct Manifest {
     root: RootObject,
-    files: Vec<FileObject>,
+    objects: Vec<FileObject>,
     signatures: Vec<SignatureObject>,
 }
 
@@ -23,13 +23,13 @@ impl Manifest {
     fn read(bytes: &[u8]) -> Result<Manifest, Error> {
         let mut manifest = Manifest {
             root: RootObject::default(),
-            files: Vec::new(),
+            objects: Vec::new(),
             signatures: Vec::new(),
         };
         for object in Reader::open(bytes) {
             match object? {
                 Object::Root(root) => manifest.root = *root,
-                Object::File(file) => manifest.files.push(*file),
+                Object::File(file) => manifest.objects.push(*file),
                 Object::Signature(signature) => manifest.signatures.push(signature),
                 other => panic!("{:?} is neither a file object nor a signature", other),
             }
@@ -48,11 +48,11 @@ impl Manifest {
     /// a reader filled in of them.
     fn eq_ignore_filled_in(&self, other: &Manifest) -> bool {
         self.root.eq_ignore_filled_in(&other.root)
-            && self.files.len() == other.files.len()
+            && self.objects.len() == other.objects.len()
             && self
-                .files
+                .objects
                 .iter()
-                .zip(&other.files)
+                .zip(&other.objects)
                 .all(|(file, other)| file.eq_ignore_filled_in(other))
             && self.signatures == other.signatures
     }
@@ -60,7 +60,7 @@ impl Manifest {
     /// The manifest the writer writes for the objects.
     fn write(&self) -> Result<Vec<u8>, Error> {
         let mut writer = Writer::begin(Vec::new(), &self.root)?;
-        for file in &self.files {
+        for file in &self.objects {
             writer.write_file(file)?;
         }
         for signature in &self.signatures {
@@ -71,7 +71,7 @@ impl Manifest {
 
     /// The names of the file objects, in the order of the manifest.
     fn names(&self) -> Vec<&str> {
-        self.files.iter().map(|file| file.name().as_str()).collect()
+        self.objects.iter().map(|file| file.name().as_str()).collect()
     }
 }
 
@@ -86,9 +86,9 @@ fn fixture(case: &str, name: &str) -> PathBuf {
 #[test]
 fn every_fixture_parses() {
     let esp = Manifest::load("esp", "Uapi16Manifest");
-    assert_eq!(esp.files.len(), 13);
+    assert_eq!(esp.objects.len(), 13);
     assert_eq!(
-        esp.files
+        esp.objects
             .iter()
             .filter(|e| e.inode_type() == InodeType::Directory)
             .count(),
@@ -114,7 +114,7 @@ fn every_fixture_parses() {
             "loader/random-seed",
         ]
     );
-    let uki = &esp.files[4];
+    let uki = &esp.objects[4];
     assert_eq!(uki.size(), Some(6395));
     assert_eq!(uki.inode().mode().map(u32::from), Some(0o664));
     assert_eq!(uki.inode().mtime_nsec(), Some(1_700_000_002_000_000_000));
@@ -124,51 +124,51 @@ fn every_fixture_parses() {
     // The signature does not change the file objects.
     let signed = Manifest::load("esp", "signed.Uapi16Manifest");
     assert_eq!(signed.signatures.len(), 1);
-    assert_eq!(signed.files, esp.files);
+    assert_eq!(signed.objects, esp.objects);
     assert_eq!(signed.root, esp.root);
 
     // Fewer fields, same tree.
     let lean = Manifest::load("esp", "size-hash-mtime.Uapi16Manifest");
     assert_eq!(lean.names(), esp.names());
-    assert!(lean.files.iter().all(|e| e.inode().mode().is_none()));
-    assert!(lean.files.iter().zip(&esp.files).all(|(a, b)| a.size() == b.size()
+    assert!(lean.objects.iter().all(|e| e.inode().mode().is_none()));
+    assert!(lean.objects.iter().zip(&esp.objects).all(|(a, b)| a.size() == b.size()
         && a.sha256() == b.sha256()
         && a.inode().mtime_nsec() == b.inode().mtime_nsec()));
     let none = Manifest::load("esp", "none.Uapi16Manifest");
     assert_eq!(none.names(), esp.names());
     assert!(none
-        .files
+        .objects
         .iter()
         .all(|e| e.size().is_none() && e.sha256().is_none() && e.inode().mtime_nsec().is_none()));
 
     let special = Manifest::load("special", "Uapi16Manifest");
-    assert_eq!(special.files.len(), 13);
-    let types: Vec<InodeType> = special.files.iter().map(|e| e.inode_type()).collect();
+    assert_eq!(special.objects.len(), 13);
+    let types: Vec<InodeType> = special.objects.iter().map(|e| e.inode_type()).collect();
     assert_eq!(types.iter().filter(|&&t| t == InodeType::Symlink).count(), 1);
     assert_eq!(types.iter().filter(|&&t| t == InodeType::Fifo).count(), 1);
     let link = special
-        .files
+        .objects
         .iter()
         .find(|e| e.inode_type() == InodeType::Symlink)
         .unwrap();
     assert_eq!(link.contents()[0].literal(), Some(&b"a.txt"[..]));
     let hardlinks: Vec<&str> = special
-        .files
+        .objects
         .iter()
         .filter(|e| e.inode_token().is_some())
         .map(|e| e.name().as_str())
         .collect();
     assert_eq!(hardlinks, vec!["sub/hl_a", "sub/hl_b"]);
-    let readonly = special.files.iter().find(|e| e.name() == "sub/readonly.bin").unwrap();
+    let readonly = special.objects.iter().find(|e| e.name() == "sub/readonly.bin").unwrap();
     assert_eq!(readonly.inode().mode().map(u32::from), Some(0o444));
     assert!(readonly.inode().is_dos_read_only());
     assert!(special.names().contains(&"sub/\u{fc}mlaut \u{221e}.txt"));
-    let empty = special.files.iter().find(|e| e.name() == "empty").unwrap();
+    let empty = special.objects.iter().find(|e| e.name() == "empty").unwrap();
     assert_eq!((empty.size(), empty.sha256()), (Some(0), Some(Sha256::EMPTY)));
     assert!(empty.filled_in().is_empty());
 
     let empty = Manifest::load("empty", "Uapi16Manifest");
-    assert!(empty.files.is_empty());
+    assert!(empty.objects.is_empty());
     assert_eq!(empty.root.inode().mtime_nsec(), Some(1_700_000_200_000_000_000));
 }
 
@@ -189,7 +189,7 @@ fn reads_and_writes_back_every_fixture() {
         let path = fixture(case, name);
         let read = Manifest::load(case, name);
         assert_eq!(
-            (read.files.len(), read.signatures.len()),
+            (read.objects.len(), read.signatures.len()),
             (files, signatures),
             "{}",
             path.display()

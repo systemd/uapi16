@@ -57,7 +57,7 @@ use crate::hardlink::{GroupKey, HardlinkTable, Likeness, Noted, Seen};
 use crate::object::{FileObject, FileSystemIdentity, InodeAttributes, InodeType, RootObject, ValidityWindow};
 use crate::packed::{PackedReader, PackedWriter};
 use crate::scratch::Scratch;
-use crate::sort::{Merge, Sorter, MAX_BODY};
+use crate::sort::{Merge, Sorter, MAX_BODY_SIZE};
 use crate::sys::OwnFiles;
 use crate::tree::{Failure, Status, TreeSubject};
 use crate::{Features, Name, NameBuf, Order, Sha256, MAX_CONTENTS};
@@ -69,18 +69,18 @@ const SEPARATOR: u8 = b'/';
 const KEY_SEPARATOR: u8 = 0;
 
 /// The record is of a file of a tree that is not a directory.
-const WALKED: u8 = 1 << 0;
+const MARK_WALKED: u8 = 1 << 0;
 /// The file has more names than one and gets an `inodeToken`: the key of
 /// its inode is in front of its object.
-const LINKED: u8 = 1 << 1;
+const MARK_LINKED: u8 = 1 << 1;
 /// The size statx() gave of the file is in front of its object, which has
 /// none, as the manifest does not record sizes.
-const SIZED: u8 = 1 << 2;
+const MARK_SIZED: u8 = 1 << 2;
 /// The record is of the root of a tree: its inode attributes, the identity
 /// of its file system and its window instead of an object.
-const ROOT: u8 = 1 << 3;
+const MARK_ROOT: u8 = 1 << 3;
 /// Every mark a record can have.
-const MARKS: u8 = WALKED | LINKED | SIZED | ROOT;
+const MARKS: u8 = MARK_WALKED | MARK_LINKED | MARK_SIZED | MARK_ROOT;
 
 /// The features that give a field a directory does not have a meaning: it
 /// is not read-only, it has no extended attributes, or a flag of it is
@@ -191,15 +191,15 @@ impl Added {
         let has = |mark: u8| marks & mark != 0;
         // The marks of a file of a tree go together, and the root has
         // none of them. Only the root has the name of the root.
-        let consistent = if has(ROOT) {
-            marks == ROOT && name.is_root()
+        let consistent = if has(MARK_ROOT) {
+            marks == MARK_ROOT && name.is_root()
         } else {
-            !name.is_root() && (has(WALKED) || !(has(LINKED) || has(SIZED)))
+            !name.is_root() && (has(MARK_WALKED) || !(has(MARK_LINKED) || has(MARK_SIZED)))
         };
         if marks & !MARKS != 0 || !consistent {
             return Err(damaged());
         }
-        if has(ROOT) {
+        if has(MARK_ROOT) {
             let inode = InodeAttributes::unpack(&mut record)?;
             let file_system = FileSystemIdentity::unpack(&mut record)?;
             let window = ValidityWindow::unpack(&mut record)?;
@@ -208,13 +208,13 @@ impl Added {
             }
             return Ok(Added::Root(Box::new((inode, file_system, window))));
         }
-        let walked = if has(WALKED) {
-            let key = if has(LINKED) {
+        let walked = if has(MARK_WALKED) {
+            let key = if has(MARK_LINKED) {
                 Some(GroupKey::unpack(&record.array()?)?)
             } else {
                 None
             };
-            let size = if has(SIZED) { Some(record.u64()?) } else { None };
+            let size = if has(MARK_SIZED) { Some(record.u64()?) } else { None };
             Some(Walked { key, size })
         } else {
             None
@@ -404,11 +404,11 @@ impl Listing {
     ///
     /// A body that would be longer than the sort takes is not put
     /// together. It is of a file object whose record is larger than a
-    /// record of a manifest may be, see [`MAX_BODY`], and is refused as
+    /// record of a manifest may be, see [`MAX_BODY_SIZE`], and is refused as
     /// that.
     fn fill(&mut self, name: &Name, marks: u8, write: impl FnOnce(&mut PackedWriter<'_>)) -> Result<(), Error> {
         self.body.clear();
-        let mut record = PackedWriter::new(&mut self.body, MAX_BODY);
+        let mut record = PackedWriter::new(&mut self.body, MAX_BODY_SIZE);
         record.u8(marks);
         write(&mut record);
         if record.is_cut() {
@@ -443,7 +443,7 @@ impl Listing {
         inode: &InodeAttributes,
         file_system: &FileSystemIdentity,
     ) -> Result<(), Error> {
-        self.fill(Name::ROOT, ROOT, |record| {
+        self.fill(Name::ROOT, MARK_ROOT, |record| {
             inode.pack(record);
             file_system.pack(record);
             ValidityWindow::default().pack(record);
@@ -465,7 +465,7 @@ impl Listing {
     pub(crate) fn add_given_root(&mut self, root: &RootObject) -> Result<(), Error> {
         root.check_tree_root(self.features)?;
         let (inode, file_system, window) = (root.inode(), root.file_system(), root.validity_window());
-        self.fill(Name::ROOT, ROOT, |record| {
+        self.fill(Name::ROOT, MARK_ROOT, |record| {
             inode.pack(record);
             file_system.pack(record);
             window.pack(record);
@@ -476,7 +476,7 @@ impl Listing {
 
     /// Adds a file of a tree that is not its root: `object` is its file
     /// object, without an `inodeToken`, `status` what statx() said of it,
-    /// and `data` the hash of its data, if it was hashed.
+    /// and `data_hash` the hash of its data, if it was hashed.
     ///
     /// A file with more names than one that is not a directory is a hard
     /// link, where the manifest records hard links. It is held against the
@@ -486,7 +486,7 @@ impl Listing {
         &mut self,
         object: &FileObject,
         status: &Status,
-        data: Option<Sha256>,
+        data_hash: Option<Sha256>,
     ) -> Result<(), Error> {
         let name = object.name();
         debug_assert!(object.inode_token().is_none(), "the listing hands out the tokens");
@@ -501,11 +501,11 @@ impl Listing {
         // none where the manifest records no sizes.
         let sizeless = object.inode_type() == InodeType::Regular && object.size().is_none();
         let size = sizeless.then_some(status.size);
-        let marks = [(key.is_some(), LINKED), (size.is_some(), SIZED)];
+        let marks = [(key.is_some(), MARK_LINKED), (size.is_some(), MARK_SIZED)];
         let marks = marks
             .into_iter()
             .filter(|(there, _)| *there)
-            .fold(WALKED, |marks, (_, mark)| marks | mark);
+            .fold(MARK_WALKED, |marks, (_, mark)| marks | mark);
         self.fill(name, marks, |record| {
             if let Some(key) = &key {
                 record.raw(&key.pack());
@@ -517,7 +517,7 @@ impl Listing {
         })?;
         if let Some(key) = &key {
             // The hash is in the object where the manifest records it.
-            let likeness = Likeness::walked(Seen::from_status(status), data.or(object.sha256()), object);
+            let likeness = Likeness::walked(Seen::from_status(status), data_hash.or(object.sha256()), object);
             let noted = self.links.note(&mut self.scratch, key, name, &likeness)?;
             noted.check(name)?;
         }
@@ -937,8 +937,8 @@ mod tests {
             Memory::Little => (
                 Sorter::with_limits(SortLimits {
                     memory: 1,
-                    run_buffer: 1,
-                    write_buffer: 1,
+                    run_buffer_size: 1,
+                    write_buffer_size: 1,
                     runs: 2,
                     hole: 1,
                 }),
@@ -1771,7 +1771,7 @@ mod tests {
         };
         let bytes = |object: &FileObject| {
             let mut bytes = Vec::new();
-            object.pack(&mut PackedWriter::new(&mut bytes, MAX_BODY));
+            object.pack(&mut PackedWriter::new(&mut bytes, MAX_BODY_SIZE));
             bytes
         };
         let features = Features::DEFAULT;
@@ -1785,15 +1785,20 @@ mod tests {
         let size = status.size.to_le_bytes();
         let unlinked = features.without(Features::HARDLINK);
         let cases: [(Features, &FileObject, Status, Vec<&[u8]>); 5] = [
-            (features, &object, once, vec![&[WALKED]]),
-            (features, &object, status, vec![&[WALKED | LINKED], &key]),
-            (unlinked, &object, status, vec![&[WALKED]]),
-            (features, &unsized_object, once, vec![&[WALKED | SIZED], &size]),
+            (features, &object, once, vec![&[MARK_WALKED]]),
+            (features, &object, status, vec![&[MARK_WALKED | MARK_LINKED], &key]),
+            (unlinked, &object, status, vec![&[MARK_WALKED]]),
+            (
+                features,
+                &unsized_object,
+                once,
+                vec![&[MARK_WALKED | MARK_SIZED], &size],
+            ),
             (
                 features,
                 &unsized_object,
                 status,
-                vec![&[WALKED | LINKED | SIZED], &key, &size],
+                vec![&[MARK_WALKED | MARK_LINKED | MARK_SIZED], &key, &size],
             ),
         ];
         for (features, object, status, front) in cases {
@@ -1806,7 +1811,7 @@ mod tests {
         };
         link.set_size(None);
         let add = Add::Walked(link.clone(), link_status, None);
-        assert_eq!(record(features, &add), [vec![WALKED], bytes(&link)].concat());
+        assert_eq!(record(features, &add), [vec![MARK_WALKED], bytes(&link)].concat());
         for add in [directory("d", 0o755, 42), given("g", 0), given("h", 7)] {
             let (Add::Walked(object, ..) | Add::Given(object)) = &add else {
                 unreachable!()
@@ -2131,7 +2136,7 @@ mod tests {
         // may have, however small. Neither takes memory beyond that.
         let tmp = TempDir::new("listing-largest");
         let mut listing = listing(Features::DEFAULT, Memory::All, &tmp);
-        for size in [MAX_BODY, 3 * MAX_BODY] {
+        for size in [MAX_BODY_SIZE, 3 * MAX_BODY_SIZE] {
             let e = add(&mut listing, &literal(size)).unwrap_err();
             assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::RecordTooLarge));
             assert_eq!(e.name(), Some("large"));

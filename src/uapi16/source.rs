@@ -443,7 +443,7 @@ impl FileObject {
 
 impl<'a> Source<'a> {
     /// The contents object of the source, None for the implied one.
-    fn contents(&self) -> Option<&'a ContentsObject> {
+    fn contents_object(&self) -> Option<&'a ContentsObject> {
         self.object.contents().get(self.index)
     }
 
@@ -465,7 +465,7 @@ impl<'a> Source<'a> {
     /// Whether this is the source the specification implies for a regular
     /// file without contents objects.
     pub fn is_implied(&self) -> bool {
-        self.contents().is_none()
+        self.contents_object().is_none()
     }
 
     /// Where the data is. A contents object that names no place, `{}`, has
@@ -478,7 +478,7 @@ impl<'a> Source<'a> {
         } else {
             SourceLocation::File(name.as_file_path())
         };
-        match self.contents().map(ContentsObject::location) {
+        match self.contents_object().map(ContentsObject::location) {
             None | Some(ContentsLocation::Implied) => own,
             Some(ContentsLocation::File(path)) => SourceLocation::File(path),
             Some(ContentsLocation::Url(url)) => SourceLocation::Url(url),
@@ -549,7 +549,7 @@ impl<'a> Source<'a> {
     /// The header fields of the HTTP requests for the data at the URL, in
     /// the order of the manifest. A source of another kind has none.
     pub fn http_headers(&self) -> impl ExactSizeIterator<Item = (&'a str, &'a str)> {
-        let headers: &'a [(String, WipedString)] = match (self.location(), self.contents()) {
+        let headers: &'a [(String, WipedString)] = match (self.location(), self.contents_object()) {
             (SourceLocation::Url(_), Some(contents)) => &contents.http_headers,
             _ => &[],
         };
@@ -558,34 +558,34 @@ impl<'a> Source<'a> {
 
     /// The encoding the data is stored in, an HTTP content coding.
     pub fn encoding(&self) -> Option<&'a str> {
-        self.contents().and_then(ContentsObject::encoding)
+        self.contents_object().and_then(ContentsObject::encoding)
     }
 
     /// The size of the data as it is stored.
     pub fn encoded_size(&self) -> Option<u64> {
-        self.contents().and_then(ContentsObject::encoded_size)
+        self.contents_object().and_then(ContentsObject::encoded_size)
     }
 
     /// The hash of the data as it is stored.
     pub fn encoded_sha256(&self) -> Option<Sha256> {
-        self.contents().and_then(ContentsObject::encoded_sha256)
+        self.contents_object().and_then(ContentsObject::encoded_sha256)
     }
 
     /// The size of all of the decoded data, of which the data of the file
     /// object can be a part.
     pub fn original_size(&self) -> Option<u64> {
-        self.contents().and_then(ContentsObject::original_size)
+        self.contents_object().and_then(ContentsObject::original_size)
     }
 
     /// The hash of all of the decoded data.
     pub fn original_sha256(&self) -> Option<Sha256> {
-        self.contents().and_then(ContentsObject::original_sha256)
+        self.contents_object().and_then(ContentsObject::original_sha256)
     }
 
     /// Where the data of the file object starts in the decoded data, and
     /// so in the file where the data is stored as it is.
     pub fn offset(&self) -> u64 {
-        self.contents().map_or(0, ContentsObject::offset)
+        self.contents_object().map_or(0, ContentsObject::offset)
     }
 
     /// How to take the data from the source, see [`SourcePlan`].

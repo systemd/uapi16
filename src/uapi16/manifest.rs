@@ -231,7 +231,7 @@ impl ManifestOptions {
             "'{}' is a feature of partitions and does not apply to a tree of files",
             feature.names().next().unwrap_or_default()
         );
-        Err(Error::new(ErrorKind::Tree(TreeProblem::FeatureNotForTrees), message).about(feature))
+        Err(Error::new(ErrorKind::Tree(TreeProblem::FeatureNotForTrees), message).about_feature(feature))
     }
 
     /// The walker of a manifest that keeps in `scratch` what does not fit
@@ -1010,7 +1010,7 @@ impl ManifestReport {
             bytes: totals.bytes,
             entries_omitted: omitted.entries,
             fields_omitted: omitted.fields,
-            features_dropped: omitted.features,
+            features_dropped: omitted.features_dropped,
         }
     }
 

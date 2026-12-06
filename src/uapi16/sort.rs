@@ -63,15 +63,15 @@ use crate::{Name, MAX_RECORD_SIZE};
 /// as a run, with what says where each starts.
 const MEMORY_LIMIT: usize = 32 * 1024 * 1024;
 /// How many bytes of a run memory holds while runs are merged.
-const RUN_BUFFER: usize = 64 * 1024;
+const RUN_BUFFER_SIZE: usize = 64 * 1024;
 /// How many runs are merged at once at most: as many as have their buffers
 /// in the memory the records take.
-const MOST_RUNS: usize = MEMORY_LIMIT / RUN_BUFFER;
+const MOST_RUNS: usize = MEMORY_LIMIT / RUN_BUFFER_SIZE;
 /// How many runs a merge takes at least: with fewer it leaves as many runs
 /// as it found.
 const FEWEST_RUNS: usize = 2;
 /// How many bytes of a run are put together before they are written.
-const WRITE_BUFFER: usize = 256 * 1024;
+const WRITE_BUFFER_SIZE: usize = 256 * 1024;
 /// How many bytes of a run a merge reads before it gives their room back to
 /// the file system. A hole is a system call and work for the file system,
 /// and until it is punched the room of what was read is held back: by a
@@ -83,13 +83,13 @@ const FIRST_MEMORY: usize = 64 * 1024;
 /// bytes and that of its key in two.
 const HEADER_SIZE: usize = 6;
 /// The longest key: a name.
-const MAX_KEY: usize = Name::MAX_LEN;
+const MAX_KEY_SIZE: usize = Name::MAX_LEN;
 /// The longest body: twice what a record of a manifest may take. A file
 /// object a writer takes is shorter than that, see the module record: what
 /// it has for a field is never a third longer here than in the record of
 /// the manifest, but for the fixed part of a contents object, and an
 /// object has few of those.
-pub(crate) const MAX_BODY: usize = 2 * MAX_RECORD_SIZE;
+pub(crate) const MAX_BODY_SIZE: usize = 2 * MAX_RECORD_SIZE;
 
 /// An error for a scratch file that does not hold what was written to it.
 fn damaged() -> io::Error {
@@ -139,9 +139,9 @@ pub(crate) struct SortLimits {
     /// How many bytes of records gather in memory.
     pub(crate) memory: usize,
     /// How many bytes of each run memory holds in a merge.
-    pub(crate) run_buffer: usize,
+    pub(crate) run_buffer_size: usize,
     /// How many bytes of a run are written at a time.
-    pub(crate) write_buffer: usize,
+    pub(crate) write_buffer_size: usize,
     /// How many runs are merged at once at most.
     pub(crate) runs: usize,
     /// How many bytes of a run a merge reads before it gives their room
@@ -153,7 +153,7 @@ impl SortLimits {
     /// How many bytes of a run a merge holds in memory: what the limits
     /// say, and the header and the key of a record at least.
     fn buffer_size(&self) -> usize {
-        self.run_buffer.max(HEADER_SIZE + MAX_KEY)
+        self.run_buffer_size.max(HEADER_SIZE + MAX_KEY_SIZE)
     }
 
     /// How many runs a merge takes at once at most: what the limits say,
@@ -184,8 +184,8 @@ impl Sorter {
     pub(crate) fn new() -> Sorter {
         Sorter::with_limits(SortLimits {
             memory: MEMORY_LIMIT,
-            run_buffer: RUN_BUFFER,
-            write_buffer: WRITE_BUFFER,
+            run_buffer_size: RUN_BUFFER_SIZE,
+            write_buffer_size: WRITE_BUFFER_SIZE,
             runs: MOST_RUNS,
             hole: HOLE_SIZE,
         })
@@ -246,7 +246,7 @@ impl Sorter {
             self.run_writer = Some(RunWriter {
                 written: 0,
                 at: self.runs.last().map_or(0, |run| run.end),
-                pending: Vec::with_capacity(self.limits.write_buffer),
+                pending: Vec::with_capacity(self.limits.write_buffer_size),
             });
         }
         let mut left = budget;
@@ -267,7 +267,7 @@ impl Sorter {
             // Something is always written, however small the budget.
             let most = usize::try_from(*left)
                 .unwrap_or(usize::MAX)
-                .min(self.limits.write_buffer);
+                .min(self.limits.write_buffer_size);
             run_writer.pending.clear();
             let mut gathered = run_writer.written;
             while gathered < self.starts.len() && (run_writer.pending.len() < most || gathered == run_writer.written) {
@@ -295,13 +295,13 @@ impl Sorter {
     }
 
     /// Takes the record with the key `key` and the body `body`. The key is
-    /// at most as long as a name and the body at most [`MAX_BODY`] bytes.
+    /// at most as long as a name and the body at most [`MAX_BODY_SIZE`] bytes.
     /// Longer ones are refused as invalid input.
     pub(crate) fn push(&mut self, scratch: &mut Scratch, key: &[u8], body: &[u8]) -> io::Result<()> {
         let (Ok(key_len), Ok(body_len)) = (u16::try_from(key.len()), u32::try_from(body.len())) else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
-        if key.len() > MAX_KEY || body.len() > MAX_BODY {
+        if key.len() > MAX_KEY_SIZE || body.len() > MAX_BODY_SIZE {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         while !self.make_room(scratch, u64::MAX)? {}
@@ -566,7 +566,7 @@ impl PassMerge {
         PassMerge {
             runs: RunMerge::new(runs, limits),
             made: Run { start, end: start },
-            pending: Vec::with_capacity(limits.write_buffer),
+            pending: Vec::with_capacity(limits.write_buffer_size),
         }
     }
 
@@ -580,7 +580,9 @@ impl PassMerge {
         }
         let file = file.as_mut().ok_or_else(damaged)?;
         while *left > 0 {
-            let most = usize::try_from(*left).unwrap_or(usize::MAX).min(limits.write_buffer);
+            let most = usize::try_from(*left)
+                .unwrap_or(usize::MAX)
+                .min(limits.write_buffer_size);
             self.pending.clear();
             // Something is always written, however small the budget.
             while self.pending.len() < most || self.pending.is_empty() {
@@ -682,7 +684,7 @@ impl RunReader {
         self.fill(file, HEADER_SIZE)?;
         let header = self.buffer[self.read..].first_chunk().ok_or_else(damaged)?;
         let (body, key) = lengths(*header);
-        if key > MAX_KEY || body > MAX_BODY {
+        if key > MAX_KEY_SIZE || body > MAX_BODY_SIZE {
             return Err(damaged());
         }
         self.header = *header;
@@ -1058,8 +1060,8 @@ mod tests {
     fn small(memory: usize, runs: usize) -> Sorter {
         Sorter::with_limits(SortLimits {
             memory,
-            run_buffer: 1,
-            write_buffer: 64,
+            run_buffer_size: 1,
+            write_buffer_size: 64,
             runs,
             hole: 1,
         })
@@ -1141,7 +1143,7 @@ mod tests {
         let (_tmp, mut scratch) = scratch("sort-records");
         assert!(drain(Sorter::new().finish()).is_empty());
         assert!(drain(small(1, MOST_RUNS).finish()).is_empty());
-        let largest = (vec![b'k'; MAX_KEY], vec![b'b'; MAX_BODY]);
+        let largest = (vec![b'k'; MAX_KEY_SIZE], vec![b'b'; MAX_BODY_SIZE]);
         let records = [
             (Vec::new(), Vec::new()),
             (b"key".to_vec(), Vec::new()),
@@ -1165,9 +1167,9 @@ mod tests {
             }
         }
         let mut sorter = Sorter::new();
-        let too_long = sorter.push(&mut scratch, &vec![0; MAX_KEY + 1], b"").unwrap_err();
+        let too_long = sorter.push(&mut scratch, &vec![0; MAX_KEY_SIZE + 1], b"").unwrap_err();
         assert_eq!(too_long.kind(), io::ErrorKind::InvalidInput);
-        let too_long = sorter.push(&mut scratch, b"", &vec![0; MAX_BODY + 1]).unwrap_err();
+        let too_long = sorter.push(&mut scratch, b"", &vec![0; MAX_BODY_SIZE + 1]).unwrap_err();
         assert_eq!(too_long.kind(), io::ErrorKind::InvalidInput);
         assert!(drain(sorter.finish()).is_empty());
     }
@@ -1182,8 +1184,8 @@ mod tests {
         let limit = 1024 * 1024;
         let mut sorter = Sorter::with_limits(SortLimits {
             memory: limit,
-            run_buffer: RUN_BUFFER,
-            write_buffer: WRITE_BUFFER,
+            run_buffer_size: RUN_BUFFER_SIZE,
+            write_buffer_size: WRITE_BUFFER_SIZE,
             runs: MOST_RUNS,
             hole: HOLE_SIZE,
         });
@@ -1197,8 +1199,8 @@ mod tests {
         assert!(sorter.runs.len() >= 4, "{:?}", sorter.runs);
         // A record of several megabytes goes over the limit alone, and the
         // next push writes it out.
-        sorter.push(&mut scratch, b"large", &vec![0; MAX_BODY]).unwrap();
-        assert!(sorter.records.capacity() > MAX_BODY);
+        sorter.push(&mut scratch, b"large", &vec![0; MAX_BODY_SIZE]).unwrap();
+        assert!(sorter.records.capacity() > MAX_BODY_SIZE);
         sorter.push(&mut scratch, b"small", b"").unwrap();
         assert!(sorter.records.capacity() <= limit, "{}", sorter.records.capacity());
         assert_eq!(drain(sorter.finish()).len(), 40_002);
@@ -1218,8 +1220,8 @@ mod tests {
         let runs = (0..count as u64).map(|start| Run { start, end: start + 1 });
         let limits = SortLimits {
             memory: MEMORY_LIMIT,
-            run_buffer: RUN_BUFFER,
-            write_buffer: WRITE_BUFFER,
+            run_buffer_size: RUN_BUFFER_SIZE,
+            write_buffer_size: WRITE_BUFFER_SIZE,
             runs: most,
             hole: HOLE_SIZE,
         };
@@ -1319,7 +1321,7 @@ mod tests {
         const RECORD: u64 = (HEADER_SIZE + size_of::<u64>() + BODY) as u64;
         const BODY: usize = 40;
         let (_tmp, mut scratch) = scratch("sort-passes");
-        let size = HEADER_SIZE + MAX_KEY;
+        let size = HEADER_SIZE + MAX_KEY_SIZE;
         for (most, budget) in [(2, 1), (3, 100), (4, 10_000), (7, 1_000_000), (2, u64::MAX)] {
             let mut sorter = small(2000, most);
             let mut expected = Vec::new();
@@ -1402,8 +1404,8 @@ mod tests {
         for (memory, most, passes) in [(1024 * 1024, 16, false), (256 * 1024, 8, true), (16 * 1024, 4, true)] {
             let mut sorter = Sorter::with_limits(SortLimits {
                 memory,
-                run_buffer: RUN_BUFFER,
-                write_buffer: WRITE_BUFFER,
+                run_buffer_size: RUN_BUFFER_SIZE,
+                write_buffer_size: WRITE_BUFFER_SIZE,
                 runs: most,
                 hole: HOLE_SIZE,
             });
@@ -1421,7 +1423,7 @@ mod tests {
             let buffers = |readers: &[RunReader]| {
                 assert!(readers.len() <= most, "{} {}", memory, readers.len());
                 let sizes = readers.iter().map(|reader| reader.buffer.capacity());
-                assert!(sizes.clone().all(|size| size <= RUN_BUFFER), "{}", memory);
+                assert!(sizes.clone().all(|size| size <= RUN_BUFFER_SIZE), "{}", memory);
                 sizes.sum::<usize>()
             };
             let mut largest = 0;
@@ -1440,7 +1442,7 @@ mod tests {
                 largest = largest.max(buffers(&merge.last.readers));
             }
             assert_eq!(count, 3000);
-            assert_eq!(largest, runs.min(most) * RUN_BUFFER, "{}", memory);
+            assert_eq!(largest, runs.min(most) * RUN_BUFFER_SIZE, "{}", memory);
         }
     }
 
@@ -1660,14 +1662,14 @@ mod tests {
         // A record takes a quarter of a block and a run six blocks and a
         // bit, so that the runs start and end anywhere in a block.
         let body = usize::try_from(block / 4).unwrap();
-        if body > MAX_BODY {
+        if body > MAX_BODY_SIZE {
             eprintln!("skipping: blocks of {} bytes are too large for a record", block);
             return;
         }
         let mut sorter = Sorter::with_limits(SortLimits {
             memory: 6 * usize::try_from(block).unwrap(),
-            run_buffer: 1,
-            write_buffer: 1,
+            run_buffer_size: 1,
+            write_buffer_size: 1,
             runs: MOST,
             hole,
         });
@@ -2068,8 +2070,8 @@ mod tests {
         let before = resident();
         let mut sorter = Sorter::with_limits(SortLimits {
             memory,
-            run_buffer: RUN_BUFFER,
-            write_buffer: WRITE_BUFFER,
+            run_buffer_size: RUN_BUFFER_SIZE,
+            write_buffer_size: WRITE_BUFFER_SIZE,
             runs: most,
             hole: HOLE_SIZE,
         });
@@ -2170,8 +2172,8 @@ mod tests {
         // The records in memory with where they start, a buffer and a key
         // for each run of a merge, what a pass writes at a time, and room
         // for what an allocator keeps around.
-        let buffers = runs.min(most) * (RUN_BUFFER + MAX_KEY);
-        let allowed = (memory + FIRST_MEMORY + buffers + WRITE_BUFFER) as u64;
+        let buffers = runs.min(most) * (RUN_BUFFER_SIZE + MAX_KEY_SIZE);
+        let allowed = (memory + FIRST_MEMORY + buffers + WRITE_BUFFER_SIZE) as u64;
         const SLACK: u64 = 8 * 1024 * 1024;
         assert!(
             most_resident <= before + allowed + SLACK,

@@ -100,7 +100,7 @@ const CACHED_PAGES: usize = 251;
 /// How many pages are read at a time when a table on disk doubles.
 const CHUNK_PAGES: usize = 256;
 /// How many bytes of names are gathered before they are written out.
-const NAMES_BUFFER: usize = 64 * 1024;
+const NAMES_BUFFER_SIZE: usize = 64 * 1024;
 /// What a page costs that the table reads from its scratch file or writes
 /// to it to hand out a token, in bytes of the budget of whoever asks for
 /// the token: as many as the page has. So a step that asks a table on disk
@@ -418,7 +418,7 @@ impl Seen {
 #[cfg_attr(test, derive(PartialEq, Eq))]
 pub(crate) struct Likeness {
     seen: Option<Seen>,
-    data: Option<Sha256>,
+    data_hash: Option<Sha256>,
     fields: Sha256,
 }
 
@@ -432,10 +432,10 @@ impl Likeness {
     /// where `seen` is what statx() says of it, `data` is the hash of its
     /// data, if it is a regular file, and `object` is the file object the
     /// manifest gets for this name.
-    pub(crate) fn walked(seen: Seen, data: Option<Sha256>, object: &FileObject) -> Likeness {
+    pub(crate) fn walked(seen: Seen, data_hash: Option<Sha256>, object: &FileObject) -> Likeness {
         Likeness {
             seen: Some(seen),
-            data,
+            data_hash,
             fields: Likeness::fields(object),
         }
     }
@@ -445,7 +445,7 @@ impl Likeness {
     pub(crate) fn given(object: &FileObject) -> Likeness {
         Likeness {
             seen: None,
-            data: None,
+            data_hash: None,
             fields: Likeness::fields(object),
         }
     }
@@ -508,7 +508,7 @@ impl Likeness {
             (None, None) => true,
             _ => false,
         };
-        let data = match (self.data, other.data) {
+        let data = match (self.data_hash, other.data_hash) {
             (Some(one), Some(another)) => one == another,
             _ => true,
         };
@@ -523,7 +523,7 @@ impl Likeness {
         }
         let marks = [
             (self.seen.is_some(), Likeness::HAS_SEEN),
-            (self.data.is_some(), Likeness::HAS_DATA),
+            (self.data_hash.is_some(), Likeness::HAS_DATA),
         ];
         let marks = marks
             .into_iter()
@@ -532,7 +532,7 @@ impl Likeness {
         let mut writer = SlotWriter { bytes, at: 0 };
         writer.u8(marks);
         writer.raw(&seen);
-        writer.raw(self.data.unwrap_or(Sha256::EMPTY).as_bytes());
+        writer.raw(self.data_hash.unwrap_or(Sha256::EMPTY).as_bytes());
         writer.raw(self.fields.as_bytes());
         debug_assert_eq!(writer.at, LIKENESS_SIZE);
     }
@@ -549,7 +549,7 @@ impl Likeness {
         let fields = Sha256::from(reader.array()?);
         Ok(Likeness {
             seen: (marks & Likeness::HAS_SEEN != 0).then_some(seen),
-            data: (marks & Likeness::HAS_DATA != 0).then_some(data),
+            data_hash: (marks & Likeness::HAS_DATA != 0).then_some(data),
             fields,
         })
     }
@@ -882,7 +882,7 @@ impl Names {
                 Ok(NameAt { offset, len })
             }
             Names::Disk { file, written, pending } => {
-                if pending.len() + bytes.len() > NAMES_BUFFER {
+                if pending.len() + bytes.len() > NAMES_BUFFER_SIZE {
                     file.write_all_at(pending, *written)?;
                     *written += pending.len() as u64;
                     pending.clear();
@@ -1222,7 +1222,7 @@ impl HardlinkTable {
                     self.names = Names::Disk {
                         file: names,
                         written: named,
-                        pending: Vec::with_capacity(NAMES_BUFFER),
+                        pending: Vec::with_capacity(NAMES_BUFFER_SIZE),
                     };
                 }
                 Growth::Doubling { old, placed } => {
@@ -1725,9 +1725,9 @@ mod tests {
             }),
             ("a filled-in hash", |o| {
                 o.set_sha256(Some(Sha256::EMPTY));
-                let mut marks = o.marks();
+                let mut marks = o.own_filled_in();
                 marks.insert(Field::Sha256);
-                o.set_marks(marks);
+                o.set_own_filled_in(marks);
             }),
             ("contents", |o| o.put_contents(vec![crate::ContentsObject::default()])),
             ("gptLabel", |o| o.gpt_or_insert_default().label = Some("esp".into())),
@@ -1739,9 +1739,9 @@ mod tests {
         }
         // A size a reader filled in is not in the record.
         let mut filled = base.clone();
-        let mut marks = filled.marks();
+        let mut marks = filled.own_filled_in();
         marks.insert(Field::Size);
-        filled.set_marks(marks);
+        filled.set_own_filled_in(marks);
         let mut without = base.clone();
         without.set_size(None);
         assert_eq!(Likeness::fields(&filled), Likeness::fields(&without));
@@ -1871,7 +1871,7 @@ mod tests {
         let Names::Disk { written, pending, .. } = &table.names else {
             panic!("{:?}", table.names);
         };
-        assert!(*written > NAMES_BUFFER as u64 && pending.len() <= NAMES_BUFFER);
+        assert!(*written > NAMES_BUFFER_SIZE as u64 && pending.len() <= NAMES_BUFFER_SIZE);
     }
 
     /// The groups get their tokens in the order they are asked for them,
@@ -2253,7 +2253,7 @@ mod tests {
                 let Names::Disk { file, .. } = &mut table.names else {
                     unreachable!()
                 };
-                file.write_all_at(&[0xff; 4 * NAMES_BUFFER], 0).unwrap();
+                file.write_all_at(&[0xff; 4 * NAMES_BUFFER_SIZE], 0).unwrap();
             }),
         ];
         for (what, damage) in damages {

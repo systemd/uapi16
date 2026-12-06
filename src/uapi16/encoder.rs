@@ -1577,7 +1577,7 @@ mod tests {
         let m = read_whole(&bytes).unwrap();
         for inode in [&m.root.inode, m.objects[0].inode()] {
             assert_eq!(inode.read_only(), Some(false));
-            assert!(inode.marks().contains(Field::ReadOnly));
+            assert!(inode.own_filled_in().contains(Field::ReadOnly));
         }
         assert_eq!(write_whole(&m).unwrap(), bytes);
         // Given, it is refused.

@@ -534,7 +534,7 @@ impl Error {
     /// Notes the name of the file the error is about as its directory has
     /// it.
     #[must_use]
-    pub(crate) fn raw(mut self, name: impl Into<OsString>) -> Error {
+    pub(crate) fn raw_named(mut self, name: impl Into<OsString>) -> Error {
         self.0.raw_name = Some(name.into());
         self
     }
@@ -548,7 +548,7 @@ impl Error {
 
     /// Names the feature the error is about, a single one.
     #[must_use]
-    pub(crate) fn about(mut self, feature: Features) -> Error {
+    pub(crate) fn about_feature(mut self, feature: Features) -> Error {
         self.0.feature = Some(feature);
         self
     }

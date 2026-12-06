@@ -291,7 +291,7 @@ struct Draft {
     features: Option<Features>,
     /// The first field the record has that only the root file object may
     /// have.
-    root_only: Option<Field>,
+    root_only_field: Option<Field>,
     /// The fields the record states that the object holds as none.
     vacant: Vacant,
 }
@@ -342,7 +342,7 @@ impl Draft {
             gpt_disk_uuid: None,
             order: None,
             features: None,
-            root_only: None,
+            root_only_field: None,
             vacant: Vacant::NONE,
         }
     }
@@ -436,7 +436,7 @@ impl Draft {
         object.put_inode_type(self.inode_type.unwrap_or(InodeType::Regular));
         let subject = Subject::new(object, record_number);
         object.check_permitted_fields(self.vacant, subject)?;
-        if let Some(field) = self.root_only {
+        if let Some(field) = self.root_only_field {
             return Err(Error::manifest(
                 ManifestProblem::FieldNotPermitted,
                 format!("{}: '{}' is only permitted on the root file object", subject, field),
@@ -1538,7 +1538,7 @@ impl<'a> RecordDecoder<'a> {
 
     /// The hash `value` is. Anything but the hex digits of one is an error,
     /// which is noted.
-    fn digest<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<Sha256> {
+    fn sha256<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<Sha256> {
         let text = self.string(field, value)?;
         let digest = text.parse().ok();
         if digest.is_none() {
@@ -1705,26 +1705,26 @@ impl<'a> RecordDecoder<'a> {
                 }
             }
             Field::FatSerial => {
-                draft.root_only.get_or_insert(field);
+                draft.root_only_field.get_or_insert(field);
                 draft.file_system.fat_serial = self.fat_serial(field, value);
             }
             Field::FsUuid => {
-                draft.root_only.get_or_insert(field);
+                draft.root_only_field.get_or_insert(field);
                 draft.file_system.uuid = self.uuid(field, value);
             }
             Field::FsLabel => {
-                draft.root_only.get_or_insert(field);
+                draft.root_only_field.get_or_insert(field);
                 draft.file_system.label = self.fs_label(field, value);
             }
             Field::GptDiskUuid => {
-                draft.root_only.get_or_insert(field);
+                draft.root_only_field.get_or_insert(field);
                 draft.gpt_disk_uuid = self.uuid(field, value);
             }
             Field::Order => {
-                draft.root_only.get_or_insert(field);
+                draft.root_only_field.get_or_insert(field);
                 draft.order = self.order(field, value);
             }
-            Field::Sha256 => object.put_sha256(self.digest(field, value)),
+            Field::Sha256 => object.put_sha256(self.sha256(field, value)),
             Field::ValidSinceUsec => {
                 object.validity_window_mut().valid_since_usec = self.unsigned(field, value).unwrap_or_default();
             }
@@ -1790,7 +1790,7 @@ impl<'a> Part<'a> for FileObjectRecord {
                 Field::Features => {
                     let value = members.value(decoder.seed(FeatureNames))?;
                     if !matches!(value, Value::Null) {
-                        draft.root_only.get_or_insert(field);
+                        draft.root_only_field.get_or_insert(field);
                     }
                     draft.features = decoder.part(value, ManifestProblem::WrongFieldType, field, || {
                         format!("{}: '{}' is not an array of strings", subject, field)
@@ -2083,9 +2083,9 @@ impl<'a> Part<'a> for ContentsElement {
                     }
                 }
                 Field::EncodedSize => contents.encoded_size = decoder.number(field, value),
-                Field::EncodedSha256 => contents.encoded_sha256 = decoder.digest(field, value),
+                Field::EncodedSha256 => contents.encoded_sha256 = decoder.sha256(field, value),
                 Field::OriginalSize => contents.original_size = decoder.number(field, value),
-                Field::OriginalSha256 => contents.original_sha256 = decoder.digest(field, value),
+                Field::OriginalSha256 => contents.original_sha256 = decoder.sha256(field, value),
                 Field::Offset => contents.offset = decoder.unsigned(field, value).unwrap_or_default(),
                 _ => {}
             }
@@ -2758,7 +2758,7 @@ mod tests {
         let (root, object) = (&m.root, &m.objects[0]);
         for inode in [&root.inode, object.inode()] {
             assert_eq!(inode.read_only(), Some(false));
-            assert!(inode.marks().contains(Field::ReadOnly));
+            assert!(inode.own_filled_in().contains(Field::ReadOnly));
             assert!(!inode.is_dos_read_only());
         }
         assert!(root.check_consistency().is_ok());
