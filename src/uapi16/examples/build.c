@@ -74,12 +74,12 @@ static void free_link(void *node) {
  * not read: it stays a hole in the image and goes into the hash as zeros. */
 static int copy_and_hash(int in, int out, off_t size,
                          uapi16_sha256_digest_t *ret_hash) {
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = NULL;
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *sha = NULL;
         static char buffer[1 << 16];
         off_t at = 0;
         int r;
 
-        r = uapi16_sha256_new(&sha);
+        r = uapi16_sha256_context_new(&sha);
         if (r < 0)
                 return r;
         while (at < size) {
@@ -91,7 +91,7 @@ static int copy_and_hash(int in, int out, off_t size,
                 if (data < 0 || data > size)
                         data = size; /* a hole up to the end */
                 if (data > at) {
-                        r = uapi16_sha256_update_zeros(sha,
+                        r = uapi16_sha256_context_update_zeros(sha,
                                                        (uint64_t) (data - at));
                         if (r < 0)
                                 return r;
@@ -126,7 +126,7 @@ static int copy_and_hash(int in, int out, off_t size,
                                         return w < 0 ? -errno : -EIO;
                                 done += w;
                         }
-                        r = uapi16_sha256_update(sha, buffer, (size_t) n);
+                        r = uapi16_sha256_context_update(sha, buffer, (size_t) n);
                         if (r < 0)
                                 return r;
                         at += n;
@@ -134,7 +134,7 @@ static int copy_and_hash(int in, int out, off_t size,
         }
         if (ftruncate(out, size) < 0)
                 return -errno;
-        return uapi16_sha256_finish(sha, ret_hash);
+        return uapi16_sha256_context_finish(sha, ret_hash);
 }
 
 /* Makes the file object of `name` from what stat() says of the file. */

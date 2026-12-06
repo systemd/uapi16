@@ -71,10 +71,6 @@ global:
         uapi16_file_object_fat_serial;
         uapi16_file_object_has_stated_feature;
         uapi16_file_object_check_validity;
-        uapi16_sha256_update;
-        uapi16_sha256_update_zeros;
-        uapi16_sha256_finish;
-        uapi16_sha256_free;
         uapi16_name_compare;
         uapi16_feature_name;
         uapi16_feature_from_name;
@@ -159,7 +155,11 @@ global:
         uapi16_contents_object_add_http_header;
         uapi16_contents_object_http_headers;
         uapi16_contents_object_http_header;
-        uapi16_sha256_new;
+        uapi16_sha256_context_new;
+        uapi16_sha256_context_update;
+        uapi16_sha256_context_update_zeros;
+        uapi16_sha256_context_finish;
+        uapi16_sha256_context_free;
         uapi16_file_object_set_gpt_label;
         uapi16_file_object_gpt_label;
         uapi16_file_object_set_gpt_uuid;

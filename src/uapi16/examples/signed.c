@@ -39,7 +39,7 @@ static void sign(const uapi16_sha256_digest_t *digest,
 /* Takes a piece of the signed part of the manifest into the hash that
  * `userdata` is. */
 static int hash_piece(const void *data, size_t size, void *userdata) {
-        return uapi16_sha256_update(userdata, data, size);
+        return uapi16_sha256_context_update(userdata, data, size);
 }
 
 static int write_signed(const char *path, uapi16_error **reterr_error) {
@@ -53,7 +53,7 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
          * callback takes the hash until then. So both are declared first,
          * and go last. */
         _cleanup_(closep) int fd = -1;
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = NULL;
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *sha = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *writer = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
         _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
@@ -65,7 +65,7 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
         if (fd < 0)
                 return -errno;
 
-        r = uapi16_sha256_new(&sha);
+        r = uapi16_sha256_context_new(&sha);
         if (r < 0)
                 return r;
         /* The root NULL is a new one: the manifest records the default
@@ -90,7 +90,7 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
         /* The callback had every record up to here, which is what the
          * signature objects sign: no signature object and no trailer is
          * any part of it. */
-        r = uapi16_sha256_finish(sha, &digest);
+        r = uapi16_sha256_context_finish(sha, &digest);
         if (r < 0)
                 return r;
         sign(&digest, signed_digest);
@@ -116,7 +116,7 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
          * callback takes the hash until then. So both are declared first,
          * and go last. */
         _cleanup_(closep) int fd = -1;
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = NULL;
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *sha = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
         _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s = NULL;
@@ -128,7 +128,7 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
         fd = open(path, O_RDONLY | O_CLOEXEC);
         if (fd < 0)
                 return -errno;
-        r = uapi16_sha256_new(&sha);
+        r = uapi16_sha256_context_new(&sha);
         if (r < 0)
                 return r;
         /* The reader hands the bytes the signature objects sign to
@@ -177,7 +177,7 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
         /* UAPI16_READ_SIGNATURES: signature objects follow, and the
          * callback had all that they sign. That is the start of the
          * manifest, up to the first of them. */
-        r = uapi16_sha256_finish(sha, &digest);
+        r = uapi16_sha256_context_finish(sha, &digest);
         if (r < 0)
                 return r;
         sign(&digest, expected);

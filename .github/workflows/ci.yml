@@ -509,7 +509,7 @@ jobs:
           own=$(echo '#define UAPI16_NO_FREEP'
             echo '#include "uapi16.h"'
             for type in manifest_options manifest_writer manifest_report error file_object \
-                contents_object writer signature_object sha256 reader; do
+                contents_object writer signature_object sha256_context reader; do
               echo "void uapi16_${type}_freep(uapi16_${type} **object) { (void) object; }"
             done)
           layout=$(printf '%s\n' '#include "uapi16.h"' '#include "tests/layout.h"')

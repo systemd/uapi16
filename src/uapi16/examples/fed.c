@@ -47,13 +47,13 @@ static void sign(const uapi16_sha256_digest_t *digest,
 /* Takes a piece of the signed part of the manifest into the hash that
  * `userdata` is. */
 static int hash_piece(const void *data, size_t size, void *userdata) {
-        return uapi16_sha256_update(userdata, data, size);
+        return uapi16_sha256_context_update(userdata, data, size);
 }
 
 /* What the callbacks keep from one call of drive() to the next. */
 struct verify {
         uapi16_reader *reader;
-        uapi16_sha256 *sha;
+        uapi16_sha256_context *sha;
         uapi16_file_object *object;
         uapi16_signature_object *signature;
         uint8_t expected[UAPI16_SHA256_SIZE];
@@ -92,7 +92,7 @@ static int drive(struct verify *v, uapi16_error **reterr_error) {
                 case UAPI16_READ_SIGNATURES:
                         /* The callback had all that the signature objects
                          * sign. */
-                        r = uapi16_sha256_finish(v->sha, &digest);
+                        r = uapi16_sha256_context_finish(v->sha, &digest);
                         if (r < 0)
                                 return r;
                         sign(&digest, v->expected);
@@ -165,14 +165,14 @@ static int read_fed(const char *text, size_t size, size_t piece,
                     size_t *ret_files, uapi16_error **reterr_error) {
         /* The callback of the reader takes the hash until the reader is
          * freed. */
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = NULL;
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *sha = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *object = NULL;
         _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
         struct verify v = { .reader = NULL };
         int r;
 
-        r = uapi16_sha256_new(&sha);
+        r = uapi16_sha256_context_new(&sha);
         if (r < 0)
                 return r;
         r = uapi16_reader_new(hash_piece, sha, &reader);

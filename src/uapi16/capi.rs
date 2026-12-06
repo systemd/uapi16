@@ -5356,22 +5356,22 @@ impl uapi16_writer {
 }
 
 /// Computes the SHA-256 hash of data that comes in pieces, such as the data
-/// of a file while it is copied into an image. Made by uapi16_sha256_new(),
-/// and freed by uapi16_sha256_free().
+/// of a file while it is copied into an image. Made by
+/// uapi16_sha256_context_new(), and freed by uapi16_sha256_context_free().
 #[derive(Debug)]
-struct uapi16_sha256 {
-    /// The computation, until uapi16_sha256_finish() takes it, and the
+struct uapi16_sha256_context {
+    /// The computation, until uapi16_sha256_context_finish() takes it, and the
     /// hash of all the data after that.
     context: Finishing<Sha256Context, [u8; Sha256::SIZE]>,
     process: Process,
 }
 
-impl Object for uapi16_sha256 {}
+impl Object for uapi16_sha256_context {}
 
-impl uapi16_sha256 {
+impl uapi16_sha256_context {
     /// A computation of this process that has taken no data yet.
-    fn new() -> uapi16_sha256 {
-        uapi16_sha256 {
+    fn new() -> uapi16_sha256_context {
+        uapi16_sha256_context {
             context: Finishing::Open(Sha256Context::new()),
             process: Process::current(),
         }
@@ -5384,21 +5384,21 @@ impl uapi16_sha256 {
         self.context.open()
     }
 
-    /// What uapi16_sha256_update() does.
+    /// What uapi16_sha256_context_update() does.
     fn update(&mut self, data: Bytes<'_>) -> Result<(), uapi16_error> {
         let data = data.get()?;
         self.context()?.update(data);
         Ok(())
     }
 
-    /// What uapi16_sha256_update_zeros() does.
+    /// What uapi16_sha256_context_update_zeros() does.
     fn update_zeros(&mut self, size: u64) -> Result<(), uapi16_error> {
         self.context()?.update_zeros(size);
         Ok(())
     }
 
-    /// What uapi16_sha256_finish() does: the hash of all the data, also
-    /// for a finish that comes again.
+    /// What uapi16_sha256_context_finish() does: the hash of all the data,
+    /// also for a finish that comes again.
     fn finish(&mut self) -> Result<[u8; Sha256::SIZE], uapi16_error> {
         self.process.check()?;
         self.context.finish(|context| Ok(context.finalize().into()))
@@ -6085,7 +6085,7 @@ unsafe extern "C" fn uapi16_manifest_report_free(report: *mut uapi16_manifest_re
 /// nothing was lost, and a number below -4095 become -EIO, and the error
 /// says what `fn` returned. So `userdata` lives until the reader is freed
 /// or ended. `fn` may use the library on other objects, such as
-/// uapi16_sha256_update() on its hash, but not on the reader, its free
+/// uapi16_sha256_context_update() on its hash, but not on the reader, its free
 /// function included, nor on anything the reader owns, such as the root
 /// that uapi16_reader_root() returns, and it does not touch `*ret_object`
 /// of the uapi16_reader_next() that runs it, as the rules at the top say.
@@ -8650,24 +8650,28 @@ unsafe extern "C" fn uapi16_contents_object_http_header(
 }
 
 /// Makes a computation that has taken no data yet, and stores it in
-/// `ret_sha256`. It is freed with uapi16_sha256_free().
+/// `ret_sha256`. It is freed with uapi16_sha256_context_free().
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_sha256_new(ret_sha256: *mut *mut uapi16_sha256) -> c_int {
+unsafe extern "C" fn uapi16_sha256_context_new(ret_sha256: *mut *mut uapi16_sha256_context) -> c_int {
     let made = if ret_sha256.is_null() {
         Err(uapi16_error::misuse())
     } else {
-        Ok(uapi16_sha256::new())
+        Ok(uapi16_sha256_context::new())
     };
     // SAFETY: by the rules of the caller `ret_sha256` is NULL or valid for the
     // write of a pointer.
-    unsafe { uapi16_sha256::returned(made, ret_sha256, ErrorPlace::NONE) }
+    unsafe { uapi16_sha256_context::returned(made, ret_sha256, ErrorPlace::NONE) }
 }
 
 /// Takes the `size` bytes at `data` as more of the data.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_sha256_update(sha256: *mut uapi16_sha256, data: *const c_void, size: usize) -> c_int {
+unsafe extern "C" fn uapi16_sha256_context_update(
+    sha256: *mut uapi16_sha256_context,
+    data: *const c_void,
+    size: usize,
+) -> c_int {
     // SAFETY: by the rules of the caller `sha256` is NULL or an object that
     // nothing else uses during the call.
     let sha256 = unsafe { sha256.as_mut() };
@@ -8684,7 +8688,7 @@ unsafe extern "C" fn uapi16_sha256_update(sha256: *mut uapi16_sha256, data: *con
 /// file that the caller did not read.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_sha256_update_zeros(sha256: *mut uapi16_sha256, size: u64) -> c_int {
+unsafe extern "C" fn uapi16_sha256_context_update_zeros(sha256: *mut uapi16_sha256_context, size: u64) -> c_int {
     // SAFETY: by the rules of the caller `sha256` is NULL or an object that
     // nothing else uses during the call.
     let sha256 = unsafe { sha256.as_mut() };
@@ -8699,8 +8703,8 @@ unsafe extern "C" fn uapi16_sha256_update_zeros(sha256: *mut uapi16_sha256, size
 /// -ESTALE.
 #[no_mangle]
 #[must_use]
-unsafe extern "C" fn uapi16_sha256_finish(
-    sha256: *mut uapi16_sha256,
+unsafe extern "C" fn uapi16_sha256_context_finish(
+    sha256: *mut uapi16_sha256_context,
     ret_digest: *mut uapi16_sha256_digest_t,
 ) -> c_int {
     // SAFETY: by the rules of the caller `sha256` is NULL or an object that
@@ -8718,10 +8722,10 @@ unsafe extern "C" fn uapi16_sha256_finish(
 
 /// Frees a computation. NULL is fine. Returns NULL.
 #[no_mangle]
-unsafe extern "C" fn uapi16_sha256_free(sha256: *mut uapi16_sha256) -> *mut uapi16_sha256 {
+unsafe extern "C" fn uapi16_sha256_context_free(sha256: *mut uapi16_sha256_context) -> *mut uapi16_sha256_context {
     // SAFETY: by the rules of the caller `sha256` is NULL or an object that
     // nothing uses any more.
-    unsafe { uapi16_sha256::free(sha256) }
+    unsafe { uapi16_sha256_context::free(sha256) }
 }
 
 /// Compares two names the way a manifest in code point order lists its file
@@ -10850,7 +10854,7 @@ mod tests {
         let mut data = b"head".to_vec();
         data.resize(data.len() + HOLE as usize, 0);
         data.extend_from_slice(b"tail");
-        let mut sha256 = uapi16_sha256::new();
+        let mut sha256 = uapi16_sha256_context::new();
         sha256.update(bytes(b"head")).unwrap();
         sha256.update_zeros(HOLE).unwrap();
         sha256.update_zeros(0).unwrap();
@@ -10858,7 +10862,7 @@ mod tests {
         let hash = Sha256::from(sha256.finish().unwrap());
         assert_eq!(hash, Sha256::digest(&data));
         assert_eq!(sha256.update_zeros(1).unwrap_err().errno, libc::ESTALE);
-        let mut sha256 = uapi16_sha256::new();
+        let mut sha256 = uapi16_sha256_context::new();
         if let Some(elsewhere) = Process::elsewhere() {
             sha256.process = elsewhere;
             assert_eq!(sha256.update_zeros(1).unwrap_err().errno, libc::ECHILD);
@@ -10906,7 +10910,7 @@ mod tests {
         at_url.add_http_header(text(c"Accept"), text(c"*/*")).unwrap();
         hand_over(&mut fetched, at_url).unwrap();
         let mut contents = in_file(c"blobs/1");
-        let mut sha256 = uapi16_sha256::new();
+        let mut sha256 = uapi16_sha256_context::new();
         // SAFETY: as above.
         let records = unsafe { uapi16_writer::begin(descriptor(&nowhere), None, SignedPartFn::none()) };
         let mut records = records.unwrap();
@@ -11260,7 +11264,7 @@ mod tests {
             let mut object = object(name);
             object.set_type(st_mode).unwrap();
             if let Some(data) = data {
-                let mut sha256 = uapi16_sha256::new();
+                let mut sha256 = uapi16_sha256_context::new();
                 sha256.update(bytes(data)).unwrap();
                 let hash = Sha256::from(sha256.finish().unwrap());
                 assert_eq!(Sha256::from(sha256.finish().unwrap()), hash);
@@ -13184,18 +13188,21 @@ mod tests {
             assert_eq!(got(uapi16_contents_object_http_headers, c), Ok(0));
             assert!(uapi16_contents_object_free(c).is_null());
 
-            assert_eq!(uapi16_sha256_new(ptr::null_mut()), -libc::EINVAL);
-            let mut sha256: *mut uapi16_sha256 = ptr::null_mut();
-            assert_eq!(uapi16_sha256_new(&mut sha256), 0);
-            assert_eq!(uapi16_sha256_update(sha256, c"hello".as_ptr().cast(), 5), 0);
-            assert_eq!(uapi16_sha256_finish(sha256, ptr::null_mut()), -libc::EINVAL);
-            assert_eq!(uapi16_sha256_finish(sha256, &mut read), 0);
+            assert_eq!(uapi16_sha256_context_new(ptr::null_mut()), -libc::EINVAL);
+            let mut sha256: *mut uapi16_sha256_context = ptr::null_mut();
+            assert_eq!(uapi16_sha256_context_new(&mut sha256), 0);
+            assert_eq!(uapi16_sha256_context_update(sha256, c"hello".as_ptr().cast(), 5), 0);
+            assert_eq!(uapi16_sha256_context_finish(sha256, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!(uapi16_sha256_context_finish(sha256, &mut read), 0);
             assert_eq!(read.bytes, *Sha256::digest(b"hello").as_bytes());
             read.bytes = [0; UAPI16_SHA256_SIZE];
-            assert_eq!(uapi16_sha256_finish(sha256, &mut read), 0);
+            assert_eq!(uapi16_sha256_context_finish(sha256, &mut read), 0);
             assert_eq!(read.bytes, *Sha256::digest(b"hello").as_bytes());
-            assert_eq!(uapi16_sha256_update(sha256, c"x".as_ptr().cast(), 1), -libc::ESTALE);
-            assert!(uapi16_sha256_free(sha256).is_null());
+            assert_eq!(
+                uapi16_sha256_context_update(sha256, c"x".as_ptr().cast(), 1),
+                -libc::ESTALE
+            );
+            assert!(uapi16_sha256_context_free(sha256).is_null());
 
             let mut signature: *mut uapi16_signature_object = ptr::null_mut();
             assert_eq!(uapi16_signature_object_new(ptr::null(), &mut signature), -libc::EINVAL);
@@ -13870,7 +13877,7 @@ mod tests {
         send::<uapi16_reader>();
         send::<uapi16_writer>();
         send::<uapi16_signature_object>();
-        send::<uapi16_sha256>();
+        send::<uapi16_sha256_context>();
     }
 
     /// NULL takes the UUID of a file system away, as None does in Rust.

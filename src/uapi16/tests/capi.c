@@ -869,10 +869,10 @@ static uapi16_manifest_options *make_options(void) {
 }
 
 /* A computation that has taken no data yet. */
-static uapi16_sha256 *make_sha256(void) {
-        uapi16_sha256 *s = NULL;
+static uapi16_sha256_context *make_sha256(void) {
+        uapi16_sha256_context *s = NULL;
 
-        check_eq(uapi16_sha256_new(&s), 0);
+        check_eq(uapi16_sha256_context_new(&s), 0);
         check(s);
         return s;
 }
@@ -1065,10 +1065,10 @@ static int keep_piece(const void *data, size_t size, void *userdata) {
         return (int) (p->count % 3);
 }
 
-/* A callback that hashes every piece with the uapi16_sha256 at `userdata`,
- * as mkfs.erofs does for the UUID of an image. */
+/* A callback that hashes every piece with the uapi16_sha256_context at
+ * `userdata`, as mkfs.erofs does for the UUID of an image. */
 static int hash_piece(const void *data, size_t size, void *userdata) {
-        return uapi16_sha256_update(userdata, data, size);
+        return uapi16_sha256_context_update(userdata, data, size);
 }
 
 /* The next file object of `reader`, which has the name `name`. */
@@ -3853,7 +3853,7 @@ struct forked {
         uapi16_signature_object *signature;
         /* A contents object with every field. */
         uapi16_contents_object *contents;
-        uapi16_sha256 *sha, *finished_sha;
+        uapi16_sha256_context *sha, *finished_sha;
         /* The descriptors the objects have on loan: the tree and the
          * directory of the new file, and those of the writer that was
          * opened, of the writer of records and of the two readers. */
@@ -3878,7 +3878,7 @@ static void check_child(const struct forked *p) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *own = NULL;
         _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *no_signature = NULL, *signature = NULL;
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *no_contents = NULL, *contents = NULL;
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = NULL;
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *sha = NULL;
         uapi16_sha256_digest_t hash = { .bytes = { 0 } };
         uapi16_uuid_t read_uuid = { .bytes = { 0 } };
         features_t features = FEATURES(UAPI16_FEATURE_MTIME);
@@ -3961,9 +3961,9 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_contents_object_add_http_header(p->contents, "Accept", NULL), -EINVAL);
         check_eq(http_header_of(p->contents, 1, &name, &text), -EINVAL);
         check(!no_contents && !name && !text);
-        check_eq(uapi16_sha256_update(p->sha, NULL, 1), -EINVAL);
-        check_eq(uapi16_sha256_finish(p->sha, NULL), -EINVAL);
-        check_eq(uapi16_sha256_update_zeros(NULL, 1), -EINVAL);
+        check_eq(uapi16_sha256_context_update(p->sha, NULL, 1), -EINVAL);
+        check_eq(uapi16_sha256_context_finish(p->sha, NULL), -EINVAL);
+        check_eq(uapi16_sha256_context_update_zeros(NULL, 1), -EINVAL);
         check_eq(uapi16_error_record(p->error, NULL), -EINVAL);
 
         /* So does one whose `reterr` points to something, here to the
@@ -4210,12 +4210,12 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_set_type(p->root, S_IFDIR), -ECHILD);
 
         /* A hash is not computed on. */
-        check_eq(uapi16_sha256_update(p->sha, "lo", 2), -ECHILD);
-        check_eq(uapi16_sha256_finish(p->sha, &hash), -ECHILD);
-        check_eq(uapi16_sha256_update(p->finished_sha, "lo", 2), -ECHILD);
-        check_eq(uapi16_sha256_finish(p->finished_sha, &hash), -ECHILD);
-        check_eq(uapi16_sha256_update_zeros(p->sha, 2), -ECHILD);
-        check_eq(uapi16_sha256_update_zeros(p->finished_sha, 2), -ECHILD);
+        check_eq(uapi16_sha256_context_update(p->sha, "lo", 2), -ECHILD);
+        check_eq(uapi16_sha256_context_finish(p->sha, &hash), -ECHILD);
+        check_eq(uapi16_sha256_context_update(p->finished_sha, "lo", 2), -ECHILD);
+        check_eq(uapi16_sha256_context_finish(p->finished_sha, &hash), -ECHILD);
+        check_eq(uapi16_sha256_context_update_zeros(p->sha, 2), -ECHILD);
+        check_eq(uapi16_sha256_context_update_zeros(p->finished_sha, 2), -ECHILD);
         check(number == 77 && token == 77 && hash.bytes[0] == 0);
 
         /* A getter fails for the process as well, before it looks for its
@@ -4272,8 +4272,8 @@ static void check_child(const struct forked *p) {
         check_str(source.file, "mine");
         check_eq(source.data_size, 2);
         sha = make_sha256();
-        check_eq(uapi16_sha256_update(sha, "abc", 3), 0);
-        check_eq(uapi16_sha256_finish(sha, &hash), 0);
+        check_eq(uapi16_sha256_context_update(sha, "abc", 3), 0);
+        check_eq(uapi16_sha256_context_finish(sha, &hash), 0);
         check_hash(&hash, SHA256_OF_ABC);
         check_eq(uapi16_manifest_writer_open(mine, fd, &writer, &e), 0);
         check_eq(uapi16_writer_begin(written, NULL, NULL, NULL, &records, &e), 0);
@@ -4389,8 +4389,8 @@ static void check_child(const struct forked *p) {
         check(!uapi16_writer_free(p->finished_records));
         check(!uapi16_signature_object_free(p->signature));
         check(!uapi16_contents_object_free(p->contents));
-        check(!uapi16_sha256_free(p->sha));
-        check(!uapi16_sha256_free(p->finished_sha));
+        check(!uapi16_sha256_context_free(p->sha));
+        check(!uapi16_sha256_context_free(p->finished_sha));
 
         /* The descriptors those objects had on loan are open here once the
          * objects are freed: nothing closed the copy the child has of
@@ -4430,8 +4430,8 @@ static void test_fork(void) {
         _cleanup_(uapi16_writer_freep) uapi16_writer *records = NULL, *finished_records = NULL;
         _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL, *read_signature = NULL;
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents = NULL;
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = make_sha256();
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *finished_sha = make_sha256();
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *sha = make_sha256();
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *finished_sha = make_sha256();
         _cleanup_(freep) char *expected = NULL, *made = NULL, *streamed = NULL, *child = NULL;
         size_t expected_size, made_size, streamed_size, child_size, begun, key_size = 0;
         uapi16_sha256_digest_t hash;
@@ -4533,8 +4533,8 @@ static void test_fork(void) {
 
         /* A hash that has seen a part of its data, and one that is
          * finished. */
-        check_eq(uapi16_sha256_update(sha, "hel", 3), 0);
-        check_eq(uapi16_sha256_finish(finished_sha, &hash), 0);
+        check_eq(uapi16_sha256_context_update(sha, "hel", 3), 0);
+        check_eq(uapi16_sha256_context_finish(finished_sha, &hash), 0);
         check(!e);
 
         parent = (struct forked) {
@@ -4642,10 +4642,10 @@ static void test_fork(void) {
         check_eq(uapi16_reader_next_signature(written_back, &read_signature, &e), UAPI16_READ_END);
 
         /* The hash goes on with its data. */
-        check_eq(uapi16_sha256_update(sha, "lo", 2), 0);
-        check_eq(uapi16_sha256_finish(sha, &hash), 0);
+        check_eq(uapi16_sha256_context_update(sha, "lo", 2), 0);
+        check_eq(uapi16_sha256_context_finish(sha, &hash), 0);
         check_hash(&hash, SHA256_OF_HELLO);
-        check_eq(uapi16_sha256_update(finished_sha, "x", 1), -ESTALE);
+        check_eq(uapi16_sha256_context_update(finished_sha, "x", 1), -ESTALE);
         check(!e);
 }
 
@@ -5274,19 +5274,19 @@ static int wiped_in_a_child(const void *address) {
 /* What a process of test_forks() has of the processes it comes from: a
  * computation that each of them made. */
 struct lineage {
-        uapi16_sha256 *of_parent, *of_child;
+        uapi16_sha256_context *of_parent, *of_child;
 };
 
 /* A grandchild can use neither what its parent made nor what the parent of
  * that made, and can use what it makes itself. */
 static int grandchild(void *argument) {
         const struct lineage *lineage = argument;
-        uapi16_sha256 *own = make_sha256();
+        uapi16_sha256_context *own = make_sha256();
 
-        check_eq(uapi16_sha256_update(lineage->of_parent, "x", 1), -ECHILD);
-        check_eq(uapi16_sha256_update(lineage->of_child, "x", 1), -ECHILD);
-        check_eq(uapi16_sha256_update(own, "x", 1), 0);
-        uapi16_sha256_free(own);
+        check_eq(uapi16_sha256_context_update(lineage->of_parent, "x", 1), -ECHILD);
+        check_eq(uapi16_sha256_context_update(lineage->of_child, "x", 1), -ECHILD);
+        check_eq(uapi16_sha256_context_update(own, "x", 1), 0);
+        uapi16_sha256_context_free(own);
         return EXIT_SUCCESS;
 }
 
@@ -5296,12 +5296,12 @@ static int child_with_grandchild(void *argument) {
         struct lineage *lineage = argument;
 
         lineage->of_child = make_sha256();
-        check_eq(uapi16_sha256_update(lineage->of_parent, "x", 1), -ECHILD);
-        check_eq(uapi16_sha256_update(lineage->of_child, "x", 1), 0);
+        check_eq(uapi16_sha256_context_update(lineage->of_parent, "x", 1), -ECHILD);
+        check_eq(uapi16_sha256_context_update(lineage->of_child, "x", 1), 0);
         check_eq(in_child(grandchild, lineage), EXIT_SUCCESS);
-        check_eq(uapi16_sha256_update(lineage->of_child, "y", 1), 0);
-        check_eq(uapi16_sha256_update(lineage->of_parent, "x", 1), -ECHILD);
-        uapi16_sha256_free(lineage->of_child);
+        check_eq(uapi16_sha256_context_update(lineage->of_child, "y", 1), 0);
+        check_eq(uapi16_sha256_context_update(lineage->of_parent, "x", 1), -ECHILD);
+        uapi16_sha256_context_free(lineage->of_child);
         return EXIT_SUCCESS;
 }
 
@@ -5311,7 +5311,7 @@ static int idle_child_with_grandchild(void *argument) {
         struct lineage own = { .of_parent = lineage->of_parent, .of_child = lineage->of_parent };
 
         check_eq(in_child(grandchild, &own), EXIT_SUCCESS);
-        check_eq(uapi16_sha256_update(lineage->of_parent, "x", 1), -ECHILD);
+        check_eq(uapi16_sha256_context_update(lineage->of_parent, "x", 1), -ECHILD);
         return EXIT_SUCCESS;
 }
 
@@ -5320,8 +5320,8 @@ static int idle_child_with_grandchild(void *argument) {
 
 struct race {
         pthread_barrier_t start;
-        uapi16_sha256 *of_parent;
-        uapi16_sha256 *made[RACERS];
+        uapi16_sha256_context *of_parent;
+        uapi16_sha256_context *made[RACERS];
 };
 
 struct racer {
@@ -5335,9 +5335,9 @@ static void *race_in_child(void *argument) {
         int r = pthread_barrier_wait(&race->start);
 
         check(r == 0 || r == PTHREAD_BARRIER_SERIAL_THREAD);
-        check_eq(uapi16_sha256_update(race->of_parent, "x", 1), -ECHILD);
+        check_eq(uapi16_sha256_context_update(race->of_parent, "x", 1), -ECHILD);
         race->made[racer->number] = make_sha256();
-        check_eq(uapi16_sha256_update(race->made[racer->number], "x", 1), 0);
+        check_eq(uapi16_sha256_context_update(race->made[racer->number], "x", 1), 0);
         return NULL;
 }
 
@@ -5357,10 +5357,10 @@ static int child_with_threads(void *argument) {
         for (size_t i = 0; i < RACERS; i++)
                 check_eq(pthread_join(threads[i], NULL), 0);
         for (size_t i = 0; i < RACERS; i++) {
-                check_eq(uapi16_sha256_update(race.made[i], "y", 1), 0);
-                uapi16_sha256_free(race.made[i]);
+                check_eq(uapi16_sha256_context_update(race.made[i], "y", 1), 0);
+                uapi16_sha256_context_free(race.made[i]);
         }
-        check_eq(uapi16_sha256_update(race.of_parent, "x", 1), -ECHILD);
+        check_eq(uapi16_sha256_context_update(race.of_parent, "x", 1), -ECHILD);
         check_eq(pthread_barrier_destroy(&race.start), 0);
         return EXIT_SUCCESS;
 }
@@ -5370,22 +5370,22 @@ static int child_with_threads(void *argument) {
  * told that it is a child all the same. */
 static int child_with_the_pid_of_its_parent(void *argument) {
         check_eq(getpid(), 1);
-        check_eq(uapi16_sha256_update(argument, "x", 1), -ECHILD);
+        check_eq(uapi16_sha256_context_update(argument, "x", 1), -ECHILD);
         return EXIT_SUCCESS;
 }
 
 static int first_of_a_namespace(void *argument) {
-        uapi16_sha256 *sha = make_sha256();
+        uapi16_sha256_context *sha = make_sha256();
         int code;
 
         (void) argument;
         check_eq(getpid(), 1);
-        check_eq(uapi16_sha256_update(sha, "x", 1), 0);
+        check_eq(uapi16_sha256_context_update(sha, "x", 1), 0);
         if (unshare(CLONE_NEWPID) < 0)
                 return EXIT_SKIPPED;
         code = in_child(child_with_the_pid_of_its_parent, sha);
-        check_eq(uapi16_sha256_update(sha, "y", 1), 0);
-        uapi16_sha256_free(sha);
+        check_eq(uapi16_sha256_context_update(sha, "y", 1), 0);
+        uapi16_sha256_context_free(sha);
         return code;
 }
 
@@ -5447,12 +5447,12 @@ static void *fork_in_a_first_call(void *argument) {
         pid = fork();
         check(pid >= 0);
         if (pid == 0) {
-                uapi16_sha256 *own;
+                uapi16_sha256_context *own;
 
                 alarm(FIRST_CALL_SECONDS);
                 own = make_sha256();
-                check_eq(uapi16_sha256_update(own, "x", 1), 0);
-                uapi16_sha256_free(own);
+                check_eq(uapi16_sha256_context_update(own, "x", 1), 0);
+                uapi16_sha256_context_free(own);
                 fflush(NULL);
                 _exit(EXIT_SUCCESS);
         }
@@ -5468,7 +5468,7 @@ static void *fork_in_a_first_call(void *argument) {
  * another thread forks, see fork_in_a_first_call(). Returns what the
  * process exits with. */
 static int fork_in_the_first_call(void) {
-        uapi16_sha256 *sha;
+        uapi16_sha256_context *sha;
         pthread_t thread;
 
         check_eq(sem_init(&wiped.held, 0, 0), 0);
@@ -5481,8 +5481,8 @@ static int fork_in_the_first_call(void) {
         if (atomic_exchange(&wiped.hold, false))
                 check_eq(sem_post(&wiped.held), 0);
         check_eq(pthread_join(thread, NULL), 0);
-        check_eq(uapi16_sha256_update(sha, "x", 1), 0);
-        uapi16_sha256_free(sha);
+        check_eq(uapi16_sha256_context_update(sha, "x", 1), 0);
+        uapi16_sha256_context_free(sha);
         return EXIT_SUCCESS;
 }
 
@@ -5493,7 +5493,7 @@ static void *race_to_the_first_call(void *argument) {
 
         check(r == 0 || r == PTHREAD_BARRIER_SERIAL_THREAD);
         race->made[racer->number] = make_sha256();
-        check_eq(uapi16_sha256_update(race->made[racer->number], "x", 1), 0);
+        check_eq(uapi16_sha256_context_update(race->made[racer->number], "x", 1), 0);
         return NULL;
 }
 
@@ -5517,8 +5517,8 @@ static int first_calls_at_once(void) {
         for (size_t i = 0; i < RACERS; i++)
                 check_eq(pthread_join(threads[i], NULL), 0);
         for (size_t i = 0; i < RACERS; i++) {
-                check_eq(uapi16_sha256_update(race.made[i], "y", 1), 0);
-                uapi16_sha256_free(race.made[i]);
+                check_eq(uapi16_sha256_context_update(race.made[i], "y", 1), 0);
+                uapi16_sha256_context_free(race.made[i]);
         }
         check_eq(pthread_barrier_destroy(&race.start), 0);
 
@@ -5658,7 +5658,7 @@ static int fork_in_the_first_ask(void) {
 /* What a process that nothing tells from its children shares with one of
  * them: a computation and a writer. */
 struct untold {
-        uapi16_sha256 *sha;
+        uapi16_sha256_context *sha;
         uapi16_manifest_writer *writer;
 };
 
@@ -5954,11 +5954,11 @@ static int linked_name(const char *path, enum linked how) {
  * would. */
 static int child_without_wipe_on_fork(void *argument) {
         struct untold *untold = argument;
-        uapi16_sha256 *own = make_sha256();
+        uapi16_sha256_context *own = make_sha256();
 
-        check_eq(uapi16_sha256_update(untold->sha, "x", 1), 0);
-        check_eq(uapi16_sha256_update(own, "x", 1), 0);
-        uapi16_sha256_free(own);
+        check_eq(uapi16_sha256_context_update(untold->sha, "x", 1), 0);
+        check_eq(uapi16_sha256_context_update(own, "x", 1), 0);
+        uapi16_sha256_context_free(own);
         uapi16_manifest_writer_free(untold->writer);
         return EXIT_SUCCESS;
 }
@@ -6012,7 +6012,7 @@ static int without_wipe_on_fork(void) {
         /* A computation, and a writer that keeps file objects in files of
          * its own. These are the first calls of the process. */
         untold.sha = make_sha256();
-        check_eq(uapi16_sha256_update(untold.sha, "a", 1), 0);
+        check_eq(uapi16_sha256_context_update(untold.sha, "a", 1), 0);
         o = make_options();
         out = memfd_create("manifest", MFD_CLOEXEC);
         check(o && out >= 0);
@@ -6026,10 +6026,10 @@ static int without_wipe_on_fork(void) {
 
         /* What the child did to its copy of the computation did nothing to
          * the one of the parent. */
-        check_eq(uapi16_sha256_update(untold.sha, "bc", 2), 0);
-        check_eq(uapi16_sha256_finish(untold.sha, &hash), 0);
+        check_eq(uapi16_sha256_context_update(untold.sha, "bc", 2), 0);
+        check_eq(uapi16_sha256_context_finish(untold.sha, &hash), 0);
         check_hash(&hash, SHA256_OF_ABC);
-        uapi16_sha256_free(untold.sha);
+        uapi16_sha256_context_free(untold.sha);
         /* The files of the writer are those of the child as well, and the
          * child left them as they are when it freed its copy. */
         if (spilled) {
@@ -6051,16 +6051,16 @@ static int without_wipe_on_fork(void) {
  * process it was after each of them. In a process that can't have memory
  * that is wiped in a child, nothing tells a child, and its calls go on. */
 static void test_forks(void) {
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = make_sha256();
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *sha = make_sha256();
         struct lineage lineage = { .of_parent = sha };
         uapi16_sha256_digest_t hash;
         int code;
 
-        check_eq(uapi16_sha256_update(sha, "a", 1), 0);
+        check_eq(uapi16_sha256_context_update(sha, "a", 1), 0);
         check_eq(in_child(child_with_grandchild, &lineage), EXIT_SUCCESS);
         check_eq(in_child(idle_child_with_grandchild, &lineage), EXIT_SUCCESS);
         check_eq(in_child(child_with_threads, sha), EXIT_SUCCESS);
-        check_eq(uapi16_sha256_update(sha, "b", 1), 0);
+        check_eq(uapi16_sha256_context_update(sha, "b", 1), 0);
 
         code = in_child(namespace_of_its_own, sha);
         if (code == EXIT_SKIPPED)
@@ -6091,8 +6091,8 @@ static void test_forks(void) {
                 check_eq(code, EXIT_SUCCESS);
 
         /* What the children did to their copies did nothing to this one. */
-        check_eq(uapi16_sha256_update(sha, "c", 1), 0);
-        check_eq(uapi16_sha256_finish(sha, &hash), 0);
+        check_eq(uapi16_sha256_context_update(sha, "c", 1), 0);
+        check_eq(uapi16_sha256_context_finish(sha, &hash), 0);
         check_hash(&hash, SHA256_OF_ABC);
 }
 
@@ -6130,7 +6130,7 @@ struct step {
         uapi16_reader *reader;
         uapi16_writer *records;
         uapi16_signature_object *signature;
-        uapi16_sha256 *sha;
+        uapi16_sha256_context *sha;
         uapi16_sha256_digest_t hash;
         uint64_t files;
         int r;
@@ -6143,7 +6143,7 @@ static void *add_in_thread(void *argument) {
         check_eq(uapi16_writer_file(step->records, step->file, NULL), 0);
         check_eq(uapi16_reader_next(step->reader, &step->got, NULL), UAPI16_READ_FILE);
         check_eq(uapi16_signature_object_set_key(step->signature, "key", 3), 0);
-        check_eq(uapi16_sha256_update(step->sha, "hel", 3), 0);
+        check_eq(uapi16_sha256_context_update(step->sha, "hel", 3), 0);
         check_eq(uapi16_file_object_set_fs_label(step->refused, "label"), 0);
         step->r = uapi16_manifest_writer_add_object(step->writer, step->refused, &step->error);
         return NULL;
@@ -6156,8 +6156,8 @@ static void *finish_in_thread(void *argument) {
         check_eq(uapi16_writer_signature(step->records, step->signature, NULL), 0);
         check_eq(uapi16_writer_finish(step->records, NULL), 0);
         check_eq(uapi16_reader_next(step->reader, &none, NULL), UAPI16_READ_END);
-        check_eq(uapi16_sha256_update(step->sha, "lo", 2), 0);
-        check_eq(uapi16_sha256_finish(step->sha, &step->hash), 0);
+        check_eq(uapi16_sha256_context_update(step->sha, "lo", 2), 0);
+        check_eq(uapi16_sha256_context_finish(step->sha, &step->hash), 0);
         step->r = uapi16_manifest_writer_finish(step->writer, &step->report, NULL);
         return NULL;
 }
@@ -6187,7 +6187,7 @@ static void *free_in_thread(void *argument) {
         step->reader = uapi16_reader_free(step->reader);
         step->records = uapi16_writer_free(step->records);
         step->signature = uapi16_signature_object_free(step->signature);
-        step->sha = uapi16_sha256_free(step->sha);
+        step->sha = uapi16_sha256_context_free(step->sha);
         return NULL;
 }
 
@@ -12860,10 +12860,10 @@ static void only_source(const uapi16_file_object *o, uapi16_accept_flags_t accep
 
 /* The hash of the `size` bytes at `data`, in `ret`. */
 static void hash_of(const void *data, size_t size, uapi16_sha256_digest_t *ret) {
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *s = make_sha256();
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *s = make_sha256();
 
-        check_eq(uapi16_sha256_update(s, data, size), 0);
-        check_eq(uapi16_sha256_finish(s, ret), 0);
+        check_eq(uapi16_sha256_context_update(s, data, size), 0);
+        check_eq(uapi16_sha256_context_finish(s, ret), 0);
 }
 
 /* Checks that `got` and `want` are the same hash. */
@@ -13363,7 +13363,7 @@ static void check_signed_part(const char *text, const char *signed_part, const u
         for (size_t i = 0; i < ELEMENTSOF(fds); i++) {
                 _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL, *hashing = NULL;
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
-                _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = make_sha256();
+                _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *sha = make_sha256();
                 struct pieces taken = { .size = 0 };
                 uapi16_sha256_digest_t hash;
                 int r;
@@ -13393,7 +13393,7 @@ static void check_signed_part(const char *text, const char *signed_part, const u
                         continue;
                 check_eq(uapi16_reader_open_memory(text, strlen(text), hash_piece, sha, &hashing, NULL), 0);
                 read_to_the_end(hashing);
-                check_eq(uapi16_sha256_finish(sha, &hash), 0);
+                check_eq(uapi16_sha256_context_finish(sha, &hash), 0);
                 check_same(&hash, sizeof(hash), expected, sizeof(*expected));
         }
 }
@@ -13419,15 +13419,15 @@ static void check_signed_part(const char *text, const char *signed_part, const u
 
 static void test_signed_part(void) {
         static const char hashed[] = HASHED;
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *s = make_sha256();
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *s = make_sha256();
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         uapi16_sha256_digest_t expected;
         int ends[2];
 
-        check_eq(uapi16_sha256_update(s, hashed, strlen(hashed)), 0);
-        check_eq(uapi16_sha256_finish(s, &expected), 0);
+        check_eq(uapi16_sha256_context_update(s, hashed, strlen(hashed)), 0);
+        check_eq(uapi16_sha256_context_finish(s, &expected), 0);
 
         /* With two signature objects and whitespace between them, and
          * without any. */
@@ -13909,7 +13909,7 @@ static void test_written_signed_part(void) {
  * signed part to, and the hash of the signed part. */
 struct copy {
         int fd;
-        uapi16_sha256 *sha;
+        uapi16_sha256_context *sha;
 };
 
 /* A callback that writes every piece to the descriptor of the struct copy
@@ -13922,7 +13922,7 @@ static int copy_piece(const void *data, size_t size, void *userdata) {
                 return -errno;
         if ((size_t) n != size)
                 return -EIO;
-        return uapi16_sha256_update(c->sha, data, size);
+        return uapi16_sha256_context_update(c->sha, data, size);
 }
 
 /* Copies the manifest `text` to `out` as a second signer does, and adds the
@@ -13930,7 +13930,7 @@ static int copy_piece(const void *data, size_t size, void *userdata) {
  * part as its data. Returns what the reader or the writer failed with. */
 static int sign_again(const char *text, int out, uapi16_sha256_digest_t *ret_digest, uapi16_error **e) {
         _cleanup_(closep) int in = manifest_file(text);
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *sha = make_sha256();
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *sha = make_sha256();
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
@@ -13952,7 +13952,7 @@ static int sign_again(const char *text, int out, uapi16_sha256_digest_t *ret_dig
         /* The reader read the trailer: the manifest is whole, and only now
          * does the signer sign. */
         check_eq(r, UAPI16_READ_END);
-        check_eq(uapi16_sha256_finish(sha, ret_digest), 0);
+        check_eq(uapi16_sha256_context_finish(sha, ret_digest), 0);
         check_eq(uapi16_signature_object_new("openpgp", &mine), 0);
         check_eq(uapi16_signature_object_set_data(mine, ret_digest->bytes, sizeof(ret_digest->bytes)), 0);
         check_eq(uapi16_writer_signature(w, mine, e), 0);
@@ -14650,10 +14650,10 @@ static void test_openssl(void) {
 
 /* The SHA-256 hash of data that comes in pieces. */
 static void test_sha256(void) {
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *s = make_sha256();
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *abc = make_sha256();
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *blocks = make_sha256();
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *million = make_sha256();
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *s = make_sha256();
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *abc = make_sha256();
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *blocks = make_sha256();
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *million = make_sha256();
         static const char two_blocks[] = TWO_BLOCKS;
         uapi16_sha256_digest_t hash, again;
         char thousand[1000];
@@ -14661,62 +14661,62 @@ static void test_sha256(void) {
         check(s && abc && blocks && million);
 
         /* The hash of no data, which takes no pointer. */
-        check_eq(uapi16_sha256_update(s, NULL, 0), 0);
-        check_eq(uapi16_sha256_update(s, unreadable(), 0), 0);
-        check_eq(uapi16_sha256_finish(s, &hash), 0);
+        check_eq(uapi16_sha256_context_update(s, NULL, 0), 0);
+        check_eq(uapi16_sha256_context_update(s, unreadable(), 0), 0);
+        check_eq(uapi16_sha256_context_finish(s, &hash), 0);
         check_hash(&hash, SHA256_OF_NOTHING);
 
         /* A computation that is finished takes nothing more, and gives its
          * hash again. */
         memset(&again, 0, sizeof(again));
-        check_eq(uapi16_sha256_finish(s, &again), 0);
+        check_eq(uapi16_sha256_context_finish(s, &again), 0);
         check_hash(&again, SHA256_OF_NOTHING);
-        check_eq(uapi16_sha256_update(s, "abc", 3), -ESTALE);
-        check_eq(uapi16_sha256_update(s, NULL, 0), -ESTALE);
-        check_eq(uapi16_sha256_finish(s, &again), 0);
+        check_eq(uapi16_sha256_context_update(s, "abc", 3), -ESTALE);
+        check_eq(uapi16_sha256_context_update(s, NULL, 0), -ESTALE);
+        check_eq(uapi16_sha256_context_finish(s, &again), 0);
         check_hash(&again, SHA256_OF_NOTHING);
         /* A call that is not valid fails for that still. */
-        check_eq(uapi16_sha256_update(s, NULL, 3), -EINVAL);
-        check_eq(uapi16_sha256_finish(s, NULL), -EINVAL);
+        check_eq(uapi16_sha256_context_update(s, NULL, 3), -EINVAL);
+        check_eq(uapi16_sha256_context_finish(s, NULL), -EINVAL);
 
         /* "abc" in one piece, and with data that is missing in between,
          * or of a size that no data has, which is refused and not taken. */
-        check_eq(uapi16_sha256_update(abc, "ab", 2), 0);
-        check_eq(uapi16_sha256_update(abc, NULL, 1), -EINVAL);
-        check_eq(uapi16_sha256_update(abc, "c", (size_t) SSIZE_MAX + 1), -EINVAL);
-        check_eq(uapi16_sha256_update(abc, "c", SIZE_MAX), -EINVAL);
-        check_eq(uapi16_sha256_finish(abc, NULL), -EINVAL);
-        check_eq(uapi16_sha256_update(abc, "c", 1), 0);
-        check_eq(uapi16_sha256_finish(abc, &hash), 0);
+        check_eq(uapi16_sha256_context_update(abc, "ab", 2), 0);
+        check_eq(uapi16_sha256_context_update(abc, NULL, 1), -EINVAL);
+        check_eq(uapi16_sha256_context_update(abc, "c", (size_t) SSIZE_MAX + 1), -EINVAL);
+        check_eq(uapi16_sha256_context_update(abc, "c", SIZE_MAX), -EINVAL);
+        check_eq(uapi16_sha256_context_finish(abc, NULL), -EINVAL);
+        check_eq(uapi16_sha256_context_update(abc, "c", 1), 0);
+        check_eq(uapi16_sha256_context_finish(abc, &hash), 0);
         check_hash(&hash, SHA256_OF_ABC);
 
         /* Two blocks of data in pieces of every size from one byte on. */
         for (size_t done = 0, piece = 1; done < strlen(two_blocks); done += piece, piece++) {
                 if (piece > strlen(two_blocks) - done)
                         piece = strlen(two_blocks) - done;
-                check_eq(uapi16_sha256_update(blocks, two_blocks + done, piece), 0);
+                check_eq(uapi16_sha256_context_update(blocks, two_blocks + done, piece), 0);
         }
-        check_eq(uapi16_sha256_finish(blocks, &hash), 0);
+        check_eq(uapi16_sha256_context_finish(blocks, &hash), 0);
         check_hash(&hash, SHA256_OF_TWO_BLOCKS);
 
         /* A million bytes, a thousand at a time. */
         memset(thousand, 'a', sizeof(thousand));
         for (int i = 0; i < 1000; i++)
-                check_eq(uapi16_sha256_update(million, thousand, sizeof(thousand)), 0);
-        check_eq(uapi16_sha256_finish(million, &hash), 0);
+                check_eq(uapi16_sha256_context_update(million, thousand, sizeof(thousand)), 0);
+        check_eq(uapi16_sha256_context_finish(million, &hash), 0);
         check_hash(&hash, SHA256_OF_A_MILLION_A);
 
         /* No computation is none to give data to. */
-        check_eq(uapi16_sha256_update(NULL, "abc", 3), -EINVAL);
-        check_eq(uapi16_sha256_finish(NULL, &hash), -EINVAL);
+        check_eq(uapi16_sha256_context_update(NULL, "abc", 3), -EINVAL);
+        check_eq(uapi16_sha256_context_finish(NULL, &hash), -EINVAL);
         check_hash(&hash, SHA256_OF_A_MILLION_A);
 
         /* A computation needs a place to go to. Freeing returns NULL, and
          * takes NULL. */
-        check_eq(uapi16_sha256_new(NULL), -EINVAL);
-        s = uapi16_sha256_free(s);
+        check_eq(uapi16_sha256_context_new(NULL), -EINVAL);
+        s = uapi16_sha256_context_free(s);
         check(!s);
-        check(!uapi16_sha256_free(NULL));
+        check(!uapi16_sha256_context_free(NULL));
 }
 
 /* What qsort() compares two names with. */
@@ -15136,8 +15136,8 @@ static void test_numbers(void) {
 
 /*
  * Zero bytes that a caller did not read, such as a hole of a sparse file,
- * count as data: uapi16_sha256_update_zeros() hashes them as
- * uapi16_sha256_update() hashes as many bytes that are zero.
+ * count as data: uapi16_sha256_context_update_zeros() hashes them as
+ * uapi16_sha256_context_update() hashes as many bytes that are zero.
  */
 static void test_zeros(void) {
         /* None, one, and the sizes around the 64 bytes of a block of the
@@ -15145,55 +15145,55 @@ static void test_zeros(void) {
         static const uint64_t sizes[] = { 0, 1, 2, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129,
                                           4095, 4096, 4097, HOLE, 1024 * 1024 + 3 };
         static const char zeros[4096];
-        _cleanup_(uapi16_sha256_freep) uapi16_sha256 *s = NULL, *finished = make_sha256();
+        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *s = NULL, *finished = make_sha256();
         uapi16_sha256_digest_t hash, expected;
 
         /* Known hashes of zero bytes alone: one, a block, and 1 MiB in
          * pieces of many sizes. No zero bytes are no data. */
         s = make_sha256();
-        check_eq(uapi16_sha256_update_zeros(s, 0), 0);
-        check_eq(uapi16_sha256_finish(s, &hash), 0);
+        check_eq(uapi16_sha256_context_update_zeros(s, 0), 0);
+        check_eq(uapi16_sha256_context_finish(s, &hash), 0);
         check_hash(&hash, SHA256_OF_NOTHING);
-        s = uapi16_sha256_free(s);
+        s = uapi16_sha256_context_free(s);
         s = make_sha256();
-        check_eq(uapi16_sha256_update_zeros(s, 1), 0);
-        check_eq(uapi16_sha256_finish(s, &hash), 0);
+        check_eq(uapi16_sha256_context_update_zeros(s, 1), 0);
+        check_eq(uapi16_sha256_context_finish(s, &hash), 0);
         check_hash(&hash, SHA256_OF_A_ZERO);
-        s = uapi16_sha256_free(s);
+        s = uapi16_sha256_context_free(s);
         s = make_sha256();
-        check_eq(uapi16_sha256_update_zeros(s, 64), 0);
-        check_eq(uapi16_sha256_finish(s, &hash), 0);
+        check_eq(uapi16_sha256_context_update_zeros(s, 64), 0);
+        check_eq(uapi16_sha256_context_finish(s, &hash), 0);
         check_hash(&hash, SHA256_OF_A_BLOCK_OF_ZEROS);
-        s = uapi16_sha256_free(s);
+        s = uapi16_sha256_context_free(s);
         s = make_sha256();
         for (uint64_t done = 0, piece = 1; done < 1024 * 1024; done += piece, piece = piece * 3 + 1) {
                 if (piece > 1024 * 1024 - done)
                         piece = 1024 * 1024 - done;
-                check_eq(uapi16_sha256_update_zeros(s, piece), 0);
+                check_eq(uapi16_sha256_context_update_zeros(s, piece), 0);
         }
-        check_eq(uapi16_sha256_finish(s, &hash), 0);
+        check_eq(uapi16_sha256_context_finish(s, &hash), 0);
         check_hash(&hash, SHA256_OF_A_MEBIBYTE_OF_ZEROS);
-        s = uapi16_sha256_free(s);
+        s = uapi16_sha256_context_free(s);
 
         /* Zero bytes between other data, for every size: the hash is the
-         * one of the same bytes through uapi16_sha256_update(). */
+         * one of the same bytes through uapi16_sha256_context_update(). */
         for (size_t i = 0; i < ELEMENTSOF(sizes); i++) {
-                _cleanup_(uapi16_sha256_freep) uapi16_sha256 *skipped = make_sha256();
-                _cleanup_(uapi16_sha256_freep) uapi16_sha256 *read = make_sha256();
+                _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *skipped = make_sha256();
+                _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *read = make_sha256();
 
-                check_eq(uapi16_sha256_update(skipped, "head", 4), 0);
-                check_eq(uapi16_sha256_update_zeros(skipped, sizes[i]), 0);
-                check_eq(uapi16_sha256_update(skipped, "tail", 4), 0);
-                check_eq(uapi16_sha256_finish(skipped, &hash), 0);
-                check_eq(uapi16_sha256_update(read, "head", 4), 0);
+                check_eq(uapi16_sha256_context_update(skipped, "head", 4), 0);
+                check_eq(uapi16_sha256_context_update_zeros(skipped, sizes[i]), 0);
+                check_eq(uapi16_sha256_context_update(skipped, "tail", 4), 0);
+                check_eq(uapi16_sha256_context_finish(skipped, &hash), 0);
+                check_eq(uapi16_sha256_context_update(read, "head", 4), 0);
                 for (uint64_t left = sizes[i]; left > 0;) {
                         size_t piece = left < sizeof(zeros) ? (size_t) left : sizeof(zeros);
 
-                        check_eq(uapi16_sha256_update(read, zeros, piece), 0);
+                        check_eq(uapi16_sha256_context_update(read, zeros, piece), 0);
                         left -= piece;
                 }
-                check_eq(uapi16_sha256_update(read, "tail", 4), 0);
-                check_eq(uapi16_sha256_finish(read, &expected), 0);
+                check_eq(uapi16_sha256_context_update(read, "tail", 4), 0);
+                check_eq(uapi16_sha256_context_finish(read, &expected), 0);
                 check_eq(memcmp(&hash, &expected, sizeof(hash)), 0);
                 if (sizes[i] == HOLE)
                         check_hash(&hash, SHA256_OF_SPARSE);
@@ -15201,11 +15201,11 @@ static void test_zeros(void) {
 
         /* A computation that is finished takes no zero bytes, not even
          * none, and no computation is none to give them to. */
-        check_eq(uapi16_sha256_finish(finished, &hash), 0);
-        check_eq(uapi16_sha256_update_zeros(finished, 1), -ESTALE);
-        check_eq(uapi16_sha256_update_zeros(finished, 0), -ESTALE);
-        check_eq(uapi16_sha256_update_zeros(NULL, 1), -EINVAL);
-        check_eq(uapi16_sha256_update_zeros(NULL, 0), -EINVAL);
+        check_eq(uapi16_sha256_context_finish(finished, &hash), 0);
+        check_eq(uapi16_sha256_context_update_zeros(finished, 1), -ESTALE);
+        check_eq(uapi16_sha256_context_update_zeros(finished, 0), -ESTALE);
+        check_eq(uapi16_sha256_context_update_zeros(NULL, 1), -EINVAL);
+        check_eq(uapi16_sha256_context_update_zeros(NULL, 0), -EINVAL);
 }
 
 int main(int argc, char *argv[]) {
