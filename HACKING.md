@@ -148,7 +148,7 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   types, as in the options of libbpf and not as the u64 of the kernel's
   structs: the caller and the library always share an ABI. It has no
   bools: a flag is a bit of a u64, and a state the number of an enum.
-  tests/layout.h and capi/mod.rs pin its size and every offset on
+  tests/layout.h and capi/types.rs pin its size and every offset on
   x86-64 and on i386, so a change of the layout fails CI.
 - A setter stores what it is given and checks the call alone. A writer
   checks the whole object. So a setter of a field that only the root has,

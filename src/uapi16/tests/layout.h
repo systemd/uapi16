@@ -5,7 +5,7 @@
  * never changes: the size of each and where each of its fields is, on
  * x86-64 and on i386, which CI builds for. Each ends at its last field,
  * with no padding after it, so the bytes past the struct of a library are
- * those past its last field, see HACKING.md. capi/mod.rs holds Rust to the
+ * those past its last field, see HACKING.md. capi/types.rs holds Rust to the
  * same numbers.
  *
  * tests/capi.c includes it after uapi16.h, and CI compiles it after
