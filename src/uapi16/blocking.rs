@@ -8,11 +8,11 @@ use std::iter::FusedIterator;
 
 use rustix::io::Errno;
 
-use crate::decode::ROOT_RECORD;
+use crate::decoder::{Decoder, Object, Step};
+use crate::encoder::Encoder;
 use crate::error::{Error, ErrorKind};
 use crate::object::{FileObject, RootObject, SignatureObject};
-use crate::reader::{Decoder, Object, Step};
-use crate::writer::Encoder;
+use crate::record_decoder::ROOT_RECORD;
 
 /// How much is read from the input at a time.
 pub(crate) const READ_SIZE: usize = 64 * 1024;
@@ -848,12 +848,12 @@ impl<W: Write, T: Write> Writer<W, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::encoder::RECORD_CAPACITY;
     use crate::error::ManifestProblem;
     use crate::testing::{
         directory, everything, manifest, name, read_whole, read_whole_from, record, recording_all, sequence,
         unordered_root, with_root, write_whole, Whole, EMPTY, PIECES, ROOT, SIGNATURE, TRAILER,
     };
-    use crate::writer::RECORD_CAPACITY;
     use crate::{InodeType, Name, Sha256, Sha256Context, MAX_RECORD_SIZE, RECORD_SEPARATOR};
     use rustix::pipe::PipeFlags;
     use std::collections::BTreeMap;

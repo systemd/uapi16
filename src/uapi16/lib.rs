@@ -145,8 +145,9 @@ mod blocking;
 #[cfg(feature = "capi")]
 #[allow(unsafe_code)]
 mod capi;
-mod decode;
+mod decoder;
 mod digest;
+mod encoder;
 mod error;
 mod features;
 mod hardlink;
@@ -166,8 +167,8 @@ mod name;
 mod nss;
 mod object;
 mod optional;
-mod reader;
 mod record;
+mod record_decoder;
 mod scratch;
 mod sequence;
 mod sort;
@@ -178,9 +179,9 @@ mod tree;
 mod walk;
 #[allow(unsafe_code)]
 mod wipe;
-mod writer;
 
 pub use blocking::{Fed, Reader, Writer};
+pub use decoder::Object;
 pub use digest::{InvalidDigest, Sha256, Sha256Context};
 pub use error::{Error, ErrorKind, Field, ManifestProblem, TreeProblem, ValidityProblem};
 pub use features::{Features, Order, UnknownFeature};
@@ -193,7 +194,6 @@ pub use object::{
     InodeAttributes, InodeType, InvalidFatSerial, InvalidMode, InvalidUuid, Mode, RootObject, SignatureObject,
     UnknownInodeType, Uuid, Validity, ValidityWindow,
 };
-pub use reader::Object;
 pub use source::{Accept, Refused, Source, SourceLocation, SourcePlan};
 pub use walk::AddFlags;
 
