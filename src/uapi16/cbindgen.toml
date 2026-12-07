@@ -11,9 +11,11 @@
 #
 # cbindgen takes the types, the functions and their comments from capi/.
 # What it cannot take from there is in this file: the rules at the top of
-# the header with the macro UAPI16_NODISCARD behind them, and the helpers
-# for __attribute__((cleanup)) at its end, which are C. A program that
-# defines UAPI16_NO_FREEP gets no helpers.
+# the header with the macro UAPI16_NODISCARD behind them, the strings of
+# the format, as cbindgen writes no constant that is a string, and the
+# helpers for __attribute__((cleanup)) at its end, which are C. A
+# program that defines UAPI16_NO_FREEP gets no helpers. A test of
+# capi/tests.rs holds the strings to those of Rust.
 
 language = "C"
 # C++ can include the header as well.
@@ -254,7 +256,33 @@ after_includes = '''
 #  define UAPI16_NODISCARD __attribute__((warn_unused_result))
 #else
 #  define UAPI16_NODISCARD
-#endif'''
+#endif
+
+/**
+ * The media type of a manifest, which its first object carries.
+ */
+#define UAPI16_MANIFEST_MEDIA_TYPE "application/vnd.uapi.16.manifest"
+
+/**
+ * The media type of a signature object.
+ */
+#define UAPI16_SIGNATURE_MEDIA_TYPE "application/vnd.uapi.16.signature"
+
+/**
+ * The media type of the trailer object.
+ */
+#define UAPI16_TRAILER_MEDIA_TYPE "application/vnd.uapi.16.trailer"
+
+/**
+ * The name of a manifest that is stored in the tree it describes.
+ */
+#define UAPI16_FILE_NAME "Uapi16Manifest"
+
+/**
+ * What the name of a manifest ends in that is stored next to what it
+ * describes.
+ */
+#define UAPI16_FILE_NAME_SUFFIX ".Uapi16Manifest"'''
 
 trailer = '''
 /*

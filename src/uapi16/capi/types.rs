@@ -284,7 +284,7 @@ pub(super) enum uapi16_name_problem_t {
     UAPI16_NAME_PROBLEM_NOT_UTF8 = 1,
     /// It is empty.
     UAPI16_NAME_PROBLEM_EMPTY = 2,
-    /// It is longer than 4095 bytes.
+    /// It is longer than UAPI16_NAME_MAX bytes.
     UAPI16_NAME_PROBLEM_TOO_LONG = 3,
     /// Its first component is Uapi16Manifest or begins with
     /// Uapi16Manifest., which the specification reserves for the manifest
@@ -684,6 +684,23 @@ pub const UAPI16_RECORD_SIZE_MAX: usize = 4 * 1024 * 1024;
 
 const _: () = assert!(UAPI16_RECORD_SIZE_MAX == crate::MAX_RECORD_SIZE);
 
+/// The byte every record starts with, 0x1E, the ASCII record separator.
+// It is for C, and Rust has RECORD_SEPARATOR, which the assertion below
+// holds it to. rustc 1.85 doesn't count that as a use.
+#[allow(unreachable_pub, dead_code)]
+pub const UAPI16_RECORD_SEPARATOR: u8 = 0x1E;
+
+const _: () = assert!(UAPI16_RECORD_SEPARATOR == crate::RECORD_SEPARATOR);
+
+/// The most bytes the name of a file object has, as the specification
+/// says, without the NUL that ends it in C, as NAME_MAX counts them.
+// It is for C, and Rust has Name::MAX_LEN, which the assertion below holds
+// it to. rustc 1.85 doesn't count that as a use.
+#[allow(unreachable_pub, dead_code)]
+pub const UAPI16_NAME_MAX: usize = 4095;
+
+const _: () = assert!(UAPI16_NAME_MAX == Name::MAX_LEN);
+
 /// Takes a piece of the signed part of a manifest: the `size` bytes at
 /// `data`, which are there during the call only, with the `userdata` its
 /// caller passed with it. Returns 0, or a negative errno, see
@@ -880,8 +897,9 @@ pub(super) struct uapi16_source_t {
     pub(super) refused: RefusedNumber,
     /// UAPI16_SOURCE_HAS_FILE: the path of the file of a source of
     /// UAPI16_SOURCE_KIND_FILE, relative to the directory of the manifest. It
-    /// is UTF-8 without a NUL or another control character, at most 4095
-    /// bytes long, and none of its components is "", "." or "..".
+    /// is UTF-8 without a NUL or another control character, at most
+    /// UAPI16_NAME_MAX bytes long, and none of its components is "", "." or
+    /// "..".
     pub(super) file: *const c_char,
     /// UAPI16_SOURCE_HAS_URL: the URL of a source of UAPI16_SOURCE_KIND_URL,
     /// an absolute URI of any scheme.

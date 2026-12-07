@@ -59,22 +59,22 @@
 #define _cleanup_(f) __attribute__((cleanup(f)))
 #define ELEMENTSOF(x) (sizeof(x) / sizeof((x)[0]))
 
-/* What a manifest starts every record with, and the records a test writes
- * itself: a root that declares the code point order and one that declares
- * none, a file object that has a name and nothing else, a signature object
- * that has a mechanism and nothing else, and the trailer. */
-#define RECORD_SEPARATOR '\x1e'
+/* What a manifest starts every record with, UAPI16_RECORD_SEPARATOR, and
+ * the records a test writes itself: a root that declares the code point
+ * order and one that declares none, a file object that has a name and
+ * nothing else, a signature object that has a mechanism and nothing else,
+ * and the trailer. The media types of uapi16.h are string literals. */
 #define RS "\x1e"
-#define ROOT RS "{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"order\":\"codepoint\"}\n"
-#define ROOT_WITHOUT_ORDER RS "{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
+#define ROOT RS "{\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\",\"order\":\"codepoint\"}\n"
+#define ROOT_WITHOUT_ORDER RS "{\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\"}\n"
 #define FILE_OBJECT(name) RS "{\"name\":\"" name "\"}\n"
 #define SIGNATURE_OBJECT(mechanism)                                                                \
-        RS "{\"mechanism\":\"" mechanism "\",\"mediaType\":\"application/vnd.uapi.16.signature\"}\n"
-#define TRAILER RS "{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n"
+        RS "{\"mechanism\":\"" mechanism "\",\"mediaType\":\"" UAPI16_SIGNATURE_MEDIA_TYPE "\"}\n"
+#define TRAILER RS "{\"mediaType\":\"" UAPI16_TRAILER_MEDIA_TYPE "\"}\n"
 
-/* The longest name of a file in a directory, and of a file object. */
+/* The longest name of a file in a directory. That of a file object is
+ * UAPI16_NAME_MAX. */
 #define COMPONENT_MAX 255
-#define NAME_OF_OBJECT_MAX 4095
 
 /* The largest record of a manifest, and the size of a value of an extended
  * attribute that is small enough for Btrfs and XFS. */
@@ -519,7 +519,7 @@ static void check_same(const void *data, size_t size, const void *expected, size
 /* Checks that `data` is a whole manifest. */
 static void check_manifest(const char *data, size_t size) {
         check(size > strlen(TRAILER));
-        check_eq(data[0], RECORD_SEPARATOR);
+        check_eq(data[0], UAPI16_RECORD_SEPARATOR);
         check(strstr(data, "\"mediaType\":\"application/vnd.uapi.16.manifest\""));
         check_eq(memcmp(data + size - strlen(TRAILER), TRAILER, strlen(TRAILER)), 0);
 }
@@ -2057,7 +2057,7 @@ static void test_error_messages(void) {
 }
 
 static void test_names(void) {
-        char too_long[NAME_OF_OBJECT_MAX + 2];
+        char too_long[UAPI16_NAME_MAX + 2];
         const struct {
                 const char *name;
                 uapi16_name_problem_t problem;
@@ -2065,8 +2065,8 @@ static void test_names(void) {
                 { "\xff", UAPI16_NAME_PROBLEM_NOT_UTF8 },
                 { "a/\xc3", UAPI16_NAME_PROBLEM_NOT_UTF8 },
                 { too_long, UAPI16_NAME_PROBLEM_TOO_LONG },
-                { "Uapi16Manifest", UAPI16_NAME_PROBLEM_RESERVED },
-                { "Uapi16Manifest.sig/x", UAPI16_NAME_PROBLEM_RESERVED },
+                { UAPI16_FILE_NAME, UAPI16_NAME_PROBLEM_RESERVED },
+                { UAPI16_FILE_NAME ".sig/x", UAPI16_NAME_PROBLEM_RESERVED },
                 { "a\001b", UAPI16_NAME_PROBLEM_CONTROL_CHARACTER },
                 { "a/b\177", UAPI16_NAME_PROBLEM_CONTROL_CHARACTER },
                 { "a/\xef\xbf\xbe", UAPI16_NAME_PROBLEM_NONCHARACTER },
@@ -2169,7 +2169,7 @@ static void test_names(void) {
 
         /* The longest name is one, and so is one that is not ASCII. A
          * manifest lists them as they are. */
-        too_long[NAME_OF_OBJECT_MAX] = 0;
+        too_long[UAPI16_NAME_MAX] = 0;
         check_eq(uapi16_file_object_new(too_long, &longest, &e), 0);
         check_str(name_of(longest), too_long);
         check_eq(uapi16_file_object_new("b/\xc3\xa9", &accented, &e), 0);
@@ -2404,7 +2404,7 @@ static void test_graceful_xattr_names(void) {
 }
 
 static void test_unwritable_names(void) {
-        char component[COMPONENT_MAX + 1], deep[NAME_OF_OBJECT_MAX + 1];
+        char component[COMPONENT_MAX + 1], deep[UAPI16_NAME_MAX + 1];
         _cleanup_(closep) int control = make_dir(tmp_fd, "unwritable-control");
         _cleanup_(closep) int not_utf8 = make_dir(tmp_fd, "unwritable-utf8");
         _cleanup_(closep) int too_long = make_dir(tmp_fd, "unwritable-long");
@@ -2433,7 +2433,7 @@ static void test_unwritable_names(void) {
         memset(component, 'd', COMPONENT_MAX);
         component[COMPONENT_MAX] = 0;
         check(dir >= 0);
-        while (length + COMPONENT_MAX <= NAME_OF_OBJECT_MAX) {
+        while (length + COMPONENT_MAX <= UAPI16_NAME_MAX) {
                 int next = make_dir(dir, component);
 
                 close(dir);
@@ -2444,7 +2444,7 @@ static void test_unwritable_names(void) {
                 length += COMPONENT_MAX;
         }
         deep[length] = 0;
-        check_eq(length, NAME_OF_OBJECT_MAX);
+        check_eq(length, UAPI16_NAME_MAX);
         make_file(dir, "x", "");
         close(dir);
         check_unwritable(too_long, deep, "x", ENAMETOOLONG, UAPI16_NAME_PROBLEM_TOO_LONG);
@@ -3448,7 +3448,7 @@ static void test_descriptors(void) {
         check_eq(open_descriptors(), before);
         check_eq(lseek(records, 0, SEEK_SET), 0);
         check_eq(read(records, &first, 1), 1);
-        check_eq(first, RECORD_SEPARATOR);
+        check_eq(first, UAPI16_RECORD_SEPARATOR);
 
         /* So it is once a reader is freed that did not read to the end. */
         check_eq(lseek(records, 0, SEEK_SET), 0);
@@ -3458,7 +3458,7 @@ static void test_descriptors(void) {
         check_eq(open_descriptors(), before);
         first = 0;
         check_eq(pread(records, &first, 1, 0), 1);
-        check_eq(first, RECORD_SEPARATOR);
+        check_eq(first, UAPI16_RECORD_SEPARATOR);
 
         /* A call that fails to make its object leaves the descriptor with
          * the caller: a name that is taken, options no writer is made for,
@@ -4759,13 +4759,13 @@ static void unnamed_files(bool unnamed[static SCRATCH_DESCRIPTORS]) {
 
 /* The name of a file of test_scratch_files(): `link` is 'a' or 'b' for the
  * first or the second name of the file `inode`. */
-static void scratch_name(char name[static NAME_OF_OBJECT_MAX + 1], int inode, char link) {
+static void scratch_name(char name[static UAPI16_NAME_MAX + 1], int inode, char link) {
         char start[16];
         int n = snprintf(start, sizeof(start), "%06d%c", inode, link);
 
-        memset(name, 'n', NAME_OF_OBJECT_MAX);
+        memset(name, 'n', UAPI16_NAME_MAX);
         memcpy(name, start, (size_t) n);
-        name[NAME_OF_OBJECT_MAX] = 0;
+        name[UAPI16_NAME_MAX] = 0;
 }
 
 /* Whether the call that returned `r` found no room where it writes.
@@ -4783,7 +4783,7 @@ static bool no_room(int r) {
  * not among `before`, which this checks. Notes that file in `scratch`. */
 static bool add_scratch_files(uapi16_manifest_writer *w, const bool before[static SCRATCH_DESCRIPTORS],
                               bool scratch[static SCRATCH_DESCRIPTORS]) {
-        char name[NAME_OF_OBJECT_MAX + 1];
+        char name[UAPI16_NAME_MAX + 1];
         size_t count = 0;
 
         for (int inode = SCRATCH_INODES - 1; inode >= 0; inode--)
@@ -4814,7 +4814,7 @@ static bool add_scratch_files(uapi16_manifest_writer *w, const bool before[stati
 static void check_scratch_files(int fd) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
         uapi16_reader *reader = open_reader(fd);
-        char name[NAME_OF_OBJECT_MAX + 1];
+        char name[UAPI16_NAME_MAX + 1];
         uapi16_inode_token_t last = UAPI16_INODE_TOKEN_NONE;
 
         for (int inode = 0; inode < SCRATCH_INODES; inode++) {
@@ -11376,9 +11376,9 @@ static int fill_writer(uapi16_writer *w, size_t size, int full, int look, off_t 
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *other = make_object("zz");
         _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
-        char name[NAME_OF_OBJECT_MAX + 1];
+        char name[UAPI16_NAME_MAX + 1];
 
-        check(size >= 8 && size <= NAME_OF_OBJECT_MAX);
+        check(size >= 8 && size <= UAPI16_NAME_MAX);
         check_eq(uapi16_signature_object_new("mechanism", &signature), 0);
         for (int i = 0; i < FILL_RECORDS_MAX; i++) {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
@@ -11467,7 +11467,7 @@ static int failed_write_in_namespace(const char *target, uid_t uid, gid_t gid) {
         out = openat(dir, "manifest", O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
         check(out >= 0);
         check_eq(uapi16_writer_begin(out, NULL, NULL, NULL, &w, &e), 0);
-        check(fill_writer(w, NAME_OF_OBJECT_MAX, ENOSPC, out, &written) >= FILL_RECORDS_MIN);
+        check(fill_writer(w, UAPI16_NAME_MAX, ENOSPC, out, &written) >= FILL_RECORDS_MIN);
         w = uapi16_writer_free(w);
         check_eq(bytes_in(out), written);
         check_eq(lseek(out, 0, SEEK_SET), 0);
@@ -11487,7 +11487,7 @@ static void test_failed_writes(void) {
         pid_t pid;
 
         failed_write_to_a_pipe(16, FILL_RECORDS_MIN);
-        failed_write_to_a_pipe(NAME_OF_OBJECT_MAX, 0);
+        failed_write_to_a_pipe(UAPI16_NAME_MAX, 0);
 
         check((size_t) snprintf(path, sizeof(path), "%s/failed-writes", tmp_path) < sizeof(path));
         fflush(NULL);
@@ -15315,6 +15315,14 @@ static void test_numbers(void) {
         check_eq(_Alignof(uapi16_uuid_t), _Alignof(uint64_t));
         check_eq(sizeof(uapi16_sha256_digest_t), UAPI16_SHA256_SIZE);
         check_eq(_Alignof(uapi16_sha256_digest_t), _Alignof(uint64_t));
+
+        /* The constants of the format: the byte that starts a record, the
+         * longest name of a file object, and the name of a manifest next to
+         * what it describes, which ends in a dot and the name of one in its
+         * tree. */
+        check_eq(UAPI16_RECORD_SEPARATOR, 0x1e);
+        check_eq(UAPI16_NAME_MAX, 4095);
+        check_str(UAPI16_FILE_NAME_SUFFIX, "." UAPI16_FILE_NAME);
 }
 
 int main(int argc, char *argv[]) {

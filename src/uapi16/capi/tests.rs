@@ -546,6 +546,25 @@ fn the_header_names_every_rule() {
     assert_eq!(listed, rules);
 }
 
+/// The header has the strings of the format as macros, which
+/// cbindgen.toml writes, as cbindgen writes no constant that is a string:
+/// each one the constant Rust has, as a plain string literal, which C
+/// puts together with others and systemd spells the same.
+#[test]
+fn the_header_has_the_strings_of_the_format() {
+    let header = include_str!("../uapi16.h");
+    for (name, value) in [
+        ("UAPI16_MANIFEST_MEDIA_TYPE", crate::MANIFEST_MEDIA_TYPE),
+        ("UAPI16_SIGNATURE_MEDIA_TYPE", crate::SIGNATURE_MEDIA_TYPE),
+        ("UAPI16_TRAILER_MEDIA_TYPE", crate::TRAILER_MEDIA_TYPE),
+        ("UAPI16_FILE_NAME", crate::FILE_NAME),
+        ("UAPI16_FILE_NAME_SUFFIX", crate::FILE_NAME_SUFFIX),
+    ] {
+        let line = format!("\n#define {} \"{}\"\n", name, value);
+        assert_eq!(header.matches(&line).count(), 1, "{}", line.trim());
+    }
+}
+
 /// Every rule of the specification is an enumerator of
 /// uapi16_manifest_problem_t, numbered from 1 in the order of
 /// [`ManifestProblem::ALL`], and its name is the one Rust has for it. A

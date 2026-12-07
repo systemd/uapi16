@@ -266,15 +266,15 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_free(
 /// Says that the data is in the file `file` next to the manifest, in place
 /// of the place the object named. `file` is a path relative to the
 /// directory of the manifest, which follows the rules of the name of a file
-/// object: UTF-8 of 1 to 4095 bytes without control characters and without
-/// Unicode noncharacters, and components separated by single slashes, none
-/// of them empty, "." or "..". So it never leads out of that directory. Its
-/// first component can be "Uapi16Manifest" or begin with "Uapi16Manifest.",
-/// which no name of a file object can: such a file belongs to the manifest,
-/// and can hold the data of file objects. One that breaks a rule fails with
-/// UAPI16_ERROR_INVALID_ARGUMENT, and uapi16_error_name_problem() says
-/// which. A `file` of NULL names no place: the data is in the file of the
-/// file object's own name then.
+/// object: UTF-8 of 1 to UAPI16_NAME_MAX bytes without control characters
+/// and without Unicode noncharacters, and components separated by single
+/// slashes, none of them empty, "." or "..". So it never leads out of that
+/// directory. Its first component can be "Uapi16Manifest" or begin with
+/// "Uapi16Manifest.", which no name of a file object can: such a file
+/// belongs to the manifest, and can hold the data of file objects. One that
+/// breaks a rule fails with UAPI16_ERROR_INVALID_ARGUMENT, and
+/// uapi16_error_name_problem() says which. A `file` of NULL names no place:
+/// the data is in the file of the file object's own name then.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_set_file(

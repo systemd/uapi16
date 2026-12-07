@@ -228,6 +228,32 @@
 #endif
 
 /**
+ * The media type of a manifest, which its first object carries.
+ */
+#define UAPI16_MANIFEST_MEDIA_TYPE "application/vnd.uapi.16.manifest"
+
+/**
+ * The media type of a signature object.
+ */
+#define UAPI16_SIGNATURE_MEDIA_TYPE "application/vnd.uapi.16.signature"
+
+/**
+ * The media type of the trailer object.
+ */
+#define UAPI16_TRAILER_MEDIA_TYPE "application/vnd.uapi.16.trailer"
+
+/**
+ * The name of a manifest that is stored in the tree it describes.
+ */
+#define UAPI16_FILE_NAME "Uapi16Manifest"
+
+/**
+ * What the name of a manifest ends in that is stored next to what it
+ * describes.
+ */
+#define UAPI16_FILE_NAME_SUFFIX ".Uapi16Manifest"
+
+/**
  * The number that is no size, see uapi16_file_object_set_size() and
  * uapi16_contents_object_set_encoded_size(). No data is that long, and a
  * reader and a writer refuse it as a size.
@@ -273,6 +299,17 @@
  * callback gets is larger, see uapi16_reader_open().
  */
 #define UAPI16_RECORD_SIZE_MAX ((4 * 1024) * 1024)
+
+/**
+ * The byte every record starts with, 0x1E, the ASCII record separator.
+ */
+#define UAPI16_RECORD_SEPARATOR 30
+
+/**
+ * The most bytes the name of a file object has, as the specification
+ * says, without the NUL that ends it in C, as NAME_MAX counts them.
+ */
+#define UAPI16_NAME_MAX 4095
 
 /**
  * The size of a UUID in bytes: the length of uapi16_uuid_t's bytes.
@@ -742,7 +779,7 @@ enum uapi16_name_problem_t
          */
         UAPI16_NAME_PROBLEM_EMPTY = 2,
         /**
-         * It is longer than 4095 bytes.
+         * It is longer than UAPI16_NAME_MAX bytes.
          */
         UAPI16_NAME_PROBLEM_TOO_LONG = 3,
         /**
@@ -1755,8 +1792,9 @@ typedef struct {
         /**
          * UAPI16_SOURCE_HAS_FILE: the path of the file of a source of
          * UAPI16_SOURCE_KIND_FILE, relative to the directory of the manifest. It
-         * is UTF-8 without a NUL or another control character, at most 4095
-         * bytes long, and none of its components is "", "." or "..".
+         * is UTF-8 without a NUL or another control character, at most
+         * UAPI16_NAME_MAX bytes long, and none of its components is "", "." or
+         * "..".
          */
         const char *file;
         /**
@@ -3566,15 +3604,15 @@ uapi16_contents_object *uapi16_contents_object_free(uapi16_contents_object *cont
  * Says that the data is in the file `file` next to the manifest, in place
  * of the place the object named. `file` is a path relative to the
  * directory of the manifest, which follows the rules of the name of a file
- * object: UTF-8 of 1 to 4095 bytes without control characters and without
- * Unicode noncharacters, and components separated by single slashes, none
- * of them empty, "." or "..". So it never leads out of that directory. Its
- * first component can be "Uapi16Manifest" or begin with "Uapi16Manifest.",
- * which no name of a file object can: such a file belongs to the manifest,
- * and can hold the data of file objects. One that breaks a rule fails with
- * UAPI16_ERROR_INVALID_ARGUMENT, and uapi16_error_name_problem() says
- * which. A `file` of NULL names no place: the data is in the file of the
- * file object's own name then.
+ * object: UTF-8 of 1 to UAPI16_NAME_MAX bytes without control characters
+ * and without Unicode noncharacters, and components separated by single
+ * slashes, none of them empty, "." or "..". So it never leads out of that
+ * directory. Its first component can be "Uapi16Manifest" or begin with
+ * "Uapi16Manifest.", which no name of a file object can: such a file
+ * belongs to the manifest, and can hold the data of file objects. One that
+ * breaks a rule fails with UAPI16_ERROR_INVALID_ARGUMENT, and
+ * uapi16_error_name_problem() says which. A `file` of NULL names no place:
+ * the data is in the file of the file object's own name then.
  */
 UAPI16_NODISCARD
 int uapi16_contents_object_set_file(uapi16_contents_object *contents,
