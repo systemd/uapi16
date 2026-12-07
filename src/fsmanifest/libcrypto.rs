@@ -509,8 +509,9 @@ pub(crate) enum KeyType {
     /// An ML-DSA key of FIPS 204, of any of its parameter sets.
     MlDsa,
     /// An SLH-DSA key of FIPS 205 of a parameter set that hashes with SHA-2,
-    /// with the bits of security of the set: 128, 192 or 256.
-    SlhDsaSha2(u16),
+    /// with the digest RFC 9814 has for the set in CMS: SHA-256 for the sets
+    /// of 128 bits, and SHA-512 for those of 192 and 256 bits.
+    SlhDsaSha2(Digest),
     /// An SLH-DSA key of a parameter set that hashes with SHAKE.
     SlhDsaShake,
     /// Any other, such as one of RSA-PSS, SM2 or DSA.
@@ -518,18 +519,19 @@ pub(crate) enum KeyType {
 }
 
 /// The parameter sets of ML-DSA and SLH-DSA by the names libcrypto has for
-/// them, with the type of their keys. libcrypto knows these keys by their
-/// names alone, and EVP_PKEY_get_base_id() has no number for them.
+/// them, with the type of their keys. EVP_PKEY_get_base_id() gives 0 for
+/// these keys, which have no legacy ASN.1 method in libcrypto, so they are
+/// told apart by their names. Their NIDs exist only from OpenSSL 3.5 on.
 const PARAMETER_SETS: [(&CStr, KeyType); 15] = [
     (c"ML-DSA-44", KeyType::MlDsa),
     (c"ML-DSA-65", KeyType::MlDsa),
     (c"ML-DSA-87", KeyType::MlDsa),
-    (c"SLH-DSA-SHA2-128s", KeyType::SlhDsaSha2(128)),
-    (c"SLH-DSA-SHA2-128f", KeyType::SlhDsaSha2(128)),
-    (c"SLH-DSA-SHA2-192s", KeyType::SlhDsaSha2(192)),
-    (c"SLH-DSA-SHA2-192f", KeyType::SlhDsaSha2(192)),
-    (c"SLH-DSA-SHA2-256s", KeyType::SlhDsaSha2(256)),
-    (c"SLH-DSA-SHA2-256f", KeyType::SlhDsaSha2(256)),
+    (c"SLH-DSA-SHA2-128s", KeyType::SlhDsaSha2(Digest::Sha256)),
+    (c"SLH-DSA-SHA2-128f", KeyType::SlhDsaSha2(Digest::Sha256)),
+    (c"SLH-DSA-SHA2-192s", KeyType::SlhDsaSha2(Digest::Sha512)),
+    (c"SLH-DSA-SHA2-192f", KeyType::SlhDsaSha2(Digest::Sha512)),
+    (c"SLH-DSA-SHA2-256s", KeyType::SlhDsaSha2(Digest::Sha512)),
+    (c"SLH-DSA-SHA2-256f", KeyType::SlhDsaSha2(Digest::Sha512)),
     (c"SLH-DSA-SHAKE-128s", KeyType::SlhDsaShake),
     (c"SLH-DSA-SHAKE-128f", KeyType::SlhDsaShake),
     (c"SLH-DSA-SHAKE-192s", KeyType::SlhDsaShake),

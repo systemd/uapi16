@@ -101,8 +101,7 @@ impl Pkcs7Signer {
                 ))
             }
             KeyType::MlDsa => (Some(Digest::Sha512), true),
-            KeyType::SlhDsaSha2(128) => (Some(Digest::Sha256), true),
-            KeyType::SlhDsaSha2(_) => (Some(Digest::Sha512), true),
+            KeyType::SlhDsaSha2(digest) => (Some(digest), true),
             KeyType::Rsa | KeyType::Ec => (None, false),
             // libcrypto signs with the others, such as RSA-PSS, whose
             // SignerInfo says rsaEncryption, and SM2, which signs SM3, and
