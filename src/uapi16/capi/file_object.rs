@@ -1591,8 +1591,9 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_user_xattrs(
     xattrs: *const uapi16_xattr_t,
     n_xattrs: usize,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `xattrs` is NULL or valid for the
-    // read of `n_xattrs` attributes, whose names are strings and whose
+    // SAFETY: by the rules of the caller `xattrs` is NULL, or aligned and
+    // valid for the read of `n_xattrs` attributes unless that count is 0 or
+    // more than anything in memory holds. Their names are strings, their
     // values are valid for the read of their sizes, and none of it changes
     // during the call, but for what the call frees itself.
     let xattrs = unsafe { Xattrs::new(xattrs, n_xattrs) };
@@ -2434,8 +2435,9 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_features(
     n_features: usize,
 ) -> c_int {
     // SAFETY: by the rules of the caller `features` is NULL, or aligned and
-    // valid for the read of `n_features` features, which do not change
-    // during the call.
+    // valid for the read of `n_features` features unless that count is 0 or
+    // more than anything in memory holds, and they do not change during the
+    // call.
     let features = unsafe { FeatureList::new(features, n_features) };
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
@@ -2570,8 +2572,9 @@ pub(super) unsafe extern "C" fn uapi16_file_object_retain_features(
     n_features: usize,
 ) -> c_int {
     // SAFETY: by the rules of the caller `features` is NULL, or aligned and
-    // valid for the read of `n_features` features, which do not change
-    // during the call.
+    // valid for the read of `n_features` features unless that count is 0 or
+    // more than anything in memory holds, and they do not change during the
+    // call.
     let features = unsafe { FeatureList::new(features, n_features) };
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.

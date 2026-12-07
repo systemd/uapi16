@@ -582,8 +582,9 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_set_http_headers(
     headers: *const uapi16_http_header_t,
     n_headers: usize,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `headers` is NULL or valid for the
-    // read of `n_headers` header fields, whose names and values are
+    // SAFETY: by the rules of the caller `headers` is NULL, or aligned and
+    // valid for the read of `n_headers` header fields unless that count is 0
+    // or more than anything in memory holds. Their names and values are
     // strings, and none of it changes during the call, but for what the
     // call frees itself.
     let headers = unsafe { HttpHeaders::new(headers, n_headers) };
