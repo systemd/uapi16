@@ -591,6 +591,28 @@ jobs:
       - name: Install
         run: src/uapi16/install.sh --prefix="$RUNNER_TEMP/usr"
 
+      - name: Install and link the static library alone
+        # install.sh --disable-shared installs libuapi16.a, uapi16.h and
+        # uapi16.pc, which has what a static link needs in Libs then. So
+        # the flags pkg-config gives without --static, as cgo runs it,
+        # link a program that needs no libuapi16.so.
+        run: |
+          static=$RUNNER_TEMP/static
+          src/uapi16/install.sh --disable-shared --prefix="$static"
+          installed=$(cd "$static" && find . ! -type d | LC_ALL=C sort)
+          expected=$(printf '%s\n' ./include/uapi16.h ./lib/libuapi16.a ./lib/pkgconfig/uapi16.pc)
+          if [ "$installed" != "$expected" ]; then
+            echo "::error::install.sh --disable-shared installed:" $installed
+            exit 1
+          fi
+          flags=$(PKG_CONFIG_PATH=$static/lib/pkgconfig pkg-config --cflags --libs uapi16)
+          cc -o "$RUNNER_TEMP/signed" src/uapi16/examples/signed.c $flags
+          if readelf -d "$RUNNER_TEMP/signed" | grep -q 'NEEDED.*libuapi16'; then
+            echo "::error::signed is linked with the shared library"
+            exit 1
+          fi
+          "$RUNNER_TEMP/signed" "$RUNNER_TEMP/signed.manifest"
+
       - name: Make a FAT file system
         # One the user owns, with a regular file, a read-only one and a
         # directory on it, as the job for FAT makes one. The test walks it

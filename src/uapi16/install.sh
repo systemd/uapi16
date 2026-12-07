@@ -3,14 +3,16 @@
 #
 # Installs the C library of uapi16: the shared library with its links, the
 # static library, uapi16.h and uapi16.pc. build.sh builds the two
-# libraries.
+# libraries. With --disable-shared it installs the static library alone,
+# for programs that link it, such as those that cgo builds, as libpathrs's
+# install.sh does with the same option.
 
 set -eu
 
 usage() {
 	cat <<EOF
 usage: $0 [--prefix=DIR] [--libdir=DIR] [--includedir=DIR]
-       [--pkgconfigdir=DIR] [--builddir=DIR]
+       [--pkgconfigdir=DIR] [--builddir=DIR] [--disable-shared]
 
 Installs libuapi16.so.VERSION with the links libuapi16.so.0 and
 libuapi16.so, libuapi16.a, uapi16.h and uapi16.pc.
@@ -21,6 +23,14 @@ libuapi16.so, libuapi16.a, uapi16.h and uapi16.pc.
   --pkgconfigdir=DIR  uapi16.pc [LIBDIR/pkgconfig]
   --builddir=DIR      where build.sh put the two libraries
                       [\${CARGO_TARGET_DIR:-target}/release]
+  --disable-shared    install no shared library, only libuapi16.a,
+                      uapi16.h and uapi16.pc. uapi16.pc has what a
+                      static link needs in Libs then, and not in
+                      Libs.private, so pkg-config gives it without
+                      --static, which cgo does not pass. A
+                      libuapi16.so that an earlier install left in
+                      LIBDIR is what -luapi16 links, though, and this
+                      leaves it there, so remove it first.
 
 DESTDIR, if it is set, is put in front of every directory that is
 installed to.
@@ -36,6 +46,7 @@ libdir=
 includedir=
 pkgconfigdir=
 builddir=${CARGO_TARGET_DIR:-target}/release
+with_shared=yes
 for argument; do
 	case $argument in
 	--prefix=*) prefix=${argument#*=} ;;
@@ -43,6 +54,7 @@ for argument; do
 	--includedir=*) includedir=${argument#*=} ;;
 	--pkgconfigdir=*) pkgconfigdir=${argument#*=} ;;
 	--builddir=*) builddir=${argument#*=} ;;
+	--disable-shared) with_shared= ;;
 	-h | --help)
 		usage
 		exit 0
@@ -72,7 +84,7 @@ pc_path() {
 shared=$builddir/libuapi16.so
 static=$builddir/libuapi16.a
 libs=$builddir/libuapi16.libs
-for built in "$shared" "$static" "$libs"; do
+for built in ${with_shared:+"$shared"} "$static" "$libs"; do
 	[ -f "$built" ] || fail "$built is missing, build.sh builds it"
 done
 
@@ -84,18 +96,31 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$here/Cargo.toml" | head -n 1)
 # The name the shared library was linked with is the name of its first
 # link. A shared library that cargo built has none, and no symbol versions
 # either.
-command -v readelf > /dev/null || fail "readelf is missing, which reads the name of $shared"
-soname=$(readelf -d "$shared" | sed -n 's/.*(SONAME).*\[\(.*\)\]/\1/p')
-[ -n "$soname" ] || fail "$shared has no SONAME: build.sh did not link it"
+if [ -n "$with_shared" ]; then
+	command -v readelf > /dev/null || fail "readelf is missing, which reads the name of $shared"
+	soname=$(readelf -d "$shared" | sed -n 's/.*(SONAME).*\[\(.*\)\]/\1/p')
+	[ -n "$soname" ] || fail "$shared has no SONAME: build.sh did not link it"
+fi
 
 # What a program that links the static library links as well, as rustc
-# listed it when it built the library.
+# listed it when it built the library. pkg-config gives what is in
+# Libs.private with --static alone, for a program that links the static
+# library where the shared one is there as well. Where it is not, every
+# program links the static library, and needs it in Libs.
 static_libs=$(cat "$libs")
+if [ -n "$with_shared" ]; then
+	pc_libs="Libs: -L\${libdir} -luapi16
+Libs.private: $static_libs"
+else
+	pc_libs="Libs: -L\${libdir} -luapi16 $static_libs"
+fi
 
 install -d "$destdir$libdir" "$destdir$includedir" "$destdir$pkgconfigdir"
-install -m 0755 "$shared" "$destdir$libdir/libuapi16.so.$version"
-ln -sf "libuapi16.so.$version" "$destdir$libdir/$soname"
-ln -sf "libuapi16.so.$version" "$destdir$libdir/libuapi16.so"
+if [ -n "$with_shared" ]; then
+	install -m 0755 "$shared" "$destdir$libdir/libuapi16.so.$version"
+	ln -sf "libuapi16.so.$version" "$destdir$libdir/$soname"
+	ln -sf "libuapi16.so.$version" "$destdir$libdir/libuapi16.so"
+fi
 install -m 0644 "$static" "$destdir$libdir/libuapi16.a"
 install -m 0644 "$here/uapi16.h" "$destdir$includedir/uapi16.h"
 cat > "$destdir$pkgconfigdir/uapi16.pc" <<EOF
@@ -110,7 +135,6 @@ Description: Builds UAPI.16 file manifests of trees of files, and reads and writ
 URL: https://github.com/systemd/uapi16
 Version: $version
 Cflags: -I\${includedir}
-Libs: -L\${libdir} -luapi16
-Libs.private: $static_libs
+$pc_libs
 EOF
 chmod 0644 "$destdir$pkgconfigdir/uapi16.pc"
