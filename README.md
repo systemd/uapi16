@@ -47,6 +47,11 @@ signature by Christian Brauner <brauner@kernel.org>, with this key and
 its signing subkey:
 
     key     4880 B8C9 BD0E 5106 FC07  0F4F 7B3C 391E FEA9 3624
+    subkey  EDBB 6B72 E391 2DBD 5752  1130 8EB0 56D5 3EEC B12D
+
+The SHA256SUMS.asc of 0.1.0 was made with another subkey of the same
+key:
+
     subkey  4087 3457 1EA7 0C78 B332  6928 91C6 1BC0 6578 DCA2
 
 The key is in the [keyring of kernel.org][keyring]. These check a
