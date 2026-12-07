@@ -1175,6 +1175,10 @@ fn check_verifies_against_the_keys_it_is_given() {
     let missing = tmp.path("missing");
     for (file, said) in [
         (key("tls.crt"), "certificate 1 is not for code signing"),
+        (
+            key("unknown-key.crt"),
+            "certificate 1 has a key that libcrypto can't read",
+        ),
         (empty, "no certificate in PEM"),
         (missing, "No such file or directory (os error 2)"),
     ] {
@@ -1205,6 +1209,23 @@ fn generate_refuses_keys_it_cannot_sign_with() {
     ])
     .failure();
     assert_eq!(said, format!("{}: the certificate is not for code signing", tls));
+    // A certificate of a key whose algorithm no libcrypto knows, which is
+    // refused before the key is read.
+    let unknown = key("unknown-key.crt");
+    let said = Run::of(&[
+        "generate",
+        "--private-key",
+        &key("ml-dsa-65.key"),
+        "--certificate",
+        &unknown,
+        &tree,
+        &out,
+    ])
+    .failure();
+    assert_eq!(
+        said,
+        format!("{}: the certificate has a key that libcrypto can't read", unknown)
+    );
     let (ec_key, ed_crt) = (key("ec.key"), key("ed25519.crt"));
     let said = Run::of(&[
         "generate",

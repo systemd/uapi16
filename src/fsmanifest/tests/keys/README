@@ -51,6 +51,15 @@ or later, and the signature ml-dsa-65.cms:
         openssl cms -sign -binary -md sha512 -signer ml-dsa-65.crt \
         -inkey ml-dsa-65.key -outform PEM -out ml-dsa-65.cms
 
+unknown-key.crt is ml-dsa-65.crt with the OID of its key, the second of
+the three id-ml-dsa-65 in its DER, made 2.16.840.1.101.3.4.3.127, which
+no libcrypto knows. That breaks the signature of the certificate, which
+nothing checks:
+
+    openssl x509 -in ml-dsa-65.crt -outform DER | basenc --base16 -w0 |
+        sed 's/0609608648016503040312/060960864801650304037F/2' |
+        basenc --base16 -d | openssl x509 -inform DER -out unknown-key.crt
+
 tls.crt is for TLS servers only, and so for no signature of a manifest.
 rsa-pss.key is an RSA-PSS key, which pkcs7 doesn't sign with.
 ec-encrypted.key is ec.key, encrypted with the passphrase fsmanifest.
