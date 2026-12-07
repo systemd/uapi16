@@ -694,6 +694,38 @@ pub(crate) mod testing {
         records.pop().unwrap()
     }
 
+    /// The file object `name_of` with as many of the shortest extension
+    /// fields as its record holds: "xA":0 to "xZ":0, then the same with
+    /// one more letter or digit to their names, and so on. Its record, with
+    /// the separator and the newline, is at most MAX_RECORD_SIZE bytes long,
+    /// and one more field would make it longer.
+    pub(crate) fn full_of_extension_fields(name_of: &str) -> FileObject {
+        let zero = crate::ExtensionValue::parse("0").unwrap();
+        let suffixes: Vec<char> = ('0'..='9').chain('A'..='Z').chain('a'..='z').collect();
+        let mut extensions = BTreeMap::new();
+        // The record as it is without them, and the room each takes in it:
+        // its name, its quotes, its colon, its value and its comma.
+        let mut size = record(&FileObject::new(name(name_of))).len() + 2;
+        let mut names: Vec<String> = ('A'..='Z').map(|capital| format!("x{}", capital)).collect();
+        'filled: loop {
+            for field in &names {
+                let room = field.len() + 5;
+                if size + room > crate::MAX_RECORD_SIZE {
+                    break 'filled;
+                }
+                size += room;
+                extensions.insert(crate::ExtensionName::new(field.clone()).unwrap(), zero.clone());
+            }
+            names = names
+                .iter()
+                .flat_map(|field| suffixes.iter().map(move |suffix| format!("{}{}", field, suffix)))
+                .collect();
+        }
+        let mut object = FileObject::new(name(name_of));
+        object.set_extensions(extensions);
+        object
+    }
+
     /// An object with every field there is, and one of its contents
     /// objects with every field.
     pub(crate) fn everything() -> FileObject {

@@ -2788,6 +2788,17 @@ impl FileObject {
         std::mem::take(&mut self.extensions)
     }
 
+    /// The extension fields as the object keeps them.
+    pub(crate) fn extension_fields(&self) -> &Extensions {
+        &self.extensions
+    }
+
+    /// Sets the extension fields to `extensions`, as
+    /// [`FileObject::set_extensions`] does.
+    pub(crate) fn put_extensions(&mut self, extensions: Extensions) {
+        self.extensions = extensions;
+    }
+
     /// `validSinceUSec`, `validUntilUSec` and `validity`: when the file may
     /// be used.
     pub fn validity_window(&self) -> ValidityWindow {

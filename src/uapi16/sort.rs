@@ -83,10 +83,13 @@ const HEADER_SIZE: usize = 6;
 /// The longest key: a name.
 const MAX_KEY_SIZE: usize = Name::MAX_LEN;
 /// The longest body: twice what a record of a manifest may take. A file
-/// object a writer takes is shorter than that, see the module record: what
+/// object a writer takes is shorter than that, see the module packed: what
 /// it has for a field is never a third longer here than in the record of
 /// the manifest, but for the fixed part of a contents object, and an
-/// object has few of those.
+/// object has few of those, and for the lengths in front of the name and
+/// the value of an extension field. Those take 8 bytes where the record
+/// takes 4, two quotes, a colon and a comma, so a record full of extension
+/// fields is less than 1.6 times as long here.
 pub(crate) const MAX_BODY_SIZE: usize = 2 * MAX_RECORD_SIZE;
 
 /// An error for a scratch file that does not hold what was written to it.

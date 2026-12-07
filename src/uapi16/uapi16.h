@@ -1523,7 +1523,13 @@ typedef struct uapi16_manifest_report uapi16_manifest_report;
  * under one name are listed once. A directory added twice is listed with
  * what the first add said of it. Two other files under one name, also a
  * directory and a file that is none, are UAPI16_ERROR_DUPLICATE, from
- * uapi16_manifest_writer_finish().
+ * uapi16_manifest_writer_finish(). Two adds of a name compare the values of
+ * extension fields by the equivalence of the specification, where 1 and
+ * 1.0 are one value, and keep the text of the first add. They compare the
+ * fields of the specification by what they hold: a hash written in either
+ * case is one hash, and so is a literal or the value of an extended
+ * attribute in either alphabet of Base64, which the specification calls
+ * two values.
  *
  * An add that fails leaves the writer as it was, as if the add had not
  * been.
@@ -2089,13 +2095,17 @@ int uapi16_manifest_writer_open(const uapi16_manifest_options *options,
  * is one with a GPT disk UUID, as a tree has none: uapi16_writer_begin()
  * writes one. So the root of a reader goes in as it is where the options
  * record its features. The first object of a directory says what the
- * directory is like, but for its window, which comes from the object that
- * has one: the walk of uapi16_manifest_writer_add_tree() reads none, so a
- * root or a directory with a window that is added after the walk keeps
+ * directory is like, but for its window and its extension fields, which
+ * come from the object that has them: the walk of
+ * uapi16_manifest_writer_add_tree() reads neither, so a root or a directory
+ * with a window or with extension fields that is added after the walk keeps
  * what the walk read of it. Two equal objects of one name are listed once,
  * and two that differ and are not both directories are
  * UAPI16_ERROR_DUPLICATE, from uapi16_manifest_writer_finish(), as are two
- * objects of a directory with different windows.
+ * objects of a directory with different windows or with different extension
+ * fields. Their extension fields compare as the writer has them compared,
+ * see uapi16_manifest_writer, and the first object keeps the text of its
+ * own.
  *
  * Objects with the same token are names of one file, and say the same
  * about it. One that does not fails the add with
@@ -2223,8 +2233,10 @@ int uapi16_manifest_writer_finish_signed_part(uapi16_manifest_writer *writer,
  * encoded now, so one that makes a record too large fails here with
  * UAPI16_ERROR_TOO_LARGE, naming the record it would have been, and one that
  * is refused is not added. One that is the same as one added before is not
- * added again. The writer keeps a copy: the caller can change the signature
- * object, or free it. Fails with -EINVAL before
+ * added again, and the first one stays: the values of their extension fields
+ * compare by the equivalence of the specification, and their keys and their
+ * data by their bytes. The writer keeps a copy: the caller can change the
+ * signature object, or free it. Fails with -EINVAL before
  * uapi16_manifest_writer_finish_signed_part().
  */
 UAPI16_NODISCARD

@@ -376,6 +376,11 @@ impl std::error::Error for ExtensionValueError {}
 pub(crate) struct Extensions(BTreeMap<ExtensionName, ExtensionValue>);
 
 impl Extensions {
+    /// Whether there are none.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// The fields, in the order of their names.
     pub(crate) fn iter(&self) -> btree_map::Iter<'_, ExtensionName, ExtensionValue> {
         self.0.iter()
@@ -395,6 +400,12 @@ impl Extensions {
     /// that name that value, and returns the value it had.
     pub(crate) fn add(&mut self, name: ExtensionName, value: ExtensionValue) -> Option<ExtensionValue> {
         self.0.insert(name, value)
+    }
+}
+
+impl From<BTreeMap<ExtensionName, ExtensionValue>> for Extensions {
+    fn from(extensions: BTreeMap<ExtensionName, ExtensionValue>) -> Extensions {
+        Extensions(extensions)
     }
 }
 
