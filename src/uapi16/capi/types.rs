@@ -1095,11 +1095,14 @@ impl uapi16_read_only_t {
         (uapi16_read_only_t::UAPI16_READ_ONLY_YES, Some(true)),
     ];
 
-    /// What C has for what a file object says of `readOnly`.
+    /// What C has for what a file object says of `readOnly`. The match
+    /// has every answer.
     pub(super) fn of(read_only: Option<bool>) -> uapi16_read_only_t {
-        let mut all = uapi16_read_only_t::ALL.into_iter();
-        let found = all.find(|(_, rust)| *rust == read_only);
-        found.map_or(uapi16_read_only_t::UAPI16_READ_ONLY_UNSTATED, |(c, _)| c)
+        match read_only {
+            None => uapi16_read_only_t::UAPI16_READ_ONLY_UNSTATED,
+            Some(false) => uapi16_read_only_t::UAPI16_READ_ONLY_NO,
+            Some(true) => uapi16_read_only_t::UAPI16_READ_ONLY_YES,
+        }
     }
 
     /// What a file object says of `readOnly` for the number `read_only` of
@@ -1512,11 +1515,13 @@ impl uapi16_order_t {
             .ok_or_else(uapi16_error::unknown)
     }
 
-    /// The number C has for the order `order`, or for none.
+    /// The number C has for the order `order`, or for none. The match has
+    /// every order, so one that is added does not build until it is here.
     pub(super) fn of(order: Option<Order>) -> uapi16_order_t {
-        let mut all = uapi16_order_t::ALL.into_iter();
-        all.find(|(_, rust)| *rust == order)
-            .map_or(uapi16_order_t::UAPI16_ORDER_NONE, |(c, _)| c)
+        match order {
+            None => uapi16_order_t::UAPI16_ORDER_NONE,
+            Some(Order::Codepoint) => uapi16_order_t::UAPI16_ORDER_CODEPOINT,
+        }
     }
 }
 
@@ -1578,22 +1583,19 @@ impl AddFlags {
 }
 
 impl InodeType {
-    /// Every type, with the bits `st_mode` has for it.
-    pub(super) const ST_MODES: [(InodeType, u32); 7] = [
-        (InodeType::Regular, libc::S_IFREG),
-        (InodeType::Directory, libc::S_IFDIR),
-        (InodeType::Symlink, libc::S_IFLNK),
-        (InodeType::Fifo, libc::S_IFIFO),
-        (InodeType::CharDevice, libc::S_IFCHR),
-        (InodeType::BlockDevice, libc::S_IFBLK),
-        (InodeType::Socket, libc::S_IFSOCK),
-    ];
-
-    /// The bits `st_mode` has for the type.
+    /// The bits `st_mode` has for the type, as InodeType::from_st_mode()
+    /// takes them. The match has every type, so one that is added does not
+    /// build until it is here.
     pub(super) fn st_mode(self) -> u32 {
-        let mut all = InodeType::ST_MODES.into_iter();
-        all.find(|(inode_type, _)| *inode_type == self)
-            .map_or(0, |(_, bits)| bits)
+        match self {
+            InodeType::Regular => libc::S_IFREG,
+            InodeType::Directory => libc::S_IFDIR,
+            InodeType::Symlink => libc::S_IFLNK,
+            InodeType::Fifo => libc::S_IFIFO,
+            InodeType::CharDevice => libc::S_IFCHR,
+            InodeType::BlockDevice => libc::S_IFBLK,
+            InodeType::Socket => libc::S_IFSOCK,
+        }
     }
 }
 

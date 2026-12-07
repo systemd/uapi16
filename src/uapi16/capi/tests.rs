@@ -1131,7 +1131,15 @@ fn file_objects() {
     assert_eq!(o.set_name(text(c"a//b")).unwrap_err().errno, libc::EINVAL);
     assert_eq!(name(&o).as_c_str(), c"dir/other");
 
-    for (inode_type, st_mode) in InodeType::ST_MODES {
+    for (inode_type, st_mode) in [
+        (InodeType::Regular, libc::S_IFREG),
+        (InodeType::Directory, libc::S_IFDIR),
+        (InodeType::Symlink, libc::S_IFLNK),
+        (InodeType::Fifo, libc::S_IFIFO),
+        (InodeType::CharDevice, libc::S_IFCHR),
+        (InodeType::BlockDevice, libc::S_IFBLK),
+        (InodeType::Socket, libc::S_IFSOCK),
+    ] {
         o.set_type(st_mode | 0o777).unwrap();
         assert_eq!(o.file.inode_type(), inode_type);
         assert_eq!(inode_type.st_mode(), st_mode);
