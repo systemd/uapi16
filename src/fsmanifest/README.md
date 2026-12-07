@@ -84,7 +84,8 @@ systemd. It does not build for any other system, Android included.
 fsmanifest needs Rust 1.85 or newer. pkcs7 signatures need
 libcrypto.so.3 of OpenSSL 3, which fsmanifest loads with dlopen() when
 it signs or verifies one and doesn't link, and which its ELF note of
-dlopen() names for packagers.
+dlopen() names for packagers. Those of Ed25519, ML-DSA and SLH-DSA keys
+need OpenSSL 3.5 or later.
 
 ## License
 

@@ -172,13 +172,10 @@ const ERR_REASON_MASK: c_ulong = 0x7f_ffff;
 const ERR_LIB_PEM: c_ulong = 9;
 const PEM_R_NO_START_LINE: c_ulong = 108;
 
-/// The first version of OpenSSL that signs with Ed25519 keys in CMS, as
-/// OpenSSL_version_num() counts them: 3.2.0.
-pub(crate) const OPENSSL_3_2: c_ulong = 0x3020_0000;
-
-/// The first version of OpenSSL that signs with ML-DSA and SLH-DSA keys in
-/// CMS: 3.5.0, which brought both, and whose CMS signs the signed
-/// attributes themselves with a key that takes no digest.
+/// The first version of OpenSSL that signs with Ed25519, ML-DSA and SLH-DSA
+/// keys in CMS, as OpenSSL_version_num() counts them: 3.5.0, which brought
+/// ML-DSA and SLH-DSA, and whose CMS signs the signed attributes themselves
+/// with a key that takes no digest.
 pub(crate) const OPENSSL_3_5: c_ulong = 0x3050_0000;
 
 /// The symbol `name`, a name with a NUL at its end, of `library`.
@@ -224,7 +221,7 @@ impl Libcrypto {
     }
 
     /// The version of the libcrypto that was loaded, as
-    /// OpenSSL_version_num() counts them, such as 0x30200000 for 3.2.0.
+    /// OpenSSL_version_num() counts them, such as 0x30500000 for 3.5.0.
     pub(crate) fn version_number(&self) -> c_ulong {
         // SAFETY: OpenSSL_version_num() takes nothing.
         unsafe { (self.0.OpenSSL_version_num)() }
@@ -461,12 +458,12 @@ impl Certificate {
             Some("is not for code signing")
         } else if flags & EXFLAG_KUSAGE != 0 && usage & KU_DIGITAL_SIGNATURE == 0 {
             Some("doesn't allow digital signatures")
-        } else if bits.is_none() {
-            Some("has a key that libcrypto can't read")
-        } else if bits.is_some_and(|bits| bits < 112) {
-            Some("has a key of less than 112 bits of security")
         } else {
-            None
+            match bits {
+                None => Some("has a key that libcrypto can't read"),
+                Some(bits) if bits < 112 => Some("has a key of less than 112 bits of security"),
+                Some(_) => None,
+            }
         }
     }
 
@@ -500,7 +497,8 @@ impl Drop for Certificate {
     }
 }
 
-/// The type of a private key, as far as signing with it differs.
+/// The type of a private key that pkcs7 knows, as far as signing with it
+/// differs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KeyType {
     /// An RSA key of rsaEncryption, which signs a digest.
@@ -512,27 +510,27 @@ pub(crate) enum KeyType {
     /// An ML-DSA key of FIPS 204, of any of its parameter sets.
     MlDsa,
     /// An SLH-DSA key of FIPS 205 of a parameter set that hashes with SHA-2,
-    /// with the bits of security of the set: 128, 192 or 256.
-    SlhDsaSha2(u16),
+    /// with the digest RFC 9814 has for the set in CMS: SHA-256 for the sets
+    /// of 128 bits, and SHA-512 for those of 192 and 256 bits.
+    SlhDsaSha2(Digest),
     /// An SLH-DSA key of a parameter set that hashes with SHAKE.
     SlhDsaShake,
-    /// Any other, such as one of RSA-PSS, SM2 or DSA.
-    Other,
 }
 
 /// The parameter sets of ML-DSA and SLH-DSA by the names libcrypto has for
-/// them, with the type of their keys. libcrypto knows these keys by their
-/// names alone, and EVP_PKEY_get_base_id() has no number for them.
+/// them, with the type of their keys. EVP_PKEY_get_base_id() gives 0 for
+/// these keys, which have no legacy ASN.1 method in libcrypto, so they are
+/// told apart by their names. Their NIDs exist only from OpenSSL 3.5 on.
 const PARAMETER_SETS: [(&CStr, KeyType); 15] = [
     (c"ML-DSA-44", KeyType::MlDsa),
     (c"ML-DSA-65", KeyType::MlDsa),
     (c"ML-DSA-87", KeyType::MlDsa),
-    (c"SLH-DSA-SHA2-128s", KeyType::SlhDsaSha2(128)),
-    (c"SLH-DSA-SHA2-128f", KeyType::SlhDsaSha2(128)),
-    (c"SLH-DSA-SHA2-192s", KeyType::SlhDsaSha2(192)),
-    (c"SLH-DSA-SHA2-192f", KeyType::SlhDsaSha2(192)),
-    (c"SLH-DSA-SHA2-256s", KeyType::SlhDsaSha2(256)),
-    (c"SLH-DSA-SHA2-256f", KeyType::SlhDsaSha2(256)),
+    (c"SLH-DSA-SHA2-128s", KeyType::SlhDsaSha2(Digest::Sha256)),
+    (c"SLH-DSA-SHA2-128f", KeyType::SlhDsaSha2(Digest::Sha256)),
+    (c"SLH-DSA-SHA2-192s", KeyType::SlhDsaSha2(Digest::Sha512)),
+    (c"SLH-DSA-SHA2-192f", KeyType::SlhDsaSha2(Digest::Sha512)),
+    (c"SLH-DSA-SHA2-256s", KeyType::SlhDsaSha2(Digest::Sha512)),
+    (c"SLH-DSA-SHA2-256f", KeyType::SlhDsaSha2(Digest::Sha512)),
     (c"SLH-DSA-SHAKE-128s", KeyType::SlhDsaShake),
     (c"SLH-DSA-SHAKE-128f", KeyType::SlhDsaShake),
     (c"SLH-DSA-SHAKE-192s", KeyType::SlhDsaShake),
@@ -671,18 +669,19 @@ impl PrivateKey {
         }
     }
 
-    /// The type of the key.
-    pub(crate) fn key_type(&self) -> KeyType {
+    /// The type of the key, None for a key of another type, such as one of
+    /// RSA-PSS, SM2 or DSA.
+    pub(crate) fn key_type(&self) -> Option<KeyType> {
         // SAFETY: The key is one of libcrypto.
         match unsafe { (self.lib.0.EVP_PKEY_get_base_id)(self.ptr.as_ptr()) } {
-            NID_RSA_ENCRYPTION => KeyType::Rsa,
-            NID_X9_62_ID_EC_PUBLIC_KEY => KeyType::Ec,
-            NID_ED25519 => KeyType::Ed25519,
-            NID_ED448 => KeyType::Ed448,
+            NID_RSA_ENCRYPTION => Some(KeyType::Rsa),
+            NID_X9_62_ID_EC_PUBLIC_KEY => Some(KeyType::Ec),
+            NID_ED25519 => Some(KeyType::Ed25519),
+            NID_ED448 => Some(KeyType::Ed448),
             _ => PARAMETER_SETS
                 .iter()
                 .find(|(name, _)| self.is_a(name))
-                .map_or(KeyType::Other, |&(_, key_type)| key_type),
+                .map(|&(_, key_type)| key_type),
         }
     }
 
@@ -1070,5 +1069,32 @@ mod tests {
         // The errors of OpenSSL 3 are the library in bits 23 to 30 and the
         // reason below, and PEM_R_NO_START_LINE is "no start line".
         assert_eq!((ERR_LIB_PEM << ERR_LIB_OFFSET) | PEM_R_NO_START_LINE, 0x0480_006c);
+    }
+
+    #[test]
+    fn the_parameter_sets() {
+        let mut sha2 = Vec::new();
+        for (name, key_type) in PARAMETER_SETS {
+            let name = name.to_str().unwrap();
+            match key_type {
+                KeyType::MlDsa => assert!(name.starts_with("ML-DSA-"), "{}", name),
+                KeyType::SlhDsaShake => assert!(name.starts_with("SLH-DSA-SHAKE-"), "{}", name),
+                KeyType::SlhDsaSha2(digest) => sha2.push((name, digest)),
+                other => panic!("{}: {:?}", name, other),
+            }
+        }
+        // RFC 9814 4 has SHA-256 for the sets of SHA-2 of 128 bits, and
+        // SHA-512 for those of 192 and 256 bits.
+        assert_eq!(
+            sha2,
+            [
+                ("SLH-DSA-SHA2-128s", Digest::Sha256),
+                ("SLH-DSA-SHA2-128f", Digest::Sha256),
+                ("SLH-DSA-SHA2-192s", Digest::Sha512),
+                ("SLH-DSA-SHA2-192f", Digest::Sha512),
+                ("SLH-DSA-SHA2-256s", Digest::Sha512),
+                ("SLH-DSA-SHA2-256f", Digest::Sha512),
+            ]
+        );
     }
 }

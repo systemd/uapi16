@@ -1,41 +1,58 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! The signals that end or stop fsmanifest from its terminal, caught while
-//! a passphrase is asked for there, as readpassphrase(3) of OpenBSD
-//! catches them.
+//! The signals that end or stop fsmanifest, caught while a passphrase is
+//! asked for on its terminal, as readpassphrase(3) of OpenBSD catches
+//! them.
 //!
 //! The terminal doesn't show what is typed while the passphrase is asked
 //! for, and has to show it again before such a signal takes effect.
 //! Otherwise a Ctrl-C at the prompt ends fsmanifest with the echo off, and
 //! the next program on the terminal doesn't show what is typed either. So
-//! the handler of the signals only records them. It is installed without
-//! SA_RESTART, and the read() of the terminal that waits for the
-//! passphrase fails with EINTR. Once the terminal is as it was, each
-//! signal gets its old action back and is raised again, and takes effect
-//! then.
+//! the handler of the signals only records them, and writes a byte to a
+//! pipe. fsmanifest waits for what is typed with poll(), on the terminal
+//! and on that pipe, so a signal ends the wait whether it comes during the
+//! wait or right before it. Once the terminal is as it was, each signal
+//! gets its old action back and is raised again, and takes effect then.
 //!
-//! fsmanifest has one thread, which waits in that read(), so a signal of
-//! the process is handled on it.
+//! The handler is installed without SA_RESTART, so a system call that a
+//! signal interrupts fails with EINTR. fsmanifest has one thread, which
+//! waits in that poll(), so a signal of the process is handled on it.
 //!
-//! The calls of sigaction() and raise(), and a sigaction of zeroes, are
-//! the unsafe code of the module.
+//! The calls of sigaction(), raise() and write(), errno in the handler, and
+//! a sigaction of zeroes, are the unsafe code of the module.
 
 #![allow(unsafe_code)]
 
 use std::io;
 use std::mem;
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::ptr;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use libc::c_int;
+use rustix::event::{self, PollFd, PollFlags};
+use rustix::io::Errno;
+use rustix::pipe::{self, PipeFlags};
 
-/// The signals that the terminal sends, and SIGTERM: those of
-/// readpassphrase(3) but SIGALRM and SIGPIPE, which nothing sends at the
-/// prompt.
-const SIGNALS: [c_int; 7] = [
+/// The signals that end or stop fsmanifest unless they are caught: those
+/// that the terminal sends, SIGTERM, those of timers and those of limits of
+/// resources. The ones that stop it come last, so that [`Catch::end`]
+/// raises one that ends it first.
+///
+/// The others are left alone: SIGKILL and SIGSTOP, which can't be caught,
+/// SIGPIPE, which Rust's runtime ignores, SIGUSR1 and SIGUSR2, which
+/// OpenSSL's prompt didn't catch either, the signals of faults, such as
+/// SIGSEGV, and SIGIO, SIGPWR, SIGSTKFLT and the real-time signals, which
+/// nothing sends to a prompt.
+const SIGNALS: [c_int; 12] = [
     libc::SIGHUP,
     libc::SIGINT,
     libc::SIGQUIT,
     libc::SIGTERM,
+    libc::SIGALRM,
+    libc::SIGVTALRM,
+    libc::SIGPROF,
+    libc::SIGXCPU,
+    libc::SIGXFSZ,
     libc::SIGTSTP,
     libc::SIGTTIN,
     libc::SIGTTOU,
@@ -43,6 +60,10 @@ const SIGNALS: [c_int; 7] = [
 
 /// The signals that came while they were caught, by their bits.
 static CAME: AtomicU32 = AtomicU32::new(0);
+
+/// The write end of the pipe that the handler writes to while the signals
+/// are caught, and -1 while they aren't.
+static PIPE: AtomicI32 = AtomicI32::new(-1);
 
 /// The bit of `signal` in [`CAME`]. Each of [`SIGNALS`] has its own, as
 /// they are all below 32. A signal of 32 or more has none.
@@ -53,10 +74,21 @@ fn bit(signal: c_int) -> u32 {
         .unwrap_or(0)
 }
 
-/// The handler of the signals: records that `signal` came, which is all it
-/// does.
+/// The handler of the signals: records that `signal` came, and writes a
+/// byte to the pipe, which is all it does.
 extern "C" fn record(signal: c_int) {
     CAME.fetch_or(bit(signal), Ordering::SeqCst);
+    let byte = 0_u8;
+    // SAFETY: write() takes the one byte of byte. Where the pipe is full,
+    // and readable anyway, it fails and sets errno, which the code that the
+    // signal interrupted may be about to read. So errno gets its value
+    // back. __errno_location() gives the address of that of this thread.
+    unsafe {
+        let errno = libc::__errno_location();
+        let saved = *errno;
+        libc::write(PIPE.load(Ordering::SeqCst), (&raw const byte).cast(), 1);
+        *errno = saved;
+    }
 }
 
 /// An action of a signal: the default one, SIG_DFL, without flags and
@@ -67,19 +99,31 @@ fn default_action() -> libc::sigaction {
 }
 
 /// The signals of [`SIGNALS`], caught until [`Catch::end`], or until this
-/// is dropped.
+/// is dropped. There is one at a time, as there is one handler for each
+/// signal in the process.
 pub(crate) struct Catch {
     /// Each signal that is caught, with its action from before.
     old: Vec<(c_int, libc::sigaction)>,
+    /// The read end of the pipe that the handler writes to.
+    reader: OwnedFd,
+    /// Its write end, whose number [`PIPE`] holds. It is only kept open
+    /// here, and closes after the signals have their old actions back, when
+    /// no handler can write to it anymore.
+    _writer: OwnedFd,
 }
 
 impl Catch {
     /// Catches the signals. One that is ignored, or that has a handler, is
     /// left as it is.
     pub(crate) fn start() -> io::Result<Catch> {
+        // Non-blocking, so that the handler never waits for room in it.
+        let (reader, writer) = pipe::pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK)?;
         CAME.store(0, Ordering::SeqCst);
+        PIPE.store(writer.as_raw_fd(), Ordering::SeqCst);
         let mut catch = Catch {
             old: Vec::with_capacity(SIGNALS.len()),
+            reader,
+            _writer: writer,
         };
         let mut action = default_action();
         action.sa_sigaction = record as extern "C" fn(c_int) as libc::sighandler_t;
@@ -94,7 +138,8 @@ impl Catch {
                 continue;
             }
             // SAFETY: The handler of action, record(), may run whenever a
-            // signal comes, as all it does is an atomic operation.
+            // signal comes, as all it does is an atomic operation and a
+            // write() that leaves errno as it was.
             if unsafe { libc::sigaction(signal, &raw const action, ptr::null_mut()) } != 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -103,9 +148,28 @@ impl Catch {
         Ok(catch)
     }
 
-    /// Whether one of the signals came since they were caught.
-    pub(crate) fn came(&self) -> bool {
-        CAME.load(Ordering::SeqCst) != 0
+    /// Waits until `file` has something to read, or a hangup or an error to
+    /// report. Fails with EINTR once one of the signals came, whether it
+    /// came before the wait or during it: its byte in the pipe ends the
+    /// wait.
+    pub(crate) fn wait(&self, file: impl AsFd) -> io::Result<()> {
+        let mut fds = [
+            PollFd::new(&self.reader, PollFlags::IN),
+            PollFd::new(&file, PollFlags::IN),
+        ];
+        loop {
+            match event::poll(&mut fds, None) {
+                Ok(_) if !fds[0].revents().is_empty() => return Err(io::ErrorKind::Interrupted.into()),
+                Ok(_) if !fds[1].revents().is_empty() => return Ok(()),
+                Ok(_) | Err(Errno::INTR) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    /// Whether `signal` came since the signals were caught.
+    pub(crate) fn came(&self, signal: c_int) -> bool {
+        CAME.load(Ordering::SeqCst) & bit(signal) != 0
     }
 
     /// Gives the signals their old actions back, and raises each one that
@@ -123,6 +187,9 @@ impl Catch {
             // signal, which it takes back without fail.
             unsafe { libc::sigaction(signal, &raw const old, ptr::null_mut()) };
         }
+        // No handler writes to the pipe anymore, which closes when this is
+        // dropped.
+        PIPE.store(-1, Ordering::SeqCst);
         let came = CAME.swap(0, Ordering::SeqCst);
         let mut stopped = false;
         for signal in SIGNALS {
@@ -148,7 +215,16 @@ impl Drop for Catch {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
     use super::*;
+
+    /// Keeps the other tests that catch the signals waiting, as there is
+    /// one Catch at a time.
+    fn alone() -> MutexGuard<'static, ()> {
+        static CATCHING: Mutex<()> = Mutex::new(());
+        CATCHING.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     /// The handler of `signal` now.
     fn handler(signal: c_int) -> libc::sighandler_t {
@@ -160,6 +236,7 @@ mod tests {
 
     #[test]
     fn caught_and_given_back() {
+        let _alone = alone();
         let before = SIGNALS.map(handler);
         let catch = Catch::start().unwrap();
         let record = record as extern "C" fn(c_int) as libc::sighandler_t;
@@ -168,9 +245,55 @@ mod tests {
             let caught = if before == libc::SIG_DFL { record } else { before };
             assert_eq!(handler(signal), caught, "{}", signal);
         }
-        assert!(!catch.came());
+        assert_eq!(CAME.load(Ordering::SeqCst), 0);
         assert!(!catch.end());
         assert_eq!(SIGNALS.map(handler), before);
+        assert_eq!(PIPE.load(Ordering::SeqCst), -1);
+    }
+
+    #[test]
+    fn a_signal_ends_the_wait() {
+        let _alone = alone();
+        // A file with something to read, which wait() doesn't wait for.
+        let (file, writer) = pipe::pipe().unwrap();
+        rustix::io::write(&writer, b"x").unwrap();
+        let catch = Catch::start().unwrap();
+        assert!(catch.wait(&file).is_ok());
+        let record = record as extern "C" fn(c_int) as libc::sighandler_t;
+        // A signal that the tests run with ignored isn't caught.
+        if let Some(signal) = SIGNALS.into_iter().find(|&signal| handler(signal) == record) {
+            // SAFETY: raise() takes any signal, and its handler, record(),
+            // ran once it returns.
+            unsafe { libc::raise(signal) };
+            assert!(catch.came(signal));
+            assert_eq!(catch.wait(&file).unwrap_err().kind(), io::ErrorKind::Interrupted);
+            // And again, as the byte stays in the pipe.
+            assert_eq!(catch.wait(&file).unwrap_err().kind(), io::ErrorKind::Interrupted);
+            // Forget the signal, which end() would raise again, and which
+            // would end the tests or stop them.
+            CAME.store(0, Ordering::SeqCst);
+        }
+        assert!(!catch.end());
+    }
+
+    #[test]
+    fn errno_stays() {
+        let _alone = alone();
+        let catch = Catch::start().unwrap();
+        // A pipe of a page, which as many signals fill. The write() of the
+        // handler fails then, and sets errno.
+        let size = pipe::fcntl_setpipe_size(&catch.reader, 4096).unwrap();
+        for _ in 0..size {
+            record(libc::SIGTERM);
+        }
+        // SAFETY: __errno_location() gives the address of errno of this
+        // thread.
+        unsafe { *libc::__errno_location() = libc::EXDEV };
+        record(libc::SIGTERM);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EXDEV));
+        // Forget the signals, as above.
+        CAME.store(0, Ordering::SeqCst);
+        assert!(!catch.end());
     }
 
     #[test]
@@ -181,5 +304,11 @@ mod tests {
             bits.iter().fold(0, |all, bit| all | bit).count_ones() as usize,
             SIGNALS.len()
         );
+    }
+
+    #[test]
+    fn stops_last() {
+        let stops = [libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU];
+        assert_eq!(SIGNALS[SIGNALS.len() - stops.len()..], stops);
     }
 }

@@ -63,12 +63,14 @@ jobs:
           host=$(rustc -vV | sed -n 's/^host: //p' | tr 'a-z-' 'A-Z_')
           echo "CARGO_TARGET_${host}_RUSTFLAGS=-D warnings" >> "$GITHUB_ENV"
 
-      - name: Install fuse-overlayfs
-        # Tests mount it in their namespaces: a FUSE file system that
-        # takes no privileges, for what the kernel's own don't do.
+      - name: Install dependencies
+        # Tests mount fuse-overlayfs in their namespaces: a FUSE file
+        # system that takes no privileges, for what the kernel's own don't
+        # do. The tests of fsmanifest sign and verify manifests with
+        # libcrypto of OpenSSL 3, which fsmanifest loads with dlopen().
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends fuse-overlayfs
+          sudo apt-get install -y -q --no-install-recommends fuse-overlayfs libssl3t64
 
       - name: Enable unprivileged user namespaces
         # Tests that need mounts of their own run again in a user and a
@@ -97,6 +99,27 @@ jobs:
 
       - name: Test
         run: cargo test --locked
+
+      - name: Test fsmanifest without skips
+        # The tests of fsmanifest once more, with what they say on standard
+        # error, which is where they say that they skip. None may skip
+        # here: the runner has libcrypto of OpenSSL 3.5, which signs with
+        # Ed25519, ML-DSA and SLH-DSA keys, setsid(1), a temporary
+        # directory that isn't on FAT, and the user namespaces of the step
+        # above, in which tmpfs mounts. A test of pkcs7 that skips with
+        # OpenSSL 3.5 hides a check of the version that is wrong. The job
+        # fails for a line that starts as a skip line does. Standard error
+        # goes to a file of its own, so that no line of the test harness
+        # on standard output cuts into one. The jobs for musl and i686
+        # can't load libcrypto.so.3 and skip the tests of pkcs7.
+        run: |
+          err=$RUNNER_TEMP/fsmanifest.err
+          cargo test --locked -p fsmanifest -- --nocapture 2> "$err" || { cat "$err"; exit 1; }
+          cat "$err"
+          if grep '^skipping' "$err"; then
+            echo "::error::a test of fsmanifest skipped"
+            exit 1
+          fi
 
       - name: Test with the C API
         run: cargo test --locked --features capi

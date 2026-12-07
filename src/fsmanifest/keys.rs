@@ -6,7 +6,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-use rustix::termios::{self, LocalModes, OptionalActions};
+use rustix::io::Errno;
+use rustix::termios::{self, LocalModes, OptionalActions, Termios};
 
 use crate::failure::Failure;
 use crate::libcrypto::WipedBytes;
@@ -39,9 +40,9 @@ pub(crate) fn read(path: &Path) -> Result<Vec<u8>, Failure> {
 /// without a terminal, where OpenSSL would read standard input. What is
 /// typed is wiped once it goes away, whether it is returned or not.
 ///
-/// A signal from the terminal that ends or stops fsmanifest, or a SIGTERM,
+/// A signal that ends or stops fsmanifest, such as a Ctrl-C or a SIGTERM,
 /// takes effect once the terminal shows what is typed again, see the
-/// module signals. After a stop it asks again.
+/// module signals for which ones. After a stop it asks again.
 pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
     let mut tty = OpenOptions::new()
         .read(true)
@@ -66,7 +67,7 @@ pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
             .map_err(io::Error::from)
             .and_then(|()| {
                 let asked = write!(tty, "Passphrase of {}: ", path.display()).and_then(|()| read_line(&tty, &catch));
-                let restored = termios::tcsetattr(&tty, OptionalActions::Now, &shown);
+                let restored = restore(&tty, &shown, &catch);
                 // The newline that ended the passphrase wasn't shown either.
                 let _ = writeln!(tty);
                 let passphrase = asked?;
@@ -89,9 +90,7 @@ fn read_line(mut tty: &File, catch: &Catch) -> io::Result<WipedBytes> {
     let mut line = WipedBytes::with_capacity(MAX_PASSPHRASE);
     let mut byte = [0];
     loop {
-        if catch.came() {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
+        catch.wait(tty)?;
         match tty.read(&mut byte) {
             Ok(0) => return Ok(line),
             Ok(_) if byte[0] == b'\n' => return Ok(line),
@@ -101,6 +100,25 @@ fn read_line(mut tty: &File, catch: &Catch) -> io::Result<WipedBytes> {
             Ok(_) => line.push(byte[0]),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Gives the terminal `tty` its modes `shown` back. What was typed and not
+/// read goes away first, as readpassphrase(3) has it: what was typed ahead,
+/// and the rest of a passphrase that is too long, which the shell would
+/// show and run otherwise.
+///
+/// That waits until what was written to the terminal is sent, and a signal
+/// that comes meanwhile makes it fail with EINTR. Then it tries again, as
+/// readpassphrase(3) does, but not once a SIGTTOU came: in the background
+/// each try fails with EINTR for the SIGTTOU that it sends, and
+/// `catch.end()` stops fsmanifest for that.
+fn restore(tty: &File, shown: &Termios, catch: &Catch) -> io::Result<()> {
+    loop {
+        match termios::tcsetattr(tty, OptionalActions::Flush, shown) {
+            Err(Errno::INTR) if !catch.came(libc::SIGTTOU) => {}
+            restored => return restored.map_err(io::Error::from),
         }
     }
 }

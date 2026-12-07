@@ -1042,7 +1042,7 @@ fn generate_signs_with_pkcs7() {
     let (_, objects) = signatures(&both);
     assert_eq!(objects.len(), 2);
     Run::fed(&["check", "--verify", &ec_crt, "-"], &both).silent();
-    // Ed25519 as systemd signs with it, which needs OpenSSL 3.2.
+    // Ed25519 as systemd signs with it, which needs OpenSSL 3.5.
     let ed = tmp.path("ed25519");
     let run = Run::of(&[
         "generate",
@@ -1053,7 +1053,7 @@ fn generate_signs_with_pkcs7() {
         &tree,
         &ed,
     ]);
-    if run.status == TROUBLE && run.stderr.contains("needs OpenSSL 3.2 or later") {
+    if run.status == TROUBLE && run.stderr.contains("needs OpenSSL 3.5 or later") {
         eprintln!("skipping Ed25519: {}", run.stderr);
     } else {
         run.silent();
@@ -1062,11 +1062,11 @@ fn generate_signs_with_pkcs7() {
 }
 
 /// Whether `run` failed for a libcrypto before OpenSSL 3.5, which can't
-/// read keys of ML-DSA and SLH-DSA, or can't sign with them where a
-/// provider brings them.
+/// read keys of ML-DSA and SLH-DSA. A refusal that names OpenSSL 3.5 is no
+/// reason to skip: from 3.5 on it is a check of the version that is wrong,
+/// and before then only a provider that brings the keys leads to it.
 fn before_openssl_3_5(run: &Run) -> bool {
-    run.status == TROUBLE
-        && (run.stderr.contains("a key that libcrypto can't read") || run.stderr.contains("needs OpenSSL 3.5 or later"))
+    run.status == TROUBLE && run.stderr.contains("a key that libcrypto can't read")
 }
 
 /// The OIDs of SHA-256 and of SHA-512 in DER, and the one of the
@@ -1175,6 +1175,10 @@ fn check_verifies_against_the_keys_it_is_given() {
     let missing = tmp.path("missing");
     for (file, said) in [
         (key("tls.crt"), "certificate 1 is not for code signing"),
+        (
+            key("unknown-key.crt"),
+            "certificate 1 has a key that libcrypto can't read",
+        ),
         (empty, "no certificate in PEM"),
         (missing, "No such file or directory (os error 2)"),
     ] {
@@ -1205,6 +1209,23 @@ fn generate_refuses_keys_it_cannot_sign_with() {
     ])
     .failure();
     assert_eq!(said, format!("{}: the certificate is not for code signing", tls));
+    // A certificate of a key whose algorithm no libcrypto knows, which is
+    // refused before the key is read.
+    let unknown = key("unknown-key.crt");
+    let said = Run::of(&[
+        "generate",
+        "--private-key",
+        &key("ml-dsa-65.key"),
+        "--certificate",
+        &unknown,
+        &tree,
+        &out,
+    ])
+    .failure();
+    assert_eq!(
+        said,
+        format!("{}: the certificate has a key that libcrypto can't read", unknown)
+    );
     let (ec_key, ed_crt) = (key("ec.key"), key("ed25519.crt"));
     let said = Run::of(&[
         "generate",
