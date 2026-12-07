@@ -1048,7 +1048,7 @@ impl TemporaryName {
 }
 
 /// The files a manifest that is being built made itself and has open, such
-/// as its scratch files. A walk of a tree that they are in passes over
+/// as its scratch file. A walk of a tree that they are in passes over
 /// them. They are known by their inodes and not by their names: a file
 /// system can keep a file that was unlinked while it is open in its
 /// directory, under a name of its own. NFS does, and so does libfuse for a
@@ -1067,20 +1067,18 @@ impl TemporaryName {
 /// inode is one of them if its status is the status of either.
 ///
 /// A scratch file is one of them from when it is made, and it stays one and
-/// stays open once whoever made it is done with it. It is closed when these
-/// files are dropped, which is not before whoever walks trees for the
-/// manifest is, see
-/// [`Scratch::own_files`](crate::scratch::Scratch::own_files). A file that
-/// was closed could not be one of them: nothing is left that a file with
-/// its inode could be held against. And a file system that keeps an
-/// unlinked file under a name removes that name some time after the file
+/// stays open once nothing is in it any more. It is closed when these files
+/// are dropped, which is not before whoever walks trees for the manifest
+/// is, see [`Scratch::own_files`](crate::scratch::Scratch::own_files). A
+/// file that was closed could not be one of them: nothing is left that a
+/// file with its inode could be held against. And a file system that keeps
+/// an unlinked file under a name removes that name some time after the file
 /// was closed, without anybody waiting for it, as FUSE and NFS do. A walk
 /// that comes to the name in between would list a file of the manifest's
-/// own, or fail because the file is gone when it is opened. So a scratch
-/// file that is given back is only emptied, which gives its room back. It
-/// takes a descriptor and nothing else until it is handed out again, which
-/// it is before a new file is made, see
-/// [`Scratch::hand_out`](crate::scratch::Scratch::hand_out).
+/// own, or fail because the file is gone when it is opened. So the scratch
+/// file is only emptied once nothing is in it, which gives its room back,
+/// and takes a descriptor and nothing else until it is used again, see
+/// [`Scratch::give_block`](crate::scratch::Scratch::give_block).
 ///
 /// The file a manifest is written to is one of them as well, while it has a
 /// name of its own until it gets its name, see [`NewFile::named_file`]. It
@@ -1093,9 +1091,6 @@ pub(crate) struct OwnFiles {
     /// files as well. No file is ever taken out of them, so each of them is
     /// open for as long as this is there.
     open: HashMap<InodeId, Vec<Arc<File>>>,
-    /// The scratch files among them that were given back and emptied, and
-    /// that were not handed out since.
-    given_back: Vec<Arc<File>>,
 }
 
 impl OwnFiles {
@@ -1124,34 +1119,13 @@ impl OwnFiles {
         }
         Ok(false)
     }
-
-    /// Takes back the scratch file `file`, one of the files, which whoever
-    /// had it is done with. It is emptied, which gives its room back, and
-    /// it is handed out again where another one is needed. A file that
-    /// cannot be emptied is kept as it is, and its room with it, until it
-    /// is closed. It is never handed out again.
-    pub(crate) fn take_back(&mut self, file: ScratchFile) {
-        if file.set_len(0).is_ok() {
-            self.given_back.push(file.file);
-        }
-    }
-
-    /// A scratch file that was given back and emptied, if there is one that
-    /// was not handed out since. It is one of the files as it was, with the
-    /// inode it had.
-    pub(crate) fn hand_out(&mut self) -> Option<ScratchFile> {
-        let file = self.given_back.pop()?;
-        Some(ScratchFile { file })
-    }
 }
 
 /// A file without a name, which the builder keeps in what it cannot keep
 /// in memory. It is read and written at the offsets the caller gives, and
 /// it is gone once it is closed, also when the process dies. It is one of
-/// the files of its builder, which keep it open: one that is given back to
-/// them is emptied and handed out again where another one is needed, see
-/// [`OwnFiles::take_back`], and one that is dropped stays as it is. Both
-/// are closed with them.
+/// the files of its builder, which keep it open, also once it is dropped,
+/// and close it with them.
 #[derive(Debug)]
 pub(crate) struct ScratchFile {
     /// The file, which the files of its builder have as well.
@@ -1202,6 +1176,8 @@ impl ScratchFile {
     /// says EOPNOTSUPP then, and a kernel that does not know O_TMPFILE tries
     /// to open the directory for writing and says EISDIR.
     pub(crate) fn create_in(dir: BorrowedFd<'_>, own: &mut OwnFiles) -> io::Result<ScratchFile> {
+        #[cfg(test)]
+        faults::check(faults::Call::Create)?;
         match ScratchFile::create_unnamed(dir, own) {
             Ok(file) => Ok(file),
             Err(Errno::OPNOTSUPP | Errno::ISDIR) => ScratchFile::create_and_unlink(dir, own),
@@ -1232,24 +1208,51 @@ impl ScratchFile {
     /// The scratch file `file`, which was just made, as one of the files
     /// `own`.
     fn new(file: OwnedFd, own: &mut OwnFiles) -> rustix::io::Result<ScratchFile> {
+        ScratchFile::without_copy_on_write(file.as_fd());
         let inode = InodeId::of(file.as_fd())?;
         let file = Arc::new(File::from(file));
         own.keep(inode, Arc::clone(&file));
         Ok(ScratchFile { file })
     }
 
+    /// Asks the file system to write the blocks of the empty file `file`
+    /// where they are. btrfs otherwise writes each block it writes back
+    /// to a new place, and the pages of the table of hard links are written
+    /// over and over: for a large tree btrfs then spends most of the time
+    /// waiting for room for the metadata of the copies. It takes the flag
+    /// only while the file is empty. A file system that has no such flag
+    /// refuses it, and the file is used all the same.
+    fn without_copy_on_write(file: BorrowedFd<'_>) {
+        let Ok(flags) = retry_on_intr(|| rustix::fs::ioctl_getflags(file)) else {
+            return;
+        };
+        if !flags.contains(IFlags::NOCOW) {
+            let _ = retry_on_intr(|| rustix::fs::ioctl_setflags(file, flags | IFlags::NOCOW));
+        }
+    }
+
     /// Makes the file `len` bytes long. What it gains reads as zeroes and
     /// takes no room until it is written.
     pub(crate) fn set_len(&self, len: u64) -> io::Result<()> {
+        #[cfg(test)]
+        faults::check(faults::Call::Truncate)?;
         Ok(retry_on_intr(|| rustix::fs::ftruncate(&self.file, len))?)
     }
 
     /// The size of a block of the file in bytes, as statx() reports it: the
     /// block size of the file system, or several blocks where the file
     /// system does its I/O in more than one.
+    #[cfg(test)]
     pub(crate) fn block_size(&self) -> io::Result<u64> {
         let statx = retry_on_intr(|| rustix::fs::statx(&self.file, c"", Status::OF_DESCRIPTOR, StatxFlags::empty()))?;
         Ok(u64::from(statx.stx_blksize))
+    }
+
+    /// What the file system says of the file: how long it is and how much
+    /// room it takes, for the tests of those who use it.
+    #[cfg(test)]
+    pub(crate) fn metadata(&self) -> io::Result<std::fs::Metadata> {
+        self.file.metadata()
     }
 
     /// Gives the room of the `len` bytes of the file at `offset` back to
@@ -1258,12 +1261,14 @@ impl ScratchFile {
     ///
     /// A file system gives back whole blocks. What the range has of a
     /// block that is not all in it is only written over with zeroes, so a
-    /// caller that wants room back asks for whole blocks, see
-    /// [`ScratchFile::block_size`].
+    /// caller that wants room back asks for whole blocks, as those of a
+    /// scratch space are, see the module scratch.
     ///
     /// Not every file system can punch holes. One that cannot fails with
     /// EOPNOTSUPP and leaves the file as it was.
     pub(crate) fn punch_hole(&self, offset: u64, len: u64) -> io::Result<()> {
+        #[cfg(test)]
+        faults::check(faults::Call::Punch)?;
         Ok(retry_on_intr(|| {
             rustix::fs::fallocate(&self.file, ScratchFile::PUNCH_FLAGS, offset, len)
         })?)
@@ -1273,6 +1278,8 @@ impl ScratchFile {
     /// before the buffer is full fails: nothing that was written is ever
     /// that short.
     pub(crate) fn read_exact_at(&self, mut buffer: &mut [u8], mut offset: u64) -> io::Result<()> {
+        #[cfg(test)]
+        faults::check(faults::Call::Read)?;
         while !buffer.is_empty() {
             match rustix::io::pread(&self.file, &mut *buffer, offset) {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
@@ -1289,7 +1296,15 @@ impl ScratchFile {
     }
 
     /// Writes all of `data` into the file at `offset`.
-    pub(crate) fn write_all_at(&self, mut data: &[u8], mut offset: u64) -> io::Result<()> {
+    pub(crate) fn write_all_at(&self, data: &[u8], offset: u64) -> io::Result<()> {
+        #[cfg(test)]
+        faults::check_write(data, |half| self.write_all_unchecked(half, offset))?;
+        self.write_all_unchecked(data, offset)
+    }
+
+    /// What [`ScratchFile::write_all_at`] does, which the tests can make
+    /// fail.
+    fn write_all_unchecked(&self, mut data: &[u8], mut offset: u64) -> io::Result<()> {
         while !data.is_empty() {
             match rustix::io::pwrite(&self.file, data, offset) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
@@ -1302,6 +1317,123 @@ impl ScratchFile {
             }
         }
         Ok(())
+    }
+}
+
+/// Calls of scratch files that a test makes fail, and how many of them
+/// there were, see [`Faults`](faults::Faults).
+#[cfg(test)]
+pub(crate) mod faults {
+    use std::cell::Cell;
+    use std::io;
+
+    use rustix::io::Errno;
+
+    /// A call of a scratch file that a test can make fail.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Call {
+        /// [`ScratchFile::create_in`](super::ScratchFile::create_in), which
+        /// makes a file.
+        Create,
+        /// [`ScratchFile::read_exact_at`](super::ScratchFile::read_exact_at).
+        Read,
+        /// [`ScratchFile::write_all_at`](super::ScratchFile::write_all_at).
+        Write,
+        /// [`ScratchFile::punch_hole`](super::ScratchFile::punch_hole).
+        Punch,
+        /// [`ScratchFile::set_len`](super::ScratchFile::set_len), which
+        /// empties a file as well.
+        Truncate,
+    }
+
+    impl Call {
+        /// Every kind of call, in the order of their counts.
+        pub(crate) const ALL: [Call; 5] = [Call::Create, Call::Read, Call::Write, Call::Punch, Call::Truncate];
+    }
+
+    thread_local! {
+        /// How many calls of each kind the scratch files of this thread made,
+        /// in the order of [`Call::ALL`].
+        static CALLS: Cell<[u64; 5]> = const { Cell::new([0; 5]) };
+        /// The call that fails: its kind, how many calls of that kind it
+        /// makes, and its error.
+        static FAILING: Cell<Option<(Call, u64, Errno)>> = const { Cell::new(None) };
+        /// Whether that call failed.
+        static FAILED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// The failures a test puts into the calls of the scratch files of its
+    /// thread, and how many calls of each kind they made. Nothing fails
+    /// before [`Faults::fail`], and the counts begin with this. Both end
+    /// with it, also where the test panics, so the next test on the thread
+    /// finds nothing of them.
+    #[derive(Debug)]
+    pub(crate) struct Faults(());
+
+    impl Faults {
+        /// Begins counting the calls of the scratch files of this thread.
+        pub(crate) fn new() -> Faults {
+            reset();
+            Faults(())
+        }
+
+        /// Makes the call of the kind `call` fail with `errno` that is the
+        /// `nth` of its kind since this began counting, and no other one.
+        /// A write that fails writes the first half of its bytes first, as
+        /// a write that runs out of room half way does.
+        pub(crate) fn fail(&self, call: Call, nth: u64, errno: Errno) {
+            FAILING.set(Some((call, nth, errno)));
+            FAILED.set(false);
+        }
+
+        /// How many calls of the kind `call` were made since this began
+        /// counting, the one that failed among them.
+        pub(crate) fn calls(&self, call: Call) -> u64 {
+            CALLS.get()[call as usize]
+        }
+
+        /// Whether the call that [`Faults::fail`] asked for failed.
+        pub(crate) fn failed(&self) -> bool {
+            FAILED.get()
+        }
+    }
+
+    impl Drop for Faults {
+        fn drop(&mut self) {
+            reset();
+        }
+    }
+
+    /// Counts from 0 again, with nothing that fails.
+    fn reset() {
+        CALLS.set([0; 5]);
+        FAILING.set(None);
+        FAILED.set(false);
+    }
+
+    /// Counts a call of the kind `call`, and fails it where it is the one
+    /// that fails.
+    pub(super) fn check(call: Call) -> io::Result<()> {
+        let mut calls = CALLS.get();
+        calls[call as usize] += 1;
+        CALLS.set(calls);
+        match FAILING.get() {
+            Some((failing, nth, errno)) if failing == call && nth == calls[call as usize] => {
+                FAILED.set(true);
+                Err(io::Error::from_raw_os_error(errno.raw_os_error()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Counts a write of `data`, and fails it where it is the one that
+    /// fails, once `write` wrote the first half of `data`.
+    pub(super) fn check_write(data: &[u8], write: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<()> {
+        let Err(e) = check(Call::Write) else {
+            return Ok(());
+        };
+        write(&data[..data.len() / 2])?;
+        Err(e)
     }
 }
 
@@ -2031,7 +2163,7 @@ impl From<Errno> for Failure {
 mod tests {
     use super::*;
     use crate::testing::{OpenFile, TempDir, ST_BLOCKS_UNIT};
-    use rustix::fs::{inotify, MemfdFlags, SealFlags, CWD};
+    use rustix::fs::{inotify, CWD};
     use rustix::io::FdFlags;
     use std::fmt;
     use std::fs::{self, OpenOptions};
@@ -3802,9 +3934,9 @@ mod tests {
     /// A scratch file is one of the files of its builder from when it is
     /// made: one made with O_TMPFILE where there is one, and one that lost
     /// its name right away. It is there by the inode and the status a walk
-    /// finds for it, and no other file is. One that is given back is
-    /// emptied, and one that is dropped keeps what it has. Both stay open
-    /// and among the files until those are dropped, which closes them.
+    /// finds for it, and no other file is. One that is dropped keeps what it
+    /// has, and stays open and among the files until those are dropped,
+    /// which closes it.
     #[test]
     fn scratch_files_are_own_files() {
         let tmp = TempDir::new("sys-scratch-own");
@@ -3840,33 +3972,22 @@ mod tests {
         first.write_all_at(DATA, 0).unwrap();
         second.write_all_at(MORE, 0).unwrap();
         assert_eq!(sizes(&open(&[one, other])), [DATA.len() as u64, MORE.len() as u64]);
-        own.take_back(first);
+        // A file that is dropped keeps what it has, and stays open.
+        drop((first, second));
         let files = open(&[one, other]);
-        assert_eq!(sizes(&files), [0, MORE.len() as u64]);
-        assert!(files.iter().all(|file| own.contains(&file.status).unwrap()));
-        own.take_back(second);
-        let files = open(&[one, other]);
-        assert_eq!(sizes(&files), [0, 0]);
-        assert!(files.iter().all(|file| own.contains(&file.status).unwrap()));
-        // A file that is dropped and not given back keeps what it has.
-        let kept = ScratchFile::create_in(directory.as_fd(), &mut own).unwrap();
-        kept.write_all_at(MORE, 0).unwrap();
-        let unused = found(&kept.file).identity.inode_id();
-        drop(kept);
-        let files = open(&[one, other, unused]);
-        assert_eq!(sizes(&files), [0, 0, MORE.len() as u64]);
+        assert_eq!(sizes(&files), [DATA.len() as u64, MORE.len() as u64]);
         assert!(files.iter().all(|file| own.contains(&file.status).unwrap()));
         // A file that is still used outlives the files of its builder.
         let last = ScratchFile::create_in(directory.as_fd(), &mut own).unwrap();
         last.write_all_at(DATA, 0).unwrap();
         let inode = found(&last.file).identity.inode_id();
         drop(own);
-        assert_eq!(sizes(&open(&[one, other, unused, inode])), [DATA.len() as u64]);
+        assert_eq!(sizes(&open(&[one, other, inode])), [DATA.len() as u64]);
         let mut read = [0; DATA.len()];
         last.read_exact_at(&mut read, 0).unwrap();
         assert_eq!(read, DATA);
         drop(last);
-        assert!(open(&[one, other, unused, inode]).is_empty());
+        assert!(open(&[one, other, inode]).is_empty());
     }
 
     /// A file is one of the files of a builder by its inode and by its
@@ -3940,68 +4061,6 @@ mod tests {
         assert!(OpenFile::made_in(dir).is_empty());
     }
 
-    /// A scratch file that was given back is handed out again, once: it is
-    /// empty, and it is the file it was, one of the files of its builder
-    /// with the inode it had. The files of another builder hand out none of
-    /// them. A file that could not be emptied when it was given back keeps
-    /// what it has, stays one of the files, and is not handed out again.
-    #[test]
-    fn scratch_files_given_back_are_handed_out_again() {
-        let tmp = TempDir::new("sys-scratch-again");
-        let directory = ScratchFile::open_directory(&tmp.0).unwrap();
-        let mut own = OwnFiles::default();
-        let inode_of = |file: &ScratchFile| InodeId::of(file.file.as_fd()).unwrap();
-        let len_of = |file: &ScratchFile| file.file.metadata().unwrap().len();
-        /// More files than the test makes. A file that is handed out is
-        /// not handed out again, and one that was would be without end.
-        const MOST: usize = 8;
-        // Every file there is to hand out, which stays handed out.
-        let handed_out =
-            |own: &mut OwnFiles| -> Vec<ScratchFile> { std::iter::from_fn(|| own.hand_out()).take(MOST).collect() };
-        assert!(handed_out(&mut own).is_empty());
-        let first = ScratchFile::create_in(directory.as_fd(), &mut own).unwrap();
-        let second = ScratchFile::create_in(directory.as_fd(), &mut own).unwrap();
-        let (one, other) = (inode_of(&first), inode_of(&second));
-        const DATA: &[u8] = b"data";
-        first.write_all_at(DATA, 0).unwrap();
-        second.write_all_at(DATA, 0).unwrap();
-        assert!(handed_out(&mut own).is_empty());
-        own.take_back(first);
-        let mut others = OwnFiles::default();
-        assert!(handed_out(&mut others).is_empty());
-        let again = handed_out(&mut own);
-        assert_eq!(again.len(), 1);
-        assert_eq!((inode_of(&again[0]), len_of(&again[0])), (one, 0));
-        assert!(own.contains(&Status::of(again[0].file.as_fd()).unwrap()).unwrap());
-        // It is used like a new one, and handed out again once it is
-        // given back again.
-        again[0].write_all_at(DATA, 0).unwrap();
-        let mut read = [0; DATA.len()];
-        again[0].read_exact_at(&mut read, 0).unwrap();
-        assert_eq!(read, DATA);
-        again.into_iter().chain([second]).for_each(|file| own.take_back(file));
-        let both = handed_out(&mut own);
-        assert_eq!(both.len(), 2);
-        assert!(both.iter().all(|file| len_of(file) == 0));
-        let handed: Vec<InodeId> = both.iter().map(inode_of).collect();
-        assert!(handed.contains(&one) && handed.contains(&other));
-        // A file in memory that is sealed can't be made shorter.
-        let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
-        let Ok(sealed) = rustix::fs::memfd_create("uapi16-sealed", flags) else {
-            eprintln!("skipping the file that can't be emptied: there is no memfd_create()");
-            return;
-        };
-        let kept = ScratchFile::new(sealed, &mut own).unwrap();
-        kept.write_all_at(DATA, 0).unwrap();
-        rustix::fs::fcntl_add_seals(&kept.file, SealFlags::SHRINK).unwrap();
-        assert_eq!(kept.set_len(0).unwrap_err().raw_os_error(), Some(libc::EPERM));
-        let file = Arc::clone(&kept.file);
-        own.take_back(kept);
-        assert!(handed_out(&mut own).is_empty());
-        assert_eq!(file.metadata().unwrap().len(), DATA.len() as u64);
-        assert!(own.contains(&Status::of(file.as_fd()).unwrap()).unwrap());
-    }
-
     /// A file system that has no O_TMPFILE gets a file that loses its name
     /// right away. The message queue file system is one, and lets anybody
     /// make a file in it.
@@ -4036,6 +4095,51 @@ mod tests {
             .filter(|name| name.as_encoded_bytes().starts_with(prefix))
             .count();
         assert_eq!(left, 0, "{} entries before", before);
+    }
+
+    /// The variables that name the root directory of a btrfs and of an
+    /// ext4 file system for [`scratch_files_without_copy_on_write`], as for
+    /// the test of the identities of file systems in manifest.rs, each with
+    /// whether its files can do without copy on write.
+    const COPY_ON_WRITE_DIRS: [(&str, bool); 2] = [("UAPI16_TEST_BTRFS_DIR", true), ("UAPI16_TEST_EXT4_DIR", false)];
+
+    /// A scratch file is made without copy on write where the file system
+    /// has such files, as btrfs has, also where its directory doesn't give
+    /// that to the files made in it. That holds for one made with O_TMPFILE
+    /// and for one that lost its name right away. ext4 has no such files and
+    /// refuses the flag, and the file is made all the same. Making either
+    /// file system takes privileges, so the test skips those whose variable
+    /// is not set.
+    #[test]
+    fn scratch_files_without_copy_on_write() {
+        for (variable, without) in COPY_ON_WRITE_DIRS {
+            let Some(root) = std::env::var_os(variable) else {
+                eprintln!("skipping: {} names no directory", variable);
+                continue;
+            };
+            // A directory of its own, out of the way of the other tests of
+            // the file system.
+            let dir = Path::new(&root).join(format!("uapi16-sys-nocow-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir(&dir).unwrap();
+            let given = rustix::fs::ioctl_getflags(File::open(&dir).unwrap()).unwrap();
+            assert!(!given.contains(IFlags::NOCOW), "{}", variable);
+            let directory = ScratchFile::open_directory(&dir).unwrap();
+            let mut own = OwnFiles::default();
+            let made = [
+                ScratchFile::create_unnamed(directory.as_fd(), &mut own).unwrap(),
+                ScratchFile::create_and_unlink(directory.as_fd(), &mut own).unwrap(),
+            ];
+            for file in &made {
+                let flags = rustix::fs::ioctl_getflags(&*file.file).unwrap();
+                assert_eq!(flags.contains(IFlags::NOCOW), without, "{}", variable);
+                assert_eq!(file.file.metadata().unwrap().len(), 0, "{}", variable);
+            }
+            drop(made);
+            drop(own);
+            assert!(names_in(&dir).is_empty(), "{}", variable);
+            fs::remove_dir(&dir).unwrap();
+        }
     }
 
     /// A scratch file is read and written at any offset. What was never
@@ -4159,6 +4263,98 @@ mod tests {
         file.read_exact_at(&mut read, 0).unwrap();
         assert!(read == data);
         assert_eq!(room_of(&file), before);
+    }
+
+    /// A test can make any one call of the scratch files of its thread fail
+    /// with the error it picks, and count the calls of each kind: here the
+    /// second of three of each kind, with each of the errors the tests of
+    /// the builder use. Only that call fails. A write that fails wrote the
+    /// first half of its bytes, a read that fails read nothing, and a file
+    /// that fails to be made is no file of the manifest's own. Nothing of
+    /// it is left once the test is done with it, and the calls of another
+    /// thread neither count nor fail.
+    #[test]
+    fn failed_calls_of_scratch_files() {
+        use super::faults::{Call, Faults};
+        let tmp = TempDir::new("sys-scratch-faults");
+        let directory = ScratchFile::open_directory(&tmp.0).unwrap();
+        let mut own = OwnFiles::default();
+        let file = ScratchFile::create_in(directory.as_fd(), &mut own).unwrap();
+        file.set_len(4096).unwrap();
+        let punches = file.punch_hole(0, 4096).is_ok();
+        if !punches {
+            eprintln!("skipping the punches that go through: the temporary directory cannot punch holes");
+        }
+        let errnos = [Errno::IO, Errno::NOSPC, Errno::FBIG];
+        for call in Call::ALL {
+            for errno in errnos {
+                let faults = Faults::new();
+                faults.fail(call, 2, errno);
+                for nth in 1..=3 {
+                    let data = [b'0' + nth as u8; 8];
+                    let mut read = [0xff; 8];
+                    let done = match call {
+                        Call::Create => ScratchFile::create_in(directory.as_fd(), &mut own).map(drop),
+                        Call::Read => file.read_exact_at(&mut read, 0),
+                        Call::Write => file.write_all_at(&data, 0),
+                        Call::Punch => file.punch_hole(0, 4096),
+                        Call::Truncate => file.set_len(4096),
+                    };
+                    match done {
+                        Err(e) if nth == 2 => {
+                            assert_eq!(e.raw_os_error(), Some(errno.raw_os_error()), "{:?}", call);
+                            assert!(faults.failed());
+                            if call == Call::Read {
+                                assert_eq!(read, [0xff; 8]);
+                            }
+                        }
+                        Err(e) if call == Call::Punch && !punches => {
+                            assert_eq!(e.raw_os_error(), Some(libc::EOPNOTSUPP));
+                        }
+                        done => {
+                            assert!(done.is_ok() && nth != 2, "{:?} {} {:?}", call, nth, done);
+                            assert_eq!(faults.failed(), nth > 2);
+                        }
+                    }
+                    if call == Call::Write {
+                        let mut written = [0; 8];
+                        file.read_exact_at(&mut written, 0).unwrap();
+                        let expected = match nth {
+                            2 => *b"22221111",
+                            _ => data,
+                        };
+                        assert_eq!(written, expected);
+                    }
+                }
+                for other in Call::ALL {
+                    let reads = u64::from(call == Call::Write) * 3;
+                    let expected = if other == call {
+                        3
+                    } else if other == Call::Read {
+                        reads
+                    } else {
+                        0
+                    };
+                    assert_eq!(faults.calls(other), expected, "{:?} {:?}", call, other);
+                }
+            }
+        }
+        // Three files were made for each error, two of which are the
+        // manifest's own, and the one that failed is none.
+        let made = OpenFile::made_in(&tmp.0);
+        assert!(made.iter().all(|file| own.contains(&file.status).unwrap()));
+        let errors = errnos.len();
+        assert_eq!(made.len(), 1 + 2 * errors, "{:?}", made);
+        // Nothing fails and nothing counts once a test is done with it, and
+        // the calls of another thread are none of its business.
+        let faults = Faults::new();
+        faults.fail(Call::Write, 1, Errno::IO);
+        thread::scope(|scope| {
+            scope.spawn(|| file.write_all_at(b"x", 0).unwrap());
+        });
+        assert_eq!((faults.calls(Call::Write), faults.failed()), (0, false));
+        drop(faults);
+        file.write_all_at(b"x", 0).unwrap();
     }
 
     /// The data of a file of procfs goes on after its size, which is 0,

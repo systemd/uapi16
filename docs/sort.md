@@ -5,9 +5,9 @@ builder takes them in any order: a walk reads a directory in the order
 the file system has it, and a tool that builds an image adds the file
 objects of its files as it writes them. So the builder sorts them, in
 src/uapi16/sort.rs. Memory doesn't grow with the number of files: the
-records take 32 MiB, and what does not fit goes to a scratch file, see
-[scratch-files.md](scratch-files.md). A manifest whose records fit into
-memory is sorted there, and no disk is touched for it.
+records take 32 MiB, and what does not fit goes to blocks of a scratch
+file, see [scratch-files.md](scratch-files.md). A manifest whose records
+fit into memory is sorted there, and no disk is touched for it.
 
 Each picture below plays a part of the sort on an example small enough
 to watch. [images/generate.py](images/generate.py) makes them from a
@@ -29,7 +29,7 @@ by their bytes in the order of the names.
 
 ## Runs
 
-![Records gather in memory and are written to the scratch file as sorted runs](images/sort-runs.svg)
+![Records gather in memory and are written to blocks of the scratch file as sorted runs](images/sort-runs.svg)
 
 A record is a file object in a compact form, behind a header with the
 length of its key and of its body. The records gather in memory one
@@ -38,9 +38,10 @@ records and that list take 32 MiB, the list is sorted by the keys of the
 records, and where keys are equal by where the records start, which
 keeps records with the same key in the order they came. The records
 themselves stay where they are. Then they are written in the order of
-the list to the end of the scratch file, as a run, and memory is cleared
-for the next ones. All runs are in one scratch file, one behind the
-other.
+the list to blocks of the scratch file, as a run, and memory is cleared
+for the next ones. A run takes whole blocks of 1 MiB and fills its last
+one only as far as it goes, which is little next to the 32 MiB of a
+run. All runs are in the one scratch file.
 
 Once no more records come, what is still in memory is sorted there, and
 stays there.
@@ -56,22 +57,22 @@ held against the next one left in memory. Where keys are equal, the
 earlier run goes first, and memory last, as the records came in that
 order.
 
-What the merge read of a run is not read again, so its room is given
-back to the file system while the merge goes on. Once a run was read 1
-MiB further, the whole blocks up to there become a hole in the scratch
-file. While the manifest is written, the scratch file gives its room
-back.
+What the merge read of a run is not read again. Once it has read past a
+block of a run, it gives the block back, and the scratch space punches
+it, which gives its room back to the file system where the file system
+can do that. While the manifest is written, the scratch file gives its
+room back, and once every block is back, the file is emptied.
 
 ## Passes
 
-![A pass merges runs 1 to 3 and 4 to 7 first, and the last merge takes the four runs left](images/sort-passes.svg)
+![A pass merges runs 1 to 3 and 4 to 7 into blocks the merges gave back, and the last merge takes the four runs left](images/sort-passes.svg)
 
 A merge takes 512 runs at once: as many buffers of 64 KiB as fit into
 the 32 MiB that the records took. That is about 16 GiB of records. Where
 the sort wrote more runs than that, a pass merges some of them first.
-A merge of a pass writes a longer run to the end of the scratch file,
-and that run stands where the runs it was made of stood, so the runs
-stay in the order of their records.
+A merge of a pass writes a longer run, and that run stands where the
+runs it was made of stood, so the runs stay in the order of their
+records.
 
 A pass merges just enough runs for every merge after it to be a full
 one. A merge of n runs leaves n - 1 runs fewer. The pass leaves the
@@ -93,17 +94,16 @@ So up to about 16 GiB of records need no pass, and up to about 8 TiB
 one. A record is written once and read once, and once more for each
 pass it is in.
 
-A pass writes a run while it reads the runs it merges, and gives their
-room back as it reads them, so the scratch file takes about the room of
-the records also during the passes. A file system can take more room
-than that for a file that grows at its end, for what it expects to be
-written there: xfs takes up to 8 GiB past the end. Once the passes are
-over nothing more is written, so a hole past the end of the file gives
-that room back before the last merge.
-
-A file system that cannot punch holes, as FAT, keeps the room of the
-scratch file until it is closed, and what every pass writes comes on top
-of it.
+A merge of a pass gives back the blocks of the runs it reads as it
+goes, and the run it writes takes blocks that were given back before the
+file grows. So the scratch file takes about the room of the records also
+during the passes, also on a file system that can't punch holes, as FAT,
+where a block that was given back keeps its room until it is handed out
+again. A file system can take more room than the data of a file that
+grows at its end, for what it expects to be written there: xfs takes up
+to 8 GiB past the end. Once the passes are over nothing more is written,
+so a hole past the end of the file gives that room back before the last
+merge.
 
 ## In steps
 

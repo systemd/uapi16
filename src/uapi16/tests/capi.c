@@ -4737,9 +4737,8 @@ static void test_fork(void) {
 #define SCRATCH_INODES 5000
 
 /* How many files a writer has something in once it has that many file
- * objects: one with file objects, and two with hard links, their table and
- * their names. */
-#define SCRATCH_FILES_MIN 3
+ * objects: the one it keeps both its file objects and its hard links in. */
+#define SCRATCH_FILES 1
 
 /* How many descriptors test_scratch_files() and test_failed_walks() look
  * through for the files a writer keeps on disk: more than the process has
@@ -4780,8 +4779,8 @@ static bool no_room(int r) {
 }
 
 /* Adds the files of test_scratch_files() to `w`, the last one first. Then
- * the writer keeps file objects and hard links on disk, in files that were
- * not among `before`, which this checks. Notes those files in `scratch`. */
+ * the writer keeps file objects and hard links on disk, in a file that was
+ * not among `before`, which this checks. Notes that file in `scratch`. */
 static bool add_scratch_files(uapi16_manifest_writer *w, const bool before[static SCRATCH_DESCRIPTORS],
                               bool scratch[static SCRATCH_DESCRIPTORS]) {
         char name[NAME_OF_OBJECT_MAX + 1];
@@ -4806,7 +4805,7 @@ static bool add_scratch_files(uapi16_manifest_writer *w, const bool before[stati
                 scratch[fd] = scratch[fd] && !before[fd];
                 count += scratch[fd];
         }
-        check(count >= SCRATCH_FILES_MIN);
+        check_eq(count, SCRATCH_FILES);
         return true;
 }
 
@@ -4837,12 +4836,12 @@ static void check_scratch_files(int fd) {
         uapi16_reader_free(reader);
 }
 
-/* A writer of a large manifest keeps file objects and hard links in files
+/* A writer of a large manifest keeps file objects and hard links in a file
  * of its own, which the child of a fork() has open as well. A child that
- * frees the writer leaves them as they are: the parent finishes and has
- * the whole manifest, in a new file and in a file of its own. A writer
- * whose files were emptied fails, with EIO for an error that no system
- * call gave an errno. */
+ * frees the writer leaves it as it is: the parent finishes and has the
+ * whole manifest, in a new file and in a file of its own. A writer whose
+ * file was emptied fails, with EIO for an error that no system call gave
+ * an errno. */
 static void test_scratch_files(void) {
         _cleanup_(closep) int out = make_dir(tmp_fd, "scratch-out");
         _cleanup_(closep) int fd = openat(out, "opened", O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
@@ -4901,9 +4900,9 @@ static void test_scratch_files(void) {
         }
         check_eq(unlinkat(out, "created", 0), 0);
 
-        /* The files of a writer are emptied behind its back, as a child did
-         * that did not leave them alone. The writer finds that when it
-         * reads them, and fails. */
+        /* The file of a writer is emptied behind its back, as a child did
+         * that did not leave it alone. The writer finds that when it reads
+         * it, and fails. */
         empty(fd);
         unnamed_files(before);
         check_eq(uapi16_manifest_writer_open(o, fd, &emptied, &e), 0);

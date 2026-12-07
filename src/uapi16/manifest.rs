@@ -180,8 +180,11 @@ impl ManifestOptions {
     /// On FAT the new file gets the mode the mount gives every file, and
     /// it can't be larger than 4 GiB, so a manifest there holds about 2e7
     /// file objects at most: [`ManifestWriter::finish`] fails with EFBIG
-    /// for more. A tree with more than about 9e6 files that have several
-    /// names fails with EFBIG already while it is added.
+    /// for more. What the manifest keeps on disk while it is built is in one
+    /// file next to it, which holds about 3e7 file objects there, and fewer
+    /// where files have several names, which take room of their own: about
+    /// 5e6 files with two names each fill it. An add that finds no room in
+    /// it fails with EFBIG.
     ///
     /// A manifest of a large tree takes room on disk while it is built, in
     /// the directory the file is in. On a file system without O_TMPFILE,
@@ -200,13 +203,13 @@ impl ManifestOptions {
     /// the newline at its end.
     ///
     /// A manifest of a large tree takes room on disk while it is built, in
-    /// the directory `TMPDIR` names, or in /var/tmp where it names none.
-    /// Where it is on FAT, which can't hold a file of more than 4 GiB, a
-    /// manifest of more than about 3e7 file objects fails with EFBIG, and
-    /// a tree with more than about 9e6 files that have several names fails
-    /// with EFBIG already while it is added. A `TMPDIR` that is set is used
-    /// as it is. It has to be a directory the caller trusts, since whoever
-    /// controls it can change the manifest.
+    /// one file in the directory `TMPDIR` names, or in /var/tmp where it
+    /// names none. Where that is on FAT, which can't hold a file of more than
+    /// 4 GiB, the file holds about 3e7 file objects, and fewer where files
+    /// have several names, which take room of their own: about 5e6 files with
+    /// two names each fill it. An add that finds no room fails with EFBIG. A
+    /// `TMPDIR` that is set is used as it is. It has to be a directory the
+    /// caller trusts, since whoever controls it can change the manifest.
     pub fn open<W: Write>(&self, out: W) -> Result<ManifestWriter<W>, Error> {
         self.check()?;
         let walker = self.walker(Scratch::temporary());
@@ -604,8 +607,8 @@ impl<W: Write> ManifestWriter<W> {
     /// its writer.
     ///
     /// A walk that fails ends the writer, the one add that does not leave
-    /// it as it was: a walk can't be undone. It gives back the scratch
-    /// files of what it kept of the tree, which empties them, and gives up
+    /// it as it was: a walk can't be undone. It gives back what it kept of
+    /// the tree in its scratch file, which empties the file, and gives up
     /// the file of [`ManifestOptions::create_at`], at once, so that nothing
     /// of a manifest of half a tree is written or signed. Its error hands
     /// back no writer.
@@ -732,9 +735,9 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// What fails here is what [`ManifestWriter::finish`] fails with but for
     /// the name of a new file, and a tee that fails, with an error of the
     /// kind [`ErrorKind::Callback`]. Either ends the writer, and gives up
-    /// the file of [`ManifestOptions::create_at`]. The writer gives its
-    /// scratch files back here, and keeps no more than it needs for the
-    /// records behind the signed part.
+    /// the file of [`ManifestOptions::create_at`]. The writer empties its
+    /// scratch file here, and keeps no more than it needs for the records
+    /// behind the signed part.
     ///
     /// The signed part is in the file of [`ManifestOptions::create_at`]
     /// now, which still has no name until [`SignedManifestWriter::finish`]:
@@ -769,14 +772,14 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
             ..
         } = self;
         // No add comes any more. The walker goes here, and nothing is
-        // closed with it: the scratch files the adds were done with stay
-        // open until the signed part is written.
+        // closed with it: the scratch file stays open until the signed part
+        // is written.
         let (mut writing, omitted) = walker.finish();
         let written = Self::write_signed_part(&mut writing, &mut out, &new_file, tee);
         let encoder = writing.take_encoder();
-        // The signed part is written, or it failed. Either way the scratch
-        // files go back before they are closed, which empties them: a file
-        // system can keep an unlinked file in its directory until it is
+        // The signed part is written, or it failed. Either way the blocks of
+        // the scratch file go back before it is closed, which empties it: a
+        // file system can keep an unlinked file in its directory until it is
         // released, with what it holds.
         writing.give_back();
         let totals = match written {
@@ -828,8 +831,8 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
         }
     }
 
-    /// Ends a writer that failed for good: gives its scratch files back,
-    /// which empties them, and gives up the file of
+    /// Ends a writer that failed for good: gives back what it has in its
+    /// scratch file, which empties it, and gives up the file of
     /// [`ManifestOptions::create_at`], so that nothing is left of a
     /// manifest that is never written.
     fn give_up(self) {
@@ -845,9 +848,8 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// that made the writer, which has the writer still. Where the file of
     /// [`ManifestOptions::create_at`] has a name until it is complete, the
     /// name is left alone: that process removes it or gives the file its
-    /// own. The files the writer keeps on disk are closed and not emptied,
-    /// as with every writer that is dropped, so that process reads them
-    /// still.
+    /// own. The file the writer keeps on disk is closed and not emptied, as
+    /// with every writer that is dropped, so that process reads it still.
     #[cfg(feature = "capi")]
     pub(crate) fn abandon(mut self) {
         if let Some(new_file) = self.new_file.take() {
@@ -1418,7 +1420,7 @@ mod tests {
         assert!(names_in(&dir.join("sub/deeper")).is_empty());
     }
 
-    /// The scratch files of a manifest that is created as a file are made
+    /// The scratch file of a manifest that is created as a file is made
     /// through the descriptor the new file has of its directory: the two
     /// share it, and no second one is taken.
     #[test]
@@ -2965,9 +2967,9 @@ mod tests {
 
     /// On FAT, which has no O_TMPFILE, a new manifest file has a name of
     /// its own until it is complete and gets its own with RENAME_NOREPLACE,
-    /// and the scratch files get names that they lose right away. File
+    /// and the scratch file gets a name that it loses right away. File
     /// objects that take more room than the sort keeps in memory make it
-    /// write runs to them. The manifest is the one written to a stream, and
+    /// write runs to it. The manifest is the one written to a stream, and
     /// nothing else is left behind. FAT has a volume serial number and no
     /// UUID, which the walk of a tree there leaves out and counts.
     #[test]
@@ -3150,8 +3152,8 @@ mod tests {
     }
 
     /// The files this process has open that were made in the directory
-    /// `dir`, but for the files `others`: the scratch files of a writer
-    /// that makes them there, where `others` is its new file.
+    /// `dir`, but for the files `others`: the scratch file of a writer that
+    /// makes it there, where `others` is its new file.
     fn open_but(dir: &Path, others: &[OpenFile]) -> Vec<OpenFile> {
         let mut files = OpenFile::made_in(dir);
         files.retain(|file| others.iter().all(|other| other.inode != file.inode));
@@ -3159,23 +3161,21 @@ mod tests {
     }
 
     /// A writer has every scratch file it made open for as long as it is
-    /// there, also the ones it is done with. The table of the hard links
-    /// gives back the file of its old pages once it has doubled on disk.
-    /// That file is empty and open from then on, and the next doubling goes
-    /// into it. So the table has three scratch files however often it
-    /// doubles. A writer that is dropped closes all of them, and so does
-    /// finish().
+    /// there. The table of the hard links keeps its pages and its names in
+    /// blocks of the one scratch file of the writer, which grows as the
+    /// table does. So the writer has one scratch file however large the
+    /// table gets. A writer that is dropped closes it, and so does finish().
     #[test]
     fn keeps_its_scratch_files_open() {
         /// Far more hard links than move the table of the hard links to
-        /// disk and double it there.
+        /// disk and make it grow there.
         const MOST: u64 = 500_000;
-        /// How many hard links are added before the scratch files are
-        /// looked at again.
+        /// How many hard links are added before the scratch file is looked
+        /// at again.
         const BATCH: u64 = 1000;
-        /// The scratch files of a table on disk: its pages, its names, and
-        /// the pages it had, which is the file it doubles into next.
-        const FILES: usize = 3;
+        /// The scratch files of a writer whose table is on disk: the one
+        /// that has its pages and its names.
+        const FILES: usize = 1;
         let tmp = TempDir::new("manifest-kept");
         let dir = &tmp.0;
         for finish in [false, true] {
@@ -3187,20 +3187,19 @@ mod tests {
             let new_file = OpenFile::made_in(dir);
             let scratch_files = || open_but(dir, &new_file);
             assert!(scratch_files().is_empty());
-            // Until the table is on disk and has doubled there twice: the
-            // file that is empty is another one after each doubling.
+            // Until the scratch file holds four times what it held when it
+            // first held something, and is the same file all along.
             let mut token = 0;
-            let mut emptied: Vec<InodeId> = Vec::new();
+            let mut first: Option<(InodeId, u64)> = None;
             let files = loop {
                 let files = scratch_files();
                 assert!(files.len() <= FILES, "{:?}", files);
-                let empty: Vec<_> = files.iter().filter(|file| file.size == 0).collect();
-                assert!(empty.len() <= 1, "{:?}", files);
-                if let Some(empty) = empty.first().filter(|empty| emptied.last() != Some(&empty.inode)) {
-                    emptied.push(empty.inode);
-                }
-                if emptied.len() == 2 {
-                    break files;
+                if let Some(largest) = files.iter().max_by_key(|file| file.size).filter(|file| file.size > 0) {
+                    let (inode, held) = *first.get_or_insert((largest.inode, largest.size));
+                    assert_eq!(largest.inode, inode, "{:?}", files);
+                    if largest.size >= 4 * held {
+                        break files;
+                    }
                 }
                 assert!(token < MOST, "{:?}", files);
                 for _ in 0..BATCH {
@@ -3210,9 +3209,7 @@ mod tests {
                     }
                 }
             };
-            // The pages and the names of the table, and the file of the
-            // pages it had before, which the second doubling made no new
-            // file for.
+            // The scratch file, and no other one.
             assert_eq!(files.len(), FILES, "{:?}", files);
             if finish {
                 writer.finish().unwrap();
@@ -3259,28 +3256,28 @@ mod tests {
         }
     }
 
-    /// finish() gives the scratch files of its writer back before it closes
-    /// them, which empties them, also where it fails, and so do an
-    /// add_tree() whose walk fails, and finish_signed_part(), before the
-    /// signature objects come, and where its tee fails. A finish() that
-    /// fails before the new file has its name empties it as well, and so do
-    /// a walk and a tee that fail. A writer that is dropped closes its files
-    /// as they are. A writer of open(), which has no new file, gives its
-    /// scratch files back as one of create_at() does. It keeps them in the
-    /// temporary directory, where other tests have theirs. So the test binary
-    /// runs this test again in a process of its own, whose temporary directory
-    /// is the directory of the test. The test has a handle of its own of each
-    /// of the files, which keeps the file, and so sees what they are left
-    /// with. A walk that fills them itself does that within add_tree(), so
-    /// another thread takes the handles of its files while it walks a tree,
-    /// and fails the walk then.
+    /// finish() gives the scratch file of its writer back before it closes
+    /// it, which empties it, also where it fails, and so do an add_tree()
+    /// whose walk fails, and finish_signed_part(), before the signature
+    /// objects come, and where its tee fails. A finish() that fails before
+    /// the new file has its name empties it as well, and so do a walk and a
+    /// tee that fail. A writer that is dropped closes its file as it is. A
+    /// writer of open(), which has no new file, gives its scratch file back
+    /// as one of create_at() does. It keeps it in the temporary directory,
+    /// where other tests have theirs. So the test binary runs this test again
+    /// in a process of its own, whose temporary directory is the directory of
+    /// the test. The test has a handle of its own of the file, which keeps
+    /// the file, and so sees what it is left with. A walk that fills it itself
+    /// does that within add_tree(), so another thread takes the handle of its
+    /// file while it walks a tree, and fails the walk then.
     #[test]
     fn gives_its_scratch_files_back() {
         /// More hard links than take the table of the hard links to disk.
         const LINKS: u64 = 20_000;
-        /// The scratch files of the table that hold something then: its
-        /// pages and its names.
-        const FILES: usize = 2;
+        /// The scratch files that hold something then: the one file, with
+        /// the pages and the names of the table, and the runs of the sort
+        /// where there are any.
+        const FILES: usize = 1;
         /// The variable that names the temporary directory.
         const TMPDIR: &str = "TMPDIR";
         /// The size of a sparse file that takes a walk seconds to hash, and
@@ -3341,8 +3338,8 @@ mod tests {
             for object in (1..=LINKS).flat_map(linked) {
                 writer.add_object(&object).unwrap();
             }
-            // One of them has the scratch file of the sort as well. That
-            // takes file objects of more than 32 MiB, and a while.
+            // One of them has runs of the sort in the scratch file as well.
+            // That takes file objects of more than 32 MiB, and a while.
             let runs = created && end == End::WalkFailed;
             if runs {
                 for object in &large_objects() {
@@ -3354,7 +3351,7 @@ mod tests {
             let sizes = || -> Vec<u64> { held.iter().map(size).collect() };
             let before = sizes();
             let with_data = before.iter().filter(|&&size| size > 0).count();
-            assert_eq!(with_data, FILES + usize::from(runs), "{:?}", before);
+            assert_eq!(with_data, FILES, "{:?}", before);
             match end {
                 End::Finished => drop(writer.finish().unwrap()),
                 End::StepFailed => {
@@ -3421,12 +3418,12 @@ mod tests {
             }
             let _ = fs::remove_file(dir.join("m"));
         }
-        // A walk that fills the scratch files itself does that within
+        // A walk that fills the scratch file itself does that within
         // add_tree(), so another thread takes the handles while it walks a
         // tree. The tree has two directories. The one readdir() gives first
         // has the files with two names, which take the table to disk, and
         // the other one a sparse file that takes long to hash. So the
-        // scratch files hold something from then on, and the walk can't be
+        // scratch file holds something from then on, and the walk can't be
         // over before the thread looked at the descriptors once. It takes
         // its handles and only then fails the walk: with a file it puts
         // into the tree, for a walk that is still at the files with two
@@ -3474,8 +3471,8 @@ mod tests {
             (walked, looking.join().unwrap())
         });
         assert_eq!(walked.unwrap_err().error().kind(), ErrorKind::Changed);
-        // The new file and the scratch files, each as the walk left it.
-        let held = held.expect("the scratch files of the walk never held anything");
+        // The new file and the scratch file, each as the walk left it.
+        let held = held.expect("the scratch file of the walk never held anything");
         let left: Vec<u64> = held.iter().map(size).collect();
         assert!(left.len() > FILES && left.iter().all(|&size| size == 0), "{:?}", left);
     }

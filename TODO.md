@@ -31,10 +31,6 @@ yet.
   API in Rust and C: a call that sets up an add or the finish, a step
   with a budget, and an end that says how the add ended. For every step
   to stay short, more has to work in parts first:
-  - The doubling of the table of hard links. The step that begins one
-    writes about 0.9 MiB whatever its budget, every step that copies
-    writes twice its budget, and the step that ends one truncates the
-    old file, in 3 to 45 ms for tables of 128 MiB to 2 GiB.
   - A merge. One step can read up to 32 MiB into the buffers of its
     runs.
   - The stages of a step. One that goes on from one stage to the next
@@ -42,23 +38,6 @@ yet.
   - Very small file objects of a caller. A budget in bytes lets a step
     over them take ten times as long as one over files, and a weight
     per record would even that out.
-
-- Read no page of a new table of hard links while it is still a hole.
-  Today the copy of a doubling reads every new page from its file before
-  it writes it, so the copy reads three times what it copies. Knowing
-  which pages are still holes needs no memory that grows with the table:
-  the copy touches the pages of each half of the new table in order,
-  except for groups that wrapped around the end of the old table.
-
-- Keep the table of hard links on disk in one file. Today a table on
-  disk doubles into a second file, and the two take turns, so the table
-  holds one more descriptor and is copied at every doubling. Two designs
-  could manage with a single pages file:
-  - The new table appended past the old one, with the old part punched
-    out afterwards. FAT can't punch holes, so there the space would
-    double.
-  - Linear hashing, which splits one page at a time in place, so there's
-    no doubling copy at all. It would mean a different table.
 
 - Check and escape the bytes of a name a word at a time. Today the split
   of a name into its components, the check of the order of names and the

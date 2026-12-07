@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="520" viewBox="0 0 880 520" role="img" aria-labelledby="title desc">
-<title id="title">A table of the hard links on disk doubles into a second scratch file, and the two take turns</title>
-<desc id="desc">The pages of the table are in scratch file A, and memory keeps a few of them. When the table doubles, it is handed scratch file B, places every group again in twice the pages there, and gives A back, emptied but open. The next doubling is handed A again.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="560" viewBox="0 0 880 560" role="img" aria-labelledby="title desc">
+<title id="title">On disk the pages of the table are in blocks of the scratch file, and a split writes its new page first</title>
+<desc id="desc">The pages of the table are in blocks of the one scratch file, between blocks of the sort and of the first names, and memory keeps a few of them. A split works on copies of the pages it changes. It writes the page it adds to the file first, and only then do the copies take the places of the pages, which writes nothing. A page whose place holds another page that changed waits beside the cache until the next split writes it out.</desc>
 <defs><pattern id="hatch" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)"><rect class="holebg" width="6" height="6"/><line class="hatchline" x1="0" y1="0" x2="0" y2="6"/></pattern></defs>
 <style>
 
@@ -55,1027 +55,321 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   .s8 { fill: #eb6263; }
 }
 
-.a { animation-duration: 45.26s; animation-iteration-count: infinite; animation-timing-function: ease-in-out; animation-fill-mode: both; }
+.a { animation-duration: 38.80s; animation-iteration-count: infinite; animation-timing-function: ease-in-out; animation-fill-mode: both; }
 #e0 { animation-name: k0; }
 @keyframes k0 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  1.326% { opacity: 0; }
-  1.989% { opacity: 1; }
-  54.574% { opacity: 1; }
-  55.236% { opacity: 0; }
-  98.674% { opacity: 0; }
+  1.289% { opacity: 1; }
+  98.454% { opacity: 1; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e1 { animation-name: k1; }
 @keyframes k1 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  1.657% { opacity: 0; }
-  2.320% { opacity: 1; }
-  54.684% { opacity: 1; }
-  55.347% { opacity: 0; }
-  98.674% { opacity: 0; }
+  1.289% { opacity: 1; }
+  78.866% { opacity: 1; }
+  79.639% { opacity: 0; }
+  98.454% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e2 { animation-name: k2; }
 @keyframes k2 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  1.989% { opacity: 0; }
-  2.651% { opacity: 1; }
-  54.795% { opacity: 1; }
-  55.457% { opacity: 0; }
-  98.674% { opacity: 0; }
+  1.289% { opacity: 1; }
+  98.454% { opacity: 1; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e3 { animation-name: k3; }
 @keyframes k3 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  2.320% { opacity: 0; }
-  2.983% { opacity: 1; }
-  54.905% { opacity: 1; }
-  55.568% { opacity: 0; }
-  98.674% { opacity: 0; }
+  1.289% { opacity: 1; }
+  98.454% { opacity: 1; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e4 { animation-name: k4; }
 @keyframes k4 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  2.762% { opacity: 0; }
-  3.425% { opacity: 1; }
-  30.490% { transform: translate(0.0px,0.0px); }
-  32.037% { transform: translate(400.0px,138.0px); }
-  76.182% { transform: translate(400.0px,138.0px); }
-  77.287% { transform: translate(400.0px,0.0px); }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(400.0px,0.0px); }
+  1.289% { opacity: 1; }
+  98.454% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e5 { animation-name: k5; }
 @keyframes k5 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  3.535% { opacity: 0; }
-  4.198% { opacity: 1; }
-  31.595% { transform: translate(0.0px,0.0px); }
-  33.142% { transform: translate(276.0px,138.0px); }
-  75.210% { transform: translate(276.0px,138.0px); }
-  76.315% { transform: translate(276.0px,52.0px); }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(276.0px,52.0px); }
+  1.289% { opacity: 0; }
+  1.546% { opacity: 0; }
+  2.320% { opacity: 1; }
+  12.758% { opacity: 1; }
+  13.402% { opacity: 0; }
+  98.454% { opacity: 0; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e6 { animation-name: k6; }
 @keyframes k6 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  3.314% { opacity: 0; }
-  3.977% { opacity: 1; }
-  32.700% { transform: translate(0.0px,0.0px); }
-  34.247% { transform: translate(400.0px,138.0px); }
-  77.154% { transform: translate(400.0px,138.0px); }
-  78.259% { transform: translate(400.0px,0.0px); }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(400.0px,0.0px); }
+  1.289% { opacity: 0; }
+  13.402% { opacity: 0; }
+  14.175% { opacity: 1; }
+  22.036% { opacity: 1; }
+  22.680% { opacity: 0; }
+  98.454% { opacity: 0; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e7 { animation-name: k7; }
 @keyframes k7 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  2.651% { opacity: 0; }
-  3.314% { opacity: 1; }
-  33.805% { transform: translate(0.0px,0.0px); }
-  35.351% { transform: translate(0.0px,138.0px); }
-  74.238% { transform: translate(0.0px,138.0px); }
-  75.342% { transform: translate(0.0px,0.0px); }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.289% { opacity: 0; }
+  13.402% { opacity: 0; }
+  14.175% { opacity: 1; transform: translate(0.0px,0.0px); }
+  16.495% { transform: translate(-109.0px,-223.0px); }
+  98.454% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(-109.0px,-223.0px); }
 }
 #e8 { animation-name: k8; }
 @keyframes k8 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  2.872% { opacity: 0; }
-  3.535% { opacity: 1; }
-  34.909% { transform: translate(0.0px,0.0px); }
-  36.456% { transform: translate(376.0px,138.0px); }
-  78.612% { transform: translate(376.0px,138.0px); }
-  79.717% { transform: translate(376.0px,0.0px); }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(376.0px,0.0px); }
+  1.289% { opacity: 0; }
+  22.680% { opacity: 0; }
+  23.454% { opacity: 1; }
+  33.376% { opacity: 1; }
+  34.021% { opacity: 0; }
+  98.454% { opacity: 0; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e9 { animation-name: k9; }
 @keyframes k9 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  3.093% { opacity: 0; }
-  3.756% { opacity: 1; }
-  36.014% { transform: translate(0.0px,0.0px); }
-  37.561% { transform: translate(-24.0px,138.0px); }
-  74.724% { transform: translate(-24.0px,138.0px); }
-  75.829% { transform: translate(-48.0px,52.0px); }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(-48.0px,52.0px); }
+  1.289% { opacity: 0; }
+  22.680% { opacity: 0; }
+  23.454% { opacity: 1; transform: translate(0.0px,0.0px); }
+  25.515% { transform: translate(-135.0px,-111.0px); }
+  27.320% { opacity: 1; }
+  28.093% { opacity: 0; }
+  98.454% { opacity: 0; }
+  100.000% { opacity: 0; transform: translate(-135.0px,-111.0px); }
 }
 #e10 { animation-name: k10; }
 @keyframes k10 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  2.983% { opacity: 0; }
-  3.646% { opacity: 1; }
-  37.119% { transform: translate(0.0px,0.0px); }
-  38.665% { transform: translate(24.0px,138.0px); }
-  75.696% { transform: translate(24.0px,138.0px); }
-  76.801% { transform: translate(0.0px,0.0px); }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.289% { opacity: 0; }
+  23.711% { opacity: 0; }
+  24.485% { opacity: 1; transform: translate(0.0px,0.0px); }
+  26.546% { transform: translate(-607.0px,-111.0px); }
+  27.320% { opacity: 1; }
+  28.093% { opacity: 0; }
+  98.454% { opacity: 0; }
+  100.000% { opacity: 0; transform: translate(-607.0px,-111.0px); }
 }
 #e11 { animation-name: k11; }
 @keyframes k11 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  3.204% { opacity: 0; }
-  3.867% { opacity: 1; }
-  38.224% { transform: translate(0.0px,0.0px); }
-  39.770% { transform: translate(300.0px,138.0px); }
-  79.099% { transform: translate(300.0px,138.0px); }
-  80.203% { transform: translate(276.0px,52.0px); }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(276.0px,52.0px); }
+  1.289% { opacity: 0; }
+  27.320% { opacity: 0; }
+  28.093% { opacity: 1; }
+  34.021% { transform: translate(0.0px,0.0px); }
+  36.082% { transform: translate(4.0px,-112.0px); }
+  98.454% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(4.0px,-112.0px); }
 }
 #e12 { animation-name: k12; }
 @keyframes k12 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  3.425% { opacity: 0; }
-  4.087% { opacity: 1; }
-  39.328% { transform: translate(0.0px,0.0px); }
-  40.875% { transform: translate(352.0px,138.0px); }
-  79.585% { transform: translate(352.0px,138.0px); }
-  80.689% { transform: translate(352.0px,0.0px); }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(352.0px,0.0px); }
+  1.289% { opacity: 0; }
+  27.320% { opacity: 0; }
+  28.093% { opacity: 1; }
+  34.536% { transform: translate(0.0px,0.0px); }
+  36.598% { transform: translate(4.0px,-112.0px); }
+  98.454% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(4.0px,-112.0px); }
 }
 #e13 { animation-name: k13; }
 @keyframes k13 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  3.535% { opacity: 0; }
-  4.198% { opacity: 1; }
-  98.674% { opacity: 1; }
+  1.289% { opacity: 0; }
+  34.021% { opacity: 0; }
+  34.794% { opacity: 1; }
+  43.170% { opacity: 1; }
+  43.814% { opacity: 0; }
+  98.454% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e14 { animation-name: k14; }
 @keyframes k14 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  1.326% { opacity: 0; }
-  1.989% { opacity: 1; }
-  9.611% { opacity: 1; }
-  10.163% { opacity: 0; }
-  98.674% { opacity: 0; }
+  1.289% { opacity: 0; }
+  35.567% { opacity: 0; }
+  36.340% { opacity: 1; }
+  98.454% { opacity: 1; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e15 { animation-name: k15; }
 @keyframes k15 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  10.163% { opacity: 0; }
-  10.826% { opacity: 1; }
-  21.542% { opacity: 1; }
-  22.095% { opacity: 0; }
-  98.674% { opacity: 0; }
+  1.289% { opacity: 0; }
+  35.567% { opacity: 0; }
+  36.340% { opacity: 1; }
+  98.454% { opacity: 1; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e16 { animation-name: k16; }
 @keyframes k16 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  10.163% { opacity: 0; }
-  10.826% { opacity: 1; transform: translate(0.0px,0.0px); }
-  12.815% { transform: translate(22.0px,-102.0px); }
-  22.095% { opacity: 1; }
-  22.757% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(22.0px,-102.0px); }
+  1.289% { opacity: 0; }
+  43.814% { opacity: 0; }
+  44.588% { opacity: 1; }
+  57.603% { opacity: 1; }
+  58.247% { opacity: 0; }
+  98.454% { opacity: 0; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e17 { animation-name: k17; }
 @keyframes k17 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  14.141% { opacity: 0; }
-  14.803% { opacity: 1; transform: translate(0.0px,0.0px); }
-  16.792% { transform: translate(10.0px,-102.0px); }
-  22.095% { opacity: 1; }
-  22.757% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(10.0px,-102.0px); }
+  1.289% { opacity: 0; }
+  43.814% { opacity: 0; }
+  44.588% { opacity: 1; transform: translate(0.0px,0.0px); }
+  46.649% { transform: translate(-199.0px,-111.0px); }
+  48.454% { opacity: 1; }
+  49.227% { opacity: 0; }
+  98.454% { opacity: 0; }
+  100.000% { opacity: 0; transform: translate(-199.0px,-111.0px); }
 }
 #e18 { animation-name: k18; }
 @keyframes k18 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  22.095% { opacity: 0; }
-  22.757% { opacity: 1; }
-  29.938% { opacity: 1; }
-  30.490% { opacity: 0; }
-  98.674% { opacity: 0; }
+  1.289% { opacity: 0; }
+  45.361% { opacity: 0; }
+  46.134% { opacity: 1; }
+  48.454% { opacity: 1; }
+  49.227% { opacity: 0; }
+  98.454% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e19 { animation-name: k19; }
 @keyframes k19 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  22.095% { opacity: 0; }
-  22.757% { opacity: 1; }
-  40.433% { opacity: 1; }
-  41.096% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.289% { opacity: 0; }
+  48.454% { opacity: 0; }
+  49.227% { opacity: 1; }
+  58.247% { transform: translate(0.0px,0.0px); }
+  60.567% { transform: translate(268.0px,-112.0px); }
+  72.165% { opacity: 1; }
+  72.938% { opacity: 0; }
+  98.454% { opacity: 0; }
+  100.000% { opacity: 0; transform: translate(268.0px,-112.0px); }
 }
 #e20 { animation-name: k20; }
 @keyframes k20 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  22.271% { opacity: 0; }
-  22.934% { opacity: 1; }
-  40.544% { opacity: 1; }
-  41.206% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.289% { opacity: 0; }
+  48.454% { opacity: 0; }
+  49.227% { opacity: 1; }
+  51.546% { transform: translate(0.0px,0.0px); }
+  53.866% { transform: translate(671.0px,111.0px); }
+  98.454% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(671.0px,111.0px); }
 }
 #e21 { animation-name: k21; }
 @keyframes k21 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  22.448% { opacity: 0; }
-  23.111% { opacity: 1; }
-  40.654% { opacity: 1; }
-  41.317% { opacity: 0; }
-  98.674% { opacity: 0; }
+  1.289% { opacity: 0; }
+  58.247% { opacity: 0; }
+  59.021% { opacity: 1; }
+  69.974% { opacity: 1; }
+  70.619% { opacity: 0; }
+  98.454% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e22 { animation-name: k22; }
 @keyframes k22 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  22.625% { opacity: 0; }
-  23.288% { opacity: 1; }
-  40.764% { opacity: 1; }
-  41.427% { opacity: 0; }
-  98.674% { opacity: 0; }
+  1.289% { opacity: 0; }
+  59.794% { opacity: 0; }
+  60.567% { opacity: 1; }
+  72.165% { opacity: 1; }
+  72.938% { opacity: 0; }
+  98.454% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e23 { animation-name: k23; }
 @keyframes k23 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  22.802% { opacity: 0; }
-  23.464% { opacity: 1; }
-  40.875% { opacity: 1; }
-  41.538% { opacity: 0; }
-  98.674% { opacity: 0; }
+  1.289% { opacity: 0; }
+  70.619% { opacity: 0; }
+  71.392% { opacity: 1; }
+  83.376% { opacity: 1; }
+  84.021% { opacity: 0; }
+  98.454% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e24 { animation-name: k24; }
 @keyframes k24 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  22.978% { opacity: 0; }
-  23.641% { opacity: 1; }
-  40.985% { opacity: 1; }
-  41.648% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.289% { opacity: 0; }
+  72.165% { opacity: 0; }
+  72.938% { opacity: 1; }
+  77.320% { transform: translate(0.0px,0.0px); }
+  79.639% { transform: translate(-69.0px,223.0px); }
+  98.454% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(-69.0px,223.0px); }
 }
 #e25 { animation-name: k25; }
 @keyframes k25 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  23.155% { opacity: 0; }
-  23.818% { opacity: 1; }
-  41.096% { opacity: 1; }
-  41.759% { opacity: 0; }
-  98.674% { opacity: 0; }
+  1.289% { opacity: 0; }
+  84.021% { opacity: 0; }
+  84.794% { opacity: 1; }
+  98.454% { opacity: 1; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e26 { animation-name: k26; }
-@keyframes k26 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  23.332% { opacity: 0; }
-  23.995% { opacity: 1; }
-  41.206% { opacity: 1; }
-  41.869% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e27 { animation-name: k27; }
-@keyframes k27 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  30.490% { opacity: 0; }
-  31.153% { opacity: 1; }
-  42.974% { opacity: 1; }
-  43.526% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e28 { animation-name: k28; }
-@keyframes k28 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  40.433% { opacity: 0; }
-  41.096% { opacity: 1; }
-  83.208% { opacity: 1; }
-  83.871% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e29 { animation-name: k29; }
-@keyframes k29 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  40.544% { opacity: 0; }
-  41.206% { opacity: 1; }
-  83.319% { opacity: 1; }
-  83.981% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e30 { animation-name: k30; }
-@keyframes k30 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  40.654% { opacity: 0; }
-  41.317% { opacity: 1; }
-  83.429% { opacity: 1; }
-  84.092% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e31 { animation-name: k31; }
-@keyframes k31 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  40.764% { opacity: 0; }
-  41.427% { opacity: 1; }
-  83.540% { opacity: 1; }
-  84.202% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e32 { animation-name: k32; }
-@keyframes k32 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  40.875% { opacity: 0; }
-  41.538% { opacity: 1; }
-  83.650% { opacity: 1; }
-  84.313% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e33 { animation-name: k33; }
-@keyframes k33 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  40.985% { opacity: 0; }
-  41.648% { opacity: 1; }
-  83.760% { opacity: 1; }
-  84.423% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e34 { animation-name: k34; }
-@keyframes k34 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  41.096% { opacity: 0; }
-  41.759% { opacity: 1; }
-  83.871% { opacity: 1; }
-  84.534% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e35 { animation-name: k35; }
-@keyframes k35 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  41.206% { opacity: 0; }
-  41.869% { opacity: 1; }
-  83.981% { opacity: 1; }
-  84.644% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e36 { animation-name: k36; }
-@keyframes k36 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  43.526% { opacity: 0; }
-  44.189% { opacity: 1; }
-  54.021% { opacity: 1; }
-  54.574% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e37 { animation-name: k37; }
-@keyframes k37 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  54.574% { opacity: 0; }
-  55.236% { opacity: 1; }
-  61.975% { opacity: 1; }
-  62.528% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e38 { animation-name: k38; }
-@keyframes k38 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  55.899% { opacity: 0; }
-  56.562% { opacity: 1; }
-  68.272% { opacity: 1; }
-  68.935% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e39 { animation-name: k39; }
-@keyframes k39 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  62.528% { opacity: 0; }
-  63.190% { opacity: 1; }
-  67.720% { opacity: 1; }
-  68.272% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e40 { animation-name: k40; }
-@keyframes k40 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  62.528% { opacity: 0; }
-  63.190% { opacity: 1; }
-  73.266% { transform: translate(0.0px,0.0px); }
-  74.370% { transform: translate(0.0px,-86.0px); }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,-86.0px); }
-}
-#e41 { animation-name: k41; }
-@keyframes k41 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  62.970% { opacity: 0; }
-  63.632% { opacity: 1; }
-  71.807% { transform: translate(0.0px,0.0px); }
-  72.912% { transform: translate(0.0px,-86.0px); }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,-86.0px); }
-}
-#e42 { animation-name: k42; }
-@keyframes k42 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  63.411% { opacity: 0; }
-  64.074% { opacity: 1; }
-  72.293% { transform: translate(0.0px,0.0px); }
-  73.398% { transform: translate(-24.0px,-138.0px); }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(-24.0px,-138.0px); }
-}
-#e43 { animation-name: k43; }
-@keyframes k43 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  63.853% { opacity: 0; }
-  64.516% { opacity: 1; }
-  76.668% { transform: translate(0.0px,0.0px); }
-  77.773% { transform: translate(-24.0px,-86.0px); }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(-24.0px,-86.0px); }
-}
-#e44 { animation-name: k44; }
-@keyframes k44 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  64.295% { opacity: 0; }
-  64.958% { opacity: 1; }
-  77.640% { transform: translate(0.0px,0.0px); }
-  78.745% { transform: translate(-24.0px,-86.0px); }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(-24.0px,-86.0px); }
-}
-#e45 { animation-name: k45; }
-@keyframes k45 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  64.737% { opacity: 0; }
-  65.400% { opacity: 1; }
-  73.752% { transform: translate(0.0px,0.0px); }
-  74.856% { transform: translate(-24.0px,-138.0px); }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(-24.0px,-138.0px); }
-}
-#e46 { animation-name: k46; }
-@keyframes k46 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  65.179% { opacity: 0; }
-  65.842% { opacity: 1; }
-  80.071% { transform: translate(0.0px,0.0px); }
-  81.175% { transform: translate(-24.0px,-86.0px); }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(-24.0px,-86.0px); }
-}
-#e47 { animation-name: k47; }
-@keyframes k47 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  65.621% { opacity: 0; }
-  66.284% { opacity: 1; }
-  72.779% { transform: translate(0.0px,0.0px); }
-  73.884% { transform: translate(-24.0px,-86.0px); }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(-24.0px,-86.0px); }
-}
-#e48 { animation-name: k48; }
-@keyframes k48 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  66.063% { opacity: 0; }
-  66.726% { opacity: 1; }
-  78.126% { transform: translate(0.0px,0.0px); }
-  79.231% { transform: translate(-24.0px,-138.0px); }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(-24.0px,-138.0px); }
-}
-#e49 { animation-name: k49; }
-@keyframes k49 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  64.737% { opacity: 0; }
-  65.400% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e50 { animation-name: k50; }
-@keyframes k50 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  68.272% { opacity: 0; }
-  68.935% { opacity: 1; }
-  86.633% { opacity: 1; }
-  87.185% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e51 { animation-name: k51; }
-@keyframes k51 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  68.272% { opacity: 0; }
-  68.935% { opacity: 1; }
-  81.882% { opacity: 1; }
-  82.545% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e52 { animation-name: k52; }
-@keyframes k52 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  68.383% { opacity: 0; }
-  69.046% { opacity: 1; }
-  81.949% { opacity: 1; }
-  82.612% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e53 { animation-name: k53; }
-@keyframes k53 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  68.493% { opacity: 0; }
-  69.156% { opacity: 1; }
-  82.015% { opacity: 1; }
-  82.678% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e54 { animation-name: k54; }
-@keyframes k54 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  68.604% { opacity: 0; }
-  69.266% { opacity: 1; }
-  82.081% { opacity: 1; }
-  82.744% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e55 { animation-name: k55; }
-@keyframes k55 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  68.714% { opacity: 0; }
-  69.377% { opacity: 1; }
-  82.148% { opacity: 1; }
-  82.810% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e56 { animation-name: k56; }
-@keyframes k56 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  68.825% { opacity: 0; }
-  69.487% { opacity: 1; }
-  82.214% { opacity: 1; }
-  82.877% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e57 { animation-name: k57; }
-@keyframes k57 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  68.935% { opacity: 0; }
-  69.598% { opacity: 1; }
-  82.280% { opacity: 1; }
-  82.943% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e58 { animation-name: k58; }
-@keyframes k58 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  69.046% { opacity: 0; }
-  69.708% { opacity: 1; }
-  82.346% { opacity: 1; }
-  83.009% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e59 { animation-name: k59; }
-@keyframes k59 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  69.156% { opacity: 0; }
-  69.819% { opacity: 1; }
-  82.413% { opacity: 1; }
-  83.076% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e60 { animation-name: k60; }
-@keyframes k60 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  69.266% { opacity: 0; }
-  69.929% { opacity: 1; }
-  82.479% { opacity: 1; }
-  83.142% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e61 { animation-name: k61; }
-@keyframes k61 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  69.377% { opacity: 0; }
-  70.040% { opacity: 1; }
-  82.545% { opacity: 1; }
-  83.208% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e62 { animation-name: k62; }
-@keyframes k62 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  69.487% { opacity: 0; }
-  70.150% { opacity: 1; }
-  82.612% { opacity: 1; }
-  83.274% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e63 { animation-name: k63; }
-@keyframes k63 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  69.598% { opacity: 0; }
-  70.261% { opacity: 1; }
-  82.678% { opacity: 1; }
-  83.341% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e64 { animation-name: k64; }
-@keyframes k64 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  69.708% { opacity: 0; }
-  70.371% { opacity: 1; }
-  82.744% { opacity: 1; }
-  83.407% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e65 { animation-name: k65; }
-@keyframes k65 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  69.819% { opacity: 0; }
-  70.482% { opacity: 1; }
-  82.810% { opacity: 1; }
-  83.473% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e66 { animation-name: k66; }
-@keyframes k66 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  69.929% { opacity: 0; }
-  70.592% { opacity: 1; }
-  82.877% { opacity: 1; }
-  83.540% { opacity: 0; }
-  98.674% { opacity: 0; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e67 { animation-name: k67; }
-@keyframes k67 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  81.882% { opacity: 0; }
-  82.545% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e68 { animation-name: k68; }
-@keyframes k68 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  81.949% { opacity: 0; }
-  82.612% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e69 { animation-name: k69; }
-@keyframes k69 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  82.015% { opacity: 0; }
-  82.678% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e70 { animation-name: k70; }
-@keyframes k70 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  82.081% { opacity: 0; }
-  82.744% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e71 { animation-name: k71; }
-@keyframes k71 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  82.148% { opacity: 0; }
-  82.810% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e72 { animation-name: k72; }
-@keyframes k72 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  82.214% { opacity: 0; }
-  82.877% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e73 { animation-name: k73; }
-@keyframes k73 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  82.280% { opacity: 0; }
-  82.943% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e74 { animation-name: k74; }
-@keyframes k74 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  82.346% { opacity: 0; }
-  83.009% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e75 { animation-name: k75; }
-@keyframes k75 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  82.413% { opacity: 0; }
-  83.076% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e76 { animation-name: k76; }
-@keyframes k76 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  82.479% { opacity: 0; }
-  83.142% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e77 { animation-name: k77; }
-@keyframes k77 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  82.545% { opacity: 0; }
-  83.208% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e78 { animation-name: k78; }
-@keyframes k78 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  82.612% { opacity: 0; }
-  83.274% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e79 { animation-name: k79; }
-@keyframes k79 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  82.678% { opacity: 0; }
-  83.341% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e80 { animation-name: k80; }
-@keyframes k80 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  82.744% { opacity: 0; }
-  83.407% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e81 { animation-name: k81; }
-@keyframes k81 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  82.810% { opacity: 0; }
-  83.473% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e82 { animation-name: k82; }
-@keyframes k82 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  82.877% { opacity: 0; }
-  83.540% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e83 { animation-name: k83; }
-@keyframes k83 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  84.534% { opacity: 0; }
-  85.197% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-#e84 { animation-name: k84; }
-@keyframes k84 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.105% { opacity: 0; }
-  87.185% { opacity: 0; }
-  87.848% { opacity: 1; }
-  98.674% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-}
-@media (prefers-reduced-motion: reduce) { .a { animation-delay: -40.06s !important; animation-play-state: paused !important; } }
+@media (prefers-reduced-motion: reduce) { .a { animation-delay: -33.20s !important; animation-play-state: paused !important; } }
 </style>
-<rect class="card" x="0.5" y="0.5" width="879" height="519" rx="8"/>
-<text x="24.0" y="34.0" class="ink" font-size="17" font-weight="600">A table on disk doubles into the other of two files</text>
-<rect class="panel" x="24.0" y="50.0" width="832.0" height="102.0" rx="6"/>
-<text x="36.0" y="70.0" class="muted" font-size="12">memory: 5 places for pages, 251 in the library, a prime: page n goes to place n mod 5</text>
-<rect class="slot" x="36.0" y="80.0" width="96.0" height="50.0" rx="5"/>
-<text x="84.0" y="145.0" class="muted" font-size="10" text-anchor="middle">place 0</text>
-<rect class="slot" x="142.0" y="80.0" width="96.0" height="50.0" rx="5"/>
-<text x="190.0" y="145.0" class="muted" font-size="10" text-anchor="middle">place 1</text>
-<rect class="slot" x="248.0" y="80.0" width="96.0" height="50.0" rx="5"/>
-<text x="296.0" y="145.0" class="muted" font-size="10" text-anchor="middle">place 2</text>
-<rect class="slot" x="354.0" y="80.0" width="96.0" height="50.0" rx="5"/>
-<text x="402.0" y="145.0" class="muted" font-size="10" text-anchor="middle">place 3</text>
-<rect class="slot" x="460.0" y="80.0" width="96.0" height="50.0" rx="5"/>
-<text x="508.0" y="145.0" class="muted" font-size="10" text-anchor="middle">place 4</text>
-<text x="24.0" y="172.0" class="muted" font-size="12">scratch file A</text>
-<rect class="panel" x="24.0" y="180.0" width="832.0" height="108.0" rx="6"/>
-<text x="24.0" y="310.0" class="muted" font-size="12">scratch file B</text>
-<rect class="panel" x="24.0" y="318.0" width="832.0" height="54.0" rx="6"/>
-<text x="24.0" y="396.0" class="muted" font-size="12">scratch file of the first names</text>
-<rect class="panel" x="24.0" y="404.0" width="420.0" height="34.0" rx="6"/>
-<g id="e0" class="a"><rect class="slot" x="28.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="34.0" y="198.0" class="muted" font-size="10">0</text></g>
-<g id="e1" class="a"><rect class="slot" x="128.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="134.0" y="198.0" class="muted" font-size="10">1</text></g>
-<g id="e2" class="a"><rect class="slot" x="228.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="234.0" y="198.0" class="muted" font-size="10">2</text></g>
-<g id="e3" class="a"><rect class="slot" x="328.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="334.0" y="198.0" class="muted" font-size="10">3</text></g>
-<g id="e13" class="a"><text x="36.0" y="426.0" class="ink mono" font-size="12">A's name, B's name, ... I's name</text></g>
-<g id="e19" class="a"><rect class="dash" x="28.0" y="322.0" width="92.0" height="46.0" rx="4"/><text x="34.0" y="336.0" class="muted" font-size="10">0</text></g>
-<g id="e20" class="a"><rect class="dash" x="128.0" y="322.0" width="92.0" height="46.0" rx="4"/><text x="134.0" y="336.0" class="muted" font-size="10">1</text></g>
-<g id="e21" class="a"><rect class="dash" x="228.0" y="322.0" width="92.0" height="46.0" rx="4"/><text x="234.0" y="336.0" class="muted" font-size="10">2</text></g>
-<g id="e22" class="a"><rect class="dash" x="328.0" y="322.0" width="92.0" height="46.0" rx="4"/><text x="334.0" y="336.0" class="muted" font-size="10">3</text></g>
-<g id="e23" class="a"><rect class="dash" x="428.0" y="322.0" width="92.0" height="46.0" rx="4"/><text x="434.0" y="336.0" class="muted" font-size="10">4</text></g>
-<g id="e24" class="a"><rect class="dash" x="528.0" y="322.0" width="92.0" height="46.0" rx="4"/><text x="534.0" y="336.0" class="muted" font-size="10">5</text></g>
-<g id="e25" class="a"><rect class="dash" x="628.0" y="322.0" width="92.0" height="46.0" rx="4"/><text x="634.0" y="336.0" class="muted" font-size="10">6</text></g>
-<g id="e26" class="a"><rect class="dash" x="728.0" y="322.0" width="92.0" height="46.0" rx="4"/><text x="734.0" y="336.0" class="muted" font-size="10">7</text></g>
-<g id="e28" class="a"><rect class="slot" x="28.0" y="322.0" width="92.0" height="46.0" rx="4"/><text x="34.0" y="336.0" class="muted" font-size="10">0</text></g>
-<g id="e29" class="a"><rect class="slot" x="128.0" y="322.0" width="92.0" height="46.0" rx="4"/><text x="134.0" y="336.0" class="muted" font-size="10">1</text></g>
-<g id="e30" class="a"><rect class="slot" x="228.0" y="322.0" width="92.0" height="46.0" rx="4"/><text x="234.0" y="336.0" class="muted" font-size="10">2</text></g>
-<g id="e31" class="a"><rect class="slot" x="328.0" y="322.0" width="92.0" height="46.0" rx="4"/><text x="334.0" y="336.0" class="muted" font-size="10">3</text></g>
-<g id="e32" class="a"><rect class="slot" x="428.0" y="322.0" width="92.0" height="46.0" rx="4"/><text x="434.0" y="336.0" class="muted" font-size="10">4</text></g>
-<g id="e33" class="a"><rect class="slot" x="528.0" y="322.0" width="92.0" height="46.0" rx="4"/><text x="534.0" y="336.0" class="muted" font-size="10">5</text></g>
-<g id="e34" class="a"><rect class="slot" x="628.0" y="322.0" width="92.0" height="46.0" rx="4"/><text x="634.0" y="336.0" class="muted" font-size="10">6</text></g>
-<g id="e35" class="a"><rect class="slot" x="728.0" y="322.0" width="92.0" height="46.0" rx="4"/><text x="734.0" y="336.0" class="muted" font-size="10">7</text></g>
-<g id="e38" class="a"><text x="40.0" y="214.0" class="muted" font-size="13">empty, open</text></g>
-<g id="e49" class="a"><text x="300.0" y="426.0" class="ink mono" font-size="12">... R's name</text></g>
-<g id="e51" class="a"><rect class="dash" x="28.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="34.0" y="198.0" class="muted" font-size="10">0</text></g>
-<g id="e52" class="a"><rect class="dash" x="128.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="134.0" y="198.0" class="muted" font-size="10">1</text></g>
-<g id="e53" class="a"><rect class="dash" x="228.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="234.0" y="198.0" class="muted" font-size="10">2</text></g>
-<g id="e54" class="a"><rect class="dash" x="328.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="334.0" y="198.0" class="muted" font-size="10">3</text></g>
-<g id="e55" class="a"><rect class="dash" x="428.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="434.0" y="198.0" class="muted" font-size="10">4</text></g>
-<g id="e56" class="a"><rect class="dash" x="528.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="534.0" y="198.0" class="muted" font-size="10">5</text></g>
-<g id="e57" class="a"><rect class="dash" x="628.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="634.0" y="198.0" class="muted" font-size="10">6</text></g>
-<g id="e58" class="a"><rect class="dash" x="728.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="734.0" y="198.0" class="muted" font-size="10">7</text></g>
-<g id="e59" class="a"><rect class="dash" x="28.0" y="236.0" width="92.0" height="46.0" rx="4"/><text x="34.0" y="250.0" class="muted" font-size="10">8</text></g>
-<g id="e60" class="a"><rect class="dash" x="128.0" y="236.0" width="92.0" height="46.0" rx="4"/><text x="134.0" y="250.0" class="muted" font-size="10">9</text></g>
-<g id="e61" class="a"><rect class="dash" x="228.0" y="236.0" width="92.0" height="46.0" rx="4"/><text x="234.0" y="250.0" class="muted" font-size="10">10</text></g>
-<g id="e62" class="a"><rect class="dash" x="328.0" y="236.0" width="92.0" height="46.0" rx="4"/><text x="334.0" y="250.0" class="muted" font-size="10">11</text></g>
-<g id="e63" class="a"><rect class="dash" x="428.0" y="236.0" width="92.0" height="46.0" rx="4"/><text x="434.0" y="250.0" class="muted" font-size="10">12</text></g>
-<g id="e64" class="a"><rect class="dash" x="528.0" y="236.0" width="92.0" height="46.0" rx="4"/><text x="534.0" y="250.0" class="muted" font-size="10">13</text></g>
-<g id="e65" class="a"><rect class="dash" x="628.0" y="236.0" width="92.0" height="46.0" rx="4"/><text x="634.0" y="250.0" class="muted" font-size="10">14</text></g>
-<g id="e66" class="a"><rect class="dash" x="728.0" y="236.0" width="92.0" height="46.0" rx="4"/><text x="734.0" y="250.0" class="muted" font-size="10">15</text></g>
-<g id="e67" class="a"><rect class="slot" x="28.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="34.0" y="198.0" class="muted" font-size="10">0</text></g>
-<g id="e68" class="a"><rect class="slot" x="128.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="134.0" y="198.0" class="muted" font-size="10">1</text></g>
-<g id="e69" class="a"><rect class="slot" x="228.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="234.0" y="198.0" class="muted" font-size="10">2</text></g>
-<g id="e70" class="a"><rect class="slot" x="328.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="334.0" y="198.0" class="muted" font-size="10">3</text></g>
-<g id="e71" class="a"><rect class="slot" x="428.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="434.0" y="198.0" class="muted" font-size="10">4</text></g>
-<g id="e72" class="a"><rect class="slot" x="528.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="534.0" y="198.0" class="muted" font-size="10">5</text></g>
-<g id="e73" class="a"><rect class="slot" x="628.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="634.0" y="198.0" class="muted" font-size="10">6</text></g>
-<g id="e74" class="a"><rect class="slot" x="728.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="734.0" y="198.0" class="muted" font-size="10">7</text></g>
-<g id="e75" class="a"><rect class="slot" x="28.0" y="236.0" width="92.0" height="46.0" rx="4"/><text x="34.0" y="250.0" class="muted" font-size="10">8</text></g>
-<g id="e76" class="a"><rect class="slot" x="128.0" y="236.0" width="92.0" height="46.0" rx="4"/><text x="134.0" y="250.0" class="muted" font-size="10">9</text></g>
-<g id="e77" class="a"><rect class="slot" x="228.0" y="236.0" width="92.0" height="46.0" rx="4"/><text x="234.0" y="250.0" class="muted" font-size="10">10</text></g>
-<g id="e78" class="a"><rect class="slot" x="328.0" y="236.0" width="92.0" height="46.0" rx="4"/><text x="334.0" y="250.0" class="muted" font-size="10">11</text></g>
-<g id="e79" class="a"><rect class="slot" x="428.0" y="236.0" width="92.0" height="46.0" rx="4"/><text x="434.0" y="250.0" class="muted" font-size="10">12</text></g>
-<g id="e80" class="a"><rect class="slot" x="528.0" y="236.0" width="92.0" height="46.0" rx="4"/><text x="534.0" y="250.0" class="muted" font-size="10">13</text></g>
-<g id="e81" class="a"><rect class="slot" x="628.0" y="236.0" width="92.0" height="46.0" rx="4"/><text x="634.0" y="250.0" class="muted" font-size="10">14</text></g>
-<g id="e82" class="a"><rect class="slot" x="728.0" y="236.0" width="92.0" height="46.0" rx="4"/><text x="734.0" y="250.0" class="muted" font-size="10">15</text></g>
-<g id="e83" class="a"><text x="40.0" y="350.0" class="muted" font-size="13">empty, open</text></g>
-<g id="e4" class="a"><circle class="s1" cx="52.0" cy="213.0" r="9"/><text x="52.0" y="217.0" class="on" font-size="11" font-weight="700" text-anchor="middle">B</text></g>
-<g id="e5" class="a"><circle class="s1" cx="76.0" cy="213.0" r="9"/><text x="76.0" y="217.0" class="on" font-size="11" font-weight="700" text-anchor="middle">I</text></g>
-<g id="e6" class="a"><circle class="s1" cx="152.0" cy="213.0" r="9"/><text x="152.0" y="217.0" class="on" font-size="11" font-weight="700" text-anchor="middle">G</text></g>
-<g id="e7" class="a"><circle class="s1" cx="252.0" cy="213.0" r="9"/><text x="252.0" y="217.0" class="on" font-size="11" font-weight="700" text-anchor="middle">A</text></g>
-<g id="e8" class="a"><circle class="s1" cx="276.0" cy="213.0" r="9"/><text x="276.0" y="217.0" class="on" font-size="11" font-weight="700" text-anchor="middle">C</text></g>
-<g id="e9" class="a"><circle class="s1" cx="300.0" cy="213.0" r="9"/><text x="300.0" y="217.0" class="on" font-size="11" font-weight="700" text-anchor="middle">E</text></g>
-<g id="e10" class="a"><circle class="s1" cx="352.0" cy="213.0" r="9"/><text x="352.0" y="217.0" class="on" font-size="11" font-weight="700" text-anchor="middle">D</text></g>
-<g id="e11" class="a"><circle class="s1" cx="376.0" cy="213.0" r="9"/><text x="376.0" y="217.0" class="on" font-size="11" font-weight="700" text-anchor="middle">F</text></g>
-<g id="e12" class="a"><circle class="s1" cx="400.0" cy="213.0" r="9"/><text x="400.0" y="217.0" class="on" font-size="11" font-weight="700" text-anchor="middle">H</text></g>
-<g id="e40" class="a"><circle class="s1" cx="152.0" cy="351.0" r="9"/><text x="152.0" y="355.0" class="on" font-size="11" font-weight="700" text-anchor="middle">J</text></g>
-<g id="e41" class="a"><circle class="s1" cx="52.0" cy="351.0" r="9"/><text x="52.0" y="355.0" class="on" font-size="11" font-weight="700" text-anchor="middle">K</text></g>
-<g id="e42" class="a"><circle class="s1" cx="76.0" cy="351.0" r="9"/><text x="76.0" y="355.0" class="on" font-size="11" font-weight="700" text-anchor="middle">L</text></g>
-<g id="e43" class="a"><circle class="s1" cx="476.0" cy="351.0" r="9"/><text x="476.0" y="355.0" class="on" font-size="11" font-weight="700" text-anchor="middle">M</text></g>
-<g id="e44" class="a"><circle class="s1" cx="576.0" cy="351.0" r="9"/><text x="576.0" y="355.0" class="on" font-size="11" font-weight="700" text-anchor="middle">N</text></g>
-<g id="e45" class="a"><circle class="s1" cx="176.0" cy="351.0" r="9"/><text x="176.0" y="355.0" class="on" font-size="11" font-weight="700" text-anchor="middle">O</text></g>
-<g id="e46" class="a"><circle class="s1" cx="776.0" cy="351.0" r="9"/><text x="776.0" y="355.0" class="on" font-size="11" font-weight="700" text-anchor="middle">P</text></g>
-<g id="e47" class="a"><circle class="s1" cx="100.0" cy="351.0" r="9"/><text x="100.0" y="355.0" class="on" font-size="11" font-weight="700" text-anchor="middle">Q</text></g>
-<g id="e48" class="a"><circle class="s1" cx="600.0" cy="351.0" r="9"/><text x="600.0" y="355.0" class="on" font-size="11" font-weight="700" text-anchor="middle">R</text></g>
-<g id="e16" class="a"><rect class="slot" x="228.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="234.0" y="198.0" class="muted" font-size="10">2</text><circle class="s1" cx="252.0" cy="213.0" r="9"/><text x="252.0" y="217.0" class="on" font-size="11" font-weight="700" text-anchor="middle">A</text><circle class="s1" cx="276.0" cy="213.0" r="9"/><text x="276.0" y="217.0" class="on" font-size="11" font-weight="700" text-anchor="middle">C</text><circle class="s1" cx="300.0" cy="213.0" r="9"/><text x="300.0" y="217.0" class="on" font-size="11" font-weight="700" text-anchor="middle">E</text></g>
-<g id="e17" class="a"><rect class="slot" x="28.0" y="184.0" width="92.0" height="46.0" rx="4"/><text x="34.0" y="198.0" class="muted" font-size="10">0</text><circle class="s1" cx="52.0" cy="213.0" r="9"/><text x="52.0" y="217.0" class="on" font-size="11" font-weight="700" text-anchor="middle">B</text><circle class="s1" cx="76.0" cy="213.0" r="9"/><text x="76.0" y="217.0" class="on" font-size="11" font-weight="700" text-anchor="middle">I</text></g>
-<g id="e14" class="a"><text x="24.0" y="481.0" class="ink" font-size="14">The table outgrew memory: its pages are written to scratch file A as they are,</text><text x="24.0" y="500.0" class="ink" font-size="14">and the first names to a file of their own.</text></g>
-<g id="e15" class="a"><text x="24.0" y="481.0" class="ink" font-size="14">Memory keeps a few pages, each in the place its number gives it. A lookup reads its page</text><text x="24.0" y="500.0" class="ink" font-size="14">there, and the page that was there is written back first if it changed.</text></g>
-<g id="e18" class="a"><text x="24.0" y="481.0" class="ink" font-size="14">Full: the table doubles. It is handed file B for the new table, which is made twice as</text><text x="24.0" y="500.0" class="ink" font-size="14">long. Until pages are written there, that takes no room: the file is all holes.</text></g>
-<g id="e27" class="a"><text x="24.0" y="481.0" class="ink" font-size="14">The pages of A are read in order, and every group is placed again in B by its hash mod 8,</text><text x="24.0" y="500.0" class="ink" font-size="14">through the places in memory. A is only read, so it still has every group.</text></g>
-<g id="e36" class="a"><text x="24.0" y="481.0" class="ink" font-size="14">Had the disk filled up half way, B would have been given back instead: the table goes on</text><text x="24.0" y="500.0" class="ink" font-size="14">with A as it was, and the next attempt begins again.</text></g>
-<g id="e37" class="a"><text x="24.0" y="481.0" class="ink" font-size="14">All groups are in B, so A is given back: emptied, which gives its room back,</text><text x="24.0" y="500.0" class="ink" font-size="14">and kept open, as every scratch file is.</text></g>
-<g id="e39" class="a"><text x="24.0" y="500.0" class="ink" font-size="14">More groups come.</text></g>
-<g id="e50" class="a"><text x="24.0" y="481.0" class="ink" font-size="14">Full again. The next doubling is handed A again, the file that was given back,</text><text x="24.0" y="500.0" class="ink" font-size="14">and makes it four times as long as it was. The two files take turns.</text></g>
-<g id="e84" class="a"><text x="24.0" y="481.0" class="ink" font-size="14">So the pages take two files at most, and the names one. If the sort was handed the</text><text x="24.0" y="500.0" class="ink" font-size="14">empty file in between, the next doubling has to make a new one.</text></g>
+<rect class="card" x="0.5" y="0.5" width="879" height="559" rx="8"/>
+<text x="24.0" y="34.0" class="ink" font-size="17" font-weight="600">On disk: the pages in blocks of the scratch file</text>
+<rect class="panel" x="24.0" y="50.0" width="832.0" height="104.0" rx="6"/>
+<text x="36.0" y="70.0" class="muted" font-size="12">memory: 3 places for pages here, 251 in the library; page n goes to place n mod 3</text>
+<rect class="slot" x="36.0" y="82.0" width="68.0" height="52.0" rx="5"/>
+<text x="70.0" y="146.0" class="muted" font-size="10" text-anchor="middle">place 0</text>
+<rect class="slot" x="116.0" y="82.0" width="68.0" height="52.0" rx="5"/>
+<text x="150.0" y="146.0" class="muted" font-size="10" text-anchor="middle">place 1</text>
+<rect class="slot" x="196.0" y="82.0" width="68.0" height="52.0" rx="5"/>
+<text x="230.0" y="146.0" class="muted" font-size="10" text-anchor="middle">place 2</text>
+<rect class="dash" x="300.0" y="82.0" width="152.0" height="52.0" rx="5"/>
+<text x="376.0" y="146.0" class="muted" font-size="10" text-anchor="middle">beside the cache</text>
+<rect class="panel" x="24.0" y="168.0" width="832.0" height="92.0" rx="6"/>
+<text x="36.0" y="188.0" class="muted" font-size="12">copies of the pages a split changes</text>
+<text x="24.0" y="290.0" class="muted" font-size="12">the scratch file, in blocks: two pages a block here, 256 in the library</text>
+<rect class="panel" x="24.0" y="298.0" width="832.0" height="66.0" rx="6"/>
+<rect class="s1" x="30.0" y="306.0" width="130.0" height="50.0" rx="4"/><text x="95.0" y="335.5" class="on" font-size="12" font-weight="600" text-anchor="middle">run</text>
+<rect class="s3" x="444.0" y="306.0" width="130.0" height="50.0" rx="4"/><text x="509.0" y="335.5" class="on" font-size="12" font-weight="600" text-anchor="middle">first names</text>
+<rect class="s1" x="582.0" y="306.0" width="130.0" height="50.0" rx="4"/><text x="647.0" y="335.5" class="on" font-size="12" font-weight="600" text-anchor="middle">run</text>
+<rect class="panel" x="168.0" y="306.0" width="130.0" height="50.0" rx="4"/>
+<rect class="panel" x="306.0" y="306.0" width="130.0" height="50.0" rx="4"/>
+<rect class="panel" x="720.0" y="306.0" width="130.0" height="50.0" rx="4"/>
+<g id="e0" class="a"><rect class="slot" x="171.0" y="309.0" width="60.0" height="44.0" rx="4"/><text x="176.0" y="322.0" class="muted" font-size="10">0</text><circle class="s2" cx="185.0" cy="338.0" r="8"/><text x="185.0" y="342.0" class="on" font-size="10" font-weight="700" text-anchor="middle">B</text></g>
+<g id="e1" class="a"><rect class="slot" x="235.0" y="309.0" width="60.0" height="44.0" rx="4"/><text x="240.0" y="322.0" class="muted" font-size="10">1</text><circle class="s2" cx="249.0" cy="338.0" r="8"/><text x="249.0" y="342.0" class="on" font-size="10" font-weight="700" text-anchor="middle">G</text></g>
+<g id="e2" class="a"><rect class="slot" x="309.0" y="309.0" width="60.0" height="44.0" rx="4"/><text x="314.0" y="322.0" class="muted" font-size="10">2</text><circle class="s2" cx="323.0" cy="338.0" r="8"/><text x="323.0" y="342.0" class="on" font-size="10" font-weight="700" text-anchor="middle">A</text><circle class="s2" cx="340.0" cy="338.0" r="8"/><text x="340.0" y="342.0" class="on" font-size="10" font-weight="700" text-anchor="middle">C</text><circle class="s2" cx="357.0" cy="338.0" r="8"/><text x="357.0" y="342.0" class="on" font-size="10" font-weight="700" text-anchor="middle">E</text></g>
+<g id="e3" class="a"><rect class="slot" x="373.0" y="309.0" width="60.0" height="44.0" rx="4"/><text x="378.0" y="322.0" class="muted" font-size="10">3</text><circle class="s2" cx="387.0" cy="338.0" r="8"/><text x="387.0" y="342.0" class="on" font-size="10" font-weight="700" text-anchor="middle">D</text><circle class="s2" cx="404.0" cy="338.0" r="8"/><text x="404.0" y="342.0" class="on" font-size="10" font-weight="700" text-anchor="middle">F</text><circle class="s2" cx="421.0" cy="338.0" r="8"/><text x="421.0" y="342.0" class="on" font-size="10" font-weight="700" text-anchor="middle">H</text></g>
+<g id="e4" class="a"><rect class="slot" x="723.0" y="309.0" width="60.0" height="44.0" rx="4"/><text x="728.0" y="322.0" class="muted" font-size="10">4</text><circle class="s2" cx="737.0" cy="338.0" r="8"/><text x="737.0" y="342.0" class="on" font-size="10" font-weight="700" text-anchor="middle">I</text></g>
+<g id="e7" class="a"><rect class="slot" x="309.0" y="309.0" width="60.0" height="44.0" rx="4"/><text x="314.0" y="322.0" class="muted" font-size="10">2</text><circle class="s2" cx="323.0" cy="338.0" r="8"/><text x="323.0" y="342.0" class="on" font-size="10" font-weight="700" text-anchor="middle">A</text><circle class="s2" cx="340.0" cy="338.0" r="8"/><text x="340.0" y="342.0" class="on" font-size="10" font-weight="700" text-anchor="middle">C</text><circle class="s2" cx="357.0" cy="338.0" r="8"/><text x="357.0" y="342.0" class="on" font-size="10" font-weight="700" text-anchor="middle">E</text></g>
+<g id="e9" class="a"><rect class="slot" x="171.0" y="309.0" width="60.0" height="44.0" rx="4"/><text x="176.0" y="322.0" class="muted" font-size="10">0</text><circle class="s2" cx="185.0" cy="338.0" r="8"/><text x="185.0" y="342.0" class="on" font-size="10" font-weight="700" text-anchor="middle">B</text></g>
+<g id="e10" class="a"><rect class="slot" x="723.0" y="309.0" width="60.0" height="44.0" rx="4"/><text x="728.0" y="322.0" class="muted" font-size="10">4</text><circle class="s2" cx="737.0" cy="338.0" r="8"/><text x="737.0" y="342.0" class="on" font-size="10" font-weight="700" text-anchor="middle">I</text></g>
+<g id="e11" class="a"><rect class="slot" x="36.0" y="198.0" width="60.0" height="44.0" rx="4"/><text x="41.0" y="211.0" class="muted" font-size="10">0</text></g>
+<g id="e12" class="a"><rect class="slot" x="116.0" y="198.0" width="60.0" height="44.0" rx="4"/><text x="121.0" y="211.0" class="muted" font-size="10">4</text><circle class="s2" cx="130.0" cy="227.0" r="8"/><text x="130.0" y="231.0" class="on" font-size="10" font-weight="700" text-anchor="middle">I</text><circle class="s2" cx="147.0" cy="227.0" r="8"/><text x="147.0" y="231.0" class="on" font-size="10" font-weight="700" text-anchor="middle">B</text></g>
+<g id="e17" class="a"><rect class="slot" x="235.0" y="309.0" width="60.0" height="44.0" rx="4"/><text x="240.0" y="322.0" class="muted" font-size="10">1</text><circle class="s2" cx="249.0" cy="338.0" r="8"/><text x="249.0" y="342.0" class="on" font-size="10" font-weight="700" text-anchor="middle">G</text></g>
+<g id="e18" class="a"><rect class="slot" x="116.0" y="198.0" width="60.0" height="44.0" rx="4"/><text x="121.0" y="211.0" class="muted" font-size="10">5</text></g>
+<g id="e19" class="a"><rect class="slot" x="36.0" y="198.0" width="60.0" height="44.0" rx="4"/><text x="41.0" y="211.0" class="muted" font-size="10">1</text></g>
+<g id="e20" class="a"><rect class="slot" x="116.0" y="198.0" width="60.0" height="44.0" rx="4"/><text x="121.0" y="211.0" class="muted" font-size="10">5</text><circle class="s2" cx="130.0" cy="227.0" r="8"/><text x="130.0" y="231.0" class="on" font-size="10" font-weight="700" text-anchor="middle">G</text></g>
+<g id="e24" class="a"><rect class="slot" x="304.0" y="86.0" width="60.0" height="44.0" rx="4"/><text x="309.0" y="99.0" class="muted" font-size="10">1</text><circle class="s2" cx="318.0" cy="115.0" r="8"/><text x="318.0" y="119.0" class="on" font-size="10" font-weight="700" text-anchor="middle">J</text></g>
+<g id="e14" class="a"><circle class="mark" cx="94.0" cy="93.0" r="5"/></g>
+<g id="e15" class="a"><circle class="mark" cx="174.0" cy="93.0" r="5"/></g>
+<g id="e22" class="a"><circle class="mark" cx="358.0" cy="93.0" r="5"/></g>
+<g id="e5" class="a"><text x="24.0" y="521.0" class="ink" font-size="14">The table is on disk. Its pages are in blocks of the one scratch file, which it takes as it</text><text x="24.0" y="540.0" class="ink" font-size="14">grows, between the blocks of the sort and the block of its first names.</text></g>
+<g id="e6" class="a"><text x="24.0" y="521.0" class="ink" font-size="14">Memory keeps a few pages, each in the place its number gives it. A lookup reads its page</text><text x="24.0" y="540.0" class="ink" font-size="14">into that place, and writes the page there out first if it changed.</text></g>
+<g id="e8" class="a"><text x="24.0" y="521.0" class="ink" font-size="14">Split page 0. A split works on copies of the pages it changes, here page 0 and page 4:</text><text x="24.0" y="540.0" class="ink" font-size="14">B hashes to page 4 now. Read pages come from the cache or the file.</text></g>
+<g id="e13" class="a"><text x="24.0" y="521.0" class="ink" font-size="14">No page is new, so nothing is written. The copies take the places of pages 0 and 4,</text><text x="24.0" y="540.0" class="ink" font-size="14">as pages that changed, which can't fail.</text></g>
+<g id="e16" class="a"><text x="24.0" y="521.0" class="ink" font-size="14">Split page 1: G goes to page 5, which is new. A page the split adds is written to the</text><text x="24.0" y="540.0" class="ink" font-size="14">file first, behind the pages it holds, into a block the table takes when the last is full.</text></g>
+<g id="e21" class="a"><text x="24.0" y="521.0" class="ink" font-size="14">Only then does page 1 take its place. That place holds page 4, which changed, so page 1</text><text x="24.0" y="540.0" class="ink" font-size="14">waits beside the cache. Had the write of page 5 failed, nothing would have changed.</text></g>
+<g id="e23" class="a"><text x="24.0" y="521.0" class="ink" font-size="14">J goes into page 1 where it waits. The next split writes the pages out that wait first,</text><text x="24.0" y="540.0" class="ink" font-size="14">so no more than those of one change ever wait.</text></g>
+<g id="e25" class="a"><text x="24.0" y="521.0" class="ink" font-size="14">So the pages stay in the one scratch file, which only grows, a page at a time: nothing</text><text x="24.0" y="540.0" class="ink" font-size="14">is copied when the table grows, and a split that fails leaves the table as it was.</text></g>
 </svg>

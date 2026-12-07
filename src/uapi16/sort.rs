@@ -6,39 +6,43 @@
 //! It is an external merge sort. The records gather in memory, up to a
 //! fixed size. Where a manifest is complete before that, they are sorted
 //! there and nothing touches a disk. Otherwise they are sorted and written
-//! to a scratch file as a run, and the next ones gather. In the end the
-//! runs and what is still in memory are merged: the next record is always
-//! the smallest of those the runs have next, which a heap of the runs
-//! finds. Each run is read through a buffer of its own.
+//! to blocks of the scratch file as a run, see the module scratch, and the
+//! next ones gather. In the end the runs and what is still in memory are
+//! merged: the next record is always the smallest of those the runs have
+//! next, which a heap of the runs finds. Each run is read through a buffer
+//! of its own.
 //!
 //! A merge takes so many runs at once that their buffers fit into the
 //! memory the records took. A sort that wrote more runs merges them in
 //! passes first: runs that follow each other become one longer run, which
-//! is appended to the scratch file and stands where they stood. A pass
-//! does not merge every run. It merges just enough of them for the merges
-//! after it to be full ones, in a smaller merge first and then in full
-//! ones, and leaves the other runs as they are. So the memory is the fixed
-//! size and as much again for the buffers, however many records there are.
-//! A record is written once and read once, and once more for every pass it
-//! is in.
+//! stands where they stood. A pass does not merge every run. It merges just
+//! enough of them for the merges after it to be full ones, in a smaller
+//! merge first and then in full ones, and leaves the other runs as they
+//! are. So the memory is the fixed size and as much again for the buffers,
+//! however many records there are. A record is written once and read once,
+//! and once more for every pass it is in.
 //!
 //! Records with the same key stay in the order they came through all of
 //! this: a merge takes the record of the earlier run first, a pass merges
 //! only runs that follow each other, and what was in memory at the end
 //! came last.
 //!
-//! What a merge has read of a run is not read again, and its room is given
-//! back to the file system while the merge goes on, as holes in the scratch
-//! file. So the data of the scratch file takes about the room of the
-//! records also while a pass writes them again, and it gives that room back
-//! while the manifest is written. A file system can take more room for the
-//! file than its data takes: xfs takes up to 8 GiB past the end of a file
-//! that grows at its end, for what it expects to be written there. Once the
-//! passes are over nothing is, and a hole past the end of the file gives
-//! that room back before the last merge. A file system that cannot punch
-//! holes keeps the room until the file is closed, and what every pass
-//! writes comes on top of it: the room of the records once more for every
-//! pass they are in.
+//! What a merge has read of a run is not read again. Once it has read past
+//! a block of a run, it gives the block back, and the scratch space punches
+//! it where the file system can, and hands it out again before its file
+//! grows. A pass writes the run it makes into the blocks its runs gave
+//! back. So the scratch file takes about the room of the records also while
+//! a pass writes them again, where the file system cannot punch holes too,
+//! and it gives that room back while the manifest is written. A run takes
+//! whole blocks, of which it fills the last one only as far as it goes: the
+//! file can be up to a block longer than the records for every run, and
+//! while a pass merges up to a block more for each run it reads and one for
+//! the run it makes, which is little next to the 32 MiB of a run of the
+//! builder. A file system can take more room for the file than its data
+//! takes: xfs takes up to 8 GiB past the end of a file that grows at its
+//! end, for what it expects to be written there. Once the passes are over
+//! nothing is, and a hole past the end of the file gives that room back
+//! before the last merge.
 //!
 //! Nothing here does an unbounded amount of work at once. Writing a run can
 //! be done in parts, and so can what is to do before the first record goes
@@ -50,13 +54,12 @@
 //! buffers of its runs run low, a buffer of every run at most, see
 //! [`Merge::prepare`].
 
+use std::collections::VecDeque;
 use std::io;
 use std::mem;
-use std::num::NonZeroU64;
 use std::ops::Range;
 
-use crate::scratch::Scratch;
-use crate::sys::ScratchFile;
+use crate::scratch::{Block, Scratch};
 use crate::{Name, MAX_RECORD_SIZE};
 
 /// How many bytes of records gather in memory before they are written out
@@ -72,11 +75,6 @@ const MOST_RUNS: usize = MEMORY_LIMIT / RUN_BUFFER_SIZE;
 const FEWEST_RUNS: usize = 2;
 /// How many bytes of a run are put together before they are written.
 const WRITE_BUFFER_SIZE: usize = 256 * 1024;
-/// How many bytes of a run a merge reads before it gives their room back to
-/// the file system. A hole is a system call and work for the file system,
-/// and until it is punched the room of what was read is held back: by a
-/// merge about that much for each of its runs.
-const HOLE_SIZE: u64 = 1024 * 1024;
 /// What memory is first taken for records.
 const FIRST_MEMORY: usize = 64 * 1024;
 /// The size of what a record starts with: the length of its body in four
@@ -115,20 +113,66 @@ fn record_at(records: &[u8], start: u32) -> (&[u8], &[u8]) {
     (&rest[..key], &rest[key..key + body])
 }
 
-/// A run: records in order, from `start` to `end` in the scratch file.
-#[derive(Clone, Copy, Debug)]
+/// Where the bytes that are `at` bytes into a run are, whose blocks are of
+/// `size` bytes: which of its blocks they are in, and how far into it.
+fn place(at: u64, size: u64) -> io::Result<(usize, u64)> {
+    let index = usize::try_from(at / size).map_err(|_| damaged())?;
+    Ok((index, at % size))
+}
+
+/// How many of `wanted` bytes fit into a block of `size` bytes from
+/// `offset` on.
+fn fitting(wanted: usize, size: u64, offset: u64) -> usize {
+    wanted.min(usize::try_from(size - offset).unwrap_or(usize::MAX))
+}
+
+/// A run: records in order, one behind the other in the blocks of the
+/// scratch file it has, the last of which it fills as far as it goes.
+#[derive(Debug, Default)]
 struct Run {
-    start: u64,
-    end: u64,
+    blocks: Vec<Block>,
+    /// How many bytes the run has.
+    len: u64,
+}
+
+impl Run {
+    /// Writes `data` behind what the run has, into its last block and into
+    /// blocks it takes from `scratch` once that is full. A write that fails
+    /// leaves the run as long as it was, with the blocks it took, which the
+    /// same bytes go into when they are written again.
+    fn append(&mut self, scratch: &mut Scratch, data: &[u8]) -> io::Result<()> {
+        let size = scratch.block_size();
+        let (mut at, mut rest) = (self.len, data);
+        while !rest.is_empty() {
+            let (index, offset) = place(at, size)?;
+            if index == self.blocks.len() {
+                self.blocks.push(scratch.take_block()?);
+            }
+            let block = self.blocks.get(index).ok_or_else(damaged)?;
+            let (now, later) = rest.split_at(fitting(rest.len(), size, offset));
+            scratch.write_block(block, offset, now)?;
+            at += now.len() as u64;
+            rest = later;
+        }
+        self.len = at;
+        Ok(())
+    }
+
+    /// Gives the blocks of the run back to `scratch`.
+    fn give_back(self, scratch: &mut Scratch) {
+        for block in self.blocks {
+            scratch.give_block(block);
+        }
+    }
 }
 
 /// A run that is being written.
 #[derive(Debug)]
 struct RunWriter {
-    /// How many of the records, in order, are in the file.
+    /// How many of the records, in order, are in the run.
     written: usize,
-    /// Where the next ones go in the file.
-    at: u64,
+    /// The run, as far as it is written.
+    run: Run,
     /// The records that are written next.
     pending: Vec<u8>,
 }
@@ -144,9 +188,6 @@ pub(crate) struct SortLimits {
     pub(crate) write_buffer_size: usize,
     /// How many runs are merged at once at most.
     pub(crate) runs: usize,
-    /// How many bytes of a run a merge reads before it gives their room
-    /// back to the file system.
-    pub(crate) hole: u64,
 }
 
 impl SortLimits {
@@ -171,8 +212,6 @@ pub(crate) struct Sorter {
     records: Vec<u8>,
     /// Where each of them starts.
     starts: Vec<u32>,
-    /// The scratch file of the runs, once there is a run.
-    file: Option<ScratchFile>,
     /// The runs, in the order they were written.
     runs: Vec<Run>,
     run_writer: Option<RunWriter>,
@@ -187,7 +226,6 @@ impl Sorter {
             run_buffer_size: RUN_BUFFER_SIZE,
             write_buffer_size: WRITE_BUFFER_SIZE,
             runs: MOST_RUNS,
-            hole: HOLE_SIZE,
         })
     }
 
@@ -196,7 +234,6 @@ impl Sorter {
         Sorter {
             records: Vec::new(),
             starts: Vec::new(),
-            file: None,
             runs: Vec::new(),
             run_writer: None,
             limits,
@@ -220,16 +257,17 @@ impl Sorter {
 
     /// Does a part of what is to do before another record is taken, and
     /// returns whether it is done: once the records in memory have reached
-    /// their limit, they are sorted and written to the scratch file as a
-    /// run. `budget` is about how many bytes are written for it now: the
-    /// records are sorted in one go before the first of them are written,
-    /// see the documentation of this module. The scratch file comes from
-    /// `scratch` when the first run is written.
+    /// their limit, they are sorted and written to blocks of the scratch
+    /// file as a run. `budget` is about how many bytes are written for it
+    /// now: the records are sorted in one go before the first of them are
+    /// written, see the documentation of this module. The blocks come from
+    /// `scratch`, and the first one makes its file.
     ///
     /// A caller that works in steps calls this until it returns true
     /// before it pushes a record. [`Sorter::push`] does all that is left of
-    /// it at once. A scratch file that cannot be made or written fails
-    /// this and leaves the sort as it was.
+    /// it at once. A block that cannot be taken or written fails this and
+    /// leaves the sort as it was: what failed to be written is written when
+    /// the run is written on.
     pub(crate) fn make_room(&mut self, scratch: &mut Scratch, budget: u64) -> io::Result<bool> {
         if self.run_writer.is_none() {
             if !self.is_full() {
@@ -239,25 +277,22 @@ impl Sorter {
             if budget == 0 {
                 return Ok(false);
             }
-            if self.file.is_none() {
-                self.file = Some(scratch.hand_out()?);
-            }
             Sorter::sort(&self.records, &mut self.starts);
             self.run_writer = Some(RunWriter {
                 written: 0,
-                at: self.runs.last().map_or(0, |run| run.end),
+                run: Run::default(),
                 pending: Vec::with_capacity(self.limits.write_buffer_size),
             });
         }
         let mut left = budget;
-        self.write_run(&mut left)
+        self.write_run(scratch, &mut left)
     }
 
     /// Goes on writing the run that is being written until it is written to
     /// its end or `left` is used up, and returns whether it is written.
     /// `left` is how many bytes may still be written.
-    fn write_run(&mut self, left: &mut u64) -> io::Result<bool> {
-        let (Some(run_writer), Some(file)) = (&mut self.run_writer, &self.file) else {
+    fn write_run(&mut self, scratch: &mut Scratch, left: &mut u64) -> io::Result<bool> {
+        let Some(run_writer) = &mut self.run_writer else {
             return Err(damaged());
         };
         while run_writer.written < self.starts.len() {
@@ -278,15 +313,11 @@ impl Sorter {
                     .extend_from_slice(&self.records[start..start + HEADER_SIZE + key.len() + body.len()]);
                 gathered += 1;
             }
-            file.write_all_at(&run_writer.pending, run_writer.at)?;
-            run_writer.at += run_writer.pending.len() as u64;
+            run_writer.run.append(scratch, &run_writer.pending)?;
             run_writer.written = gathered;
             *left = left.saturating_sub(run_writer.pending.len() as u64);
         }
-        self.runs.push(Run {
-            start: self.runs.last().map_or(0, |run| run.end),
-            end: run_writer.at,
-        });
+        self.runs.push(mem::take(&mut run_writer.run));
         self.run_writer = None;
         self.records.clear();
         self.records.shrink_to(self.limits.memory);
@@ -330,7 +361,6 @@ impl Sorter {
         Merge {
             limits: self.limits,
             sorter: Some(self),
-            file: None,
             passes: None,
             last: RunMerge::default(),
             memory: InMemory::default(),
@@ -339,86 +369,15 @@ impl Sorter {
             failed: false,
         }
     }
-}
 
-/// The scratch file of the runs while they are merged. What a merge has
-/// read of a run is not read again, and its room is given back to the file
-/// system where the file system can do that.
-#[derive(Debug)]
-struct RunFile {
-    scratch: ScratchFile,
-    /// The size of a block of the file, while holes are punched into it.
-    /// There is none where the file system does not say one, and from the
-    /// first hole on that could not be punched.
-    block: Option<NonZeroU64>,
-    /// How many bytes of a run are read before their room is given back.
-    hole: u64,
-}
-
-impl RunFile {
-    /// How far past its end a file system can have taken room for a file
-    /// that grows at its end, for what it expects to be written there: xfs
-    /// takes up to 2^21 blocks, 8 GiB with blocks of 4 KiB and 128 GiB with
-    /// the largest ones.
-    const AHEAD: u64 = 128 * 1024 * 1024 * 1024;
-
-    /// The scratch file `scratch`, whose runs are merged as `limits` says.
-    fn new(scratch: ScratchFile, limits: &SortLimits) -> RunFile {
-        RunFile {
-            block: scratch.block_size().ok().and_then(NonZeroU64::new),
-            scratch,
-            hole: limits.hole,
+    /// Gives the blocks of the runs back to `scratch`, those of the run that
+    /// is being written as well.
+    fn give_back(self, scratch: &mut Scratch) {
+        for run in self.runs {
+            run.give_back(scratch);
         }
-    }
-
-    /// Gives the room of a run back as far as the run was read, and
-    /// returns up to where it is given back then. `released` is up to
-    /// where it was given back before, which is where the run starts at
-    /// first, `read` up to where the run was read, and `ended` whether that
-    /// is all of it.
-    ///
-    /// Only whole blocks are given back: of a block that is not all in the
-    /// hole a file system merely writes over the part that is, and what a
-    /// run shares a block with is another run. They are given back once
-    /// they are as many bytes as a hole is to have, or once the run ended.
-    ///
-    /// A hole that cannot be punched is no error, and it is the last one
-    /// that is tried: the file system cannot punch holes, or cannot punch
-    /// this one, and the room stays taken until the file is closed.
-    fn release(&mut self, released: u64, read: u64, ended: bool) -> u64 {
-        let Some(block) = self.block else {
-            return released;
-        };
-        let Some(start) = released.checked_next_multiple_of(block.get()) else {
-            return released;
-        };
-        let end = read - read % block;
-        if end <= start || (end - start < self.hole && !ended) {
-            return released;
-        }
-        match self.scratch.punch_hole(start, end - start) {
-            Ok(()) => end,
-            Err(_) => {
-                self.block = None;
-                released
-            }
-        }
-    }
-
-    /// Gives back the room the file system took for the file past `end`,
-    /// where the runs end, for what it expected to be written there. Once
-    /// the passes are over nothing is. That is a hole past the end of the
-    /// file, which stays as long as it is, and it is tried as the holes of
-    /// the runs are, see [`RunFile::release`].
-    fn release_past(&mut self, end: u64) {
-        let Some(block) = self.block else {
-            return;
-        };
-        let Some(start) = end.checked_next_multiple_of(block.get()) else {
-            return;
-        };
-        if self.scratch.punch_hole(start, RunFile::AHEAD).is_err() {
-            self.block = None;
+        if let Some(run_writer) = self.run_writer {
+            run_writer.run.give_back(scratch);
         }
     }
 }
@@ -432,7 +391,8 @@ impl RunFile {
 struct Passes {
     /// The runs in the order of their records. While a pass is under way,
     /// the runs it made come first, up to `made`, and the runs it did not
-    /// get to yet start at `next`. Those in between were merged.
+    /// get to yet start at `next`. Those in between were merged, and have
+    /// no blocks any more.
     runs: Vec<Run>,
     made: usize,
     next: usize,
@@ -442,20 +402,16 @@ struct Passes {
     most: usize,
     /// The merge that is under way.
     merge: Option<PassMerge>,
-    /// Where the next run goes in the scratch file: behind all the others.
-    end: u64,
 }
 
 impl Passes {
-    /// The passes over the runs `runs`, which follow each other in the
-    /// scratch file, of a sort that merges as `limits` says. There are none
-    /// where the runs are few enough for one merge.
+    /// The passes over the runs `runs` of a sort that merges as `limits`
+    /// says. There are none where the runs are few enough for one merge.
     fn new(runs: Vec<Run>, limits: &SortLimits) -> Passes {
         Passes {
             // No pass is under way: the first one begins with the first
             // merge that is asked for.
             target: runs.len(),
-            end: runs.last().map_or(0, |run| run.end),
             runs,
             made: 0,
             next: 0,
@@ -511,45 +467,51 @@ impl Passes {
         Some(merged)
     }
 
-    /// Takes the run `run`, which a merge made and wrote behind all the
-    /// others, in place of the runs that merge took.
+    /// Takes the run `run`, which a merge made, in place of the runs that
+    /// merge took.
     fn put(&mut self, run: Run) {
         self.runs[self.made] = run;
         self.made += 1;
-        self.end = run.end;
     }
 
     /// Goes on with the passes until they are over or `left` is used up,
     /// and returns the runs that are left once they are over: few enough
     /// for one merge, in the order of their records. `left` is how many
-    /// bytes may still be read from the runs.
-    fn advance(
-        &mut self,
-        file: &mut Option<RunFile>,
-        limits: &SortLimits,
-        left: &mut u64,
-    ) -> io::Result<Option<Vec<Run>>> {
+    /// bytes may still be read from the runs. The merge that is under way
+    /// stays here, also where it fails, with the blocks it has.
+    fn advance(&mut self, scratch: &mut Scratch, limits: &SortLimits, left: &mut u64) -> io::Result<Option<Vec<Run>>> {
         loop {
             let mut merge = match self.merge.take() {
                 Some(merge) => merge,
                 None => match self.next_merge() {
-                    Some(merged) => PassMerge::new(&self.runs[merged], self.end, limits),
+                    Some(merged) => PassMerge::new(self.runs[merged].iter_mut().map(mem::take).collect(), limits),
                     None => return Ok(Some(mem::take(&mut self.runs))),
                 },
             };
-            match merge.advance(file, limits, left)? {
-                Some(run) => self.put(run),
-                None => {
+            match merge.advance(scratch, limits, left) {
+                Ok(Some(run)) => self.put(run),
+                done => {
                     self.merge = Some(merge);
-                    return Ok(None);
+                    return done.map(|_| None);
                 }
             }
+        }
+    }
+
+    /// Gives the blocks of every run back to `scratch`, those of the merge
+    /// that is under way as well.
+    fn give_back(self, scratch: &mut Scratch) {
+        for run in self.runs {
+            run.give_back(scratch);
+        }
+        if let Some(merge) = self.merge {
+            merge.give_back(scratch);
         }
     }
 }
 
 /// A merge of a pass: runs that follow each other become one run, which is
-/// written to the scratch file behind all the others.
+/// written to blocks of the scratch file.
 #[derive(Debug)]
 struct PassMerge {
     runs: RunMerge,
@@ -560,12 +522,11 @@ struct PassMerge {
 }
 
 impl PassMerge {
-    /// A merge of the runs `runs` into a run that starts at `start` in the
-    /// scratch file.
-    fn new(runs: &[Run], start: u64, limits: &SortLimits) -> PassMerge {
+    /// A merge of the runs `runs`.
+    fn new(runs: Vec<Run>, limits: &SortLimits) -> PassMerge {
         PassMerge {
             runs: RunMerge::new(runs, limits),
-            made: Run { start, end: start },
+            made: Run::default(),
             pending: Vec::with_capacity(limits.write_buffer_size),
         }
     }
@@ -573,12 +534,12 @@ impl PassMerge {
     /// Goes on with the merge until all records are in the new run or
     /// `left` is used up, and returns the run once they are. `left` is how
     /// many bytes may still be read from the runs. Each record is read and
-    /// written once.
-    fn advance(&mut self, file: &mut Option<RunFile>, limits: &SortLimits, left: &mut u64) -> io::Result<Option<Run>> {
-        if !self.runs.open(file, left)? {
+    /// written once, the latter into blocks the runs gave back where there
+    /// are such.
+    fn advance(&mut self, scratch: &mut Scratch, limits: &SortLimits, left: &mut u64) -> io::Result<Option<Run>> {
+        if !self.runs.open(scratch, left)? {
             return Ok(None);
         }
-        let file = file.as_mut().ok_or_else(damaged)?;
         while *left > 0 {
             let most = usize::try_from(*left)
                 .unwrap_or(usize::MAX)
@@ -589,30 +550,40 @@ impl PassMerge {
                 let Some(run) = self.runs.top() else {
                     break;
                 };
-                self.runs.readers[run].copy_record(file, &mut self.pending)?;
-                self.runs.advance_top(file)?;
+                self.runs.readers[run].copy_record(scratch, &mut self.pending)?;
+                self.runs.advance_top(scratch)?;
             }
             // No record was left.
             if self.pending.is_empty() {
-                return Ok(Some(self.made));
+                return Ok(Some(mem::take(&mut self.made)));
             }
-            file.scratch.write_all_at(&self.pending, self.made.end)?;
-            self.made.end += self.pending.len() as u64;
+            self.made.append(scratch, &self.pending)?;
             *left = left.saturating_sub(self.pending.len() as u64);
         }
         Ok(None)
+    }
+
+    /// Gives the blocks of the runs and of the run it makes back to
+    /// `scratch`.
+    fn give_back(self, scratch: &mut Scratch) {
+        self.runs.give_back(scratch);
+        self.made.give_back(scratch);
     }
 }
 
 /// A run as a merge reads it: from front to back, a buffer at a time.
 #[derive(Debug)]
 struct RunReader {
-    /// Where the bytes behind those of the buffer are in the file.
+    /// The blocks of the run that were not given back: those from the one
+    /// the bytes behind those of the buffer are in on.
+    blocks: VecDeque<Block>,
+    /// How many blocks of the run were given back, which were all in front
+    /// of those.
+    given_back: u64,
+    /// Where the bytes behind those of the buffer are in the run.
     at: u64,
-    /// Where the run ends in the file.
-    end: u64,
-    /// Up to where the room of the run was given back to the file system.
-    released: u64,
+    /// How many bytes the run has.
+    len: u64,
     /// The bytes of the run that were read and not used yet, from `read`
     /// on.
     buffer: Vec<u8>,
@@ -630,9 +601,10 @@ impl RunReader {
     /// What reads the run `run` through a buffer of `size` bytes.
     fn new(run: Run, size: usize) -> RunReader {
         RunReader {
-            at: run.start,
-            end: run.end,
-            released: run.start,
+            blocks: run.blocks.into(),
+            given_back: 0,
+            at: 0,
+            len: run.len,
             buffer: Vec::new(),
             read: 0,
             size,
@@ -644,19 +616,54 @@ impl RunReader {
 
     /// How many bytes of the run are not used yet.
     fn left(&self) -> u64 {
-        (self.buffer.len() - self.read) as u64 + (self.end - self.at)
+        (self.buffer.len() - self.read) as u64 + (self.len - self.at)
     }
 
-    /// Gives the room of what was read of the run back to the file system,
-    /// see [`RunFile::release`]. All that was read is in memory or went
-    /// out.
-    fn release(&mut self, file: &mut RunFile) {
-        self.released = file.release(self.released, self.at, self.at == self.end);
+    /// Fills `buffer` with what the run has `at` bytes into it, from
+    /// `blocks`, the blocks of the run but for the first `given_back`.
+    fn read_at(
+        scratch: &Scratch,
+        blocks: &VecDeque<Block>,
+        given_back: u64,
+        mut buffer: &mut [u8],
+        mut at: u64,
+    ) -> io::Result<()> {
+        let size = scratch.block_size();
+        while !buffer.is_empty() {
+            let (index, offset) = place(at, size)?;
+            let kept = index.checked_sub(usize::try_from(given_back).map_err(|_| damaged())?);
+            let block = kept.and_then(|index| blocks.get(index)).ok_or_else(damaged)?;
+            let part = fitting(buffer.len(), size, offset);
+            let (now, later) = mem::take(&mut buffer).split_at_mut(part);
+            scratch.read_block(block, offset, now)?;
+            at += now.len() as u64;
+            buffer = later;
+        }
+        Ok(())
+    }
+
+    /// Gives the blocks of the run back to `scratch` that were read to
+    /// their ends: what is in them is in the buffer or went out. Those are
+    /// the blocks in front of the one the bytes behind the buffer are in,
+    /// and every block once the run is read to its end.
+    fn release(&mut self, scratch: &mut Scratch) {
+        let read = if self.at == self.len {
+            u64::MAX
+        } else {
+            self.at / scratch.block_size()
+        };
+        while self.given_back < read {
+            let Some(block) = self.blocks.pop_front() else {
+                break;
+            };
+            scratch.give_block(block);
+            self.given_back += 1;
+        }
     }
 
     /// Makes the buffer hold the next `size` bytes of the run, which is at
     /// most what a buffer holds. A run that ends before that was changed.
-    fn fill(&mut self, file: &mut RunFile, size: usize) -> io::Result<()> {
+    fn fill(&mut self, scratch: &mut Scratch, size: usize) -> io::Result<()> {
         if self.buffer.len() - self.read >= size {
             return Ok(());
         }
@@ -667,21 +674,27 @@ impl RunReader {
         self.read = 0;
         let have = self.buffer.len();
         // As much as the buffer holds, or what is left of the run.
-        let more = (self.size - have).min(usize::try_from(self.end - self.at).unwrap_or(usize::MAX));
+        let more = (self.size - have).min(usize::try_from(self.len - self.at).unwrap_or(usize::MAX));
         self.buffer.resize(have + more, 0);
-        file.scratch.read_exact_at(&mut self.buffer[have..], self.at)?;
+        RunReader::read_at(
+            scratch,
+            &self.blocks,
+            self.given_back,
+            &mut self.buffer[have..],
+            self.at,
+        )?;
         self.at += more as u64;
-        self.release(file);
+        self.release(scratch);
         Ok(())
     }
 
     /// Reads the header and the key of the next record, and returns
     /// whether there is one.
-    fn next_key(&mut self, file: &mut RunFile) -> io::Result<bool> {
+    fn next_key(&mut self, scratch: &mut Scratch) -> io::Result<bool> {
         if self.left() == 0 {
             return Ok(false);
         }
-        self.fill(file, HEADER_SIZE)?;
+        self.fill(scratch, HEADER_SIZE)?;
         let header = self.buffer[self.read..].first_chunk().ok_or_else(damaged)?;
         let (body, key) = lengths(*header);
         if key > MAX_KEY_SIZE || body > MAX_BODY_SIZE {
@@ -689,7 +702,7 @@ impl RunReader {
         }
         self.header = *header;
         self.read += HEADER_SIZE;
-        self.fill(file, key)?;
+        self.fill(scratch, key)?;
         self.key.clear();
         self.key.extend_from_slice(&self.buffer[self.read..self.read + key]);
         self.read += key;
@@ -701,9 +714,9 @@ impl RunReader {
     }
 
     /// Appends the body of the record whose key was read to `records`.
-    /// What of it the buffer does not hold is read from the file directly,
-    /// so the buffer never grows for a large record.
-    fn append_body(&mut self, file: &mut RunFile, records: &mut Vec<u8>) -> io::Result<()> {
+    /// What of it the buffer does not hold is read from the blocks
+    /// directly, so the buffer never grows for a large record.
+    fn append_body(&mut self, scratch: &mut Scratch, records: &mut Vec<u8>) -> io::Result<()> {
         let buffered = (self.buffer.len() - self.read).min(self.body);
         records.extend_from_slice(&self.buffer[self.read..self.read + buffered]);
         self.read += buffered;
@@ -711,9 +724,9 @@ impl RunReader {
         if rest > 0 {
             let have = records.len();
             records.resize(have + rest, 0);
-            file.scratch.read_exact_at(&mut records[have..], self.at)?;
+            RunReader::read_at(scratch, &self.blocks, self.given_back, &mut records[have..], self.at)?;
             self.at += rest as u64;
-            self.release(file);
+            self.release(scratch);
         }
         self.body = 0;
         Ok(())
@@ -721,10 +734,17 @@ impl RunReader {
 
     /// Appends the record whose key was read to `records` as the run has
     /// it: its header, its key and its body.
-    fn copy_record(&mut self, file: &mut RunFile, records: &mut Vec<u8>) -> io::Result<()> {
+    fn copy_record(&mut self, scratch: &mut Scratch, records: &mut Vec<u8>) -> io::Result<()> {
         records.extend_from_slice(&self.header);
         records.extend_from_slice(&self.key);
-        self.append_body(file, records)
+        self.append_body(scratch, records)
+    }
+
+    /// Gives the blocks back to `scratch` that were not given back yet.
+    fn give_back(self, scratch: &mut Scratch) {
+        for block in self.blocks {
+            scratch.give_block(block);
+        }
     }
 }
 
@@ -744,10 +764,10 @@ struct RunMerge {
 
 impl RunMerge {
     /// A merge of the runs `runs`, each read as `limits` says.
-    fn new(runs: &[Run], limits: &SortLimits) -> RunMerge {
+    fn new(runs: Vec<Run>, limits: &SortLimits) -> RunMerge {
         let size = limits.buffer_size();
         RunMerge {
-            readers: runs.iter().map(|run| RunReader::new(*run, size)).collect(),
+            readers: runs.into_iter().map(|run| RunReader::new(run, size)).collect(),
             heap: Vec::new(),
             opened: 0,
         }
@@ -782,13 +802,13 @@ impl RunMerge {
     /// one run after the other until `left` is used up, and returns whether
     /// all of them were looked at now. `left` is how many bytes may still
     /// be read from the runs, and a run takes what its buffer holds of it.
-    fn open(&mut self, file: &mut Option<RunFile>, left: &mut u64) -> io::Result<bool> {
+    fn open(&mut self, scratch: &mut Scratch, left: &mut u64) -> io::Result<bool> {
         while self.opened < self.readers.len() {
             if *left == 0 {
                 return Ok(false);
             }
             let reader = &mut self.readers[self.opened];
-            if reader.next_key(file.as_mut().ok_or_else(damaged)?)? {
+            if reader.next_key(scratch)? {
                 self.heap.push(self.opened);
             }
             // Every run counts, also one without a record.
@@ -811,15 +831,23 @@ impl RunMerge {
 
     /// Moves the run at the top of the heap on to its next record: the one
     /// it had went out.
-    fn advance_top(&mut self, file: &mut RunFile) -> io::Result<()> {
+    fn advance_top(&mut self, scratch: &mut Scratch) -> io::Result<()> {
         let Some(&run) = self.heap.first() else {
             return Ok(());
         };
-        if !self.readers[run].next_key(file)? {
+        if !self.readers[run].next_key(scratch)? {
             self.heap.swap_remove(0);
         }
         self.sift_down(0);
         Ok(())
+    }
+
+    /// Gives the blocks of the runs back to `scratch` that were not given
+    /// back yet.
+    fn give_back(self, scratch: &mut Scratch) {
+        for reader in self.readers {
+            reader.give_back(scratch);
+        }
     }
 }
 
@@ -858,10 +886,8 @@ enum Taken {
 pub(crate) struct Merge {
     /// The sort as it ended, until the run it was writing is written to its
     /// end and what it has in memory is sorted. A sort whose run cannot be
-    /// written stays here as well, with the scratch file of the runs.
+    /// written stays here as well, with the blocks of its runs.
     sorter: Option<Sorter>,
-    /// The scratch file of the runs, if the sort wrote one.
-    file: Option<RunFile>,
     limits: SortLimits,
     /// The passes over the runs, once the sort is wound up and until they
     /// are over.
@@ -896,17 +922,16 @@ impl Merge {
     /// written to its end, as far as `left` allows, and then the records in
     /// memory are sorted, in one go. Without anything left nothing is done,
     /// also not the sorting.
-    fn wind_up(&mut self, left: &mut u64) -> io::Result<bool> {
+    fn wind_up(&mut self, scratch: &mut Scratch, left: &mut u64) -> io::Result<bool> {
         let Some(sorter) = &mut self.sorter else {
             return Ok(true);
         };
         // The sort stays where it is until it is wound up, also where its
-        // run can't be written: it has the scratch file of the runs.
-        if (sorter.run_writer.is_some() && !sorter.write_run(left)?) || *left == 0 {
+        // run can't be written: it has the blocks of the runs.
+        if (sorter.run_writer.is_some() && !sorter.write_run(scratch, left)?) || *left == 0 {
             return Ok(false);
         }
         Sorter::sort(&sorter.records, &mut sorter.starts);
-        self.file = sorter.file.take().map(|file| RunFile::new(file, &self.limits));
         self.passes = Some(Passes::new(mem::take(&mut sorter.runs), &self.limits));
         self.memory = InMemory {
             records: mem::take(&mut sorter.records),
@@ -919,22 +944,22 @@ impl Merge {
 
     /// Goes on with what is to do before the first record goes out until
     /// it is done or `left` is used up, and returns whether it is done.
-    fn advance(&mut self, left: &mut u64) -> io::Result<bool> {
-        if !self.wind_up(left)? {
+    fn advance(&mut self, scratch: &mut Scratch, left: &mut u64) -> io::Result<bool> {
+        if !self.wind_up(scratch, left)? {
             return Ok(false);
         }
         if let Some(passes) = &mut self.passes {
-            let Some(runs) = passes.advance(&mut self.file, &self.limits, left)? else {
+            let Some(runs) = passes.advance(scratch, &self.limits, left)? else {
                 return Ok(false);
             };
-            // Nothing is written to the scratch file from here on.
-            if let Some(file) = &mut self.file {
-                file.release_past(passes.end);
+            // The sort writes nothing to the scratch file from here on.
+            if !runs.is_empty() {
+                scratch.release_past();
             }
-            self.last = RunMerge::new(&runs, &self.limits);
+            self.last = RunMerge::new(runs, &self.limits);
             self.passes = None;
         }
-        self.last.open(&mut self.file, left)
+        self.last.open(scratch, left)
     }
 
     /// Does a part of what is to do before the first record goes out, and
@@ -943,7 +968,9 @@ impl Merge {
     /// is sorted. Where the sort wrote more runs than a merge takes at
     /// once, passes merge them into fewer and longer ones, see the
     /// documentation of this module. Then the first record of every run
-    /// that is left is looked at.
+    /// that is left is looked at. The blocks the runs were read out of go
+    /// back to `scratch` on the way, and the runs the passes make take
+    /// theirs from there.
     ///
     /// `budget` is about how many bytes of records are written to the run
     /// and read from the runs for it now, each of which a pass writes
@@ -958,10 +985,10 @@ impl Merge {
     /// before it takes a record. [`Merge::next`] does all that is left of
     /// it at once. Once it failed it fails whenever it is asked again, and
     /// so does [`Merge::next`].
-    pub(crate) fn prepare(&mut self, budget: u64) -> io::Result<bool> {
+    pub(crate) fn prepare(&mut self, scratch: &mut Scratch, budget: u64) -> io::Result<bool> {
         self.check()?;
         let mut left = budget;
-        let prepared = self.advance(&mut left);
+        let prepared = self.advance(scratch, &mut left);
         self.failed = prepared.is_err();
         prepared
     }
@@ -969,10 +996,10 @@ impl Merge {
     /// Moves on to the next record and returns where it comes from, or
     /// nothing once all went out. The body of a record of a run is read
     /// into the merge.
-    fn move_on(&mut self) -> io::Result<Option<Taken>> {
-        while !self.prepare(u64::MAX)? {}
+    fn move_on(&mut self, scratch: &mut Scratch) -> io::Result<Option<Taken>> {
+        while !self.prepare(scratch, u64::MAX)? {}
         match self.taken.take() {
-            Some(Taken::Run(_)) => self.last.advance_top(self.file.as_mut().ok_or_else(damaged)?)?,
+            Some(Taken::Run(_)) => self.last.advance_top(scratch)?,
             Some(Taken::Memory) => self.memory.next += 1,
             None => {}
         }
@@ -987,8 +1014,7 @@ impl Merge {
         };
         if let Taken::Run(run) = taken {
             self.body.clear();
-            let file = self.file.as_mut().ok_or_else(damaged)?;
-            self.last.readers[run].append_body(file, &mut self.body)?;
+            self.last.readers[run].append_body(scratch, &mut self.body)?;
         }
         self.taken = Some(taken);
         Ok(Some(taken))
@@ -996,12 +1022,13 @@ impl Merge {
 
     /// The key and the body of the next record, or nothing once all went
     /// out. Once [`Merge::prepare`] is done it reads at most a buffer of
-    /// one run and the body of one record from the scratch file. Before
-    /// that it does what is left of it first. Once it failed it fails
-    /// whenever it is asked again.
-    pub(crate) fn next(&mut self) -> io::Result<Option<(&[u8], &[u8])>> {
+    /// one run and the body of one record from the scratch file, and gives
+    /// the blocks it read to their ends back to `scratch`. Before that it
+    /// does what is left of it first. Once it failed it fails whenever it
+    /// is asked again.
+    pub(crate) fn next(&mut self, scratch: &mut Scratch) -> io::Result<Option<(&[u8], &[u8])>> {
         self.check()?;
-        let taken = match self.move_on() {
+        let taken = match self.move_on(scratch) {
             Ok(Some(taken)) => taken,
             Ok(None) => return Ok(None),
             Err(e) => {
@@ -1015,55 +1042,85 @@ impl Merge {
         }
     }
 
-    /// Gives the merge up: the scratch file of the runs goes back to
-    /// `scratch`, which empties it, if the sort wrote one. The sort has the
-    /// file until it is wound up, also where that failed, and the merge
-    /// from then on. A merge that is dropped leaves the file as it is.
+    /// Gives the merge up: every block it has goes back to `scratch`. The
+    /// sort has the blocks of its runs until it is wound up, also where
+    /// that failed, and the passes and the last merge have them from then
+    /// on. A merge that is dropped keeps its blocks, and the scratch file
+    /// what they hold.
     pub(crate) fn give_back(self, scratch: &mut Scratch) {
-        let of_sort = self.sorter.and_then(|sorter| sorter.file);
-        let file = of_sort.or(self.file.map(|file| file.scratch));
-        if let Some(file) = file {
-            scratch.take_back(file);
+        if let Some(sorter) = self.sorter {
+            sorter.give_back(scratch);
         }
+        if let Some(passes) = self.passes {
+            passes.give_back(scratch);
+        }
+        self.last.give_back(scratch);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sys::faults::{Call, Faults};
+    use crate::sys::{OwnFiles, ScratchFile};
     use crate::testing::{OpenFile, TempDir, ST_BLOCKS_UNIT};
     use rustix::fs::SeekFrom;
+    use rustix::io::Errno;
     use std::env;
     use std::fmt;
     use std::fs;
+    use std::os::fd::AsFd;
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
     use std::process::Command;
     use std::str::FromStr;
     use std::time::{Duration, Instant};
 
-    /// Scratch space in the directory `dir`.
+    /// The sizes of the blocks the tests take: smaller than most records,
+    /// one that is no power of two, a block of most file systems, and the
+    /// one of the builder.
+    const BLOCK_SIZES: [u64; 4] = [64, 100, 4096, 1024 * 1024];
+
+    /// Scratch space in the directory `dir`, with blocks of 1 MiB.
     fn scratch_in(dir: &Path) -> Scratch {
         Scratch::beside(ScratchFile::open_directory(dir).unwrap().into())
     }
 
-    /// Scratch space in a directory of its own.
-    fn scratch(name: &str) -> (TempDir, Scratch) {
+    /// A file without a name in the directory `dir`, which tells what the
+    /// file system there does. It is one of no scratch space, and is closed
+    /// once it is dropped: one of a scratch space would stay open with it.
+    fn probe_in(dir: &Path) -> ScratchFile {
+        let directory = ScratchFile::open_directory(dir).unwrap();
+        ScratchFile::create_in(directory.as_fd(), &mut OwnFiles::default()).unwrap()
+    }
+
+    /// Scratch space in a directory of its own, with blocks of `size`
+    /// bytes.
+    fn scratch(name: &str, size: u64) -> (TempDir, Scratch) {
         let tmp = TempDir::new(name);
-        let scratch = scratch_in(&tmp.0);
+        let scratch = scratch_in(&tmp.0).with_block_size(size);
         (tmp, scratch)
     }
 
-    /// A sort that writes a run for every few records, merges `runs` of
-    /// them at once through buffers of the smallest size, and gives back
-    /// every block it has read.
+    /// The limits of a sort that takes as much memory as the builder's, and
+    /// merges `most` runs at once.
+    fn limits(most: usize) -> SortLimits {
+        SortLimits {
+            memory: MEMORY_LIMIT,
+            run_buffer_size: RUN_BUFFER_SIZE,
+            write_buffer_size: WRITE_BUFFER_SIZE,
+            runs: most,
+        }
+    }
+
+    /// A sort that writes a run for every few records, and merges `runs` of
+    /// them at once through buffers of the smallest size.
     fn small(memory: usize, runs: usize) -> Sorter {
         Sorter::with_limits(SortLimits {
             memory,
             run_buffer_size: 1,
             write_buffer_size: 64,
             runs,
-            hole: 1,
         })
     }
 
@@ -1075,64 +1132,91 @@ mod tests {
         x ^ (x >> 31)
     }
 
-    /// Everything a merge hands out, each key with its body.
-    fn drain(mut merge: Merge) -> Vec<(Vec<u8>, Vec<u8>)> {
+    /// Numbers that are as good as random, from the seed it is made with.
+    struct Random(u64);
+
+    impl Random {
+        /// The next number, below `bound`, which is not 0.
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 = mix(self.0);
+            self.0 % bound
+        }
+    }
+
+    /// Checks that every block is back in `scratch` and that its file is
+    /// empty.
+    fn nothing_left(scratch: &Scratch) {
+        assert_eq!(scratch.blocks_in_use(), 0);
+        if let Some(file) = scratch.blocks_file() {
+            assert_eq!(file.metadata().unwrap().len(), 0);
+        }
+    }
+
+    /// Everything a merge hands out, each key with its body. Then the merge
+    /// is given up, and nothing is left in `scratch`: every block is back,
+    /// and its file is empty.
+    fn drain(mut merge: Merge, scratch: &mut Scratch) -> Vec<(Vec<u8>, Vec<u8>)> {
         let mut all = Vec::new();
-        while let Some((key, body)) = merge.next().unwrap() {
+        while let Some((key, body)) = merge.next(scratch).unwrap() {
             all.push((key.to_vec(), body.to_vec()));
         }
-        assert!(merge.next().unwrap().is_none());
+        assert!(merge.next(scratch).unwrap().is_none());
+        merge.give_back(scratch);
+        nothing_left(scratch);
         all
     }
 
     /// Records go out in the order of their keys, and those with the same
     /// key in the order they came, whether they all fit into memory, take
     /// a few runs or take so many that passes merge them first, a few at a
-    /// time or two at a time, and whatever sizes the records have. So the
-    /// same records go out the same however they were kept.
+    /// time or two at a time, whatever sizes the records have, and with
+    /// blocks smaller than most records as with those of the builder. So
+    /// the same records go out the same however they were kept.
     #[test]
     fn sorts() {
-        let (tmp, mut scratch) = scratch("sort-sorts");
-        for (memory, count, most, runs, passes) in [
-            (usize::MAX, 3000, MOST_RUNS, false, false),
-            (4096, 3000, MOST_RUNS, true, false),
-            (4096, 3000, 5, true, true),
-            (4096, 3000, 2, true, true),
-            (1, 300, MOST_RUNS, true, false),
-            (1, 300, 298, true, true),
-            (1, 300, 17, true, true),
-            (1, 300, 3, true, true),
-            (1, 300, 2, true, true),
-            (1, 300, 0, true, true),
-            (100_000, 3000, 2, true, true),
-        ] {
-            let mut sorter = small(memory, most);
-            let mut expected = Vec::new();
-            for index in 0..count {
-                // Few keys, so that many records have the same one, and a
-                // body that says in which order they came.
-                let random = mix(index);
-                let key = format!("{:03}", random % 97).into_bytes();
-                let key = &key[..(random % 4) as usize];
-                let mut body = index.to_le_bytes().to_vec();
-                body.resize(8 + (random >> 8) as usize % 300, 0xab);
-                if index % 1000 == 999 {
-                    body.resize(200_000, 0xcd);
+        for size in [64, 1024 * 1024] {
+            let (tmp, mut scratch) = scratch("sort-sorts", size);
+            for (memory, count, most, runs, passes) in [
+                (usize::MAX, 3000, MOST_RUNS, false, false),
+                (4096, 3000, MOST_RUNS, true, false),
+                (4096, 3000, 5, true, true),
+                (4096, 3000, 2, true, true),
+                (1, 300, MOST_RUNS, true, false),
+                (1, 300, 298, true, true),
+                (1, 300, 17, true, true),
+                (1, 300, 3, true, true),
+                (1, 300, 2, true, true),
+                (1, 300, 0, true, true),
+                (100_000, 3000, 2, true, true),
+            ] {
+                let mut sorter = small(memory, most);
+                let mut expected = Vec::new();
+                for index in 0..count {
+                    // Few keys, so that many records have the same one, and a
+                    // body that says in which order they came.
+                    let random = mix(index);
+                    let key = format!("{:03}", random % 97).into_bytes();
+                    let key = &key[..(random % 4) as usize];
+                    let mut body = index.to_le_bytes().to_vec();
+                    body.resize(8 + (random >> 8) as usize % 300, 0xab);
+                    if index % 1000 == 999 {
+                        body.resize(200_000, 0xcd);
+                    }
+                    sorter.push(&mut scratch, key, &body).unwrap();
+                    expected.push((key.to_vec(), body));
                 }
-                sorter.push(&mut scratch, key, &body).unwrap();
-                expected.push((key.to_vec(), body));
+                assert_eq!(!sorter.runs.is_empty(), runs, "{}", memory);
+                assert_eq!(scratch.blocks_in_use() > 0, runs);
+                assert_eq!(sorter.runs.len() > most.max(FEWEST_RUNS), passes, "{} {}", memory, most);
+                // A stable sort is what this comes to.
+                expected.sort_by(|one, other| one.0.cmp(&other.0));
+                let sorted = drain(sorter.finish(), &mut scratch);
+                assert_eq!(sorted.len(), expected.len());
+                assert!(sorted == expected, "{} {} {}", size, memory, most);
             }
-            assert_eq!(!sorter.runs.is_empty(), runs, "{}", memory);
-            assert_eq!(sorter.file.is_some(), runs);
-            assert_eq!(sorter.runs.len() > most.max(FEWEST_RUNS), passes, "{} {}", memory, most);
-            // A stable sort is what this comes to.
-            expected.sort_by(|one, other| one.0.cmp(&other.0));
-            let sorted = drain(sorter.finish());
-            assert_eq!(sorted.len(), expected.len());
-            assert!(sorted == expected, "{} {}", memory, most);
+            // Nothing has a name in the directory of the scratch file.
+            assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 0);
         }
-        // Nothing has a name in the directory of the scratch file.
-        assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 0);
     }
 
     /// A sort without records hands out nothing, and one record comes back
@@ -1140,9 +1224,9 @@ mod tests {
     /// body. A key or a body that is too long is refused.
     #[test]
     fn records() {
-        let (_tmp, mut scratch) = scratch("sort-records");
-        assert!(drain(Sorter::new().finish()).is_empty());
-        assert!(drain(small(1, MOST_RUNS).finish()).is_empty());
+        let (_tmp, mut scratch) = scratch("sort-records", 4096);
+        assert!(drain(Sorter::new().finish(), &mut scratch).is_empty());
+        assert!(drain(small(1, MOST_RUNS).finish(), &mut scratch).is_empty());
         let largest = (vec![b'k'; MAX_KEY_SIZE], vec![b'b'; MAX_BODY_SIZE]);
         let records = [
             (Vec::new(), Vec::new()),
@@ -1161,7 +1245,7 @@ mod tests {
                         sorter.push(&mut scratch, key, body).unwrap();
                     }
                     assert_eq!(sorter.runs.len(), if memory == 1 { 3 } else { 0 });
-                    let sorted = drain(sorter.finish());
+                    let sorted = drain(sorter.finish(), &mut scratch);
                     assert!(sorted == vec![(key.clone(), body.clone()); 4]);
                 }
             }
@@ -1171,23 +1255,20 @@ mod tests {
         assert_eq!(too_long.kind(), io::ErrorKind::InvalidInput);
         let too_long = sorter.push(&mut scratch, b"", &vec![0; MAX_BODY_SIZE + 1]).unwrap_err();
         assert_eq!(too_long.kind(), io::ErrorKind::InvalidInput);
-        assert!(drain(sorter.finish()).is_empty());
+        assert!(drain(sorter.finish(), &mut scratch).is_empty());
     }
 
     /// The records in memory take what they need up to their limit and
     /// what the one record takes that goes over it, and give that back
-    /// once they are written. A sort that fits never makes a scratch
-    /// file.
+    /// once they are written. A sort that fits never takes a block, and so
+    /// never makes a scratch file.
     #[test]
     fn memory() {
-        let (_tmp, mut scratch) = scratch("sort-memory");
+        let (tmp, mut scratch) = scratch("sort-memory", 1024 * 1024);
         let limit = 1024 * 1024;
         let mut sorter = Sorter::with_limits(SortLimits {
             memory: limit,
-            run_buffer_size: RUN_BUFFER_SIZE,
-            write_buffer_size: WRITE_BUFFER_SIZE,
-            runs: MOST_RUNS,
-            hole: HOLE_SIZE,
+            ..limits(MOST_RUNS)
         });
         let mut most = 0;
         for index in 0u64..40_000 {
@@ -1203,30 +1284,28 @@ mod tests {
         assert!(sorter.records.capacity() > MAX_BODY_SIZE);
         sorter.push(&mut scratch, b"small", b"").unwrap();
         assert!(sorter.records.capacity() <= limit, "{}", sorter.records.capacity());
-        assert_eq!(drain(sorter.finish()).len(), 40_002);
+        assert_eq!(drain(sorter.finish(), &mut scratch).len(), 40_002);
+        let mut fits = scratch_in(&tmp.0);
         let mut sorter = Sorter::new();
         for index in 0u64..1000 {
-            sorter.push(&mut scratch, &index.to_be_bytes(), &[0; 100]).unwrap();
+            sorter.push(&mut fits, &index.to_be_bytes(), &[0; 100]).unwrap();
         }
-        assert!(sorter.file.is_none() && sorter.runs.is_empty());
+        assert!(fits.blocks_file().is_none() && sorter.runs.is_empty());
         assert_eq!(sorter.records.capacity(), 128 * 1024);
     }
 
     /// The merges of the passes over `count` runs where a merge takes
-    /// `most` runs at once: how many runs each takes, pass by pass. The
-    /// runs it is tried with are one byte long each, so that what a merge
-    /// makes of them shows which ones it took.
+    /// `most` runs at once: how many runs each takes, pass by pass. Each of
+    /// the runs it is tried with is a block of its own and one byte long,
+    /// so that what a merge makes of them shows which ones it took.
     fn merges(count: usize, most: usize) -> Vec<Vec<usize>> {
-        let runs = (0..count as u64).map(|start| Run { start, end: start + 1 });
-        let limits = SortLimits {
-            memory: MEMORY_LIMIT,
-            run_buffer_size: RUN_BUFFER_SIZE,
-            write_buffer_size: WRITE_BUFFER_SIZE,
-            runs: most,
-            hole: HOLE_SIZE,
-        };
-        let mut passes = Passes::new(runs.collect(), &limits);
+        let runs = (0..count as u64).map(|number| Run {
+            blocks: vec![Block::numbered(number)],
+            len: 1,
+        });
+        let mut passes = Passes::new(runs.collect(), &limits(most));
         let mut sizes: Vec<Vec<usize>> = Vec::new();
+        let numbers = |run: &Run| -> Vec<u64> { run.blocks.iter().map(Block::number).collect() };
         loop {
             let begins = passes.count() == passes.target;
             let Some(merged) = passes.next_merge() else {
@@ -1236,23 +1315,43 @@ mod tests {
                 sizes.push(Vec::new());
             }
             sizes.last_mut().unwrap().push(merged.len());
-            let merged = &passes.runs[merged];
+            let merged: Vec<Run> = passes.runs[merged].iter_mut().map(mem::take).collect();
             // The runs of a merge follow each other.
-            assert!(merged.windows(2).all(|pair| pair[0].end == pair[1].start));
-            let (first, last) = (merged[0], merged[merged.len() - 1]);
-            passes.put(Run {
-                start: first.start,
-                end: last.end,
-            });
+            assert!(merged
+                .windows(2)
+                .all(|pair| numbers(&pair[0]).last().unwrap() + 1 == numbers(&pair[1])[0]));
+            let len = merged.iter().map(|run| run.len).sum();
+            let blocks = merged.into_iter().flat_map(|run| run.blocks).collect();
+            passes.put(Run { blocks, len });
         }
         // The runs that are left are all the runs in their order, and few
         // enough for one merge: a full one where there were more.
         let left = passes.runs;
-        assert!(left.windows(2).all(|pair| pair[0].end == pair[1].start));
-        assert_eq!(left.first().map_or(0, |run| run.start), 0);
-        assert_eq!(left.last().map_or(0, |run| run.end), count as u64);
+        assert!(left.iter().flat_map(numbers).eq(0..count as u64));
+        assert!(left.iter().all(|run| run.len == run.blocks.len() as u64));
         assert_eq!(left.len(), count.min(most.max(FEWEST_RUNS)), "{} {}", count, most);
         sizes
+    }
+
+    /// How many bytes the passes over runs of the lengths `lengths` write,
+    /// where a merge takes `most` runs at once: each pass writes the runs
+    /// its merges take once more.
+    fn planned(lengths: &[u64], most: usize) -> u64 {
+        let runs = lengths.iter().map(|&len| Run {
+            blocks: Vec::new(),
+            len,
+        });
+        let mut passes = Passes::new(runs.collect(), &limits(most));
+        let mut written = 0;
+        while let Some(merged) = passes.next_merge() {
+            let len = passes.runs[merged].iter().map(|run| run.len).sum();
+            passes.put(Run {
+                blocks: Vec::new(),
+                len,
+            });
+            written += len;
+        }
+        written
     }
 
     /// A pass merges just enough runs for the merges after it to be full
@@ -1308,21 +1407,36 @@ mod tests {
                 }
             }
         }
+        // What the passes write: a pass of one merge of two, and passes
+        // that write every run, twice and three times.
+        assert_eq!(planned(&[5; 513], MOST_RUNS), 10);
+        assert_eq!(planned(&[7, 1, 2, 3], 2), 7 + 1 + 2 + 3);
+        assert_eq!(planned(&[1; 8], 2), 8 + 8);
+        assert_eq!(planned(&[1; 9], 2), 2 + 9 + 9);
     }
 
     /// The passes are done a part at a time, with as much reading and
     /// writing as the budget of each step allows, and nothing is read or
     /// written without a budget. No merge takes more runs than it may, and
     /// each run is read through a buffer of the one size, however many
-    /// runs there are. What a pass makes is appended to the scratch file.
+    /// runs there are. What a pass makes goes into blocks its runs gave
+    /// back, so the scratch file grows by no more than a block for each run
+    /// of a merge and one for the run it makes, with blocks smaller than a
+    /// record as with larger ones.
     #[test]
     fn merges_in_steps() {
         /// How many bytes a record of this test takes in a run.
         const RECORD: u64 = (HEADER_SIZE + size_of::<u64>() + BODY) as u64;
         const BODY: usize = 40;
-        let (_tmp, mut scratch) = scratch("sort-passes");
         let size = HEADER_SIZE + MAX_KEY_SIZE;
-        for (most, budget) in [(2, 1), (3, 100), (4, 10_000), (7, 1_000_000), (2, u64::MAX)] {
+        for (most, budget, block) in [
+            (2, 1, 64),
+            (3, 100, 100),
+            (4, 10_000, 4096),
+            (7, 1_000_000, 64),
+            (2, u64::MAX, 1024 * 1024),
+        ] {
+            let (_tmp, mut scratch) = scratch("sort-passes", block);
             let mut sorter = small(2000, most);
             let mut expected = Vec::new();
             for index in 0u64..2000 {
@@ -1332,65 +1446,83 @@ mod tests {
                 expected.push((key.to_vec(), vec![index as u8; BODY]));
             }
             expected.sort_by(|one, other| one.0.cmp(&other.0));
-            let (runs, written) = (sorter.runs.len(), sorter.runs.last().unwrap().end);
+            let lengths: Vec<u64> = sorter.runs.iter().map(|run| run.len).collect();
+            let (runs, written) = (lengths.len(), lengths.iter().sum::<u64>());
             // More runs than a pass of full merges takes, also for the
             // widest merge: two passes at least.
             assert!(runs > 7 * 7, "{}", runs);
+            let again = planned(&lengths, most);
+            let blocks = scratch.block_count();
+            assert_eq!(scratch.blocks_in_use(), blocks);
             let mut merge = sorter.finish();
-            // Where the scratch file ends, with what a merge has written
-            // of the run it makes.
-            let end = |merge: &Merge| {
+            // What the pass that is under way wrote: the runs it made, and
+            // what it wrote of the one it makes. The runs a pass finds are
+            // fewer than those the one before it found, which tells them
+            // apart.
+            let made = |merge: &Merge| {
                 let passes = merge.passes.as_ref()?;
-                Some(passes.merge.as_ref().map_or(passes.end, |under_way| under_way.made.end))
+                let done: u64 = passes.runs[..passes.made].iter().map(|run| run.len).sum();
+                let under_way = passes.merge.as_ref().map_or(0, |under_way| under_way.made.len);
+                Some((passes.runs.len(), done + under_way))
             };
             // Without a budget the sort is not even wound up.
-            assert!(!merge.prepare(0).unwrap());
-            assert!(merge.sorter.is_some() && end(&merge).is_none());
-            let (mut steps, mut last) = (0u64, written);
-            while !merge.prepare(budget).unwrap() {
+            assert!(!merge.prepare(&mut scratch, 0).unwrap());
+            assert!(merge.sorter.is_some() && made(&merge).is_none());
+            let (mut steps, mut last) = (0u64, None);
+            while !merge.prepare(&mut scratch, budget).unwrap() {
                 steps += 1;
-                assert!(!merge.prepare(0).unwrap());
+                assert!(!merge.prepare(&mut scratch, 0).unwrap());
                 let Some(passes) = &merge.passes else {
                     continue;
                 };
-                // A step writes what its budget allows, and less than one
-                // record more.
-                let now = end(&merge).unwrap();
-                assert!(
-                    now >= last && now - last < budget.saturating_add(RECORD),
-                    "{} {}",
-                    budget,
-                    now - last
-                );
-                last = now;
+                // Within a pass, a step writes what its budget allows, and
+                // less than one record more.
+                let now = made(&merge).unwrap();
+                if let Some((_, before)) = last.filter(|&(pass, _)| pass == now.0) {
+                    assert!(
+                        now.1 >= before && now.1 - before < budget.saturating_add(RECORD),
+                        "{} {}",
+                        budget,
+                        now.1 - before
+                    );
+                }
+                last = Some(now);
                 if let Some(under_way) = &passes.merge {
                     let readers = &under_way.runs.readers;
                     assert!((FEWEST_RUNS..=most).contains(&readers.len()), "{}", readers.len());
                     assert!(readers.iter().all(|reader| reader.buffer.capacity() <= size));
-                    assert!(under_way.made.start >= written);
                 }
+                assert!(
+                    scratch.block_count() <= blocks + most as u64 + 1,
+                    "{} blocks, {} before",
+                    scratch.block_count(),
+                    blocks
+                );
             }
-            // The passes wrote every record once more for each pass that
-            // took it, behind the runs of the sort, and left a full merge.
+            // The passes are over, and left a full merge of every record.
             assert!(merge.passes.is_none());
             assert_eq!(merge.last.readers.len(), most);
-            let end = merge.last.readers.iter().map(|reader| reader.end).max().unwrap();
-            assert!(end >= last && end >= 2 * written, "{} {} {}", written, last, end);
+            let left: u64 = merge.last.readers.iter().map(|reader| reader.len).sum();
+            assert_eq!(left, written);
+            assert!(again >= written);
+            assert!(scratch.block_count() <= blocks + most as u64 + 1);
             // The smallest budget looks at one run or moves one record in
             // a step, and the largest does it all in one.
             match budget {
-                1 => assert!(steps > (end - written) / RECORD, "{}", steps),
+                1 => assert!(steps > again / RECORD, "{}", steps),
                 u64::MAX => assert_eq!(steps, 0),
-                _ => assert!(steps >= (end - written) / (budget + RECORD), "{} {}", budget, steps),
+                _ => assert!(steps >= again / (budget + RECORD), "{} {}", budget, steps),
             }
             let (mut sorted, mut most_buffer) = (Vec::new(), 0);
-            while let Some((key, body)) = merge.next().unwrap() {
+            while let Some((key, body)) = merge.next(&mut scratch).unwrap() {
                 sorted.push((key.to_vec(), body.to_vec()));
                 let buffers = merge.last.readers.iter().map(|reader| reader.buffer.capacity());
                 most_buffer = most_buffer.max(buffers.max().unwrap());
             }
             assert_eq!(most_buffer, size);
             assert!(sorted == expected, "{}", most);
+            merge.give_back(&mut scratch);
+            nothing_left(&scratch);
         }
     }
 
@@ -1400,15 +1532,9 @@ mod tests {
     /// together take no more than that many buffers.
     #[test]
     fn buffers_of_the_runs() {
-        let (_tmp, mut scratch) = scratch("sort-buffers");
+        let (_tmp, mut scratch) = scratch("sort-buffers", 1024 * 1024);
         for (memory, most, passes) in [(1024 * 1024, 16, false), (256 * 1024, 8, true), (16 * 1024, 4, true)] {
-            let mut sorter = Sorter::with_limits(SortLimits {
-                memory,
-                run_buffer_size: RUN_BUFFER_SIZE,
-                write_buffer_size: WRITE_BUFFER_SIZE,
-                runs: most,
-                hole: HOLE_SIZE,
-            });
+            let mut sorter = Sorter::with_limits(SortLimits { memory, ..limits(most) });
             for index in 0u64..3000 {
                 sorter
                     .push(&mut scratch, &mix(index).to_be_bytes(), &[0; 1000])
@@ -1427,7 +1553,7 @@ mod tests {
                 sizes.sum::<usize>()
             };
             let mut largest = 0;
-            while !merge.prepare(100_000).unwrap() {
+            while !merge.prepare(&mut scratch, 100_000).unwrap() {
                 let under_way = merge.passes.as_ref().and_then(|passes| passes.merge.as_ref());
                 largest = largest.max(under_way.map_or(0, |under_way| buffers(&under_way.runs.readers)));
                 // The last merge has no run before the passes are over.
@@ -1436,36 +1562,56 @@ mod tests {
             assert_eq!(largest > 0, passes);
             assert_eq!(merge.last.readers.len(), runs.min(most));
             let (mut last, mut count) = (Vec::new(), 0);
-            while let Some((key, _)) = merge.next().unwrap() {
+            while let Some((key, _)) = merge.next(&mut scratch).unwrap() {
                 assert!(last.as_slice() < key);
                 (last, count) = (key.to_vec(), count + 1);
                 largest = largest.max(buffers(&merge.last.readers));
             }
             assert_eq!(count, 3000);
             assert_eq!(largest, runs.min(most) * RUN_BUFFER_SIZE, "{}", memory);
+            merge.give_back(&mut scratch);
+            nothing_left(&scratch);
         }
+    }
+
+    /// Checks that the run `sorter` writes, where it writes one, has the
+    /// bytes of the records it wrote of it, in as many blocks as they take
+    /// at least: a run that cannot be written leaves the sort as it was.
+    fn check_run_writer(sorter: &Sorter, scratch: &Scratch) {
+        let Some(run_writer) = &sorter.run_writer else {
+            return;
+        };
+        let written: usize = sorter.starts[..run_writer.written]
+            .iter()
+            .map(|&start| {
+                let (key, body) = record_at(&sorter.records, start);
+                HEADER_SIZE + key.len() + body.len()
+            })
+            .sum();
+        assert_eq!(run_writer.run.len, written as u64);
+        assert!(run_writer.run.blocks.len() as u64 >= run_writer.run.len.div_ceil(scratch.block_size()));
     }
 
     /// A run that cannot be written fails the step and loses nothing: the
     /// records of the write that failed are written when the run is
-    /// written on, and all of them go out in the end. Here every part of a
-    /// run fails once, with the run moved to where no file reaches.
+    /// written on, and all of them go out in the end. Here the first write
+    /// of every step of a run fails once, also where the run just took a
+    /// block for it.
     #[test]
     fn failed_writes_of_a_run() {
-        /// An offset no file has.
-        const NOWHERE: u64 = i64::MAX as u64;
-        let (_tmp, mut scratch) = scratch("sort-failed-write");
+        let (_tmp, mut scratch) = scratch("sort-failed-write", 100);
         let mut sorter = small(4000, MOST_RUNS);
         let (mut expected, mut failed) = (Vec::new(), 0);
         for index in 0u64..1500 {
             loop {
-                let moved = sorter
-                    .run_writer
-                    .as_mut()
-                    .map(|run_writer| mem::replace(&mut run_writer.at, NOWHERE));
-                if let Some(at) = moved {
-                    assert!(sorter.make_room(&mut scratch, 100).is_err());
-                    sorter.run_writer.as_mut().unwrap().at = at;
+                if sorter.run_writer.is_some() {
+                    let faults = Faults::new();
+                    faults.fail(Call::Write, 1, Errno::NOSPC);
+                    let written = sorter.run_writer.as_ref().map(|run_writer| run_writer.written);
+                    let e = sorter.make_room(&mut scratch, 100).unwrap_err();
+                    assert_eq!(e.raw_os_error(), Some(libc::ENOSPC));
+                    assert_eq!(sorter.run_writer.as_ref().map(|run_writer| run_writer.written), written);
+                    check_run_writer(&sorter, &scratch);
                     failed += 1;
                 }
                 if sorter.make_room(&mut scratch, 100).unwrap() {
@@ -1483,47 +1629,55 @@ mod tests {
             sorter.runs.len()
         );
         expected.sort_by(|one, other| one.0.cmp(&other.0));
-        assert!(drain(sorter.finish()) == expected);
+        assert!(drain(sorter.finish(), &mut scratch) == expected);
     }
 
     /// A merge keeps the sort where the rest of a run that was half
-    /// written cannot be written, and the scratch file of the runs with
-    /// it: the file stays open as it is, and the merge fails from there
-    /// on. A merge that is given up gives the file back from there, which
-    /// empties it, and so does one that is wound up, which has the file
-    /// itself.
+    /// written cannot be written, and the blocks of its runs with it: the
+    /// merge fails from there on, and once it is given up every block is
+    /// back, which empties the file. So it is with a merge that was wound
+    /// up, which has the blocks itself.
     #[test]
     fn failed_wind_ups() {
-        /// An offset no file has.
-        const NOWHERE: u64 = i64::MAX as u64;
-        let (tmp, mut scratch) = scratch("sort-failed-wind-up");
+        let (tmp, mut scratch) = scratch("sort-failed-wind-up", 64);
         let mut sorter = small(2000, MOST_RUNS);
         // Until a run is begun, of which this budget writes one record.
         while sorter.make_room(&mut scratch, 1).unwrap() {
             sorter.push(&mut scratch, b"key", b"").unwrap();
         }
-        sorter.run_writer.as_mut().unwrap().at = NOWHERE;
         let mut merge = sorter.finish();
-        assert!(merge.prepare(u64::MAX).is_err());
-        assert!(merge.sorter.as_ref().is_some_and(|sorter| sorter.file.is_some()));
-        assert!(merge.prepare(u64::MAX).is_err());
+        let faults = Faults::new();
+        faults.fail(Call::Write, 1, Errno::IO);
+        assert_eq!(
+            merge.prepare(&mut scratch, u64::MAX).unwrap_err().raw_os_error(),
+            Some(libc::EIO)
+        );
+        drop(faults);
+        assert!(merge.sorter.as_ref().is_some_and(|sorter| sorter.run_writer.is_some()));
+        assert_eq!(
+            merge.prepare(&mut scratch, u64::MAX).unwrap_err().kind(),
+            io::ErrorKind::Other
+        );
         let files = OpenFile::made_in(&tmp.0);
         assert!(files.len() == 1 && files[0].size > 0, "{:?}", files);
         merge.give_back(&mut scratch);
+        nothing_left(&scratch);
         let files = OpenFile::made_in(&tmp.0);
         assert!(files.len() == 1 && files[0].size == 0, "{:?}", files);
-        // The next sort takes the file that was given back, and its merge
-        // has it once it is wound up.
-        let mut sorter = small(2000, MOST_RUNS);
+        // The next sort takes blocks of the same file, and its merge has
+        // them once it is wound up. Its run is longer than the buffer it is
+        // read through.
+        let mut sorter = small(20_000, MOST_RUNS);
         while sorter.runs.is_empty() {
             sorter.push(&mut scratch, b"key", b"").unwrap();
         }
         let mut merge = sorter.finish();
-        assert!(merge.prepare(u64::MAX).unwrap() && merge.file.is_some());
-        assert!(OpenFile::made_in(&tmp.0).iter().all(|file| file.size > 0));
+        assert!(merge.prepare(&mut scratch, u64::MAX).unwrap() && merge.sorter.is_none());
+        assert!(scratch.blocks_in_use() > 0);
+        let open = OpenFile::made_in(&tmp.0);
+        assert!(open.len() == 1 && open[0].inode == files[0].inode && open[0].size > 0);
         merge.give_back(&mut scratch);
-        let files = OpenFile::made_in(&tmp.0);
-        assert!(files.len() == 1 && files[0].size == 0, "{:?}", files);
+        nothing_left(&scratch);
     }
 
     /// A run is written a part at a time, with as much writing as the
@@ -1531,7 +1685,7 @@ mod tests {
     /// budget. A record is taken whatever is left to write before.
     #[test]
     fn writes_runs_in_steps() {
-        let (_tmp, mut scratch) = scratch("sort-steps");
+        let (_tmp, mut scratch) = scratch("sort-steps", 100);
         for budget in [1, 100, 10_000] {
             let mut sorter = small(20_000, MOST_RUNS);
             let mut expected = Vec::new();
@@ -1552,18 +1706,20 @@ mod tests {
             assert!(most >= 20_000 / budget.max(64) / 2, "{} {}", budget, most);
             assert!(steps >= most * 3, "{} {} {}", budget, steps, most);
             expected.sort();
-            assert!(drain(sorter.finish()) == expected);
+            assert!(drain(sorter.finish(), &mut scratch) == expected);
         }
         // Without a budget a run is not begun either: nothing is sorted,
-        // and no scratch file is made.
+        // and no block is taken.
         let mut sorter = small(2000, MOST_RUNS);
         while !sorter.is_full() {
             sorter.push(&mut scratch, b"key", b"").unwrap();
         }
         assert!(!sorter.make_room(&mut scratch, 0).unwrap());
-        assert!(sorter.run_writer.is_none() && sorter.file.is_none());
+        assert!(sorter.run_writer.is_none() && scratch.blocks_in_use() == 0);
         assert!(!sorter.make_room(&mut scratch, 1).unwrap());
-        assert!(sorter.run_writer.is_some() && sorter.file.is_some());
+        let run_writer = sorter.run_writer.as_ref().unwrap();
+        assert_eq!((run_writer.run.blocks.len(), scratch.blocks_in_use()), (1, 1));
+        sorter.finish().give_back(&mut scratch);
         let mut sorter = small(2000, MOST_RUNS);
         for index in 0u64..2000 {
             let _ = sorter.make_room(&mut scratch, 1).unwrap();
@@ -1583,10 +1739,10 @@ mod tests {
         };
         let mut merge = sorter.finish();
         let (begun, mut steps) = (written(&merge).unwrap(), 0);
-        assert!(!merge.prepare(0).unwrap());
+        assert!(!merge.prepare(&mut scratch, 0).unwrap());
         assert_eq!(written(&merge), Some(begun));
         while let Some(before) = written(&merge) {
-            let _ = merge.prepare(1).unwrap();
+            let _ = merge.prepare(&mut scratch, 1).unwrap();
             assert!(written(&merge).is_none_or(|now| now == before + 1));
             steps += 1;
         }
@@ -1594,84 +1750,78 @@ mod tests {
         // The step that wrote the last of the run has no budget left, and
         // the next one that has winds the sort up.
         assert!(merge.sorter.is_some() && merge.passes.is_none());
-        assert!(!merge.prepare(0).unwrap());
+        assert!(!merge.prepare(&mut scratch, 0).unwrap());
         assert!(merge.sorter.is_some());
-        let _ = merge.prepare(1).unwrap();
+        let _ = merge.prepare(&mut scratch, 1).unwrap();
         assert!(merge.sorter.is_none());
-        let sorted = drain(merge);
+        let sorted = drain(merge, &mut scratch);
         assert!(sorted.len() > 2000 && sorted.is_sorted());
     }
 
-    /// Checks the blocks of `block` bytes of the scratch file `file` that
-    /// are all in the run `run`: those in front of `released` are holes,
-    /// and the others are not. A block that a run shares with the run next
-    /// to it is none of its own.
-    fn check_blocks(file: &ScratchFile, block: u64, run: Run, released: u64) {
-        let whole = run.start.next_multiple_of(block)..run.end - run.end % block;
-        let mut data = vec![0; usize::try_from(block).unwrap()];
-        for start in whole.step_by(data.len()) {
-            file.read_exact_at(&mut data, start).unwrap();
-            let hole = data.iter().all(|&byte| byte == 0);
-            assert_eq!(
-                hole,
-                start < released,
-                "{:?} at {}, given back up to {}",
-                run,
-                start,
-                released
-            );
-        }
+    /// Whether the block `number` of `size` bytes of the file of `scratch`
+    /// holds nothing but zeroes, as a hole does. What of it is past the end
+    /// of the file is none of it.
+    fn is_hole(scratch: &Scratch, number: u64, size: u64) -> bool {
+        let file = scratch.blocks_file().unwrap();
+        let there = file.metadata().unwrap().len().saturating_sub(number * size).min(size);
+        let mut data = vec![0xff; usize::try_from(there).unwrap()];
+        file.read_exact_at(&mut data, number * size).unwrap();
+        data.iter().all(|&byte| byte == 0)
     }
 
-    /// Checks what the reader `reader` of the run `run` gave back of it in
-    /// the scratch file `file`, whose blocks are `block` bytes, where a hole
-    /// is to have `hole` bytes, 1 or more than any run: with `punched`
-    /// every whole block it has read once that makes a hole or the run
-    /// ended, and without it nothing. Returns whether the reader has read
-    /// enough for a hole to be tried, punched or not.
-    fn check_reader(file: &ScratchFile, block: u64, run: Run, reader: &RunReader, punched: bool, hole: u64) -> bool {
-        assert_eq!(reader.end, run.end);
-        let read = reader.at - reader.at % block;
-        let start = run.start.next_multiple_of(block);
-        let ended = reader.at == reader.end;
-        let tried = read > start && (read - start >= hole || ended);
-        let released = if punched && tried { read } else { run.start };
-        assert_eq!(reader.released, released, "{:?} read up to {}", run, reader.at);
-        check_blocks(file, block, run, released);
-        tried
+    /// Checks the blocks of `scratch`, of `size` bytes, while the readers
+    /// `readers` merge runs: each of them gave back every block it read to
+    /// its end and has the others, and those hold what was written to them.
+    /// A block that was given back and not handed out since is a hole where
+    /// `punched`, and holds what it held otherwise.
+    fn check_blocks(scratch: &Scratch, size: u64, readers: &[RunReader], punched: bool) {
+        for reader in readers {
+            let read = if reader.at == reader.len {
+                reader.len.div_ceil(size)
+            } else {
+                reader.at / size
+            };
+            assert_eq!(reader.given_back, read, "read up to {} of {}", reader.at, reader.len);
+            assert!(reader
+                .blocks
+                .iter()
+                .all(|block| !is_hole(scratch, block.number(), size)));
+        }
+        for &number in scratch.given_back_blocks() {
+            assert_eq!(is_hole(scratch, number, size), punched, "{}", number);
+        }
     }
 
     /// Sorts records in the directory `dir` whose runs take several blocks
-    /// of the scratch file each: ten runs, of which a pass merges four and
-    /// four, and a last merge of what they made and of the two runs that
-    /// are left. It checks the scratch file all along. With `punched` the
-    /// file system can punch holes, and what a merge has read of a run is
-    /// a hole up to the last whole block, while the rest of the run is
-    /// there. Without it the first hole that cannot be punched is the last
-    /// one tried, every run stays as it was written, and the records go out
-    /// all the same. A hole is to have `hole` bytes: 1, which gives back
-    /// every block as soon as it was read, or more than any run, which gives
-    /// back a run only once it ended.
-    fn merge_with_holes(dir: &Path, punched: bool, hole: u64) {
+    /// of the scratch file each, blocks of the size of a block of its file
+    /// system: ten runs, of which a pass merges four and four, and a last
+    /// merge of what they made and of the two runs that are left. It checks
+    /// the blocks all along: a merge gives back every block it has read to
+    /// its end and keeps the others, a pass writes into blocks that were
+    /// given back before the file grows, so that it grows by no more than a
+    /// block for each run of a merge and one for the run it makes, and once
+    /// every record went out every block is back and the file is empty.
+    /// With `punched` the file system can punch holes, and a block that was
+    /// given back and not handed out since is one. Without it the first
+    /// hole that cannot be punched is the last one tried, and the records
+    /// go out all the same.
+    fn merge_with_holes(dir: &Path, punched: bool) {
         const COUNT: usize = 10;
         const MOST: usize = 4;
-        let mut scratch = scratch_in(dir);
-        let probe = scratch.hand_out().unwrap();
-        let block = probe.block_size().unwrap();
-        scratch.take_back(probe);
+        let size = probe_in(dir).block_size().unwrap();
+        let mut scratch = scratch_in(dir).with_block_size(size);
         // A record takes a quarter of a block and a run six blocks and a
-        // bit, so that the runs start and end anywhere in a block.
-        let body = usize::try_from(block / 4).unwrap();
+        // bit, so that the records start and end anywhere in a block.
+        let body = usize::try_from(size / 4).unwrap();
         if body > MAX_BODY_SIZE {
-            eprintln!("skipping: blocks of {} bytes are too large for a record", block);
+            eprintln!("skipping: blocks of {} bytes are too large for a record", size);
             return;
         }
         let mut sorter = Sorter::with_limits(SortLimits {
-            memory: 6 * usize::try_from(block).unwrap(),
+            memory: 6 * usize::try_from(size).unwrap(),
             run_buffer_size: 1,
             write_buffer_size: 1,
             runs: MOST,
-            hole,
         });
         // No record has a block of zeroes. A few records stay in memory.
         let mut count = 0u64;
@@ -1681,82 +1831,60 @@ mod tests {
                 .unwrap();
             count += 1;
         }
-        let mut runs = sorter.runs.clone();
-        assert_eq!(runs.len(), COUNT);
-        let written = runs[COUNT - 1].end;
-        let run_of = |runs: &[Run], reader: &RunReader| *runs.iter().find(|run| run.end == reader.end).unwrap();
+        assert_eq!(sorter.runs.len(), COUNT);
+        let blocks = scratch.block_count();
+        assert!(blocks > 6 * COUNT as u64 && scratch.given_back_blocks().is_empty());
         let mut merge = sorter.finish();
-        // The size of a block is known once the sort is wound up, until a
-        // hole fails. Without holes, the first one that fails is the last
-        // one tried, so once a reader has read enough for one the scratch
-        // file has no block size any more.
-        let mut tried = false;
-        while !merge.prepare(block).unwrap() {
-            let file = merge.file.as_ref().unwrap();
+        while !merge.prepare(&mut scratch, size).unwrap() {
             let under_way = merge.passes.as_ref().and_then(|passes| passes.merge.as_ref());
-            for reader in under_way.iter().flat_map(|under_way| &under_way.runs.readers) {
-                tried |= check_reader(&file.scratch, block, run_of(&runs, reader), reader, punched, hole);
-            }
-            assert_eq!(file.block.map(NonZeroU64::get), (punched || !tried).then_some(block));
+            let readers = under_way.map_or(&merge.last.readers[..], |under_way| &under_way.runs.readers);
+            check_blocks(&scratch, size, readers, punched);
+            assert!(scratch.block_count() <= blocks + MOST as u64 + 1);
         }
-        assert!(tried);
-        // The pass read the first eight runs to their ends, and the last
-        // merge looked at the two runs the pass made and at the two it
-        // left.
-        let file = merge.file.as_ref().unwrap();
-        assert_eq!(file.block.is_some(), punched);
-        let last = &merge.last.readers;
-        assert_eq!(last.len(), MOST);
-        runs.push(Run {
-            start: written,
-            end: last[0].end,
-        });
-        runs.push(Run {
-            start: last[0].end,
-            end: last[1].end,
-        });
-        assert!(written < last[0].end && last[0].end < last[1].end);
-        for run in &runs[..COUNT - 2] {
-            check_blocks(&file.scratch, block, *run, if punched { run.end } else { run.start });
-        }
-        for reader in last {
-            check_reader(&file.scratch, block, run_of(&runs, reader), reader, punched, hole);
-        }
+        // The pass read eight runs to their ends, and the last merge looked
+        // at the two runs it made and at the two it left.
+        assert_eq!(merge.last.readers.len(), MOST);
+        check_blocks(&scratch, size, &merge.last.readers, punched);
+        assert_eq!(scratch.punches(), punched);
         let mut last_key = Vec::new();
         let mut merged = 0;
-        while let Some((key, record)) = merge.next().unwrap() {
+        while let Some((key, record)) = merge.next(&mut scratch).unwrap() {
             assert!(last_key.as_slice() < key && record.len() == body);
             last_key = key.to_vec();
             merged += 1;
+            if merged % 7 == 0 && scratch.blocks_in_use() > 0 {
+                check_blocks(&scratch, size, &merge.last.readers, punched);
+            }
         }
         assert_eq!(merged, count);
-        // Every run was read to its end now, also those the pass made.
-        let file = merge.file.as_ref().unwrap();
-        assert_eq!(file.block.is_some(), punched);
-        for run in &runs {
-            check_blocks(&file.scratch, block, *run, if punched { run.end } else { run.start });
-        }
+        assert!(scratch.block_count() <= blocks + MOST as u64 + 1);
+        // Every run was read to its end now, also those the pass made, and
+        // every block is back.
+        nothing_left(&scratch);
+        merge.give_back(&mut scratch);
+        nothing_left(&scratch);
     }
 
-    /// What a merge has read of a run it gives back to the file system as
-    /// it goes: the blocks it has read are holes in the scratch file, in
-    /// a pass and in the last merge, and the blocks it has not read are
-    /// there. Where a hole is to have more bytes than a run has, a run is
-    /// given back once it ended. Where the temporary directory cannot punch
-    /// holes, the same is tried without them.
+    /// What a merge has read of a run it gives back as it goes: a block it
+    /// has read to its end is a hole in the scratch file until a pass
+    /// writes into it again, in a pass and in the last merge, and the
+    /// blocks it has not read to their ends are there. Where the temporary
+    /// directory cannot punch holes, the same is tried without them: the
+    /// passes write into the blocks that were given back all the same, and
+    /// the file is empty once every record went out. The tests on FAT run
+    /// this test with the temporary directory there.
     #[test]
     fn gives_room_back() {
         let tmp = TempDir::new("sort-holes");
-        let probe = scratch_in(&tmp.0).hand_out().unwrap();
+        let probe = probe_in(&tmp.0);
         let block = probe.block_size().unwrap();
         probe.write_all_at(&[1], block).unwrap();
         let punched = probe.punch_hole(0, block).is_ok();
+        drop(probe);
         if !punched {
             eprintln!("skipping the holes: the temporary directory cannot punch them");
         }
-        for hole in [1, u64::MAX] {
-            merge_with_holes(&tmp.0, punched, hole);
-        }
+        merge_with_holes(&tmp.0, punched);
     }
 
     /// The variable that names a directory of a file system that cannot
@@ -1764,11 +1892,12 @@ mod tests {
     /// [`keeps_room_without_holes`] again.
     const NO_HOLES_DIR: &str = "UAPI16_TEST_SORT_NO_HOLES_DIR";
 
-    /// A scratch file that no hole can be punched into keeps its room, and
-    /// the sort goes on as it does with holes: the first hole that fails is
-    /// the last one it tries. The test binary runs this test again with its
-    /// directory on a ramfs, which cannot punch holes, and it is skipped
-    /// where that cannot be mounted.
+    /// A block that no hole can be punched into keeps its room until a
+    /// pass writes into it again or every block is back, and the sort goes
+    /// on as it does with holes: the first hole that fails is the last one
+    /// it tries. The test binary runs this test again with its directory on
+    /// a ramfs, which cannot punch holes, and it is skipped where that
+    /// cannot be mounted.
     #[test]
     fn keeps_room_without_holes() {
         let Some(dir) = env::var_os(NO_HOLES_DIR) else {
@@ -1776,9 +1905,7 @@ mod tests {
             tmp.rerun_on("ramfs", None, "sort::tests::keeps_room_without_holes", NO_HOLES_DIR);
             return;
         };
-        for hole in [1, u64::MAX] {
-            merge_with_holes(Path::new(&dir), false, hole);
-        }
+        merge_with_holes(Path::new(&dir), false);
     }
 
     /// The variable that names the directory in which the test binary runs
@@ -1822,9 +1949,7 @@ mod tests {
         const TAKEN: u64 = 4 * 1024 * 1024;
         let dir = Path::new(&dir);
         let mut scratch = scratch_in(dir);
-        // A file of a scratch space of its own, which is closed once it is
-        // dropped: one of the scratch space of the sort would stay open.
-        let probe = scratch_in(dir).hand_out().unwrap();
+        let probe = probe_in(dir);
         let block = probe.block_size().unwrap();
         probe.write_all_at(&[1], block).unwrap();
         if probe.punch_hole(0, block).is_err() {
@@ -1876,15 +2001,17 @@ mod tests {
                 .unwrap();
             count += 1;
         }
-        let written = sorter.runs.last().unwrap().end;
         let mut merge = sorter.finish();
         let file = unnamed();
-        let past = (16 * (written + TAKEN)).next_multiple_of(block);
+        // Far past every block the sort can take: its runs and a merge.
+        let end = (10 + 4 + 1) * scratch.block_size();
+        let past = (16 * (end + TAKEN)).next_multiple_of(block);
         let before = room(dir);
         take(&file, past).unwrap();
         let taken = room(dir);
         assert!(taken >= before + TAKEN, "{} bytes of room, {} before", taken, before);
-        while !merge.prepare(u64::MAX).unwrap() {}
+        while !merge.prepare(&mut scratch, u64::MAX).unwrap() {}
+        assert!(scratch.block_count() * scratch.block_size() <= end);
         let left = room(dir);
         take(&file, past).unwrap();
         let again = room(dir);
@@ -1894,43 +2021,48 @@ mod tests {
             again,
             left
         );
-        assert_eq!(drain(merge).len() as u64, count);
+        assert_eq!(drain(merge, &mut scratch).len() as u64, count);
     }
 
     /// A pass that failed fails every step after it, whatever the budget,
-    /// without reading anything again, and so does the merge.
+    /// without reading anything again, and so does the merge. Given up, it
+    /// gives every block back.
     #[test]
     fn failed_passes() {
-        let (_tmp, mut scratch) = scratch("sort-failed-pass");
+        let (_tmp, mut scratch) = scratch("sort-failed-pass", 100);
         let mut sorter = small(1000, 3);
         for index in 0u64..500 {
             sorter.push(&mut scratch, &mix(index).to_be_bytes(), &[7; 50]).unwrap();
         }
         assert!(sorter.runs.len() > 3);
-        let len = sorter.runs.last().unwrap().end;
-        let lengths = vec![0xff; usize::try_from(len).unwrap()];
-        sorter.file.as_ref().unwrap().write_all_at(&lengths, 0).unwrap();
+        let file = scratch.blocks_file().unwrap();
+        let len = file.metadata().unwrap().len();
+        file.write_all_at(&vec![0xff; usize::try_from(len).unwrap()], 0)
+            .unwrap();
         let mut merge = sorter.finish();
         let e = loop {
-            match merge.prepare(64) {
+            match merge.prepare(&mut scratch, 64) {
                 Ok(done) => assert!(!done),
                 Err(e) => break e,
             }
         };
         assert_eq!(e.kind(), io::ErrorKind::InvalidData);
         for budget in [u64::MAX, 0, 64] {
-            let e = merge.prepare(budget).unwrap_err();
+            let e = merge.prepare(&mut scratch, budget).unwrap_err();
             assert_eq!(
                 (e.kind(), e.to_string()),
                 (io::ErrorKind::Other, "the sort failed before".to_string())
             );
         }
-        assert_eq!(merge.next().unwrap_err().kind(), io::ErrorKind::Other);
+        assert_eq!(merge.next(&mut scratch).unwrap_err().kind(), io::ErrorKind::Other);
+        merge.give_back(&mut scratch);
+        nothing_left(&scratch);
     }
 
     /// A scratch file that does not hold what was written to it is an
     /// error, whatever it holds instead, and never more than that: in the
-    /// last merge and in a pass before it.
+    /// last merge and in a pass before it. Given up, the merge gives every
+    /// block back.
     #[test]
     fn changed_scratch_files() {
         type Damage = fn(&ScratchFile, u64);
@@ -1946,19 +2078,20 @@ mod tests {
         ];
         for (what, damage) in damages {
             for most in [MOST_RUNS, 3] {
-                let (_tmp, mut scratch) = scratch("sort-damage");
+                let (_tmp, mut scratch) = scratch("sort-damage", 100);
                 let mut sorter = small(1000, most);
                 for index in 0u64..500 {
                     sorter.push(&mut scratch, &mix(index).to_be_bytes(), &[7; 50]).unwrap();
                 }
-                let len = sorter.runs.last().unwrap().end;
+                let len: u64 = sorter.runs.iter().map(|run| run.len).sum();
                 let passes = sorter.runs.len() > most;
                 assert_eq!(passes, most == 3);
-                damage(sorter.file.as_ref().unwrap(), len);
+                let file = scratch.blocks_file().unwrap();
+                damage(file, file.metadata().unwrap().len());
                 let mut merge = sorter.finish();
                 let mut read = 0;
                 let failed = loop {
-                    match merge.next() {
+                    match merge.next(&mut scratch) {
                         Ok(Some(_)) => read += 1,
                         Ok(None) => break false,
                         Err(_) => break true,
@@ -1968,22 +2101,335 @@ mod tests {
                 };
                 // Zeroes are records without keys and bodies, which fail
                 // only where a run does not end with one. A file that a
-                // pass appends to has zeroes where it was cut off.
+                // pass writes behind its end has zeroes where it was cut
+                // off.
                 let zeroes = what == "zeroes" || passes && what.ends_with("file");
                 assert!(failed || zeroes, "{} after {} records", what, read);
                 // A merge that failed does not go on with what it has.
                 for _ in 0..3 {
-                    match merge.next() {
+                    match merge.next(&mut scratch) {
                         Err(e) => assert_eq!((failed, e.kind()), (true, io::ErrorKind::Other), "{}", what),
                         Ok(next) => assert!(!failed && next.is_none(), "{}", what),
                     }
-                    match merge.prepare(u64::MAX) {
+                    match merge.prepare(&mut scratch, u64::MAX) {
                         Err(e) => assert_eq!((failed, e.kind()), (true, io::ErrorKind::Other), "{}", what),
                         Ok(prepared) => assert!(!failed && prepared, "{}", what),
                     }
                 }
+                merge.give_back(&mut scratch);
+                nothing_left(&scratch);
             }
         }
+    }
+
+    /// How a run of [`random_sort`] sorts: how many records, with how many
+    /// different keys, how long their bodies are at most and how many are
+    /// as long as a body gets, with which limits, and with which budgets
+    /// for its steps, of making room and of preparing the merge.
+    #[derive(Clone, Copy, Debug)]
+    struct Shape {
+        records: u64,
+        keys: u64,
+        longest: u64,
+        largest: u64,
+        limits: SortLimits,
+        room: u64,
+        prepare: u64,
+    }
+
+    impl Shape {
+        /// A shape that `random` picks, of a sort whose blocks have `size`
+        /// bytes. Records as long as a body gets come with blocks of 4 KiB
+        /// and more only, and one run in twenty-five has them.
+        fn random(random: &mut Random, size: u64) -> Shape {
+            let budget = |random: &mut Random| match random.below(4) {
+                0 => u64::MAX,
+                _ => 1 + random.below(700),
+            };
+            let (records, keys) = (random.below(400), 1 + random.below(30));
+            // Mostly short bodies, and now and then long ones.
+            let longest = random.below(5000) + 1;
+            Shape {
+                records,
+                keys,
+                longest: random.below(longest),
+                largest: u64::from(size >= 4096 && random.below(25) == 0) * (1 + random.below(2)),
+                limits: SortLimits {
+                    memory: 1 + random.below(4000) as usize,
+                    run_buffer_size: 1 + random.below(5000) as usize,
+                    write_buffer_size: 1 + random.below(600) as usize,
+                    runs: random.below(7) as usize,
+                },
+                room: budget(random),
+                prepare: budget(random),
+            }
+        }
+    }
+
+    /// The errors a call of the scratch file fails with in the tests: one
+    /// of the device, one of a file system that is full, and one of a file
+    /// that is as long as it can get, which FAT has at 4 GiB.
+    const ERRNOS: [Errno; 3] = [Errno::IO, Errno::NOSPC, Errno::FBIG];
+
+    /// What a run of [`random_sort`] came to.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Sorted {
+        /// How many runs the sort wrote.
+        runs: usize,
+        /// Whether passes merged them before the last merge.
+        passes: bool,
+        /// Whether the merge failed.
+        failed: bool,
+    }
+
+    /// Sorts records in the shape `shape`, whose keys and bodies the seed
+    /// `seed` picks, with `scratch` for its runs: it makes room and prepares
+    /// the merge in steps of the budgets of the shape, and holds what goes
+    /// out against a stable sort of the records. Then nothing is left in
+    /// `scratch`: every block is back, and its file is empty.
+    ///
+    /// Where `faults` makes a call of the scratch file fail, what the sort
+    /// promises holds. A run that cannot be written leaves the sort as it
+    /// was, and the run goes on when it is written on. A merge that fails
+    /// fails from then on, and gives every block back when it is given up.
+    /// A punch or an emptying that fails changes nothing that goes out, and
+    /// an emptying that fails leaves the file as long as it was, with every
+    /// block back.
+    fn random_sort(scratch: &mut Scratch, seed: u64, shape: Shape, faults: Option<(&Faults, Call)>) -> Sorted {
+        let failed = || faults.is_some_and(|(faults, _)| faults.failed());
+        // Whether the call that failed is of one of the kinds `calls`, and
+        // failed where it had not before, which `before` says.
+        let failed_now = |before: bool, calls: &[Call]| {
+            faults.is_some_and(|(faults, call)| !before && faults.failed() && calls.contains(&call))
+        };
+        let mut random = Random(seed);
+        let mut sorter = Sorter::with_limits(shape.limits);
+        let mut expected = Vec::new();
+        let mut largest = shape.largest;
+        for index in 0..shape.records {
+            let key = format!("{:04}", random.below(shape.keys)).into_bytes();
+            let key = &key[..random.below(5) as usize];
+            let mut body = index.to_le_bytes().to_vec();
+            let len = if largest > 0 && random.below(shape.records) < 2 {
+                largest -= 1;
+                MAX_BODY_SIZE
+            } else {
+                random.below(shape.longest + 1) as usize
+            };
+            body.resize(len.max(body.len()), index as u8);
+            // Room first, in steps, as a listing makes it.
+            loop {
+                let before = failed();
+                match sorter.make_room(scratch, shape.room) {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(e) => {
+                        assert!(failed_now(before, &[Call::Create, Call::Write]), "{}", e);
+                        check_run_writer(&sorter, scratch);
+                    }
+                }
+            }
+            sorter.push(scratch, key, &body).unwrap();
+            expected.push((key.to_vec(), body));
+        }
+        expected.sort_by(|one, other| one.0.cmp(&other.0));
+        let runs = sorter.runs.len() + usize::from(sorter.run_writer.is_some());
+        let mut merge = sorter.finish();
+        let before = failed();
+        let prepared = loop {
+            match merge.prepare(scratch, shape.prepare) {
+                Ok(true) => break Ok(()),
+                Ok(false) => {}
+                Err(e) => break Err(e),
+            }
+        };
+        let merged = prepared.and_then(|()| {
+            let mut index = 0;
+            while let Some((key, body)) = merge.next(scratch)? {
+                let (expected_key, expected_body) = &expected[index];
+                assert!(
+                    key == expected_key.as_slice() && body == expected_body.as_slice(),
+                    "record {}",
+                    index
+                );
+                index += 1;
+            }
+            assert_eq!(index, expected.len());
+            Ok(())
+        });
+        if let Err(e) = &merged {
+            // A merge that failed fails from then on.
+            assert!(failed_now(before, &[Call::Create, Call::Read, Call::Write]), "{}", e);
+            for _ in 0..2 {
+                assert_eq!(
+                    merge.prepare(scratch, u64::MAX).unwrap_err().kind(),
+                    io::ErrorKind::Other
+                );
+                assert_eq!(merge.next(scratch).unwrap_err().kind(), io::ErrorKind::Other);
+            }
+        }
+        // Given up, the merge gives every block back, and the file is
+        // empty, unless emptying it failed.
+        merge.give_back(scratch);
+        assert_eq!(scratch.blocks_in_use(), 0);
+        if let Some(file) = scratch.blocks_file() {
+            let len = file.metadata().unwrap().len();
+            let kept = faults.is_some_and(|(faults, call)| call == Call::Truncate && faults.failed());
+            assert!(len == 0 || kept, "{}", len);
+        }
+        Sorted {
+            runs,
+            passes: runs > shape.limits.most_runs(),
+            failed: merged.is_err(),
+        }
+    }
+
+    /// Runs of [`random_sort`] with many seeds and shapes, and blocks of
+    /// every size: records with few keys and many, short and long, some as
+    /// long as a body gets, with limits from the smallest on, in steps of
+    /// every size, against a stable sort.
+    #[test]
+    fn sorts_against_a_stable_sort() {
+        let tmp = TempDir::new("sort-reference");
+        let (mut runs, mut passes) = (0, 0);
+        for seed in 0..300u64 {
+            let size = BLOCK_SIZES[seed as usize % BLOCK_SIZES.len()];
+            let mut scratch = scratch_in(&tmp.0).with_block_size(size);
+            let shape = Shape::random(&mut Random(seed), size);
+            let sorted = random_sort(&mut scratch, seed, shape, None);
+            runs += usize::from(sorted.runs > 0);
+            passes += usize::from(sorted.passes);
+        }
+        // Most runs spilled, and many had passes.
+        assert!(runs > 200 && passes > 50, "{} {}", runs, passes);
+    }
+
+    /// The shapes of the sorts whose every call of the scratch file fails
+    /// once: tiny limits, so that a few hundred records take many runs and
+    /// passes that merge two or three runs, in blocks smaller than many
+    /// records, and in blocks of a page.
+    const SWEPT: [(u64, Shape); 2] = [
+        (
+            64,
+            Shape {
+                records: 70,
+                keys: 9,
+                longest: 150,
+                largest: 0,
+                limits: SortLimits {
+                    memory: 600,
+                    run_buffer_size: 1,
+                    write_buffer_size: 40,
+                    runs: 2,
+                },
+                room: 50,
+                prepare: 70,
+            },
+        ),
+        (
+            4096,
+            Shape {
+                records: 200,
+                keys: 30,
+                longest: 900,
+                largest: 0,
+                limits: SortLimits {
+                    memory: 3000,
+                    run_buffer_size: 1000,
+                    write_buffer_size: 300,
+                    runs: 3,
+                },
+                room: u64::MAX,
+                prepare: 500,
+            },
+        ),
+    ];
+
+    /// Every call of the scratch file fails once, in a sort of its own,
+    /// for every call such a sort makes: the one that makes the file,
+    /// every write of a run and of a pass, every read of a pass and of the
+    /// last merge, every punch and every emptying. What comes of each
+    /// failure is what the sort promises, see [`random_sort`], and nothing
+    /// is left behind.
+    #[test]
+    fn failed_calls_of_a_sort() {
+        let tmp = TempDir::new("sort-faults");
+        let mut failed = 0;
+        for (size, shape) in SWEPT {
+            let (sorted, calls) = {
+                let faults = Faults::new();
+                let sorted = random_sort(&mut scratch_in(&tmp.0).with_block_size(size), 7, shape, None);
+                (sorted, Call::ALL.map(|call| faults.calls(call)))
+            };
+            assert!(sorted.runs > 3 && sorted.passes && !sorted.failed, "{:?}", sorted);
+            assert!(calls.iter().all(|&count| count > 0), "{:?}", calls);
+            for (call, count) in Call::ALL.into_iter().zip(calls) {
+                for nth in 1..=count {
+                    let faults = Faults::new();
+                    faults.fail(call, nth, ERRNOS[nth as usize % ERRNOS.len()]);
+                    let mut scratch = scratch_in(&tmp.0).with_block_size(size);
+                    random_sort(&mut scratch, 7, shape, Some((&faults, call)));
+                    assert!(faults.failed(), "{:?} {}", call, nth);
+                    failed += 1;
+                }
+            }
+        }
+        eprintln!("failed_calls_of_a_sort: {} calls failed, one in each sort", failed);
+    }
+
+    /// The variable that says for how many seconds the soak tests run, of
+    /// this module and of the scratch space.
+    const SOAK: &str = "UAPI16_TEST_SOAK_SECONDS";
+
+    /// Says which seed a run had where it failed.
+    struct Seed(u64);
+
+    impl Drop for Seed {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!("the sort with the seed {} failed", self.0);
+            }
+        }
+    }
+
+    /// Runs of [`random_sort`] whose seeds, shapes, sizes of blocks and
+    /// failures are as good as random, half of them with a call that fails,
+    /// for as many seconds as the variable says. It is skipped without it.
+    #[test]
+    fn soak() {
+        let Some(seconds) = env::var(SOAK).ok() else {
+            eprintln!("skipping: {} says for how many seconds to run", SOAK);
+            return;
+        };
+        let seconds: u64 = seconds.parse().unwrap();
+        let tmp = TempDir::new("sort-soak");
+        let started = Instant::now();
+        let first = mix(u64::from(started.elapsed().subsec_nanos()) ^ u64::from(std::process::id()));
+        let mut random = Random(first);
+        let (mut runs, mut failed, mut passes) = (0u64, 0u64, 0u64);
+        while started.elapsed() < Duration::from_secs(seconds) {
+            let seed = random.below(u64::MAX);
+            let _seed = Seed(seed);
+            let mut picks = Random(seed);
+            let size = BLOCK_SIZES[picks.below(BLOCK_SIZES.len() as u64) as usize];
+            let shape = Shape::random(&mut picks, size);
+            let faults = Faults::new();
+            let failing = (picks.below(2) == 0).then(|| Call::ALL[picks.below(5) as usize]);
+            if let Some(call) = failing {
+                let errno = ERRNOS[picks.below(3) as usize];
+                faults.fail(call, 1 + picks.below(1000), errno);
+            }
+            let failing = failing.map(|call| (&faults, call));
+            let mut scratch = scratch_in(&tmp.0).with_block_size(size);
+            let sorted = random_sort(&mut scratch, seed, shape, failing);
+            runs += 1;
+            failed += u64::from(faults.failed());
+            passes += u64::from(sorted.passes);
+        }
+        eprintln!(
+            "soak: {} sorts in {} s, {} with passes, {} with a call that failed, from the seed {}",
+            runs, seconds, passes, failed, first
+        );
     }
 
     /// The variables that tell the test binary, run again by [`measured`],
@@ -2063,18 +2509,16 @@ mod tests {
     /// that they go out in order and that the memory of the process stays
     /// within what the records in memory and the buffers of a merge take,
     /// however many runs and passes that comes to. Where the scratch file
-    /// takes holes, its data stays within that of the records and what the
-    /// merges did not give back yet.
+    /// takes holes, its data stays within that of the records and of the
+    /// blocks the merges did not give back yet. Its length stays within
+    /// that of the records and of a block for each run and for each run of
+    /// a merge, also without holes.
     fn sort_records(count: u64, memory: usize, most: usize) {
-        let (tmp, mut scratch) = scratch("sort-measure");
+        let tmp = TempDir::new("sort-measure");
+        let mut scratch = scratch_in(&tmp.0);
+        let size = scratch.block_size();
         let before = resident();
-        let mut sorter = Sorter::with_limits(SortLimits {
-            memory,
-            run_buffer_size: RUN_BUFFER_SIZE,
-            write_buffer_size: WRITE_BUFFER_SIZE,
-            runs: most,
-            hole: HOLE_SIZE,
-        });
+        let mut sorter = Sorter::with_limits(SortLimits { memory, ..limits(most) });
         let started = Instant::now();
         let (mut most_resident, mut most_room, mut most_data) = (0, 0, 0);
         let mut key = Vec::new();
@@ -2088,31 +2532,32 @@ mod tests {
             }
         }
         let pushed = started.elapsed();
-        let runs = sorter.runs.len();
-        let written = sorter.runs.last().map_or(0, |run| run.end);
+        let lengths: Vec<u64> = sorter.runs.iter().map(|run| run.len).collect();
+        let (runs, written) = (lengths.len(), lengths.iter().sum::<u64>());
+        let again = planned(&lengths, most);
         most_room = most_room.max(room(&tmp.0));
         most_data = most_data.max(data(&tmp.0));
         let mut merge = sorter.finish();
         // The passes, a step at a time. What is measured between the steps
         // takes time of its own, which is not that of the passes: data()
         // seeks through every hole of the scratch file.
-        let (mut passed, mut again) = (pushed, written);
+        let mut passed = pushed;
         let (mut measuring_passes, mut measuring_merge) = (Duration::ZERO, Duration::ZERO);
-        while !merge.prepare(STEP).unwrap() {
+        while !merge.prepare(&mut scratch, STEP).unwrap() {
             let measuring = Instant::now();
             most_resident = most_resident.max(resident());
             most_room = most_room.max(room(&tmp.0));
             most_data = most_data.max(data(&tmp.0));
-            if let Some(passes) = &merge.passes {
-                again = passes.merge.as_ref().map_or(passes.end, |under_way| under_way.made.end);
+            if merge.passes.is_some() {
                 measuring_passes += measuring.elapsed();
                 passed = started.elapsed();
             }
         }
         let last_merge = room(&tmp.0);
+        let length = scratch.block_count() * size;
         let mut last = Vec::new();
         let mut merged = 0u64;
-        while let Some((key, body)) = merge.next().unwrap() {
+        while let Some((key, body)) = merge.next(&mut scratch).unwrap() {
             assert!(last.as_slice() <= key && body.len() == 140);
             last.clear();
             last.extend_from_slice(key);
@@ -2128,40 +2573,45 @@ mod tests {
             }
         }
         assert_eq!(merged, count);
-        let holes = merge.file.as_ref().is_some_and(|file| file.block.is_some());
+        let holes = scratch.punches();
         println!(
             "{} {} records, {} runs of which a merge takes {}, {} MiB written and {} MiB again in passes, \
              {:.2} s to take them, {:.2} s for the passes and {:.2} s to merge, \
-             resident {} KiB before and {} KiB at most, scratch file with {} MiB of data at most, \
+             resident {} KiB before and {} KiB at most, scratch file of {} MiB with {} MiB of data at most, \
              in {} MiB of room at most, {} MiB as the last merge began and {} MiB at the end, {}",
             MEASURED,
             count,
             runs,
             most,
             written >> 20,
-            (again - written) >> 20,
+            again >> 20,
             pushed.as_secs_f64(),
             (passed - pushed - measuring_passes).as_secs_f64(),
             (started.elapsed() - passed - measuring_merge).as_secs_f64(),
             before / 1024,
             most_resident / 1024,
+            length >> 20,
             most_data >> 20,
             most_room >> 20,
             last_merge >> 20,
             room(&tmp.0) >> 20,
             if holes { "with holes" } else { "without holes" },
         );
+        // The file takes the blocks of the runs, each of which leaves the
+        // end of its last one empty, and those of a merge: a block more for
+        // each of its runs, and one for the run it makes.
+        assert!(
+            length <= written + (runs + runs.min(most) + 1) as u64 * size,
+            "a file of {} bytes for {} of records",
+            length,
+            written
+        );
         // The data of the records, and what the readers of a merge did not
-        // give back yet: what each read since its last hole, and a block at
-        // either end of every run, of which a pass makes fewer than it
-        // reads.
+        // give back yet: a block of each of its runs, and the block of the
+        // run it makes, and the block of the file system each run ends in.
         if holes {
-            let block = merge
-                .file
-                .as_ref()
-                .and_then(|file| file.block)
-                .map_or(0, NonZeroU64::get);
-            let held = runs.min(most) as u64 * (HOLE_SIZE + 2 * block) + 4 * runs as u64 * block;
+            let block = probe_in(&tmp.0).block_size().unwrap();
+            let held = (runs.min(most) + 1) as u64 * size + 2 * runs as u64 * block;
             assert!(
                 most_data <= written + held,
                 "{} bytes of data for {} of records",
@@ -2181,6 +2631,8 @@ mod tests {
             before,
             most_resident
         );
+        merge.give_back(&mut scratch);
+        nothing_left(&scratch);
     }
 
     /// The number the variable `variable` says, if it is set.

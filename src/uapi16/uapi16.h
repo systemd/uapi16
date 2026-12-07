@@ -1981,8 +1981,11 @@ uapi16_manifest_options *uapi16_manifest_options_free(uapi16_manifest_options *o
  * On FAT the new file gets the mode the mount gives every file, and it
  * can't be larger than 4 GiB, so a manifest there holds about 2e7 file
  * objects at most: uapi16_manifest_writer_finish() fails with EFBIG for
- * more. A tree with more than about 9e6 files that have several names
- * fails with EFBIG already while it is added.
+ * more. What the manifest keeps on disk while it is built is in one file
+ * next to it, which holds about 3e7 file objects there, and fewer where
+ * files have several names, which take room of their own: about 5e6 files
+ * with two names each fill it. An add that finds no room in it fails with
+ * EFBIG.
  *
  * The manifest of a large tree takes room on disk while it is built, in
  * the directory the file goes to. On a file system without O_TMPFILE, such
@@ -2006,14 +2009,14 @@ int uapi16_manifest_writer_create_at(const uapi16_manifest_options *options,
  * `fd` until it is freed: the caller keeps it open until then, and closes it
  * itself.
  *
- * The manifest of a large tree takes room on disk while it is built, in
- * the directory TMPDIR names, or in /var/tmp where it names none. Where it
- * is on FAT, which can't hold a file of more than 4 GiB, a manifest of
- * more than about 3e7 file objects fails with EFBIG, and a tree with
- * more than about 9e6 files that have several names fails with EFBIG
- * already while it is added. A TMPDIR that is set is used as it is. It has
- * to be a directory the caller trusts, since whoever controls it can
- * change the manifest.
+ * The manifest of a large tree takes room on disk while it is built, in one
+ * file in the directory TMPDIR names, or in /var/tmp where it names none.
+ * Where that is on FAT, which can't hold a file of more than 4 GiB, the
+ * file holds about 3e7 file objects, and fewer where files have several
+ * names, which take room of their own: about 5e6 files with two names each
+ * fill it. An add that finds no room fails with EFBIG. A TMPDIR that is
+ * set is used as it is. It has to be a directory the caller trusts, since
+ * whoever controls it can change the manifest.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_open(const uapi16_manifest_options *options,
@@ -2109,11 +2112,11 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
  * before the walk, as does one whose status can't be read, and the writer
  * is as it was: nothing was walked. A walk that fails ends the writer, the
  * one add that does not leave it as it was: a walk can't be undone. It gives
- * back the scratch files of what it kept of the tree, which empties them, and
- * gives up the new file of uapi16_manifest_writer_create_at(), at once, so
- * that nothing of a manifest of half a tree is written or signed. Every later
- * call but uapi16_manifest_writer_free() fails with UAPI16_ERROR_ENDED,
- * uapi16_manifest_writer_finish() included.
+ * back what it kept of the tree in its scratch file, which empties the file,
+ * and gives up the new file of uapi16_manifest_writer_create_at(), at once,
+ * so that nothing of a manifest of half a tree is written or signed. Every
+ * later call but uapi16_manifest_writer_free() fails with
+ * UAPI16_ERROR_ENDED, uapi16_manifest_writer_finish() included.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_add_tree(uapi16_manifest_writer *writer,
