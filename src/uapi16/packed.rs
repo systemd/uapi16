@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::num::NonZeroU64;
 
+use crate::extension::Extensions;
 use crate::object::{
     ContentsLocation, ContentsObject, DosFlags, FatSerial, FileObject, FileSystemIdentity, FilledIn, FlagStates,
     GptPartition, InodeAttributes, InodeFlags, InodeType, Mode, Uuid, Validity, ValidityWindow,
@@ -408,6 +409,7 @@ impl ContentsObject {
             original_sha256: reader.optional(mask, ContentsObject::HAS_ORIGINAL_SHA256, sha256)?,
             offset: reader.u64()?,
             filled_in: FilledIn::from_bits(reader.u32()?),
+            extensions: Extensions::default(),
         })
     }
 }

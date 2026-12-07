@@ -54,6 +54,7 @@ use std::ops::ControlFlow;
 
 use crate::encoder::Encoder;
 use crate::error::{Error, ErrorKind, Field, ManifestProblem};
+use crate::extension::Extensions;
 use crate::hardlink::{GroupKey, HardlinkTable, Likeness, Noted, Seen};
 use crate::object::{FileObject, FileSystemIdentity, InodeAttributes, InodeType, RootObject, ValidityWindow};
 use crate::packed::{PackedReader, PackedWriter};
@@ -125,6 +126,7 @@ impl RootObject {
             order: Some(order),
             features,
             validity_window: window,
+            extensions: Extensions::default(),
         }
     }
 }

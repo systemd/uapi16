@@ -21,6 +21,7 @@ use serde_core::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, 
 
 use crate::base64::Base64;
 use crate::error::{Error, Field, ManifestProblem};
+use crate::extension::Extensions;
 use crate::hex::Hex;
 use crate::object::{
     ContentsLocation, ContentsObject, DosFlags, FatSerial, FileObject, FileSystemIdentity, FlagSet, GptPartition,
@@ -442,6 +443,7 @@ impl Draft {
             order: self.order,
             features: self.features.unwrap_or(Features::DEFAULT),
             validity_window: self.object.validity_window(),
+            extensions: Extensions::default(),
         }
     }
 

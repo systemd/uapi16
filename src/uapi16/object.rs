@@ -12,6 +12,7 @@ use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{Error, ErrorKind, Field, InvalidValue};
+use crate::extension::{ExtensionName, ExtensionValue, Extensions};
 use crate::hex::Hex;
 use crate::record_decoder::{ContentsChecked, SizeAndHash, Vacant};
 use crate::wipe::WipedString;
@@ -1424,7 +1425,11 @@ pub enum ContentsLocation {
 ///
 /// `==` compares which values a reader filled in as well, see
 /// [`FilledIn`]. [`ContentsObject::eq_ignore_filled_in`] compares the
-/// values alone.
+/// values alone. Both compare the values of extension fields by the
+/// equivalence of the specification, see [`ExtensionValue`]. The fields
+/// this crate knows compare by what they hold instead: a hash written in
+/// either case is one hash, and so is a literal in either alphabet of
+/// Base64, which the specification calls two values.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ContentsObject {
@@ -1440,6 +1445,7 @@ pub struct ContentsObject {
     pub(crate) offset: u64,
     /// The sizes and hashes a reader filled in.
     pub(crate) filled_in: FilledIn,
+    pub(crate) extensions: Extensions,
 }
 
 impl ContentsObject {
@@ -1625,6 +1631,32 @@ impl ContentsObject {
         self.offset = offset;
     }
 
+    /// The extension fields: the fields a vendor adds, with their values,
+    /// in the order of their names, see [`ExtensionName`]. A contents object
+    /// has the extension fields it has, maybe none.
+    pub fn extensions(&self) -> impl ExactSizeIterator<Item = (&ExtensionName, &ExtensionValue)> {
+        self.extensions.iter()
+    }
+
+    /// The value of the extension field `name`, if the object has one. A
+    /// name that is no extension name has none.
+    pub fn extension_value(&self, name: &str) -> Option<&ExtensionValue> {
+        self.extensions.get(name)
+    }
+
+    /// Sets the extension fields to `extensions`, in place of those the
+    /// object has. An empty map takes them all away.
+    pub fn set_extensions(&mut self, extensions: BTreeMap<ExtensionName, ExtensionValue>) {
+        self.extensions.set(extensions);
+    }
+
+    /// Adds the extension field `name` with the value `value`, or gives the
+    /// field of that name that value where the object has it, and returns
+    /// the value it had, like [`BTreeMap::insert`].
+    pub fn add_extension(&mut self, name: ExtensionName, value: ExtensionValue) -> Option<ExtensionValue> {
+        self.extensions.add(name, value)
+    }
+
     /// The sizes and hashes a reader filled in, see [`FilledIn`].
     pub fn filled_in(&self) -> FilledIn {
         self.filled_in
@@ -1646,6 +1678,7 @@ impl ContentsObject {
             original_sha256,
             offset,
             filled_in: _,
+            extensions,
         } = self;
         *location == other.location
             && *http_headers == other.http_headers
@@ -1655,6 +1688,7 @@ impl ContentsObject {
             && *original_size == other.original_size
             && *original_sha256 == other.original_sha256
             && *offset == other.offset
+            && *extensions == other.extensions
     }
 
     /// Drops the sizes and hashes a reader filled in, which follow from the
@@ -2226,7 +2260,12 @@ impl InodeAttributes {
 /// [`FilledIn`]. [`FileObject::eq_ignore_filled_in`] compares the values
 /// alone. Neither compares the windows of the directories the object is in,
 /// which a reader notes, see [`FileObject::check_validity`]: they are what
-/// the manifest says of other objects.
+/// the manifest says of other objects. Both compare the values of extension
+/// fields by the equivalence of the specification, see [`ExtensionValue`].
+/// The fields this crate knows compare by what they hold instead: a hash
+/// written in either case is one hash, and so is a literal or the value of
+/// an extended attribute in either alphabet of Base64, which the
+/// specification calls two values.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct FileObject {
@@ -2256,6 +2295,7 @@ pub struct FileObject {
     /// private to this module, so that nothing changes one without what
     /// keeps its feature in step.
     stated: StatedFeatures,
+    extensions: Extensions,
 }
 
 impl PartialEq for FileObject {
@@ -2279,6 +2319,7 @@ impl PartialEq for FileObject {
             inherited_window: _,
             filled_in,
             stated,
+            extensions,
         } = self;
         *name == other.name
             && *inode_type == other.inode_type
@@ -2294,6 +2335,7 @@ impl PartialEq for FileObject {
             && *validity_window == other.validity_window
             && *filled_in == other.filled_in
             && *stated == other.stated
+            && *extensions == other.extensions
     }
 }
 
@@ -2380,6 +2422,7 @@ impl FileObject {
             inherited_window: InheritedWindow::default(),
             filled_in: FilledIn::default(),
             stated: StatedFeatures::default(),
+            extensions: Extensions::default(),
         }
     }
 
@@ -2705,6 +2748,34 @@ impl FileObject {
         &mut self.inode
     }
 
+    /// The extension fields: the fields a vendor adds, named in the style of
+    /// `x<Vendor>Foobar`, with their values, in the order of their names, see
+    /// [`ExtensionName`]. An object has the extension fields it has, maybe
+    /// none. No feature records them, so every object can have them, and
+    /// [`FileObject::retain_features`] keeps them.
+    pub fn extensions(&self) -> impl ExactSizeIterator<Item = (&ExtensionName, &ExtensionValue)> {
+        self.extensions.iter()
+    }
+
+    /// The value of the extension field `name`, if the object has one. A
+    /// name that is no extension name has none.
+    pub fn extension_value(&self, name: &str) -> Option<&ExtensionValue> {
+        self.extensions.get(name)
+    }
+
+    /// Sets the extension fields to `extensions`, in place of those the
+    /// object has. An empty map takes them all away.
+    pub fn set_extensions(&mut self, extensions: BTreeMap<ExtensionName, ExtensionValue>) {
+        self.extensions.set(extensions);
+    }
+
+    /// Adds the extension field `name` with the value `value`, or gives the
+    /// field of that name that value where the object has it, and returns
+    /// the value it had, like [`BTreeMap::insert`].
+    pub fn add_extension(&mut self, name: ExtensionName, value: ExtensionValue) -> Option<ExtensionValue> {
+        self.extensions.add(name, value)
+    }
+
     /// `validSinceUSec`, `validUntilUSec` and `validity`: when the file may
     /// be used.
     pub fn validity_window(&self) -> ValidityWindow {
@@ -2803,6 +2874,7 @@ impl FileObject {
             inherited_window: _,
             filled_in: _,
             stated: _,
+            extensions,
         } = self;
         *name == other.name
             && *inode_type == other.inode_type
@@ -2823,6 +2895,7 @@ impl FileObject {
             && dos_flags.eq_ignore_filled_in(&other.dos_flags)
             && inode.eq_ignore_filled_in(&other.inode)
             && *validity_window == other.validity_window
+            && *extensions == other.extensions
     }
 
     /// Drops the size and the hash a reader filled in, which follow from
@@ -2926,9 +2999,10 @@ impl FileObject {
     /// Takes away the fields of every feature that is not in `features`,
     /// those of the inode attributes among them. So a caller sets all it
     /// knows of a file and keeps what its manifest records. The name, the
-    /// type and the fields that belong to no feature stay. An object whose
-    /// data starts at an offset in a file reaches to the end of it once its
-    /// size goes, and a hash that stays no longer fits.
+    /// type and the fields that belong to no feature stay, the extension
+    /// fields among them. An object whose data starts at an offset in a file
+    /// reaches to the end of it once its size goes, and a hash that stays no
+    /// longer fits.
     pub fn retain_features(&mut self, features: Features) {
         for (field, feature) in FileObject::FEATURE_FIELDS {
             if !features.contains(feature) {
@@ -3065,7 +3139,11 @@ impl FileObject {
 ///
 /// `==` compares which values a reader filled in as well, see
 /// [`FilledIn`]. [`RootObject::eq_ignore_filled_in`] compares the values
-/// alone.
+/// alone. Both compare the values of extension fields by the equivalence of
+/// the specification, see [`ExtensionValue`]. The fields this crate knows
+/// compare by what they hold instead: a UUID written in either case is one
+/// UUID, and so is the value of an extended attribute in either alphabet of
+/// Base64, which the specification calls two values.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RootObject {
@@ -3075,6 +3153,7 @@ pub struct RootObject {
     pub(crate) order: Option<Order>,
     pub(crate) features: Features,
     pub(crate) validity_window: ValidityWindow,
+    pub(crate) extensions: Extensions,
 }
 
 impl Default for RootObject {
@@ -3092,6 +3171,7 @@ impl Default for RootObject {
             order: Some(Order::Codepoint),
             features: Features::DEFAULT,
             validity_window: ValidityWindow::default(),
+            extensions: Extensions::default(),
         }
     }
 }
@@ -3176,6 +3256,33 @@ impl RootObject {
         self.validity_window = validity_window;
     }
 
+    /// The extension fields: the fields a vendor adds, with their values,
+    /// in the order of their names, see [`ExtensionName`]. The root has the
+    /// extension fields it has, maybe none. No feature records them, and
+    /// [`RootObject::retain_features`] keeps them.
+    pub fn extensions(&self) -> impl ExactSizeIterator<Item = (&ExtensionName, &ExtensionValue)> {
+        self.extensions.iter()
+    }
+
+    /// The value of the extension field `name`, if the root has one. A
+    /// name that is no extension name has none.
+    pub fn extension_value(&self, name: &str) -> Option<&ExtensionValue> {
+        self.extensions.get(name)
+    }
+
+    /// Sets the extension fields to `extensions`, in place of those the
+    /// root has. An empty map takes them all away.
+    pub fn set_extensions(&mut self, extensions: BTreeMap<ExtensionName, ExtensionValue>) {
+        self.extensions.set(extensions);
+    }
+
+    /// Adds the extension field `name` with the value `value`, or gives the
+    /// field of that name that value where the root has it, and returns
+    /// the value it had, like [`BTreeMap::insert`].
+    pub fn add_extension(&mut self, name: ExtensionName, value: ExtensionValue) -> Option<ExtensionValue> {
+        self.extensions.add(name, value)
+    }
+
     /// Whether `other` has the same values: what the getters return, those
     /// of the inode attributes among them. Unlike `==` it leaves out which
     /// values a reader filled in, see [`FilledIn`].
@@ -3189,6 +3296,7 @@ impl RootObject {
             order,
             features,
             validity_window,
+            extensions,
         } = self;
         inode.eq_ignore_filled_in(&other.inode)
             && file_system.eq_ignore_filled_in(&other.file_system)
@@ -3196,6 +3304,7 @@ impl RootObject {
             && *order == other.order
             && *features == other.features
             && *validity_window == other.validity_window
+            && *extensions == other.extensions
     }
 
     /// What a reader filled in of the root: the label of its file system,
@@ -3258,7 +3367,7 @@ impl RootObject {
     /// keeps what its manifest records, as [`Writer::begin`] and
     /// [`ManifestWriter::add_root`] refuse a root with a field of a feature
     /// the manifest does not record. The features and the order the root
-    /// declares stay, and so does its window.
+    /// declares stay, and so do its window and its extension fields.
     ///
     /// ```
     /// use uapi16::{RootObject, Writer};
@@ -3310,12 +3419,19 @@ impl RootObject {
 ///
 /// A manifest can carry several. This crate reads them and does not
 /// verify them.
+///
+/// `==` and Hash compare the values of extension fields by the equivalence
+/// of the specification, see [`ExtensionValue`]. The fields this crate knows
+/// compare by what they hold instead: a key written in either case is one
+/// key, and so is data in either alphabet of Base64, which the
+/// specification calls two values.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct SignatureObject {
     pub(crate) mechanism: String,
     pub(crate) key: Option<Vec<u8>>,
     pub(crate) data: Option<Vec<u8>>,
+    pub(crate) extensions: Extensions,
 }
 
 impl SignatureObject {
@@ -3326,6 +3442,7 @@ impl SignatureObject {
             mechanism: mechanism.into(),
             key: None,
             data: None,
+            extensions: Extensions::default(),
         }
     }
 
@@ -3359,12 +3476,39 @@ impl SignatureObject {
     pub fn set_data(&mut self, data: Option<Vec<u8>>) {
         self.data = data;
     }
+
+    /// The extension fields: the fields a vendor adds, with their values,
+    /// in the order of their names, see [`ExtensionName`]. A signature
+    /// object has the extension fields it has, maybe none.
+    pub fn extensions(&self) -> impl ExactSizeIterator<Item = (&ExtensionName, &ExtensionValue)> {
+        self.extensions.iter()
+    }
+
+    /// The value of the extension field `name`, if the object has one. A
+    /// name that is no extension name has none.
+    pub fn extension_value(&self, name: &str) -> Option<&ExtensionValue> {
+        self.extensions.get(name)
+    }
+
+    /// Sets the extension fields to `extensions`, in place of those the
+    /// object has. An empty map takes them all away.
+    pub fn set_extensions(&mut self, extensions: BTreeMap<ExtensionName, ExtensionValue>) {
+        self.extensions.set(extensions);
+    }
+
+    /// Adds the extension field `name` with the value `value`, or gives the
+    /// field of that name that value where the object has it, and returns
+    /// the value it had, like [`BTreeMap::insert`].
+    pub fn add_extension(&mut self, name: ExtensionName, value: ExtensionValue) -> Option<ExtensionValue> {
+        self.extensions.add(name, value)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::error::ManifestProblem;
+    use std::collections::HashSet;
 
     /// Gives an object a field.
     type Give<T> = fn(&mut T);
@@ -5013,6 +5157,7 @@ mod tests {
             original_sha256: None,
             offset: 0,
             filled_in: FilledIn::default(),
+            extensions: Extensions::default(),
         };
         let inode = InodeAttributes {
             mode: Some(Mode::new(0o644).unwrap()),
@@ -5062,6 +5207,7 @@ mod tests {
             inherited_window: InheritedWindow::default(),
             filled_in: FilledIn::default(),
             stated: StatedFeatures(Features::SIZE | Features::SHA256 | Features::HARDLINK | Features::FLAG_HIDDEN),
+            extensions: Extensions::default(),
         };
         // The features the literals name are those of their fields.
         assert_eq!(object.stated_features(), stated_by_the_fields(&object));
@@ -5072,6 +5218,7 @@ mod tests {
             order: None,
             features: Features::DEFAULT,
             validity_window: ValidityWindow::default(),
+            extensions: Extensions::default(),
         };
         each_differs(
             &contents,
@@ -5084,6 +5231,9 @@ mod tests {
                 |c| c.original_size = None,
                 |c| c.original_sha256 = Some(Sha256::EMPTY),
                 |c| c.offset = 1,
+                |c| {
+                    c.add_extension(ExtensionName::new("xA").unwrap(), ExtensionValue::parse("1").unwrap());
+                },
             ],
             ContentsObject::eq_ignore_filled_in,
         );
@@ -5121,6 +5271,9 @@ mod tests {
                 |o| o.set_flag_hidden(Some(true)),
                 |o| o.inode.set_uid(None),
                 |o| o.validity_window.validity = Validity::Revoked,
+                |o| {
+                    o.add_extension(ExtensionName::new("xA").unwrap(), ExtensionValue::parse("1").unwrap());
+                },
             ],
             FileObject::eq_ignore_filled_in,
         );
@@ -5133,6 +5286,9 @@ mod tests {
                 |r| r.order = Some(Order::Codepoint),
                 |r| r.features = Features::ALL,
                 |r| r.validity_window.valid_until_usec = Some(1),
+                |r| {
+                    r.add_extension(ExtensionName::new("xA").unwrap(), ExtensionValue::parse("1").unwrap());
+                },
             ],
             RootObject::eq_ignore_filled_in,
         );
@@ -5161,5 +5317,105 @@ mod tests {
         let mut filled = root.clone();
         filled.inode.set_own_filled_in(xattrs);
         assert!(filled.eq_ignore_filled_in(&root) && filled != root);
+    }
+
+    /// An object has the extension fields it has, in the order of their
+    /// names. An add gives a name its value, a map takes the place of all of
+    /// them, and a name that is no extension name has none. No feature
+    /// records them.
+    #[test]
+    fn extension_fields() {
+        let name = |name: &str| ExtensionName::new(name).unwrap();
+        let value = |text: &str| ExtensionValue::parse(text).unwrap();
+        let mut object = FileObject::new(NameBuf::new("f").unwrap());
+        assert_eq!(object.extensions().len(), 0);
+        assert_eq!(object.add_extension(name("xB"), value("1")), None);
+        assert_eq!(object.add_extension(name("xA"), value(r#""a""#)), None);
+        let replaced = object.add_extension(name("xB"), value("[2]"));
+        assert_eq!(replaced.as_ref().map(ExtensionValue::as_str), Some("1"));
+        let listed: Vec<(&str, &str)> = object
+            .extensions()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(listed, [("xA", r#""a""#), ("xB", "[2]")]);
+        assert_eq!(object.extension_value("xB").map(ExtensionValue::as_str), Some("[2]"));
+        for missing in ["xC", "xb", "xa", "name", ""] {
+            assert_eq!(object.extension_value(missing), None, "{}", missing);
+        }
+        // What belongs to no feature stays.
+        let mut retained = object.clone();
+        retained.retain_features(Features::NONE);
+        assert_eq!(retained, object);
+        object.set_extensions(BTreeMap::from([(name("xC"), value("{}"))]));
+        let names: Vec<&str> = object.extensions().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["xC"]);
+        object.set_extensions(BTreeMap::new());
+        assert_eq!(object.extensions().len(), 0);
+        let mut root = RootObject::default();
+        root.add_extension(name("xA"), value("true"));
+        let mut retained = root.clone();
+        retained.retain_features(Features::NONE);
+        assert_eq!(retained.extensions().len(), 1);
+        assert_eq!(root.extension_value("xA"), Some(&value("true")));
+        let mut contents = ContentsObject::default();
+        contents.add_extension(name("xA"), value("0"));
+        assert_eq!(contents.extension_value("xA"), Some(&value("-0")));
+        let mut signature = SignatureObject::new("pkcs7");
+        signature.add_extension(name("xA"), value("[]"));
+        assert_eq!(signature.extensions().len(), 1);
+    }
+
+    /// Objects compare their extension fields by the equivalence of the
+    /// specification, and keep them as they were given. A signature object
+    /// hashes them the same way.
+    #[test]
+    fn extension_fields_compare_as_values() {
+        let fields = |text: &str| {
+            let value = ExtensionValue::parse(text).unwrap();
+            BTreeMap::from([(ExtensionName::new("xA").unwrap(), value)])
+        };
+        let (one, other, different) = (
+            fields(r#"{"a":1,"b":null}"#),
+            fields(r#" { "a" : 1.0e0 } "#),
+            fields(r#"{"a":2}"#),
+        );
+        let file = |extensions: &BTreeMap<ExtensionName, ExtensionValue>| {
+            let mut object = FileObject::new(NameBuf::new("f").unwrap());
+            object.set_extensions(extensions.clone());
+            object
+        };
+        assert_eq!(file(&one), file(&other));
+        assert!(file(&one).eq_ignore_filled_in(&file(&other)));
+        assert_ne!(file(&one), file(&different));
+        assert!(!file(&one).eq_ignore_filled_in(&file(&different)));
+        assert_ne!(file(&one), file(&BTreeMap::new()));
+        assert_eq!(file(&other).extension_value("xA").unwrap().as_str(), r#"{"a":1.0e0}"#);
+        let contents = |extensions: &BTreeMap<ExtensionName, ExtensionValue>| {
+            let mut contents = ContentsObject::default();
+            contents.set_extensions(extensions.clone());
+            let mut object = FileObject::new(NameBuf::new("f").unwrap());
+            object.put_contents(vec![contents]);
+            object
+        };
+        assert_eq!(contents(&one), contents(&other));
+        assert!(contents(&one).eq_ignore_filled_in(&contents(&other)));
+        assert_ne!(contents(&one), contents(&different));
+        let root = |extensions: &BTreeMap<ExtensionName, ExtensionValue>| {
+            let mut root = RootObject::default();
+            root.set_extensions(extensions.clone());
+            root
+        };
+        assert_eq!(root(&one), root(&other));
+        assert!(root(&one).eq_ignore_filled_in(&root(&other)));
+        assert_ne!(root(&one), root(&different));
+        let signature = |extensions: &BTreeMap<ExtensionName, ExtensionValue>| {
+            let mut signature = SignatureObject::new("pkcs7");
+            signature.set_extensions(extensions.clone());
+            signature
+        };
+        let equal: HashSet<SignatureObject> = [signature(&one), signature(&other)].into();
+        assert_eq!(equal.len(), 1);
+        let differ: HashSet<SignatureObject> = [signature(&one), signature(&different)].into();
+        assert_eq!(differ.len(), 2);
     }
 }

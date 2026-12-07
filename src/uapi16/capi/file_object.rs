@@ -242,6 +242,11 @@ impl uapi16_file_object {
         object.set_inode_type(InodeType::Directory);
         *object.inode_mut() = root.inode().clone();
         object.set_validity_window(root.validity_window());
+        object.set_extensions(
+            root.extensions()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+        );
         let features = root.features();
         uapi16_file_object {
             file_system: root.file_system().clone(),
@@ -268,6 +273,12 @@ impl uapi16_file_object {
         root.set_features(self.features.unwrap_or(Features::DEFAULT));
         root.set_order(self.order);
         root.set_validity_window(self.file.validity_window());
+        root.set_extensions(
+            self.file
+                .extensions()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+        );
         root
     }
 

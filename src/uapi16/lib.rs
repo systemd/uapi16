@@ -32,7 +32,9 @@
 //!   and [`RootObject::file_system_mut`], and the marks of what a reader
 //!   filled in, [`FilledIn`], can only be read. What the root file object
 //!   and a file object both have is in [`InodeAttributes`] and
-//!   [`ValidityWindow`].
+//!   [`ValidityWindow`]. The fields a vendor adds to an object, its
+//!   extension fields, have an [`ExtensionName`] and an [`ExtensionValue`]
+//!   each.
 //! - [`FileObject::sources`] hands out the [`Source`]s of a file object:
 //!   the places its data can be taken from, a file next to the manifest, a
 //!   URL or the bytes the manifest carries. Each says what it knows of the

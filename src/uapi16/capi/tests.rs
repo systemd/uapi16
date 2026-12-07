@@ -4,7 +4,7 @@
 use super::*;
 use super::{sha256_context::*, writer::*};
 use crate::testing::TempDir;
-use crate::NameBuf;
+use crate::{ExtensionName, ExtensionValue, NameBuf};
 use std::fs;
 use std::io::Seek;
 use std::mem::MaybeUninit;
@@ -1617,12 +1617,16 @@ fn roots() {
         .set_uuid(Some(Uuid::new([1; Uuid::SIZE])));
     refused(file.as_file(None).unwrap_err(), c"fsUUID");
 
-    // A root that a reader read keeps all it says, its features and its
-    // order too, also where it declares no order.
+    // A root that a reader read keeps all it says, its features, its order
+    // and its extension fields too, also where it declares no order.
     let mut read = RootObject::default();
     read.inode_mut().set_uid(Some(1));
     read.set_gpt_disk_uuid(Some(Uuid::new([2; Uuid::SIZE])));
     read.set_features(Features::UID);
+    read.add_extension(
+        ExtensionName::new("xA").unwrap(),
+        ExtensionValue::parse(r#"{"b":[1.0]}"#).unwrap(),
+    );
     let mut handed_out = uapi16_file_object::of_root(&read);
     assert!(handed_out.is_root());
     assert_eq!(handed_out.to_root(None).unwrap(), read);

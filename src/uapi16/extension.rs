@@ -9,6 +9,7 @@
 //! the value in one form, and two values are equal where their keys are.
 
 use std::borrow::Borrow;
+use std::collections::{btree_map, BTreeMap};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -346,6 +347,35 @@ impl fmt::Display for ExtensionValueError {
 }
 
 impl std::error::Error for ExtensionValueError {}
+
+/// The extension fields of an object, by their names. An object has the
+/// extension fields it has, maybe none: unlike its extended attributes,
+/// they have no state that says nothing about them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Extensions(BTreeMap<ExtensionName, ExtensionValue>);
+
+impl Extensions {
+    /// The fields, in the order of their names.
+    pub(crate) fn iter(&self) -> btree_map::Iter<'_, ExtensionName, ExtensionValue> {
+        self.0.iter()
+    }
+
+    /// The value of the field `name`, if there is one.
+    pub(crate) fn get(&self, name: &str) -> Option<&ExtensionValue> {
+        self.0.get(name)
+    }
+
+    /// Makes `extensions` the fields, in place of those there were.
+    pub(crate) fn set(&mut self, extensions: BTreeMap<ExtensionName, ExtensionValue>) {
+        self.0 = extensions;
+    }
+
+    /// Adds the field `name` with the value `value`, or gives the field of
+    /// that name that value, and returns the value it had.
+    pub(crate) fn add(&mut self, name: ExtensionName, value: ExtensionValue) -> Option<ExtensionValue> {
+        self.0.insert(name, value)
+    }
+}
 
 /// The JSON text `text` without the whitespace between its tokens.
 /// Whitespace inside a string stays. Fails for a text with more than
