@@ -61,12 +61,20 @@ private key and its certificate in PEM:
     fsmanifest generate --private-key=key.pem --certificate=cert.pem /efi esp.manifest
     fsmanifest check --verify=cert.pem esp.manifest
 
+`fsmanifest sign` adds signatures to a manifest that exists, such as one
+that another machine generated, which has the tree but not the key:
+
+    fsmanifest sign --private-key=key.pem --certificate=cert.pem esp.manifest esp.signed
+    fsmanifest check --verify=cert.pem esp.signed
+
 Each option of a key can be given more than once, for a signature of
 each key. A signature is over everything in front of the first signature
-object. `fsmanifest check --verify` takes certificates in PEM for pkcs7
-signatures, and trusts each on its own, as systemd and erofs-utils do: no
-chain of certificates, and no time of validity of a certificate.
-fsmanifest.1 has the rules a signature and a certificate are held to.
+object, so the signatures a manifest has stay valid when `fsmanifest
+sign` adds more. `fsmanifest check --verify` takes certificates in PEM
+for pkcs7 signatures, and trusts each on its own, as systemd and
+erofs-utils do: no chain of certificates, and no time of validity of a
+certificate. fsmanifest.1 has the rules a signature and a certificate
+are held to.
 
 fsmanifest exits with 0 on success and with 2 on failure. Each command
 describes its options with `--help`.

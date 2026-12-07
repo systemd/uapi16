@@ -63,13 +63,14 @@ def tests(names, stub, missing):
     keywords = {"default", "none", "help"}
     signing = {"--private-key", "--certificate"}
     return [
-        ("fsmanifest ", {"generate", "check"}),
+        ("fsmanifest ", {"generate", "check", "sign"}),
         ("fsmanifest -", {"-h", "--help", "--version"}),
         (
             "fsmanifest generate --",
             {"--features", "--cross-mounts", "--graceful", "--only-available-features", "--help"} | signing,
         ),
         ("fsmanifest check -", {"-h", "--help", "--verify"}),
+        ("fsmanifest sign -", {"-h", "--help"} | signing),
         ("fsmanifest generate ", directories),
         ("fsmanifest generate my", {"my dir"}),
         ("fsmanifest generate tree ", files),
@@ -102,6 +103,10 @@ def tests(names, stub, missing):
         ("fsmanifest check --verify=tr", {"tree", "tree.manifest"}),
         ("fsmanifest check --verify c ", files),
         ("fsmanifest check --verify c --verify=d tree.manifest t", set()),
+        ("fsmanifest sign ", files),
+        ("fsmanifest sign --private-key k tree.manifest ", files),
+        ("fsmanifest sign --private-key k --certificate c t", {"tree", "tree.manifest"}),
+        ("fsmanifest sign a b t", set()),
     ]
 
 

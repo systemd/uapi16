@@ -43,12 +43,13 @@ _fsmanifest() {
     local -a commands=(
       'generate:Write the manifest of a directory and everything below it'
       'check:Check a manifest'
+      'sign:Add signatures to a manifest'
     )
     _describe -t commands command commands && ret=0
     ;;
   argument)
     curcontext=${curcontext%:*:*}:fsmanifest-$words[1]:
-    # The options of signing.
+    # The options of signing, of generate and of sign.
     local -a signing=(
       '*--private-key=[Sign with the private key in the PEM file PATH]:PATH:_files'
       '*--certificate=[The certificate of the key of --private-key in the same place]:PATH:_files'
@@ -70,6 +71,13 @@ _fsmanifest() {
         '*--verify=[Verify the signatures against the keys in FILE]:FILE:_files' \
         '(- *)'{-h,--help}'[Show this help]' \
         '1:MANIFEST:_files' && ret=0
+      ;;
+    sign)
+      _arguments -S \
+        $signing \
+        '(- *)'{-h,--help}'[Show this help]' \
+        '1:IN:_files' \
+        '2:OUT:_files' && ret=0
       ;;
     esac
     ;;

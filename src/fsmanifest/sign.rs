@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//! `fsmanifest sign`: signatures for a manifest that exists.
+
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufWriter, Read, Write};
+use std::path::Path;
+
+use lexopt::prelude::*;
+use uapi16::{Object, Reader, Writer};
+
+use crate::check::Input;
+use crate::command::Command;
+use crate::failure::Failure;
+use crate::generate::Output;
+use crate::signers::{signing_help, Signers, Signing};
+use crate::stdout::StandardOutput;
+
+/// `sign`: adds signatures to a manifest.
+#[derive(Debug)]
+pub(crate) struct Sign {
+    /// Where the manifest is read from.
+    input: Input,
+    /// Where the signed manifest goes.
+    output: Output,
+    /// Who signs it.
+    signing: Signing,
+}
+
+/// What the signed part of a manifest goes to as it is read: the signed
+/// manifest, until the signed part ends, and the signers.
+struct Tee<W> {
+    out: Option<W>,
+    signers: Signers,
+    /// Why it failed, where it did.
+    failed: Option<Failed>,
+}
+
+/// Why a [`Tee`] failed.
+enum Failed {
+    /// Writing the signed manifest failed.
+    Out(io::Error),
+    /// A signer failed.
+    Signer(Failure),
+}
+
+impl<W: Write> Write for Tee<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let Some(out) = self.out.as_mut() else {
+            return Err(io::Error::other("the signed part ended"));
+        };
+        if let Err(error) = out.write_all(bytes) {
+            // What fails is said with the error itself, and the reader
+            // gets one of the same kind.
+            let kind = error.kind();
+            self.failed = Some(Failed::Out(error));
+            return Err(kind.into());
+        }
+        if let Err(error) = self.signers.write_all(bytes) {
+            self.failed = self.signers.take_failure().map(Failed::Signer);
+            return Err(error);
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<W> Tee<W> {
+    /// The signed manifest, once the signed part ended.
+    fn take_out(&mut self) -> W {
+        self.out.take().expect("the signed part ends once")
+    }
+}
+
+impl Sign {
+    /// The name of the command.
+    pub(crate) const NAME: &'static str = "sign";
+
+    /// What `--help` prints for the command.
+    pub(crate) const HELP: &'static str = concat!(
+        "\
+Usage: fsmanifest sign [OPTIONS] IN [OUT]
+
+Adds signatures to the manifest in the file IN, or the one on standard
+input with - for IN, and writes the signed manifest to the new file OUT.
+Without OUT, or with - for it, the manifest goes to standard output.
+
+A signature is over everything in front of the first signature object,
+which goes to OUT byte for byte. So the signatures the manifest has stay
+valid, and the new ones come behind them. A new signature vouches for
+all of the signed part, also for what sign passes over and doesn't show.
+Objects of other media types behind the first signature object are left
+out.
+
+sign refuses a manifest that check refuses for what it holds, but not
+one that may not be used now. It doesn't verify the signatures the
+manifest has, which check --verify does.
+
+An OUT that exists already is an error. Where anything fails, OUT is
+removed. A run that is killed can leave part of OUT behind, which ends
+without a trailer, so no reader takes it.
+
+Options:
+  -h, --help       Show this help.
+
+",
+        signing_help!(),
+        "
+sign prints nothing on success.
+
+Exit status: 0 on success, 2 on failure.
+"
+    );
+
+    /// The command of the arguments behind `sign`, which `parser` reads.
+    pub(crate) fn parse(mut parser: lexopt::Parser) -> Result<Command, lexopt::Error> {
+        let mut signing = Signing::default();
+        let mut input = None;
+        let mut output: Option<OsString> = None;
+        while let Some(arg) = parser.next()? {
+            match arg {
+                Long(option) if Signing::OPTIONS.contains(&option) => {
+                    let option = option.to_string();
+                    signing.take(&option, &mut parser)?;
+                }
+                Long("help") => return Command::flag(&mut parser, "--help", Command::Help(Sign::HELP)),
+                Short('h') => return Command::flag(&mut parser, "-h", Command::Help(Sign::HELP)),
+                Value(path) if input.is_none() => input = Some(path),
+                Value(path) if output.is_none() => output = Some(path),
+                unexpected => return Err(unexpected.unexpected()),
+            }
+        }
+        let input = Input::from(input.ok_or("missing argument IN")?);
+        signing.check()?;
+        if !signing.signs() {
+            return Err("missing --private-key".into());
+        }
+        Ok(Command::Sign(Sign {
+            input,
+            output: Output::from(output),
+            signing,
+        }))
+    }
+
+    /// Signs the manifest.
+    pub(crate) fn run(self) -> Result<(), Failure> {
+        match &self.input {
+            Input::Stdin => self.write(io::stdin().lock()),
+            Input::File(path) => {
+                let file = File::open(path).map_err(|error| Failure::open(path, error))?;
+                self.write(file)
+            }
+        }
+    }
+
+    /// Writes the manifest `input` holds, signed, to where it goes. A new
+    /// file is made only if nothing has its name, and it is removed where
+    /// anything fails. It is synced, as generate syncs one. The signers
+    /// start once the manifest has a place, so that an OUT that exists
+    /// fails before a passphrase is asked for, and before anything is
+    /// read.
+    fn write(&self, input: impl Read) -> Result<(), Failure> {
+        let path = match &self.output {
+            Output::Stdout => {
+                let out = StandardOutput::open().map_err(Failure::Stdout)?;
+                let failed = |error: uapi16::Error| Failure::Message(error.to_string());
+                let out = self.sign(input, BufWriter::new(out), Failure::Stdout, failed)?;
+                return out
+                    .into_inner()
+                    .map(drop)
+                    .map_err(|error| Failure::Stdout(error.into_error()));
+            }
+            Output::File(path) => path,
+        };
+        let (dir, _) = Output::place(path)?;
+        let file = OpenOptions::new().write(true).create_new(true).open(path);
+        let file = file.map_err(|error| match error.kind() {
+            io::ErrorKind::AlreadyExists => Failure::Exists(path.clone()),
+            _ => Failure::open(path, error),
+        })?;
+        let io_failed = |error: io::Error| Failure::open(path, error);
+        let failed = |error: uapi16::Error| Failure::Message(format!("{}: {}", path.display(), error));
+        // Each record goes out in one write, so OUT gets a BufWriter, as
+        // standard output does. It is flushed before the file is synced.
+        let written = self
+            .sign(input, BufWriter::new(file), io_failed, failed)
+            .and_then(|out| out.into_inner().map_err(|error| io_failed(error.into_error())))
+            .and_then(|file| Sign::sync(dir, file).map_err(io_failed));
+        if written.is_err() {
+            let _ = fs::remove_file(path);
+        }
+        written
+    }
+
+    /// Syncs the file `file`, and the directory `dir` it is in.
+    fn sync(dir: &Path, file: File) -> io::Result<()> {
+        file.sync_all()?;
+        File::open(dir)?.sync_all()
+    }
+
+    /// Writes the manifest `input` holds to `out`, signed, and returns
+    /// `out`. `io_failed` and `failed` make failures of the errors of
+    /// `out`, as the OS and as the library says them.
+    fn sign<W: Write>(
+        &self,
+        input: impl Read,
+        out: W,
+        io_failed: impl Fn(io::Error) -> Failure,
+        failed: impl Fn(uapi16::Error) -> Failure,
+    ) -> Result<W, Failure> {
+        let signers = self.signing.start()?;
+        let tee = Tee {
+            out: Some(out),
+            signers,
+            failed: None,
+        };
+        let mut reader = Reader::open_with_tee(input, tee);
+        let mut writer = None;
+        while let Some(object) = reader.next() {
+            let object = object.map_err(|error| match reader.tee_mut().failed.take() {
+                Some(Failed::Out(error)) => io_failed(error),
+                Some(Failed::Signer(failure)) => failure,
+                None => Failure::Check {
+                    input: self.input.clone(),
+                    error,
+                },
+            })?;
+            // The signed part ended in front of the first signature object,
+            // and those of the manifest go behind it as they come.
+            if let Object::Signature(signature) = object {
+                let writer = writer.get_or_insert_with(|| Writer::begin_signatures(reader.tee_mut().take_out()));
+                writer.write_signature(&signature).map_err(&failed)?;
+            }
+        }
+        // The reader read the trailer: the manifest is whole, and only now
+        // is it signed.
+        let (_, mut tee) = reader.into_parts();
+        let mut writer = writer.unwrap_or_else(|| Writer::begin_signatures(tee.take_out()));
+        for signature in tee.signers.finish()? {
+            writer.write_signature(&signature).map_err(&failed)?;
+        }
+        writer.finish().map_err(failed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `sign` makes of the arguments `args` behind its name.
+    fn parse(args: &[&str]) -> Result<Command, lexopt::Error> {
+        Sign::parse(lexopt::Parser::from_args(args.iter().copied()))
+    }
+
+    /// What the tool says of the arguments `args`, which it refuses.
+    fn refusal(args: &[&str]) -> String {
+        parse(args).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn command_lines() {
+        let sign = |args: &[&str]| match parse(args) {
+            Ok(Command::Sign(sign)) => (sign.input.to_string(), format!("{:?}", sign.output)),
+            other => panic!("{:?}", other),
+        };
+        assert_eq!(
+            sign(&["--private-key=k", "--certificate=c", "in"]),
+            ("in".to_string(), "Stdout".to_string())
+        );
+        assert_eq!(
+            sign(&["--private-key=k", "--certificate=c", "-", "-"]),
+            ("standard input".to_string(), "Stdout".to_string())
+        );
+        assert_eq!(
+            sign(&["in", "out", "--private-key=k", "--certificate=c"]),
+            ("in".to_string(), r#"File("out")"#.to_string())
+        );
+        assert_eq!(refusal(&[]), "missing argument IN");
+        assert_eq!(refusal(&["--private-key=k", "--certificate=c"]), "missing argument IN");
+        assert_eq!(refusal(&["in"]), "missing --private-key");
+        assert_eq!(refusal(&["in", "out", "more"]), r#"unexpected argument "more""#);
+        assert_eq!(refusal(&["in", "--features=help"]), "invalid option '--features'");
+        assert_eq!(
+            refusal(&["in", "--private-key=k"]),
+            "every --private-key needs a --certificate, and the other way round"
+        );
+        let help = |args: &[&str]| matches!(parse(args), Ok(Command::Help(text)) if text == Sign::HELP);
+        assert!(help(&["--help"]));
+        assert!(help(&["in", "-h", "--frob"]));
+    }
+}

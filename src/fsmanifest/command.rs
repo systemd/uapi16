@@ -8,6 +8,7 @@ use lexopt::prelude::*;
 use crate::check::Check;
 use crate::failure::Failure;
 use crate::generate::Generate;
+use crate::sign::Sign;
 use crate::stdout::StandardOutput;
 use crate::{NAME, VERSION};
 
@@ -18,6 +19,8 @@ pub(crate) enum Command {
     Generate(Generate),
     /// `check`: check a manifest.
     Check(Check),
+    /// `sign`: add signatures to a manifest.
+    Sign(Sign),
     /// `--help` or `-h`, of the tool or of one of its commands: print that
     /// help text.
     Help(&'static str),
@@ -33,6 +36,7 @@ impl Command {
     const HELP: &'static str = "\
 Usage: fsmanifest generate [OPTIONS] DIR [MANIFEST]
        fsmanifest check [OPTIONS] MANIFEST
+       fsmanifest sign [OPTIONS] IN [OUT]
        fsmanifest -h | --help
        fsmanifest --version
 
@@ -41,8 +45,10 @@ Generates, checks and signs UAPI.16 file manifests.
 Commands:
   generate  Write the manifest of a directory and everything below it
   check     Check a manifest
+  sign      Add signatures to a manifest
 
-fsmanifest generate --help and fsmanifest check --help describe them.
+fsmanifest generate --help, fsmanifest check --help and fsmanifest sign
+--help describe them.
 
 Exit status: 0 on success, 2 on failure.
 ";
@@ -58,6 +64,7 @@ Exit status: 0 on success, 2 on failure.
             Some(Long("version")) => Command::flag(&mut parser, "--version", Command::Version),
             Some(Value(command)) if command == Generate::NAME => Generate::parse(parser),
             Some(Value(command)) if command == Check::NAME => Check::parse(parser),
+            Some(Value(command)) if command == Sign::NAME => Sign::parse(parser),
             Some(Value(command)) => Err(format!("unknown command {:?}", command).into()),
             Some(option) => Err(option.unexpected()),
         }
@@ -83,6 +90,7 @@ Exit status: 0 on success, 2 on failure.
         match self {
             Command::Generate(generate) => generate.run(),
             Command::Check(check) => check.run(),
+            Command::Sign(sign) => sign.run(),
             Command::Help(text) => Command::print(text),
             Command::Features => Command::print(&Generate::features_help()),
             Command::Version => Command::print(&format!("{} {}\n", NAME, VERSION)),
@@ -170,5 +178,8 @@ mod tests {
         assert!(asks_for(&["check", "--help"], Check::HELP));
         assert!(asks_for(&["check", "-h"], Check::HELP));
         assert_eq!(refusal(&["check"]), "missing argument MANIFEST");
+        assert!(asks_for(&["sign", "--help"], Sign::HELP));
+        assert!(asks_for(&["sign", "-h"], Sign::HELP));
+        assert_eq!(refusal(&["sign"]), "missing argument IN");
     }
 }

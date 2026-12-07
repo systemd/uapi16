@@ -62,9 +62,9 @@ impl FromStr for FeatureRequest {
     }
 }
 
-/// Where the manifest of a directory goes.
+/// Where a manifest goes that generate or sign writes.
 #[derive(Debug)]
-enum Output {
+pub(crate) enum Output {
     /// To standard output.
     Stdout,
     /// Into a new file, which gets its name once the manifest is complete.
@@ -77,7 +77,7 @@ impl Output {
 
     /// The directory the new file `path` goes into and the name it gets
     /// there.
-    fn place(path: &Path) -> Result<(&Path, &Path), Failure> {
+    pub(crate) fn place(path: &Path) -> Result<(&Path, &Path), Failure> {
         // Path::file_name() passes over a slash and a `.` at the end of a
         // path, which say that it names a directory.
         let name = path

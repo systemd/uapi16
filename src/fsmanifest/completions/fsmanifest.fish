@@ -43,7 +43,8 @@ function __fsmanifest_argument
             switch "$argv[1]:$word"
                 case '*:--'
                     set dashes 1
-                case 'generate:--features' 'check:--verify' 'generate:--private-key' 'generate:--certificate'
+                case 'generate:--features' 'check:--verify' 'generate:--private-key' 'generate:--certificate' \
+                        'sign:--private-key' 'sign:--certificate'
                     set list 1
                 # A - alone is an argument, the standard input or output.
                 # fish 4 has no ? that matches any character.
@@ -88,6 +89,7 @@ complete -c fsmanifest -f
 
 complete -c fsmanifest -n __fsmanifest_command_next -a generate -d 'Write the manifest of a directory and everything below it'
 complete -c fsmanifest -n __fsmanifest_command_next -a check -d 'Check a manifest'
+complete -c fsmanifest -n __fsmanifest_command_next -a sign -d 'Add signatures to a manifest'
 complete -c fsmanifest -n __fsmanifest_command_next -s h -l help -d 'Show this help'
 complete -c fsmanifest -n __fsmanifest_command_next -l version -d 'Show the version of fsmanifest'
 
@@ -95,8 +97,10 @@ complete -c fsmanifest -n '__fsmanifest_command generate' -l features -x -a '(__
 complete -c fsmanifest -n '__fsmanifest_command generate' -l cross-mounts -d 'Walk into mount points'
 complete -c fsmanifest -n '__fsmanifest_command generate' -l graceful -d "Leave out files that a manifest can't hold or that may not be read"
 complete -c fsmanifest -n '__fsmanifest_command generate' -l only-available-features -d 'Record only the features that the file systems provide'
-complete -c fsmanifest -n '__fsmanifest_command generate' -l private-key -r -F -d 'Sign with the private key in the PEM file PATH'
-complete -c fsmanifest -n '__fsmanifest_command generate' -l certificate -r -F -d 'The certificate of the key of --private-key in the same place'
+for command in generate sign
+    complete -c fsmanifest -n "__fsmanifest_command $command" -l private-key -r -F -d 'Sign with the private key in the PEM file PATH'
+    complete -c fsmanifest -n "__fsmanifest_command $command" -l certificate -r -F -d 'The certificate of the key of --private-key in the same place'
+end
 complete -c fsmanifest -n '__fsmanifest_command generate' -s h -l help -d 'Show this help'
 complete -c fsmanifest -n '__fsmanifest_argument generate 1' -a '(__fish_complete_directories)'
 complete -c fsmanifest -n '__fsmanifest_argument generate 2' -F
@@ -104,3 +108,7 @@ complete -c fsmanifest -n '__fsmanifest_argument generate 2' -F
 complete -c fsmanifest -n '__fsmanifest_command check' -l verify -r -F -d 'Verify the signatures against the keys in FILE'
 complete -c fsmanifest -n '__fsmanifest_command check' -s h -l help -d 'Show this help'
 complete -c fsmanifest -n '__fsmanifest_argument check 1' -F
+
+complete -c fsmanifest -n '__fsmanifest_command sign' -s h -l help -d 'Show this help'
+complete -c fsmanifest -n '__fsmanifest_argument sign 1' -F
+complete -c fsmanifest -n '__fsmanifest_argument sign 2' -F

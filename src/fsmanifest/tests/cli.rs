@@ -257,6 +257,7 @@ fn describes_itself() {
     for (command, usage) in [
         ("generate", "fsmanifest generate [OPTIONS] DIR [MANIFEST]\n"),
         ("check", "fsmanifest check [OPTIONS] MANIFEST\n"),
+        ("sign", "fsmanifest sign [OPTIONS] IN [OUT]\n"),
     ] {
         let of_command = String::from_utf8(Run::of(&[command, "--help"]).output()).unwrap();
         assert!(of_command.starts_with(&format!("Usage: {}\n", usage)), "{}", of_command);
@@ -309,8 +310,14 @@ fn refuses_a_command_line_it_does_not_take() {
         (&["check"], "missing argument MANIFEST"),
         (&["check", "a", "b"], r#"unexpected argument "b""#),
         (&["check", "--cross-mounts", "a"], "invalid option '--cross-mounts'"),
+        (&["sign"], "missing argument IN"),
+        (&["sign", "in"], "missing --private-key"),
         (
             &["generate", "--private-key=k", "a"],
+            "every --private-key needs a --certificate, and the other way round",
+        ),
+        (
+            &["sign", "--certificate=c", "in"],
             "every --private-key needs a --certificate, and the other way round",
         ),
         (&["check", "--private-key=k", "a"], "invalid option '--private-key'"),
@@ -1209,4 +1216,72 @@ fn without_terminal(args: &[&str], input: &[u8]) -> Option<Run> {
     let _ = stdin.write_all(input);
     drop(stdin);
     Some(run.wait_with_output().unwrap().into())
+}
+
+#[test]
+fn sign_adds_signatures() {
+    if !has_libcrypto("sign_adds_signatures") {
+        return;
+    }
+    let tmp = TempDir::new("sign");
+    let tree = tmp.tree();
+    let unsigned = tmp.path("unsigned");
+    Run::of(&["generate", &tree, &unsigned]).silent();
+    let (ec_key, ec_crt) = (key("ec.key"), key("ec.crt"));
+    let sign =
+        |input: &str, out: &str| Run::of(&["sign", "--private-key", &ec_key, "--certificate", &ec_crt, input, out]);
+    let signed = tmp.path("signed");
+    sign(&unsigned, &signed).silent();
+    let twice = tmp.path("twice");
+    sign(&signed, &twice).silent();
+    let (part, objects) = signatures(&fs::read(&unsigned).unwrap());
+    assert!(objects.is_empty());
+    let (once, first_objects) = signatures(&fs::read(&signed).unwrap());
+    let (again, objects) = signatures(&fs::read(&twice).unwrap());
+    // The signed part goes through byte for byte, and the signatures that
+    // were there stay in front of the new ones.
+    assert_eq!((&once, &again), (&part, &part));
+    assert_eq!((first_objects.len(), objects.len()), (1, 2));
+    assert_eq!(objects[0], first_objects[0]);
+    assert_eq!(hex(objects[1].key().unwrap()), EC_SHA256);
+    Run::of(&["check", "--verify", &ec_crt, &twice]).silent();
+    // Through pipes.
+    let piped = Run::fed(
+        &["sign", "--private-key", &ec_key, "--certificate", &ec_crt, "-"],
+        &fs::read(&signed).unwrap(),
+    )
+    .output();
+    let (piped_part, piped_objects) = signatures(&piped);
+    assert_eq!((&piped_part, piped_objects.len()), (&part, 2));
+    assert_eq!(piped_objects[0], first_objects[0]);
+    Run::fed(&["check", "--verify", &ec_crt, "-"], &piped).silent();
+    // An OUT that exists is refused, and left as it is.
+    let said = sign(&unsigned, &signed).failure();
+    assert_eq!(said, format!("{}: exists already", signed));
+    assert_eq!(signatures(&fs::read(&signed).unwrap()).1, first_objects);
+    // Nothing is left of OUT where a signer fails, nor where the manifest
+    // is refused.
+    let out = tmp.path("out");
+    let tls = key("tls.crt");
+    let said = Run::of(&[
+        "sign",
+        "--private-key",
+        &key("tls.key"),
+        "--certificate",
+        &tls,
+        &unsigned,
+        &out,
+    ])
+    .failure();
+    assert_eq!(said, format!("{}: the certificate is not for code signing", tls));
+    let broken = tmp.path("broken");
+    fs::write(&broken, sequence(&[ROOT, r#"{"name":7}"#, TRAILER])).unwrap();
+    let said = sign(&broken, &out).failure();
+    assert_eq!(said, format!("{}: manifest record 1: 'name' is not a string", broken));
+    let truncated = tmp.path("truncated");
+    let bytes = fs::read(&unsigned).unwrap();
+    fs::write(&truncated, &bytes[..bytes.len() - 3]).unwrap();
+    let said = sign(&truncated, &out).failure();
+    assert!(said.starts_with(&format!("{}: ", truncated)), "{}", said);
+    assert!(!tmp.entries().contains(&"out".to_string()));
 }

@@ -16,7 +16,7 @@ use crate::failure::Failure;
 use crate::verify::{Tally, Verifiers};
 
 /// Where a manifest is read from.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Input {
     /// From standard input.
     Stdin,

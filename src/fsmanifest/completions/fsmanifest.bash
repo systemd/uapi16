@@ -40,7 +40,7 @@ _fsmanifest() {
 		if [[ $cur == -* ]]; then
 			COMPREPLY=($(compgen -W '-h --help --version' -- "$cur"))
 		else
-			COMPREPLY=($(compgen -W 'generate check' -- "$cur"))
+			COMPREPLY=($(compgen -W 'generate check sign' -- "$cur"))
 		fi
 		return
 	fi
@@ -50,6 +50,7 @@ _fsmanifest() {
 	case ${words[1]} in
 	generate) options="--features= --cross-mounts --graceful --only-available-features $signing -h --help" ;;
 	check) options='--verify= -h --help' ;;
+	sign) options="$signing -h --help" ;;
 	*) return ;;
 	esac
 	values=" $options "
@@ -121,7 +122,7 @@ _fsmanifest() {
 		# a command without a completion.
 		case ${words[1]}:$args in
 		generate:0) compopt -o dirnames ;;
-		generate:1 | check:0) compopt -o default ;;
+		generate:1 | check:0 | sign:0 | sign:1) compopt -o default ;;
 		esac
 	fi
 }

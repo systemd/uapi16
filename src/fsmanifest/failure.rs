@@ -64,7 +64,7 @@ pub(crate) enum Failure {
         problem: String,
     },
     /// What failed, as the message says, such as making or verifying a
-    /// signature.
+    /// signature, or writing a signed manifest.
     Message(String),
     /// No signature of a manifest verifies.
     Unverified {

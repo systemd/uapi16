@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! The signers of a manifest, as the command line of generate asks for
-//! them.
+//! The signers of a manifest, as the command lines of generate and sign
+//! ask for them.
 
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -10,7 +10,7 @@ use uapi16::SignatureObject;
 use crate::failure::Failure;
 use crate::pkcs7::Pkcs7Signer;
 
-/// What `--help` of generate says of the options of signing.
+/// What `--help` of generate and of sign says of the options of signing.
 macro_rules! signing_help {
     () => {
         "\

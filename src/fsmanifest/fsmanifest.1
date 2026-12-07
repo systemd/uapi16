@@ -12,6 +12,11 @@ fsmanifest \- generate, check and sign UAPI.16 file manifests
 .RI [ OPTIONS ]
 .I MANIFEST
 .br
+.B fsmanifest sign
+.RI [ OPTIONS ]
+.I IN
+.RI [ OUT ]
+.br
 .B fsmanifest
 .BR \-h " | " \-\-help
 .br
@@ -174,9 +179,71 @@ pkcs7 signatures need libcrypto.so.3 of OpenSSL 3.
 prints nothing for a valid manifest.
 For any other it says on standard error what is wrong.
 Where a record is wrong, it names the record.
+.SS sign
+Adds signatures to the manifest in the file
+.IR IN ,
+or the one on standard input with
+.B \-
+for
+.IR IN ,
+and writes the signed manifest to the new file
+.IR OUT .
+Without
+.IR OUT ,
+or with
+.B \-
+for it, the manifest goes to standard output.
+So a manifest can be written on one machine and signed on another, which
+has the key but not the tree.
+.PP
+A signature is over everything in front of the first signature object,
+which goes to
+.I OUT
+byte for byte.
+So the signatures the manifest has stay valid, and the new ones come
+behind them.
+A new signature vouches for all of the signed part, also for what
+.B sign
+passes over and doesn't show, such as objects of other media types.
+The signature objects the manifest has are written again with their
+mechanism, key and data, and any other member of them is left out, as
+are objects of other media types behind the first signature object.
+.PP
+.B sign
+refuses a manifest that
+.B check
+refuses for what it holds, but not one that may not be used now, such as
+one whose validity window begins later.
+It doesn't verify the signatures the manifest has, which
+.B check \-\-verify
+does.
+.PP
+An
+.I OUT
+that exists already is an error.
+Where anything fails,
+.I OUT
+is removed.
+A run that is killed can leave part of
+.I OUT
+behind, which ends without a trailer, so no reader takes it.
+.PP
+Options:
+.TP
+.BR \-h ", " \-\-help
+Show the help of
+.BR sign .
+.PP
+The options of
+.B SIGNING
+below say who signs.
+.B sign
+prints nothing on success.
 .SH SIGNING
 .B generate
-takes these options.
+and
+.B sign
+take these options.
 .TP
 .BI \-\-private\-key= PATH
 Sign with the private key in the PEM file
@@ -205,7 +272,7 @@ takes.
 Each key of these options can be given more than once, and makes a
 signature of its own, in the order given.
 The keys are read once the new file has its place, and before the tree is
-walked.
+walked or the manifest is read.
 Where a signer fails, no new file is left.
 Standard output has what went out before then, which ends without a
 trailer, so no reader takes it.
@@ -269,6 +336,17 @@ with a key and its certificate, and verify it:
 fsmanifest generate \-\-private\-key=key.pem \-\-certificate=cert.pem \e
     /efi esp.manifest
 fsmanifest check \-\-verify=cert.pem esp.manifest
+.EE
+.RE
+.PP
+Sign a manifest that another machine generated with a key and its
+certificate, and verify it:
+.PP
+.RS
+.EX
+fsmanifest sign \-\-private\-key=key.pem \-\-certificate=cert.pem \e
+    esp.manifest esp.signed
+fsmanifest check \-\-verify=cert.pem esp.signed
 .EE
 .RE
 .SH "SEE ALSO"
