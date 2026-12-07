@@ -10,9 +10,7 @@ use uapi16::SignatureObject;
 
 use crate::failure::Failure;
 use crate::keys;
-use crate::libcrypto::{
-    Certificate, Cms, CmsSigner, Digest, Digests, KeyType, Libcrypto, PrivateKey, OPENSSL_3_2, OPENSSL_3_5,
-};
+use crate::libcrypto::{Certificate, Cms, CmsSigner, Digest, Digests, KeyType, Libcrypto, PrivateKey, OPENSSL_3_5};
 
 /// The mechanism of pkcs7 signatures.
 pub(crate) const MECHANISM: &str = "pkcs7";
@@ -76,12 +74,14 @@ impl Pkcs7Signer {
                     "an SLH-DSA-SHAKE key, which pkcs7 can't sign with",
                 ))
             }
-            // OpenSSL before 3.2 refuses EdDSA with the digest that CMS
-            // needs, once all of the content went through.
-            KeyType::Ed25519 if lib.version_number() < OPENSSL_3_2 => {
+            // OpenSSL before 3.5 can't sign with EdDSA in CMS. 3.1 to 3.4
+            // refuse it in CMS_add1_signer(). 3.0 refuses it once all of
+            // the content went through, as it signs the signed attributes
+            // with the digest then, which EdDSA doesn't take.
+            KeyType::Ed25519 if lib.version_number() < OPENSSL_3_5 => {
                 return Err(Failure::key(
                     private_key,
-                    "an Ed25519 key, which needs OpenSSL 3.2 or later",
+                    "an Ed25519 key, which needs OpenSSL 3.5 or later",
                 ))
             }
             KeyType::Ed25519 => (Some(Digest::Sha512), true),

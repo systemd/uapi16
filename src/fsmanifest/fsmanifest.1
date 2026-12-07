@@ -173,8 +173,8 @@ attributes, with at most 8 signers, and over SHA-256, SHA-384 or SHA-512.
 A signature whose key field names none of the certificates is passed
 over.
 Of the others, the first 16 are tried.
-pkcs7 signatures need libcrypto.so.3 of OpenSSL 3, and those of ML-DSA
-and SLH-DSA keys OpenSSL 3.5 or later.
+pkcs7 signatures need libcrypto.so.3 of OpenSSL 3, and those of Ed25519,
+ML-DSA and SLH-DSA keys OpenSSL 3.5 or later.
 .PP
 .B check
 prints nothing for a valid manifest.
@@ -253,13 +253,12 @@ a pkcs7 signature, as systemd makes them, which needs libcrypto.so.3 of
 OpenSSL 3.
 It is detached SignedData of CMS in DER, and its key field is the
 SHA-256 of the certificate.
-An Ed25519 key signs SHA-512 with signed attributes, as RFC 8419 has it,
-which needs OpenSSL 3.2 or later.
+An Ed25519 key signs SHA-512 with signed attributes, as RFC 8419 has it.
 An ML-DSA key signs SHA-512 with signed attributes, as RFC 9882 has it.
 An SLH-DSA key signs with signed attributes as well, and with the digest
 RFC 9814 has for its parameter set: SHA-256 for SLH-DSA-SHA2-128s and
 SLH-DSA-SHA2-128f, and SHA-512 for the other sets of SHA-2.
-ML-DSA and SLH-DSA need OpenSSL 3.5 or later.
+Ed25519, ML-DSA and SLH-DSA need OpenSSL 3.5 or later.
 An RSA or an EC key signs its default digest without signed attributes.
 Any other key is refused, such as one of Ed448, RSA-PSS or SM2.
 So is an SLH-DSA key of SHAKE, as RFC 9814 has a digest of SHAKE for it,

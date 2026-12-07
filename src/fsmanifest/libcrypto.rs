@@ -172,13 +172,10 @@ const ERR_REASON_MASK: c_ulong = 0x7f_ffff;
 const ERR_LIB_PEM: c_ulong = 9;
 const PEM_R_NO_START_LINE: c_ulong = 108;
 
-/// The first version of OpenSSL that signs with Ed25519 keys in CMS, as
-/// OpenSSL_version_num() counts them: 3.2.0.
-pub(crate) const OPENSSL_3_2: c_ulong = 0x3020_0000;
-
-/// The first version of OpenSSL that signs with ML-DSA and SLH-DSA keys in
-/// CMS: 3.5.0, which brought both, and whose CMS signs the signed
-/// attributes themselves with a key that takes no digest.
+/// The first version of OpenSSL that signs with Ed25519, ML-DSA and SLH-DSA
+/// keys in CMS, as OpenSSL_version_num() counts them: 3.5.0, which brought
+/// ML-DSA and SLH-DSA, and whose CMS signs the signed attributes themselves
+/// with a key that takes no digest.
 pub(crate) const OPENSSL_3_5: c_ulong = 0x3050_0000;
 
 /// The symbol `name`, a name with a NUL at its end, of `library`.
@@ -224,7 +221,7 @@ impl Libcrypto {
     }
 
     /// The version of the libcrypto that was loaded, as
-    /// OpenSSL_version_num() counts them, such as 0x30200000 for 3.2.0.
+    /// OpenSSL_version_num() counts them, such as 0x30500000 for 3.5.0.
     pub(crate) fn version_number(&self) -> c_ulong {
         // SAFETY: OpenSSL_version_num() takes nothing.
         unsafe { (self.0.OpenSSL_version_num)() }

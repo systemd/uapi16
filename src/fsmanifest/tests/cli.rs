@@ -1042,7 +1042,7 @@ fn generate_signs_with_pkcs7() {
     let (_, objects) = signatures(&both);
     assert_eq!(objects.len(), 2);
     Run::fed(&["check", "--verify", &ec_crt, "-"], &both).silent();
-    // Ed25519 as systemd signs with it, which needs OpenSSL 3.2.
+    // Ed25519 as systemd signs with it, which needs OpenSSL 3.5.
     let ed = tmp.path("ed25519");
     let run = Run::of(&[
         "generate",
@@ -1053,7 +1053,7 @@ fn generate_signs_with_pkcs7() {
         &tree,
         &ed,
     ]);
-    if run.status == TROUBLE && run.stderr.contains("needs OpenSSL 3.2 or later") {
+    if run.status == TROUBLE && run.stderr.contains("needs OpenSSL 3.5 or later") {
         eprintln!("skipping Ed25519: {}", run.stderr);
     } else {
         run.silent();
