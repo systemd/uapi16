@@ -10,23 +10,35 @@
 //! reported when the record is known to be a file object. The rules are
 //! those of the specification, and where it leaves something open those
 //! of systemd's reader, src/shared/uapi16-manifest.c.
+//!
+//! The same goes for the extension fields of a file object, of the root, of
+//! a contents object and of a signature object, see [`ExtensionName`]. The
+//! value of each is held to the rules of a manifest where it comes, as any
+//! value the reader passes over, and is taken once the media type says
+//! that the object keeps it. That is where the depth of a value is checked,
+//! which is less than serde_json reads, see [`ExtensionValue::parse`]. The
+//! extension fields of a trailer and of an object of another media type
+//! are passed over, as any other field the reader does not know.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::convert::Infallible;
 use std::fmt;
+use std::marker::PhantomData;
 use std::num::NonZeroU64;
 
 use serde_core::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::value::RawValue;
 
 use crate::base64::Base64;
 use crate::error::{Error, Field, ManifestProblem};
+use crate::extension::{self, ExtensionName, ExtensionValue};
 use crate::hex::Hex;
 use crate::object::{
     ContentsLocation, ContentsObject, DosFlags, FatSerial, FileObject, FileSystemIdentity, FlagSet, GptPartition,
     InodeAttributes, InodeFlags, InodeType, Mode, RootObject, SignatureObject, Uuid, Validity,
 };
-use crate::strict::{FieldTable, Key, Members, Skip, Strict};
+use crate::strict::{self, FieldTable, Key, Members, ParseError, Skip, Strict};
 use crate::wipe::WipedString;
 use crate::{
     Features, FilePath, Name, NameBuf, Order, Sha256, MANIFEST_MEDIA_TYPE, MAX_CONTENTS, SIGNATURE_MEDIA_TYPE,
@@ -442,6 +454,7 @@ impl Draft {
             order: self.order,
             features: self.features.unwrap_or(Features::DEFAULT),
             validity_window: self.object.validity_window(),
+            extensions: self.object.take_extensions(),
         }
     }
 
@@ -1260,12 +1273,28 @@ pub(crate) const ROOT_RECORD: u64 = 0;
 
 /// Reads one record, member by member, into the object it holds.
 pub(crate) struct RecordDecoder<'a> {
+    /// The record.
+    text: &'a str,
     /// What holds the JSON of the record to the rules of a manifest.
     json: Strict<'a>,
     /// The number of the record, for what is said about it.
     record_number: u64,
     /// The first error found in a field.
     first_error: Option<Error>,
+    /// The extension fields of the record as it has them, until its media
+    /// type says whose fields they are.
+    extensions: Vec<RawExtension<'a>>,
+}
+
+/// An extension field as a record has it, before the media type of the
+/// record says whose field it is.
+struct RawExtension<'a> {
+    /// The number of the contents object it is a field of, or None for a
+    /// field of the object of the record.
+    contents: Option<usize>,
+    name: ExtensionName,
+    /// The value, a part of the record, as the record has it.
+    value: &'a RawValue,
 }
 
 /// A record that was read as a file object, before its media type said
@@ -1448,12 +1477,15 @@ impl<'a, P: Part<'a>> Visitor<'a> for ValueSeed<'_, 'a, P> {
 }
 
 impl<'a> RecordDecoder<'a> {
-    /// The decoder of the record with the number `record_number`.
-    fn new(record_number: u64) -> RecordDecoder<'a> {
+    /// The decoder of the record `text`, the one with the number
+    /// `record_number`.
+    fn new(text: &'a str, record_number: u64) -> RecordDecoder<'a> {
         RecordDecoder {
+            text,
             json: Strict::default(),
             record_number,
             first_error: None,
+            extensions: Vec::new(),
         }
     }
 
@@ -1462,9 +1494,10 @@ impl<'a> RecordDecoder<'a> {
         ValueSeed { decoder: self, part }
     }
 
-    /// Reads `text`, the whole record, as an object with `part`. A record
-    /// that is JSON but no object is an error too.
-    fn object<P: Part<'a>>(&mut self, text: &'a str, part: P) -> Result<P::Value, Error> {
+    /// Reads the whole record as an object with `part`. A record that is
+    /// JSON but no object is an error too.
+    fn object<P: Part<'a>>(&mut self, part: P) -> Result<P::Value, Error> {
+        let text = self.text;
         let mut json = serde_json::Deserializer::from_str(text);
         let read = self
             .seed(part)
@@ -1484,8 +1517,29 @@ impl<'a> RecordDecoder<'a> {
     /// Reads the record `text`, the one with the number `record_number`, as
     /// far as a file object goes, and says what its media type makes it.
     fn read(text: &'a str, record_number: u64) -> Result<(MediaType, Candidate), Error> {
-        let mut decoder = RecordDecoder::new(record_number);
-        let (media_type, draft) = decoder.object(text, FileObjectRecord)?;
+        let mut decoder = RecordDecoder::new(text, record_number);
+        let (media_type, mut draft) = decoder.object(FileObjectRecord)?;
+        // A file object and the root keep their extension fields. A trailer,
+        // a signature object, whose record is read once more for it, and an
+        // object of another media type pass them over as they pass over any
+        // field they don't know.
+        if matches!(media_type, Some(MediaType::Absent | MediaType::Manifest)) {
+            for (contents, name, value) in decoder.extension_fields()? {
+                let object = &mut *draft.object;
+                match contents {
+                    None => {
+                        object.add_extension(name, value);
+                    }
+                    // A contents object past MAX_CONTENTS is not kept: the
+                    // record is refused for it.
+                    Some(index) => {
+                        if let Some(contents) = object.contents_object_mut(index) {
+                            contents.add_extension(name, value);
+                        }
+                    }
+                }
+            }
+        }
         let Some(media_type) = media_type else {
             return Err(Error::manifest(
                 ManifestProblem::InvalidMediaType,
@@ -1525,6 +1579,78 @@ impl<'a> RecordDecoder<'a> {
             MediaType::Other => DecodedObject::Other,
             MediaType::Absent | MediaType::Manifest => DecodedObject::File(candidate.into_file_object()),
         })
+    }
+
+    /// Reads the value of the member `key` through `members`, of an object
+    /// that has no field of that name: as the value of an extension field
+    /// where `key` has the form of an extension name, which is a field of the
+    /// object of the record or of the contents object with the number
+    /// `contents`, and passed over where it has not.
+    fn other_member<A: MapAccess<'a>>(
+        &mut self,
+        members: &mut Members<A>,
+        key: &str,
+        contents: Option<usize>,
+    ) -> Result<(), A::Error> {
+        let Some(name) = ExtensionName::of_key(key) else {
+            return members.skip(&mut self.json);
+        };
+        let value: &'a RawValue = members.value(PhantomData)?;
+        let text = value.get();
+        // serde_json read the text and nothing more. So it is held to the
+        // rules a value that is passed over is held to, and to the room the
+        // record has below the object, counted in its bytes as serde_json
+        // counts it in the record. Its numbers are held to the range of a
+        // double in the bytes as well, which serde_json does only without
+        // arbitrary_precision. What is wrong first is what the record fails
+        // with. Above a contents object are the record and its `contents`.
+        let above = if contents.is_some() { 3 } else { 1 };
+        let fault = extension::fault(text, strict::MAX_NESTING - above);
+        let error = match (strict::read_json(text), fault) {
+            (Err(e), Some(fault)) if fault.offset < e.offset => fault,
+            (Err(e), _) => e,
+            (Ok(()), Some(fault)) => fault,
+            (Ok(()), None) => {
+                self.extensions.push(RawExtension { contents, name, value });
+                return Ok(());
+            }
+        };
+        let error = self.in_record(text, error);
+        Err(self.json.fail(error))
+    }
+
+    /// Where `part`, a part of the record, starts in the record.
+    fn offset_of(&self, part: &str) -> usize {
+        part.as_ptr().addr() - self.text.as_ptr().addr()
+    }
+
+    /// `error`, which is at a byte of `part`, a part of the record, at
+    /// that byte of the record.
+    fn in_record(&self, part: &str, error: ParseError) -> ParseError {
+        ParseError {
+            offset: self.offset_of(part) + error.offset,
+            ..error
+        }
+    }
+
+    /// The extension fields of the record, with their values, the number
+    /// of the contents object of each that is a field of one, once the media
+    /// type of the record says that they are the fields of the object it
+    /// holds. A field that is null is not there. The value of an extension
+    /// field has at most as many arrays and objects inside each other as
+    /// [`ExtensionValue::parse`] takes, and one that has more makes the
+    /// record no JSON as a manifest has it, at the first one too many, as
+    /// serde_json says of a record that has more than it reads.
+    fn extension_fields(&mut self) -> Result<Vec<(Option<usize>, ExtensionName, ExtensionValue)>, Error> {
+        let mut fields = Vec::with_capacity(self.extensions.len());
+        for RawExtension { contents, name, value } in std::mem::take(&mut self.extensions) {
+            match ExtensionValue::from_checked(value.get()) {
+                Ok(Some(checked)) => fields.push((contents, name, checked)),
+                Ok(None) => {}
+                Err(e) => return Err(Error::not_json(self.record_number, self.in_record(value.get(), e))),
+            }
+        }
+        Ok(fields)
     }
 
     /// Notes the error `error` makes, unless an error was noted before.
@@ -1841,9 +1967,12 @@ impl<'a> Part<'a> for FileObjectRecord {
         let mut draft = Draft::new();
         let mut members = Members::new(map, &FieldTable::FILE_OBJECT, &mut decoder.json);
         while let Some(key) = members.next_key(&mut decoder.json)? {
-            let Key::Field(field) = key else {
-                members.skip(&mut decoder.json)?;
-                continue;
+            let field = match key {
+                Key::Field(field) => field,
+                Key::Other(key) => {
+                    decoder.other_member(&mut members, &key, None)?;
+                    continue;
+                }
             };
             // A field that is null is a field that is not there. The fields
             // that hold an array or an object are read with their parts.
@@ -2057,7 +2186,7 @@ impl<'a> Part<'a> for ContentsList {
         let mut list = Vec::new();
         let error_before = decoder.first_error.is_some();
         let mut count = 0usize;
-        while let Some(value) = seq.next_element_seed(decoder.seed(ContentsElement))? {
+        while let Some(value) = seq.next_element_seed(decoder.seed(ContentsElement(count)))? {
             let contents = match value {
                 Value::Part(contents) => contents,
                 _ => {
@@ -2081,8 +2210,8 @@ impl<'a> Part<'a> for ContentsList {
     }
 }
 
-/// A contents object.
-struct ContentsElement;
+/// A contents object, the one with the number it holds, counting from 0.
+struct ContentsElement(usize);
 
 impl<'a> Part<'a> for ContentsElement {
     type Value = ContentsObject;
@@ -2096,9 +2225,12 @@ impl<'a> Part<'a> for ContentsElement {
         let mut headers = false;
         let mut members = Members::new(map, &FieldTable::CONTENTS_OBJECT, &mut decoder.json);
         while let Some(key) = members.next_key(&mut decoder.json)? {
-            let Key::Field(field) = key else {
-                members.skip(&mut decoder.json)?;
-                continue;
+            let field = match key {
+                Key::Field(field) => field,
+                Key::Other(key) => {
+                    decoder.other_member(&mut members, &key, Some(self.0))?;
+                    continue;
+                }
             };
             // A field that is null is a field that is not there.
             if field == Field::HttpHeaders {
@@ -2244,7 +2376,11 @@ impl<'a> Part<'a> for SignatureRecord {
                 Key::Field(Field::Mechanism) => &mut signature.mechanism,
                 Key::Field(Field::Key) => &mut signature.key,
                 Key::Field(Field::Data) => &mut signature.data,
-                _ => {
+                Key::Other(key) => {
+                    decoder.other_member(&mut members, &key, None)?;
+                    continue;
+                }
+                Key::Field(_) => {
                     members.skip(&mut decoder.json)?;
                     continue;
                 }
@@ -2261,10 +2397,14 @@ impl SignatureObject {
     /// signature is not verified, but a manifest whose signature objects
     /// are malformed is refused like systemd refuses it.
     fn decode(text: &str, record_number: u64) -> Result<SignatureObject, Error> {
-        RecordDecoder::new(record_number)
-            .object(text, SignatureRecord)?
-            .into_signature()
-            .map_err(|e| e.in_record(record_number))
+        let mut decoder = RecordDecoder::new(text, record_number);
+        let members = decoder.object(SignatureRecord)?;
+        let extensions = decoder.extension_fields()?;
+        let mut signature = members.into_signature().map_err(|e| e.in_record(record_number))?;
+        for (_, name, value) in extensions {
+            signature.add_extension(name, value);
+        }
+        Ok(signature)
     }
 }
 
@@ -2320,8 +2460,10 @@ impl SignatureMembers<'_> {
 mod tests {
     use super::*;
     use crate::error::ErrorKind;
+    use crate::extension::MAX_DEPTH;
     use crate::testing::{
-        read_whole, sequence, unordered_root, EMPTY, HELLO, MAX_NESTING, ROOT, SIGNATURE, TRAILER, WORLD,
+        equivalent_values, read_whole, sequence, unordered_root, EMPTY, HELLO, MAX_NESTING, ROOT, SIGNATURE, TRAILER,
+        WORLD,
     };
     use crate::{FilePathBuf, NameProblem};
 
@@ -2392,6 +2534,8 @@ mod tests {
             (10, Some(20))
         );
         assert_eq!(o.validity_window().validity, Validity::Revoked);
+        let extensions: Vec<(&str, &str)> = o.extensions().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+        assert_eq!(extensions, [("xVendorField", r#"{"anything":[1,2,3]}"#)]);
 
         // The fields of the other inode types.
         let o = object(r#"{"name":"null","type":"chr","major":1,"minor":3,"mode":438}"#);
@@ -2523,13 +2667,14 @@ mod tests {
         // An object says as little as its name.
         let o = object(r#"{"name":"x"}"#);
         assert_eq!(o, FileObject::new(NameBuf::new("x").unwrap()));
-        // A field that is null is not there. Fields this crate does not
-        // know are passed over, whatever they hold.
+        // A field that is null is not there, an extension field too.
+        // Other fields this crate does not know are passed over, whatever
+        // they hold.
         let nulls = concat!(
             r#"{"name":"x","type":null,"size":null,"mode":null,"uid":null,"userName":null,"major":null,"#,
             r#""mTimeNSec":null,"inodeToken":null,"extendedAttributes":null,"gptLabel":null,"gptFlags":null,"#,
             r#""gptDiskUuid":null,"readOnly":null,"contents":null,"sha256":null,"validSinceUSec":null,"#,
-            r#""validUntilUSec":null,"validity":null,"xUnknown":null,"xFlagHidden":"x","other":{"a":[{}]}}"#
+            r#""validUntilUSec":null,"validity":null,"xUnknown":null,"FlagHidden":"x","other":{"a":[{}]}}"#
         );
         assert_eq!(object(nulls), o);
         assert_eq!(
@@ -2554,10 +2699,10 @@ mod tests {
             &deep(50),
             &nested(MAX_NESTING - 1),
         ] {
-            assert_eq!(object(&format!(r#"{{"name":"x","xUnknown":{}}}"#, value)), o);
+            assert_eq!(object(&format!(r#"{{"name":"x","unknown":{}}}"#, value)), o);
         }
         for value in ["1e400", "-1e400", &"9".repeat(400), &deep(500), &nested(MAX_NESTING)] {
-            let e = refused(&format!(r#"{{"name":"x","xUnknown":{}}}"#, value));
+            let e = refused(&format!(r#"{{"name":"x","unknown":{}}}"#, value));
             assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::NotJson), "{}", value);
         }
         let e = refused(&format!(r#"{{"name":"x","size":{}}}"#, largest));
@@ -3790,7 +3935,7 @@ mod tests {
         let contents = |text: &str| object(&format!(r#"{{"name":"x","contents":[{}]}}"#, text)).contents()[0].clone();
         assert_eq!(contents("{}"), ContentsObject::default());
         assert_eq!(
-            contents(r#"{"file":null,"url":null,"literal":null,"offset":null,"xHeaders":{"A":"b"}}"#),
+            contents(r#"{"file":null,"url":null,"literal":null,"offset":null,"headers":{"A":"b"}}"#),
             ContentsObject::default()
         );
         // The header fields of a request for a URL, sorted by nothing but
@@ -4061,7 +4206,9 @@ mod tests {
     }
 
     /// Every field is read by the name it is written with, the one of
-    /// [`Field::as_str`], in the objects it is a field of.
+    /// [`Field::as_str`], in the objects it is a field of. Every name sorts
+    /// before every extension name, which a writer relies on to write the
+    /// extension fields last.
     #[test]
     fn fields_are_read_by_their_names() {
         let tables = [
@@ -4076,6 +4223,11 @@ mod tests {
                 assert_eq!(table.find(field.as_str()), Some((place, field)), "{}", field);
                 assert_eq!(fields_of(field), &table[..], "{}", field);
                 assert!(names.insert(field.as_str()), "{}", field);
+                assert!(
+                    field.as_str() < "xA" && !ExtensionName::has_form(field.as_str()),
+                    "{}",
+                    field
+                );
             }
             assert_eq!(table.find("xUnknown"), None);
         }
@@ -4092,12 +4244,18 @@ mod tests {
             // A field of a file object, also one written with an escape.
             (r#"{"name":"x","size":1,"size":2}"#, r#""size""#),
             (r#"{"name":"x","s\u0069ze":1,"size":2}"#, r#""size""#),
-            // A key that is no field of the object, between fields.
+            // A key that is no field of the object, and an extension field,
+            // between fields.
+            (r#"{"name":"x","yA":1,"size":1,"yA":2}"#, r#""yA""#),
             (r#"{"name":"x","xA":1,"size":1,"xA":2}"#, r#""xA""#),
-            // The name of a field as a key of a value that is passed over.
+            // The name of a field as a key of a value that is passed over,
+            // and of the value of an extension field.
+            (r#"{"name":"x","yB":{"name":1,"name":2}}"#, r#""name""#),
             (r#"{"name":"x","xB":{"name":1,"name":2}}"#, r#""name""#),
-            // A field of a contents object, and a key that is none.
+            // A field of a contents object, a key that is none, and an
+            // extension field.
             (r#"{"name":"x","contents":[{"file":"a","file":"b"}]}"#, r#""file""#),
+            (r#"{"name":"x","contents":[{"file":"a","yC":1,"yC":2}]}"#, r#""yC""#),
             (r#"{"name":"x","contents":[{"file":"a","xC":1,"xC":2}]}"#, r#""xC""#),
             // Names: of a namespace, of an extended attribute and of an HTTP
             // header field.
@@ -4127,7 +4285,7 @@ mod tests {
             // and the value.
             (r#"{"name":"x","size":1,"size" :[}"#, r#""size""#),
             ("{\"name\":\"x\",\"xA\":1,\"xA\"\n\t2}", r#""xA""#),
-            (r#"{"name":"x","xB":{"a":1,"a" :}}"#, r#""a""#),
+            (r#"{"name":"x","yB":{"a":1,"a" :}}"#, r#""a""#),
         ];
         let root = r#"{"mediaType":"application/vnd.uapi.16.manifest","order":"codepoint","order":"codepoint"}"#;
         let errors = records
@@ -4148,11 +4306,11 @@ mod tests {
     }
 
     /// A key twice in an object, and a key with a noncharacter or NUL in
-    /// it, is refused right behind the key, whatever follows it: the colon
-    /// and the value, a comma, or the end of the object, right away or
-    /// after whitespace. That holds for the fields of an object, for a
-    /// value the reader passes over, and for the names of extended
-    /// attributes and of HTTP header fields.
+    /// it, also one that has the form of an extension name, is refused right
+    /// behind the key, whatever follows it: the colon and the value, a comma,
+    /// or the end of the object, right away or after whitespace. That holds
+    /// for the fields of an object, for a value the reader passes over, and
+    /// for the names of extended attributes and of HTTP header fields.
     #[test]
     fn refuses_a_key_right_behind_it() {
         // What comes in front of the key, with a member whose key is the
@@ -4160,7 +4318,7 @@ mod tests {
         // the key is in.
         let places = [
             (r#"{"name":"x","#, r#""name""#, ""),
-            (r#"{"name":"x","xA":{"b":1,"#, r#""b""#, "}"),
+            (r#"{"name":"x","yA":{"b":1,"#, r#""b""#, "}"),
             (
                 r#"{"name":"x","extendedAttributes":{"user":{"b":{"text":"1"},"#,
                 r#""b""#,
@@ -4173,11 +4331,15 @@ mod tests {
             ),
         ];
         let followers = [":1}", " :1}", r#","c":1}"#, "}", " \n }"];
+        let invalid = ManifestProblem::InvalidString;
         for (front, twice, behind) in places {
             let keys = [
                 (twice, ManifestProblem::DuplicateKey, "duplicate key"),
-                (r#""\uFDD0""#, ManifestProblem::InvalidString, "noncharacter in string"),
-                (r#""a\u0000""#, ManifestProblem::InvalidString, "NUL in string"),
+                (r#""\uFDD0""#, invalid, "noncharacter in string"),
+                (r#""a\u0000""#, invalid, "NUL in string"),
+                (r#""xA\uFFFF""#, invalid, "noncharacter in string"),
+                ("\"xA\u{fdd0}\"", invalid, "noncharacter in string"),
+                (r#""xA\u0000""#, invalid, "NUL in string"),
             ];
             for (key, problem, message) in keys {
                 for follower in followers {
@@ -4258,5 +4420,297 @@ mod tests {
         {
             assert!(problems.contains(&problem), "{:?}", problem);
         }
+    }
+
+    /// The extension fields of `fields`, by their names, with their text.
+    fn texts<'a>(fields: impl Iterator<Item = (&'a ExtensionName, &'a ExtensionValue)>) -> Vec<(&'a str, &'a str)> {
+        fields.map(|(name, value)| (name.as_str(), value.as_str())).collect()
+    }
+
+    /// A file object, the root, a contents object and a signature object
+    /// keep their extension fields, with the values as the record has them
+    /// but for the whitespace between their tokens. A field that is null is
+    /// not there. Other fields this crate does not know are passed over, and
+    /// so are the extension fields of the trailer and of an object of
+    /// another media type.
+    #[test]
+    fn keeps_extension_fields() {
+        let o = object(concat!(
+            r#"{"name":"x","xB": [ 1.0 , "\u00e9" ] ,"other":1,"xA":{"b":null},"xNull":null,"#,
+            r#""x\u0041cme":true,"x_A":1,"xa":2,"X":3}"#
+        ));
+        assert_eq!(
+            texts(o.extensions()),
+            [("xA", r#"{"b":null}"#), ("xAcme", "true"), ("xB", r#"[1.0,"\u00e9"]"#)]
+        );
+        let o = object(concat!(
+            r#"{"name":"x","contents":[{"file":"a","xC":{ "d" : 1 }},{"#,
+            r#""url":"https://example.com/x","xD":"\n","xE":null},{}],"xF":0}"#
+        ));
+        assert_eq!(texts(o.extensions()), [("xF", "0")]);
+        let contents: Vec<Vec<(&str, &str)>> = o.contents().iter().map(|c| texts(c.extensions())).collect();
+        assert_eq!(contents, [vec![("xC", r#"{"d":1}"#)], vec![("xD", r#""\n""#)], vec![]]);
+        let root = RecordDecoder::root(r#"{"mediaType":"application/vnd.uapi.16.manifest","xRoot":[{}],"xNo":null}"#);
+        let root = root.unwrap();
+        assert_eq!(texts(root.extensions()), [("xRoot", "[{}]")]);
+        let signature = concat!(
+            r#"{"mediaType":"application/vnd.uapi.16.signature","mechanism":"pkcs7","#,
+            r#""xSig":{"k":"v"},"xNo":null,"other":[]}"#
+        );
+        let trailer = r#"{"mediaType":"application/vnd.uapi.16.trailer","xT":{"k":1}}"#;
+        let other = r#"{"mediaType":"application/x-other","xO":1}"#;
+        let whole = read_whole(&sequence(&[ROOT, other, signature, trailer])).unwrap();
+        assert_eq!(texts(whole.signatures[0].extensions()), [("xSig", r#"{"k":"v"}"#)]);
+        assert!(matches!(RecordDecoder::record(other, 1), Ok(DecodedObject::Other)));
+        assert!(matches!(RecordDecoder::record(trailer, 1), Ok(DecodedObject::Trailer)));
+    }
+
+    /// Values a reader made compare as those of ExtensionValue::parse(): by
+    /// the equivalence of the specification, which their hashes agree with.
+    /// Each keeps its text but for the whitespace between its tokens.
+    #[test]
+    fn extension_values_compare_as_values() {
+        let read = |value: &str| {
+            let object = object(&format!(r#"{{"name":"x","xA":{}}}"#, value));
+            object.extension_value("xA").cloned().unwrap()
+        };
+        for (one, other, equivalent) in equivalent_values() {
+            let parsed = ExtensionValue::parse(&one).unwrap();
+            let (one_read, other_read) = (read(&one), read(&other));
+            assert_eq!((one_read.as_str(), &one_read), (parsed.as_str(), &parsed), "{}", one);
+            assert_eq!(one_read == other_read, equivalent, "{} {}", one, other);
+            let set: HashSet<ExtensionValue> = [one_read, other_read].into();
+            assert_eq!(set.len() == 1, equivalent, "{} {}", one, other);
+        }
+        assert_eq!(
+            object(r#"{"name":"x","xA":{"a":1,"b":2}}"#),
+            object(r#"{"name":"x","xA":{"b":2.0,"a":1,"c":null}}"#)
+        );
+        assert_eq!(read(" [ 1.0 ,\n{ } ] ").as_str(), "[1.0,{}]");
+    }
+
+    /// The value of an extension field has at most 124 arrays and objects
+    /// inside each other on every object that keeps it, also where
+    /// serde_json reads more in the record. One that has more fails the
+    /// record at the first of them that is one too many, as serde_json says
+    /// of a record that is too deep for it. A field that is no extension
+    /// field reads as deep as before, and so does an extension field of the
+    /// trailer and of an object of another media type.
+    #[test]
+    fn depth_of_extension_fields() {
+        let nested = |depth: usize| format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+        // Where the first array of the field `key` is one too many in
+        // `record`, at `depth`.
+        let too_deep = |record: &str, key: &str, depth: usize| {
+            let value = record.find(&format!("\"{}\":", key)).unwrap() + key.len() + 3;
+            format!(
+                "the record is not valid JSON: recursion limit exceeded at byte {}",
+                value + depth - 1
+            )
+        };
+        let refused_for = |e: Error, record: &str, key: &str, depth: usize| {
+            assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::NotJson), "{}", e);
+            assert!(e.to_string().ends_with(&too_deep(record, key, depth)), "{}", e);
+        };
+        let file = |key: &str, depth: usize| format!(r#"{{"name":"x","{}":{}}}"#, key, nested(depth));
+        let root = |key: &str, depth: usize| {
+            format!(
+                r#"{{"mediaType":"application/vnd.uapi.16.manifest","{}":{}}}"#,
+                key,
+                nested(depth)
+            )
+        };
+        let contents =
+            |key: &str, depth: usize| format!(r#"{{"name":"x","contents":[{{"{}":{}}}]}}"#, key, nested(depth));
+        let signature = |key: &str, depth: usize| {
+            format!(
+                r#"{{"mediaType":"application/vnd.uapi.16.signature","mechanism":"pkcs7","{}":{}}}"#,
+                key,
+                nested(depth)
+            )
+        };
+        for depth in [MAX_DEPTH - 1, MAX_DEPTH] {
+            assert!(object(&file("xA", depth)).extension_value("xA").is_some());
+            assert!(RecordDecoder::root(&root("xA", depth))
+                .unwrap()
+                .extension_value("xA")
+                .is_some());
+            assert!(object(&contents("xA", depth)).contents()[0]
+                .extension_value("xA")
+                .is_some());
+            let whole = read_whole(&sequence(&[ROOT, &signature("xA", depth), TRAILER])).unwrap();
+            assert!(whole.signatures[0].extension_value("xA").is_some());
+        }
+        // A field of a file object, of the root and of a signature object
+        // that serde_json reads, 125 and 126 deep, is refused as an
+        // extension field and passed over as any other field.
+        for depth in [MAX_DEPTH + 1, MAX_NESTING - 1] {
+            let record = file("xA", depth);
+            refused_for(refused(&record), &record, "xA", MAX_DEPTH + 1);
+            assert_eq!(object(&file("yA", depth)).extensions().len(), 0);
+            let record = root("xA", depth);
+            refused_for(RecordDecoder::root(&record).unwrap_err(), &record, "xA", MAX_DEPTH + 1);
+            RecordDecoder::root(&root("yA", depth)).unwrap();
+            let record = signature("xA", depth);
+            let e = read_whole(&sequence(&[ROOT, &record, TRAILER])).unwrap_err();
+            refused_for(e, &record, "xA", MAX_DEPTH + 1);
+            read_whole(&sequence(&[ROOT, &signature("yA", depth), TRAILER])).unwrap();
+        }
+        // One deeper than serde_json reads is refused where it is refused
+        // for any field: at its 127th array, the 128th of the record.
+        for key in ["xA", "yA"] {
+            let record = file(key, MAX_NESTING);
+            refused_for(refused(&record), &record, key, MAX_NESTING);
+        }
+        // A contents object is three deep, so serde_json reads no more than
+        // 124 in a field of it either.
+        for key in ["xA", "yA"] {
+            let record = contents(key, MAX_DEPTH + 1);
+            refused_for(refused(&record), &record, key, MAX_DEPTH + 1);
+        }
+        // The trailer and an object of another media type keep no extension
+        // fields, and read them as any other field.
+        for depth in [MAX_DEPTH + 1, MAX_NESTING - 1] {
+            let trailer = format!(
+                r#"{{"mediaType":"application/vnd.uapi.16.trailer","xA":{}}}"#,
+                nested(depth)
+            );
+            let other = format!(r#"{{"mediaType":"application/x-other","xA":{}}}"#, nested(depth));
+            read_whole(&sequence(&[ROOT, &other, &trailer])).unwrap();
+        }
+        let trailer = format!(
+            r#"{{"mediaType":"application/vnd.uapi.16.trailer","xA":{}}}"#,
+            nested(MAX_NESTING)
+        );
+        let e = RecordDecoder::record(&trailer, 1).err().unwrap();
+        refused_for(e, &trailer, "xA", MAX_NESTING);
+    }
+
+    /// Arrays and objects are counted in the text of an extension field, so
+    /// a number is none of them, whatever serde_json hands the reader for
+    /// it: 1.5 in the innermost of 124 arrays reads on a contents object.
+    #[test]
+    fn numbers_add_no_depth_to_contents_objects() {
+        let value = format!("{}1.5{}", "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH));
+        let o = object(&format!(r#"{{"name":"x","contents":[{{"xA":{}}}]}}"#, value));
+        let kept = o.contents()[0].extension_value("xA").map(ExtensionValue::as_str);
+        assert_eq!(kept, Some(value.as_str()));
+    }
+
+    /// The same goes for the trailer, whose extension fields read as deep as
+    /// any field the reader does not know: 1.5 in the innermost of 126
+    /// arrays reads.
+    #[test]
+    fn numbers_add_no_depth_to_the_trailer() {
+        let depth = MAX_NESTING - 1;
+        let trailer = format!(
+            r#"{{"mediaType":"application/vnd.uapi.16.trailer","xA":{}1.5{}}}"#,
+            "[".repeat(depth),
+            "]".repeat(depth)
+        );
+        read_whole(&sequence(&[ROOT, &trailer])).unwrap();
+    }
+
+    /// A number beyond the range of a double fails the record of an
+    /// extension field with "number out of range", where serde_json gives up
+    /// on it in any other field: at its last byte, or at the digit that takes
+    /// a positive exponent beyond an i32. It does so with arbitrary_precision
+    /// as well, which takes any number. A number that rounds into the range
+    /// or down to 0 reads.
+    #[test]
+    fn range_of_extension_fields() {
+        let nines = "9".repeat(309);
+        let places = [
+            (r#"{"name":"x","#, "}"),
+            (r#"{"name":"x","contents":[{"file":"a","#, "}]}"),
+            (
+                r#"{"mediaType":"application/vnd.uapi.16.signature","mechanism":"a","#,
+                "}",
+            ),
+            (r#"{"mediaType":"application/vnd.uapi.16.trailer","#, "}"),
+        ];
+        // Each value with the byte of it where the reader gives up.
+        for (value, at) in [
+            ("1e400", 4),
+            ("-1.5E+400", 8),
+            (r#"[1,{"a":-1e400}]"#, 13),
+            ("1e99999999999999999999", 11),
+            ("[0.0000000001e2147483647,1]", 23),
+            (&nines, 308),
+        ] {
+            for (front, behind) in places {
+                let record = format!(r#"{}"xA":{}{}"#, front, value, behind);
+                let e = refused(&record);
+                assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::NotJson), "{}", e);
+                let byte = front.len() + r#""xA":"#.len() + at;
+                let said = format!("the record is not valid JSON: number out of range at byte {}", byte);
+                assert!(e.to_string().ends_with(&said), "{}: {}", record, e);
+            }
+        }
+        for value in [
+            "1.7976931348623157e308",
+            "1e-400",
+            "0e99999999999999999999",
+            &"9".repeat(308),
+        ] {
+            let o = object(&format!(r#"{{"name":"x","xA":{}}}"#, value));
+            assert_eq!(o.extension_value("xA").map(ExtensionValue::as_str), Some(value));
+        }
+    }
+
+    /// What is wrong in the value of an extension field is found where it
+    /// is in the record, as in any field the reader passes over: a record
+    /// with the same value in a field that is no extension field fails the
+    /// same way. serde_json reads the text of an extension field first, so
+    /// a value that is no JSON fails for that, wherever it breaks a rule.
+    #[test]
+    fn errors_in_extension_fields() {
+        let nested = format!("{}1{}", "[".repeat(MAX_NESTING), "]".repeat(MAX_NESTING));
+        let values = [
+            r#"{"a":1,"a":2}"#,
+            "{\n  \"a\": 1,\n  \"\\u0061\": 2\n}",
+            r#"["\u0000"]"#,
+            "[\"\u{fdd0}\"]",
+            r#"{"b":[1,{"c":"\uffff"}]}"#,
+            r#"{"\uffff":1}"#,
+            r#""\ud800""#,
+            "1e400",
+            "[1,-1e400]",
+            &nested,
+        ];
+        let places = [
+            (r#"{"name":"x","#, "}"),
+            (r#"{"name":"x","contents":[{"file":"a","#, "}]}"),
+            (
+                r#"{"mediaType":"application/vnd.uapi.16.signature","mechanism":"a","#,
+                "}",
+            ),
+        ];
+        for value in values {
+            for (front, behind) in places {
+                let extension = refused(&format!(r#"{}"xA":{}{}"#, front, value, behind));
+                let other = refused(&format!(r#"{}"yA":{}{}"#, front, value, behind));
+                assert_eq!(
+                    (extension.kind(), extension.to_string()),
+                    (other.kind(), other.to_string()),
+                    "{}",
+                    value
+                );
+            }
+        }
+        // The first fault of a record is the one it is refused for.
+        let e = refused(r#"{"name":"x","xA":{"a":1,"a":2},"size":"x","yB":"\u0000"}"#);
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::DuplicateKey));
+        let e = refused(r#"{"name":"x","yB":"\u0000","xA":{"a":1,"a":2}}"#);
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::InvalidString));
+        // A key twice in a value that is no JSON either.
+        let e = refused(r#"{"name":"x","xA":{"a":1,"a":}}"#);
+        assert!(
+            e.to_string().ends_with("is not valid JSON: expected value at byte 28"),
+            "{}",
+            e
+        );
+        let e = refused(r#"{"name":"x","yA":{"a":1,"a":}}"#);
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::DuplicateKey));
     }
 }

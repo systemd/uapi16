@@ -107,6 +107,15 @@ const NUL_IN_STRING: &str = "NUL in string";
 const NONCHARACTER_IN_STRING: &str = "noncharacter in string";
 /// What an object that has a key twice is told.
 const DUPLICATE_KEY: &str = "duplicate key";
+/// What a text with more arrays and objects inside each other than are
+/// read is told, as serde_json tells it.
+pub(crate) const RECURSION_LIMIT: &str = "recursion limit exceeded";
+/// What a number beyond the range of a double is told, as serde_json tells
+/// it.
+pub(crate) const NUMBER_OUT_OF_RANGE: &str = "number out of range";
+
+/// How many arrays and objects serde_json reads inside each other.
+pub(crate) const MAX_NESTING: usize = 127;
 
 /// The noncharacters that are not at the end of a plane.
 const NONCHARACTER_BLOCK: std::ops::RangeInclusive<u32> = 0xFDD0..=0xFDEF;
@@ -249,9 +258,21 @@ struct Broken {
 pub(crate) struct Strict<'de> {
     keys: Keys<'de>,
     broken: Option<Broken>,
+    /// What is wrong with a value of the text that was read on its own,
+    /// which ended the read, see [`Strict::fail`].
+    failed: Option<ParseError>,
 }
 
 impl Strict<'_> {
+    /// Notes `error`, what is wrong with a value of the text that was read
+    /// on its own, and returns the error that ends the read. It is what
+    /// [`Strict::error`] says then.
+    pub(crate) fn fail<E: de::Error>(&mut self, error: ParseError) -> E {
+        let e = E::custom(&error.message);
+        self.failed = Some(error);
+        e
+    }
+
     /// Checks the string or the key `string` against the [`StringRules`] of
     /// a manifest.
     pub(crate) fn check_string<E: de::Error>(&mut self, string: &str) -> Result<(), E> {
@@ -295,6 +316,9 @@ impl Strict<'_> {
     /// last quote serde_json read. What serde_json says about an error ends
     /// with where it is, which the message leaves out.
     pub(crate) fn error(&self, text: &str, error: &serde_json::Error) -> ParseError {
+        if let Some(failed) = &self.failed {
+            return failed.clone();
+        }
         let line: usize = text
             .split_inclusive('\n')
             .take(error.line().saturating_sub(1))
@@ -552,12 +576,23 @@ impl<'de> Visitor<'de> for Skip<'_, 'de> {
     }
 }
 
+/// Reads the JSON text `text` the way a reader reads a value it passes
+/// over: one JSON value, with every key and every string held to the rules
+/// of a manifest, and every number in the range of a double, as serde_json
+/// reads it. What is wrong is at a byte of `text`.
+pub(crate) fn read_json(text: &str) -> Result<(), ParseError> {
+    let mut strict = Strict::default();
+    let mut json = serde_json::Deserializer::from_str(text);
+    let read = Skip(&mut strict).deserialize(&mut json).and_then(|()| json.end());
+    read.map_err(|e| strict.error(text, &e))
+}
+
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
 
     use super::*;
-    use crate::testing::{read_json, MAX_NESTING};
+    use crate::testing::MAX_NESTING;
 
     #[test]
     fn whitespace_is_four_bytes() {

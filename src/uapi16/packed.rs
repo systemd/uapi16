@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::num::NonZeroU64;
 
+use crate::extension::{ExtensionName, ExtensionValue, Extensions};
 use crate::object::{
     ContentsLocation, ContentsObject, DosFlags, FatSerial, FileObject, FileSystemIdentity, FilledIn, FlagStates,
     GptPartition, InodeAttributes, InodeFlags, InodeType, Mode, Uuid, Validity, ValidityWindow,
@@ -95,6 +96,19 @@ impl<'a> PackedWriter<'a> {
 
     fn flags<F: Copy>(&mut self, states: &FlagStates<F>, bits: impl Fn(F) -> u8) {
         self.raw(&[bits(states.stated), bits(states.set), bits(states.filled)]);
+    }
+
+    /// Extension fields: how many there are, then the name and the text of
+    /// the value of each, each with its length in front.
+    pub(crate) fn extensions<'e>(
+        &mut self,
+        extensions: impl ExactSizeIterator<Item = (&'e ExtensionName, &'e ExtensionValue)>,
+    ) {
+        self.u32(u32::try_from(extensions.len()).unwrap_or(u32::MAX));
+        for (name, value) in extensions {
+            self.bytes(name.as_str().as_bytes());
+            self.bytes(value.as_str().as_bytes());
+        }
     }
 }
 
@@ -176,6 +190,27 @@ impl<'a> PackedReader<'a> {
             return Err(damaged());
         }
         Ok(FlagStates { stated, set, filled })
+    }
+
+    /// Extension fields, of which there is one at least, in the order of
+    /// their names, each name once. A name and a value are checked as they
+    /// are where they are made.
+    pub(crate) fn extensions(&mut self) -> io::Result<Extensions> {
+        let count = self.u32()?;
+        if count == 0 {
+            return Err(damaged());
+        }
+        let mut extensions = BTreeMap::new();
+        for _ in 0..count {
+            let name = ExtensionName::new(self.string()?).map_err(|_| damaged())?;
+            let text = std::str::from_utf8(self.bytes()?).map_err(|_| damaged())?;
+            let value = ExtensionValue::parse(text).map_err(|_| damaged())?;
+            if extensions.last_key_value().is_some_and(|(last, _)| *last >= name) {
+                return Err(damaged());
+            }
+            extensions.insert(name, value);
+        }
+        Ok(Extensions::from(extensions))
     }
 
     /// Whether everything was read.
@@ -334,7 +369,8 @@ impl ContentsObject {
     const HAS_ENCODED_SHA256: u16 = 1 << 2;
     const HAS_ORIGINAL_SIZE: u16 = 1 << 3;
     const HAS_ORIGINAL_SHA256: u16 = 1 << 4;
-    const KNOWN: u16 = (1 << 5) - 1;
+    const HAS_EXTENSIONS: u16 = 1 << 5;
+    const KNOWN: u16 = (1 << 6) - 1;
 
     fn pack(&self, writer: &mut PackedWriter<'_>) {
         match &self.location {
@@ -363,6 +399,7 @@ impl ContentsObject {
             (self.encoded_sha256.is_some(), ContentsObject::HAS_ENCODED_SHA256),
             (self.original_size.is_some(), ContentsObject::HAS_ORIGINAL_SIZE),
             (self.original_sha256.is_some(), ContentsObject::HAS_ORIGINAL_SHA256),
+            (!self.extensions.is_empty(), ContentsObject::HAS_EXTENSIONS),
         ]));
         if let Some(encoding) = &self.encoding {
             writer.bytes(encoding.as_bytes());
@@ -381,6 +418,9 @@ impl ContentsObject {
         }
         writer.u64(self.offset);
         writer.u32(self.filled_in.bits());
+        if !self.extensions.is_empty() {
+            writer.extensions(self.extensions());
+        }
     }
 
     fn unpack(reader: &mut PackedReader<'_>) -> io::Result<ContentsObject> {
@@ -408,6 +448,9 @@ impl ContentsObject {
             original_sha256: reader.optional(mask, ContentsObject::HAS_ORIGINAL_SHA256, sha256)?,
             offset: reader.u64()?,
             filled_in: FilledIn::from_bits(reader.u32()?),
+            extensions: reader
+                .optional(mask, ContentsObject::HAS_EXTENSIONS, PackedReader::extensions)?
+                .unwrap_or_default(),
         })
     }
 }
@@ -594,7 +637,8 @@ impl FileObject {
     const HAS_DOS_FLAGS: u16 = 1 << 7;
     const HAS_VALIDITY_WINDOW: u16 = 1 << 8;
     const HAS_FILLED_IN: u16 = 1 << 9;
-    const KNOWN: u16 = (1 << 10) - 1;
+    const HAS_EXTENSIONS: u16 = 1 << 10;
+    const KNOWN: u16 = (1 << 11) - 1;
 
     /// Writes everything the object says but its name, which is what it
     /// is sorted by and is kept in front of this. What most objects do not
@@ -619,6 +663,7 @@ impl FileObject {
                 FileObject::HAS_VALIDITY_WINDOW,
             ),
             (!self.own_filled_in().is_empty(), FileObject::HAS_FILLED_IN),
+            (!self.extension_fields().is_empty(), FileObject::HAS_EXTENSIONS),
         ]));
         if let Some(size) = self.size() {
             writer.u64(size);
@@ -651,6 +696,9 @@ impl FileObject {
             writer.u32(self.own_filled_in().bits());
         }
         self.inode().pack(writer);
+        if !self.extension_fields().is_empty() {
+            writer.extensions(self.extensions());
+        }
     }
 
     /// Reads the object with the name `name` back, from all of `reader`.
@@ -704,6 +752,9 @@ impl FileObject {
         object.set_gpt(gpt);
         object.set_dos_flags(dos_flags.unwrap_or_default());
         *object.inode_mut() = InodeAttributes::unpack(reader)?;
+        if mask & FileObject::HAS_EXTENSIONS != 0 {
+            object.put_extensions(reader.extensions()?);
+        }
         object.set_validity_window(window.unwrap_or_default());
         // What a reader filled in comes last: a setter takes the mark of
         // its field away.
@@ -718,7 +769,14 @@ impl FileObject {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{everything, name, path};
+    use crate::sort::MAX_BODY_SIZE;
+    use crate::testing::{everything, full_of_extension_fields, name, path, record};
+    use crate::MAX_RECORD_SIZE;
+
+    /// The extension field `name` with the value of the text `text`.
+    fn field(name: &str, text: &str) -> (ExtensionName, ExtensionValue) {
+        (ExtensionName::new(name).unwrap(), ExtensionValue::parse(text).unwrap())
+    }
 
     /// The bytes of `object`.
     fn bytes(object: &FileObject) -> Vec<u8> {
@@ -739,7 +797,10 @@ mod tests {
     fn objects() -> Vec<FileObject> {
         let mut objects = vec![FileObject::new(name("plain")), everything()];
         type Change = fn(&mut FileObject);
-        let changes: [Change; 33] = [
+        // Values of extension fields that no change of a bit makes another
+        // value equal to them, as one of the case of a letter in an escape
+        // or in an exponent would.
+        let changes: [Change; 36] = [
             |o| o.set_inode_type(InodeType::Socket),
             |o| o.set_size(Some(0)),
             |o| o.set_size(Some(u64::MAX)),
@@ -784,6 +845,13 @@ mod tests {
                 let mut marks = o.own_filled_in();
                 marks.insert(Field::Size);
                 o.set_own_filled_in(marks);
+            },
+            |o| o.set_extensions([field("xA", "[1]")].into()),
+            |o| o.set_extensions([field("xA", r#""a""#), field("xZz", "{}")].into()),
+            |o| {
+                let mut contents = ContentsObject::default();
+                contents.set_extensions([field("xB", "true")].into());
+                o.put_contents(vec![contents]);
             },
         ];
         for change in changes {
@@ -919,5 +987,54 @@ mod tests {
                 assert!(FileSystemIdentity::unpack(&mut PackedReader(&bytes[..len])).is_err());
             }
         }
+    }
+
+    /// The text of a value of an extension field comes back as it went in,
+    /// on a file object and on a contents object.
+    #[test]
+    fn extension_fields_come_back() {
+        let texts = [r#"{"b":1.0,"a":"\u00e9\/","n":null}"#, "1E0", "[null,-0]"];
+        let mut object = FileObject::new(name("plain"));
+        object.set_extensions(
+            ["xA", "xB", "xC"]
+                .into_iter()
+                .zip(texts)
+                .map(|(n, t)| field(n, t))
+                .collect(),
+        );
+        let mut contents = ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()));
+        contents.set_extensions([field("xD", texts[0])].into());
+        object.put_contents(vec![contents]);
+        let back = read(&object, &bytes(&object)).unwrap();
+        assert_eq!(back, object);
+        let read_texts: Vec<&str> = back.extensions().map(|(_, value)| value.as_str()).collect();
+        assert_eq!(read_texts, texts);
+        assert_eq!(back.contents()[0].extension_value("xD").unwrap().as_str(), texts[0]);
+    }
+
+    /// A record full of the shortest extension fields that a record may
+    /// hold fits into the body of a record of the sort, though each takes
+    /// 8 bytes there for the lengths of its name and of its value where the
+    /// record takes 4 for its quotes, its colon and its comma.
+    #[test]
+    fn a_record_full_of_extension_fields() {
+        let object = full_of_extension_fields("a");
+        let written = sequence_size(&record(&object));
+        assert!(
+            written <= MAX_RECORD_SIZE && written > MAX_RECORD_SIZE - 16,
+            "{}",
+            written
+        );
+        let mut bytes = Vec::new();
+        let mut writer = PackedWriter::new(&mut bytes, MAX_BODY_SIZE);
+        object.pack(&mut writer);
+        assert!(!writer.is_cut());
+        assert!(bytes.len() > written * 13 / 10, "{} {}", bytes.len(), written);
+        assert!(read(&object, &bytes).unwrap() == object);
+    }
+
+    /// How long the record `text` is with its separator and its newline.
+    fn sequence_size(text: &str) -> usize {
+        text.len() + 2
     }
 }

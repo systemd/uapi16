@@ -456,7 +456,8 @@ impl Seen {
 /// hash, device numbers, extended attributes and inode flags, and these
 /// are the fields that hash is over. So a group whose extended attributes
 /// change between two of its names does not go out with two versions of
-/// them.
+/// them. Extension fields are not among them: they belong to a name and
+/// not to its inode, so the names of one inode can have different ones.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 pub(crate) struct Likeness {

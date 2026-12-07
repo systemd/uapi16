@@ -149,8 +149,9 @@ pub(super) unsafe extern "C" fn uapi16_manifest_options_set_features(
     n_features: usize,
 ) -> c_int {
     // SAFETY: by the rules of the caller `features` is NULL, or aligned and
-    // valid for the read of `n_features` features, which do not change
-    // during the call.
+    // valid for the read of `n_features` features unless that count is 0 or
+    // more than anything in memory holds, and they do not change during the
+    // call.
     let features = unsafe { FeatureList::new(features, n_features) };
     // SAFETY: by the rules of the caller `options` is NULL or options that
     // nothing else uses during the call.

@@ -191,8 +191,9 @@ impl<'a> ErrorPlace<'a> {
     ///
     /// # Safety
     ///
-    /// `reterr_error` is NULL, or valid for the read and the write of a
-    /// pointer for `'a`, and nothing else uses what it points to for `'a`.
+    /// `reterr_error` is NULL, or aligned and valid for the read and the
+    /// write of a pointer for `'a`, and nothing else uses what it points to
+    /// for `'a`.
     pub(super) unsafe fn new(reterr_error: *mut *mut uapi16_error) -> ErrorPlace<'a> {
         // SAFETY: `reterr_error` is NULL or points to a pointer that can be
         // read and written for `'a` and that nothing else uses then, as the
@@ -372,10 +373,10 @@ impl<'a, T: Object> Refill<'a, T> {
     ///
     /// # Safety
     ///
-    /// `ret_object` is NULL, or valid for the read and the write of a pointer
-    /// for `'a`. That pointer is NULL, or came from [`Object::into_raw`] and
-    /// was not freed since. Nothing else uses the pointer or the object
-    /// for `'a`.
+    /// `ret_object` is NULL, or aligned and valid for the read and the write
+    /// of a pointer for `'a`. That pointer is NULL, or came from
+    /// [`Object::into_raw`] and was not freed since. Nothing else uses the
+    /// pointer or the object for `'a`.
     pub(super) unsafe fn new(ret_object: *mut *mut T) -> Option<Refill<'a, T>> {
         // SAFETY: `ret_object` is NULL or points to a pointer that can be read
         // and written for `'a` and that nothing else uses then, as the caller
@@ -414,10 +415,11 @@ impl<'a, T: Object> Handover<'a, T> {
     ///
     /// # Safety
     ///
-    /// `place` is NULL, or valid for the read and the write of a pointer
-    /// for `'a`. That pointer is NULL, or came from [`Object::into_raw`] and
-    /// was not freed since. Nothing else uses the pointer or the object for
-    /// `'a`, and the caller uses neither once a call took the object.
+    /// `place` is NULL, or aligned and valid for the read and the write of a
+    /// pointer for `'a`. That pointer is NULL, or came from
+    /// [`Object::into_raw`] and was not freed since. Nothing else uses the
+    /// pointer or the object for `'a`, and the caller uses neither once a
+    /// call took the object.
     pub(super) unsafe fn new(place: *mut *mut T) -> Option<Handover<'a, T>> {
         // SAFETY: `place` is NULL or points to a pointer that can be read
         // and written for `'a` and that nothing else uses then, as the
@@ -460,9 +462,9 @@ impl<'a, T: Object> Handovers<'a, T> {
     ///
     /// # Safety
     ///
-    /// `places` is NULL, or valid for the read and the write of `count`
-    /// pointers for `'a`, unless `count` is 0 or more than anything in
-    /// memory holds. Each pointer is NULL, or came from
+    /// `places` is NULL, or aligned and valid for the read and the write of
+    /// `count` pointers for `'a`, unless `count` is 0 or more than anything
+    /// in memory holds. Each pointer is NULL, or came from
     /// [`Object::into_raw`] and was not freed since. Nothing else uses the
     /// places or the objects for `'a`, and the caller uses none of the
     /// objects once a call took them.
@@ -594,11 +596,11 @@ impl<'a> Xattrs<'a> {
     ///
     /// # Safety
     ///
-    /// `xattrs` is NULL, or valid for the read of `count` attributes unless
-    /// `count` is 0 or more than anything in memory holds. The name and the
-    /// value of each are as [`Text::new`] and [`Bytes::new`] take them.
-    /// None of it changes for `'a`, but for the call itself, which can free
-    /// names and values once it read them.
+    /// `xattrs` is NULL, or aligned and valid for the read of `count`
+    /// attributes unless `count` is 0 or more than anything in memory holds.
+    /// The name and the value of each are as [`Text::new`] and [`Bytes::new`]
+    /// take them. None of it changes for `'a`, but for the call itself, which
+    /// can free names and values once it read them.
     pub(super) unsafe fn new(xattrs: *const uapi16_xattr_t, count: usize) -> Xattrs<'a> {
         Xattrs(xattrs, count, PhantomData)
     }
@@ -619,8 +621,9 @@ impl<'a> Xattrs<'a> {
         let mut xattrs = BTreeMap::new();
         for index in 0..count {
             // SAFETY: the pointer is not NULL and the count fits in memory,
-            // so the pointer is valid for the read of `count` attributes, as
-            // whoever made this said, and `index` is below that.
+            // so the pointer is aligned and valid for the read of `count`
+            // attributes, as whoever made this said, and `index` is below
+            // that.
             let xattr = unsafe { first.add(index).read() };
             // SAFETY: the name and the value are as Text::new() and
             // Bytes::new() take them, as whoever made this said, and they
@@ -651,9 +654,9 @@ impl<'a> HttpHeaders<'a> {
     ///
     /// # Safety
     ///
-    /// `headers` is NULL, or valid for the read of `count` header fields
-    /// unless `count` is 0 or more than anything in memory holds. The name
-    /// and the value of each are as [`Text::new`] takes them. None of it
+    /// `headers` is NULL, or aligned and valid for the read of `count` header
+    /// fields unless `count` is 0 or more than anything in memory holds. The
+    /// name and the value of each are as [`Text::new`] takes them. None of it
     /// changes for `'a`, but for the call itself, which can free names and
     /// values once it copied them.
     pub(super) unsafe fn new(headers: *const uapi16_http_header_t, count: usize) -> HttpHeaders<'a> {
@@ -679,8 +682,9 @@ impl<'a> HttpHeaders<'a> {
         let mut headers = Vec::new();
         for index in 0..count {
             // SAFETY: the pointer is not NULL and the count fits in memory,
-            // so the pointer is valid for the read of `count` header fields,
-            // as whoever made this said, and `index` is below that.
+            // so the pointer is aligned and valid for the read of `count`
+            // header fields, as whoever made this said, and `index` is below
+            // that.
             let header = unsafe { first.add(index).read() };
             // SAFETY: the name and the value are as Text::new() takes them,
             // as whoever made this said, and they are read before the call
@@ -694,6 +698,69 @@ impl<'a> HttpHeaders<'a> {
             return Err(uapi16_error::misuse());
         }
         Ok(headers)
+    }
+}
+
+/// Extension fields as a caller passes them: a pointer to the first and
+/// how many there are. Their names and values stay the caller's pointers
+/// until a call reads them, as a string does, see [`Text`]: they can be
+/// those of the object that the call changes.
+#[derive(Debug)]
+pub(super) struct ExtensionList<'a>(*const uapi16_extension_t, usize, PhantomData<&'a [uapi16_extension_t]>);
+
+impl<'a> ExtensionList<'a> {
+    /// The `count` extension fields at `extensions` of a caller.
+    ///
+    /// # Safety
+    ///
+    /// `extensions` is NULL, or aligned and valid for the read of `count`
+    /// extension fields unless `count` is 0 or more than anything in memory
+    /// holds. The name and the value of each are as [`Text::new`] takes them.
+    /// None of it changes for `'a`, but for the call itself, which can free
+    /// names and values once it copied them.
+    pub(super) unsafe fn new(extensions: *const uapi16_extension_t, count: usize) -> ExtensionList<'a> {
+        ExtensionList(extensions, count, PhantomData)
+    }
+
+    /// A copy of the extension fields, by their names: none for NULL and
+    /// for a count of 0. A field that uapi16_file_object_add_extension()
+    /// would not take, a name that comes twice and a count that nothing in
+    /// memory has fail with -EINVAL. The error of a field that is refused,
+    /// for a name or a value of NULL as well, names it, by its name, or by
+    /// its number where its name is refused.
+    pub(super) fn copy(self) -> Result<BTreeMap<ExtensionName, ExtensionValue>, uapi16_error> {
+        let ExtensionList(first, count, _) = self;
+        let mut extensions = BTreeMap::new();
+        if first.is_null() || count == 0 {
+            return Ok(extensions);
+        }
+        let size = count.checked_mul(size_of::<uapi16_extension_t>());
+        if size.is_none_or(|size| isize::try_from(size).is_err()) {
+            return Err(uapi16_error::misuse());
+        }
+        for index in 0..count {
+            // SAFETY: the pointer is not NULL and the count fits in memory,
+            // so the pointer is aligned and valid for the read of `count`
+            // extension fields, as whoever made this said, and `index` is
+            // below that.
+            let field = unsafe { first.add(index).read() };
+            // SAFETY: the name and the value are as Text::new() takes them,
+            // as whoever made this said, and they are read before the call
+            // changes anything.
+            let (name, value) = unsafe { (Text::new(field.name), Text::new(field.value)) };
+            let name = name.get().and_then(extension_name_in);
+            let name = name.map_err(|e| e.in_extension_field(index))?;
+            let named = |e: uapi16_error| e.in_extension_field(name.as_str().escape_debug());
+            let value = value.get().and_then(extension_value_in).map_err(named)?;
+            if extensions.contains_key(&name) {
+                return Err(named(uapi16_error::invalid_argument(
+                    libc::EINVAL,
+                    c"the name comes twice",
+                )));
+            }
+            extensions.insert(name, value);
+        }
+        Ok(extensions)
     }
 }
 
@@ -774,7 +841,7 @@ impl<'a, T> Place<'a, T> {
     ///
     /// # Safety
     ///
-    /// `to` is NULL, or valid for the write of a `T` for `'a`.
+    /// `to` is NULL, or aligned and valid for the write of a `T` for `'a`.
     pub(super) unsafe fn new(to: *mut T) -> Place<'a, T> {
         Place(to, PhantomData)
     }

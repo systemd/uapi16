@@ -72,8 +72,11 @@ impl FailedWrite {
 /// separator, the object with its keys sorted and without whitespace, and
 /// a newline, the way `systemd-manifest` writes it. A field that says
 /// nothing is left out. So is the inode type where the specification
-/// implies it, on the root file object and on regular files. Each
-/// record goes out in one write, so a file wants a `BufWriter` around it.
+/// implies it, on the root file object and on regular files. The extension
+/// fields of an object come last, in the order of their names, since every
+/// field of the specification sorts before them, and each value goes out as
+/// its text is, see [`ExtensionValue`]. Each record goes out in one write,
+/// so a file wants a `BufWriter` around it.
 ///
 /// The root file object says what the manifest records in `features` and
 /// which order it lists its file objects in in `order`. The writer checks
@@ -166,6 +169,7 @@ impl FailedWrite {
 /// # Ok::<(), uapi16::Error>(())
 /// ```
 ///
+/// [`ExtensionValue`]: crate::ExtensionValue
 /// [`FilledIn`]: crate::FilledIn
 /// [`MAX_CONTENTS`]: crate::MAX_CONTENTS
 /// [`MAX_RECORD_SIZE`]: crate::MAX_RECORD_SIZE
@@ -410,7 +414,7 @@ mod tests {
         directory, everything, name, read_whole, record, recording_all, sequence, unordered_root, with_root,
         write_whole, FullTee, EMPTY, ROOT, SIGNATURE, TRAILER,
     };
-    use crate::{InodeType, Object, Reader, Sha256, Sha256Context, MAX_RECORD_SIZE};
+    use crate::{ExtensionValue, InodeType, Object, Reader, Sha256, Sha256Context, MAX_RECORD_SIZE};
     use rustix::pipe::PipeFlags;
     use std::collections::BTreeMap;
     use std::fs::File;
@@ -545,7 +549,13 @@ mod tests {
         let first = SignatureObject::new("pkcs7");
         let mut second = SignatureObject::new("openpgp");
         second.set_data(Some(Sha256::digest(&signed).as_bytes().to_vec()));
-        let signatures = [&sequence(&[SIGNATURE])[..], &[]];
+        // The extension fields of the first signature object survive the
+        // copy: the reader keeps them and the writer writes them.
+        let extended = concat!(
+            r#"{"data":"AAAA","mechanism":"pkcs7","mediaType":"application/vnd.uapi.16.signature","#,
+            r#""xSigner":{"b":1,"a":[1.0]}}"#
+        );
+        let signatures = [&sequence(&[SIGNATURE])[..], &sequence(&[extended])[..], &[]];
         for signature in signatures {
             let bytes = [&signed[..], signature, &sequence(&[TRAILER])].concat();
             let mut reader = Reader::open_with_tee(&bytes[..], Vec::new());
@@ -579,6 +589,12 @@ mod tests {
             assert_eq!(*got[got.len() - 1], second);
             if !read.is_empty() {
                 assert_eq!(got[0].mechanism(), first.mechanism());
+                assert_eq!(*got[0], read[0]);
+            }
+            if signature == &sequence(&[extended])[..] {
+                let kept = got[0].extension_value("xSigner").map(ExtensionValue::as_str);
+                assert_eq!(kept, Some(r#"{"b":1,"a":[1.0]}"#));
+                assert!(copied.windows(signature.len()).any(|bytes| bytes == signature));
             }
         }
 

@@ -16,6 +16,7 @@ struct ContentsTexts {
     /// those of the field it gives a value in their place, and the others
     /// stay where they are.
     http_headers: OnceBox<Vec<(CString, WipedCString)>>,
+    extensions: ExtensionTexts,
 }
 
 /// A contents object: one place the data of a file object can be taken
@@ -180,6 +181,50 @@ impl uapi16_contents_object {
             name: name.as_ptr(),
             value: value.as_ptr(),
         })
+    }
+
+    /// What uapi16_contents_object_set_extensions() does with the copies of
+    /// the extension fields it is given: the object has them and no other.
+    pub(super) fn set_extensions(
+        &mut self,
+        extensions: BTreeMap<ExtensionName, ExtensionValue>,
+    ) -> Result<(), uapi16_error> {
+        self.contents_mut()?.set_extensions(extensions);
+        self.texts.extensions.reset();
+        Ok(())
+    }
+
+    /// What uapi16_contents_object_add_extension() does with the copies of
+    /// the name and the value it is given.
+    pub(super) fn add_extension(&mut self, name: ExtensionName, value: ExtensionValue) -> Result<(), uapi16_error> {
+        self.process.check()?;
+        self.texts.extensions.added(&name);
+        self.contents.add_extension(name, value);
+        Ok(())
+    }
+
+    /// What uapi16_contents_object_extensions() stores.
+    pub(super) fn extensions(&self) -> Result<usize, uapi16_error> {
+        Ok(self.contents()?.extensions().len())
+    }
+
+    /// What uapi16_contents_object_extension() stores: extension field
+    /// number `index`.
+    pub(super) fn extension(&self, index: usize) -> Result<uapi16_extension_t, uapi16_error> {
+        // What a call is given comes first, then the process, and the
+        // strings are made after both.
+        if index >= self.contents.extensions().len() {
+            return Err(uapi16_error::misuse());
+        }
+        self.process.check()?;
+        self.texts.extensions.field(&self.contents.extensions, index)
+    }
+
+    /// What uapi16_contents_object_extension_value() stores, for the name
+    /// `name`, which the call was given as UTF-8.
+    pub(super) fn extension_value(&self, name: &str) -> Result<*const c_char, uapi16_error> {
+        self.process.check()?;
+        self.texts.extensions.value_of(&self.contents.extensions, name)
     }
 }
 
@@ -582,8 +627,9 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_set_http_headers(
     headers: *const uapi16_http_header_t,
     n_headers: usize,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `headers` is NULL or valid for the
-    // read of `n_headers` header fields, whose names and values are
+    // SAFETY: by the rules of the caller `headers` is NULL, or aligned and
+    // valid for the read of `n_headers` header fields unless that count is 0
+    // or more than anything in memory holds. Their names and values are
     // strings, and none of it changes during the call, but for what the
     // call frees itself.
     let headers = unsafe { HttpHeaders::new(headers, n_headers) };
@@ -647,4 +693,122 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_http_header(
     // nothing changes during the call, and `ret_http_header` is NULL or valid
     // for the write of what is stored there.
     unsafe { uapi16_contents_object::read(contents, ret_http_header, |object| object.http_header(index)) }
+}
+
+/// Puts the `n_extensions` extension fields at `extensions` in place of
+/// those of the contents object, as uapi16_file_object_set_extensions() does
+/// for a file object.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_contents_object_set_extensions(
+    contents: *mut uapi16_contents_object,
+    extensions: *const uapi16_extension_t,
+    n_extensions: usize,
+    reterr_error: *mut *mut uapi16_error,
+) -> c_int {
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `extensions` is NULL, or aligned and
+    // valid for the read of `n_extensions` extension fields unless that count
+    // is 0 or more than anything in memory holds. Their names and values are
+    // strings, and none of it changes during the call, but for what the call
+    // frees itself.
+    let extensions = unsafe { ExtensionList::new(extensions, n_extensions) };
+    let extensions = extensions.copy();
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
+    // nothing else uses during the call.
+    let object = unsafe { contents.as_mut() };
+    let set = match object {
+        Some(object) if reterr_error.is_clear() => extensions.and_then(|extensions| object.set_extensions(extensions)),
+        _ => Err(uapi16_error::misuse()),
+    };
+    reterr_error.returned(set)
+}
+
+/// Adds the extension field `name` with the JSON text `value` as its value
+/// to the contents object, or gives it that value, as
+/// uapi16_file_object_add_extension() does for a file object, which says
+/// what it takes and how it refuses the rest.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_contents_object_add_extension(
+    contents: *mut uapi16_contents_object,
+    name: *const c_char,
+    value: *const c_char,
+    reterr_error: *mut *mut uapi16_error,
+) -> c_int {
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `name` and `value` are NULL or
+    // strings that do not change during the call.
+    let (name, value) = unsafe { (Text::new(name), Text::new(value)) };
+    let field = extension_in(name, value);
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
+    // nothing else uses during the call.
+    let object = unsafe { contents.as_mut() };
+    let added = match object {
+        Some(object) if reterr_error.is_clear() => field.and_then(|(name, value)| object.add_extension(name, value)),
+        _ => Err(uapi16_error::misuse()),
+    };
+    reterr_error.returned(added)
+}
+
+/// Stores in `ret_count` how many extension fields the contents object has,
+/// 0 for none.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_contents_object_extensions(
+    contents: *const uapi16_contents_object,
+    ret_count: *mut usize,
+) -> c_int {
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
+    // nothing changes during the call, and `ret_count` is NULL or valid for
+    // the write of what is stored there.
+    unsafe { uapi16_contents_object::read(contents, ret_count, uapi16_contents_object::extensions) }
+}
+
+/// Stores in `ret_extension` the extension field number `index` of the
+/// contents object, counting from 0 in the order of the names. An `index`
+/// that is not below the count of uapi16_contents_object_extensions() fails
+/// with -EINVAL. The name and the value belong to the object and live until
+/// it is changed or freed.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_contents_object_extension(
+    contents: *const uapi16_contents_object,
+    index: usize,
+    ret_extension: *mut uapi16_extension_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
+    // nothing changes during the call, and `ret_extension` is NULL or valid
+    // for the write of what is stored there.
+    unsafe { uapi16_contents_object::read(contents, ret_extension, |object| object.extension(index)) }
+}
+
+/// Stores in `ret_value` the value of the extension field `name` of the
+/// contents object. -ENODATA where it has no field of that name, which is so
+/// for every name that is not of the form x<Vendor>Foobar, and -EINVAL for a
+/// name that is not UTF-8. The value belongs to the object and lives until
+/// it is changed or freed.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_contents_object_extension_value(
+    contents: *const uapi16_contents_object,
+    name: *const c_char,
+    ret_value: *mut *const c_char,
+) -> c_int {
+    // SAFETY: by the rules of the caller `name` is NULL or a string that
+    // does not change during the call.
+    let name = unsafe { Text::new(name) };
+    // SAFETY: the call changes nothing and makes strings of the object for
+    // the caller, which frees none, so nothing frees the string while it is
+    // borrowed, also where it is one that the object handed out.
+    let name = unsafe { name.borrow() }.ok_or_else(uapi16_error::misuse);
+    let name = name.and_then(|name| name.to_str().map_err(|_| uapi16_error::misuse()));
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
+    // nothing changes during the call, and `ret_value` is NULL or valid for
+    // the write of what is stored there.
+    unsafe { uapi16_contents_object::read(contents, ret_value, |object| object.extension_value(name?)) }
 }

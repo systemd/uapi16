@@ -26,6 +26,7 @@ pub(super) struct Texts {
     /// the name of a new one where it goes among them, and the others stay
     /// where they are.
     xattr_names: OnceBox<Vec<CString>>,
+    extensions: ExtensionTexts,
     /// The strings of the sources, each at its number, made for all of
     /// them when a caller first asks for one. They go when the contents
     /// objects are set or the name of the object changes. An add puts
@@ -68,6 +69,79 @@ impl SourceTexts {
             encoding: source.encoding().map(text),
             http_headers: source.http_headers().map(Texts::header_field).collect(),
         }
+    }
+}
+
+/// The extension fields of an object as C takes them: their names, made for
+/// all of them when a caller first asks for one, in their order, each with
+/// its value, which is made when a caller first asks for it. An add puts the
+/// name of a new field where it goes among them, makes the value of the
+/// field it gives a value anew, and leaves the other strings where they
+/// are. They go when the fields are set.
+#[derive(Debug, Default)]
+pub(super) struct ExtensionTexts(OnceBox<Vec<(CString, OnceBox<CString>)>>);
+
+impl ExtensionTexts {
+    /// Forgets the strings, as the fields they are of are gone.
+    pub(super) fn reset(&mut self) {
+        self.0.reset();
+    }
+
+    /// Notes that the field `name` was added or was given a value. Its
+    /// value is made anew when a caller asks for it, and the strings of the
+    /// other fields stay where they are. A name has no NUL, so the strings
+    /// are in the order of the names.
+    pub(super) fn added(&mut self, name: &ExtensionName) {
+        let Some(texts) = self.0.get_mut() else {
+            return;
+        };
+        match texts.binary_search_by(|(listed, _)| listed.to_bytes().cmp(name.as_str().as_bytes())) {
+            Ok(at) => texts[at].1.reset(),
+            Err(at) => texts.insert(at, (CString::new(name.as_str()).unwrap_or_default(), OnceBox::new())),
+        }
+    }
+
+    /// The names of `fields`, the fields of the object, each with the place
+    /// of its value.
+    fn names(&self, fields: &Extensions) -> &[(CString, OnceBox<CString>)] {
+        let listed = || {
+            let name = |name: &ExtensionName| CString::new(name.as_str()).unwrap_or_default();
+            fields.iter().map(|(field, _)| (name(field), OnceBox::new())).collect()
+        };
+        self.0.get_or_init(listed)
+    }
+
+    /// The value of the field `name` of `fields`, as `value` keeps it. A
+    /// value has no NUL: a reader takes none, also not as an escape.
+    fn value<'v>(fields: &Extensions, name: &CStr, value: &'v OnceBox<CString>) -> &'v CString {
+        value.get_or_init(|| {
+            let found = name.to_str().ok().and_then(|name| fields.get(name));
+            CString::new(found.map_or("", ExtensionValue::as_str)).unwrap_or_default()
+        })
+    }
+
+    /// What a getter of extension field number `index` stores, of the fields
+    /// `fields` of the object, which has a field of that number.
+    pub(super) fn field(&self, fields: &Extensions, index: usize) -> Result<uapi16_extension_t, uapi16_error> {
+        let (name, value) = self.names(fields).get(index).ok_or_else(uapi16_error::misuse)?;
+        Ok(uapi16_extension_t {
+            name: name.as_ptr(),
+            value: ExtensionTexts::value(fields, name, value).as_ptr(),
+        })
+    }
+
+    /// What a getter of the value of the extension field `name` stores, of
+    /// the fields `fields` of the object: -ENODATA where it has no field of
+    /// that name. The value is looked up by its name, and only the names
+    /// are made for all fields.
+    pub(super) fn value_of(&self, fields: &Extensions, name: &str) -> Result<*const c_char, uapi16_error> {
+        if fields.get(name).is_none() {
+            return Err(uapi16_error::absent());
+        }
+        let names = self.names(fields);
+        let at = names.binary_search_by(|(listed, _)| listed.to_bytes().cmp(name.as_bytes()));
+        let (listed, value) = &names[at.map_err(|_| uapi16_error::absent())?];
+        Ok(ExtensionTexts::value(fields, listed, value).as_ptr())
     }
 }
 
@@ -242,6 +316,11 @@ impl uapi16_file_object {
         object.set_inode_type(InodeType::Directory);
         *object.inode_mut() = root.inode().clone();
         object.set_validity_window(root.validity_window());
+        object.set_extensions(
+            root.extensions()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+        );
         let features = root.features();
         uapi16_file_object {
             file_system: root.file_system().clone(),
@@ -268,6 +347,12 @@ impl uapi16_file_object {
         root.set_features(self.features.unwrap_or(Features::DEFAULT));
         root.set_order(self.order);
         root.set_validity_window(self.file.validity_window());
+        root.set_extensions(
+            self.file
+                .extensions()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+        );
         root
     }
 
@@ -520,6 +605,52 @@ impl uapi16_file_object {
             value: value.as_ptr().cast(),
             size: value.len(),
         })
+    }
+
+    /// What uapi16_file_object_set_extensions() does with the copies of the
+    /// extension fields it is given: the object has them and no other.
+    pub(super) fn set_extensions(
+        &mut self,
+        extensions: BTreeMap<ExtensionName, ExtensionValue>,
+    ) -> Result<(), uapi16_error> {
+        self.file_mut()?.set_extensions(extensions);
+        // The strings that were handed out are those of the fields it had.
+        // The next call that hands one out makes them anew.
+        self.texts.extensions.reset();
+        Ok(())
+    }
+
+    /// What uapi16_file_object_add_extension() does with the copies of the
+    /// name and the value it is given.
+    pub(super) fn add_extension(&mut self, name: ExtensionName, value: ExtensionValue) -> Result<(), uapi16_error> {
+        self.process.check()?;
+        self.texts.extensions.added(&name);
+        self.file.add_extension(name, value);
+        Ok(())
+    }
+
+    /// What uapi16_file_object_extensions() stores.
+    pub(super) fn extensions(&self) -> Result<usize, uapi16_error> {
+        Ok(self.file()?.extensions().len())
+    }
+
+    /// What uapi16_file_object_extension() stores: extension field number
+    /// `index`.
+    pub(super) fn extension(&self, index: usize) -> Result<uapi16_extension_t, uapi16_error> {
+        // What a call is given comes first, then the process, and the
+        // strings are made after both.
+        if index >= self.file.extensions().len() {
+            return Err(uapi16_error::misuse());
+        }
+        self.process.check()?;
+        self.texts.extensions.field(self.file.extension_fields(), index)
+    }
+
+    /// What uapi16_file_object_extension_value() stores, for the name
+    /// `name`, which the call was given as UTF-8.
+    pub(super) fn extension_value(&self, name: &str) -> Result<*const c_char, uapi16_error> {
+        self.process.check()?;
+        self.texts.extensions.value_of(self.file.extension_fields(), name)
     }
 
     /// What uapi16_file_object_set_read_only() does.
@@ -1580,8 +1711,9 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_user_xattrs(
     xattrs: *const uapi16_xattr_t,
     n_xattrs: usize,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `xattrs` is NULL or valid for the
-    // read of `n_xattrs` attributes, whose names are strings and whose
+    // SAFETY: by the rules of the caller `xattrs` is NULL, or aligned and
+    // valid for the read of `n_xattrs` attributes unless that count is 0 or
+    // more than anything in memory holds. Their names are strings, their
     // values are valid for the read of their sizes, and none of it changes
     // during the call, but for what the call frees itself.
     let xattrs = unsafe { Xattrs::new(xattrs, n_xattrs) };
@@ -1645,6 +1777,144 @@ pub(super) unsafe extern "C" fn uapi16_file_object_user_xattr(
     // nothing changes during the call, and `ret_user_xattr` is NULL or valid
     // for the write of what is stored there.
     unsafe { uapi16_file_object::read(object, ret_user_xattr, |object| object.user_xattr(index)) }
+}
+
+/// Puts the `n_extensions` extension fields at `extensions` in place of
+/// those of the object. NULL or a count of 0 leaves it none. Each field is
+/// checked as uapi16_file_object_add_extension() checks its arguments, and
+/// a name that comes twice fails with UAPI16_ERROR_INVALID_ARGUMENT. The
+/// message of an error about a field starts with the field: its name, or
+/// its number, counting from 0, where its name is refused. A call that
+/// fails changes nothing. The names and the values can be those that the
+/// object handed out.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_file_object_set_extensions(
+    object: *mut uapi16_file_object,
+    extensions: *const uapi16_extension_t,
+    n_extensions: usize,
+    reterr_error: *mut *mut uapi16_error,
+) -> c_int {
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `extensions` is NULL, or aligned and
+    // valid for the read of `n_extensions` extension fields unless that count
+    // is 0 or more than anything in memory holds. Their names and values are
+    // strings, and none of it changes during the call, but for what the call
+    // frees itself.
+    let extensions = unsafe { ExtensionList::new(extensions, n_extensions) };
+    let extensions = extensions.copy();
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    let object = unsafe { object.as_mut() };
+    let set = match object {
+        Some(object) if reterr_error.is_clear() => extensions.and_then(|extensions| object.set_extensions(extensions)),
+        _ => Err(uapi16_error::misuse()),
+    };
+    reterr_error.returned(set)
+}
+
+/// Adds the extension field `name` with the JSON text `value` as its value,
+/// or gives it that value where the object has it already. The object keeps
+/// the value without the whitespace between its tokens. A name that is not
+/// of the form x<Vendor>Foobar, an x, an ASCII capital letter and then
+/// anything a string may hold, fails with UAPI16_ERROR_INVALID_ARGUMENT,
+/// and uapi16_error_name_problem() says UAPI16_NAME_PROBLEM_NOT_UTF8 for one
+/// that is not UTF-8 and UAPI16_NAME_PROBLEM_NONCHARACTER for one of the
+/// form that holds a noncharacter. So does a value that a reader refuses,
+/// and uapi16_error_manifest_problem() says the first rule of a manifest it
+/// breaks, at a byte that the message names: UAPI16_MANIFEST_PROBLEM_NOT_UTF8
+/// for one that is not UTF-8, UAPI16_MANIFEST_PROBLEM_NOT_JSON for one that
+/// is not one JSON value, a lone surrogate, a number beyond the range of a
+/// double and more than 124 arrays and objects inside each other,
+/// UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY for an object with a key twice, and
+/// UAPI16_MANIFEST_PROBLEM_INVALID_STRING for a NUL or a noncharacter in a
+/// string or a key, raw or escaped. A reader names the same byte for a value
+/// that is valid JSON, and can name another for one that is not. Null fails
+/// as well, and breaks none of them. A name or a value of NULL fails with
+/// -EINVAL too: an add takes nothing away, uapi16_file_object_set_extensions()
+/// does.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_file_object_add_extension(
+    object: *mut uapi16_file_object,
+    name: *const c_char,
+    value: *const c_char,
+    reterr_error: *mut *mut uapi16_error,
+) -> c_int {
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `name` and `value` are NULL or
+    // strings that do not change during the call.
+    let (name, value) = unsafe { (Text::new(name), Text::new(value)) };
+    let field = extension_in(name, value);
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    let object = unsafe { object.as_mut() };
+    let added = match object {
+        Some(object) if reterr_error.is_clear() => field.and_then(|(name, value)| object.add_extension(name, value)),
+        _ => Err(uapi16_error::misuse()),
+    };
+    reterr_error.returned(added)
+}
+
+/// Stores in `ret_count` how many extension fields the object has, 0 for
+/// none.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_file_object_extensions(
+    object: *const uapi16_file_object,
+    ret_count: *mut usize,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_count` is NULL or valid for
+    // the write of what is stored there.
+    unsafe { uapi16_file_object::read(object, ret_count, uapi16_file_object::extensions) }
+}
+
+/// Stores in `ret_extension` the extension field number `index`, counting
+/// from 0 in the order of the names. An `index` that is not below the count
+/// of uapi16_file_object_extensions() fails with -EINVAL. The name and the
+/// value belong to the object and live until it is changed or freed.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_file_object_extension(
+    object: *const uapi16_file_object,
+    index: usize,
+    ret_extension: *mut uapi16_extension_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_extension` is NULL or valid
+    // for the write of what is stored there.
+    unsafe { uapi16_file_object::read(object, ret_extension, |object| object.extension(index)) }
+}
+
+/// Stores in `ret_value` the value of the extension field `name`. -ENODATA
+/// where the object has no field of that name, which is so for every name
+/// that is not of the form x<Vendor>Foobar, and -EINVAL for a name that is
+/// not UTF-8. The value belongs to the object and lives until it is changed
+/// or freed.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_file_object_extension_value(
+    object: *const uapi16_file_object,
+    name: *const c_char,
+    ret_value: *mut *const c_char,
+) -> c_int {
+    // SAFETY: by the rules of the caller `name` is NULL or a string that
+    // does not change during the call.
+    let name = unsafe { Text::new(name) };
+    // SAFETY: the call changes nothing and makes strings of the object for
+    // the caller, which frees none, so nothing frees the string while it is
+    // borrowed, also where it is one that the object handed out.
+    let name = unsafe { name.borrow() }.ok_or_else(uapi16_error::misuse);
+    let name = name.and_then(|name| name.to_str().map_err(|_| uapi16_error::misuse()));
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_value` is NULL or valid for
+    // the write of what is stored there.
+    unsafe { uapi16_file_object::read(object, ret_value, |object| object.extension_value(name?)) }
 }
 
 /// Sets whether the file is read-only: UAPI16_READ_ONLY_YES or
@@ -2423,8 +2693,9 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_features(
     n_features: usize,
 ) -> c_int {
     // SAFETY: by the rules of the caller `features` is NULL, or aligned and
-    // valid for the read of `n_features` features, which do not change
-    // during the call.
+    // valid for the read of `n_features` features unless that count is 0 or
+    // more than anything in memory holds, and they do not change during the
+    // call.
     let features = unsafe { FeatureList::new(features, n_features) };
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
@@ -2559,8 +2830,9 @@ pub(super) unsafe extern "C" fn uapi16_file_object_retain_features(
     n_features: usize,
 ) -> c_int {
     // SAFETY: by the rules of the caller `features` is NULL, or aligned and
-    // valid for the read of `n_features` features, which do not change
-    // during the call.
+    // valid for the read of `n_features` features unless that count is 0 or
+    // more than anything in memory holds, and they do not change during the
+    // call.
     let features = unsafe { FeatureList::new(features, n_features) };
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.

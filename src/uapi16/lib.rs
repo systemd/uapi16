@@ -32,7 +32,9 @@
 //!   and [`RootObject::file_system_mut`], and the marks of what a reader
 //!   filled in, [`FilledIn`], can only be read. What the root file object
 //!   and a file object both have is in [`InodeAttributes`] and
-//!   [`ValidityWindow`].
+//!   [`ValidityWindow`]. The fields a vendor adds to an object, its
+//!   extension fields, have an [`ExtensionName`] and an [`ExtensionValue`]
+//!   each.
 //! - [`FileObject::sources`] hands out the [`Source`]s of a file object:
 //!   the places its data can be taken from, a file next to the manifest, a
 //!   URL or the bytes the manifest carries. Each says what it knows of the
@@ -112,21 +114,29 @@
 //! [`Writer::begin_signatures`] adds a signature to a manifest that was
 //! signed before.
 //!
-//! The reader takes every field the specification has. A field it does
-//! not know is passed over, as the specification asks, unless it holds a
-//! number too large for a double, such as 1E400, or more arrays and
-//! objects inside each other than serde_json reads. serde_json reads 127,
-//! the object of the record included.
+//! The reader takes every field the specification has. It keeps the
+//! extension fields of the objects it hands out, the fields a vendor adds,
+//! see [`ExtensionName`]. Any other field it does not know is passed over,
+//! as the specification asks, unless it holds a number too large for a
+//! double, such as 1E400, or more arrays and objects inside each other
+//! than serde_json reads. serde_json reads 127, the object of the record
+//! included. The value of an extension field has 124 at most, see
+//! [`ExtensionValue::parse`]. The extension fields of the trailer, and of
+//! an object of a media type the reader does not know, are passed over as
+//! well.
 //!
 //! The reader reads JSON with serde_json. The features of serde_json are
 //! the same for every crate of a build, and uapi16 cannot turn one off that
 //! another crate turns on. With arbitrary_precision, serde_json hands every
 //! number with a fraction or an exponent, -0 and every integer that does
 //! not fit into 64 bits to the reader as an object. Then a field the reader
-//! does not know may hold a number too large for a double. A field it knows
-//! that holds such a number has a value of the wrong type instead of not
-//! being JSON. A record that is one of these numbers, such as 1.5 or -0, is
-//! read as an object without a name.
+//! does not know may hold a number too large for a double. The value of an
+//! extension field may not, wherever the field is, the trailer included:
+//! the reader checks its numbers in its bytes, as
+//! [`ExtensionValue::parse`] does. A field it knows that holds such a
+//! number has a value of the wrong type instead of not being JSON. A record
+//! that is one of these numbers, such as 1.5 or -0, is read as an object
+//! without a name.
 //!
 //! [UAPI.16 file manifest]: https://uapi-group.org/specifications/specs/file_manifest/
 //! [`Read`]: std::io::Read
@@ -148,6 +158,7 @@ mod decoder;
 mod digest;
 mod encoder;
 mod error;
+mod extension;
 mod feature_reader;
 mod features;
 mod hardlink;
@@ -184,6 +195,7 @@ mod writer;
 pub use decoder::Object;
 pub use digest::{Sha256, Sha256Context};
 pub use error::{Error, ErrorKind, Field, InvalidValue, ManifestProblem};
+pub use extension::{ExtensionName, ExtensionNameError, ExtensionValue, ExtensionValueError};
 pub use features::{Features, Order};
 pub use manifest::{AddTreeError, ManifestOptions, ManifestReport, ManifestWriter, SignedManifestWriter};
 pub use name::{FilePath, FilePathBuf, Name, NameBuf, NameError, NameProblem};
@@ -236,10 +248,8 @@ pub(crate) mod testing {
         NameBuf, Object, Reader, RootObject, Sha256, SignatureObject, Uuid, Validity, Writer, RECORD_END,
         RECORD_SEPARATOR,
     };
-    use crate::strict::{ParseError, Skip, Strict};
     use crate::tree::{InodeId, Status};
     use rustix::fs::OFlags;
-    use serde_core::de::DeserializeSeed;
     use std::collections::BTreeMap;
     use std::fs;
     use std::num::NonZeroU64;
@@ -397,6 +407,22 @@ pub(crate) mod testing {
     /// A signature object.
     pub(crate) const SIGNATURE: &str =
         r#"{"mediaType":"application/vnd.uapi.16.signature","mechanism":"pkcs7","data":"AAAA"}"#;
+    /// The two values quarry hands over for the extension fields of its
+    /// file objects: a raw <, > and &, a raw U+2028, the escapes their
+    /// publisher wrote, an integer that no double holds, a field that is
+    /// null, and a key that is no extension name.
+    pub(crate) const QUARRY: [&str; 2] = [
+        concat!(
+            r#"{"url":"https://example.com/?a=1&b=<2>","sep":"x"#,
+            "\u{2028}",
+            r#"y","esc":"\u003c\/\u00e9","n":9007199254740993,"null":null}"#
+        ),
+        concat!(
+            r#"{"custom":{"other":{"k":"<&>"#,
+            "\u{2028}",
+            r#""}},"x-foo":"a<b\u2028c"}"#
+        ),
+    ];
     /// The hash of "hello", in hex.
     pub(crate) const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
     /// The hash of "world", in hex.
@@ -455,24 +481,86 @@ pub(crate) mod testing {
         pub(crate) signatures: Vec<SignatureObject>,
     }
 
-    /// How many arrays and objects serde_json reads inside each other.
-    pub(crate) const MAX_NESTING: usize = 127;
-
-    /// Reads the JSON text `text` the way a reader reads a value it passes
-    /// over: every key and every string held to the rules of a manifest.
-    pub(crate) fn read_json(text: &str) -> Result<(), ParseError> {
-        let mut strict = Strict::default();
-        let mut json = serde_json::Deserializer::from_str(text);
-        let read = Skip(&mut strict).deserialize(&mut json).and_then(|()| json.end());
-        read.map_err(|e| strict.error(text, &e))
-    }
+    pub(crate) use crate::strict::MAX_NESTING;
 
     /// The JSON value of `text`, none for a text a reader refuses, see
     /// [`read_json`]: one with a key twice in an object too, which
     /// serde_json's own Value takes.
+    ///
+    /// [`read_json`]: crate::strict::read_json
     pub(crate) fn json(text: &str) -> Option<serde_json::Value> {
-        read_json(text).ok()?;
+        crate::strict::read_json(text).ok()?;
         serde_json::from_str(text).ok()
+    }
+
+    /// Pairs of JSON texts, each with whether the specification calls their
+    /// values equivalent: strings once their escapes are decoded, without
+    /// normalization, numbers by their exact decimal value, objects field by
+    /// field without the fields that are null, at every depth, and arrays
+    /// element by element, in their order, with their nulls. Nothing else is
+    /// interpreted, as the examples of the specification have it.
+    pub(crate) fn equivalent_values() -> Vec<(String, String, bool)> {
+        let mut values: Vec<(String, String, bool)> = [
+            // Strings, once their escapes are decoded, by their code points.
+            ("\"\u{e9}\"", r#""\u00e9""#, true),
+            ("\"\u{e9}\"", "\"e\u{301}\"", false),
+            (r#""a/b""#, r#""a\/b""#, true),
+            ("\"\u{1f600}\"", r#""\ud83d\uDE00""#, true),
+            (r#""\"\\\n""#, r#""\u0022\u005c\u000A""#, true),
+            // Numbers by their exact decimal value.
+            ("1", "1.0", true),
+            ("1", "1e0", true),
+            ("1", "1E0", true),
+            ("1", "10e-1", true),
+            ("1", "0.1e1", true),
+            ("1", "-1", false),
+            ("-0", "0", true),
+            ("0", "0.0", true),
+            ("0", "0e7", true),
+            ("-0.0e-7", "0", true),
+            ("9007199254740993", "9007199254740992", false),
+            ("1e-400", "0", false),
+            ("1e-400", "0.1e-399", true),
+            ("1e-99999999999999999999", "1e-99999999999999999998", false),
+            ("1e-99999999999999999999", "10e-100000000000000000000", true),
+            ("1e-99999999999999999999", "0", false),
+            ("1e-99999999999999999998", "0", false),
+            ("1", "\"1\"", false),
+            // Objects field by field, in any order, and a field that is
+            // null is none, at every depth.
+            (r#"{"a":1,"b":2}"#, r#"{"b":2,"a":1}"#, true),
+            (r#"{"\u0062":1,"a":2}"#, r#"{"a":2,"b":1}"#, true),
+            (r#"{"a":null}"#, "{}", true),
+            (r#"{"a":{"b":null}}"#, r#"{"a":{}}"#, true),
+            (r#"[{"a":[{"b":null}],"c":null}]"#, r#"[{"a":[{}]}]"#, true),
+            (r#"{"a":{}}"#, "{}", false),
+            (r#"{"a":1}"#, r#"{"a":1,"b":false}"#, false),
+            // Arrays element by element, in their order, with their nulls.
+            ("[1,2]", "[2,1]", false),
+            ("[null]", "[]", false),
+            ("[1,[2]]", "[1.0, [ 2e0 ]]", true),
+            // Nothing else is interpreted: case, and the two alphabets of
+            // Base64.
+            (r#""ab""#, r#""AB""#, false),
+            (r#""/w==""#, r#""_w==""#, false),
+            ("true", "false", false),
+            ("true", "1", false),
+        ]
+        .into_iter()
+        .map(|(one, other, equivalent)| (one.to_owned(), other.to_owned(), equivalent))
+        .collect();
+        // Numbers of 300 digits, and exponents that no i128 holds.
+        let long = "1".repeat(300);
+        let big = "1234567890123456789012345678901234567890";
+        values.extend([
+            (long.clone(), long.clone(), true),
+            (long.clone(), format!("{}.0e0", long), true),
+            (long.clone(), format!("{}2", &long[1..]), false),
+            (format!("1e-{}", big), format!("0.1e-{}89", &big[..38]), true),
+            (format!("1e-{}", big), format!("100e-{}2", &big[..39]), true),
+            (format!("1e-{}", big), format!("1e-{}1", &big[..39]), false),
+        ]);
+        values
     }
 
     /// A reader of the manifest that `input` holds, which read its root
@@ -604,6 +692,38 @@ pub(crate) mod testing {
         assert_eq!(records[0], root_text);
         assert_eq!(records.pop().as_deref(), Some(TRAILER));
         records.pop().unwrap()
+    }
+
+    /// The file object `name_of` with as many of the shortest extension
+    /// fields as its record holds: "xA":0 to "xZ":0, then the same with
+    /// one more letter or digit to their names, and so on. Its record, with
+    /// the separator and the newline, is at most MAX_RECORD_SIZE bytes long,
+    /// and one more field would make it longer.
+    pub(crate) fn full_of_extension_fields(name_of: &str) -> FileObject {
+        let zero = crate::ExtensionValue::parse("0").unwrap();
+        let suffixes: Vec<char> = ('0'..='9').chain('A'..='Z').chain('a'..='z').collect();
+        let mut extensions = BTreeMap::new();
+        // The record as it is without them, and the room each takes in it:
+        // its name, its quotes, its colon, its value and its comma.
+        let mut size = record(&FileObject::new(name(name_of))).len() + 2;
+        let mut names: Vec<String> = ('A'..='Z').map(|capital| format!("x{}", capital)).collect();
+        'filled: loop {
+            for field in &names {
+                let room = field.len() + 5;
+                if size + room > crate::MAX_RECORD_SIZE {
+                    break 'filled;
+                }
+                size += room;
+                extensions.insert(crate::ExtensionName::new(field.clone()).unwrap(), zero.clone());
+            }
+            names = names
+                .iter()
+                .flat_map(|field| suffixes.iter().map(move |suffix| format!("{}{}", field, suffix)))
+                .collect();
+        }
+        let mut object = FileObject::new(name(name_of));
+        object.set_extensions(extensions);
+        object
     }
 
     /// An object with every field there is, and one of its contents

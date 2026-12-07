@@ -3973,6 +3973,7 @@ static void check_child(const struct forked *p) {
         const void *value = NULL;
         uapi16_source_t source;
         uapi16_http_header_t field;
+        uapi16_extension_t extension = { NULL, NULL };
         size_t cursor = 0;
         uapi16_error *e = NULL;
         int r;
@@ -4037,7 +4038,15 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_contents_object_original_size(p->contents, NULL), -EINVAL);
         check_eq(uapi16_contents_object_add_http_header(p->contents, "Accept", NULL), -EINVAL);
         check_eq(http_header_of(p->contents, 1, &name, &text), -EINVAL);
-        check(!no_contents && !lent && !name && !text);
+        check_eq(uapi16_file_object_add_extension(p->file, "xa", "1", NULL), -EINVAL);
+        check_eq(uapi16_file_object_add_extension(p->file, "xA", NULL, NULL), -EINVAL);
+        check_eq(uapi16_file_object_extension(p->file, 1, &extension), -EINVAL);
+        check_eq(uapi16_file_object_extension_value(p->file, "\xff", &text), -EINVAL);
+        check_eq(uapi16_contents_object_add_extension(p->contents, "xA", "null", NULL), -EINVAL);
+        check_eq(uapi16_contents_object_extension(p->contents, 1, &extension), -EINVAL);
+        check_eq(uapi16_signature_object_add_extension(p->signature, "xA", "[1,]", NULL), -EINVAL);
+        check_eq(uapi16_signature_object_extension_value(p->signature, NULL, &text), -EINVAL);
+        check(!no_contents && !lent && !name && !text && !extension.name);
         check_eq(uapi16_sha256_context_update(p->sha, NULL, 1), -EINVAL);
         check_eq(uapi16_sha256_context_finish(p->sha, NULL), -EINVAL);
         check_eq(uapi16_error_record_number(p->error, NULL), -EINVAL);
@@ -4127,12 +4136,21 @@ static void check_child(const struct forked *p) {
         check_misuse(uapi16_writer_write_signature(p->finished_records, p->signature, &e), &e, ECHILD);
         check_misuse(uapi16_writer_finish(p->finished_records, &e), &e, ECHILD);
 
-        /* A signature object is not changed here. */
+        /* A signature object is not changed here, and its extension fields
+         * are not read. A list that is not valid fails for that first. */
         check_eq(uapi16_signature_object_set_key(p->signature, "other", 5), -ECHILD);
         check_eq(uapi16_signature_object_set_key(p->signature, NULL, 0), -ECHILD);
         check_eq(uapi16_signature_object_set_mechanism(p->signature, "pkcs7"), -ECHILD);
         check_eq(uapi16_signature_object_set_data(p->signature, "data", 4), -ECHILD);
         check_eq(uapi16_signature_object_set_data(p->signature, NULL, 0), -ECHILD);
+        check_eq(uapi16_signature_object_set_extensions(p->signature, NULL, 0, NULL), -ECHILD);
+        check_eq(uapi16_signature_object_set_extensions(p->signature, &(uapi16_extension_t) { .name = "xA" }, 1, NULL),
+                 -EINVAL);
+        check_eq(uapi16_signature_object_add_extension(p->signature, "xB", "2", NULL), -ECHILD);
+        check_eq(uapi16_signature_object_extensions(p->signature, &count), -ECHILD);
+        check_eq(uapi16_signature_object_extension(p->signature, 0, &extension), -ECHILD);
+        check_eq(uapi16_signature_object_extension_value(p->signature, "xA", &text), -ECHILD);
+        check(count == 77 && !extension.name && !text);
 
         /* A file object is neither changed nor read here by a function
          * that can fail, and such a getter stores nothing. */
@@ -4168,6 +4186,14 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_add_user_xattr(p->file, "other", "v", 1), -ECHILD);
         check_eq(uapi16_file_object_user_xattrs(p->file, &count), -ECHILD);
         check_eq(user_xattr_of(p->file, 0, &name, &value, &size), -ECHILD);
+        check_eq(uapi16_file_object_set_extensions(p->file, NULL, 0, NULL), -ECHILD);
+        /* A list that is not valid fails for that first. */
+        check_eq(uapi16_file_object_set_extensions(p->file, &(uapi16_extension_t) { "xa", "1" }, 1, NULL), -EINVAL);
+        check_eq(uapi16_file_object_add_extension(p->file, "xB", "2", NULL), -ECHILD);
+        check_eq(uapi16_file_object_extensions(p->file, &count), -ECHILD);
+        check_eq(uapi16_file_object_extension(p->file, 0, &extension), -ECHILD);
+        check_eq(uapi16_file_object_extension_value(p->file, "xA", &text), -ECHILD);
+        check(!extension.name && !text);
         check_eq(uapi16_file_object_set_read_only(p->file, UAPI16_READ_ONLY_YES), -ECHILD);
         check_eq(uapi16_file_object_set_inode_flags(p->file, FLAGS(0, 0)), -ECHILD);
         /* A flag of a later library fails for that first, and a bit that
@@ -4282,13 +4308,23 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_contents_object_add_http_header(p->contents, "Accept", "*/*"), -ECHILD);
         check_eq(uapi16_contents_object_http_headers(p->contents, &count), -ECHILD);
         check_eq(http_header_of(p->contents, 0, &name, &text), -ECHILD);
-        check(number == 77 && count == 77 && !name && !text && hash.bytes[0] == 0);
+        check_eq(uapi16_contents_object_set_extensions(p->contents, NULL, 0, NULL), -ECHILD);
+        check_eq(uapi16_contents_object_set_extensions(p->contents, &(uapi16_extension_t) { "xA", "null" }, 1, NULL),
+                 -EINVAL);
+        check_eq(uapi16_contents_object_add_extension(p->contents, "xB", "2", NULL), -ECHILD);
+        check_eq(uapi16_contents_object_extensions(p->contents, &count), -ECHILD);
+        check_eq(uapi16_contents_object_extension(p->contents, 0, &extension), -ECHILD);
+        check_eq(uapi16_contents_object_extension_value(p->contents, "xA", &text), -ECHILD);
+        check(number == 77 && count == 77 && !name && !text && hash.bytes[0] == 0 && !extension.name);
 
         /* One without a field fails for the process too, and not for the
          * field, and so does the root of a reader. */
         check_eq(uapi16_file_object_mode(p->hello, &small), -ECHILD);
         check_eq(uapi16_file_object_inode_token(p->hello, &token), -ECHILD);
         check_eq(uapi16_file_object_user_xattrs(p->hello, &count), -ECHILD);
+        check_eq(uapi16_file_object_extensions(p->hello, &count), -ECHILD);
+        check_eq(uapi16_file_object_extension_value(p->hello, "xA", &text), -ECHILD);
+        check_eq(uapi16_file_object_extensions(p->reader_root, &count), -ECHILD);
         check_eq(uapi16_file_object_mode(p->reader_root, &small), -ECHILD);
         check_eq(uapi16_file_object_set_type(p->root, S_IFDIR), -ECHILD);
 
@@ -4518,6 +4554,7 @@ static void test_fork(void) {
         _cleanup_(freep) char *expected = NULL, *made = NULL, *streamed = NULL, *child = NULL;
         size_t expected_size, made_size, streamed_size, child_size, begun, key_size = 0;
         uapi16_sha256_digest_t hash;
+        const char *field = NULL;
         const void *key;
         struct forked parent;
         struct stat st;
@@ -4553,6 +4590,7 @@ static void test_fork(void) {
         check_eq(uapi16_file_object_set_fs_label(file, "label"), 0);
         check_eq(uapi16_file_object_set_fs_uuid(file, &uuid), 0);
         check_eq(uapi16_file_object_set_fat_serial(file, &(uint32_t) { 7 }), 0);
+        check_eq(uapi16_file_object_add_extension(file, "xA", "1", NULL), 0);
 
         /* Two writers with a file object each, and one that is finished. */
         check_eq(uapi16_manifest_writer_create_at(o, out, "created", &created, &e), 0);
@@ -4582,6 +4620,7 @@ static void test_fork(void) {
          * finished. */
         check_eq(uapi16_signature_object_new("openpgp", &signature), 0);
         check_eq(uapi16_signature_object_set_key(signature, "key", 3), 0);
+        check_eq(uapi16_signature_object_add_extension(signature, "xA", "1", NULL), 0);
         records = begin_records(NULL, written);
 
         /* A contents object with every field. */
@@ -4594,6 +4633,7 @@ static void test_fork(void) {
         check_eq(uapi16_contents_object_set_original_sha256(contents, &hash), 0);
         check_eq(uapi16_contents_object_set_offset(contents, 1), 0);
         check_eq(uapi16_contents_object_add_http_header(contents, "Accept", "*/*"), 0);
+        check_eq(uapi16_contents_object_add_extension(contents, "xA", "1", NULL), 0);
         /* A file object with its data at a URL, and the strings of its
          * source made. */
         {
@@ -4723,6 +4763,8 @@ static void test_fork(void) {
         check_eq(uapi16_reader_next_signature(written_back, &read_signature, &e), UAPI16_READ_SIGNATURE);
         key = key_of(read_signature, &key_size);
         check_same(key, key_size, "key", 3);
+        check_eq(uapi16_signature_object_extension_value(read_signature, "xA", &field), 0);
+        check_str(field, "1");
         read_signature = uapi16_signature_object_free(read_signature);
         check_eq(uapi16_reader_next_signature(written_back, &read_signature, &e), UAPI16_READ_END);
 
@@ -7438,6 +7480,463 @@ static void test_http_header_lists(void) {
         count = 77;
         check_eq(uapi16_contents_object_http_headers(c, &count), 0);
         check_eq(count, 0);
+}
+
+/* The extension calls of one kind of object, each with the object as a
+ * pointer to void, so that one check goes through all three kinds. */
+struct extension_calls {
+        int (*set)(void *object, const uapi16_extension_t *extensions, size_t n_extensions,
+                   uapi16_error **reterr_error);
+        int (*add)(void *object, const char *name, const char *value, uapi16_error **reterr_error);
+        int (*count)(const void *object, size_t *ret_count);
+        int (*get)(const void *object, size_t index, uapi16_extension_t *ret_extension);
+        int (*value)(const void *object, const char *name, const char **ret_value);
+};
+
+static int file_set_extensions(void *o, const uapi16_extension_t *extensions, size_t n_extensions,
+                               uapi16_error **reterr_error) {
+        return uapi16_file_object_set_extensions(o, extensions, n_extensions, reterr_error);
+}
+
+static int file_add_extension(void *o, const char *name, const char *value, uapi16_error **reterr_error) {
+        return uapi16_file_object_add_extension(o, name, value, reterr_error);
+}
+
+static int file_extensions(const void *o, size_t *ret_count) {
+        return uapi16_file_object_extensions(o, ret_count);
+}
+
+static int file_extension(const void *o, size_t index, uapi16_extension_t *ret_extension) {
+        return uapi16_file_object_extension(o, index, ret_extension);
+}
+
+static int file_extension_value(const void *o, const char *name, const char **ret_value) {
+        return uapi16_file_object_extension_value(o, name, ret_value);
+}
+
+static int contents_set_extensions(void *c, const uapi16_extension_t *extensions, size_t n_extensions,
+                                   uapi16_error **reterr_error) {
+        return uapi16_contents_object_set_extensions(c, extensions, n_extensions, reterr_error);
+}
+
+static int contents_add_extension(void *c, const char *name, const char *value, uapi16_error **reterr_error) {
+        return uapi16_contents_object_add_extension(c, name, value, reterr_error);
+}
+
+static int contents_extensions(const void *c, size_t *ret_count) {
+        return uapi16_contents_object_extensions(c, ret_count);
+}
+
+static int contents_extension(const void *c, size_t index, uapi16_extension_t *ret_extension) {
+        return uapi16_contents_object_extension(c, index, ret_extension);
+}
+
+static int contents_extension_value(const void *c, const char *name, const char **ret_value) {
+        return uapi16_contents_object_extension_value(c, name, ret_value);
+}
+
+static int signature_set_extensions(void *s, const uapi16_extension_t *extensions, size_t n_extensions,
+                                    uapi16_error **reterr_error) {
+        return uapi16_signature_object_set_extensions(s, extensions, n_extensions, reterr_error);
+}
+
+static int signature_add_extension(void *s, const char *name, const char *value, uapi16_error **reterr_error) {
+        return uapi16_signature_object_add_extension(s, name, value, reterr_error);
+}
+
+static int signature_extensions(const void *s, size_t *ret_count) {
+        return uapi16_signature_object_extensions(s, ret_count);
+}
+
+static int signature_extension(const void *s, size_t index, uapi16_extension_t *ret_extension) {
+        return uapi16_signature_object_extension(s, index, ret_extension);
+}
+
+static int signature_extension_value(const void *s, const char *name, const char **ret_value) {
+        return uapi16_signature_object_extension_value(s, name, ret_value);
+}
+
+static const struct extension_calls file_calls = {
+        file_set_extensions, file_add_extension, file_extensions, file_extension, file_extension_value,
+};
+static const struct extension_calls contents_calls = {
+        contents_set_extensions, contents_add_extension, contents_extensions, contents_extension,
+        contents_extension_value,
+};
+static const struct extension_calls signature_calls = {
+        signature_set_extensions, signature_add_extension, signature_extensions, signature_extension,
+        signature_extension_value,
+};
+
+/* The value of the extension field `name` of `object`, NULL where it has
+ * none. Any other failure fails the test. */
+static const char *extension_of(const struct extension_calls *calls, const void *object, const char *name) {
+        const char *value = NULL;
+        int r = calls->value(object, name, &value);
+
+        if (r == -ENODATA) {
+                check(!value);
+                return NULL;
+        }
+        check_eq(r, 0);
+        check(value);
+        return value;
+}
+
+/* How many extension fields `object` has. */
+static size_t extension_count(const struct extension_calls *calls, const void *object) {
+        size_t count = 77;
+
+        check_eq(calls->count(object, &count), 0);
+        return count;
+}
+
+/* Checks the five extension calls of a kind of object on `object`, which
+ * has no extension fields, and leaves it none. They take and refuse what
+ * ExtensionName::new() and ExtensionValue::parse() take and refuse. */
+static void check_extension_calls(const struct extension_calls *calls, void *object) {
+        /* In the order of their bytes, which is the order of the names. */
+        static const char *const names[] = {
+                "xA", "xACME.Field", "xAmutableQuarry", "xA\xc3\xa9", "xVendor-Foo", "xVendor_Foo",
+        };
+        static const char *const not_names[] = { "x", "xa", "x_A", "x1", "", "XA", "yA", "xA\xef\xbf\xbf" };
+        static const struct {
+                const char *given, *kept;
+        } values[] = {
+                { "0", "0" },
+                { " -1.5E3 ", "-1.5E3" },
+                { "\"\\u00e9\\/\"", "\"\\u00e9\\/\"" },
+                { "\"\xe2\x80\xa8<&>\"", "\"\xe2\x80\xa8<&>\"" },
+                { "true", "true" },
+                { "[ null , false ]", "[null,false]" },
+                { "{ \"b\" : 1.0 , \"a\" : { \"n\" : null } }", "{\"b\":1.0,\"a\":{\"n\":null}}" },
+                { "[\"\\\"\" , \"a\\\\\" ]", "[\"\\\"\",\"a\\\\\"]" },
+                { "1.7976931348623158e308", "1.7976931348623158e308" },
+                { "9007199254740993", "9007199254740993" },
+        };
+        static const char *const refused[] = {
+                "",
+                " ",
+                "null",
+                "1 2",
+                "[1,]",
+                "{\"a\":1,\"a\":2}",
+                "\"\\u0000\"",
+                "\"\\uffff\"",
+                "\"\xef\xbf\xbf\"",
+                "\"\\ud800\"",
+                "1e400",
+                "\"\xff\"",
+        };
+        uapi16_extension_t got = { NULL, NULL }, own[2], list[3];
+        char deep[2 * 125 + 1];
+        const char *value = NULL;
+        size_t count = 77;
+
+        /* None to begin with. */
+        check_eq(extension_count(calls, object), 0);
+        check_eq(calls->get(object, 0, &got), -EINVAL);
+        check(!extension_of(calls, object, "xA"));
+
+        /* Names of the form x<Vendor>Foobar, in the order of their names
+         * whatever the order of the adds. */
+        for (size_t i = ELEMENTSOF(names); i > 0; i--)
+                check_eq(calls->add(object, names[i - 1], "1", NULL), 0);
+        check_eq(extension_count(calls, object), ELEMENTSOF(names));
+        for (size_t i = 0; i < ELEMENTSOF(names); i++) {
+                check_eq(calls->get(object, i, &got), 0);
+                check_str(got.name, names[i]);
+                check_str(got.value, "1");
+                check_str(extension_of(calls, object, names[i]), "1");
+        }
+        check_eq(calls->get(object, ELEMENTSOF(names), &got), -EINVAL);
+
+        /* Other names are refused, and no object has a field of one. A name
+         * that is not UTF-8 is no valid one to look for either, and neither
+         * is NULL. */
+        for (size_t i = 0; i < ELEMENTSOF(not_names); i++) {
+                check_eq(calls->add(object, not_names[i], "1", NULL), -EINVAL);
+                check(!extension_of(calls, object, not_names[i]));
+        }
+        check_eq(calls->add(object, "xA\xff", "1", NULL), -EINVAL);
+        check_eq(calls->value(object, "xA\xff", &value), -EINVAL);
+        check_eq(calls->value(object, NULL, &value), -EINVAL);
+        check_eq(calls->value(object, "xA", NULL), -EINVAL);
+        check_eq(calls->value(NULL, "xA", &value), -EINVAL);
+        check(!value);
+        check_eq(calls->add(object, NULL, "1", NULL), -EINVAL);
+        check_eq(calls->add(object, "xA", NULL, NULL), -EINVAL);
+        check_eq(calls->add(NULL, "xA", "1", NULL), -EINVAL);
+        check_eq(calls->get(object, 0, NULL), -EINVAL);
+        check_eq(calls->get(NULL, 0, &got), -EINVAL);
+        check_eq(calls->count(object, NULL), -EINVAL);
+        check_eq(calls->count(NULL, &count), -EINVAL);
+        check_eq(count, 77);
+
+        /* A value keeps its tokens as they were written, without the
+         * whitespace between them. An add gives a name a value, and one that
+         * comes again changes nothing more. */
+        for (size_t i = 0; i < ELEMENTSOF(values); i++)
+                for (int again = 0; again < 2; again++) {
+                        check_eq(calls->add(object, "xValue", values[i].given, NULL), 0);
+                        check_str(extension_of(calls, object, "xValue"), values[i].kept);
+                }
+        check_eq(extension_count(calls, object), ELEMENTSOF(names) + 1);
+
+        /* What a reader refuses an add refuses, and the field stays as it
+         * was. A value has at most 124 arrays and objects inside each
+         * other. */
+        for (size_t i = 0; i < ELEMENTSOF(refused); i++)
+                check_eq(calls->add(object, "xValue", refused[i], NULL), -EINVAL);
+        for (size_t depth = 124; depth <= 125; depth++) {
+                memset(deep, '[', depth);
+                memset(deep + depth, ']', depth);
+                deep[2 * depth] = 0;
+                check_eq(calls->add(object, "xDeep", deep, NULL), depth <= 124 ? 0 : -EINVAL);
+        }
+        check_str(extension_of(calls, object, "xValue"), values[ELEMENTSOF(values) - 1].kept);
+        check_eq(extension_count(calls, object), ELEMENTSOF(names) + 2);
+
+        /* A list takes the place of the fields the object has. A name
+         * twice, a field that an add refuses and a count that nothing in
+         * memory has fail, and change nothing. */
+        list[0] = (uapi16_extension_t) { .name = "xB", .value = "[ 2 ]" };
+        list[1] = (uapi16_extension_t) { .name = "xA", .value = "1" };
+        list[2] = (uapi16_extension_t) { .name = "xB", .value = "3" };
+        check_eq(calls->set(object, list, 3, NULL), -EINVAL);
+        list[2] = (uapi16_extension_t) { .name = "xC", .value = "null" };
+        check_eq(calls->set(object, list, 3, NULL), -EINVAL);
+        list[2] = (uapi16_extension_t) { .name = NULL, .value = "1" };
+        check_eq(calls->set(object, list, 3, NULL), -EINVAL);
+        list[2] = (uapi16_extension_t) { .name = "xC", .value = NULL };
+        check_eq(calls->set(object, list, 3, NULL), -EINVAL);
+        check_eq(calls->set(object, list, SIZE_MAX, NULL), -EINVAL);
+        check_eq(calls->set(NULL, list, 2, NULL), -EINVAL);
+        check_eq(extension_count(calls, object), ELEMENTSOF(names) + 2);
+        check_eq(calls->set(object, list, 2, NULL), 0);
+        check_eq(extension_count(calls, object), 2);
+        check_eq(calls->get(object, 0, &own[0]), 0);
+        check_eq(calls->get(object, 1, &own[1]), 0);
+        check_str(own[0].name, "xA");
+        check_str(own[0].value, "1");
+        check_str(own[1].name, "xB");
+        check_str(own[1].value, "[2]");
+
+        /* The object's own names and values, here with the values
+         * swapped. */
+        list[0] = (uapi16_extension_t) { .name = own[0].name, .value = own[1].value };
+        list[1] = (uapi16_extension_t) { .name = own[1].name, .value = own[0].value };
+        check_eq(calls->set(object, list, 2, NULL), 0);
+        check_str(extension_of(calls, object, "xA"), "[2]");
+        check_str(extension_of(calls, object, "xB"), "1");
+
+        /* NULL takes them all away, whatever the count is, and so does a
+         * count of 0, for which nothing is read. */
+        check_eq(calls->set(object, NULL, 5, NULL), 0);
+        check_eq(extension_count(calls, object), 0);
+        check_eq(calls->add(object, "xA", "1", NULL), 0);
+        check_eq(calls->set(object, unreadable(), 0, NULL), 0);
+        check_eq(extension_count(calls, object), 0);
+}
+
+/* Checks the errors of the add and the set calls of a kind of object on
+ * `object`, which has no extension fields and keeps none: the rule of a
+ * manifest that a value breaks, at a byte the message names, the problem of
+ * a name that is not UTF-8, and the field of a list, by its name, or by its
+ * number where its name is refused. */
+static void check_extension_errors(const struct extension_calls *calls, void *object) {
+        static const struct {
+                const char *name, *value, *field;
+                uint64_t name_problem, problem;
+                const char *said;
+        } refused[] = {
+                { "xa", "1", "1", 0, 0, "'xa' is not an extension name" },
+                { "xA\xff", "1", "1", UAPI16_NAME_PROBLEM_NOT_UTF8, 0, "not an extension name: name is not UTF-8" },
+                { "xA\xef\xbf\xbf", "1", "1", UAPI16_NAME_PROBLEM_NONCHARACTER, 0,
+                  "'xA\\u{ffff}' is not an extension name: name contains a noncharacter" },
+                { "xA", "null", "xA", 0, 0, "the value is null, which no extension field has" },
+                { "xA", " [1,\xff]", "xA", 0, UAPI16_MANIFEST_PROBLEM_NOT_UTF8, "the value is not UTF-8 at byte 4" },
+                { "xA", "[1,]", "xA", 0, UAPI16_MANIFEST_PROBLEM_NOT_JSON,
+                  "the value is not valid JSON: trailing comma at byte 3" },
+                { "xA", "[1e400]", "xA", 0, UAPI16_MANIFEST_PROBLEM_NOT_JSON,
+                  "the value is not valid JSON: number out of range at byte 5" },
+                { "xA", "{\"a\":1,\"a\":2}", "xA", 0, UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY,
+                  "the value has a key twice in an object: duplicate key at byte 10" },
+                { "xA", "[\"\\u0000\"]", "xA", 0, UAPI16_MANIFEST_PROBLEM_INVALID_STRING,
+                  "the value has an invalid string: NUL in string at byte 9" },
+        };
+        uapi16_extension_t list[2] = { { "xE", "1" }, { NULL, NULL } };
+        uapi16_error *e = NULL, *held = NULL;
+        char said[128];
+        int r;
+
+        for (size_t i = 0; i < ELEMENTSOF(refused); i++) {
+                r = calls->add(object, refused[i].name, refused[i].value, &e);
+                check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_NAME | CHECK_PROBLEM);
+                check_eq(uapi16_error_name_problem(e), refused[i].name_problem);
+                check_eq(uapi16_error_manifest_problem(e), refused[i].problem);
+                check_str(uapi16_error_message(e), refused[i].said);
+                e = uapi16_error_free(e);
+
+                /* In a list, behind a field that is taken. */
+                list[1] = (uapi16_extension_t) { refused[i].name, refused[i].value };
+                r = calls->set(object, list, 2, &e);
+                check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_NAME | CHECK_PROBLEM);
+                check_eq(uapi16_error_name_problem(e), refused[i].name_problem);
+                check_eq(uapi16_error_manifest_problem(e), refused[i].problem);
+                snprintf(said, sizeof(said), "extension field %s: %s", refused[i].field, refused[i].said);
+                check_str(uapi16_error_message(e), said);
+                e = uapi16_error_free(e);
+        }
+
+        /* A name that comes twice, and a field with a name or a value of
+         * NULL, which is refused as any NULL is, behind the field. */
+        list[1] = (uapi16_extension_t) { "xE", "2" };
+        r = calls->set(object, list, 2, &e);
+        check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, 0);
+        check_str(uapi16_error_message(e), "extension field xE: the name comes twice");
+        e = uapi16_error_free(e);
+        list[1] = (uapi16_extension_t) { NULL, "1" };
+        r = calls->set(object, list, 2, &e);
+        check(!strncmp(uapi16_error_message(e), "extension field 1: the call is not valid: ",
+                       strlen("extension field 1: the call is not valid: ")));
+        check_misuse(r, &e, EINVAL);
+        list[1] = (uapi16_extension_t) { "xF", NULL };
+        r = calls->set(object, list, 2, &e);
+        check(!strncmp(uapi16_error_message(e), "extension field xF: the call is not valid: ",
+                       strlen("extension field xF: the call is not valid: ")));
+        check_misuse(r, &e, EINVAL);
+
+        /* A place that holds an error takes no other, and the call changes
+         * nothing. */
+        check_eq(calls->add(object, "xa", "1", &e), -EINVAL);
+        held = e;
+        check_eq(calls->add(object, "xA", "1", &e), -EINVAL);
+        check_eq(calls->set(object, list, 1, &e), -EINVAL);
+        check(e == held);
+        e = uapi16_error_free(e);
+        check_eq(extension_count(calls, object), 0);
+}
+
+/*
+ * The extension fields of file objects, the root among them, of contents
+ * objects and of signature objects, which a vendor adds. Each kind of object
+ * has the same five calls. The fields go out with their objects, through a
+ * writer of records and through a manifest writer, and a reader hands them
+ * out again, also on the contents objects that a file object lends.
+ * quarry's values come back byte for byte. A manifest writer compares the
+ * values of extension fields by the equivalence of the specification: two
+ * objects of a name whose fields are equivalent are one, and the text of
+ * the first one goes out, and so it is with signature objects. Two objects
+ * of a directory whose fields differ are UAPI16_ERROR_DUPLICATE.
+ */
+static void test_extensions(void) {
+        static const char quarry[] = "{\"url\":\"https://example.com/?a=1&b=<2>\",\"sep\":\"x\xe2\x80\xa8y\","
+                                     "\"esc\":\"\\u003c\\/\\u00e9\",\"n\":9007199254740993,\"null\":null}";
+        static const char tuf[] = "{\"custom\":{\"other\":{\"k\":\"<&>\xe2\x80\xa8\"}},\"x-foo\":\"a<b\\u2028c\"}";
+        _cleanup_(closep) int records = scratch_file(), sorted = scratch_file();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *options = make_options();
+        _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
+        _cleanup_(uapi16_writer_freep) uapi16_writer *rw = NULL;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = make_object(""), *o = make_hello("a"),
+                                                                *first = make_object("b"), *second = make_object("b"),
+                                                                *read = NULL, *no_object = NULL;
+        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *c = make_contents("blobs/1");
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s = NULL, *other = NULL, *got = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        const uapi16_contents_object *lent = NULL;
+        uapi16_extension_t field = { NULL, NULL };
+
+        check_eq(uapi16_signature_object_new("pkcs7", &s), 0);
+        check_eq(uapi16_signature_object_new("pkcs7", &other), 0);
+        check_extension_calls(&file_calls, o);
+        check_extension_calls(&file_calls, root);
+        check_extension_calls(&contents_calls, c);
+        check_extension_calls(&signature_calls, s);
+        check_extension_errors(&file_calls, o);
+        check_extension_errors(&contents_calls, c);
+        check_extension_errors(&signature_calls, s);
+
+        /* Through a writer of records and back. */
+        check_eq(uapi16_file_object_add_extension(root, "xRoot", " [ 1.0 ] ", NULL), 0);
+        check_eq(uapi16_file_object_add_extension(o, "xAmutableTufExt", tuf, NULL), 0);
+        check_eq(uapi16_file_object_add_extension(o, "xAmutableQuarry", quarry, NULL), 0);
+        check_eq(uapi16_contents_object_add_extension(c, "xContents", "{\"b\":null}", NULL), 0);
+        check_eq(uapi16_file_object_add_contents_object(o, &c), 0);
+        check_eq(uapi16_signature_object_add_extension(s, "xSig", "true", NULL), 0);
+        rw = begin_records(root, records);
+        check_eq(uapi16_writer_write_file(rw, o, NULL), 0);
+        check_eq(uapi16_writer_write_signature(rw, s, NULL), 0);
+        check_eq(uapi16_writer_finish(rw, NULL), 0);
+        reader = open_reader(records);
+        check_str(extension_of(&file_calls, root_of(reader), "xRoot"), "[1.0]");
+        read = next_object(reader, "a");
+        check_eq(extension_count(&file_calls, read), 2);
+        check_eq(uapi16_file_object_extension(read, 0, &field), 0);
+        check_str(field.name, "xAmutableQuarry");
+        check_str(field.value, quarry);
+        check_str(extension_of(&file_calls, read, "xAmutableTufExt"), tuf);
+        check_eq(uapi16_file_object_contents_object(read, 0, &lent), 0);
+        check_eq(extension_count(&contents_calls, lent), 1);
+        check_eq(uapi16_contents_object_extension(lent, 0, &field), 0);
+        check_str(field.name, "xContents");
+        check_str(field.value, "{\"b\":null}");
+        check_str(extension_of(&contents_calls, lent, "xContents"), "{\"b\":null}");
+        check_eq(uapi16_reader_next(reader, &no_object, NULL), UAPI16_READ_SIGNATURES_BEGIN);
+        check_eq(uapi16_reader_next_signature(reader, &got, NULL), UAPI16_READ_SIGNATURE);
+        check_str(extension_of(&signature_calls, got, "xSig"), "true");
+        check_eq(uapi16_reader_next_signature(reader, &got, NULL), UAPI16_READ_END);
+        reader = uapi16_reader_free(reader);
+        read = uapi16_file_object_free(read);
+        got = uapi16_signature_object_free(got);
+
+        /* Through a manifest writer: two objects of a name whose fields are
+         * equivalent are one, with the text of the first one, and so are two
+         * signature objects. */
+        check_eq(uapi16_file_object_add_extension(first, "xA", "{\"a\":1,\"b\":2}", NULL), 0);
+        check_eq(uapi16_file_object_add_extension(second, "xA", "{ \"b\" : 2.0, \"a\" : 1, \"c\" : null }", NULL), 0);
+        check_eq(uapi16_signature_object_add_extension(s, "xTen", "10", NULL), 0);
+        check_eq(uapi16_signature_object_add_extension(other, "xSig", "true", NULL), 0);
+        check_eq(uapi16_signature_object_add_extension(other, "xTen", "1e1", NULL), 0);
+        check_eq(uapi16_manifest_writer_open(options, sorted, &w, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(w, root, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(w, o, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(w, first, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(w, second, NULL), 0);
+        check_eq(uapi16_manifest_writer_finish_signed_part(w, NULL, NULL, NULL, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_signature(w, s, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_signature(w, other, NULL), 0);
+        check_eq(uapi16_manifest_writer_finish(w, NULL, NULL), 0);
+        w = uapi16_manifest_writer_free(w);
+        reader = open_reader(sorted);
+        check_str(extension_of(&file_calls, root_of(reader), "xRoot"), "[1.0]");
+        read = next_object(reader, "a");
+        check_str(extension_of(&file_calls, read, "xAmutableQuarry"), quarry);
+        check_str(extension_of(&file_calls, read, "xAmutableTufExt"), tuf);
+        check_eq(uapi16_file_object_contents_object(read, 0, &lent), 0);
+        check_str(extension_of(&contents_calls, lent, "xContents"), "{\"b\":null}");
+        read = uapi16_file_object_free(read);
+        read = next_object(reader, "b");
+        check_eq(extension_count(&file_calls, read), 1);
+        check_str(extension_of(&file_calls, read, "xA"), "{\"a\":1,\"b\":2}");
+        check_eq(uapi16_reader_next(reader, &read, NULL), UAPI16_READ_SIGNATURES_BEGIN);
+        check_eq(uapi16_reader_next_signature(reader, &got, NULL), UAPI16_READ_SIGNATURE);
+        check_eq(extension_count(&signature_calls, got), 2);
+        check_str(extension_of(&signature_calls, got, "xSig"), "true");
+        check_str(extension_of(&signature_calls, got, "xTen"), "10");
+        check_eq(uapi16_reader_next_signature(reader, &got, NULL), UAPI16_READ_END);
+
+        /* Two objects of a directory whose fields differ are two different
+         * directories. */
+        check_eq(uapi16_file_object_set_type(first, S_IFDIR), 0);
+        check_eq(uapi16_file_object_set_type(second, S_IFDIR), 0);
+        check_eq(uapi16_file_object_add_extension(second, "xA", "3", NULL), 0);
+        w = open_writer(options);
+        check_eq(uapi16_manifest_writer_add_object(w, first, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(w, second, NULL), 0);
+        check_eq(uapi16_manifest_writer_finish(w, NULL, &e), -EEXIST);
+        check_eq(uapi16_error_kind(e), UAPI16_ERROR_DUPLICATE);
 }
 
 /* Checks that the contents objects of `o` name the files `files`, which
@@ -15408,6 +15907,7 @@ int main(int argc, char *argv[]) {
                 { "file objects", test_file_objects },
                 { "extended attribute lists", test_user_xattr_lists },
                 { "header field lists", test_http_header_lists },
+                { "extensions", test_extensions },
                 { "contents object lists", test_contents_lists },
                 { "largest numbers", test_largest_numbers },
                 { "retained features", test_retained_features },

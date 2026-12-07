@@ -313,13 +313,26 @@ impl Default for ManifestOptions {
 /// refused because of its order. The same name can be added more than
 /// once. A file object equal to one added before is listed once. A
 /// directory added more than once is listed with what the first add said
-/// of it, but for its window of validity, which comes from the add that
-/// has one: a walk reads none. So a directory a caller adds with a window
-/// after a walk keeps what the walk read of it, and gets the window. A
-/// directory that was added beats one that is only there because files
-/// were added below it. Two other files with one name, and a directory
-/// added with two different windows, are [`ErrorKind::Duplicate`], from
-/// [`ManifestWriter::finish`].
+/// of it, but for its window of validity and its extension fields, which
+/// come from the add that has them: a walk reads neither. So a directory a
+/// caller adds with a window or with extension fields after a walk keeps
+/// what the walk read of it, and gets them. A directory that was added
+/// beats one that is only there because files were added below it. Two
+/// other files with one name, and a directory added with two different
+/// windows or with two different sets of extension fields, are
+/// [`ErrorKind::Duplicate`], from [`ManifestWriter::finish`]. A walk gives
+/// no file extension fields, and a caller's file object for a file it
+/// found, that is not a directory, is a second file of that name.
+///
+/// Two adds of a name compare the values of extension fields by the
+/// equivalence of the specification, see [`ExtensionValue`], and where
+/// they are one, the text of the first add goes out. They compare the
+/// fields this crate knows by what they hold: a hash written in either
+/// case is one hash, and so is a literal or the value of an extended
+/// attribute in either alphabet of Base64, which the specification calls
+/// two values.
+///
+/// [`ExtensionValue`]: crate::ExtensionValue
 ///
 /// The root file object comes from [`ManifestWriter::add_root`], with the
 /// attributes of the root directory, the identity of its file system and
@@ -630,12 +643,12 @@ impl<W: Write> ManifestWriter<W> {
     }
 
     /// The root directory, as the root file object `root` of a caller
-    /// describes it: its inode attributes, the identity of its file system
-    /// and its window of validity, which is that of the whole manifest. The
-    /// manifest records the features of the options and declares the code
-    /// point order, whatever order the root declares. A root with other
-    /// features than those of the options or the default ones, which a root
-    /// that lists none has, is refused with
+    /// describes it: its inode attributes, the identity of its file system,
+    /// its window of validity, which is that of the whole manifest, and its
+    /// extension fields. The manifest records the features of the options and
+    /// declares the code point order, whatever order the root declares. A root
+    /// with other features than those of the options or the default ones,
+    /// which a root that lists none has, is refused with
     /// [`ManifestProblem::FieldNotPermitted`], and so is one with a GPT disk
     /// UUID, which a tree has none of. So the root that a
     /// [`Reader`](crate::Reader) read goes in as it is where the options
@@ -644,9 +657,10 @@ impl<W: Write> ManifestWriter<W> {
     /// of a feature the manifest does not record is refused. A root that is
     /// refused is not added, and the writer is as it was. The first root that
     /// is added says what the root is like, as for every directory, and the
-    /// window comes from the root that has one. So a root with a window that
-    /// is added after [`ManifestWriter::add_tree`] keeps what the walk read of
-    /// the root.
+    /// window and the extension fields come from the root that has them. So
+    /// a root with a window or with extension fields that is added after
+    /// [`ManifestWriter::add_tree`] keeps what the walk read of the root.
+    /// Two roots compare as two adds of a name do, see [`ManifestWriter`].
     ///
     /// [`ManifestProblem::FieldNotPermitted`]: crate::ManifestProblem::FieldNotPermitted
     pub fn add_root(&mut self, root: &RootObject) -> Result<(), Error> {
@@ -919,7 +933,10 @@ impl<W: Write> SignedManifestWriter<W> {
     /// [`ManifestProblem::InvalidString`](crate::ManifestProblem::InvalidString),
     /// naming the record it would have been. One that is refused is not added,
     /// and the writer is as it was. One that is the same as one added before
-    /// is not added again.
+    /// is not added again, and the first one stays. They compare as `==` has
+    /// it: the values of extension fields by the equivalence of the
+    /// specification, and the key and the data by their bytes, whichever case
+    /// and alphabet a reader read them in.
     pub fn add_signature(&mut self, signature: &SignatureObject) -> Result<(), Error> {
         if self.added.contains(signature) {
             return Ok(());
@@ -1077,10 +1094,14 @@ mod tests {
     use super::*;
     use crate::error::ManifestProblem;
     use crate::sys::{FsKind, FsUuid};
-    use crate::testing::{self, read_whole, sequence, OpenFile, TempDir, TRAILER};
+    use crate::testing::{self, read_whole, sequence, OpenFile, TempDir, QUARRY, TRAILER};
     use crate::tree::{Entry, InodeId, Status};
-    use crate::{FileSystemIdentity, InodeAttributes, InodeType, Object, Reader, Sha256, ValidityWindow};
+    use crate::{
+        ExtensionName, ExtensionValue, FileSystemIdentity, InodeAttributes, InodeType, Object, Reader, Sha256,
+        ValidityWindow,
+    };
     use rustix::fs::OFlags;
+    use std::collections::BTreeMap;
     use std::fs;
     use std::io;
     use std::os::fd::OwnedFd;
@@ -3481,5 +3502,303 @@ mod tests {
         send_sync::<ManifestReport>();
         send_sync::<AddFlags>();
         send_sync_static::<Error>();
+    }
+
+    /// The extension fields `fields`, each a name and the text of a value.
+    fn extension_fields(fields: &[(&str, &str)]) -> BTreeMap<ExtensionName, ExtensionValue> {
+        let field =
+            |&(name, text): &(&str, &str)| (ExtensionName::new(name).unwrap(), ExtensionValue::parse(text).unwrap());
+        fields.iter().map(field).collect()
+    }
+
+    /// The text of the extension field `name` of `fields`, if there is one.
+    fn text_of<'a>(
+        mut fields: impl Iterator<Item = (&'a ExtensionName, &'a ExtensionValue)>,
+        name: &str,
+    ) -> Option<&'a str> {
+        fields
+            .find(|(field, _)| field.as_str() == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// The directory `name` with the extension fields `fields`.
+    fn directory_with(name: &str, fields: &[(&str, &str)]) -> FileObject {
+        let mut object = FileObject::new(testing::name(name));
+        object.set_inode_type(InodeType::Directory);
+        object.set_extensions(extension_fields(fields));
+        object
+    }
+
+    /// The root with the extension fields `fields`.
+    fn root_with_fields(fields: &[(&str, &str)]) -> RootObject {
+        let mut root = RootObject::default();
+        root.set_extensions(extension_fields(fields));
+        root
+    }
+
+    /// The manifest of the roots `roots` and the file objects `objects`,
+    /// added in this order.
+    fn written(roots: &[RootObject], objects: &[FileObject]) -> Result<Vec<u8>, Error> {
+        let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        for root in roots {
+            writer.add_root(root).unwrap();
+        }
+        for object in objects {
+            writer.add_object(object).unwrap();
+        }
+        writer.finish().map(|(out, _)| out)
+    }
+
+    /// The extension fields of what a caller adds go into the manifest:
+    /// those of the root, of a file object and of its contents objects,
+    /// which the sort carries, each value as it was written. A directory,
+    /// the root among them, gets them from the add that has some, as it gets
+    /// its window, and a directory added with two different sets of them is
+    /// two different directories. Two adds whose extension fields are
+    /// equivalent are one, and the text of the first one goes out. The names
+    /// of one inode can have different ones.
+    #[test]
+    fn extension_fields_of_adds() {
+        let one = [("xA", r#"{"a":1,"b":2}"#)];
+        let other = [("xA", r#"{ "b" : 2, "a" : 1.0 }"#)];
+        let different = [("xA", r#"{"a":2}"#)];
+        let mut file = FileObject::new(testing::name("d/f"));
+        let nested = r#"{"z":1.0,"a":{"n":null},"e":"\u00e9\/"}"#;
+        file.set_extensions(extension_fields(&[("xF", "[null]"), ("xE", "0.10"), ("xG", nested)]));
+        let mut contents = crate::ContentsObject::default();
+        contents.set_extensions(extension_fields(&[("xC", r#""c""#)]));
+        file.add_contents_object(contents);
+        let out = written(&[root_with_fields(&one)], &[directory_with("d", &[]), file]).unwrap();
+        let whole = read_whole(&out).unwrap();
+        assert_eq!(text_of(whole.root.extensions(), "xA"), Some(one[0].1));
+        let texts: Vec<&str> = whole.objects[1].extensions().map(|(_, value)| value.as_str()).collect();
+        assert_eq!(texts, ["0.10", "[null]", nested]);
+        assert_eq!(
+            text_of(whole.objects[1].contents()[0].extensions(), "xC"),
+            Some(r#""c""#)
+        );
+        // The root and a directory added twice, with equivalent fields or
+        // with fields in one add only.
+        let none: [(&str, &str); 0] = [];
+        for (first, second, text) in [
+            (&one[..], &other[..], one[0].1),
+            (&other[..], &one[..], r#"{"b":2,"a":1.0}"#),
+            (&none[..], &one[..], one[0].1),
+            (&one[..], &none[..], one[0].1),
+        ] {
+            let roots = [root_with_fields(first), root_with_fields(second)];
+            let objects = [directory_with("d", first), directory_with("d", second)];
+            let whole = read_whole(&written(&roots, &objects).unwrap()).unwrap();
+            assert_eq!(text_of(whole.root.extensions(), "xA"), Some(text));
+            assert_eq!(text_of(whole.objects[0].extensions(), "xA"), Some(text));
+        }
+        let e = written(&[root_with_fields(&one), root_with_fields(&different)], &[]).unwrap_err();
+        assert_eq!((e.kind(), e.name()), (ErrorKind::Duplicate, Some("")));
+        assert!(
+            e.to_string()
+                .ends_with("was added twice, with two different sets of extension fields"),
+            "{}",
+            e
+        );
+        let e = written(&[], &[directory_with("d", &one), directory_with("d", &different)]).unwrap_err();
+        assert_eq!((e.kind(), e.name()), (ErrorKind::Duplicate, Some("d")));
+        // A file object of a caller added twice.
+        let file_with = |fields: &[(&str, &str)]| {
+            let mut object = FileObject::new(testing::name("f"));
+            object.set_extensions(extension_fields(fields));
+            object
+        };
+        let out = written(&[], &[file_with(&other), file_with(&one)]).unwrap();
+        let whole = read_whole(&out).unwrap();
+        assert_eq!(text_of(whole.objects[0].extensions(), "xA"), Some(r#"{"b":2,"a":1.0}"#));
+        let e = written(&[], &[file_with(&one), file_with(&different)]).unwrap_err();
+        assert_eq!((e.kind(), e.name()), (ErrorKind::Duplicate, Some("f")));
+        // Two names of one inode.
+        let [mut a, mut b] = linked(7);
+        a.set_extensions(extension_fields(&one));
+        b.set_extensions(extension_fields(&different));
+        let whole = read_whole(&written(&[], &[directory_with("links", &[]), a, b]).unwrap()).unwrap();
+        assert_eq!(text_of(whole.objects[1].extensions(), "xA"), Some(one[0].1));
+        assert_eq!(text_of(whole.objects[2].extensions(), "xA"), Some(different[0].1));
+        assert_eq!(whole.objects[1].inode_token(), whole.objects[2].inode_token());
+        // Extension fields count toward the size of the record, which an
+        // add refuses where it is too large.
+        let large = format!(r#""{}""#, "a".repeat(MAX_RECORD_SIZE));
+        let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        let e = writer.add_object(&file_with(&[("xA", &large)])).unwrap_err();
+        assert_eq!((e.kind(), e.name()), (ErrorKind::TooLarge, Some("f")));
+        let e = writer.add_root(&root_with_fields(&[("xA", &large)])).unwrap_err();
+        assert_eq!((e.kind(), e.name()), (ErrorKind::TooLarge, Some("")));
+    }
+
+    /// A walk gives no file extension fields. A caller gives them to a
+    /// directory of a tree, the root among them, by adding it with them,
+    /// before the walk or after it. As for its window, the first add says
+    /// what the directory is like. A file object of a caller with them at
+    /// the name of a file of the tree that is not a directory is a second
+    /// file of that name.
+    #[test]
+    fn extension_fields_of_walked_directories() {
+        let tree = tree("manifest-extensions");
+        let fields = [("xA", "[1]")];
+        let (root, a) = (root_with_fields(&fields), directory_with("a", &fields));
+        let writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        let walked = read_whole(
+            &writer
+                .add_tree(open_path(&tree.0), AddFlags::NONE)
+                .unwrap()
+                .finish()
+                .unwrap()
+                .0,
+        );
+        let walked = walked.unwrap();
+        let walked_a = walked
+            .objects
+            .iter()
+            .find(|object| object.name().as_str() == "a")
+            .unwrap();
+        for before in [true, false] {
+            let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
+            if before {
+                writer.add_root(&root).unwrap();
+                writer.add_object(&a).unwrap();
+            }
+            let mut writer = writer.add_tree(open_path(&tree.0), AddFlags::NONE).unwrap();
+            if !before {
+                writer.add_root(&root).unwrap();
+                writer.add_object(&a).unwrap();
+            }
+            let whole = read_whole(&writer.finish().unwrap().0).unwrap();
+            let read_a = whole
+                .objects
+                .iter()
+                .find(|object| object.name().as_str() == "a")
+                .unwrap();
+            assert_eq!(text_of(whole.root.extensions(), "xA"), Some("[1]"));
+            assert_eq!(text_of(read_a.extensions(), "xA"), Some("[1]"));
+            if before {
+                assert!(whole.root.inode().eq_ignore_filled_in(&InodeAttributes::default()));
+                assert_eq!(read_a.inode().mode(), None);
+            } else {
+                assert!(whole.root.inode().eq_ignore_filled_in(walked.root.inode()));
+                let mut expected = walked_a.clone();
+                expected.set_extensions(extension_fields(&fields));
+                assert_eq!(*read_a, expected);
+            }
+        }
+        let mut file = FileObject::new(testing::name("a/file"));
+        file.set_extensions(extension_fields(&fields));
+        let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        writer.add_object(&file).unwrap();
+        let writer = writer.add_tree(open_path(&tree.0), AddFlags::NONE).unwrap();
+        let e = writer.finish().unwrap_err();
+        assert_eq!((e.kind(), e.name()), (ErrorKind::Duplicate, Some("a/file")));
+    }
+
+    /// A signature object is added once: two that differ in their extension
+    /// fields alone are two, and of two whose extension fields are
+    /// equivalent, the first one stays.
+    #[test]
+    fn signatures_with_extension_fields() {
+        let signature = |fields: &[(&str, &str)]| {
+            let mut signature = SignatureObject::new("pkcs7");
+            signature.set_extensions(extension_fields(fields));
+            signature
+        };
+        let writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        let (mut writer, _) = writer.finish_signed_part(io::sink()).unwrap();
+        for fields in [
+            &[("xA", "1.0")][..],
+            &[("xA", "1")],
+            &[("xA", "2")],
+            &[],
+            &[("xA", "10e-1")],
+        ] {
+            writer.add_signature(&signature(fields)).unwrap();
+        }
+        let whole = read_whole(&writer.finish().unwrap().0).unwrap();
+        let texts: Vec<Option<&str>> = whole.signatures.iter().map(|s| text_of(s.extensions(), "xA")).collect();
+        assert_eq!(texts, [Some("1.0"), Some("2"), None]);
+    }
+
+    /// What quarry hands over comes back byte for byte from the sorting
+    /// writer as well. The extension fields are part of the signed part of
+    /// the manifest, as every field of its records is.
+    #[test]
+    fn quarry_values_through_the_sort() {
+        let mut object = FileObject::new(testing::name("a"));
+        let fields = [("xAmutableQuarry", QUARRY[0]), ("xAmutableTufExt", QUARRY[1])];
+        object.set_extensions(extension_fields(&fields));
+        let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        writer.add_object(&object).unwrap();
+        let mut signed = Vec::new();
+        let (writer, _) = writer.finish_signed_part(&mut signed).unwrap();
+        let (out, _) = writer.finish().unwrap();
+        let expected = format!(
+            r#"{{"name":"a","xAmutableQuarry":{},"xAmutableTufExt":{}}}"#,
+            QUARRY[0], QUARRY[1]
+        );
+        let text = String::from_utf8(signed.clone()).unwrap();
+        assert!(text.contains(&expected), "{}", text);
+        let mut reader = Reader::open_with_tee(&out[..], Vec::new());
+        let objects: Vec<Object> = reader.by_ref().map(Result::unwrap).collect();
+        assert_eq!(reader.into_parts().1, signed);
+        let Object::File(read) = &objects[1] else {
+            panic!("{:?}", objects[1]);
+        };
+        let texts: Vec<&str> = read.extensions().map(|(_, value)| value.as_str()).collect();
+        assert_eq!(texts, QUARRY);
+    }
+
+    /// Two adds of a directory that each fit into a record can make one that
+    /// doesn't: one with large extended attributes and no extension fields,
+    /// and one with a large extension field. Both adds are taken, and
+    /// finish() fails with ErrorKind::TooLarge for the record they make, for
+    /// a directory as for the root.
+    #[test]
+    fn adds_that_merge_into_too_large_a_record() {
+        let size = MAX_RECORD_SIZE / 2;
+        let xattrs = Some(BTreeMap::from([("big".to_owned(), vec![b'a'; size])]));
+        let value = format!("\"{}\"", "a".repeat(size + size / 2));
+        let fields = [("xA", value.as_str())];
+        let open = || {
+            let mut options = ManifestOptions::new();
+            options.features(Features::DEFAULT | Features::USER_XATTR);
+            options.open(Vec::new()).unwrap()
+        };
+
+        let mut first = directory_with("d", &[]);
+        first.inode_mut().set_user_xattrs(xattrs.clone());
+        let mut root = RootObject::default();
+        root.inode_mut().set_user_xattrs(Some(BTreeMap::new()));
+        let mut writer = open();
+        writer.add_root(&root).unwrap();
+        writer.add_object(&first).unwrap();
+        writer.add_object(&directory_with("d", &fields)).unwrap();
+        let e = writer.finish().unwrap_err();
+        assert_eq!((e.kind(), e.name()), (ErrorKind::TooLarge, Some("d")), "{}", e);
+
+        root.inode_mut().set_user_xattrs(xattrs);
+        let mut writer = open();
+        writer.add_root(&root).unwrap();
+        writer.add_root(&root_with_fields(&fields)).unwrap();
+        let e = writer.finish().unwrap_err();
+        assert_eq!((e.kind(), e.record_number()), (ErrorKind::TooLarge, Some(0)), "{}", e);
+    }
+
+    /// A record full of the shortest extension fields that a record may
+    /// hold goes through the sort, though they take more room there than in
+    /// the record, and comes back as it went in.
+    #[test]
+    fn a_record_full_of_extension_fields() {
+        let object = testing::full_of_extension_fields("a");
+        let out = written(&[], std::slice::from_ref(&object)).unwrap();
+        // The record with its separator in front of it.
+        let record = out.split(|&byte| byte == crate::RECORD_SEPARATOR).nth(2).unwrap();
+        let size = 1 + record.len();
+        assert!(size <= MAX_RECORD_SIZE && size > MAX_RECORD_SIZE - 16, "{}", size);
+        let whole = read_whole(&out).unwrap();
+        assert!(whole.objects[0].eq_ignore_filled_in(&object));
+        assert_eq!(whole.objects[0].extensions().len(), object.extensions().len());
     }
 }

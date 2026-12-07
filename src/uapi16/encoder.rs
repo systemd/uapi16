@@ -13,6 +13,7 @@ use serde_core::ser::{Serialize, SerializeMap, Serializer};
 
 use crate::base64::Base64;
 use crate::error::{Error, Field, ManifestProblem};
+use crate::extension::{ExtensionName, ExtensionValue};
 use crate::hex::Hex;
 use crate::object::{
     ContentsObject, FileObject, FileSystemIdentity, FilledIn, FlagSet, FlagStates, GptPartition, InodeAttributes,
@@ -371,6 +372,19 @@ impl<M: SerializeMap> FieldWriter<M> {
         self.put(field, value.map(Text).as_ref())
     }
 
+    /// Writes the extension fields `extensions`, in the order of their
+    /// names, each value as its text is. They come behind the fields of
+    /// the specification, every name of which sorts before them.
+    fn extensions<'e>(
+        &mut self,
+        extensions: impl Iterator<Item = (&'e ExtensionName, &'e ExtensionValue)>,
+    ) -> Result<(), M::Error> {
+        for (name, value) in extensions {
+            self.map.serialize_entry(name.as_str(), value.raw())?;
+        }
+        Ok(())
+    }
+
     /// Ends the object.
     fn end(self) -> Result<M::Ok, M::Error> {
         self.map.end()
@@ -514,7 +528,8 @@ impl Fields for RootObject {
         fields.bool(Field::ReadOnly, inode.read_only().filter(|&read_only| read_only))?;
         fields.unsigned(Field::Uid, inode.uid().map(u64::from))?;
         fields.string(Field::UserName, inode.user_name())?;
-        self.validity_window.write_fields(fields)
+        self.validity_window.write_fields(fields)?;
+        fields.extensions(self.extensions())
     }
 }
 
@@ -689,7 +704,8 @@ impl Fields for FileObject {
         fields.string(Field::Type, inode_type.map(InodeType::as_str))?;
         fields.unsigned(Field::Uid, inode.uid().map(u64::from))?;
         fields.string(Field::UserName, inode.user_name())?;
-        self.validity_window().write_fields(fields)
+        self.validity_window().write_fields(fields)?;
+        fields.extensions(self.extensions())
     }
 }
 
@@ -940,7 +956,8 @@ impl Fields for ContentsObject {
         fields.unsigned(Field::Offset, Some(self.offset).filter(|&offset| offset != 0))?;
         fields.display(Field::OriginalSha256, original_sha256)?;
         fields.unsigned(Field::OriginalSize, original_size)?;
-        fields.string(Field::Url, self.url())
+        fields.string(Field::Url, self.url())?;
+        fields.extensions(self.extensions())
     }
 }
 
@@ -961,7 +978,8 @@ impl Fields for SignatureObject {
         fields.display(Field::Data, self.data.as_deref().map(Base64))?;
         fields.display(Field::Key, self.key.as_deref().map(Hex))?;
         fields.string(Field::Mechanism, Some(&self.mechanism))?;
-        fields.string(Field::MediaType, Some(SIGNATURE_MEDIA_TYPE))
+        fields.string(Field::MediaType, Some(SIGNATURE_MEDIA_TYPE))?;
+        fields.extensions(self.extensions())
     }
 }
 
@@ -985,9 +1003,9 @@ mod tests {
     use crate::object::{ContentsLocation, DosFlags, FatSerial, InodeFlags, Mode, Uuid};
     use crate::testing::{
         directory, everything, json, manifest, name, path, read_whole, record, recording_all, sequence, unordered_root,
-        write_whole, written, Whole, EMPTY, HELLO, ROOT, SIGNATURE, TRAILER, WORLD,
+        write_whole, written, Whole, EMPTY, HELLO, QUARRY, ROOT, SIGNATURE, TRAILER, WORLD,
     };
-    use crate::{NameBuf, Sha256, Writer};
+    use crate::{NameBuf, Reader, Sha256, Writer};
     use std::collections::BTreeMap;
 
     /// What `systemd-manifest` writes, see the manifests in tests/fixtures:
@@ -2737,5 +2755,188 @@ mod tests {
             );
         }
         assert_eq!(text.len(), appended);
+    }
+
+    /// The extension fields `fields`, each a name and the text of a value.
+    fn extensions(fields: &[(&str, &str)]) -> BTreeMap<ExtensionName, ExtensionValue> {
+        let field =
+            |&(name, text): &(&str, &str)| (ExtensionName::new(name).unwrap(), ExtensionValue::parse(text).unwrap());
+        fields.iter().map(field).collect()
+    }
+
+    /// The extension fields of an object go out last, behind the fields of
+    /// the specification, in the order of their names, and each value as
+    /// its text is: the keys in the order its vendor gave them, the escapes,
+    /// all the digits of a number and the fields that are null inside it,
+    /// without the whitespace a setter drops. A reader takes back what was
+    /// written, the signed part of the manifest among it.
+    #[test]
+    fn writes_extension_fields() {
+        let given = [
+            ("xB", r#"{"z":1,"a":{"n":null},"e":"\u00e9\/"}"#),
+            ("xA", "1.0"),
+            ("xAb", "[ null , 1e-400 ]"),
+            ("xZ", "9007199254740993"),
+        ];
+        let behind =
+            r#","xA":1.0,"xAb":[null,1e-400],"xB":{"z":1,"a":{"n":null},"e":"\u00e9\/"},"xZ":9007199254740993}"#;
+        let mut object = everything();
+        object.set_extensions(extensions(&given));
+        object.contents_mut()[1].set_extensions(extensions(&given[..1]));
+        let (mut root, _) = recording_all();
+        root.set_extensions(extensions(&given[1..2]));
+        let mut signature = SignatureObject::new("pkcs7");
+        signature.set_extensions(extensions(&given[3..]));
+        let whole = Whole {
+            root,
+            objects: vec![directory("a"), object],
+            signatures: vec![signature],
+        };
+        let mut writer = Writer::begin_with_tee(Vec::new(), &whole.root, Vec::new()).unwrap();
+        for object in &whole.objects {
+            writer.write_file(object).unwrap();
+        }
+        writer.write_signature(&whole.signatures[0]).unwrap();
+        let signed = writer.tee_mut().clone();
+        let bytes = writer.finish().unwrap();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        let records: Vec<&str> = text
+            .split('\x1e')
+            .skip(1)
+            .map(|record| record.trim_end_matches('\n'))
+            .collect();
+        assert!(
+            records[0].ends_with(r#""mediaType":"application/vnd.uapi.16.manifest","xA":1.0}"#),
+            "{}",
+            records[0]
+        );
+        assert!(records[2].ends_with(behind), "{}", records[2]);
+        assert!(
+            records[2].contains(r#""url":"https://example.com/blob","xB":{"z":1,"#),
+            "{}",
+            records[2]
+        );
+        assert!(records[3].ends_with(r#""mediaType":"application/vnd.uapi.16.signature","xZ":9007199254740993}"#));
+        // The keys of each object of the specification are sorted, those of
+        // a value are its vendor's.
+        for record in &records {
+            let value = json(record).unwrap();
+            let keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
+            assert!(keys.windows(2).all(|pair| pair[0] < pair[1]), "{:?}", keys);
+        }
+        let mut reader = Reader::open_with_tee(&bytes[..], Vec::new());
+        let mut read = Whole {
+            root: reader
+                .next()
+                .and_then(|root| match root {
+                    Ok(crate::Object::Root(root)) => Some(*root),
+                    _ => None,
+                })
+                .unwrap(),
+            objects: Vec::new(),
+            signatures: Vec::new(),
+        };
+        for object in &mut reader {
+            match object.unwrap() {
+                crate::Object::File(object) => read.objects.push(*object),
+                crate::Object::Signature(signature) => read.signatures.push(signature),
+                crate::Object::Root(_) => unreachable!(),
+            }
+        }
+        assert_eq!(reader.into_parts().1, signed);
+        assert!(read.root.extensions().eq(whole.root.extensions()));
+        assert_eq!(read.objects[1].extension_value("xB").unwrap().as_str(), given[0].1);
+        assert_eq!(
+            read.objects[1].contents()[1].extension_value("xB").unwrap().as_str(),
+            given[0].1
+        );
+        assert_eq!(
+            read.objects[1].extension_value("xAb").unwrap().as_str(),
+            "[null,1e-400]"
+        );
+        assert_eq!(read.root.extension_value("xA").unwrap().as_str(), "1.0");
+        assert_eq!(read.signatures, whole.signatures);
+        assert_eq!(write_whole(&read).unwrap(), bytes);
+    }
+
+    /// Every name of a field of the specification sorts before every
+    /// extension name, so a record has its extension fields last. The
+    /// reader reads each field by its name, see record_decoder.rs, and so
+    /// does this.
+    #[test]
+    fn fields_sort_before_extension_fields() {
+        let (root, _) = recording_all();
+        let mut object = everything();
+        object.add_extension(ExtensionName::new("xA").unwrap(), ExtensionValue::parse("0").unwrap());
+        let records = written(&root, |writer| {
+            writer.write_file(&directory("a")).unwrap();
+            writer.write_file(&object).unwrap();
+        });
+        let value = json(&records[2]).unwrap();
+        let keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys.last(), Some(&"xA"));
+        assert!(keys.iter().all(|key| *key <= "xA"), "{:?}", keys);
+    }
+
+    /// Extension fields count toward the size of their record, as every
+    /// field does. A record they make larger than MAX_RECORD_SIZE is
+    /// refused, whatever object it is of, and one that is as large as a
+    /// record may be is written.
+    #[test]
+    fn extension_fields_count_toward_the_size() {
+        let string = |length: usize| ExtensionValue::parse(&format!(r#""{}""#, "a".repeat(length))).unwrap();
+        let named = |length: usize| BTreeMap::from([(ExtensionName::new("xA").unwrap(), string(length))]);
+        let mut object = FileObject::new(name("a"));
+        object.set_extensions(named(0));
+        let frame = sequence(&[&record(&object)]).len();
+        object.set_extensions(named(MAX_RECORD_SIZE - frame));
+        assert_eq!(sequence(&[&record(&object)]).len(), MAX_RECORD_SIZE);
+        object.set_extensions(named(MAX_RECORD_SIZE - frame + 1));
+        let (root, _) = recording_all();
+        let mut writer = Writer::begin(Vec::new(), &root).unwrap();
+        let e = writer.write_file(&object).unwrap_err();
+        assert_eq!((e.kind(), e.name()), (ErrorKind::TooLarge, Some("a")));
+        let mut contents = ContentsObject::default();
+        contents.set_extensions(named(MAX_RECORD_SIZE));
+        let mut object = FileObject::new(name("a"));
+        object.add_contents_object(contents);
+        let e = writer.write_file(&object).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::TooLarge);
+        let mut signature = SignatureObject::new("pkcs7");
+        signature.set_extensions(named(MAX_RECORD_SIZE));
+        let e = writer.write_signature(&signature).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::TooLarge);
+        let mut large = root.clone();
+        large.set_extensions(named(MAX_RECORD_SIZE));
+        let e = Writer::begin(Vec::new(), &large).unwrap_err();
+        assert_eq!((e.kind(), e.name()), (ErrorKind::TooLarge, Some("")));
+    }
+
+    /// What quarry hands over comes back byte for byte: set, written and
+    /// read.
+    #[test]
+    fn quarry_values() {
+        let mut object = FileObject::new(name("a"));
+        object.set_extensions(extensions(&[
+            ("xAmutableQuarry", QUARRY[0]),
+            ("xAmutableTufExt", QUARRY[1]),
+        ]));
+        let whole = Whole {
+            root: unordered_root(),
+            objects: vec![object],
+            signatures: Vec::new(),
+        };
+        let bytes = write_whole(&whole).unwrap();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        let expected = format!(
+            r#"{{"name":"a","xAmutableQuarry":{},"xAmutableTufExt":{}}}"#,
+            QUARRY[0], QUARRY[1]
+        );
+        assert!(text.contains(&expected), "{}", text);
+        let read = read_whole(&bytes).unwrap();
+        assert!(read.objects[0].eq_ignore_filled_in(&whole.objects[0]));
+        let texts: Vec<&str> = read.objects[0].extensions().map(|(_, value)| value.as_str()).collect();
+        assert_eq!(texts, QUARRY);
+        assert_eq!(write_whole(&read).unwrap(), bytes);
     }
 }

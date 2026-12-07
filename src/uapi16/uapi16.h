@@ -175,9 +175,11 @@
  *   `set`, uapi16_file_object_valid_since_usec() stores 0 and
  *   uapi16_file_object_validity() UAPI16_VALIDITY_GOOD,
  *   uapi16_contents_object_offset() stores 0, and the counts
- *   uapi16_file_object_contents() and uapi16_contents_object_http_headers()
- *   store 0. The features are asked for one at a time, by calls that
- *   can't fail and return a bool: uapi16_file_object_has_feature(),
+ *   uapi16_file_object_contents(), uapi16_contents_object_http_headers(),
+ *   uapi16_file_object_extensions(), uapi16_contents_object_extensions()
+ *   and uapi16_signature_object_extensions() store 0. The features are
+ *   asked for one at a time, by calls that can't fail and return a bool:
+ *   uapi16_file_object_has_feature(),
  *   uapi16_file_object_has_stated_feature() and
  *   uapi16_manifest_report_feature_dropped() return false for a feature
  *   this library doesn't have, for UAPI16_FEATURE_NONE and for NULL.
@@ -1523,7 +1525,13 @@ typedef struct uapi16_manifest_report uapi16_manifest_report;
  * under one name are listed once. A directory added twice is listed with
  * what the first add said of it. Two other files under one name, also a
  * directory and a file that is none, are UAPI16_ERROR_DUPLICATE, from
- * uapi16_manifest_writer_finish().
+ * uapi16_manifest_writer_finish(). Two adds of a name compare the values of
+ * extension fields by the equivalence of the specification, where 1 and
+ * 1.0 are one value, and keep the text of the first add. They compare the
+ * fields of the specification by what they hold: a hash written in either
+ * case is one hash, and so is a literal or the value of an extended
+ * attribute in either alphabet of Base64, which the specification calls
+ * two values.
  *
  * An add that fails leaves the writer as it was, as if the add had not
  * been.
@@ -1623,6 +1631,24 @@ typedef uint64_t uapi16_add_flags_t;
  * uapi16_reader_open().
  */
 typedef int (*uapi16_signed_part_fn_t)(const void *data, size_t size, void *userdata);
+
+/**
+ * An extension field of an object: a name of the form x<Vendor>Foobar,
+ * such as "xAmutableQuarry", and its value, one JSON value as text, as
+ * uapi16_file_object_extension() hands it out and
+ * uapi16_file_object_set_extensions() takes it. The strings that an object
+ * hands out belong to it.
+ */
+typedef struct {
+        /**
+         * The name.
+         */
+        const char *name;
+        /**
+         * The value, JSON text, which a NUL ends.
+         */
+        const char *value;
+} uapi16_extension_t;
 
 /**
  * A SHA-256 hash.
@@ -2089,13 +2115,17 @@ int uapi16_manifest_writer_open(const uapi16_manifest_options *options,
  * is one with a GPT disk UUID, as a tree has none: uapi16_writer_begin()
  * writes one. So the root of a reader goes in as it is where the options
  * record its features. The first object of a directory says what the
- * directory is like, but for its window, which comes from the object that
- * has one: the walk of uapi16_manifest_writer_add_tree() reads none, so a
- * root or a directory with a window that is added after the walk keeps
+ * directory is like, but for its window and its extension fields, which
+ * come from the object that has them: the walk of
+ * uapi16_manifest_writer_add_tree() reads neither, so a root or a directory
+ * with a window or with extension fields that is added after the walk keeps
  * what the walk read of it. Two equal objects of one name are listed once,
  * and two that differ and are not both directories are
  * UAPI16_ERROR_DUPLICATE, from uapi16_manifest_writer_finish(), as are two
- * objects of a directory with different windows.
+ * objects of a directory with different windows or with different extension
+ * fields. Their extension fields compare as the writer has them compared,
+ * see uapi16_manifest_writer, and the first object keeps the text of its
+ * own.
  *
  * Objects with the same token are names of one file, and say the same
  * about it. One that does not fails the add with
@@ -2223,8 +2253,10 @@ int uapi16_manifest_writer_finish_signed_part(uapi16_manifest_writer *writer,
  * encoded now, so one that makes a record too large fails here with
  * UAPI16_ERROR_TOO_LARGE, naming the record it would have been, and one that
  * is refused is not added. One that is the same as one added before is not
- * added again. The writer keeps a copy: the caller can change the signature
- * object, or free it. Fails with -EINVAL before
+ * added again, and the first one stays: the values of their extension fields
+ * compare by the equivalence of the specification, and their keys and their
+ * data by their bytes. The writer keeps a copy: the caller can change the
+ * signature object, or free it. Fails with -EINVAL before
  * uapi16_manifest_writer_finish_signed_part().
  */
 UAPI16_NODISCARD
@@ -2729,6 +2761,61 @@ int uapi16_signature_object_data(const uapi16_signature_object *signature,
                                  size_t *ret_size);
 
 /**
+ * Puts the `n_extensions` extension fields at `extensions` in place of
+ * those of the signature object, as uapi16_file_object_set_extensions()
+ * does for a file object.
+ */
+UAPI16_NODISCARD
+int uapi16_signature_object_set_extensions(uapi16_signature_object *signature,
+                                           const uapi16_extension_t *extensions,
+                                           size_t n_extensions,
+                                           uapi16_error **reterr_error);
+
+/**
+ * Adds the extension field `name` with the JSON text `value` as its value
+ * to the signature object, or gives it that value, as
+ * uapi16_file_object_add_extension() does for a file object, which says
+ * what it takes and how it refuses the rest.
+ */
+UAPI16_NODISCARD
+int uapi16_signature_object_add_extension(uapi16_signature_object *signature,
+                                          const char *name,
+                                          const char *value,
+                                          uapi16_error **reterr_error);
+
+/**
+ * Stores in `ret_count` how many extension fields the signature object
+ * has, 0 for none.
+ */
+UAPI16_NODISCARD
+int uapi16_signature_object_extensions(const uapi16_signature_object *signature,
+                                       size_t *ret_count);
+
+/**
+ * Stores in `ret_extension` the extension field number `index` of the
+ * signature object, counting from 0 in the order of the names. An `index`
+ * that is not below the count of uapi16_signature_object_extensions() fails
+ * with -EINVAL. The name and the value belong to the object and live until
+ * it is changed or freed.
+ */
+UAPI16_NODISCARD
+int uapi16_signature_object_extension(const uapi16_signature_object *signature,
+                                      size_t index,
+                                      uapi16_extension_t *ret_extension);
+
+/**
+ * Stores in `ret_value` the value of the extension field `name` of the
+ * signature object. -ENODATA where it has no field of that name, which is
+ * so for every name that is not of the form x<Vendor>Foobar, and -EINVAL
+ * for a name that is not UTF-8. The value belongs to the object and lives
+ * until it is changed or freed.
+ */
+UAPI16_NODISCARD
+int uapi16_signature_object_extension_value(const uapi16_signature_object *signature,
+                                            const char *name,
+                                            const char **ret_value);
+
+/**
  * Frees a signature object. NULL is fine. Returns NULL.
  */
 uapi16_signature_object *uapi16_signature_object_free(uapi16_signature_object *signature);
@@ -2997,6 +3084,81 @@ UAPI16_NODISCARD
 int uapi16_file_object_user_xattr(const uapi16_file_object *object,
                                   size_t index,
                                   uapi16_xattr_t *ret_user_xattr);
+
+/**
+ * Puts the `n_extensions` extension fields at `extensions` in place of
+ * those of the object. NULL or a count of 0 leaves it none. Each field is
+ * checked as uapi16_file_object_add_extension() checks its arguments, and
+ * a name that comes twice fails with UAPI16_ERROR_INVALID_ARGUMENT. The
+ * message of an error about a field starts with the field: its name, or
+ * its number, counting from 0, where its name is refused. A call that
+ * fails changes nothing. The names and the values can be those that the
+ * object handed out.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_set_extensions(uapi16_file_object *object,
+                                      const uapi16_extension_t *extensions,
+                                      size_t n_extensions,
+                                      uapi16_error **reterr_error);
+
+/**
+ * Adds the extension field `name` with the JSON text `value` as its value,
+ * or gives it that value where the object has it already. The object keeps
+ * the value without the whitespace between its tokens. A name that is not
+ * of the form x<Vendor>Foobar, an x, an ASCII capital letter and then
+ * anything a string may hold, fails with UAPI16_ERROR_INVALID_ARGUMENT,
+ * and uapi16_error_name_problem() says UAPI16_NAME_PROBLEM_NOT_UTF8 for one
+ * that is not UTF-8 and UAPI16_NAME_PROBLEM_NONCHARACTER for one of the
+ * form that holds a noncharacter. So does a value that a reader refuses,
+ * and uapi16_error_manifest_problem() says the first rule of a manifest it
+ * breaks, at a byte that the message names: UAPI16_MANIFEST_PROBLEM_NOT_UTF8
+ * for one that is not UTF-8, UAPI16_MANIFEST_PROBLEM_NOT_JSON for one that
+ * is not one JSON value, a lone surrogate, a number beyond the range of a
+ * double and more than 124 arrays and objects inside each other,
+ * UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY for an object with a key twice, and
+ * UAPI16_MANIFEST_PROBLEM_INVALID_STRING for a NUL or a noncharacter in a
+ * string or a key, raw or escaped. A reader names the same byte for a value
+ * that is valid JSON, and can name another for one that is not. Null fails
+ * as well, and breaks none of them. A name or a value of NULL fails with
+ * -EINVAL too: an add takes nothing away, uapi16_file_object_set_extensions()
+ * does.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_add_extension(uapi16_file_object *object,
+                                     const char *name,
+                                     const char *value,
+                                     uapi16_error **reterr_error);
+
+/**
+ * Stores in `ret_count` how many extension fields the object has, 0 for
+ * none.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_extensions(const uapi16_file_object *object,
+                                  size_t *ret_count);
+
+/**
+ * Stores in `ret_extension` the extension field number `index`, counting
+ * from 0 in the order of the names. An `index` that is not below the count
+ * of uapi16_file_object_extensions() fails with -EINVAL. The name and the
+ * value belong to the object and live until it is changed or freed.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_extension(const uapi16_file_object *object,
+                                 size_t index,
+                                 uapi16_extension_t *ret_extension);
+
+/**
+ * Stores in `ret_value` the value of the extension field `name`. -ENODATA
+ * where the object has no field of that name, which is so for every name
+ * that is not of the form x<Vendor>Foobar, and -EINVAL for a name that is
+ * not UTF-8. The value belongs to the object and lives until it is changed
+ * or freed.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_extension_value(const uapi16_file_object *object,
+                                       const char *name,
+                                       const char **ret_value);
 
 /**
  * Sets whether the file is read-only: UAPI16_READ_ONLY_YES or
@@ -3838,6 +4000,61 @@ int uapi16_contents_object_http_header(const uapi16_contents_object *contents,
                                        uapi16_http_header_t *ret_http_header);
 
 /**
+ * Puts the `n_extensions` extension fields at `extensions` in place of
+ * those of the contents object, as uapi16_file_object_set_extensions() does
+ * for a file object.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_set_extensions(uapi16_contents_object *contents,
+                                          const uapi16_extension_t *extensions,
+                                          size_t n_extensions,
+                                          uapi16_error **reterr_error);
+
+/**
+ * Adds the extension field `name` with the JSON text `value` as its value
+ * to the contents object, or gives it that value, as
+ * uapi16_file_object_add_extension() does for a file object, which says
+ * what it takes and how it refuses the rest.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_add_extension(uapi16_contents_object *contents,
+                                         const char *name,
+                                         const char *value,
+                                         uapi16_error **reterr_error);
+
+/**
+ * Stores in `ret_count` how many extension fields the contents object has,
+ * 0 for none.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_extensions(const uapi16_contents_object *contents,
+                                      size_t *ret_count);
+
+/**
+ * Stores in `ret_extension` the extension field number `index` of the
+ * contents object, counting from 0 in the order of the names. An `index`
+ * that is not below the count of uapi16_contents_object_extensions() fails
+ * with -EINVAL. The name and the value belong to the object and live until
+ * it is changed or freed.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_extension(const uapi16_contents_object *contents,
+                                     size_t index,
+                                     uapi16_extension_t *ret_extension);
+
+/**
+ * Stores in `ret_value` the value of the extension field `name` of the
+ * contents object. -ENODATA where it has no field of that name, which is so
+ * for every name that is not of the form x<Vendor>Foobar, and -EINVAL for a
+ * name that is not UTF-8. The value belongs to the object and lives until
+ * it is changed or freed.
+ */
+UAPI16_NODISCARD
+int uapi16_contents_object_extension_value(const uapi16_contents_object *contents,
+                                           const char *name,
+                                           const char **ret_value);
+
+/**
  * Makes a computation that has taken no data yet, and stores it in
  * `ret_sha256`. It is freed with uapi16_sha256_context_free().
  */
@@ -3979,14 +4196,20 @@ const void *uapi16_error_raw_name(const uapi16_error *error, size_t *ret_size);
  * UAPI16_MANIFEST_PROBLEM_INVALID_NAME the name of the record, and with
  * UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS about the field "file" the file
  * that a contents object names, and for a name or the path of a file that
- * a call is given and that is none, that one. 0 for any other error.
+ * a call is given and that is none, that one. UAPI16_NAME_PROBLEM_NOT_UTF8
+ * or UAPI16_NAME_PROBLEM_NONCHARACTER for the name of an extension field
+ * that a setter is given and that is not UTF-8 or holds a noncharacter. 0
+ * for any other error.
  */
 uapi16_name_problem_t uapi16_error_name_problem(const uapi16_error *error);
 
 /**
  * For UAPI16_ERROR_MANIFEST and UAPI16_ERROR_TOO_LARGE, the rule of the
- * specification that a manifest or a file object breaks, which
- * uapi16_manifest_problem_name() names. 0 for any other error and for NULL.
+ * specification that a manifest or a file object breaks, and for
+ * UAPI16_ERROR_INVALID_ARGUMENT the rule that the value of an extension
+ * field breaks, which a setter refused, see
+ * uapi16_file_object_add_extension(). uapi16_manifest_problem_name() names
+ * it. 0 for any other error and for NULL.
  */
 uapi16_manifest_problem_t uapi16_error_manifest_problem(const uapi16_error *error);
 

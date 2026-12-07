@@ -4,7 +4,7 @@
 use super::*;
 use super::{sha256_context::*, writer::*};
 use crate::testing::TempDir;
-use crate::NameBuf;
+use crate::{ExtensionName, ExtensionValue, NameBuf};
 use std::fs;
 use std::io::Seek;
 use std::mem::MaybeUninit;
@@ -132,6 +132,422 @@ fn http_header(name: &'static CStr, value: &'static CStr) -> uapi16_http_header_
     uapi16_http_header_t {
         name: name.as_ptr(),
         value: value.as_ptr(),
+    }
+}
+
+/// The extension fields `extensions` as a caller in C passes them.
+fn extension_list(extensions: &[uapi16_extension_t]) -> ExtensionList<'_> {
+    // SAFETY: the fields stay as they are for as long as they are
+    // borrowed, and so do the names and values of those extension()
+    // makes.
+    unsafe { ExtensionList::new(extensions.as_ptr(), extensions.len()) }
+}
+
+/// The extension field `name` with the JSON text `value`, as a caller in C
+/// makes it.
+fn extension(name: &'static CStr, value: &'static CStr) -> uapi16_extension_t {
+    uapi16_extension_t {
+        name: name.as_ptr(),
+        value: value.as_ptr(),
+    }
+}
+
+/// The five extension calls of one kind of object, as C calls them.
+struct ExtensionCalls<O> {
+    set: unsafe extern "C" fn(*mut O, *const uapi16_extension_t, usize, *mut *mut uapi16_error) -> c_int,
+    add: unsafe extern "C" fn(*mut O, *const c_char, *const c_char, *mut *mut uapi16_error) -> c_int,
+    count: unsafe extern "C" fn(*const O, *mut usize) -> c_int,
+    get: unsafe extern "C" fn(*const O, usize, *mut uapi16_extension_t) -> c_int,
+    value: unsafe extern "C" fn(*const O, *const c_char, *mut *const c_char) -> c_int,
+}
+
+/// Those of file objects.
+const FILE_EXTENSIONS: ExtensionCalls<uapi16_file_object> = ExtensionCalls {
+    set: uapi16_file_object_set_extensions,
+    add: uapi16_file_object_add_extension,
+    count: uapi16_file_object_extensions,
+    get: uapi16_file_object_extension,
+    value: uapi16_file_object_extension_value,
+};
+
+/// Those of contents objects.
+const CONTENTS_EXTENSIONS: ExtensionCalls<uapi16_contents_object> = ExtensionCalls {
+    set: uapi16_contents_object_set_extensions,
+    add: uapi16_contents_object_add_extension,
+    count: uapi16_contents_object_extensions,
+    get: uapi16_contents_object_extension,
+    value: uapi16_contents_object_extension_value,
+};
+
+/// Those of signature objects.
+const SIGNATURE_EXTENSIONS: ExtensionCalls<uapi16_signature_object> = ExtensionCalls {
+    set: uapi16_signature_object_set_extensions,
+    add: uapi16_signature_object_add_extension,
+    count: uapi16_signature_object_extensions,
+    get: uapi16_signature_object_extension,
+    value: uapi16_signature_object_extension_value,
+};
+
+impl<O> ExtensionCalls<O> {
+    /// The extension fields of the object `object` points to, by number,
+    /// each as the getter by number and the one by name hand it out, which
+    /// are one string for the value.
+    ///
+    /// # Safety
+    ///
+    /// `object` is an object of the C API of this kind, which nothing
+    /// changes during the call.
+    unsafe fn fields(&self, object: *const O) -> Vec<(String, String)> {
+        // SAFETY: `object` is as the caller says, and the places are
+        // locals. The strings the getters hand out are read before
+        // anything changes the object.
+        unsafe {
+            let count = got(self.count, object).unwrap();
+            let mut fields = Vec::new();
+            for index in 0..count {
+                let mut field = MaybeUninit::uninit();
+                assert_eq!((self.get)(object, index, field.as_mut_ptr()), 0);
+                let field = field.assume_init();
+                let mut value = ptr::null();
+                assert_eq!((self.value)(object, field.name, &mut value), 0);
+                assert_eq!(value, field.value);
+                let text = |text| CStr::from_ptr(text).to_str().unwrap().to_owned();
+                fields.push((text(field.name), text(field.value)));
+            }
+            fields
+        }
+    }
+
+    /// Runs the calls through the pointer `object`, of an object of this
+    /// kind without extension fields, and leaves it none.
+    ///
+    /// # Safety
+    ///
+    /// `object` is an object of the C API of this kind, which nothing else
+    /// uses during the call.
+    unsafe fn check(&self, object: *mut O) {
+        let field = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let mut handed_out = uapi16_extension_t {
+            name: ptr::null(),
+            value: ptr::null(),
+        };
+        let mut value: *const c_char = ptr::null();
+        let mut count = 77;
+        // SAFETY: `object` is as the caller says, the lists are as long as
+        // they say, the strings are literals or those the object handed
+        // out, which a call reads before it changes the object, and the
+        // places are locals.
+        unsafe {
+            assert!(self.fields(object).is_empty());
+            assert_eq!((self.get)(object, 0, &mut handed_out), -libc::EINVAL);
+            assert_eq!((self.value)(object, c"xA".as_ptr(), &mut value), -libc::ENODATA);
+
+            // A list in place of the fields, which come in the order of
+            // their names, and an add.
+            let list = [extension(c"xB", c" [ 2 ] "), extension(c"xA", c"1")];
+            assert_eq!((self.set)(object, list.as_ptr(), list.len(), ptr::null_mut()), 0);
+            assert_eq!(
+                (self.add)(object, c"xC".as_ptr(), c"{ \"a\" : null }".as_ptr(), ptr::null_mut()),
+                0
+            );
+            assert_eq!((self.add)(object, c"xA".as_ptr(), c"1.0".as_ptr(), ptr::null_mut()), 0);
+            let fields = [field("xA", "1.0"), field("xB", "[2]"), field("xC", r#"{"a":null}"#)];
+            assert_eq!(self.fields(object), fields);
+
+            // What is not valid fails, and changes nothing: a name that
+            // is not of the form x<Vendor>Foobar, a value that a reader
+            // refuses, either not UTF-8, NULL, a name twice in a list and
+            // a count that nothing in memory has, for which nothing is
+            // read.
+            for (name, value) in [(c"xa", c"1"), (c"xD", c"null"), (c"\xff", c"1"), (c"xD", c"\"\xff\"")] {
+                assert_eq!(
+                    (self.add)(object, name.as_ptr(), value.as_ptr(), ptr::null_mut()),
+                    -libc::EINVAL
+                );
+                let list = [extension(c"xE", c"1"), extension(name, value)];
+                assert_eq!(
+                    (self.set)(object, list.as_ptr(), list.len(), ptr::null_mut()),
+                    -libc::EINVAL
+                );
+            }
+            assert_eq!(
+                (self.add)(object, ptr::null(), c"1".as_ptr(), ptr::null_mut()),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                (self.add)(object, c"xD".as_ptr(), ptr::null(), ptr::null_mut()),
+                -libc::EINVAL
+            );
+            assert_eq!(
+                (self.add)(ptr::null_mut(), c"xD".as_ptr(), c"1".as_ptr(), ptr::null_mut()),
+                -libc::EINVAL
+            );
+            let twice = [extension(c"xE", c"1"), extension(c"xE", c"2")];
+            assert_eq!(
+                (self.set)(object, twice.as_ptr(), twice.len(), ptr::null_mut()),
+                -libc::EINVAL
+            );
+            let nameless = [uapi16_extension_t {
+                name: ptr::null(),
+                value: c"1".as_ptr(),
+            }];
+            assert_eq!((self.set)(object, nameless.as_ptr(), 1, ptr::null_mut()), -libc::EINVAL);
+            for huge in [usize::MAX / size_of::<uapi16_extension_t>() + 1, usize::MAX] {
+                assert_eq!((self.set)(object, twice.as_ptr(), huge, ptr::null_mut()), -libc::EINVAL);
+            }
+            assert_eq!(
+                (self.set)(ptr::null_mut(), list.as_ptr(), list.len(), ptr::null_mut()),
+                -libc::EINVAL
+            );
+            assert_eq!(self.fields(object), fields);
+
+            // A getter needs a place, and a name that is UTF-8, and one
+            // that is not valid stores nothing.
+            assert_eq!((self.count)(object, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!((self.count)(ptr::null(), &mut count), -libc::EINVAL);
+            assert_eq!((self.get)(object, 0, ptr::null_mut()), -libc::EINVAL);
+            assert_eq!((self.get)(object, 3, &mut handed_out), -libc::EINVAL);
+            assert_eq!((self.get)(ptr::null(), 0, &mut handed_out), -libc::EINVAL);
+            assert_eq!((self.value)(object, c"xA".as_ptr(), ptr::null_mut()), -libc::EINVAL);
+            assert_eq!((self.value)(object, ptr::null(), &mut value), -libc::EINVAL);
+            assert_eq!((self.value)(object, c"xA\xff".as_ptr(), &mut value), -libc::EINVAL);
+            assert_eq!((self.value)(ptr::null(), c"xA".as_ptr(), &mut value), -libc::EINVAL);
+            assert_eq!((self.value)(object, c"xa".as_ptr(), &mut value), -libc::ENODATA);
+            assert!(count == 77 && handed_out.name.is_null() && value.is_null());
+
+            // NULL takes the fields away, whatever the count is, and so
+            // does a count of 0, for which nothing is read.
+            assert_eq!((self.set)(object, ptr::null(), 5, ptr::null_mut()), 0);
+            assert!(self.fields(object).is_empty());
+            assert_eq!((self.add)(object, c"xA".as_ptr(), c"1".as_ptr(), ptr::null_mut()), 0);
+            let dangling = NonNull::<uapi16_extension_t>::dangling();
+            assert_eq!((self.set)(object, dangling.as_ptr(), 0, ptr::null_mut()), 0);
+            assert!(self.fields(object).is_empty());
+        }
+    }
+
+    /// Hands the object `object` points to its own names and values: a
+    /// list that fails, and one with the values swapped, which frees all
+    /// of them, then a field that gets its own value again, which frees
+    /// that, and another field that gets it by its name.
+    ///
+    /// # Safety
+    ///
+    /// `object` is an object of the C API of this kind, which nothing else
+    /// uses during the call.
+    unsafe fn own_strings(&self, object: *mut O) {
+        let field = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let mut handed_out = uapi16_extension_t {
+            name: ptr::null(),
+            value: ptr::null(),
+        };
+        let mut value: *const c_char = ptr::null();
+        // SAFETY: `object` is as the caller says, the lists are as long as
+        // they say, the strings are literals or those the object handed
+        // out, which a call reads before it changes the object, and the
+        // places are locals.
+        unsafe {
+            let list = [extension(c"xA", c"1.0"), extension(c"xB", c" [ 2 ] ")];
+            assert_eq!((self.set)(object, list.as_ptr(), list.len(), ptr::null_mut()), 0);
+            let mut own = [handed_out; 2];
+            for (index, own) in own.iter_mut().enumerate() {
+                assert_eq!((self.get)(object, index, own), 0);
+            }
+            let twice = [own[0], own[0]];
+            assert_eq!(
+                (self.set)(object, twice.as_ptr(), twice.len(), ptr::null_mut()),
+                -libc::EINVAL
+            );
+            let swapped = [
+                uapi16_extension_t {
+                    value: own[1].value,
+                    ..own[0]
+                },
+                uapi16_extension_t {
+                    value: own[0].value,
+                    ..own[1]
+                },
+            ];
+            assert_eq!((self.set)(object, swapped.as_ptr(), swapped.len(), ptr::null_mut()), 0);
+            assert_eq!(self.fields(object), [field("xA", "[2]"), field("xB", "1.0")]);
+            assert_eq!((self.get)(object, 1, &mut handed_out), 0);
+            assert_eq!(
+                (self.add)(object, handed_out.name, handed_out.value, ptr::null_mut()),
+                0
+            );
+            assert_eq!((self.value)(object, c"xB".as_ptr(), &mut value), 0);
+            assert_eq!((self.add)(object, c"xA".as_ptr(), value, ptr::null_mut()), 0);
+            assert_eq!(self.fields(object), [field("xA", "1.0"), field("xB", "1.0")]);
+        }
+    }
+
+    /// Runs the add and the set calls through the pointer `object`, of an
+    /// object of this kind without extension fields, with what they refuse,
+    /// and checks each error: its problems, and what it says, with the byte
+    /// where a value breaks a rule and the field of a list. The object keeps
+    /// none.
+    ///
+    /// # Safety
+    ///
+    /// `object` is an object of the C API of this kind, which nothing else
+    /// uses during the call.
+    unsafe fn check_errors(&self, object: *mut O) {
+        use uapi16_manifest_problem_t::*;
+        let deep = CString::new(format!("{}{}", "[".repeat(125), "]".repeat(125))).unwrap();
+        let not_utf8 = uapi16_name_problem_t::UAPI16_NAME_PROBLEM_NOT_UTF8 as u64;
+        let noncharacter = uapi16_name_problem_t::UAPI16_NAME_PROBLEM_NONCHARACTER as u64;
+        let (json, twice, string) = (
+            UAPI16_MANIFEST_PROBLEM_NOT_JSON as u64,
+            UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY as u64,
+            UAPI16_MANIFEST_PROBLEM_INVALID_STRING as u64,
+        );
+        // Each name and value, the field a list names in its error, the name
+        // problem and the manifest problem of the error, and what it says.
+        let refused: [(&CStr, &CStr, &str, u64, u64, &str); 9] = [
+            (c"xa", c"1", "1", 0, 0, "'xa' is not an extension name"),
+            (
+                c"xA\xef\xbf\xbf",
+                c"1",
+                "1",
+                noncharacter,
+                0,
+                "'xA\\u{ffff}' is not an extension name: name contains a noncharacter",
+            ),
+            (
+                c"xA\xff",
+                c"1",
+                "1",
+                not_utf8,
+                0,
+                "not an extension name: name is not UTF-8",
+            ),
+            (
+                c"xA",
+                c"null",
+                "xA",
+                0,
+                0,
+                "the value is null, which no extension field has",
+            ),
+            (
+                c"xA",
+                c" [1,\xff]",
+                "xA",
+                0,
+                UAPI16_MANIFEST_PROBLEM_NOT_UTF8 as u64,
+                "the value is not UTF-8 at byte 4",
+            ),
+            (
+                c"xA",
+                c"[1,]",
+                "xA",
+                0,
+                json,
+                "the value is not valid JSON: trailing comma at byte 3",
+            ),
+            (
+                c"xA",
+                c"[1e400]",
+                "xA",
+                0,
+                json,
+                "the value is not valid JSON: number out of range at byte 5",
+            ),
+            (
+                c"xA",
+                c"{\"a\":1,\"a\":2}",
+                "xA",
+                0,
+                twice,
+                "the value has a key twice in an object: duplicate key at byte 10",
+            ),
+            (
+                c"xA",
+                c"[\"\\u0000\"]",
+                "xA",
+                0,
+                string,
+                "the value has an invalid string: NUL in string at byte 9",
+            ),
+        ];
+        let mut e: *mut uapi16_error = ptr::null_mut();
+        // SAFETY: `object` is as the caller says, the lists are as long as
+        // they say, the strings are literals or locals, and the places are
+        // locals. Each error is freed once.
+        unsafe {
+            for (name, value, field, name_problem, problem, said) in refused {
+                assert_eq!((self.add)(object, name.as_ptr(), value.as_ptr(), &mut e), -libc::EINVAL);
+                check_refused(&mut e, name_problem, problem, said);
+                let list = [
+                    extension(c"xE", c"1"),
+                    uapi16_extension_t {
+                        name: name.as_ptr(),
+                        value: value.as_ptr(),
+                    },
+                ];
+                assert_eq!((self.set)(object, list.as_ptr(), list.len(), &mut e), -libc::EINVAL);
+                check_refused(
+                    &mut e,
+                    name_problem,
+                    problem,
+                    &format!("extension field {}: {}", field, said),
+                );
+            }
+            assert_eq!((self.add)(object, c"xA".as_ptr(), deep.as_ptr(), &mut e), -libc::EINVAL);
+            check_refused(
+                &mut e,
+                0,
+                json,
+                "the value is not valid JSON: recursion limit exceeded at byte 124",
+            );
+
+            // A name that comes twice, and a field with a name or a value
+            // of NULL, which is refused as any NULL is, behind the field.
+            let twice = [extension(c"xE", c"1"), extension(c"xE", c"2")];
+            assert_eq!((self.set)(object, twice.as_ptr(), twice.len(), &mut e), -libc::EINVAL);
+            check_refused(&mut e, 0, 0, "extension field xE: the name comes twice");
+            let null = uapi16_error::misuse().message.to_str().unwrap().to_owned();
+            for (name, value, field) in [(ptr::null(), c"1".as_ptr(), "1"), (c"xF".as_ptr(), ptr::null(), "xF")] {
+                let list = [extension(c"xE", c"1"), uapi16_extension_t { name, value }];
+                assert_eq!((self.set)(object, list.as_ptr(), list.len(), &mut e), -libc::EINVAL);
+                check_refused(&mut e, 0, 0, &format!("extension field {}: {}", field, null));
+            }
+
+            // A place that holds an error takes no other, and the call
+            // changes nothing.
+            assert_eq!((self.add)(object, c"xa".as_ptr(), c"1".as_ptr(), &mut e), -libc::EINVAL);
+            let held = e;
+            assert_eq!((self.add)(object, c"xA".as_ptr(), c"1".as_ptr(), &mut e), -libc::EINVAL);
+            assert_eq!((self.set)(object, twice.as_ptr(), 1, &mut e), -libc::EINVAL);
+            assert_eq!(e, held);
+            assert!(uapi16_error_free(e).is_null());
+            assert!(self.fields(object).is_empty());
+        }
+    }
+}
+
+/// Checks that the error `error` holds is an error of an argument, which
+/// has the name problem `name_problem` and the manifest problem `problem`
+/// and says `said`, and frees it, which leaves `error` NULL.
+///
+/// # Safety
+///
+/// `error` holds an error of the C API, which nothing else frees.
+unsafe fn check_refused(error: &mut *mut uapi16_error, name_problem: u64, problem: u64, said: &str) {
+    // SAFETY: the error is as the caller says, and the message is read
+    // before it is freed.
+    unsafe {
+        let error = mem::replace(error, ptr::null_mut());
+        assert_eq!(
+            uapi16_error_kind(error),
+            uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT as u64
+        );
+        assert_eq!(uapi16_error_errno(error), libc::EINVAL);
+        assert_eq!(uapi16_error_name_problem(error), name_problem);
+        assert_eq!(uapi16_error_manifest_problem(error), problem);
+        assert!(uapi16_error_field(error).is_null());
+        assert_eq!(CStr::from_ptr(uapi16_error_message(error)).to_str(), Ok(said));
+        assert!(uapi16_error_free(error).is_null());
     }
 }
 
@@ -830,6 +1246,35 @@ fn checks_what_a_caller_passes() {
     misuse(text(c"\xff").wiped().unwrap_err());
     // SAFETY: NULL is no string.
     misuse(unsafe { Text::new(ptr::null()) }.wiped().unwrap_err());
+
+    // An extension field has a name of the form x<Vendor>Foobar and a
+    // value a reader takes, which loses the whitespace between its tokens.
+    // A list has each name once, and NULL or a count of 0 is none.
+    let (name, value) = extension_in(text(c"xA"), text(c" [ 1 ] ")).unwrap();
+    assert_eq!((name.as_str(), value.as_str()), ("xA", "[1]"));
+    for (name, value) in [(c"xa", c"1"), (c"xA", c"null"), (c"\xff", c"1"), (c"xA", c"\"\xff\"")] {
+        misuse(extension_in(text(name), text(value)).unwrap_err());
+    }
+    // SAFETY: NULL is no string.
+    misuse(extension_in(unsafe { Text::new(ptr::null()) }, text(c"1")).unwrap_err());
+    let list = [extension(c"xB", c"2"), extension(c"xA", c"1")];
+    let copy = extension_list(&list).copy().unwrap();
+    let names: Vec<_> = copy.keys().map(ExtensionName::as_str).collect();
+    assert_eq!(names, ["xA", "xB"]);
+    misuse(extension_list(&[list[0], list[1], list[0]]).copy().unwrap_err());
+    assert!(extension_list(&[]).copy().unwrap().is_empty());
+    for count in [usize::MAX / size_of::<uapi16_extension_t>() + 1, usize::MAX] {
+        // SAFETY: nothing is read for a count that nothing in memory has,
+        // and NULL is not read through either.
+        let (huge, none) = unsafe {
+            (
+                ExtensionList::new(list.as_ptr(), count),
+                ExtensionList::new(ptr::null(), count),
+            )
+        };
+        misuse(huge.copy().unwrap_err());
+        assert!(none.copy().unwrap().is_empty());
+    }
 }
 
 /// The features a caller passes as a list, and one at a time.
@@ -1617,12 +2062,16 @@ fn roots() {
         .set_uuid(Some(Uuid::new([1; Uuid::SIZE])));
     refused(file.as_file(None).unwrap_err(), c"fsUUID");
 
-    // A root that a reader read keeps all it says, its features and its
-    // order too, also where it declares no order.
+    // A root that a reader read keeps all it says, its features, its order
+    // and its extension fields too, also where it declares no order.
     let mut read = RootObject::default();
     read.inode_mut().set_uid(Some(1));
     read.set_gpt_disk_uuid(Some(Uuid::new([2; Uuid::SIZE])));
     read.set_features(Features::UID);
+    read.add_extension(
+        ExtensionName::new("xA").unwrap(),
+        ExtensionValue::parse(r#"{"b":[1.0]}"#).unwrap(),
+    );
     let mut handed_out = uapi16_file_object::of_root(&read);
     assert!(handed_out.is_root());
     assert_eq!(handed_out.to_root(None).unwrap(), read);
@@ -1778,6 +2227,158 @@ fn root_adds() {
     assert_eq!(read.file_system().uuid(), Some(Uuid::new([3; Uuid::SIZE])));
     assert_eq!(read.file_system().fat_serial(), None);
     assert_eq!(read.features(), features);
+}
+
+/// The C writer of records writes the extension fields of the objects it
+/// is given, those of the root among them, and the C reader hands them
+/// out again.
+#[test]
+fn extension_fields_written_and_read() {
+    let out = TempDir::new("capi-extension-fields");
+    let field = |name: &str, text: &str| (ExtensionName::new(name).unwrap(), ExtensionValue::parse(text).unwrap());
+    let mut read = RootObject::default();
+    read.set_order(None);
+    read.set_extensions([field("xRoot", "[ 1.0 ]")].into());
+    let root = uapi16_file_object::of_root(&read);
+    let mut file = FileObject::new(NameBuf::new("a").unwrap());
+    file.set_extensions([field("xFile", r#"{"b":null}"#)].into());
+    let file = uapi16_file_object::of_file(file);
+    let mut signature = SignatureObject::new("pkcs7");
+    signature.set_extensions([field("xSig", "true")].into());
+    let signature = uapi16_signature_object::of(signature);
+    let into = tempfile(&out);
+    {
+        // SAFETY: `into` is open until the writer was dropped.
+        let writer = unsafe { uapi16_writer::begin(descriptor(&into), Some(&root), SignedPartFn::none()) };
+        let mut writer = writer.unwrap();
+        writer.write_file(&file).unwrap();
+        writer.write_signature(&signature).unwrap();
+        writer.finish().unwrap();
+    }
+    (&into).rewind().unwrap();
+    let mut text = String::new();
+    (&into).read_to_string(&mut text).unwrap();
+    for record in [
+        r#"{"mediaType":"application/vnd.uapi.16.manifest","xRoot":[1.0]}"#,
+        r#"{"name":"a","xFile":{"b":null}}"#,
+        r#"{"mechanism":"pkcs7","mediaType":"application/vnd.uapi.16.signature","xSig":true}"#,
+    ] {
+        assert!(text.contains(record), "{}", text);
+    }
+    (&into).rewind().unwrap();
+    // SAFETY: the reader is dropped before `into`.
+    let reader = unsafe { reader_of(&into) };
+    let handed_out = reader.reader.root().unwrap();
+    assert_eq!(
+        handed_out.extension_value("xRoot").map(ExtensionValue::as_str),
+        Some("[1.0]")
+    );
+    let again = uapi16_file_object::of_root(handed_out);
+    assert_eq!(again.unchecked_root().extensions().len(), 1);
+}
+
+/// What the add and the set calls refuse on file objects, contents objects
+/// and signature objects, and the error of each: the rule of a manifest a
+/// value breaks and at which byte, the problem of a name that is not UTF-8,
+/// and the field of a list, by its name or by its number. This test needs
+/// no file system, so it runs under Miri as well.
+#[test]
+fn extension_errors_through_pointers() {
+    // SAFETY: every object is made once, used as the functions say, and
+    // freed once.
+    unsafe {
+        let mut o: *mut uapi16_file_object = ptr::null_mut();
+        assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut o, ptr::null_mut()), 0);
+        FILE_EXTENSIONS.check_errors(o);
+        assert!(uapi16_file_object_free(o).is_null());
+        let mut c: *mut uapi16_contents_object = ptr::null_mut();
+        assert_eq!(uapi16_contents_object_new(&mut c), 0);
+        CONTENTS_EXTENSIONS.check_errors(c);
+        assert!(uapi16_contents_object_free(c).is_null());
+        let mut s: *mut uapi16_signature_object = ptr::null_mut();
+        assert_eq!(uapi16_signature_object_new(c"pkcs7".as_ptr(), &mut s), 0);
+        SIGNATURE_EXTENSIONS.check_errors(s);
+        assert!(uapi16_signature_object_free(s).is_null());
+    }
+}
+
+/// The extension fields of file objects, of contents objects and of
+/// signature objects through their pointers: a list in place of the fields,
+/// an add, and the getters of a field by its number and of a value by its
+/// name. The fields a reader read are handed out the same way, those of the
+/// root and those of the contents objects a file object lends among them.
+/// This test needs no file system, so it runs under Miri as well.
+#[test]
+fn extensions_through_pointers() {
+    use uapi16_read_t::*;
+    let manifest = concat!(
+        "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"xRoot\":[ 1.0 ]}\n",
+        "\x1e{\"contents\":[{\"file\":\"blobs/1\",\"xContents\":{\"b\":null}}],\"name\":\"a\",",
+        "\"xFile\":\"\\u00e9\",\"xNumber\":-0.5E-3}\n",
+        "\x1e{\"mechanism\":\"pkcs7\",\"mediaType\":\"application/vnd.uapi.16.signature\",\"xSig\":true}\n",
+        "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
+    );
+    let field = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    // SAFETY: every object is made once, used as the functions say, and
+    // freed once. The manifest stays as it is until the reader is freed,
+    // and a string that was handed out is read only while its object has
+    // it.
+    unsafe {
+        let mut o: *mut uapi16_file_object = ptr::null_mut();
+        assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut o, ptr::null_mut()), 0);
+        FILE_EXTENSIONS.check(o);
+        assert!(uapi16_file_object_free(o).is_null());
+        assert_eq!(uapi16_file_object_new(c"".as_ptr(), &mut o, ptr::null_mut()), 0);
+        FILE_EXTENSIONS.check(o);
+        assert!(uapi16_file_object_free(o).is_null());
+        let mut c: *mut uapi16_contents_object = ptr::null_mut();
+        assert_eq!(uapi16_contents_object_new(&mut c), 0);
+        CONTENTS_EXTENSIONS.check(c);
+        assert!(uapi16_contents_object_free(c).is_null());
+        let mut s: *mut uapi16_signature_object = ptr::null_mut();
+        assert_eq!(uapi16_signature_object_new(c"pkcs7".as_ptr(), &mut s), 0);
+        SIGNATURE_EXTENSIONS.check(s);
+        assert!(uapi16_signature_object_free(s).is_null());
+
+        let mut reader = ptr::null_mut();
+        let (data, size) = (manifest.as_ptr().cast(), manifest.len());
+        assert_eq!(
+            uapi16_reader_open_memory(data, size, None, ptr::null_mut(), &mut reader, ptr::null_mut()),
+            0
+        );
+        let (mut object, mut signature) = (ptr::null_mut(), ptr::null_mut());
+        assert_eq!(
+            uapi16_reader_next(reader, &mut object, ptr::null_mut()),
+            UAPI16_READ_ROOT as c_int
+        );
+        let root = got(uapi16_reader_root, reader).unwrap();
+        assert_eq!(FILE_EXTENSIONS.fields(root), [field("xRoot", "[1.0]")]);
+        assert_eq!(
+            uapi16_reader_next(reader, &mut object, ptr::null_mut()),
+            UAPI16_READ_FILE as c_int
+        );
+        let fields = [field("xFile", r#""\u00e9""#), field("xNumber", "-0.5E-3")];
+        assert_eq!(FILE_EXTENSIONS.fields(object), fields);
+        let mut lent = ptr::null();
+        assert_eq!(uapi16_file_object_contents_object(object, 0, &mut lent), 0);
+        assert_eq!(CONTENTS_EXTENSIONS.fields(lent), [field("xContents", r#"{"b":null}"#)]);
+        assert_eq!(
+            uapi16_reader_next(reader, &mut object, ptr::null_mut()),
+            UAPI16_READ_SIGNATURES_BEGIN as c_int
+        );
+        assert_eq!(
+            uapi16_reader_next_signature(reader, &mut signature, ptr::null_mut()),
+            UAPI16_READ_SIGNATURE as c_int
+        );
+        assert_eq!(SIGNATURE_EXTENSIONS.fields(signature), [field("xSig", "true")]);
+        assert_eq!(
+            uapi16_reader_next_signature(reader, &mut signature, ptr::null_mut()),
+            UAPI16_READ_END as c_int
+        );
+        assert!(uapi16_signature_object_free(signature).is_null());
+        assert!(uapi16_file_object_free(object).is_null());
+        assert!(uapi16_reader_free(reader).is_null());
+    }
 }
 
 /// The features an object states are those of its file object and of
@@ -2153,6 +2754,17 @@ fn another_process() {
     child(contents.set_http_headers(Vec::new()).unwrap_err());
     child(contents.contents().unwrap_err());
     child(contents.http_headers().unwrap_err());
+    let (name, value) = (ExtensionName::new("xA").unwrap(), ExtensionValue::parse("1").unwrap());
+    child(contents.set_extensions(BTreeMap::new()).unwrap_err());
+    child(contents.add_extension(name.clone(), value.clone()).unwrap_err());
+    child(contents.extensions().unwrap_err());
+    child(contents.extension_value("xA").unwrap_err());
+    assert_eq!(contents.extension(0).unwrap_err().errno, libc::EINVAL);
+    child(file.set_extensions(BTreeMap::new()).unwrap_err());
+    child(file.add_extension(name, value).unwrap_err());
+    child(file.extensions().unwrap_err());
+    child(file.extension_value("xA").unwrap_err());
+    assert_eq!(file.extension(0).unwrap_err().errno, libc::EINVAL);
     // What a call is given is checked first, and copied before the call
     // gets to the object.
     // SAFETY: `contents` is an object that nothing else uses, and the file
@@ -2165,6 +2777,29 @@ fn another_process() {
     let refused = unsafe { uapi16_contents_object_set_http_headers(&mut contents, twice.as_ptr(), twice.len()) };
     assert_eq!(refused, -libc::EINVAL);
     assert_eq!(contents.http_header(0).unwrap_err().errno, libc::EINVAL);
+    // So are an extension field, a list of them and a name to look for.
+    let twice = [extension(c"xA", c"1"), extension(c"xA", c"2")];
+    // SAFETY: as above, the list is valid for the read of its fields, whose
+    // names and values are strings, and the place is a local.
+    let refused = unsafe {
+        let mut value = ptr::null();
+        (
+            uapi16_contents_object_add_extension(&mut contents, c"xa".as_ptr(), c"1".as_ptr(), ptr::null_mut()),
+            uapi16_contents_object_add_extension(&mut contents, c"xA".as_ptr(), c"null".as_ptr(), ptr::null_mut()),
+            uapi16_contents_object_set_extensions(&mut contents, twice.as_ptr(), twice.len(), ptr::null_mut()),
+            uapi16_contents_object_extension_value(&contents, c"\xff".as_ptr(), &mut value),
+            uapi16_contents_object_extension_value(&contents, c"xA".as_ptr(), &mut value),
+            uapi16_file_object_add_extension(&mut file, c"xa".as_ptr(), c"1".as_ptr(), ptr::null_mut()),
+            uapi16_file_object_set_extensions(&mut file, twice.as_ptr(), twice.len(), ptr::null_mut()),
+            uapi16_file_object_extension_value(&file, c"\xff".as_ptr(), &mut value),
+            uapi16_file_object_extension_value(&file, c"xA".as_ptr(), &mut value),
+        )
+    };
+    let (misuse, other) = (-libc::EINVAL, -libc::ECHILD);
+    assert_eq!(
+        refused,
+        (misuse, misuse, misuse, misuse, other, misuse, misuse, misuse, other)
+    );
     assert_eq!(file.contents_object(0).unwrap_err().errno, libc::EINVAL);
     child(sha256.update(b"x").unwrap_err());
     child(sha256.finish().unwrap_err());
@@ -2199,6 +2834,20 @@ fn another_process() {
         let mut signature = uapi16_signature_object::new("openpgp".into());
         signature.process = elsewhere;
         child(of_records.write_signature(&signature).unwrap_err());
+        // A signature object of another process takes no extension field
+        // either, and a field that is not valid fails for that first.
+        // SAFETY: the signature object is this one, which nothing else
+        // uses, and the strings are literals.
+        let added = unsafe {
+            let mut count = 77;
+            (
+                uapi16_signature_object_add_extension(&mut signature, c"xA".as_ptr(), c"1".as_ptr(), ptr::null_mut()),
+                uapi16_signature_object_add_extension(&mut signature, c"xa".as_ptr(), c"1".as_ptr(), ptr::null_mut()),
+                uapi16_signature_object_extensions(&signature, &mut count),
+                count,
+            )
+        };
+        assert_eq!(added, (-libc::ECHILD, -libc::EINVAL, -libc::ECHILD, 77));
         of_records.write_file(&object(c"x")).unwrap();
         to_descriptor.add_object(&object(c"x")).unwrap();
     }
@@ -4591,7 +5240,8 @@ fn features_through_pointers() {
 
 /// Two threads read one file object that nothing changes, and the contents
 /// object it lends, at once, as the rules of the caller allow: both get the
-/// same one, and the same strings of it, whichever asks first. Miri runs
+/// same one, and the same strings of it, those of the extension fields
+/// among them, whichever asks first. Miri runs
 /// this as well, which holds the first asks that race to that.
 #[test]
 fn threads_read_lent_contents_objects() {
@@ -4607,8 +5257,14 @@ fn threads_read_lent_contents_objects() {
         );
         let added = uapi16_contents_object_add_http_header(contents, c"Accept".as_ptr(), c"*/*".as_ptr());
         assert_eq!(added, 0);
+        let added = uapi16_contents_object_add_extension(contents, c"xC".as_ptr(), c"[1]".as_ptr(), ptr::null_mut());
+        assert_eq!(added, 0);
         assert_eq!(uapi16_file_object_new(c"f".as_ptr(), &mut file, ptr::null_mut()), 0);
         assert_eq!(uapi16_file_object_add_contents_object(file, &mut contents), 0);
+        assert_eq!(
+            uapi16_file_object_add_extension(file, c"xF".as_ptr(), c"2".as_ptr(), ptr::null_mut()),
+            0
+        );
     }
     // SAFETY: the file object stays until it is freed below, and nothing
     // changes it before that.
@@ -4620,6 +5276,11 @@ fn threads_read_lent_contents_objects() {
             name: ptr::null(),
             value: ptr::null(),
         };
+        let mut field = uapi16_extension_t {
+            name: ptr::null(),
+            value: ptr::null(),
+        };
+        let (mut value, mut own_value): (*const c_char, *const c_char) = (ptr::null(), ptr::null());
         // SAFETY: nothing changes the file object while the threads read
         // it, and the places are locals. The contents object is one the
         // file object lends, which lives as long as nothing changes the
@@ -4628,10 +5289,29 @@ fn threads_read_lent_contents_objects() {
             assert_eq!(uapi16_file_object_contents_object(object, 0, &mut lent), 0);
             assert_eq!(uapi16_contents_object_url(lent, &mut url), 0);
             assert_eq!(uapi16_contents_object_http_header(lent, 0, &mut header), 0);
+            assert_eq!(
+                uapi16_contents_object_extension_value(lent, c"xC".as_ptr(), &mut value),
+                0
+            );
+            assert_eq!(uapi16_contents_object_extension(lent, 0, &mut field), 0);
+            assert_eq!(
+                uapi16_file_object_extension_value(object, c"xF".as_ptr(), &mut own_value),
+                0
+            );
             assert_eq!(CStr::from_ptr(url), c"https://example.com/f");
             assert_eq!(CStr::from_ptr(header.value), c"*/*");
+            assert_eq!((CStr::from_ptr(field.name), CStr::from_ptr(value)), (c"xC", c"[1]"));
+            assert_eq!((field.value, CStr::from_ptr(own_value)), (value, c"2"));
         }
-        [lent.addr(), url.addr(), header.name.addr(), header.value.addr()]
+        [
+            lent.addr(),
+            url.addr(),
+            header.name.addr(),
+            header.value.addr(),
+            field.name.addr(),
+            value.addr(),
+            own_value.addr(),
+        ]
     };
     let read: Vec<_> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..2).map(|_| scope.spawn(read)).collect();
@@ -6043,9 +6723,10 @@ unsafe fn first_source(object: *const uapi16_file_object) -> uapi16_source_t {
 /// them before it frees them: the name, the owners, the label, an
 /// extended attribute and the target of a file object, the strings of
 /// its sources, the file, the URL, the encoding, a header field and the
-/// literal of a contents object, and the mechanism, the key and the
-/// signature of a signature object. Miri holds the calls to that, as no
-/// reference to what they are given may last into the change.
+/// literal of a contents object, the mechanism, the key and the signature
+/// of a signature object, and the names and the values of the extension
+/// fields of all three. Miri holds the calls to that, as no reference to
+/// what they are given may last into the change.
 #[test]
 fn own_strings() {
     let (mut data, mut size): (*const c_void, usize) = (ptr::null(), 0);
@@ -6132,6 +6813,7 @@ fn own_strings() {
         );
         assert_eq!(uapi16_file_object_symlink_target(o, &mut data, &mut size), 0);
         assert_eq!(slice::from_raw_parts(data.cast::<u8>(), size), b"arget");
+        FILE_EXTENSIONS.own_strings(o);
         assert!(uapi16_file_object_free(o).is_null());
 
         // The strings of the sources, which go when the contents objects
@@ -6255,6 +6937,7 @@ fn own_strings() {
         );
         assert_eq!(uapi16_contents_object_literal(c, &mut data, &mut size), 0);
         assert_eq!(slice::from_raw_parts(data.cast::<u8>(), size), b"iteral");
+        CONTENTS_EXTENSIONS.own_strings(c);
         assert!(uapi16_contents_object_free(c).is_null());
 
         let mut s: *mut uapi16_signature_object = ptr::null_mut();
@@ -6281,16 +6964,18 @@ fn own_strings() {
         );
         assert_eq!(uapi16_signature_object_data(s, &mut data, &mut size), 0);
         assert_eq!(slice::from_raw_parts(data.cast::<u8>(), size), b"ata");
+        SIGNATURE_EXTENSIONS.own_strings(s);
         assert!(uapi16_signature_object_free(s).is_null());
     }
 }
 
 /// An add keeps the strings of a list that were handed out where they
 /// are, and the getters hand out those of what it added with them: the
-/// name of a new extended attribute goes where it is in the order of
-/// the names, a header field that an add gives a value has new strings,
-/// and the first contents object takes the place of the source of the
-/// object's own name. Miri holds the strings that stay to that.
+/// name of a new extended attribute or extension field goes where it is
+/// in the order of the names, a header field that an add gives a value
+/// has new strings, an extension field a new value, and the first
+/// contents object takes the place of the source of the object's own
+/// name. Miri holds the strings that stay to that.
 #[test]
 fn lists_after_adds() {
     let mut xattr = uapi16_xattr_t {
@@ -6330,6 +7015,46 @@ fn lists_after_adds() {
         }
         assert_eq!(uapi16_file_object_user_xattr(o, 2, &mut xattr), 0);
         assert_eq!(slice::from_raw_parts(xattr.value.cast::<u8>(), xattr.size), b"4");
+
+        // The extension fields in the order of their names, each with its
+        // value and the strings handed out for it. A field that an add
+        // gives a value keeps its name.
+        let mut fields: BTreeMap<&CStr, (&CStr, *const c_char, *const c_char)> = BTreeMap::new();
+        let mut field = uapi16_extension_t {
+            name: ptr::null(),
+            value: ptr::null(),
+        };
+        for (name, value) in [
+            (c"xM", c"1"),
+            (c"xC", c"2"),
+            (c"xX", c"3"),
+            (c"xM", c"4"),
+            (c"xA", c"5"),
+        ] {
+            assert_eq!(
+                uapi16_file_object_add_extension(o, name.as_ptr(), value.as_ptr(), ptr::null_mut()),
+                0
+            );
+            let added = fields.entry(name).or_insert((value, ptr::null(), ptr::null()));
+            (added.0, added.2) = (value, ptr::null());
+            for (index, (&name, (value, handed_out_name, handed_out_value))) in fields.iter_mut().enumerate() {
+                assert_eq!(uapi16_file_object_extension(o, index, &mut field), 0);
+                assert_eq!(
+                    (CStr::from_ptr(field.name), CStr::from_ptr(field.value)),
+                    (name, *value)
+                );
+                if !handed_out_name.is_null() {
+                    assert_eq!((field.name, CStr::from_ptr(*handed_out_name)), (*handed_out_name, name));
+                }
+                if !handed_out_value.is_null() {
+                    assert_eq!(
+                        (field.value, CStr::from_ptr(*handed_out_value)),
+                        (*handed_out_value, *value)
+                    );
+                }
+                (*handed_out_name, *handed_out_value) = (field.name, field.value);
+            }
+        }
         assert!(uapi16_file_object_free(o).is_null());
 
         let mut c: *mut uapi16_contents_object = ptr::null_mut();

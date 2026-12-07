@@ -125,6 +125,38 @@ impl uapi16_error {
         }
     }
 
+    /// The error of a setter with a string that is no name of an extension
+    /// field, for the problem `name_problem`, where it has one, which says
+    /// `message`.
+    pub(super) fn bad_extension_name(name_problem: Option<NameProblem>, message: String) -> uapi16_error {
+        uapi16_error {
+            name_problem: name_problem.and_then(uapi16_name_problem_t::of),
+            message: Cow::Owned(CString::new(message).unwrap_or_default()),
+            ..uapi16_error::misuse()
+        }
+    }
+
+    /// The error of a setter with a string that is no value of an extension
+    /// field, for the rule of a manifest `problem` that it breaks, where it
+    /// breaks one, which says `message`.
+    pub(super) fn bad_extension_value(problem: Option<ManifestProblem>, message: String) -> uapi16_error {
+        uapi16_error {
+            problem,
+            message: Cow::Owned(CString::new(message).unwrap_or_default()),
+            ..uapi16_error::misuse()
+        }
+    }
+
+    /// The error about the extension field `field` of a list, its name or
+    /// its number: what the error says, with the field in front.
+    pub(super) fn in_extension_field(self, field: impl std::fmt::Display) -> uapi16_error {
+        let message = format!("extension field {}: {}", field, self.message.to_string_lossy());
+        uapi16_error {
+            message: Cow::Owned(CString::new(message).unwrap_or_default()),
+            ..self
+        }
+    }
+
     /// The kind and the errno C has for the error `error` of the builder:
     /// the kind of the same name. The match has every kind, so one that is
     /// added does not build until it is here.
@@ -294,7 +326,10 @@ unsafe extern "C" fn uapi16_error_raw_name(error: *const uapi16_error, ret_size:
 /// UAPI16_MANIFEST_PROBLEM_INVALID_NAME the name of the record, and with
 /// UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS about the field "file" the file
 /// that a contents object names, and for a name or the path of a file that
-/// a call is given and that is none, that one. 0 for any other error.
+/// a call is given and that is none, that one. UAPI16_NAME_PROBLEM_NOT_UTF8
+/// or UAPI16_NAME_PROBLEM_NONCHARACTER for the name of an extension field
+/// that a setter is given and that is not UTF-8 or holds a noncharacter. 0
+/// for any other error.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_error_name_problem(error: *const uapi16_error) -> NameProblemNumber {
     // SAFETY: by the rules of the caller `error` is NULL or an error that was
@@ -305,8 +340,11 @@ pub(super) unsafe extern "C" fn uapi16_error_name_problem(error: *const uapi16_e
 }
 
 /// For UAPI16_ERROR_MANIFEST and UAPI16_ERROR_TOO_LARGE, the rule of the
-/// specification that a manifest or a file object breaks, which
-/// uapi16_manifest_problem_name() names. 0 for any other error and for NULL.
+/// specification that a manifest or a file object breaks, and for
+/// UAPI16_ERROR_INVALID_ARGUMENT the rule that the value of an extension
+/// field breaks, which a setter refused, see
+/// uapi16_file_object_add_extension(). uapi16_manifest_problem_name() names
+/// it. 0 for any other error and for NULL.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_error_manifest_problem(error: *const uapi16_error) -> ManifestProblemNumber {
     // SAFETY: by the rules of the caller `error` is NULL or an error that was

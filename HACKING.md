@@ -60,7 +60,9 @@ capi::tests::fed_readers, capi::tests::errors_of_fed_readers,
 capi::tests::validity_through_pointers,
 capi::tests::lent_contents_objects,
 capi::tests::threads_read_lent_contents_objects,
-capi::tests::lists_after_adds and
+capi::tests::lists_after_adds,
+capi::tests::extensions_through_pointers,
+capi::tests::extension_errors_through_pointers and
 capi::tests::checks_what_a_caller_passes.
 A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
@@ -94,6 +96,9 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   which it adds. The other add calls replace what has the same name, and
   stay idempotent: uapi16_contents_object_add_http_header(),
   uapi16_file_object_add_user_xattr(),
+  uapi16_file_object_add_extension(),
+  uapi16_contents_object_add_extension(),
+  uapi16_signature_object_add_extension(),
   uapi16_manifest_options_add_feature(),
   uapi16_file_object_add_feature() and
   uapi16_manifest_writer_add_object(). uapi16_manifest_writer_add_tree()
@@ -131,12 +136,13 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   gpt_named_flags() store 0 in both `stated` and `set`,
   valid_since_usec() stores 0 and validity() UAPI16_VALIDITY_GOOD,
   uapi16_contents_object_offset() stores 0, and the counts
-  uapi16_file_object_contents() and
-  uapi16_contents_object_http_headers() store 0. A string of an error is
-  another exception: its getter can't fail and returns it, or NULL where
-  the error has none, as uapi16_error_path() and uapi16_error_message()
-  do. The features are another one: they are asked for one at a time,
-  and uapi16_file_object_has_feature(),
+  uapi16_file_object_contents(), uapi16_contents_object_http_headers(),
+  uapi16_file_object_extensions(), uapi16_contents_object_extensions()
+  and uapi16_signature_object_extensions() store 0. A string of an error
+  is another exception: its getter can't fail and returns it, or NULL
+  where the error has none, as uapi16_error_path() and
+  uapi16_error_message() do. The features are another one: they are
+  asked for one at a time, and uapi16_file_object_has_feature(),
   uapi16_file_object_has_stated_feature() and
   uapi16_manifest_report_feature_dropped() can't fail and return a bool,
   false for a feature this library doesn't have, for UAPI16_FEATURE_NONE
