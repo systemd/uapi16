@@ -6,7 +6,8 @@
 //! adds signatures to one. Each command describes itself with `--help`.
 //!
 //! Unsafe code is denied, but in the module libcrypto, which calls
-//! libcrypto of OpenSSL.
+//! libcrypto of OpenSSL, and in the module signals, which catches signals
+//! while a passphrase is asked for.
 //!
 //! [UAPI.16 file manifests]: https://uapi-group.org/specifications/specs/file_manifest/
 
@@ -20,6 +21,7 @@ mod keys;
 mod libcrypto;
 mod pkcs7;
 mod sign;
+mod signals;
 mod signers;
 mod stdout;
 mod verify;

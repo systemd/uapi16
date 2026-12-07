@@ -3,11 +3,11 @@
 //!
 //! fsmanifest doesn't link it. It loads it with dlopen() the first time a
 //! command needs it, so fsmanifest runs without it, and only signing and
-//! verifying with pkcs7 fails there. This is the one module of fsmanifest
-//! with unsafe code. The functions of libcrypto it calls are declared
-//! below as the headers of OpenSSL 3 declare them, and the types below
-//! call them and free what they return. No pointer of libcrypto leaves
-//! the module.
+//! verifying with pkcs7 fails there. This is one of the two modules of
+//! fsmanifest with unsafe code, signals is the other. The functions of
+//! libcrypto it calls are declared below as the headers of OpenSSL 3
+//! declare them, and the types below call them and free what they return.
+//! No pointer of libcrypto leaves the module.
 
 #![allow(unsafe_code)]
 
@@ -15,6 +15,7 @@ use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CStr};
 use std::io;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
+use std::ops::Deref;
 use std::ptr::{self, NonNull};
 use std::sync::OnceLock;
 
@@ -50,7 +51,7 @@ mod sys {
         X509
     );
 
-    /// What OpenSSL calls for the passphrase of a key, a pem_password_cb.
+    /// What OpenSSL calls for a passphrase, a pem_password_cb.
     pub(super) type PasswordCallback = Option<unsafe extern "C" fn(*mut c_char, c_int, c_int, *mut c_void) -> c_int>;
 }
 
@@ -401,16 +402,17 @@ impl Certificate {
     /// The certificates in PEM of `pem`, in their order. PEM blocks of
     /// anything else are passed over, such as one of a private key or a
     /// TRUSTED CERTIFICATE. Fails for a certificate in a PEM block that is
-    /// broken or that ends too early.
+    /// broken, encrypted, or that ends too early.
     pub(crate) fn read_all(lib: &'static Libcrypto, pem: &[u8]) -> Result<Vec<Certificate>, String> {
         let bio = Bio::of(lib, pem)?;
         lib.clear_errors();
         let mut certificates = Vec::new();
         loop {
             // SAFETY: bio reads pem. NULL in place of a certificate asks
-            // for a new one, and certificates have no passphrase to ask
-            // for.
-            let ptr = unsafe { (lib.0.PEM_read_bio_X509)(bio.ptr.as_ptr(), ptr::null_mut(), None, ptr::null_mut()) };
+            // for a new one. no_passphrase() takes none of its arguments.
+            let ptr = unsafe {
+                (lib.0.PEM_read_bio_X509)(bio.ptr.as_ptr(), ptr::null_mut(), Some(no_passphrase), ptr::null_mut())
+            };
             match NonNull::new(ptr) {
                 Some(ptr) => certificates.push(Certificate { lib, ptr }),
                 None => break,
@@ -500,25 +502,49 @@ pub(crate) enum KeyType {
     Other,
 }
 
+/// Bytes that are overwritten with zeroes when they go away, such as a
+/// passphrase. Their buffer has room for as many as they are made for, and
+/// they never move to a larger one, which would leave them behind in the
+/// one before.
+pub(crate) struct WipedBytes(Vec<u8>);
+
+impl WipedBytes {
+    /// No bytes yet, with room for `capacity` of them.
+    pub(crate) fn with_capacity(capacity: usize) -> WipedBytes {
+        WipedBytes(Vec::with_capacity(capacity))
+    }
+
+    /// Appends `byte`, for which there is room.
+    pub(crate) fn push(&mut self, byte: u8) {
+        debug_assert!(self.0.len() < self.0.capacity());
+        self.0.push(byte);
+    }
+}
+
+impl Deref for WipedBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for WipedBytes {
+    fn drop(&mut self) {
+        for byte in self.0.iter_mut() {
+            // SAFETY: byte is one of ours. The write is volatile, so it
+            // isn't left out as one of memory that is freed right away.
+            unsafe { ptr::write_volatile(byte, 0) };
+        }
+    }
+}
+
 /// What gets the passphrase of an encrypted key for [`password_callback()`],
 /// once: OpenSSL can try to read a key twice, and asks for it the first
 /// time only. The passphrase is wiped when this is dropped.
 struct Passphrase<'a> {
-    ask: &'a mut dyn FnMut() -> Result<Vec<u8>, String>,
-    answer: Option<Result<Vec<u8>, String>>,
-}
-
-impl Drop for Passphrase<'_> {
-    fn drop(&mut self) {
-        if let Some(Ok(passphrase)) = &mut self.answer {
-            for byte in passphrase.iter_mut() {
-                // SAFETY: byte is a byte of the passphrase, which is ours.
-                // The write is volatile, so it isn't left out as one of
-                // memory that is freed right away.
-                unsafe { ptr::write_volatile(byte, 0) };
-            }
-        }
-    }
+    ask: &'a mut dyn FnMut() -> Result<WipedBytes, String>,
+    answer: Option<Result<WipedBytes, String>>,
 }
 
 /// The callback of OpenSSL for a passphrase, a pem_password_cb: writes the
@@ -554,6 +580,14 @@ unsafe extern "C" fn password_callback(
     }
 }
 
+/// The callback of OpenSSL for a passphrase where there is none: that of
+/// a certificate. Without it OpenSSL asks for one itself where a PEM block
+/// is encrypted, and reads it from standard input where there is no
+/// terminal. Its -1 makes such a block one that is broken.
+extern "C" fn no_passphrase(_buf: *mut c_char, _size: c_int, _rwflag: c_int, _userdata: *mut c_void) -> c_int {
+    -1
+}
+
 /// A private key.
 pub(crate) struct PrivateKey {
     lib: &'static Libcrypto,
@@ -562,12 +596,12 @@ pub(crate) struct PrivateKey {
 
 impl PrivateKey {
     /// The first private key in PEM of `pem`. Where it is encrypted, `ask`
-    /// gets its passphrase. OpenSSL never asks for it itself, as it reads
-    /// it from standard input where there is no terminal.
+    /// gets its passphrase, and not OpenSSL, which would read it from
+    /// standard input where there is no terminal.
     pub(crate) fn read(
         lib: &'static Libcrypto,
         pem: &[u8],
-        mut ask: impl FnMut() -> Result<Vec<u8>, String>,
+        mut ask: impl FnMut() -> Result<WipedBytes, String>,
     ) -> Result<PrivateKey, String> {
         let bio = Bio::of(lib, pem)?;
         lib.clear_errors();
