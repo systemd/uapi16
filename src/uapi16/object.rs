@@ -2577,6 +2577,12 @@ impl FileObject {
         &mut self.contents.objects
     }
 
+    /// The contents object with the number `index`, if there is one, to
+    /// give it what nothing follows from, such as its extension fields.
+    pub(crate) fn contents_object_mut(&mut self, index: usize) -> Option<&mut ContentsObject> {
+        self.contents.objects.get_mut(index)
+    }
+
     /// What the last fill-in from the contents objects found of them, see
     /// [`FileObject::fill_in_from_contents`].
     pub(crate) fn contents_checked(&self) -> ContentsChecked {
@@ -2774,6 +2780,12 @@ impl FileObject {
     /// the value it had, like [`BTreeMap::insert`].
     pub fn add_extension(&mut self, name: ExtensionName, value: ExtensionValue) -> Option<ExtensionValue> {
         self.extensions.add(name, value)
+    }
+
+    /// The extension fields, taken out of the object, as a reader moves
+    /// them to the root file object.
+    pub(crate) fn take_extensions(&mut self) -> Extensions {
+        std::mem::take(&mut self.extensions)
     }
 
     /// `validSinceUSec`, `validUntilUSec` and `validity`: when the file may

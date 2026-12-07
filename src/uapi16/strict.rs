@@ -110,6 +110,12 @@ const DUPLICATE_KEY: &str = "duplicate key";
 /// What a text with more arrays and objects inside each other than are
 /// read is told, as serde_json tells it.
 pub(crate) const RECURSION_LIMIT: &str = "recursion limit exceeded";
+/// What a number beyond the range of a double is told, as serde_json tells
+/// it.
+pub(crate) const NUMBER_OUT_OF_RANGE: &str = "number out of range";
+
+/// How many arrays and objects serde_json reads inside each other.
+pub(crate) const MAX_NESTING: usize = 127;
 
 /// The noncharacters that are not at the end of a plane.
 const NONCHARACTER_BLOCK: std::ops::RangeInclusive<u32> = 0xFDD0..=0xFDEF;
@@ -252,9 +258,21 @@ struct Broken {
 pub(crate) struct Strict<'de> {
     keys: Keys<'de>,
     broken: Option<Broken>,
+    /// What is wrong with a value of the text that was read on its own,
+    /// which ended the read, see [`Strict::fail`].
+    failed: Option<ParseError>,
 }
 
 impl Strict<'_> {
+    /// Notes `error`, what is wrong with a value of the text that was read
+    /// on its own, and returns the error that ends the read. It is what
+    /// [`Strict::error`] says then.
+    pub(crate) fn fail<E: de::Error>(&mut self, error: ParseError) -> E {
+        let e = E::custom(&error.message);
+        self.failed = Some(error);
+        e
+    }
+
     /// Checks the string or the key `string` against the [`StringRules`] of
     /// a manifest.
     pub(crate) fn check_string<E: de::Error>(&mut self, string: &str) -> Result<(), E> {
@@ -298,6 +316,9 @@ impl Strict<'_> {
     /// last quote serde_json read. What serde_json says about an error ends
     /// with where it is, which the message leaves out.
     pub(crate) fn error(&self, text: &str, error: &serde_json::Error) -> ParseError {
+        if let Some(failed) = &self.failed {
+            return failed.clone();
+        }
         let line: usize = text
             .split_inclusive('\n')
             .take(error.line().saturating_sub(1))

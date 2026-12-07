@@ -101,6 +101,15 @@ jobs:
       - name: Test with the C API
         run: cargo test --locked --features capi
 
+      - name: Test the depth and the range with arbitrary_precision
+        run: |
+          cargo test --locked -p uapi16 --lib --features serde_json/arbitrary_precision -- --exact \
+            extension::tests::depth_in_the_bytes extension::tests::range_in_the_bytes \
+            extension::tests::refused_values \
+            record_decoder::tests::numbers_add_no_depth_to_contents_objects \
+            record_decoder::tests::numbers_add_no_depth_to_the_trailer \
+            record_decoder::tests::range_of_extension_fields
+
   musl:
     name: Build and test (x86_64-unknown-linux-musl, rustc ${{ matrix.rust }})
     runs-on: ubuntu-26.04

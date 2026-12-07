@@ -26,7 +26,7 @@ use crate::{NameProblem, STRING_RULES};
 /// record, its `contents` and the contents object. So a value of 124 fits
 /// on every object, and a value that a setter takes can be written on any
 /// of them.
-pub(crate) const MAX_DEPTH: usize = 124;
+pub(crate) const MAX_DEPTH: usize = strict::MAX_NESTING - 3;
 
 /// The name of an extension field, such as `xAmutableQuarry`: `x`, then an
 /// ASCII capital letter, then anything a key of a manifest can hold, which
@@ -72,6 +72,12 @@ impl ExtensionName {
     /// The name.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The key `key` of an object of a record as the name of an extension
+    /// field, if it has the form of one.
+    pub(crate) fn of_key(key: &str) -> Option<ExtensionName> {
+        ExtensionName::has_form(key).then(|| ExtensionName(key.into()))
     }
 
     /// Whether `name` has the form of the name of an extension field.
@@ -169,7 +175,8 @@ impl ExtensionValue {
     /// them, which only a string keeps.
     pub fn parse(text: &str) -> Result<ExtensionValue, ExtensionValueError> {
         // serde_json reads the text up to what is wrong with it, and the
-        // bytes show how deep the text is. What comes first is what the text
+        // bytes show how deep the text is and where a number is beyond the
+        // range of a double, see scan(). What comes first is what the text
         // is refused for.
         let compact = match (strict::read_json(text), compact(text)) {
             (Err(e), Err(fault)) if fault.offset < e.offset => Err(fault),
@@ -178,6 +185,15 @@ impl ExtensionValue {
         };
         let compact = compact.map_err(|e| ExtensionValueError(Some(e)))?;
         ExtensionValue::of_compact(compact).ok_or(ExtensionValueError(None))
+    }
+
+    /// The value of the JSON text `text`, which a reader takes, see
+    /// [`strict::read_json`]: the text without the whitespace between its
+    /// tokens, and its key. None for null. A text with more than
+    /// [`MAX_DEPTH`] arrays and objects inside each other fails at the one
+    /// that is one too many.
+    pub(crate) fn from_checked(text: &str) -> Result<Option<ExtensionValue>, ParseError> {
+        compact(text).map(ExtensionValue::of_compact)
     }
 
     /// The value of the JSON text `compact`, which a reader takes and which
@@ -378,16 +394,40 @@ impl Extensions {
 }
 
 /// The JSON text `text` without the whitespace between its tokens.
-/// Whitespace inside a string stays. Fails for a text with more than
-/// [`MAX_DEPTH`] arrays and objects inside each other, at the one that is
-/// one too many, as serde_json says of a record that has more than it
-/// reads.
+/// Whitespace inside a string stays. Fails for what [`scan`] finds wrong
+/// with the text, with room for [`MAX_DEPTH`] arrays and objects inside
+/// each other.
 fn compact(text: &str) -> Result<String, ParseError> {
     let mut compact = String::with_capacity(text.len());
     // Where the bytes start that go into the compact text as they are.
     let mut kept = 0;
-    let (mut depth, mut in_string, mut escaped) = (0_usize, false, false);
-    for (at, &byte) in text.as_bytes().iter().enumerate() {
+    scan(text, MAX_DEPTH, |at| {
+        // Whitespace is ASCII, so the text is cut at characters.
+        compact.push_str(&text[kept..at]);
+        kept = at + 1;
+    })?;
+    compact.push_str(&text[kept..]);
+    Ok(compact)
+}
+
+/// What [`scan`] finds wrong with the JSON text `text`, with room for
+/// `limit` arrays and objects inside each other, or None.
+pub(crate) fn fault(text: &str, limit: usize) -> Option<ParseError> {
+    scan(text, limit, |_| {}).err()
+}
+
+/// Goes through the bytes of the JSON text `text`, and hands `whitespace`
+/// where each byte of whitespace outside its strings is. Fails at the first
+/// of two faults, as serde_json says them of a record: more than `limit`
+/// arrays and objects inside each other, at the one that is one too many,
+/// and a number beyond the range of a double, see [`number`]. Both are
+/// found in the bytes, whatever serde_json hands a visitor for a number:
+/// with arbitrary_precision that is an object, and serde_json checks no
+/// range.
+fn scan(text: &str, limit: usize, mut whitespace: impl FnMut(usize)) -> Result<(), ParseError> {
+    let bytes = text.as_bytes();
+    let (mut at, mut depth, mut in_string, mut escaped) = (0, 0_usize, false, false);
+    while let Some(&byte) = bytes.get(at) {
         if in_string {
             match byte {
                 _ if escaped => escaped = false,
@@ -395,28 +435,77 @@ fn compact(text: &str) -> Result<String, ParseError> {
                 b'"' => in_string = false,
                 _ => {}
             }
-            continue;
-        }
-        match byte {
-            b'"' => in_string = true,
-            b'[' | b'{' => {
-                depth += 1;
-                if depth > MAX_DEPTH {
-                    return Err(syntax_error(at, strict::RECURSION_LIMIT));
+        } else {
+            match byte {
+                b'"' => in_string = true,
+                b'[' | b'{' => {
+                    depth += 1;
+                    if depth > limit {
+                        return Err(syntax_error(at, strict::RECURSION_LIMIT));
+                    }
                 }
+                // Text that is no JSON can close more than it opens.
+                b']' | b'}' => depth = depth.saturating_sub(1),
+                b'-' | b'0'..=b'9' => {
+                    at = number(text, at)?;
+                    continue;
+                }
+                byte if is_whitespace(byte) => whitespace(at),
+                _ => {}
             }
-            // Text that is no JSON can close more than it opens.
-            b']' | b'}' => depth = depth.saturating_sub(1),
-            // Whitespace is ASCII, so the text is cut at characters.
-            byte if is_whitespace(byte) => {
-                compact.push_str(&text[kept..at]);
-                kept = at + 1;
-            }
-            _ => {}
         }
+        at += 1;
     }
-    compact.push_str(&text[kept..]);
-    Ok(compact)
+    Ok(())
+}
+
+/// Reads the number of the JSON text `text` that starts at the byte
+/// `start`, and returns where it ends. Fails where Rust reads a number
+/// beyond the range of a double, at the byte where serde_json gives up on
+/// it: its last byte, or for a number that is not 0 the digit that takes a
+/// positive exponent beyond what an i32 holds, which serde_json counts it
+/// in. What is no number, such as `01` or `1.`, is serde_json's to refuse,
+/// and ends where it stops being one.
+fn number(text: &str, start: usize) -> Result<usize, ParseError> {
+    let bytes = text.as_bytes();
+    let digits = |from: usize| from + bytes[from..].iter().take_while(|byte| byte.is_ascii_digit()).count();
+    let first = start + usize::from(bytes[start] == b'-');
+    let mut at = match bytes.get(first) {
+        // One leading 0 at most.
+        Some(b'0') => first + 1,
+        Some(b'1'..=b'9') => digits(first + 1),
+        _ => return Ok(first),
+    };
+    if bytes.get(at) == Some(&b'.') {
+        let fraction = digits(at + 1);
+        if fraction == at + 1 {
+            return Ok(fraction);
+        }
+        at = fraction;
+    }
+    let not_zero = bytes[first..at].iter().any(|byte| matches!(byte, b'1'..=b'9'));
+    if let Some(b'e' | b'E') = bytes.get(at) {
+        let sign = bytes.get(at + 1).copied().filter(|&byte| byte == b'+' || byte == b'-');
+        let from = at + 1 + usize::from(sign.is_some());
+        let end = digits(from);
+        if end == from {
+            return Ok(end);
+        }
+        if not_zero && sign != Some(b'-') {
+            let mut exponent = 0i32;
+            for (at, &digit) in (from..end).zip(&bytes[from..end]) {
+                let next = exponent
+                    .checked_mul(10)
+                    .and_then(|e| e.checked_add(i32::from(digit - b'0')));
+                exponent = next.ok_or_else(|| syntax_error(at, strict::NUMBER_OUT_OF_RANGE))?;
+            }
+        }
+        at = end;
+    }
+    match text[start..at].parse::<f64>() {
+        Ok(number) if number.is_infinite() => Err(syntax_error(at - 1, strict::NUMBER_OUT_OF_RANGE)),
+        _ => Ok(at),
+    }
 }
 
 /// The syntax error `message` at the byte `at`, as serde_json says it.
@@ -1022,10 +1111,146 @@ mod tests {
                 assert_eq!(ExtensionValue::parse(&format!("[{}]", text)).is_ok(), depth < MAX_DEPTH);
             }
         }
-        // Brackets in strings are no arrays and objects.
+        // Brackets in strings are no arrays and objects. The one too many
+        // is the first bracket that goes past the limit.
         let prefix = r#"["[{\"]","#;
         let deep = format!("{}{}{}", prefix, "[".repeat(MAX_DEPTH - 2), "]".repeat(MAX_DEPTH - 1));
         assert_eq!(value(&deep).as_str(), deep);
+        let deeper = format!("{} {}{}", prefix, "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH + 1));
+        let first = prefix.len() + " ".len() + MAX_DEPTH - 1;
+        let e = ExtensionValue::from_checked(&deeper).unwrap_err();
+        assert_eq!((e.offset, e.message.as_ref()), (first, strict::RECURSION_LIMIT));
+        assert_eq!(ExtensionValue::from_checked(" null\n"), Ok(None));
+    }
+
+    /// Arrays and objects inside each other are counted in the bytes of a
+    /// text. A bracket in a string is none, whatever quotes and backslashes
+    /// come in front of it, and a number is none, whatever is around it.
+    /// Arrays and objects that end make room again. The one too many is
+    /// where its bracket is, as serde_json says of a record.
+    #[test]
+    fn depth_in_the_bytes() {
+        // Where the first array or object too many starts.
+        let too_deep = |text: &str, room: usize| {
+            fault(text, room).map(|e| {
+                assert_eq!(
+                    (e.message.as_ref(), e.kind),
+                    (strict::RECURSION_LIMIT, ParseErrorKind::Syntax)
+                );
+                e.offset
+            })
+        };
+        // What is in front of the bracket that is one too many where there
+        // is room for 2, and that bracket with what follows it.
+        for (front, behind) in [
+            ("[[", "[1]]]"),
+            (r#"{"a":{"b":"#, r#"{"c":1}}}"#),
+            ("[[1],[2],[", "[3]]]"),
+            (r#"["[[{", {"a": "]]", "b":"#, "[1]}]"),
+            (r#"["\"[", {"a\"{":"#, "[1]}]"),
+            (r#"["a\\", {"b\\\\":"#, "[1]}]"),
+            (r#"["\\\"[", {"c":"#, "[1]}]"),
+            (" [\n\t{ \"a\" :\r\n ", "[ 1 ] } ] "),
+        ] {
+            let text = format!("{}{}", front, behind);
+            assert_eq!(strict::read_json(&text), Ok(()), "{}", text);
+            assert_eq!(too_deep(&text, 2), Some(front.len()), "{}", text);
+            assert_eq!(fault(&text, 3), None, "{}", text);
+        }
+        assert_eq!(fault("[[1.5,-0.0e-1,123]]", 2), None);
+        // serde_json stops at the same bracket in a record that has no room
+        // for more around the text.
+        for (open, close) in [("[", "]"), (r#"{"k":"#, "}")] {
+            let nested = |n: usize| format!("{}1{}", open.repeat(n), close.repeat(n));
+            for room in [0, 10, MAX_NESTING - 1] {
+                assert_eq!(fault(&nested(room), room), None);
+                let at = too_deep(&nested(room + 1), room).unwrap();
+                assert_eq!(at, room * open.len());
+                let above = MAX_NESTING - room;
+                let record = format!("{}{}{}", open.repeat(above), nested(room + 1), close.repeat(above));
+                let e = strict::read_json(&record).unwrap_err();
+                assert_eq!(
+                    (e.offset, e.message.as_ref()),
+                    (above * open.len() + at, strict::RECURSION_LIMIT)
+                );
+            }
+        }
+    }
+
+    /// A number beyond the range of a double is found in the bytes, where
+    /// serde_json gives up on it: at its last byte, or for a number that is
+    /// not 0 at the digit that takes a positive exponent beyond an i32.
+    /// Rust reads the number, and rounds it as serde_json does. serde_json
+    /// says the same of the text, unless it has arbitrary_precision, which
+    /// takes any number.
+    #[test]
+    fn range_in_the_bytes() {
+        let arbitrary_precision = serde_json::from_str::<serde_json::Value>("1e400").is_ok();
+        // The largest integer that rounds to the largest double, and the
+        // one above it, which is as far from it as from 2^1024 and rounds
+        // to the even one of them, beyond the range.
+        let below = "179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497791";
+        let tie = format!("{}2", &below[..below.len() - 1]);
+        let (nines, fewer) = ("9".repeat(309), "9".repeat(308));
+        let last = |text: &str| Some(text.len() - 1);
+        for (number, at) in [
+            ("1.7976931348623157e308", None),
+            ("1.7976931348623158e308", None),
+            ("1.7976931348623159e308", last("1.7976931348623159e308")),
+            ("-1.7976931348623159e308", last("-1.7976931348623159e308")),
+            (below, None),
+            (&tie, last(&tie)),
+            (&fewer, None),
+            (&nines, last(&nines)),
+            ("1e308", None),
+            ("1e309", Some(4)),
+            ("1E+0000000000000000000309", last("1E+0000000000000000000309")),
+            ("0.1e310", Some(6)),
+            ("1e2147483647", Some(11)),
+            ("1e2147483648", Some(11)),
+            ("1e99999999999999999999", Some(11)),
+            ("1.5e99999999999999999999", Some(13)),
+            ("0.0000000001e2147483647", Some(22)),
+            ("0e99999999999999999999", None),
+            ("-0.0e99999999999999999999", None),
+            ("1e-99999999999999999999", None),
+            ("4.9e-324", None),
+            ("1e-400", None),
+        ] {
+            for (front, behind) in [("", ""), ("[1,{\"a\": ", "}]"), (" ", " ")] {
+                let text = format!("{}{}{}", front, number, behind);
+                let found = fault(&text, MAX_DEPTH);
+                assert_eq!(
+                    found.as_ref().map(|e| e.offset),
+                    at.map(|at| front.len() + at),
+                    "{}",
+                    text
+                );
+                if let Some(found) = &found {
+                    assert_eq!(
+                        (found.message.as_ref(), found.kind),
+                        (strict::NUMBER_OUT_OF_RANGE, ParseErrorKind::Syntax)
+                    );
+                }
+                if !arbitrary_precision {
+                    assert_eq!(strict::read_json(&text).err(), found, "{}", text);
+                }
+            }
+        }
+        // Bytes that are no number are serde_json's to refuse, before a
+        // number that the bytes show behind them.
+        for (text, at) in [
+            ("-", 1),
+            ("-x", 1),
+            ("01e400", 1),
+            ("1.e400", 2),
+            ("1e", 2),
+            ("1e+", 3),
+            ("--1e400", 1),
+            ("1.5.e400", 3),
+        ] {
+            assert_eq!(ExtensionValue::parse(text).unwrap_err().offset(), Some(at), "{}", text);
+        }
     }
 
     /// The key of a value is the value in one form.
