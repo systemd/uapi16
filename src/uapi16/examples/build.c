@@ -104,7 +104,7 @@ static int copy_and_hash(int in, int out, off_t size,
                 if (end > size)
                         end = size;
                 while (at < end) {
-                        size_t want = (size_t) (end - at) < sizeof(buffer)
+                        size_t want = end - at < (off_t) sizeof(buffer)
                                       ? (size_t) (end - at)
                                       : sizeof(buffer);
                         ssize_t n = pread(in, buffer, want, at);
