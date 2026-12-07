@@ -315,6 +315,11 @@ jobs:
         # number that nothing reads: each is left out and counted.
         run: cargo test --locked --lib -- --exact manifest::tests::identities_of_file_systems
 
+      - name: Make scratch files on btrfs and ext4
+        # btrfs makes them without copy on write, and ext4, which has no
+        # such files, makes them all the same.
+        run: cargo test --locked --lib -- --exact sys::tests::scratch_files_without_copy_on_write
+
   clippy:
     name: clippy (rustc ${{ matrix.rust }})
     runs-on: ubuntu-26.04

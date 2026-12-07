@@ -1208,10 +1208,27 @@ impl ScratchFile {
     /// The scratch file `file`, which was just made, as one of the files
     /// `own`.
     fn new(file: OwnedFd, own: &mut OwnFiles) -> rustix::io::Result<ScratchFile> {
+        ScratchFile::without_copy_on_write(file.as_fd());
         let inode = InodeId::of(file.as_fd())?;
         let file = Arc::new(File::from(file));
         own.keep(inode, Arc::clone(&file));
         Ok(ScratchFile { file })
+    }
+
+    /// Asks the file system to write the blocks of the empty file `file`
+    /// where they are. btrfs otherwise writes each block it writes back
+    /// to a new place, and the pages of the table of hard links are written
+    /// over and over: for a large tree btrfs then spends most of the time
+    /// waiting for room for the metadata of the copies. It takes the flag
+    /// only while the file is empty. A file system that has no such flag
+    /// refuses it, and the file is used all the same.
+    fn without_copy_on_write(file: BorrowedFd<'_>) {
+        let Ok(flags) = retry_on_intr(|| rustix::fs::ioctl_getflags(file)) else {
+            return;
+        };
+        if !flags.contains(IFlags::NOCOW) {
+            let _ = retry_on_intr(|| rustix::fs::ioctl_setflags(file, flags | IFlags::NOCOW));
+        }
     }
 
     /// Makes the file `len` bytes long. What it gains reads as zeroes and
@@ -4078,6 +4095,51 @@ mod tests {
             .filter(|name| name.as_encoded_bytes().starts_with(prefix))
             .count();
         assert_eq!(left, 0, "{} entries before", before);
+    }
+
+    /// The variables that name the root directory of a btrfs and of an
+    /// ext4 file system for [`scratch_files_without_copy_on_write`], as for
+    /// the test of the identities of file systems in manifest.rs, each with
+    /// whether its files can do without copy on write.
+    const COPY_ON_WRITE_DIRS: [(&str, bool); 2] = [("UAPI16_TEST_BTRFS_DIR", true), ("UAPI16_TEST_EXT4_DIR", false)];
+
+    /// A scratch file is made without copy on write where the file system
+    /// has such files, as btrfs has, also where its directory doesn't give
+    /// that to the files made in it. That holds for one made with O_TMPFILE
+    /// and for one that lost its name right away. ext4 has no such files and
+    /// refuses the flag, and the file is made all the same. Making either
+    /// file system takes privileges, so the test skips those whose variable
+    /// is not set.
+    #[test]
+    fn scratch_files_without_copy_on_write() {
+        for (variable, without) in COPY_ON_WRITE_DIRS {
+            let Some(root) = std::env::var_os(variable) else {
+                eprintln!("skipping: {} names no directory", variable);
+                continue;
+            };
+            // A directory of its own, out of the way of the other tests of
+            // the file system.
+            let dir = Path::new(&root).join(format!("uapi16-sys-nocow-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir(&dir).unwrap();
+            let given = rustix::fs::ioctl_getflags(File::open(&dir).unwrap()).unwrap();
+            assert!(!given.contains(IFlags::NOCOW), "{}", variable);
+            let directory = ScratchFile::open_directory(&dir).unwrap();
+            let mut own = OwnFiles::default();
+            let made = [
+                ScratchFile::create_unnamed(directory.as_fd(), &mut own).unwrap(),
+                ScratchFile::create_and_unlink(directory.as_fd(), &mut own).unwrap(),
+            ];
+            for file in &made {
+                let flags = rustix::fs::ioctl_getflags(&*file.file).unwrap();
+                assert_eq!(flags.contains(IFlags::NOCOW), without, "{}", variable);
+                assert_eq!(file.file.metadata().unwrap().len(), 0, "{}", variable);
+            }
+            drop(made);
+            drop(own);
+            assert!(names_in(&dir).is_empty(), "{}", variable);
+            fs::remove_dir(&dir).unwrap();
+        }
     }
 
     /// A scratch file is read and written at any offset. What was never

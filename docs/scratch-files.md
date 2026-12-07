@@ -27,6 +27,13 @@ closed, also when the process dies. Where the file system can't make
 such a file, as FAT can't, the file is made with a name nobody can
 guess, and the name is removed at once.
 
+On btrfs the file is made without copy on write. The table of the hard
+links writes its pages over and over, and with copy on write btrfs puts
+every page it writes back in a new place, and for a large tree spends
+most of the time waiting for room for the metadata of the copies. So the
+scratch file goes without the checksums btrfs keeps of the data of
+files, as every file on ext4 and xfs does.
+
 The file is handed out in blocks of 1 MiB, and the first block makes
 it. Whoever takes a block has it to itself until it gives it back. A
 block that is given back is punched, which gives its room back to the
