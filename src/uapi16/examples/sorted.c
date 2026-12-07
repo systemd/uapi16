@@ -216,8 +216,9 @@ int main(int argc, char *argv[]) {
                 if (error && uapi16_error_path(error))
                         fprintf(stderr, ", file '%s'",
                                 uapi16_error_path(error));
-                if (error && uapi16_error_problem(error))
-                        fprintf(stderr, ", %s", uapi16_error_problem(error));
+                if (error && uapi16_error_manifest_problem(error))
+                        fprintf(stderr, ", %s",
+                                uapi16_manifest_problem_name(uapi16_error_manifest_problem(error)));
                 fputc('\n', stderr);
                 return 1;
         }

@@ -34,6 +34,9 @@ pub(super) struct uapi16_manifest_writer {
     /// The directory the caller lent to uapi16_manifest_writer_create_at(),
     /// in which the new file gets its name. The writer shares it, and is
     /// dropped before it: it comes first.
+    // Only a test reads it. It is here for its drop, which gives the
+    // descriptor back to the caller once the writer is gone.
+    #[allow(dead_code)]
     pub(super) directory: Option<Lent<Arc<OwnedFd>>>,
     /// What uapi16_manifest_writer_finish_signed_part() came to, once it was
     /// called, which a call that comes again returns.
@@ -97,14 +100,12 @@ impl WriterStage {
     }
 
     /// [`ManifestWriter::add_root`], which comes before the signed part.
-    /// The root that is refused is the one of the error.
     pub(super) fn add_root(&mut self, root: &RootObject) -> Result<(), uapi16_error> {
-        let added = match self {
-            WriterStage::Adding(writer) => writer.add_root(root),
-            WriterStage::Walked(writer) => writer.add_root(root),
-            WriterStage::Signed(_) => return Err(uapi16_error::misuse()),
-        };
-        added.map_err(|e| uapi16_error::from(e).of_root())
+        match self {
+            WriterStage::Adding(writer) => Ok(writer.add_root(root)?),
+            WriterStage::Walked(writer) => Ok(writer.add_root(root)?),
+            WriterStage::Signed(_) => Err(uapi16_error::misuse()),
+        }
     }
 
     /// [`ManifestWriter::finish_signed_part`] with `callback`: the
@@ -180,7 +181,7 @@ impl uapi16_manifest_writer {
         object.process.check()?;
         let writer = self.writer()?;
         if object.is_root() {
-            writer.add_root(&object.to_root()?)
+            writer.add_root(&object.to_root(None)?)
         } else {
             writer.add_object(object.as_file(None)?)
         }
@@ -251,21 +252,10 @@ impl uapi16_manifest_writer {
     /// What uapi16_manifest_writer_finish() does. The writer is finished
     /// after that, also where it failed, and a finish that comes again
     /// returns what the first one came to, as does one after
-    /// uapi16_manifest_writer_finish_signed_part() that failed. Where the
-    /// manifest goes to a new file, EEXIST says that its name is taken.
+    /// uapi16_manifest_writer_finish_signed_part() that failed.
     pub(super) fn finish(&mut self) -> Result<uapi16_manifest_report, uapi16_error> {
         self.process.check()?;
-        let new_file = self.directory.is_some();
-        let report = self.writer.finish(|writer| {
-            writer.finish().map_err(|e| {
-                let e = uapi16_error::from(e);
-                if new_file {
-                    e.of_new_file()
-                } else {
-                    e
-                }
-            })
-        })?;
+        let report = self.writer.finish(|writer| Ok(writer.finish()?))?;
         Ok(uapi16_manifest_report { report })
     }
 }

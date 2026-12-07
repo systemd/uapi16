@@ -96,7 +96,7 @@ use std::sync::Arc;
 use rustix::fs::IFlags;
 
 use crate::decoder::Object as ReadObject;
-use crate::error::{Error, ErrorKind, Field, ManifestProblem, TreeProblem, ValidityProblem};
+use crate::error::{Error, ErrorKind, Field, ManifestProblem};
 use crate::ioctl::DosAttributes;
 use crate::name::NamePair;
 use crate::record_decoder::{Subject, ROOT_RECORD};

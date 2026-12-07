@@ -56,9 +56,8 @@ impl uapi16_writer {
         root.map_or(Ok(()), |root| root.process.check())?;
         // A root that is refused here would have been the first record, as
         // one that the writer refuses.
-        let root = root.map_or_else(|| Ok(RootObject::default()), uapi16_file_object::to_root);
-        let root = root.map_err(|e| e.in_record(ROOT_RECORD))?;
-        let writer = Writer::begin_with_tee(out, &root, callback).map_err(|e| uapi16_error::from(e).of_root())?;
+        let root = root.map_or_else(|| Ok(RootObject::default()), |root| root.to_root(Some(ROOT_RECORD)))?;
+        let writer = Writer::begin_with_tee(out, &root, callback)?;
         Ok(uapi16_writer {
             writer: Finishing::Open(writer),
             process: Process::current(),
@@ -91,49 +90,35 @@ impl uapi16_writer {
     /// What uapi16_writer_write_file() does. The object is one of this process
     /// as well, as every object a call is given. An object that is refused
     /// here is refused as the record it would have been, as one that the
-    /// writer refuses.
+    /// writer refuses, but by a writer that a write ended, which refuses
+    /// every call first.
     pub(super) fn write_file(&mut self, object: &uapi16_file_object) -> Result<(), uapi16_error> {
         self.process.check()?;
         object.process.check()?;
         let writer = self.writer()?;
+        writer.check_ended()?;
         let file = object.as_file(writer.next_record_number())?;
-        let written = writer.write_file(file);
-        let ended = writer.has_failed();
-        self.written(written, ended)
+        Ok(writer.write_file(file)?)
     }
 
     /// What uapi16_writer_write_signature() does.
     pub(super) fn write_signature(&mut self, signature: &uapi16_signature_object) -> Result<(), uapi16_error> {
         self.process.check()?;
         signature.process.check()?;
-        let writer = self.writer()?;
-        let written = writer.write_signature(&signature.signature);
-        let ended = writer.has_failed();
-        self.written(written, ended)
-    }
-
-    /// What a write of a record came to, where `ended` says whether it ended
-    /// the writer of the crate. A write that failed ends it, and so does a
-    /// callback that failed to take the record: it takes nothing more, as
-    /// after uapi16_writer_finish(). The writer has counted the record as
-    /// written before its bytes went out, so what was written lacks the
-    /// record, or has a part of it, and whatever came after that would pass
-    /// for a manifest that has it. A record that the writer refuses is no
-    /// write, and leaves the writer as it was.
-    fn written(&mut self, written: Result<(), Error>, ended: bool) -> Result<(), uapi16_error> {
-        if ended {
-            self.writer = Finishing::Ended;
-        }
-        Ok(written?)
+        Ok(self.writer()?.write_signature(&signature.signature)?)
     }
 
     /// What uapi16_writer_finish() does. The writer is finished after
-    /// that, also where it failed. The descriptor of the caller is done
-    /// with here, and is left open. A finish that comes again writes
-    /// nothing and returns what the first one came to. A writer that a
-    /// write ended was never finished, and takes nothing more.
+    /// that, also where the finish failed, and the descriptor of the caller
+    /// is done with here, and is left open. A finish that comes again
+    /// writes nothing and returns what the first one came to. A writer that
+    /// a write ended is never finished: its finish fails as every other
+    /// call does.
     pub(super) fn finish(&mut self) -> Result<(), uapi16_error> {
         self.process.check()?;
+        if let Ok(writer) = self.writer.working() {
+            writer.check_ended()?;
+        }
         self.writer.finish(|writer| {
             writer.finish()?;
             Ok(())
@@ -190,7 +175,7 @@ pub(super) unsafe extern "C" fn uapi16_writer_begin(
     let fd = unsafe { Descriptor::new(fd) };
     // SAFETY: by the rules of the caller `fn` is NULL or a callback as
     // uapi16_signed_part_fn_t says, which takes `userdata` until the writer
-    // is freed or ended.
+    // is freed or ended, and a writer that ended calls it no more.
     let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
     let made = if !ret_writer.is_null() && reterr_error.is_clear() {
         // SAFETY: by the rules of the caller `fd` stays open until the
@@ -300,7 +285,8 @@ pub(super) unsafe extern "C" fn uapi16_writer_write_signature(
 /// whether it succeeded or failed: a later finish writes nothing and
 /// returns what this one returned, every other later call fails with
 /// UAPI16_ERROR_ENDED, and uapi16_writer_free() frees it. A writer that a
-/// write ended takes no finish either.
+/// write ended takes no finish either: it fails with UAPI16_ERROR_ENDED as
+/// every other call does.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_writer_finish(

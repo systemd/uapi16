@@ -104,14 +104,13 @@ impl uapi16_error {
     }
 
     /// The error of a call on an object that takes nothing more: a writer
-    /// or a computation that is finished, and a reader or a writer that
-    /// failed.
+    /// or a computation that is finished, and a writer that failed.
     pub(super) fn ended() -> uapi16_error {
         let (kind, errno) = uapi16_error::ENDED;
         uapi16_error::new(
             kind,
             errno,
-            c"the object takes nothing more: it is finished, or a read, a write, a walk or its callback failed",
+            c"the object takes nothing more: it is finished, or a write, a walk or its callback failed",
         )
     }
 
@@ -126,94 +125,51 @@ impl uapi16_error {
         }
     }
 
-    /// The same error as that of a call that makes a new file or gives it
-    /// its name. There, EEXIST of a system call says that the name is
-    /// taken.
-    pub(super) fn of_new_file(mut self) -> uapi16_error {
-        if self.kind == uapi16_error_kind_t::UAPI16_ERROR_IO && self.errno == libc::EEXIST {
-            self.kind = uapi16_error_kind_t::UAPI16_ERROR_EXISTS;
-        }
-        self
-    }
-
-    /// The same error, about the file `name` where it names none. The root
-    /// is the empty string in C, where Rust names no file.
-    pub(super) fn named(mut self, name: &Name) -> uapi16_error {
-        if self.path.is_none() {
-            self.path = CString::new(name.as_str()).ok();
-        }
-        self
-    }
-
-    /// The same error as that of a writer of records that refused the
-    /// record with the number `record_number`: the number the record would
-    /// have had. An error that names a record keeps it.
-    pub(super) fn in_record(mut self, record_number: u64) -> uapi16_error {
-        self.record_number.get_or_insert(record_number);
-        self
-    }
-
-    /// The same error as that of a call that was given the root. Where a
-    /// rule of the specification refuses the root, the error is about the
-    /// root.
-    pub(super) fn of_root(self) -> uapi16_error {
-        if self.problem.is_some() {
-            self.named(Name::ROOT)
-        } else {
-            self
-        }
-    }
-
-    /// The same error as that of a reader that read the record of the
-    /// root. An error about a field of that record is about the root. One
-    /// about the record as a whole, such as text that is no JSON, is about
-    /// no file.
-    pub(super) fn of_root_record(self) -> uapi16_error {
-        if self.field.is_some() {
-            self.named(Name::ROOT)
-        } else {
-            self
-        }
-    }
-
-    /// The kind and the errno C has for the error `error` of the builder.
+    /// The kind and the errno C has for the error `error` of the builder:
+    /// the kind of the same name. The match has every kind, so one that is
+    /// added does not build until it is here.
     fn kind_of(error: &Error) -> (uapi16_error_kind_t, c_int) {
         match error.kind() {
             ErrorKind::Io => uapi16_error::io_kind_of(error),
+            ErrorKind::Exists => (uapi16_error_kind_t::UAPI16_ERROR_EXISTS, libc::EEXIST),
+            ErrorKind::Duplicate => (uapi16_error_kind_t::UAPI16_ERROR_DUPLICATE, libc::EEXIST),
+            ErrorKind::Changed => (uapi16_error_kind_t::UAPI16_ERROR_CHANGED, libc::ESTALE),
+            ErrorKind::HardlinkMismatch => (uapi16_error_kind_t::UAPI16_ERROR_HARDLINK_MISMATCH, libc::ESTALE),
+            ErrorKind::UnwritableName => {
+                let errno = match error.name_problem() {
+                    Some(NameProblem::NotUtf8) => libc::EILSEQ,
+                    Some(NameProblem::TooLong) => libc::ENAMETOOLONG,
+                    _ => libc::EINVAL,
+                };
+                (uapi16_error_kind_t::UAPI16_ERROR_UNWRITABLE_NAME, errno)
+            }
+            ErrorKind::NotDirectory => (uapi16_error_kind_t::UAPI16_ERROR_NOT_DIRECTORY, libc::ENOTDIR),
+            ErrorKind::FeatureUnavailable => (uapi16_error_kind_t::UAPI16_ERROR_FEATURE_UNAVAILABLE, libc::EOPNOTSUPP),
             ErrorKind::InvalidArgument => (uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, libc::EINVAL),
+            ErrorKind::Loop => (uapi16_error_kind_t::UAPI16_ERROR_LOOP, libc::ELOOP),
+            ErrorKind::MissingParent => (uapi16_error_kind_t::UAPI16_ERROR_MISSING_PARENT, libc::ENOENT),
+            ErrorKind::TooLarge => (uapi16_error_kind_t::UAPI16_ERROR_TOO_LARGE, libc::E2BIG),
+            ErrorKind::Ended => uapi16_error::ENDED,
+            ErrorKind::Manifest(_) => (uapi16_error_kind_t::UAPI16_ERROR_MANIFEST, libc::EBADMSG),
+            ErrorKind::Revoked => (uapi16_error_kind_t::UAPI16_ERROR_REVOKED, libc::EKEYREVOKED),
+            ErrorKind::NotYetValid => (uapi16_error_kind_t::UAPI16_ERROR_NOT_YET_VALID, libc::EKEYEXPIRED),
+            ErrorKind::Expired => (uapi16_error_kind_t::UAPI16_ERROR_EXPIRED, libc::EKEYEXPIRED),
             ErrorKind::Callback => (
                 uapi16_error_kind_t::UAPI16_ERROR_CALLBACK,
                 uapi16_error::io_kind_of(error).1,
             ),
-            ErrorKind::Tree(problem) => match problem {
-                TreeProblem::Duplicate => (uapi16_error_kind_t::UAPI16_ERROR_DUPLICATE, libc::EEXIST),
-                TreeProblem::Changed => (uapi16_error_kind_t::UAPI16_ERROR_CHANGED, libc::ESTALE),
-                TreeProblem::HardlinkMismatch => (uapi16_error_kind_t::UAPI16_ERROR_HARDLINK_MISMATCH, libc::ESTALE),
-                TreeProblem::UnwritableName => {
-                    let errno = match error.name_problem() {
-                        Some(NameProblem::NotUtf8) => libc::EILSEQ,
-                        Some(NameProblem::TooLong) => libc::ENAMETOOLONG,
-                        _ => libc::EINVAL,
-                    };
-                    (uapi16_error_kind_t::UAPI16_ERROR_UNWRITABLE_NAME, errno)
-                }
-                TreeProblem::NotDirectory => (uapi16_error_kind_t::UAPI16_ERROR_NOT_DIRECTORY, libc::ENOTDIR),
-                TreeProblem::FeatureUnavailable => {
-                    (uapi16_error_kind_t::UAPI16_ERROR_FEATURE_UNAVAILABLE, libc::EOPNOTSUPP)
-                }
-                TreeProblem::FeatureNotForTrees => (uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, libc::EINVAL),
-                TreeProblem::Loop => (uapi16_error_kind_t::UAPI16_ERROR_LOOP, libc::ELOOP),
-                TreeProblem::MissingParent => (uapi16_error_kind_t::UAPI16_ERROR_MISSING_PARENT, libc::ENOENT),
-            },
-            ErrorKind::Manifest(ManifestProblem::RecordTooLarge) => {
-                (uapi16_error_kind_t::UAPI16_ERROR_TOO_LARGE, libc::E2BIG)
-            }
-            ErrorKind::Manifest(_) => (uapi16_error_kind_t::UAPI16_ERROR_MANIFEST, libc::EBADMSG),
-            ErrorKind::NotValid(problem) => match problem {
-                ValidityProblem::Revoked => (uapi16_error_kind_t::UAPI16_ERROR_REVOKED, libc::EKEYREVOKED),
-                ValidityProblem::NotYetValid => (uapi16_error_kind_t::UAPI16_ERROR_NOT_YET_VALID, libc::EKEYEXPIRED),
-                ValidityProblem::Expired => (uapi16_error_kind_t::UAPI16_ERROR_EXPIRED, libc::EKEYEXPIRED),
-            },
+        }
+    }
+
+    /// The rule of the specification that C names for the error `error` of
+    /// the builder: the problem of a malformed manifest, and
+    /// [`ManifestProblem::RecordTooLarge`] for a record that is too large,
+    /// which Rust has as a kind of its own.
+    fn problem_of(error: &Error) -> Option<ManifestProblem> {
+        match error.kind() {
+            ErrorKind::Manifest(problem) => Some(problem),
+            ErrorKind::TooLarge => Some(ManifestProblem::RecordTooLarge),
+            _ => None,
         }
     }
 
@@ -252,10 +208,7 @@ impl From<Error> for uapi16_error {
             name_problem: error.name_problem().and_then(uapi16_name_problem_t::of),
             field: error.field(),
             record_number: error.record_number(),
-            problem: match error.kind() {
-                ErrorKind::Manifest(problem) => Some(problem),
-                _ => None,
-            },
+            problem: uapi16_error::problem_of(&error),
         }
     }
 }
@@ -348,6 +301,20 @@ pub(super) unsafe extern "C" fn uapi16_error_name_problem(error: *const uapi16_e
     problem.map_or(0, |problem| problem as u64)
 }
 
+/// For UAPI16_ERROR_MANIFEST and UAPI16_ERROR_TOO_LARGE, the rule of the
+/// specification that a manifest or a file object breaks, which
+/// uapi16_manifest_problem_name() names. 0 for any other error and for NULL.
+#[no_mangle]
+pub(super) unsafe extern "C" fn uapi16_error_manifest_problem(error: *const uapi16_error) -> ManifestProblemNumber {
+    // SAFETY: by the rules of the caller `error` is NULL or an error that was
+    // not freed.
+    let error = unsafe { error.as_ref() };
+    let problem = error.and_then(|error| error.problem);
+    problem.map_or(0, |problem| {
+        uapi16_manifest_problem_t::of(problem) as ManifestProblemNumber
+    })
+}
+
 /// The field the error is about, as the specification spells it, such as
 /// "mode" or "inodeToken". NULL if the error is about no field. The string
 /// is a constant of the library.
@@ -381,36 +348,16 @@ pub(super) unsafe extern "C" fn uapi16_error_record_number(
     }
 }
 
-/// For UAPI16_ERROR_MANIFEST and UAPI16_ERROR_TOO_LARGE, the rule of the
-/// specification that a manifest or a file object breaks, by a name that
-/// never changes. NULL for any other error. The string is a constant of the
-/// library.
-///
-/// The names are "notJson", "duplicateKey", "invalidString", "notObject",
-/// "notUtf8", "nulByte", "recordSeparator", "recordTooLarge", "empty",
-/// "noTrailer", "dataAfterTrailer", "fileAfterSignature", "mediaType",
-/// "firstHasName", "firstNotDirectory", "noName", "invalidName",
-/// "duplicateName", "misplaced", "outOfOrder", "unlistedFeature",
-/// "noTarget", "unknownType", "fieldType", "fieldRange",
-/// "fieldNotPermitted", "contradiction", "contents", "signature" and
-/// "extendedAttributes".
-#[no_mangle]
-pub(super) unsafe extern "C" fn uapi16_error_problem(error: *const uapi16_error) -> *const c_char {
-    // SAFETY: by the rules of the caller `error` is NULL or an error that was
-    // not freed.
-    let error = unsafe { error.as_ref() };
-    let problem = error.and_then(|error| error.problem).and_then(ManifestProblem::c_name);
-    problem.map_or(ptr::null(), CStr::as_ptr)
-}
-
 /// What the error says, for a person to read. An error of the builder says
-/// what Display says of it in Rust, which names the record, the file and
-/// the field it is about where it has them. An error that the C API makes
-/// itself says what is wrong with the call: an argument it does not take,
-/// a name that is none and why, a negative descriptor, an object of the
-/// parent process, or an object that takes nothing more. Every error says
-/// something, so this is never NULL but for NULL. The string belongs to the
-/// error.
+/// what Display says of it in Rust. One about a record of a manifest names
+/// it first, as uapi16_error_record_number() has it, with the name of the
+/// file where it has one, escaped as a Rust string is, as "manifest record
+/// 5 (EFI/BOOT): ...", and the root as "manifest record 0: ...". An error
+/// that the C API makes itself says what is wrong with the call: an
+/// argument it does not take, a name that is none and why, a negative
+/// descriptor, an object of the parent process, or an object that takes
+/// nothing more. Every error says something, so this is never NULL but for
+/// NULL. The string belongs to the error.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_error_message(error: *const uapi16_error) -> *const c_char {
     // SAFETY: by the rules of the caller `error` is NULL or an error that was

@@ -107,7 +107,7 @@ use std::sync::Arc;
 
 use rustix::fs::FileType;
 
-use crate::error::{Error, ErrorKind, TreeProblem};
+use crate::error::{Error, ErrorKind};
 use crate::feature_reader::FeatureReader;
 use crate::listing::{Listing, Writing};
 use crate::object::{ContentsLocation, ContentsObject, FileObject, InodeAttributes, InodeType, RootObject};
@@ -189,7 +189,7 @@ impl AddFlags {
     pub const GRACEFUL: AddFlags = AddFlags(1 << 1);
     /// Record only the features the file systems of the walk provide.
     /// Without the flag a feature that was asked for and that a file system
-    /// can't provide fails the walk with [`TreeProblem::FeatureUnavailable`].
+    /// can't provide fails the walk with [`ErrorKind::FeatureUnavailable`].
     /// With it the feature is dropped from the whole manifest, since a
     /// manifest records a feature for all of its files: it is not declared,
     /// and no file object has its fields, not even those collected before
@@ -1013,7 +1013,7 @@ impl Walker {
     fn not_directory() -> Error {
         let name = Name::ROOT;
         let message = format!("{}: is not a directory", TreeSubject(name));
-        Error::new(ErrorKind::Tree(TreeProblem::NotDirectory), message).named(name.as_str())
+        Error::new(ErrorKind::NotDirectory, message).named(name.as_str())
     }
 
     /// The error for an entry of the directory `directory` with the name
@@ -1026,7 +1026,7 @@ impl Walker {
             raw,
             problem
         );
-        Error::new(ErrorKind::Tree(TreeProblem::UnwritableName), message)
+        Error::new(ErrorKind::UnwritableName, message)
             .named(directory.as_str())
             .raw_named(raw)
             .because(problem)
@@ -1040,7 +1040,7 @@ impl Walker {
             "{}: was removed or renamed while its directory was read",
             TreeSubject(name)
         );
-        Error::new(ErrorKind::Tree(TreeProblem::Changed), message).named(name.as_str())
+        Error::new(ErrorKind::Changed, message).named(name.as_str())
     }
 
     /// The error for the directory `name`, which is one of the directories
@@ -1050,7 +1050,7 @@ impl Walker {
             "{}: is one of the directories it is in, which a mount shows again",
             TreeSubject(name)
         );
-        Error::new(ErrorKind::Tree(TreeProblem::Loop), message).named(name.as_str())
+        Error::new(ErrorKind::Loop, message).named(name.as_str())
     }
 }
 
@@ -1409,7 +1409,7 @@ mod tests {
             fs::create_dir(bad_path.join("below")).unwrap();
             fs::write(bad_path.join("below/file"), b"").unwrap();
             let e = walked(dir, Features::DEFAULT, AddFlags::NONE).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::UnwritableName), "{}", e);
+            assert_eq!(e.kind(), ErrorKind::UnwritableName, "{}", e);
             assert_eq!(e.name(), Some("sub"));
             assert_eq!(e.raw_name(), Some(OsStr::from_bytes(bad)));
             assert_eq!(e.name_problem(), Some(*problem));
@@ -1442,7 +1442,7 @@ mod tests {
         // every one but the last.
         let fits = (Name::MAX_LEN + 1) / (component.len() + 1);
         let e = walked(&tmp.0, Features::NONE, AddFlags::NONE).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::UnwritableName));
+        assert_eq!(e.kind(), ErrorKind::UnwritableName);
         assert_eq!(e.name_problem(), Some(NameProblem::TooLong));
         let parent = vec![component.as_str(); fits].join("/");
         assert_eq!(e.name(), Some(parent.as_str()));
@@ -1504,7 +1504,7 @@ mod tests {
                 return;
             };
             match &graceful {
-                Err(e) if e.kind() == ErrorKind::Tree(TreeProblem::FeatureUnavailable) => {
+                Err(e) if e.kind() == ErrorKind::FeatureUnavailable => {
                     eprintln!("skipping {:?}: {}", features, e);
                     continue;
                 }
@@ -1550,11 +1550,7 @@ mod tests {
         let e = walked(dir, features, AddFlags::NONE).unwrap_err();
         assert_eq!(
             (e.kind(), e.name(), e.feature()),
-            (
-                ErrorKind::Tree(TreeProblem::FeatureUnavailable),
-                Some("odd"),
-                Some(Features::USER_XATTR)
-            ),
+            (ErrorKind::FeatureUnavailable, Some("odd"), Some(Features::USER_XATTR)),
             "{}",
             e
         );
@@ -1565,7 +1561,7 @@ mod tests {
         // nothing is dropped for it.
         let only_available = AddFlags::ONLY_AVAILABLE_FEATURES;
         let e = walked(dir, features, only_available).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureUnavailable), "{}", e);
+        assert_eq!(e.kind(), ErrorKind::FeatureUnavailable, "{}", e);
         let (whole, _, omitted) = walked(dir, features, only_available | AddFlags::GRACEFUL).unwrap();
         assert_eq!(names(&whole), ["plain"]);
         assert_eq!((omitted.entries, omitted.features_dropped), (1, Features::NONE));
@@ -1598,7 +1594,7 @@ mod tests {
         let dos = Features::FLAG_HIDDEN | Features::FLAG_ARCHIVE;
         let features = Features::DEFAULT | dos | Features::FAT_SERIAL | Features::FS_LABEL;
         let e = walked(dir, features, AddFlags::NONE).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureUnavailable), "{}", e);
+        assert_eq!(e.kind(), ErrorKind::FeatureUnavailable, "{}", e);
         let mut build = Build::new(features);
         build
             .add_all(open_path(dir).as_fd(), AddFlags::ONLY_AVAILABLE_FEATURES)
@@ -1857,7 +1853,7 @@ mod tests {
             }
         })
         .unwrap_err();
-        assert_eq!((e.kind(), e.name()), (ErrorKind::Tree(TreeProblem::Changed), Some("")));
+        assert_eq!((e.kind(), e.name()), (ErrorKind::Changed, Some("")));
         // The third step takes the first entry of the listing, which has
         // the names of all of them. The fourth one finds the directory
         // changed.
@@ -1878,7 +1874,7 @@ mod tests {
             }
         })
         .unwrap_err();
-        assert_eq!((e.kind(), e.name()), (ErrorKind::Tree(TreeProblem::Changed), Some("")));
+        assert_eq!((e.kind(), e.name()), (ErrorKind::Changed, Some("")));
         // An entry that is gone between the comparison of its directory and
         // its open.
         for name in &names {
@@ -1894,10 +1890,7 @@ mod tests {
         let name = listed.name().to_str().unwrap().to_owned();
         fs::remove_file(dir.join(&name)).unwrap();
         let e = build.walker.entry(walk, &listed, AddFlags::NONE).unwrap_err();
-        assert_eq!(
-            (e.kind(), e.name()),
-            (ErrorKind::Tree(TreeProblem::Changed), Some(name.as_str()))
-        );
+        assert_eq!((e.kind(), e.name()), (ErrorKind::Changed, Some(name.as_str())));
         assert!(e.to_string().contains("removed or renamed"), "{}", e);
         // A file that grows while it is hashed.
         fs::write(dir.join("large"), vec![1; 3 * DATA_BUFFER_SIZE]).unwrap();
@@ -1916,12 +1909,7 @@ mod tests {
             }
         };
         assert!(grown);
-        assert_eq!(
-            (e.kind(), e.name()),
-            (ErrorKind::Tree(TreeProblem::Changed), Some("large")),
-            "{}",
-            e
-        );
+        assert_eq!((e.kind(), e.name()), (ErrorKind::Changed, Some("large")), "{}", e);
     }
 
     /// The entries a walk in steps began to read, by name, and those whose
@@ -2008,13 +1996,7 @@ mod tests {
             (tmp, order)
         };
         let check = |(e, reads, before): (Error, Reads, (usize, usize)), case: &str| {
-            assert_eq!(
-                (e.kind(), e.name()),
-                (ErrorKind::Tree(TreeProblem::Changed), Some("")),
-                "{}: {}",
-                case,
-                e
-            );
+            assert_eq!((e.kind(), e.name()), (ErrorKind::Changed, Some("")), "{}: {}", case, e);
             assert_eq!((reads.entries.len(), reads.data.len()), before, "{}: {:?}", case, reads);
         };
         for (case, kind) in [("directory", 'd'), ("file", 'f'), ("symlink", 'l')] {
@@ -2104,7 +2086,7 @@ mod tests {
         file.write_all(b"other").unwrap();
         file.set_modified(mtime).unwrap();
         let e = build.walker.step(&mut task, STEP_BUDGET).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::HardlinkMismatch));
+        assert_eq!(e.kind(), ErrorKind::HardlinkMismatch);
         assert_eq!((e.name(), e.hardlink_name()), (Some(second), Some(first)));
         // Left alone they share a token, without a hash in the manifest.
         let (whole, _, _) = walked(dir, features, AddFlags::NONE).unwrap();
@@ -2311,11 +2293,7 @@ mod tests {
         };
         assert_eq!(
             (e.kind(), e.name(), e.feature()),
-            (
-                ErrorKind::Tree(TreeProblem::FeatureUnavailable),
-                Some(""),
-                Some(Features::FLAG_HIDDEN)
-            ),
+            (ErrorKind::FeatureUnavailable, Some(""), Some(Features::FLAG_HIDDEN)),
             "{}",
             e
         );
@@ -2357,7 +2335,7 @@ mod tests {
         let mut task = Walker::begin(all_of(&top, AddFlags::NONE));
         let failed = (0..FIRST_STEPS).find_map(|_| closed.walker.step(&mut task, 1).err());
         match failed.expect("the walk fails before it reads") {
-            e if e.kind() == ErrorKind::Tree(TreeProblem::FeatureUnavailable) => {
+            e if e.kind() == ErrorKind::FeatureUnavailable => {
                 eprintln!("skipping extended attributes: {}", e);
             }
             e => assert_eq!(e.io_error().and_then(io::Error::raw_os_error), Some(libc::EFBIG)),
@@ -2520,10 +2498,7 @@ mod tests {
             let e = failed.unwrap_err();
             assert_eq!(
                 (e.kind(), e.feature()),
-                (
-                    ErrorKind::Tree(TreeProblem::FeatureUnavailable),
-                    Some(Features::USER_XATTR)
-                ),
+                (ErrorKind::FeatureUnavailable, Some(Features::USER_XATTR)),
                 "{}",
                 e
             );
@@ -2589,11 +2564,7 @@ mod tests {
         let e = walked(point.parent().unwrap(), flagged, AddFlags::NONE).unwrap_err();
         assert_eq!(
             (e.kind(), e.name(), e.feature()),
-            (
-                ErrorKind::Tree(TreeProblem::FeatureUnavailable),
-                Some(name),
-                Some(Features::FLAG_NO_DUMP)
-            ),
+            (ErrorKind::FeatureUnavailable, Some(name), Some(Features::FLAG_NO_DUMP)),
             "{}",
             e
         );
@@ -2604,12 +2575,12 @@ mod tests {
             }
             // Its directory can have more files that a graceful walk can't
             // list, whose inode flags can't be read.
-            Err(e) => assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureUnavailable), "{}", e),
+            Err(e) => assert_eq!(e.kind(), ErrorKind::FeatureUnavailable, "{}", e),
         }
         // Nor is anything dropped for it, also not at the root.
         let only_available = AddFlags::ONLY_AVAILABLE_FEATURES;
         let e = walked(point.parent().unwrap(), flagged, only_available).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::FeatureUnavailable), "{}", e);
+        assert_eq!(e.kind(), ErrorKind::FeatureUnavailable, "{}", e);
         for flags in [
             AddFlags::NONE,
             AddFlags::GRACEFUL,
@@ -2619,11 +2590,7 @@ mod tests {
             let e = walked(point, flagged, flags).unwrap_err();
             assert_eq!(
                 (e.kind(), e.name(), e.feature()),
-                (
-                    ErrorKind::Tree(TreeProblem::FeatureUnavailable),
-                    Some(""),
-                    Some(Features::FLAG_NO_DUMP)
-                ),
+                (ErrorKind::FeatureUnavailable, Some(""), Some(Features::FLAG_NO_DUMP)),
                 "{}",
                 e
             );
@@ -2778,10 +2745,7 @@ mod tests {
         };
         // A file that is not a directory.
         let (e, _) = failed(&open_path(&dir.join("f")));
-        assert_eq!(
-            (e.kind(), e.name()),
-            (ErrorKind::Tree(TreeProblem::NotDirectory), Some(""))
-        );
+        assert_eq!((e.kind(), e.name()), (ErrorKind::NotDirectory, Some("")));
         // A directory that can't be listed, as one that may be searched
         // only, unless the tests may read any directory.
         let locked = TempDir::new("walk-failed-locked");
@@ -2819,7 +2783,7 @@ mod tests {
         // step that fails closes.
         fs::write(dir.join(OsString::from_vec(b"\xff".to_vec())), b"").unwrap();
         let (e, open) = failed(&top);
-        assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::UnwritableName));
+        assert_eq!(e.kind(), ErrorKind::UnwritableName);
         assert!(open);
     }
 
@@ -2835,7 +2799,7 @@ mod tests {
         let features = Features::DEFAULT | Features::MTIME | Features::READ_ONLY | Features::USER_XATTR;
         match walked(dir, features, AddFlags::NONE) {
             Ok(_) => {}
-            Err(e) if e.kind() == ErrorKind::Tree(TreeProblem::FeatureUnavailable) => {
+            Err(e) if e.kind() == ErrorKind::FeatureUnavailable => {
                 eprintln!("skipping extended attributes: {}", e);
                 walked(dir, Features::DEFAULT | Features::READ_ONLY, AddFlags::NONE).unwrap();
             }
@@ -2978,10 +2942,7 @@ mod tests {
         let (whole, _, _) = walked(&b, features, none).unwrap();
         assert_eq!(names(&whole), ["x", "x/file", "x/loop"]);
         let e = walked(&b, features, crossing).unwrap_err();
-        assert_eq!(
-            (e.kind(), e.name()),
-            (ErrorKind::Tree(TreeProblem::Loop), Some("x/loop"))
-        );
+        assert_eq!((e.kind(), e.name()), (ErrorKind::Loop, Some("x/loop")));
         // A walk that starts at a mount point walks what is mounted there,
         // with the attributes of the mounted root, and the mounts below it
         // are mount points.

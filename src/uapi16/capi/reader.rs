@@ -35,9 +35,12 @@ use super::*;
 /// caller as it reads it, see uapi16_reader_open().
 ///
 /// Once one of the two failed to read an object, every later call of them
-/// fails with UAPI16_ERROR_ENDED. EAGAIN of a descriptor that does not
-/// block, and of a fed reader that needs to be fed, is the exception: the
-/// reader lost nothing, also of the root, and reads on with the next call.
+/// fails with UAPI16_ERROR_ENDED, and so does uapi16_reader_feed() before
+/// uapi16_reader_feed_end(). The error says what the read failed with, and
+/// names its record and its file as the error of the read did. EAGAIN of a
+/// descriptor that does not block, and of a fed reader that needs to be
+/// fed, is the exception: the reader lost nothing, also of the root, and
+/// reads on with the next call.
 #[derive(Debug)]
 pub(super) struct uapi16_reader {
     /// The reader, of what the reader was opened on, with the callback of
@@ -128,8 +131,7 @@ impl uapi16_reader {
         uapi16_reader::of(Input::Fed(Fed::default()), callback)
     }
 
-    /// What uapi16_reader_feed() does: the number of the bytes it took, or
-    /// a negative errno. It takes no error object, as it parses nothing.
+    /// What uapi16_reader_feed() does: the number of the bytes it took.
     fn feed(&mut self, bytes: &[u8]) -> Result<usize, uapi16_error> {
         self.process.check()?;
         let fed = match self.reader.get_ref() {
@@ -140,7 +142,7 @@ impl uapi16_reader {
             return Err(uapi16_error::misuse());
         }
         if matches!(self.stage, Stage::Failed) {
-            return Err(uapi16_error::ended());
+            return Err(self.ended());
         }
         Ok(self.reader.feed_input(bytes))
     }
@@ -169,6 +171,17 @@ impl uapi16_reader {
             has_root: false,
             stage: Stage::Root,
             process: Process::current(),
+        }
+    }
+
+    /// The error of a call on a reader whose read failed: the one of the
+    /// reader of the crate, which says what the read failed with, about its
+    /// record and its file.
+    fn ended(&self) -> uapi16_error {
+        match self.reader.check_ended() {
+            Err(e) => e.into(),
+            // A reader is failed only once the reader of the crate is.
+            Ok(()) => uapi16_error::ended(),
         }
     }
 
@@ -203,10 +216,9 @@ impl uapi16_reader {
         kept.object().map_or(Ok(()), |object| object.process.check())?;
         loop {
             match self.stage {
-                Stage::Failed => return Err(uapi16_error::ended().into()),
+                Stage::Failed => return Err(self.ended().into()),
                 Stage::End => return Ok(uapi16_read_t::UAPI16_READ_END),
-                // An error of the record of the root is about the root.
-                Stage::Root => match self.pull().map_err(Unread::of_root_record)? {
+                Stage::Root => match self.pull()? {
                     Some(ReadObject::Root(root)) => {
                         self.root = uapi16_file_object::of_root(&root);
                         self.has_root = true;
@@ -251,7 +263,7 @@ impl uapi16_reader {
         kept.object().map_or(Ok(()), |signature| signature.process.check())?;
         loop {
             let signature = match &mut self.stage {
-                Stage::Failed => return Err(uapi16_error::ended().into()),
+                Stage::Failed => return Err(self.ended().into()),
                 Stage::End => return Ok(uapi16_read_t::UAPI16_READ_END),
                 Stage::Root | Stage::Files => return Err(uapi16_error::misuse().into()),
                 Stage::Signatures(waiting) => waiting.take(),
@@ -285,17 +297,6 @@ pub(super) enum Unread {
     Again,
     /// What went wrong.
     Failed(uapi16_error),
-}
-
-impl Unread {
-    /// The same, about the record of the root, see
-    /// [`uapi16_error::of_root_record`].
-    fn of_root_record(self) -> Unread {
-        match self {
-            Unread::Failed(error) => Unread::Failed(error.of_root_record()),
-            Unread::Again => Unread::Again,
-        }
-    }
 }
 
 impl From<uapi16_error> for Unread {
@@ -373,7 +374,7 @@ pub(super) unsafe extern "C" fn uapi16_reader_open(
     let fd = unsafe { Descriptor::new(fd) };
     // SAFETY: by the rules of the caller `fn` is NULL or a callback as
     // uapi16_signed_part_fn_t says, which takes `userdata` until the reader
-    // is freed or ended.
+    // is freed or ended, and a reader that ended calls it no more.
     let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
     let made = if !ret_reader.is_null() && reterr_error.is_clear() {
         // SAFETY: by the rules of the caller `fd` stays open until the
@@ -420,7 +421,7 @@ pub(super) unsafe extern "C" fn uapi16_reader_open_memory(
     let bytes = unsafe { Bytes::new(data, size) };
     // SAFETY: by the rules of the caller `fn` is NULL or a callback as
     // uapi16_signed_part_fn_t says, which takes `userdata` until the reader
-    // is freed or ended.
+    // is freed or ended, and a reader that ended calls it no more.
     let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
     let made = if !ret_reader.is_null() && reterr_error.is_clear() {
         bytes.get().map(|bytes| {
@@ -456,7 +457,7 @@ pub(super) unsafe extern "C" fn uapi16_reader_new(
 ) -> c_int {
     // SAFETY: by the rules of the caller `fn` is NULL or a callback as
     // uapi16_signed_part_fn_t says, which takes `userdata` until the reader
-    // is freed or ended.
+    // is freed or ended, and a reader that ended calls it no more.
     let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
     let made = if ret_reader.is_null() {
         Err(uapi16_error::misuse())
@@ -481,9 +482,11 @@ pub(super) unsafe extern "C" fn uapi16_reader_new(
 ///
 /// Fails with -EINVAL where `reader` or `ret_taken` is NULL, where `data`
 /// is NULL and `size` is not 0, for a reader that has an input of its own,
-/// and after uapi16_reader_feed_end(), and with -ESTALE, the errno of
-/// UAPI16_ERROR_ENDED, where a read failed and ended the reader. It stores
-/// no error.
+/// and after uapi16_reader_feed_end(), and with UAPI16_ERROR_ENDED where a
+/// read failed and ended the reader: the error says what the read failed
+/// with, and names its record and its file as the error of the read did.
+/// The -EINVAL after uapi16_reader_feed_end() comes first, also where a
+/// read failed.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_reader_feed(
@@ -491,7 +494,11 @@ pub(super) unsafe extern "C" fn uapi16_reader_feed(
     data: *const c_void,
     size: usize,
     ret_taken: *mut usize,
+    reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
     // SAFETY: by the rules of the caller `reader` is NULL or an object that
     // nothing else uses during the call.
     let reader = unsafe { reader.as_mut() };
@@ -502,13 +509,13 @@ pub(super) unsafe extern "C" fn uapi16_reader_feed(
     // write of a size.
     let ret_taken = unsafe { Place::new(ret_taken) };
     let fed = match (reader, ret_taken.needed()) {
-        (Some(reader), Ok(ret_taken)) => bytes
+        (Some(reader), Ok(ret_taken)) if reterr_error.is_clear() => bytes
             .get()
             .and_then(|bytes| reader.feed(bytes))
             .map(|taken| ret_taken.store(taken)),
         _ => Err(uapi16_error::misuse()),
     };
-    ErrorPlace::NONE.returned(fed)
+    reterr_error.returned(fed)
 }
 
 /// Says that the input of a reader of uapi16_reader_new() ended: the reader

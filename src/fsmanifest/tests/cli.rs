@@ -742,7 +742,7 @@ fn check_refuses_a_manifest_that_may_not_be_used_now() {
     // What is wrong with the manifest itself is found first.
     let revoked = root_with(r#""validity":"revoked""#);
     let said = Run::fed(&["check", "-"], &sequence(&[&revoked, r#"{"name":7}"#, TRAILER])).failure();
-    assert_eq!(said, "standard input: record 1: manifest field 'name' is not a string");
+    assert_eq!(said, "standard input: manifest record 1: 'name' is not a string");
 }
 
 #[test]
@@ -758,7 +758,7 @@ fn check_refuses_a_manifest_out_of_its_declared_order() {
     let (a, b) = (r#"{"name":"a"}"#, r#"{"name":"b"}"#);
     Run::fed(&["check", "-"], &sequence(&[ORDERED_ROOT, a, b, TRAILER])).silent();
     let said = Run::fed(&["check", "-"], &sequence(&[ORDERED_ROOT, b, a, TRAILER])).failure();
-    let out_of_order = "manifest object 2 (a): comes after 'b', which it sorts before in the code point ordering";
+    let out_of_order = "manifest record 2 (a): comes after 'b', which it sorts before in the code point ordering";
     assert_eq!(said, format!("standard input: {}", out_of_order));
     // The same file objects in a manifest that declares no order.
     Run::fed(&["check", "-"], &sequence(&[ROOT, b, a, TRAILER])).silent();
@@ -771,42 +771,42 @@ fn check_names_the_record_that_is_wrong() {
     let a = r#"{"name":"a"}"#;
     let unlisted = "'mTimeNSec' is a field of the feature 'mtime', which the manifest does not record";
     for (records, record, said) in [
-        // Most sentences of the library name the record themselves.
+        // The library names the record in front of what it says, with the
+        // name of the file object where it has one.
         (
             &[ROOT, a, r#"{"name":"#, TRAILER][..],
             Some(2),
-            "manifest record 2 is not valid JSON: ",
+            "manifest record 2: the record is not valid JSON: ",
         ),
         (
             &[ROOT, a, a, TRAILER],
             Some(2),
-            "manifest object 2 (a): the name is listed twice\n",
+            "manifest record 2 (a): the name is listed twice\n",
         ),
         (
             &[ROOT, r#"{"name":"a/b"}"#, TRAILER],
             Some(1),
-            "manifest object 1 (a/b): does not come right after the object of its directory 'a'\n",
+            "manifest record 1 (a/b): does not come right after the object of its directory 'a'\n",
         ),
         (
             &[ROOT, r#"{"name":"a","mTimeNSec":1}"#, TRAILER],
             Some(1),
-            &format!("manifest object 1 (a): {}\n", unlisted),
+            &format!("manifest record 1 (a): {}\n", unlisted),
         ),
-        // The tool names it in front of those that don't.
         (
             &[ROOT, r#"{"name":7}"#, TRAILER],
             Some(1),
-            "record 1: manifest field 'name' is not a string\n",
+            "manifest record 1: 'name' is not a string\n",
         ),
         (
             &[ROOT, a, TRAILER, a],
             Some(3),
-            "record 3: manifest contains data after the trailer object\n",
+            "manifest record 3: data follows the trailer object\n",
         ),
         (
             &[ROOT, SIGNATURE, a, TRAILER],
             Some(2),
-            "record 2: manifest contains a file object after a signature object\n",
+            "manifest record 2: a file object follows a signature object\n",
         ),
         // A manifest that ends early has no record that is wrong.
         (
@@ -821,9 +821,7 @@ fn check_names_the_record_that_is_wrong() {
         assert!(found.starts_with(&format!("{}: {}", path, said)), "{}", found);
         // The record is named once.
         if let Some(record) = record {
-            let named = [format!("record {}", record), format!("object {}", record)];
-            let times: usize = named.iter().map(|named| found.matches(named.as_str()).count()).sum();
-            assert_eq!(times, 1, "{}", found);
+            assert_eq!(found.matches(&format!("record {}", record)).count(), 1, "{}", found);
         }
     }
 }
@@ -834,11 +832,12 @@ fn check_refuses_a_hostile_manifest() {
     for name in ["../etc/passwd", "/etc/passwd", "a/../../b", "..", ".", "a//b", "a/"] {
         let file = format!(r#"{{"name":"{}"}}"#, name);
         let said = Run::fed(&["check", "-"], &sequence(&[ROOT, &file, TRAILER])).failure();
-        assert!(said.starts_with("standard input: manifest object 1: name "), "{}", said);
+        let named = format!("standard input: manifest record 1 ({}): name ", name);
+        assert!(said.starts_with(&named), "{}", said);
     }
     // A record larger than a record can be, with an end and without one.
     let too_large = format!(
-        "standard input: record 1: manifest record exceeds {} bytes",
+        "standard input: manifest record 1: the record exceeds {} bytes",
         MAX_RECORD_SIZE
     );
     let long = format!(r#"{{"name":"{}"}}"#, "a".repeat(MAX_RECORD_SIZE));
@@ -855,17 +854,13 @@ fn check_refuses_a_hostile_manifest() {
     let mut program = fs::read(std::env::current_exe().unwrap()).unwrap();
     let said = Run::fed(&["check", "-"], &program).failure();
     assert!(
-        said.starts_with("standard input: record 0: manifest record does not start with"),
+        said.starts_with("standard input: manifest record 0: the record does not start with"),
         "{}",
         said
     );
     program.insert(0, uapi16::RECORD_SEPARATOR);
     let said = Run::fed(&["check", "-"], &program).failure();
-    assert!(
-        said.starts_with("standard input: record 0: manifest record "),
-        "{}",
-        said
-    );
+    assert!(said.starts_with("standard input: manifest record 0: "), "{}", said);
 }
 
 #[test]
@@ -919,8 +914,12 @@ fn check_fails_for_a_file_it_cannot_read() {
     let missing = tmp.path("missing");
     let said = Run::of(&["check", &missing]).failure();
     assert_eq!(said, format!("{}: No such file or directory (os error 2)", missing));
-    // A directory opens, and can't be read.
+    // A directory opens, and can't be read. The error of the input is
+    // about the record it was to be read into.
     let directory = tmp.path("");
     let said = Run::of(&["check", &directory]).failure();
-    assert_eq!(said, format!("{}: Is a directory (os error 21)", directory));
+    assert_eq!(
+        said,
+        format!("{}: manifest record 0: Is a directory (os error 21)", directory)
+    );
 }

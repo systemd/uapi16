@@ -55,15 +55,15 @@ impl SequenceCheck {
         &self.last
     }
 
-    /// Checks the fields of the root file object `root`: they have to be of
-    /// features the manifest records. The error names the first field of a
-    /// feature the manifest does not record.
-    pub(crate) fn check_root_fields(&self, root: &RootObject) -> Result<(), Error> {
+    /// Checks the fields of the root file object `root`, which `subject`
+    /// names: they have to be of features the manifest records. The error
+    /// names the first field of a feature the manifest does not record.
+    pub(crate) fn check_root_fields(&self, root: &RootObject, subject: Subject<'_>) -> Result<(), Error> {
         // As for a file object, see SequenceCheck::check_fields().
         if self.features.contains(root.stated_features()) {
             return Ok(());
         }
-        self.check_features_listed(root.feature_fields(), Subject::root())
+        self.check_features_listed(root.feature_fields(), subject)
     }
 
     /// Checks the fields of `object`, which `subject` names, against what
@@ -87,10 +87,7 @@ impl SequenceCheck {
         if self.features.contains(Features::SYMLINK) && object.inode_type() == InodeType::Symlink && !target {
             return Err(Error::manifest(
                 ManifestProblem::NoTarget,
-                format!(
-                    "{}: the manifest records the targets of symbolic links, but this one has none",
-                    subject
-                ),
+                subject.says("the manifest records the targets of symbolic links, but this one has none"),
             ));
         }
         object.check_partition_flags(self.features, subject)
@@ -110,12 +107,11 @@ impl SequenceCheck {
         };
         Err(Error::manifest(
             ManifestProblem::UnlistedFeature,
-            format!(
-                "{}: '{}' is a field of the feature '{}', which the manifest does not record",
-                subject,
+            subject.says(format_args!(
+                "'{}' is a field of the feature '{}', which the manifest does not record",
                 field,
                 feature.names().next().unwrap_or_default()
-            ),
+            )),
         )
         .at(field))
     }
@@ -134,11 +130,10 @@ impl SequenceCheck {
             let directory = object.name().parent().unwrap_or_default().as_str();
             return Err(Error::manifest(
                 ManifestProblem::Misplaced,
-                format!(
-                    "{}: does not come right after the object of its directory '{}'",
-                    subject,
+                subject.says(format_args!(
+                    "does not come right after the object of its directory '{}'",
                     directory.escape_debug()
-                ),
+                )),
             ));
         }
         // The entry of the directory of this object that came last is the
@@ -147,17 +142,16 @@ impl SequenceCheck {
         if pair.second_is_first_or_above() {
             return Err(Error::manifest(
                 ManifestProblem::DuplicateName,
-                format!("{}: the name is listed twice", subject),
+                subject.says("the name is listed twice"),
             ));
         }
         if self.order == Some(Order::Codepoint) && pair.ordering().is_ge() {
             return Err(Error::manifest(
                 ManifestProblem::OutOfOrder,
-                format!(
-                    "{}: comes after '{}', which it sorts before in the code point ordering",
-                    subject,
+                subject.says(format_args!(
+                    "comes after '{}', which it sorts before in the code point ordering",
                     self.last.escape_debug()
-                ),
+                )),
             ));
         }
         self.last.clear();
@@ -332,7 +326,7 @@ mod tests {
         // A field of a feature the manifest does not record is named.
         file.inode_mut().set_mtime_nsec(Some(1));
         let e = check
-            .check_fields(&file, Vacant::NONE, Subject::new(&file, 1))
+            .check_fields(&file, Vacant::NONE, Subject::new(&file, None))
             .unwrap_err();
         assert_eq!(
             (e.kind(), e.field()),
@@ -343,7 +337,7 @@ mod tests {
         );
         assert_eq!(
             e.to_string(),
-            "manifest object 1 (f): 'mTimeNSec' is a field of the feature 'mtime', which the manifest does not record"
+            "file object (f): 'mTimeNSec' is a field of the feature 'mtime', which the manifest does not record"
         );
         // The field the feature has: for the device numbers the one of the
         // two the object has, for symbolic links the target in `contents`.
@@ -390,24 +384,24 @@ mod tests {
         }
         let link = object("l", InodeType::Symlink);
         let e = check
-            .check_fields(&link, Vacant::NONE, Subject::new(&link, 2))
+            .check_fields(&link, Vacant::NONE, Subject::new(&link, None))
             .unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::NoTarget));
-        assert!(e.to_string().starts_with("manifest object 2 (l): "), "{}", e);
+        assert!(e.to_string().starts_with("file object (l): "), "{}", e);
         let quiet = SequenceCheck::new(Features::SIZE, None);
         assert!(quiet.check_fields(&link, Vacant::NONE, Subject::new(&link, 2)).is_ok());
         // The root file object has the fields of features too.
         let mut root = RootObject::default();
-        assert!(none.check_root_fields(&root).is_ok());
+        assert!(none.check_root_fields(&root, Subject::root(None)).is_ok());
         root.inode.set_uid(Some(0));
-        let e = none.check_root_fields(&root).unwrap_err();
+        let e = none.check_root_fields(&root, Subject::root(None)).unwrap_err();
         assert_eq!(
             (e.kind(), e.field()),
             (ErrorKind::Manifest(ManifestProblem::UnlistedFeature), Some(Field::Uid))
         );
         assert_eq!(
             e.to_string(),
-            "manifest object 0 (root): 'uid' is a field of the feature 'uid', which the manifest does not record"
+            "root file object: 'uid' is a field of the feature 'uid', which the manifest does not record"
         );
     }
 
@@ -467,7 +461,8 @@ mod tests {
         ];
         for (give, field) in fields {
             give(&mut root);
-            assert_eq!(none.check_root_fields(&root).unwrap_err().field(), Some(field));
+            let e = none.check_root_fields(&root, Subject::root(None)).unwrap_err();
+            assert_eq!(e.field(), Some(field));
         }
     }
 }

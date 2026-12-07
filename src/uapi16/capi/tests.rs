@@ -442,91 +442,62 @@ fn numbers() {
     assert_eq!(dos_attributes, [0x02, 0x04, 0x20]);
 }
 
-/// Every error of the crate has its kind and its errno in C.
+/// Every kind of error of the crate is the kind C has of the same name, one
+/// for one, with its errno.
 #[test]
 fn kinds_and_errnos() {
     use uapi16_error_kind_t::*;
     let of = |kind| Error::new(kind, String::new());
-    for (kind, c, errno) in [
+    let kinds = [
+        (ErrorKind::Io, UAPI16_ERROR_IO, libc::EIO),
+        (ErrorKind::Exists, UAPI16_ERROR_EXISTS, libc::EEXIST),
+        (ErrorKind::Duplicate, UAPI16_ERROR_DUPLICATE, libc::EEXIST),
+        (ErrorKind::Changed, UAPI16_ERROR_CHANGED, libc::ESTALE),
         (
-            ErrorKind::Tree(TreeProblem::Duplicate),
-            UAPI16_ERROR_DUPLICATE,
-            libc::EEXIST,
-        ),
-        (
-            ErrorKind::Tree(TreeProblem::Changed),
-            UAPI16_ERROR_CHANGED,
-            libc::ESTALE,
-        ),
-        (
-            ErrorKind::Tree(TreeProblem::HardlinkMismatch),
+            ErrorKind::HardlinkMismatch,
             UAPI16_ERROR_HARDLINK_MISMATCH,
             libc::ESTALE,
         ),
+        (ErrorKind::UnwritableName, UAPI16_ERROR_UNWRITABLE_NAME, libc::EINVAL),
+        (ErrorKind::NotDirectory, UAPI16_ERROR_NOT_DIRECTORY, libc::ENOTDIR),
         (
-            ErrorKind::Tree(TreeProblem::UnwritableName),
-            UAPI16_ERROR_UNWRITABLE_NAME,
-            libc::EINVAL,
-        ),
-        (
-            ErrorKind::Tree(TreeProblem::NotDirectory),
-            UAPI16_ERROR_NOT_DIRECTORY,
-            libc::ENOTDIR,
-        ),
-        (
-            ErrorKind::Tree(TreeProblem::FeatureUnavailable),
+            ErrorKind::FeatureUnavailable,
             UAPI16_ERROR_FEATURE_UNAVAILABLE,
             libc::EOPNOTSUPP,
         ),
-        (
-            ErrorKind::Tree(TreeProblem::FeatureNotForTrees),
-            UAPI16_ERROR_INVALID_ARGUMENT,
-            libc::EINVAL,
-        ),
-        (ErrorKind::Tree(TreeProblem::Loop), UAPI16_ERROR_LOOP, libc::ELOOP),
-        (
-            ErrorKind::Tree(TreeProblem::MissingParent),
-            UAPI16_ERROR_MISSING_PARENT,
-            libc::ENOENT,
-        ),
-        (
-            ErrorKind::Manifest(ManifestProblem::RecordTooLarge),
-            UAPI16_ERROR_TOO_LARGE,
-            libc::E2BIG,
-        ),
-        (
-            ErrorKind::NotValid(ValidityProblem::Revoked),
-            UAPI16_ERROR_REVOKED,
-            libc::EKEYREVOKED,
-        ),
-        (
-            ErrorKind::NotValid(ValidityProblem::NotYetValid),
-            UAPI16_ERROR_NOT_YET_VALID,
-            libc::EKEYEXPIRED,
-        ),
-        (
-            ErrorKind::NotValid(ValidityProblem::Expired),
-            UAPI16_ERROR_EXPIRED,
-            libc::EKEYEXPIRED,
-        ),
-        (ErrorKind::Io, UAPI16_ERROR_IO, libc::EIO),
         (ErrorKind::InvalidArgument, UAPI16_ERROR_INVALID_ARGUMENT, libc::EINVAL),
+        (ErrorKind::Loop, UAPI16_ERROR_LOOP, libc::ELOOP),
+        (ErrorKind::MissingParent, UAPI16_ERROR_MISSING_PARENT, libc::ENOENT),
+        (ErrorKind::TooLarge, UAPI16_ERROR_TOO_LARGE, libc::E2BIG),
+        (ErrorKind::Ended, UAPI16_ERROR_ENDED, libc::ESTALE),
+        (
+            ErrorKind::Manifest(ManifestProblem::NotJson),
+            UAPI16_ERROR_MANIFEST,
+            libc::EBADMSG,
+        ),
+        (ErrorKind::Revoked, UAPI16_ERROR_REVOKED, libc::EKEYREVOKED),
+        (ErrorKind::NotYetValid, UAPI16_ERROR_NOT_YET_VALID, libc::EKEYEXPIRED),
+        (ErrorKind::Expired, UAPI16_ERROR_EXPIRED, libc::EKEYEXPIRED),
         (ErrorKind::Callback, UAPI16_ERROR_CALLBACK, libc::EIO),
-    ] {
+    ];
+    for (kind, c, errno) in kinds {
         assert_eq!(kind_and_errno(of(kind)), (c, errno), "{:?}", kind);
     }
-    // Every rule of the specification but the one of the size of a
-    // record is the one kind, with the name of the rule.
+    // Each number of uapi16_error_kind_t once.
+    let numbers: BTreeSet<u64> = kinds.iter().map(|&(_, c, _)| c as u64).collect();
+    assert_eq!(numbers, (1..=14).chain(19..=22).collect());
+    // Every rule of the specification is the one kind, with the name of
+    // the rule. A record that is too large is a kind of its own, which
+    // names the rule of the size of a record.
     for &problem in ManifestProblem::ALL {
         let error = uapi16_error::from(of(ErrorKind::Manifest(problem)));
-        let expected = match problem {
-            ManifestProblem::RecordTooLarge => (UAPI16_ERROR_TOO_LARGE, libc::E2BIG),
-            _ => (UAPI16_ERROR_MANIFEST, libc::EBADMSG),
-        };
+        let expected = (UAPI16_ERROR_MANIFEST, libc::EBADMSG);
         assert_eq!((error.kind, error.errno), expected, "{:?}", problem);
         assert_eq!(error.problem, Some(problem));
         assert_eq!(problem.c_name().unwrap().to_str(), Ok(problem.as_str()));
     }
+    let too_large = uapi16_error::from(of(ErrorKind::TooLarge));
+    assert_eq!(too_large.problem, Some(ManifestProblem::RecordTooLarge));
     // The errno of a name a manifest cannot hold says which rule it
     // breaks.
     for (problem, errno) in [
@@ -534,7 +505,7 @@ fn kinds_and_errnos() {
         (NameProblem::TooLong, libc::ENAMETOOLONG),
         (NameProblem::ControlCharacter, libc::EINVAL),
     ] {
-        let error = of(ErrorKind::Tree(TreeProblem::UnwritableName)).because(problem);
+        let error = of(ErrorKind::UnwritableName).because(problem);
         assert_eq!(
             kind_and_errno(error),
             (UAPI16_ERROR_UNWRITABLE_NAME, errno),
@@ -550,9 +521,6 @@ fn kinds_and_errnos() {
     );
     let other = Error::from(io::Error::other("no errno"));
     assert_eq!(kind_and_errno(other), (UAPI16_ERROR_IO, libc::EIO));
-    // EEXIST where a new file gets its name is the name that is taken.
-    let exists = uapi16_error::from(Error::from(io(libc::EEXIST))).of_new_file();
-    assert_eq!((exists.kind, exists.errno), (UAPI16_ERROR_EXISTS, libc::EEXIST));
     assert_eq!(uapi16_error::ended().errno, libc::ESTALE);
     assert_eq!(uapi16_error::absent().errno, libc::ENODATA);
     assert_eq!(uapi16_error::misuse().errno, libc::EINVAL);
@@ -570,10 +538,33 @@ fn kinds_and_errnos() {
 fn the_header_names_every_rule() {
     let header = include_str!("../uapi16.h");
     let (_, names) = header.split_once(" * The names are ").unwrap();
-    let (names, _) = names.split_once(".\n */\nconst char *uapi16_error_problem(").unwrap();
+    let (names, _) = names
+        .split_once(".\n */\nconst char *uapi16_manifest_problem_name(")
+        .unwrap();
     let listed: Vec<&str> = names.split('"').skip(1).step_by(2).collect();
     let rules: Vec<&str> = ManifestProblem::ALL.iter().map(|problem| problem.as_str()).collect();
     assert_eq!(listed, rules);
+}
+
+/// Every rule of the specification is an enumerator of
+/// uapi16_manifest_problem_t, numbered from 1 in the order of
+/// [`ManifestProblem::ALL`], and its name is the one Rust has for it. A
+/// number that is no rule has no name, 0 among them.
+#[test]
+fn manifest_problems() {
+    for (i, &problem) in ManifestProblem::ALL.iter().enumerate() {
+        let c = uapi16_manifest_problem_t::of(problem);
+        assert_eq!(c as u64, i as u64 + 1, "{:?}", problem);
+        // SAFETY: the name is a constant of the library, which lives as
+        // long as the process does.
+        let name = unsafe { CStr::from_ptr(uapi16_manifest_problem_name(c as u64)) };
+        assert_eq!(name.to_str(), Ok(problem.as_str()));
+        assert_eq!(uapi16_manifest_problem_name(c as u64), name.as_ptr());
+    }
+    let after = ManifestProblem::ALL.len() as u64 + 1;
+    for number in [0, after, u64::MAX] {
+        assert!(uapi16_manifest_problem_name(number).is_null(), "{}", number);
+    }
 }
 
 /// An error says in C what it says in Rust: the names, the feature, the
@@ -582,7 +573,7 @@ fn the_header_names_every_rule() {
 /// constants: the same string every time.
 #[test]
 fn what_an_error_is_about() {
-    let error = Error::new(ErrorKind::Tree(TreeProblem::HardlinkMismatch), String::new())
+    let error = Error::new(ErrorKind::HardlinkMismatch, String::new())
         .named("a/second")
         .linked(NameBuf::new("a/first").unwrap());
     let error = uapi16_error::from(error);
@@ -590,12 +581,11 @@ fn what_an_error_is_about() {
     assert_eq!(error.hardlink_path.as_deref(), Some(c"a/first"));
     assert_eq!((error.field, error.record_number, error.problem), (None, None, None));
 
-    let error =
-        Error::new(ErrorKind::Tree(TreeProblem::FeatureUnavailable), String::new()).about_feature(Features::USER_XATTR);
+    let error = Error::new(ErrorKind::FeatureUnavailable, String::new()).about_feature(Features::USER_XATTR);
     let error = uapi16_error::from(error);
     assert_eq!(error.feature, Some(uapi16_feature_t::UAPI16_FEATURE_USER_XATTR));
 
-    let error = Error::new(ErrorKind::Tree(TreeProblem::UnwritableName), String::new())
+    let error = Error::new(ErrorKind::UnwritableName, String::new())
         .named("a")
         .raw_named(OsStr::from_bytes(b"\xff"))
         .because(NameProblem::NotUtf8);
@@ -1440,7 +1430,7 @@ fn file_objects() {
     assert_eq!(plain.stated_features(), Features::MODE | Features::SIZE);
     plain.check_validity(0).unwrap();
     plain.as_file(None).unwrap();
-    assert_eq!(plain.to_root().unwrap_err().errno, libc::EINVAL);
+    assert_eq!(plain.to_root(None).unwrap_err().errno, libc::EINVAL);
 }
 
 /// The root is the object with the empty name, a directory. A setter
@@ -1474,7 +1464,7 @@ fn roots() {
         root.stated_features(),
         Features::MODE | Features::FS_LABEL | Features::FAT_SERIAL
     );
-    let written = root.to_root().unwrap();
+    let written = root.to_root(None).unwrap();
     assert_eq!(written.inode().mode().map(Mode::bits), Some(0o755));
     assert_eq!(written.file_system().label(), Some("label"));
     assert_eq!(written.file_system().fat_serial().map(FatSerial::get), Some(7));
@@ -1495,17 +1485,24 @@ fn roots() {
     for (field, set) in setters {
         let mut root = object(c"");
         set(&mut root);
-        assert_eq!(refused(root.to_root().unwrap_err(), field).as_deref(), Some(c""));
+        assert_eq!(refused(root.to_root(None).unwrap_err(), field).as_deref(), Some(c""));
     }
-    // It says what a reader says of such a record.
+    // It says what a reader says of such a record, as the root in no
+    // record yet or as the first record.
     let mut sized = object(c"");
     sized.file_mut().unwrap().set_size(Some(1));
-    let e = sized.to_root().unwrap_err();
+    let e = sized.to_root(None).unwrap_err();
     assert_eq!(
         e.message.as_ref(),
-        c"manifest object 0 (root): 'size' is not permitted on the root file object"
+        c"root file object: 'size' is not permitted on the root file object"
     );
     assert_eq!(e.record_number, None);
+    let e = sized.to_root(Some(ROOT_RECORD)).unwrap_err();
+    assert_eq!(
+        e.message.as_ref(),
+        c"manifest record 0: 'size' is not permitted on the root file object"
+    );
+    assert_eq!(e.record_number, Some(ROOT_RECORD));
 
     // The other way round, in a record and in none yet.
     let mut file = object(c"a/file");
@@ -1518,7 +1515,7 @@ fn roots() {
     let e = file.as_file(Some(3)).unwrap_err();
     assert_eq!(
         e.message.as_ref(),
-        c"manifest object 3 (a/file): 'fsLabel' is only permitted on the root file object"
+        c"manifest record 3 (a/file): 'fsLabel' is only permitted on the root file object"
     );
     assert_eq!(e.record_number, Some(3));
     let e = file.as_file(None).unwrap_err();
@@ -1541,9 +1538,9 @@ fn roots() {
     read.set_features(Features::UID);
     let mut handed_out = uapi16_file_object::of_root(&read);
     assert!(handed_out.is_root());
-    assert_eq!(handed_out.to_root().unwrap(), read);
+    assert_eq!(handed_out.to_root(None).unwrap(), read);
     read.set_order(None);
-    assert_eq!(uapi16_file_object::of_root(&read).to_root().unwrap(), read);
+    assert_eq!(uapi16_file_object::of_root(&read).to_root(None).unwrap(), read);
     // A manifest writer takes the root directory, its file system and
     // the window of the manifest, with the features of the options or
     // the default ones and any order, and no more: it refuses a root
@@ -1552,17 +1549,17 @@ fn roots() {
         let out = File::options().write(true).open("/dev/null").unwrap();
         WriterStage::Adding(ManifestOptions::new().open(Output::NewFile(out)).unwrap())
     };
-    let e = stage().add_root(&handed_out.to_root().unwrap()).unwrap_err();
+    let e = stage().add_root(&handed_out.to_root(None).unwrap()).unwrap_err();
     assert_eq!(
         e.message.as_ref(),
-        c"manifest object 0 (root): 'features' lists other features than the manifest writer records"
+        c"root file object: 'features' lists other features than the manifest writer records"
     );
     assert_eq!(refused(e, c"features").as_deref(), Some(c""));
     handed_out.set_features(Features::DEFAULT).unwrap();
-    let e = stage().add_root(&handed_out.to_root().unwrap()).unwrap_err();
+    let e = stage().add_root(&handed_out.to_root(None).unwrap()).unwrap_err();
     assert_eq!(
         e.message.as_ref(),
-        c"manifest object 0 (root): 'gptDiskUuid' is not permitted on the root file object of a manifest writer"
+        c"root file object: 'gptDiskUuid' is not permitted on the root file object of a manifest writer"
     );
     assert_eq!(refused(e, c"gptDiskUuid").as_deref(), Some(c""));
     type Window = fn(&mut ValidityWindow);
@@ -1577,9 +1574,9 @@ fn roots() {
         set(&mut window);
         read.set_validity_window(window);
         let handed_out = uapi16_file_object::of_root(&read);
-        stage().add_root(&handed_out.to_root().unwrap()).unwrap();
+        stage().add_root(&handed_out.to_root(None).unwrap()).unwrap();
     }
-    root.to_root().unwrap().check_tree_root(Features::DEFAULT).unwrap();
+    root.to_root(None).unwrap().check_tree_root(Features::DEFAULT).unwrap();
 }
 
 /// An error about the root names it: the empty string. A reader says so
@@ -1787,7 +1784,7 @@ fn validity_checks() {
             }
             for (now, valid) in TIMES.into_iter().zip(holds) {
                 let whole = root.unchecked_root().check_validity(now);
-                let whole = whole.map_err(|e| uapi16_error::from(e).named(Name::ROOT));
+                let whole = whole.map_err(uapi16_error::from);
                 assert_eq!(root.check_validity(now).is_ok(), valid);
                 assert_eq!(said(root.check_validity(now)), said(whole));
                 let itself = file.file.check_validity(now).map_err(uapi16_error::from);
@@ -3294,8 +3291,8 @@ fn writer_callbacks() {
             (e.kind, e.errno),
             (uapi16_error_kind_t::UAPI16_ERROR_CALLBACK, libc::EIO)
         );
-        assert!(writer.has_failed());
-        assert!(writer.write_file(&file).is_err());
+        assert_eq!(writer.check_ended().unwrap_err().kind(), ErrorKind::Ended);
+        assert_eq!(writer.write_file(&file).unwrap_err().kind(), ErrorKind::Ended);
         assert_eq!((*taken).calls, 2);
         drop(writer);
         drop(Box::from_raw(taken));
@@ -3458,7 +3455,7 @@ fn fed_readers() {
             for mut piece in manifest.as_bytes().chunks(size) {
                 while !piece.is_empty() {
                     let mut fed = usize::MAX;
-                    let r = uapi16_reader_feed(reader, piece.as_ptr().cast(), piece.len(), &mut fed);
+                    let r = uapi16_reader_feed(reader, piece.as_ptr().cast(), piece.len(), &mut fed, ptr::null_mut());
                     assert_eq!(r, 0);
                     assert!(fed <= piece.len());
                     piece = &piece[fed..];
@@ -3482,7 +3479,10 @@ fn fed_readers() {
             );
             assert_eq!((*taken).bytes, signed.as_bytes());
             let mut fed = usize::MAX;
-            assert_eq!(uapi16_reader_feed(reader, x, 1, &mut fed), -libc::EINVAL);
+            assert_eq!(
+                uapi16_reader_feed(reader, x, 1, &mut fed, ptr::null_mut()),
+                -libc::EINVAL
+            );
             assert_eq!(fed, usize::MAX);
             uapi16_file_object_free(object);
             uapi16_reader_free(reader);
@@ -3494,20 +3494,32 @@ fn fed_readers() {
         let mut fed = usize::MAX;
         assert_eq!(uapi16_reader_new(None, ptr::null_mut(), ptr::null_mut()), -libc::EINVAL);
         assert_eq!(uapi16_reader_new(None, ptr::null_mut(), &mut reader), 0);
-        assert_eq!(uapi16_reader_feed(ptr::null_mut(), x, 1, &mut fed), -libc::EINVAL);
-        assert_eq!(uapi16_reader_feed(reader, x, 1, ptr::null_mut()), -libc::EINVAL);
-        assert_eq!(uapi16_reader_feed(reader, ptr::null(), 1, &mut fed), -libc::EINVAL);
+        assert_eq!(
+            uapi16_reader_feed(ptr::null_mut(), x, 1, &mut fed, ptr::null_mut()),
+            -libc::EINVAL
+        );
+        assert_eq!(
+            uapi16_reader_feed(reader, x, 1, ptr::null_mut(), ptr::null_mut()),
+            -libc::EINVAL
+        );
+        assert_eq!(
+            uapi16_reader_feed(reader, ptr::null(), 1, &mut fed, ptr::null_mut()),
+            -libc::EINVAL
+        );
         assert_eq!(fed, usize::MAX);
-        assert_eq!(uapi16_reader_feed(reader, ptr::null(), 0, &mut fed), 0);
+        assert_eq!(uapi16_reader_feed(reader, ptr::null(), 0, &mut fed, ptr::null_mut()), 0);
         assert_eq!(fed, 0);
         assert_eq!(uapi16_reader_feed_end(ptr::null_mut()), -libc::EINVAL);
         // A reader whose read failed takes nothing more: what comes
         // before the first record separator is no manifest.
-        assert_eq!(uapi16_reader_feed(reader, x, 2, &mut fed), 0);
+        assert_eq!(uapi16_reader_feed(reader, x, 2, &mut fed, ptr::null_mut()), 0);
         assert_eq!(fed, 2);
         let mut object = ptr::null_mut();
         assert_eq!(uapi16_reader_next(reader, &mut object, ptr::null_mut()), -libc::EBADMSG);
-        assert_eq!(uapi16_reader_feed(reader, x, 1, &mut fed), -libc::ESTALE);
+        assert_eq!(
+            uapi16_reader_feed(reader, x, 1, &mut fed, ptr::null_mut()),
+            -libc::ESTALE
+        );
         assert_eq!(uapi16_reader_next(reader, &mut object, ptr::null_mut()), -libc::ESTALE);
         assert!(object.is_null());
         uapi16_reader_free(reader);
@@ -3517,8 +3529,67 @@ fn fed_readers() {
             uapi16_reader_open_memory(data, size, None, ptr::null_mut(), &mut reader, ptr::null_mut()),
             0
         );
-        assert_eq!(uapi16_reader_feed(reader, x, 1, &mut fed), -libc::EINVAL);
+        assert_eq!(
+            uapi16_reader_feed(reader, x, 1, &mut fed, ptr::null_mut()),
+            -libc::EINVAL
+        );
         assert_eq!(uapi16_reader_feed_end(reader), -libc::EINVAL);
+        uapi16_reader_free(reader);
+    }
+}
+
+/// uapi16_reader_feed() stores the error of every failure in its place,
+/// that of an argument it does not take as well, but where the place holds
+/// one already: it fails for that, and leaves the place as it is. A read
+/// that fails ends the reader, and every later feed and read fails with
+/// UAPI16_ERROR_ENDED about the record of the read, which says what the
+/// read failed with. This test needs no file system, so it runs under Miri
+/// as well.
+#[test]
+fn errors_of_fed_readers() {
+    use uapi16_error_kind_t::*;
+    let x: *const c_void = c"x\x1e".as_ptr().cast();
+    let failed = "the record does not start with a record separator but with byte 0x78";
+    // SAFETY: each object is made once, freed once, and not used after
+    // that. The bytes that are fed are there during each call.
+    unsafe {
+        let mut reader = ptr::null_mut();
+        assert_eq!(uapi16_reader_new(None, ptr::null_mut(), &mut reader), 0);
+        let (mut fed, mut error) = (usize::MAX, ptr::null_mut());
+        assert_eq!(
+            uapi16_reader_feed(ptr::null_mut(), x, 1, &mut fed, &mut error),
+            -libc::EINVAL
+        );
+        assert_eq!((*error).kind, UAPI16_ERROR_INVALID_ARGUMENT);
+        let held = error;
+        assert_eq!(uapi16_reader_feed(reader, x, 1, &mut fed, &mut error), -libc::EINVAL);
+        assert!(error == held && fed == usize::MAX);
+        uapi16_error_free(error);
+        // What comes before the first record separator is no manifest.
+        error = ptr::null_mut();
+        assert_eq!(uapi16_reader_feed(reader, x, 2, &mut fed, &mut error), 0);
+        assert!(error.is_null() && fed == 2);
+        let (mut object, mut signature) = (ptr::null_mut(), ptr::null_mut());
+        assert_eq!(uapi16_reader_next(reader, &mut object, &mut error), -libc::EBADMSG);
+        let said = format!("manifest record 0: {}", failed);
+        assert_eq!(
+            ((*error).record_number, (*error).message.to_str()),
+            (Some(0), Ok(said.as_str()))
+        );
+        error = uapi16_error_free(error);
+        let said = format!("manifest record 0: an earlier read failed: {}", failed);
+        for call in [0, 1, 2, 0, 1, 2] {
+            let r = match call {
+                0 => uapi16_reader_feed(reader, x, 1, &mut fed, &mut error),
+                1 => uapi16_reader_next(reader, &mut object, &mut error),
+                _ => uapi16_reader_next_signature(reader, &mut signature, &mut error),
+            };
+            assert_eq!(r, -libc::ESTALE, "{}", call);
+            assert_eq!(((*error).kind, (*error).record_number), (UAPI16_ERROR_ENDED, Some(0)));
+            assert_eq!((*error).message.to_str(), Ok(said.as_str()));
+            error = uapi16_error_free(error);
+        }
+        assert!(object.is_null() && signature.is_null() && fed == 2);
         uapi16_reader_free(reader);
     }
 }
@@ -3969,7 +4040,8 @@ fn error_places() {
     // SAFETY: `e` is the error returned() stored, which is freed once.
     unsafe {
         assert_eq!(uapi16_error_kind(e), uapi16_error_kind_t::UAPI16_ERROR_ENDED as u64);
-        assert!(uapi16_error_field(e).is_null() && uapi16_error_problem(e).is_null());
+        assert!(uapi16_error_field(e).is_null());
+        assert_eq!(uapi16_error_manifest_problem(e), 0);
         // It is about no record, and says so without storing one.
         let mut record_number = 77u64;
         assert_eq!(uapi16_error_record_number(e, &mut record_number), -libc::ENODATA);
@@ -4992,6 +5064,12 @@ fn error_messages() {
         assert_eq!(CStr::from_ptr(message).to_str(), Ok(said.as_str()));
         assert_eq!(uapi16_error_message(error), message);
         assert!(uapi16_error_message(ptr::null()).is_null());
+        // The rule it breaks, and the name of that.
+        let problem = uapi16_error_manifest_problem(error);
+        let not_json = uapi16_manifest_problem_t::UAPI16_MANIFEST_PROBLEM_NOT_JSON;
+        assert_eq!(problem, not_json as ManifestProblemNumber);
+        assert_eq!(CStr::from_ptr(uapi16_manifest_problem_name(problem)), c"notJson");
+        assert_eq!(uapi16_error_manifest_problem(ptr::null()), 0);
         assert!(uapi16_error_free(error).is_null());
         let error = uapi16_error::from(with_nul).into_raw();
         assert_eq!(CStr::from_ptr(uapi16_error_message(error)), c"a\\0b");

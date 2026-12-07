@@ -80,7 +80,6 @@ global:
         uapi16_error_raw_name;
         uapi16_error_name_problem;
         uapi16_error_field;
-        uapi16_error_problem;
         uapi16_error_free;
 local:
         *;
@@ -180,6 +179,8 @@ global:
         uapi16_feature_is_default;
         uapi16_error_message;
         uapi16_error_record_number;
+        uapi16_error_manifest_problem;
+        uapi16_manifest_problem_name;
         uapi16_reader_open_memory;
         uapi16_file_object_set_valid_since_usec;
         uapi16_file_object_valid_since_usec;

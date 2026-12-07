@@ -77,7 +77,7 @@ yet.
 - Close the window between the check of a directory for an automount
   point and its open by name. A directory that becomes an automount
   point in between is triggered, and `add_tree()` fails with
-  `TreeProblem::Changed`. Where the kernel has `O_EMPTYPATH`, the handle
+  `ErrorKind::Changed`. Where the kernel has `O_EMPTYPATH`, the handle
   can be reopened without a lookup, and since Linux 6.18 `openat2()`
   with `RESOLVE_NO_XDEV` doesn't trigger an automount.
 
@@ -99,7 +99,7 @@ yet.
   like the hash of a file object of a caller. Still open: whether the
   add also takes how many bytes were hashed and what `statx()` said of
   the file before they were read, so that a file that changed while it
-  was copied fails with `TreeProblem::Changed`, and whether the hasher
+  was copied fails with `ErrorKind::Changed`, and whether the hasher
   comes from the writer, so that it hashes only what the manifest
   records.
 

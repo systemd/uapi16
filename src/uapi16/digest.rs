@@ -7,6 +7,7 @@ use std::str::FromStr;
 
 use sha2::Digest as _;
 
+use crate::error::InvalidValue;
 use crate::hex::Hex;
 
 /// A SHA-256 hash, as the `sha256` field of a file object and the
@@ -32,18 +33,6 @@ use crate::hex::Hex;
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Sha256([u8; Sha256::SIZE]);
-
-/// A string that is not the hex digits of a hash.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InvalidDigest(());
-
-impl fmt::Display for InvalidDigest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("not the hex digits of a hash")
-    }
-}
-
-impl std::error::Error for InvalidDigest {}
 
 impl Sha256 {
     /// The size of the hash in bytes.
@@ -97,10 +86,12 @@ impl fmt::Debug for Sha256 {
 }
 
 impl FromStr for Sha256 {
-    type Err = InvalidDigest;
+    type Err = InvalidValue;
 
-    fn from_str(text: &str) -> Result<Sha256, InvalidDigest> {
-        Hex::decode_array(text).map(Sha256).ok_or(InvalidDigest(()))
+    fn from_str(text: &str) -> Result<Sha256, InvalidValue> {
+        Hex::decode_array(text)
+            .map(Sha256)
+            .ok_or_else(|| InvalidValue::of_text("the hex digits of a hash", text))
     }
 }
 
@@ -322,7 +313,8 @@ mod tests {
             &format!("+{}", &hex[1..]),
             &format!("0x{}", &hex[2..]),
         ] {
-            assert_eq!(text.parse::<Sha256>(), Err(InvalidDigest(())), "{:?}", text);
+            let refused = InvalidValue::of_text("the hex digits of a hash", text);
+            assert_eq!(text.parse::<Sha256>(), Err(refused), "{:?}", text);
         }
         assert_eq!(Sha256::from(*hash.as_bytes()), hash);
         assert_eq!(<[u8; 32]>::from(hash), *hash.as_bytes());

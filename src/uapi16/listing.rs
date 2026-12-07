@@ -47,15 +47,17 @@
 //! [`Decoder`]: crate::decoder::Decoder
 
 use std::cmp::Ordering;
+use std::fmt;
 use std::io;
 use std::iter;
 use std::ops::ControlFlow;
 
 use crate::encoder::Encoder;
-use crate::error::{Error, ErrorKind, Field, ManifestProblem, TreeProblem};
+use crate::error::{Error, ErrorKind, Field, ManifestProblem};
 use crate::hardlink::{GroupKey, HardlinkTable, Likeness, Noted, Seen};
 use crate::object::{FileObject, FileSystemIdentity, InodeAttributes, InodeType, RootObject, ValidityWindow};
 use crate::packed::{PackedReader, PackedWriter};
+use crate::record_decoder::Subject;
 use crate::scratch::Scratch;
 use crate::sort::{Merge, Sorter, MAX_BODY_SIZE};
 use crate::sys::OwnFiles;
@@ -267,7 +269,7 @@ impl Added {
     fn collapse(mut self, later: Added) -> Result<Added, Error> {
         let duplicate = |name: &Name, what: &str| {
             let message = format!("{}: was added twice, {}", TreeSubject(name), what);
-            Error::new(ErrorKind::Tree(TreeProblem::Duplicate), message).named(name.as_str())
+            Error::new(ErrorKind::Duplicate, message).named(name.as_str())
         };
         if self.is_directory() && later.is_directory() {
             let (window, later_window) = (self.window(), later.window());
@@ -394,19 +396,26 @@ impl Listing {
             return Err(Error::manifest(ManifestProblem::NoName, message).at(Field::Name));
         }
         if object.contents().len() > MAX_CONTENTS {
-            return Err(Error::too_many_contents(TreeSubject(name)).named(name.as_str()));
+            return Err(Error::too_many_contents(Subject::new(object, None)).named(name.as_str()));
         }
         Ok(())
     }
 
     /// Puts the body of a record together: the marks `marks` and what
-    /// `write` writes. The record is of the name `name`.
+    /// `write` writes. The record is of the name `name`, and of the object
+    /// that `subject` names as a message names it.
     ///
     /// A body that would be longer than the sort takes is not put
     /// together. It is of a file object whose record is larger than a
     /// record of a manifest may be, see [`MAX_BODY_SIZE`], and is refused as
     /// that.
-    fn fill(&mut self, name: &Name, marks: u8, write: impl FnOnce(&mut PackedWriter<'_>)) -> Result<(), Error> {
+    fn fill(
+        &mut self,
+        name: &Name,
+        subject: &dyn fmt::Display,
+        marks: u8,
+        write: impl FnOnce(&mut PackedWriter<'_>),
+    ) -> Result<(), Error> {
         self.body.clear();
         let mut record = PackedWriter::new(&mut self.body, MAX_BODY_SIZE);
         record.u8(marks);
@@ -414,12 +423,7 @@ impl Listing {
         if record.is_cut() {
             self.body.clear();
             self.body.shrink_to(BODY_KEPT);
-            let too_large = Error::record_too_large();
-            return Err(if name.is_root() {
-                too_large
-            } else {
-                too_large.named(name.as_str())
-            });
+            return Err(Error::record_too_large(Some(subject)).named(name.as_str()));
         }
         Ok(())
     }
@@ -443,7 +447,7 @@ impl Listing {
         inode: &InodeAttributes,
         file_system: &FileSystemIdentity,
     ) -> Result<(), Error> {
-        self.fill(Name::ROOT, MARK_ROOT, |record| {
+        self.fill(Name::ROOT, &TreeSubject(Name::ROOT), MARK_ROOT, |record| {
             inode.pack(record);
             file_system.pack(record);
             ValidityWindow::default().pack(record);
@@ -465,7 +469,7 @@ impl Listing {
     pub(crate) fn add_given_root(&mut self, root: &RootObject) -> Result<(), Error> {
         root.check_tree_root(self.features)?;
         let (inode, file_system, window) = (root.inode(), root.file_system(), root.validity_window());
-        self.fill(Name::ROOT, MARK_ROOT, |record| {
+        self.fill(Name::ROOT, &Subject::root(None), MARK_ROOT, |record| {
             inode.pack(record);
             file_system.pack(record);
             window.pack(record);
@@ -492,7 +496,7 @@ impl Listing {
         debug_assert!(object.inode_token().is_none(), "the listing hands out the tokens");
         Listing::check(object)?;
         if object.inode_type() == InodeType::Directory {
-            self.fill(name, 0, |record| object.pack(record))?;
+            self.fill(name, &TreeSubject(name), 0, |record| object.pack(record))?;
             return self.push(name);
         }
         let linked = status.nlink > 1 && self.features.contains(Features::HARDLINK);
@@ -506,7 +510,7 @@ impl Listing {
             .into_iter()
             .filter(|(there, _)| *there)
             .fold(MARK_WALKED, |marks, (_, mark)| marks | mark);
-        self.fill(name, marks, |record| {
+        self.fill(name, &TreeSubject(name), marks, |record| {
             if let Some(key) = &key {
                 record.raw(&key.pack());
             }
@@ -538,7 +542,7 @@ impl Listing {
     pub(crate) fn add_given(&mut self, object: &FileObject) -> Result<(), Error> {
         let name = object.name();
         Listing::check(object)?;
-        self.fill(name, 0, |record| object.pack(record))?;
+        self.fill(name, &Subject::new(object, None), 0, |record| object.pack(record))?;
         object.check_alone(self.features, self.order)?;
         if let Some(token) = object
             .inode_token()
@@ -781,7 +785,7 @@ impl Writing {
             TreeSubject(name),
             feature
         );
-        Err(Error::new(ErrorKind::Tree(TreeProblem::MissingParent), message).named(name.as_str()))
+        Err(Error::new(ErrorKind::MissingParent, message).named(name.as_str()))
     }
 
     /// The first of the directories `name` is in that did not go out, if
@@ -799,7 +803,7 @@ impl Writing {
                 "{}: is not a directory, and files were added below it",
                 TreeSubject(&self.last)
             );
-            return Err(Error::new(ErrorKind::Tree(TreeProblem::NotDirectory), message).named(self.last.as_str()));
+            return Err(Error::new(ErrorKind::NotDirectory, message).named(self.last.as_str()));
         }
         // Where the name goes on behind what went out, and where the next
         // directory it is in ends from there.
@@ -1499,7 +1503,7 @@ mod tests {
                 Err(e) => break e,
             }
         };
-        assert_eq!(first.kind(), ErrorKind::Tree(TreeProblem::Duplicate));
+        assert_eq!(first.kind(), ErrorKind::Duplicate);
         assert_eq!(first.name(), Some("b"));
         let written = text.clone();
         for _ in 0..3 {
@@ -1628,11 +1632,11 @@ mod tests {
             add(&mut listing, &file("first", b"data", 30, 2)).unwrap();
             add(&mut listing, &file("second", b"data", 30, 2)).unwrap();
             let e = add(&mut listing, &file("third", b"other", 30, 2)).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::HardlinkMismatch));
+            assert_eq!(e.kind(), ErrorKind::HardlinkMismatch);
             assert_eq!((e.name(), e.hardlink_name()), (Some("third"), Some("first")));
             // The first name again, as another file.
             let e = add(&mut listing, &file("first", b"other", 30, 2)).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::Changed));
+            assert_eq!(e.kind(), ErrorKind::Changed);
             // Another inode is another file.
             add(&mut listing, &file("fourth", b"other", 31, 2)).unwrap();
             add(&mut listing, &given("g1", 5)).unwrap();
@@ -1641,7 +1645,7 @@ mod tests {
             };
             other.set_size(Some(4));
             let e = listing.add_given(&other).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::HardlinkMismatch));
+            assert_eq!(e.kind(), ErrorKind::HardlinkMismatch);
             assert_eq!((e.name(), e.hardlink_name()), (Some("g2"), Some("g1")));
             // The token of a caller and the inode of a tree are apart.
             add(&mut listing, &given("g3", 30)).unwrap();
@@ -1695,7 +1699,7 @@ mod tests {
         }
         // With file objects that are not equal they are a file that
         // changed: other data, another mode, another type.
-        let changed = ErrorKind::Tree(TreeProblem::Changed);
+        let changed = ErrorKind::Changed;
         assert_eq!(kind(&[file("n", b"data", 40, 1), file("n", b"DATA", 40, 1)]), changed);
         assert_eq!(kind(&[file("n", b"data", 40, 1), file("n", b"DATA", 41, 1)]), changed);
         // Also where only one of the two has more names than one.
@@ -1728,7 +1732,7 @@ mod tests {
         );
         // A directory and a file, and a file of a tree and a file object
         // of a caller.
-        let duplicate = ErrorKind::Tree(TreeProblem::Duplicate);
+        let duplicate = ErrorKind::Duplicate;
         assert_eq!(kind(&[directory("n", 0o700, 42), file("n", b"data", 40, 1)]), duplicate);
         assert_eq!(kind(&[file("n", b"data", 40, 1), Add::Given(made)]), duplicate);
         assert_eq!(kind(&[file("n", b"data", 40, 1), given("n", 0)]), duplicate);
@@ -1829,7 +1833,7 @@ mod tests {
     #[test]
     fn file_objects_of_a_caller_that_are_refused() {
         type Give = fn(&mut FileObject);
-        let cases: [(Give, ManifestProblem); 9] = [
+        let cases: [(Give, ErrorKind); 9] = [
             (
                 |o| {
                     o.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(vec![
@@ -1837,11 +1841,11 @@ mod tests {
                         MAX_RECORD_SIZE
                     ]))])
                 },
-                ManifestProblem::RecordTooLarge,
+                ErrorKind::TooLarge,
             ),
             (
                 |o| o.inode_mut().set_user_name(Some("u\u{fdd0}".into())),
-                ManifestProblem::InvalidString,
+                ErrorKind::Manifest(ManifestProblem::InvalidString),
             ),
             (
                 |o| {
@@ -1850,7 +1854,7 @@ mod tests {
                         ..ContentsObject::new(ContentsLocation::Url("https://example.com/x".into()))
                     }]);
                 },
-                ManifestProblem::DuplicateKey,
+                ErrorKind::Manifest(ManifestProblem::DuplicateKey),
             ),
             (
                 |o| {
@@ -1859,30 +1863,33 @@ mod tests {
                         ..ContentsObject::new(ContentsLocation::File(path("a")))
                     }]);
                 },
-                ManifestProblem::InvalidContents,
+                ErrorKind::Manifest(ManifestProblem::InvalidContents),
             ),
-            (|o| o.inode_mut().set_uid(Some(65535)), ManifestProblem::FieldOutOfRange),
+            (
+                |o| o.inode_mut().set_uid(Some(65535)),
+                ErrorKind::Manifest(ManifestProblem::FieldOutOfRange),
+            ),
             (
                 |o| o.set_inode_type(InodeType::Fifo),
-                ManifestProblem::FieldNotPermitted,
+                ErrorKind::Manifest(ManifestProblem::FieldNotPermitted),
             ),
             (
                 |o| {
                     o.inode_mut().set_mode(Some(Mode::from_st_mode(0o644)));
                     o.inode_mut().set_read_only(Some(true));
                 },
-                ManifestProblem::Contradiction,
+                ErrorKind::Manifest(ManifestProblem::Contradiction),
             ),
             (
                 |o| o.inode_mut().set_read_only(Some(false)),
-                ManifestProblem::UnlistedFeature,
+                ErrorKind::Manifest(ManifestProblem::UnlistedFeature),
             ),
             (
                 |o| {
                     o.set_inode_type(InodeType::Symlink);
                     o.set_size(None);
                 },
-                ManifestProblem::NoTarget,
+                ErrorKind::Manifest(ManifestProblem::NoTarget),
             ),
         ];
         let features = Features::DEFAULT | Features::MODE;
@@ -1893,18 +1900,13 @@ mod tests {
         for one in &kept {
             add(&mut listing, one).unwrap();
         }
-        for (give, problem) in cases {
+        for (give, kind) in cases {
             let Add::Given(mut object) = given("refused", 0) else {
                 unreachable!()
             };
             give(&mut object);
             let e = listing.add_given(&object).unwrap_err();
-            assert_eq!(
-                (e.kind(), e.name()),
-                (ErrorKind::Manifest(problem), Some("refused")),
-                "{}",
-                e
-            );
+            assert_eq!((e.kind(), e.name()), (kind, Some("refused")), "{}", e);
             assert_eq!(e.record_number(), None, "{}", e);
         }
         // A literal that is not the data its hash is of, and a contents
@@ -1993,12 +1995,12 @@ mod tests {
             let features = Features::DEFAULT | feature;
             // The root comes first, and then the first directory.
             let e = manifest(features, &deep, Memory::All).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::MissingParent), "{:?}", feature);
+            assert_eq!(e.kind(), ErrorKind::MissingParent, "{:?}", feature);
             assert_eq!(e.name(), Some(""));
             let mut rooted = deep.to_vec();
             rooted.push(root(0o755));
             let e = manifest(features, &rooted, Memory::All).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::MissingParent), "{:?}", feature);
+            assert_eq!(e.kind(), ErrorKind::MissingParent, "{:?}", feature);
             assert_eq!(e.name(), Some("a"));
             rooted.extend([directory("a", 0o755, 55), directory("a/b", 0o755, 56)]);
             let e = manifest(features, &rooted, Memory::All).unwrap_err();
@@ -2010,10 +2012,7 @@ mod tests {
         // Other directories have none.
         let labelled = Features::DEFAULT | Features::FS_LABEL;
         let e = manifest(labelled, &deep, Memory::All).unwrap_err();
-        assert_eq!(
-            (e.kind(), e.name()),
-            (ErrorKind::Tree(TreeProblem::MissingParent), Some(""))
-        );
+        assert_eq!((e.kind(), e.name()), (ErrorKind::MissingParent, Some("")));
         let mut rooted = deep.to_vec();
         rooted.push(root(0o755));
         manifest(labelled, &rooted, Memory::All).unwrap();
@@ -2041,7 +2040,7 @@ mod tests {
             for parent in [file("a", b"", 60, 1), symlink("a", "elsewhere", 61), given("a", 0)] {
                 let adds = [file(below, b"", 62, 1), parent, file("a-sibling", b"", 63, 1)];
                 let e = manifest(Features::DEFAULT, &adds, Memory::All).unwrap_err();
-                assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::NotDirectory), "{}", below);
+                assert_eq!(e.kind(), ErrorKind::NotDirectory, "{}", below);
                 assert_eq!(e.name(), Some("a"));
             }
         }
@@ -2108,6 +2107,7 @@ mod tests {
             large.put_contents(vec![ContentsObject::new(ContentsLocation::Literal(vec![b'a'; size]))]);
             Add::Given(large)
         };
+        let too_large = format!("file object (large): its record would exceed {} bytes", MAX_RECORD_SIZE);
         // Three bytes of a literal are four in a record, and the size of a
         // large one has seven digits where that of three bytes has one.
         let (small, _) = manifest(Features::DEFAULT, &[literal(3)], Memory::All).unwrap();
@@ -2124,12 +2124,14 @@ mod tests {
                 ("large", Some(fits as u64), 1)
             );
             assert!(read.contents()[0].location == ContentsLocation::Literal(vec![b'a'; fits]));
-            // The next larger one is refused when it is added.
+            // The next larger one is refused when it is added, as the
+            // object in no record yet that it is.
             let tmp = TempDir::new("listing-large");
             let mut listing = listing(Features::DEFAULT, memory, &tmp);
             let e = add(&mut listing, &literal(fits + 3)).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::RecordTooLarge));
+            assert_eq!(e.kind(), ErrorKind::TooLarge);
             assert_eq!(e.name(), Some("large"));
+            assert_eq!(e.to_string(), too_large);
         }
         // What is larger than the sort takes is refused when it is added,
         // and so is an object with more contents objects than a manifest
@@ -2138,8 +2140,8 @@ mod tests {
         let mut listing = listing(Features::DEFAULT, Memory::All, &tmp);
         for size in [MAX_BODY_SIZE, 3 * MAX_BODY_SIZE] {
             let e = add(&mut listing, &literal(size)).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::RecordTooLarge));
-            assert_eq!(e.name(), Some("large"));
+            assert_eq!(e.kind(), ErrorKind::TooLarge);
+            assert_eq!((e.name(), e.to_string()), (Some("large"), too_large.clone()));
             assert!(listing.body.capacity() <= BODY_KEPT, "{}", listing.body.capacity());
         }
         let Add::Given(mut many) = given("many", 0) else {
@@ -2156,6 +2158,42 @@ mod tests {
         let (text, totals, _, _) = write(listing, u64::MAX).unwrap();
         assert_eq!(read_whole(text.as_bytes()).unwrap().objects.len(), 1);
         assert_eq!(totals.files, 1);
+    }
+
+    /// The root of a tree whose record is larger than a record of a
+    /// manifest may be, for its extended attributes, is refused as a file
+    /// object is: when it is written, or already when it is added if it is
+    /// larger than anything a writer takes. The error names it as the root,
+    /// with the empty name.
+    #[test]
+    fn large_roots() {
+        let root = |size: usize| {
+            let mut root = RootObject::default();
+            let xattrs = [("large".to_owned(), vec![b'x'; size])];
+            root.inode.set_user_xattrs(Some(xattrs.into_iter().collect()));
+            Add::WalkedRoot(Box::new(root))
+        };
+        let features = Features::DEFAULT | Features::USER_XATTR;
+        let e = manifest(features, &[root(MAX_RECORD_SIZE)], Memory::All).unwrap_err();
+        assert_eq!(
+            (e.kind(), e.name(), e.record_number()),
+            (ErrorKind::TooLarge, Some(""), Some(0))
+        );
+        let said = format!("manifest record 0: the record exceeds {} bytes", MAX_RECORD_SIZE);
+        assert_eq!(e.to_string(), said);
+        let tmp = TempDir::new("listing-large-root");
+        let mut listing = listing(features, Memory::All, &tmp);
+        let e = add(&mut listing, &root(MAX_BODY_SIZE)).unwrap_err();
+        assert_eq!(
+            (e.kind(), e.name(), e.record_number()),
+            (ErrorKind::TooLarge, Some(""), None)
+        );
+        let said = format!(
+            "the root of the tree: its record would exceed {} bytes",
+            MAX_RECORD_SIZE
+        );
+        assert_eq!(e.to_string(), said);
+        assert!(listing.body.capacity() <= BODY_KEPT, "{}", listing.body.capacity());
     }
 
     /// What a manifest lists is counted for each file object, and the

@@ -56,7 +56,7 @@ use std::num::NonZeroU64;
 use rustix::fs::FileType;
 
 use crate::digest::Sha256Context;
-use crate::error::{Error, ErrorKind, Field, TreeProblem};
+use crate::error::{Error, ErrorKind, Field};
 use crate::object::{FileObject, FlagSet, InodeFlags};
 use crate::scratch::Scratch;
 use crate::sys::ScratchFile;
@@ -976,7 +976,7 @@ impl Noted {
                     TreeSubject(name),
                     first.as_str().escape_debug()
                 );
-                Err(Error::new(ErrorKind::Tree(TreeProblem::HardlinkMismatch), message)
+                Err(Error::new(ErrorKind::HardlinkMismatch, message)
                     .named(name.as_str())
                     .linked(first))
             }
@@ -2428,7 +2428,7 @@ mod tests {
             .note(&mut scratch, &walked(1), &second, &likeness(1, b"2"))
             .unwrap();
         let e = differs.check(&second).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::HardlinkMismatch));
+        assert_eq!(e.kind(), ErrorKind::HardlinkMismatch);
         assert_eq!(
             (e.name(), e.hardlink_name()),
             (Some("b/second"), Some("a/first \"name\""))
@@ -2441,7 +2441,7 @@ mod tests {
             .note(&mut scratch, &walked(1), &first, &likeness(1, b"2"))
             .unwrap();
         let e = differs.check(&first).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Tree(TreeProblem::Changed));
+        assert_eq!(e.kind(), ErrorKind::Changed);
         assert_eq!((e.name(), e.hardlink_name()), (Some(first.as_str()), None));
     }
 

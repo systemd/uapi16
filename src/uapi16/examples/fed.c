@@ -142,7 +142,7 @@ static int on_data(struct verify *v, const char *data, size_t size,
         int r;
 
         while (size > 0) {
-                r = uapi16_reader_feed(v->reader, data, size, &taken);
+                r = uapi16_reader_feed(v->reader, data, size, &taken, reterr_error);
                 if (r < 0)
                         return r;
                 data += taken;
@@ -234,8 +234,9 @@ int main(int argc, char *argv[]) {
         }
         if (r < 0) {
                 fprintf(stderr, "%s: %s", argv[1], strerror(-r));
-                if (error && uapi16_error_problem(error))
-                        fprintf(stderr, ", %s", uapi16_error_problem(error));
+                if (error && uapi16_error_manifest_problem(error))
+                        fprintf(stderr, ", %s",
+                                uapi16_manifest_problem_name(uapi16_error_manifest_problem(error)));
                 fputc('\n', stderr);
                 return 1;
         }

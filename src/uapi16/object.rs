@@ -11,7 +11,7 @@ use std::os::unix::fs::FileTypeExt;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::error::{Error, ErrorKind, Field, ValidityProblem};
+use crate::error::{Error, ErrorKind, Field, InvalidValue};
 use crate::hex::Hex;
 use crate::record_decoder::{ContentsChecked, SizeAndHash, Vacant};
 use crate::wipe::WipedString;
@@ -37,19 +37,10 @@ pub enum InodeType {
     Socket,
 }
 
-/// A string or a file type that is not an inode type, see [`InodeType`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UnknownInodeType(());
-
-impl fmt::Display for UnknownInodeType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("not an inode type")
-    }
-}
-
-impl std::error::Error for UnknownInodeType {}
-
 impl InodeType {
+    /// What a value that is no inode type was to be.
+    const EXPECTED: &'static str = "an inode type";
+
     /// The name the type has in a manifest.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -85,9 +76,9 @@ impl fmt::Display for InodeType {
 }
 
 impl FromStr for InodeType {
-    type Err = UnknownInodeType;
+    type Err = InvalidValue;
 
-    fn from_str(name: &str) -> Result<InodeType, UnknownInodeType> {
+    fn from_str(name: &str) -> Result<InodeType, InvalidValue> {
         Ok(match name {
             "reg" => InodeType::Regular,
             "dir" => InodeType::Directory,
@@ -96,7 +87,7 @@ impl FromStr for InodeType {
             "chr" => InodeType::CharDevice,
             "blk" => InodeType::BlockDevice,
             "sock" => InodeType::Socket,
-            _ => return Err(UnknownInodeType(())),
+            _ => return Err(InvalidValue::of_text(InodeType::EXPECTED, name)),
         })
     }
 }
@@ -111,9 +102,9 @@ impl FromStr for InodeType {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 impl TryFrom<fs::FileType> for InodeType {
-    type Error = UnknownInodeType;
+    type Error = InvalidValue;
 
-    fn try_from(file_type: fs::FileType) -> Result<InodeType, UnknownInodeType> {
+    fn try_from(file_type: fs::FileType) -> Result<InodeType, InvalidValue> {
         Ok(if file_type.is_file() {
             InodeType::Regular
         } else if file_type.is_dir() {
@@ -129,7 +120,7 @@ impl TryFrom<fs::FileType> for InodeType {
         } else if file_type.is_socket() {
             InodeType::Socket
         } else {
-            return Err(UnknownInodeType(()));
+            return Err(InvalidValue::new(InodeType::EXPECTED));
         })
     }
 }
@@ -144,22 +135,10 @@ impl TryFrom<fs::FileType> for InodeType {
 /// assert!(mode.is_writable());
 /// assert!(!Mode::new(0o444)?.is_writable());
 /// assert!(Mode::new(0o100644).is_err());
-/// # Ok::<(), uapi16::InvalidMode>(())
+/// # Ok::<(), uapi16::InvalidValue>(())
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Mode(u32);
-
-/// Bits that are not a mode, see [`Mode::new`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InvalidMode(());
-
-impl fmt::Display for InvalidMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("not the bits of a mode")
-    }
-}
-
-impl std::error::Error for InvalidMode {}
 
 impl Mode {
     /// Every bit a mode can have. The specification gives `mode` the range
@@ -179,11 +158,11 @@ impl Mode {
 
     /// The mode with the bits `bits`. Bits that a mode does not have, such
     /// as those of the file type in an `st_mode`, fail.
-    pub const fn new(bits: u32) -> Result<Mode, InvalidMode> {
+    pub fn new(bits: u32) -> Result<Mode, InvalidValue> {
         if bits & !Mode::ALL == 0 {
             Ok(Mode(bits))
         } else {
-            Err(InvalidMode(()))
+            Err(InvalidValue::new("the bits of a mode"))
         }
     }
 
@@ -291,16 +270,16 @@ impl ValidityWindow {
     }
 
     /// What keeps what the window is of from being used at the time
-    /// `now_usec`, in microseconds since the epoch, with what a message
-    /// says of it: that it is revoked, or that the time is outside the
-    /// window. None where nothing does.
-    fn problem(&self, now_usec: u64) -> Option<(ValidityProblem, &'static str)> {
+    /// `now_usec`, in microseconds since the epoch, as the kind of its
+    /// error, with what a message says of it: that it is revoked, or that
+    /// the time is outside the window. None where nothing does.
+    fn problem(&self, now_usec: u64) -> Option<(ErrorKind, &'static str)> {
         if self.validity == Validity::Revoked {
-            Some((ValidityProblem::Revoked, "is revoked"))
+            Some((ErrorKind::Revoked, "is revoked"))
         } else if now_usec < self.valid_since_usec {
-            Some((ValidityProblem::NotYetValid, "is not valid yet"))
+            Some((ErrorKind::NotYetValid, "is not valid yet"))
         } else if self.valid_until_usec.is_some_and(|until| now_usec >= until) {
-            Some((ValidityProblem::Expired, "has expired"))
+            Some((ErrorKind::Expired, "has expired"))
         } else {
             None
         }
@@ -311,7 +290,7 @@ impl ValidityWindow {
     /// that it is not revoked and that the time is inside the window.
     fn check(&self, now_usec: u64, subject: impl fmt::Display) -> Result<(), Error> {
         match self.problem(now_usec) {
-            Some((reason, said)) => Err(Error::new(ErrorKind::NotValid(reason), format!("{} {}", subject, said))),
+            Some((kind, said)) => Err(Error::new(kind, format!("{} {}", subject, said))),
             None => Ok(()),
         }
     }
@@ -401,12 +380,12 @@ impl InheritedWindow {
                 None => Validity::Good,
             },
         };
-        let Some((reason, said)) = window.problem(now_usec) else {
+        let Some((kind, said)) = window.problem(now_usec) else {
             return Ok(());
         };
-        let of = match reason {
-            ValidityProblem::Revoked => self.revoked_by.unwrap_or(0),
-            ValidityProblem::NotYetValid => self.valid_since_of,
+        let of = match kind {
+            ErrorKind::Revoked => self.revoked_by.unwrap_or(0),
+            ErrorKind::NotYetValid => self.valid_since_of,
             _ => self.valid_until_of,
         };
         let message = match name.get(..usize::from(of)).filter(|_| of > 0) {
@@ -418,7 +397,7 @@ impl InheritedWindow {
             ),
             None => format!("'{}' is in the manifest, which {}", name.escape_debug(), said),
         };
-        Err(Error::new(ErrorKind::NotValid(reason), message))
+        Err(Error::new(kind, message))
     }
 }
 
@@ -430,18 +409,6 @@ impl InheritedWindow {
 /// from both with `urn:uuid:` in front.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Uuid([u8; Uuid::SIZE]);
-
-/// A string that is not a UUID.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InvalidUuid(());
-
-impl fmt::Display for InvalidUuid {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("not a UUID")
-    }
-}
-
-impl std::error::Error for InvalidUuid {}
 
 impl Uuid {
     /// The size of a UUID in bytes.
@@ -501,9 +468,10 @@ impl fmt::Debug for Uuid {
 }
 
 impl FromStr for Uuid {
-    type Err = InvalidUuid;
+    type Err = InvalidValue;
 
-    fn from_str(text: &str) -> Result<Uuid, InvalidUuid> {
+    fn from_str(text: &str) -> Result<Uuid, InvalidValue> {
+        let invalid = || InvalidValue::of_text("a UUID", text);
         // Compare bytes: the string comes from a manifest, and cutting it
         // at a byte offset could cut a character.
         let text = match text.as_bytes().split_at_checked(Uuid::URN.len()) {
@@ -514,7 +482,7 @@ impl FromStr for Uuid {
         let hyphens = Uuid::GROUPS.len() - 1;
         let hyphenated = text.len() == digits.len() + hyphens;
         if !hyphenated && text.len() != digits.len() {
-            return Err(InvalidUuid(()));
+            return Err(invalid());
         }
         // The digits without the hyphens between the groups. Anything else
         // that is not a hex digit fails to decode.
@@ -522,11 +490,11 @@ impl FromStr for Uuid {
         let mut rest = text;
         for (i, &group) in Uuid::GROUPS.iter().enumerate() {
             if hyphenated && i > 0 {
-                rest = rest.strip_prefix(&[Uuid::HYPHEN]).ok_or(InvalidUuid(()))?;
+                rest = rest.strip_prefix(&[Uuid::HYPHEN]).ok_or_else(invalid)?;
             }
             let (hex, tail) = rest
                 .split_at_checked(group * Uuid::DIGITS_PER_BYTE)
-                .ok_or(InvalidUuid(()))?;
+                .ok_or_else(invalid)?;
             let (group_digits, left) = out.split_at_mut(hex.len());
             group_digits.copy_from_slice(hex);
             out = left;
@@ -536,7 +504,7 @@ impl FromStr for Uuid {
             .ok()
             .and_then(Hex::decode_array)
             .map(Uuid)
-            .ok_or(InvalidUuid(()))
+            .ok_or_else(invalid)
     }
 }
 
@@ -1228,22 +1196,10 @@ impl fmt::Debug for FilledIn {
 /// assert_eq!(serial, FatSerial::new(0x1234_abcd));
 /// assert_eq!(serial.get(), 0x1234_abcd);
 /// assert_eq!(serial.to_string(), "1234-ABCD");
-/// # Ok::<(), uapi16::InvalidFatSerial>(())
+/// # Ok::<(), uapi16::InvalidValue>(())
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FatSerial(pub(crate) u32);
-
-/// A string that is not a FAT volume serial number, see [`FatSerial`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InvalidFatSerial(());
-
-impl fmt::Display for InvalidFatSerial {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("not a FAT volume serial number")
-    }
-}
-
-impl std::error::Error for InvalidFatSerial {}
 
 impl FatSerial {
     /// The hexadecimal digits of each group.
@@ -1292,17 +1248,18 @@ impl fmt::Display for FatSerial {
 }
 
 impl FromStr for FatSerial {
-    type Err = InvalidFatSerial;
+    type Err = InvalidValue;
 
-    fn from_str(text: &str) -> Result<FatSerial, InvalidFatSerial> {
+    fn from_str(text: &str) -> Result<FatSerial, InvalidValue> {
+        let invalid = || InvalidValue::of_text("a FAT volume serial number", text);
         let group = |digits: &str| {
             // from_str_radix would also take a sign.
             if digits.len() != FatSerial::GROUP_DIGITS || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(InvalidFatSerial(()));
+                return Err(invalid());
             }
-            u32::from_str_radix(digits, FatSerial::HEX).map_err(|_| InvalidFatSerial(()))
+            u32::from_str_radix(digits, FatSerial::HEX).map_err(|_| invalid())
         };
-        let (upper, lower) = text.split_once(FatSerial::SEPARATOR).ok_or(InvalidFatSerial(()))?;
+        let (upper, lower) = text.split_once(FatSerial::SEPARATOR).ok_or_else(invalid)?;
         Ok(FatSerial((group(upper)? << FatSerial::GROUP_BITS) | group(lower)?))
     }
 }
@@ -3292,9 +3249,11 @@ impl RootObject {
 
     /// Checks that the manifest may be used at the time `now_usec`, in
     /// microseconds since the epoch: that its root file object is not
-    /// revoked and that the time is inside its validity window.
+    /// revoked and that the time is inside its validity window. The error
+    /// is about the root, whose name is the empty one.
     pub fn check_validity(&self, now_usec: u64) -> Result<(), Error> {
-        self.validity_window.check(now_usec, "the manifest")
+        let checked = self.validity_window.check(now_usec, "the manifest");
+        checked.map_err(|e| e.named(Name::ROOT.as_str()))
     }
 }
 
@@ -3388,7 +3347,9 @@ mod tests {
             assert_eq!(inode_type.is_device(), ["chr", "blk"].contains(&name), "{}", name);
         }
         for name in ["", "REG", "file", "symlink", "reg "] {
-            assert!(name.parse::<InodeType>().is_err(), "{:?}", name);
+            let e = name.parse::<InodeType>().unwrap_err();
+            assert_eq!(e.text(), Some(name));
+            assert_eq!(e.to_string(), format!("'{}' is not an inode type", name));
         }
     }
 
@@ -3425,9 +3386,11 @@ mod tests {
             assert_eq!(mode.bits(), bits);
             assert_eq!(u32::from(mode), bits);
         }
-        assert_eq!(Mode::new(0o10000), Err(InvalidMode(())));
-        assert_eq!(Mode::new(0o100644), Err(InvalidMode(())));
-        assert_eq!(Mode::new(u32::MAX), Err(InvalidMode(())));
+        let refused = InvalidValue::new("the bits of a mode");
+        assert_eq!(refused.to_string(), "not the bits of a mode");
+        for bits in [0o10000, 0o100644, u32::MAX] {
+            assert_eq!(Mode::new(bits), Err(refused.clone()), "{:o}", bits);
+        }
         for (bits, writable) in [
             (0o644, true),
             (0o444, false),
@@ -3491,7 +3454,7 @@ mod tests {
             "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}",
             "4f68bce3-e8cd-4db1-96e7-fbcaf984b7\u{e9}",
         ] {
-            assert!(bad.parse::<Uuid>().is_err(), "{:?}", bad);
+            assert_eq!(bad.parse::<Uuid>().unwrap_err().text(), Some(bad), "{:?}", bad);
         }
     }
 
@@ -3557,10 +3520,10 @@ mod tests {
         assert_eq!(kind(&object, u64::MAX), Ok(()));
         object.validity_window.valid_since_usec = 10;
         object.validity_window.valid_until_usec = Some(20);
-        assert_eq!(kind(&object, 9), Err(ErrorKind::NotValid(ValidityProblem::NotYetValid)));
+        assert_eq!(kind(&object, 9), Err(ErrorKind::NotYetValid));
         assert_eq!(kind(&object, 10), Ok(()));
         assert_eq!(kind(&object, 19), Ok(()));
-        assert_eq!(kind(&object, 20), Err(ErrorKind::NotValid(ValidityProblem::Expired)));
+        assert_eq!(kind(&object, 20), Err(ErrorKind::Expired));
         let e = object.check_validity(20).unwrap_err();
         assert_eq!((e.name(), e.to_string().as_str()), (Some("d/x"), "'d/x' has expired"));
         assert_eq!(
@@ -3570,16 +3533,20 @@ mod tests {
         // Revoked whatever the time is.
         object.validity_window.validity = Validity::Revoked;
         for now in [9, 15, 20] {
-            assert_eq!(kind(&object, now), Err(ErrorKind::NotValid(ValidityProblem::Revoked)));
+            assert_eq!(kind(&object, now), Err(ErrorKind::Revoked));
         }
         assert_eq!(object.check_validity(15).unwrap_err().to_string(), "'d/x' is revoked");
-        // The root file object speaks for the manifest, which has no name.
+        // The root file object speaks for the manifest. Its name is the
+        // empty one.
         let mut root = RootObject::default();
         assert_eq!(root.check_validity(u64::MAX).map_err(|e| e.kind()), Ok(()));
         root.validity_window.valid_until_usec = Some(1);
         let e = root.check_validity(1).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::NotValid(ValidityProblem::Expired));
-        assert_eq!((e.name(), e.to_string().as_str()), (None, "the manifest has expired"));
+        assert_eq!(e.kind(), ErrorKind::Expired);
+        assert_eq!(
+            (e.name(), e.to_string().as_str()),
+            (Some(""), "the manifest has expired")
+        );
         root.validity_window.validity = Validity::Revoked;
         assert_eq!(
             root.check_validity(0).unwrap_err().to_string(),

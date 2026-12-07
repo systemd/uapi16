@@ -90,8 +90,7 @@ impl uapi16_manifest_options {
         // descriptor stays open for that long, as the caller says.
         let dir = unsafe { dir.lend::<Arc<OwnedFd>>() }?;
         self.process.check()?;
-        let created = self.options.create_at_lent(&dir, name);
-        let writer = created.map_err(|e| uapi16_error::from(e).of_new_file())?;
+        let writer = self.options.create_at_lent(&dir, name)?;
         Ok(uapi16_manifest_writer::new(writer.map_out(Output::NewFile), Some(dir)))
     }
 

@@ -6,6 +6,8 @@ use std::fmt;
 use std::ops::{BitAnd, BitOr, BitOrAssign};
 use std::str::FromStr;
 
+use crate::error::InvalidValue;
+
 /// Makes the features from one table. An entry is a feature: its docs,
 /// its constant, its number, counted from 1, and the name the
 /// specification gives it, and the entries are in the order of the names.
@@ -65,18 +67,6 @@ macro_rules! features {
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Features([u64; Features::WORDS]);
-
-/// A name that is not the name of a feature, see [`Features`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UnknownFeature(());
-
-impl fmt::Display for UnknownFeature {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("not a feature of a manifest")
-    }
-}
-
-impl std::error::Error for UnknownFeature {}
 
 impl Features {
     /// How many bits a word of the set has.
@@ -279,8 +269,9 @@ impl Features {
     }
 
     /// The features with the names `names`, the names the specification
-    /// has for them.
-    pub fn from_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<Features, UnknownFeature> {
+    /// has for them. A name that no feature has fails, and the error gives
+    /// it back.
+    pub fn from_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<Features, InvalidValue> {
         names
             .into_iter()
             .try_fold(Features::NONE, |features, name| Ok(features | name.parse()?))
@@ -356,12 +347,12 @@ impl BitAnd for Features {
 }
 
 impl FromStr for Features {
-    type Err = UnknownFeature;
+    type Err = InvalidValue;
 
     /// The one feature with the name `name`, as the specification names
     /// it.
-    fn from_str(name: &str) -> Result<Features, UnknownFeature> {
-        Features::listed(name).ok_or(UnknownFeature(()))
+    fn from_str(name: &str) -> Result<Features, InvalidValue> {
+        Features::listed(name).ok_or_else(|| InvalidValue::of_text("a feature of a manifest", name))
     }
 }
 
@@ -446,10 +437,14 @@ mod tests {
             "readOnly",
             "gpt-flag",
         ] {
-            assert_eq!(unknown.parse::<Features>(), Err(UnknownFeature(())), "{:?}", unknown);
+            let refused = InvalidValue::of_text("a feature of a manifest", unknown);
+            assert_eq!(unknown.parse::<Features>(), Err(refused), "{:?}", unknown);
             assert_eq!(Features::listed(unknown), None, "{:?}", unknown);
         }
-        assert_eq!(Features::from_names(["size", "hash"]), Err(UnknownFeature(())));
+        // The error names the first name that is none.
+        let e = Features::from_names(["size", "hash", "x"]).unwrap_err();
+        assert_eq!(e.text(), Some("hash"));
+        assert_eq!(e.to_string(), "'hash' is not a feature of a manifest");
     }
 
     #[test]

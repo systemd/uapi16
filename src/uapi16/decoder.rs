@@ -9,7 +9,7 @@ use crate::object::{FileObject, InheritedWindow, InodeType, RootObject, Signatur
 use crate::record_decoder::{DecodedObject, RecordDecoder, Subject, ROOT_RECORD};
 use crate::sequence::SequenceCheck;
 use crate::strict::is_whitespace;
-use crate::{MAX_RECORD_SIZE, RECORD_END, RECORD_SEPARATOR};
+use crate::{Name, MAX_RECORD_SIZE, RECORD_END, RECORD_SEPARATOR};
 
 /// The most bytes a record has behind its record separator, which counts
 /// as a part of the record.
@@ -182,7 +182,7 @@ impl RecordSplitter {
                     return Err(Error::manifest(
                         ManifestProblem::NoRecordSeparator,
                         format!(
-                            "manifest record does not start with a record separator but with byte 0x{:02x}",
+                            "the record does not start with a record separator but with byte 0x{:02x}",
                             first
                         ),
                     ));
@@ -194,12 +194,12 @@ impl RecordSplitter {
                 return Ok(NextRecord::End);
             }
             if end == RecordEnd::Limit {
-                return Err(Error::record_too_large());
+                return Err(Error::record_too_large(None));
             }
             if self.record.contains(&NUL) {
                 return Err(Error::manifest(
                     ManifestProblem::NulByte,
-                    "manifest record contains a NUL byte".into(),
+                    "the record contains a NUL byte".into(),
                 ));
             }
             // Empty records are skipped, as RFC 7464 suggests. Only JSON's
@@ -210,7 +210,7 @@ impl RecordSplitter {
                     Ok(text) => Ok(NextRecord::Text(text)),
                     Err(_) => Err(Error::manifest(
                         ManifestProblem::NotUtf8,
-                        "manifest record is not UTF-8".into(),
+                        "the record is not UTF-8".into(),
                     )),
                 };
             }
@@ -458,8 +458,8 @@ impl Decoder {
         let features = root.features();
         let sequence_check = SequenceCheck::new(features, root.order);
         sequence_check
-            .check_root_fields(&root)
-            .map_err(|e| e.in_record(ROOT_RECORD))?;
+            .check_root_fields(&root, Subject::root(Some(ROOT_RECORD)))
+            .map_err(|e| e.in_record(ROOT_RECORD).named(Name::ROOT.as_str()))?;
         root.fill_in(features);
         self.windows = ValidityStack::of_root(root.validity_window());
         tee_record(tee, &self.splitter.record).map_err(|e| e.in_record(ROOT_RECORD))?;
@@ -922,7 +922,7 @@ mod tests {
         let e = read(&bom).unwrap_err();
         assert_eq!(
             e.to_string(),
-            "manifest record does not start with a record separator but with byte 0xef"
+            "manifest record 0: the record does not start with a record separator but with byte 0xef"
         );
         // What comes after a record belongs to it up to the next separator.
         let mut junk = sequence(&[ROOT]);
@@ -965,15 +965,19 @@ mod tests {
             let pad = "p".repeat(len - frame.len());
             format!(r#"{{"name":"x","size":0,"pad":"{}"}}"#, pad)
         };
+        let refused = |bytes: &[u8]| {
+            let e = read(bytes).unwrap_err();
+            (e.kind(), e.record_number())
+        };
         let fits = record(MAX_RECORD_SIZE);
         assert_eq!(sequence(&[&fits]).len(), MAX_RECORD_SIZE);
         assert_eq!(read(&manifest(&[&fits])).unwrap().0, ["x"]);
         let too_large = record(MAX_RECORD_SIZE + 1);
         let bytes = manifest(&[&too_large]);
-        assert_eq!(problem(&bytes), (ManifestProblem::RecordTooLarge, Some(1)));
+        assert_eq!(refused(&bytes), (ErrorKind::TooLarge, Some(1)));
         assert_eq!(
             read(&bytes).unwrap_err().to_string(),
-            format!("manifest record exceeds {} bytes", MAX_RECORD_SIZE)
+            format!("manifest record 1: the record exceeds {} bytes", MAX_RECORD_SIZE)
         );
         // A record that is too large is that before it is anything else,
         // and before its end was seen.
@@ -981,11 +985,11 @@ mod tests {
         bytes.push(RECORD_SEPARATOR);
         bytes.resize(bytes.len() + MAX_RECORD_SIZE, 0);
         bytes.extend(sequence(&[TRAILER]));
-        assert_eq!(problem(&bytes), (ManifestProblem::RecordTooLarge, Some(1)));
+        assert_eq!(refused(&bytes), (ErrorKind::TooLarge, Some(1)));
         let mut bytes = sequence(&[ROOT]);
         bytes.push(RECORD_SEPARATOR);
         bytes.resize(bytes.len() + MAX_RECORD_SIZE + 2 * READ_SIZE, b'x');
-        assert_eq!(problem(&bytes), (ManifestProblem::RecordTooLarge, Some(1)));
+        assert_eq!(refused(&bytes), (ErrorKind::TooLarge, Some(1)));
     }
 
     #[test]
@@ -1037,7 +1041,7 @@ mod tests {
             assert_eq!(e.record_number(), Some(0));
             assert_eq!(
                 e.to_string(),
-                "the first object of the manifest is not of the manifest media type"
+                "manifest record 0: the first object of the manifest is not of the manifest media type"
             );
         }
     }
@@ -1289,11 +1293,8 @@ mod tests {
                 assert_eq!(e.record_number(), Some(record), "{} {:?}", fail_at, kind);
                 let cause = e.io_error().unwrap();
                 assert_ne!(cause.kind(), io::ErrorKind::WouldBlock);
-                assert!(
-                    e.to_string().starts_with("handing over the signed part failed: "),
-                    "{}",
-                    e
-                );
+                let failed = format!("manifest record {}: handing over the signed part failed: ", record);
+                assert!(e.to_string().starts_with(&failed), "{}", e);
                 assert_eq!(decoder.process(&mut tee).unwrap(), Step::End);
             }
         }
@@ -1415,7 +1416,7 @@ mod tests {
                 };
                 assert_eq!(
                     (e.kind(), e.record_number()),
-                    (ErrorKind::Manifest(ManifestProblem::RecordTooLarge), Some(1)),
+                    (ErrorKind::TooLarge, Some(1)),
                     "{} at a time",
                     size
                 );
@@ -1444,7 +1445,6 @@ mod tests {
     /// by hand inherits nothing.
     #[test]
     fn inherited_windows() {
-        use crate::error::ValidityProblem::{Expired, NotYetValid, Revoked};
         for order in ["", r#","order":"codepoint""#] {
             let root = format!(
                 r#"{{"mediaType":"application/vnd.uapi.16.manifest"{},"validSinceUSec":1000,"validUntilUSec":2000}}"#,
@@ -1466,29 +1466,28 @@ mod tests {
                 let object = m.objects.iter().find(|o| o.name().as_str() == name).unwrap();
                 object.check_validity(now).err().map(|e| e.kind())
             };
-            let not_valid = |problem| Some(ErrorKind::NotValid(problem));
             // d/e/f ends itself, and starts with d/e.
-            assert_eq!(problem("d/e/f", 1199), not_valid(NotYetValid));
+            assert_eq!(problem("d/e/f", 1199), Some(ErrorKind::NotYetValid));
             assert_eq!(problem("d/e/f", 1200), None);
-            assert_eq!(problem("d/e/f", 1800), not_valid(Expired));
+            assert_eq!(problem("d/e/f", 1800), Some(ErrorKind::Expired));
             // d/g is in the window of d.
-            assert_eq!(problem("d/g", 1099), not_valid(NotYetValid));
+            assert_eq!(problem("d/g", 1099), Some(ErrorKind::NotYetValid));
             assert_eq!(problem("d/g", 1899), None);
-            assert_eq!(problem("d/g", 1900), not_valid(Expired));
+            assert_eq!(problem("d/g", 1900), Some(ErrorKind::Expired));
             // r is revoked, and so is r/f in it, at any time.
-            assert_eq!(problem("r", 1500), not_valid(Revoked));
-            assert_eq!(problem("r/f", 1500), not_valid(Revoked));
-            assert_eq!(problem("r/f", 999), not_valid(Revoked));
-            assert_eq!(problem("x", 2000), not_valid(Expired));
+            assert_eq!(problem("r", 1500), Some(ErrorKind::Revoked));
+            assert_eq!(problem("r/f", 1500), Some(ErrorKind::Revoked));
+            assert_eq!(problem("r/f", 999), Some(ErrorKind::Revoked));
+            assert_eq!(problem("x", 2000), Some(ErrorKind::Expired));
             let e = m.objects[3].check_validity(0).unwrap_err();
             assert_eq!(e.name(), Some("d/g"));
             assert_eq!(crate::testing::write_whole(&m).unwrap(), bytes);
             let mut copy = m.objects[2].clone();
             copy.set_validity_window(ValidityWindow::default());
             assert!(copy.check_validity(1850).is_ok());
-            assert_eq!(problem("d/e/f", 1850), not_valid(Expired));
+            assert_eq!(problem("d/e/f", 1850), Some(ErrorKind::Expired));
             let e = copy.check_validity(1199).unwrap_err();
-            assert_eq!(e.kind(), ErrorKind::NotValid(NotYetValid));
+            assert_eq!(e.kind(), ErrorKind::NotYetValid);
             let made = FileObject::new(crate::NameBuf::new("d/e/f").unwrap());
             assert!(made.check_validity(0).is_ok() && made.check_validity(u64::MAX).is_ok());
             // The error names the directory that is revoked or whose window
@@ -1514,7 +1513,6 @@ mod tests {
     /// between two that have one passes on the window of the outer one.
     #[test]
     fn windows_of_directories() {
-        use crate::error::ValidityProblem::{Expired, NotYetValid};
         for order in ["", r#","order":"codepoint""#] {
             let root = format!(r#"{{"mediaType":"application/vnd.uapi.16.manifest"{}}}"#, order);
             let bytes = sequence(&[
@@ -1536,15 +1534,15 @@ mod tests {
                 let object = m.objects.iter().find(|o| o.name().as_str() == name).unwrap();
                 object.check_validity(now).err().map(|e| (e.kind(), e.to_string()))
             };
-            let not_valid = |problem, said: &str| Some((ErrorKind::NotValid(problem), said.to_string()));
+            let not_valid = |kind, said: &str| Some((kind, said.to_string()));
             assert_eq!(
                 problem("d/e/f", 110),
-                not_valid(NotYetValid, "'d/e/f' is in 'd/e', which is not valid yet")
+                not_valid(ErrorKind::NotYetValid, "'d/e/f' is in 'd/e', which is not valid yet")
             );
             assert_eq!(problem("d/e/f", 130), None);
             assert_eq!(
                 problem("d/e/f", 250),
-                not_valid(Expired, "'d/e/f' is in 'd', which has expired")
+                not_valid(ErrorKind::Expired, "'d/e/f' is in 'd', which has expired")
             );
             // m comes after d/e/f, and is in neither d/e nor d.
             assert_eq!(problem("m", 50), None);
@@ -1554,19 +1552,22 @@ mod tests {
             // n/o has no window of its own, and n/o/p is in that of n.
             assert_eq!(
                 problem("n/o/p/q", 140),
-                not_valid(NotYetValid, "'n/o/p/q' is in 'n/o/p', which is not valid yet")
+                not_valid(
+                    ErrorKind::NotYetValid,
+                    "'n/o/p/q' is in 'n/o/p', which is not valid yet"
+                )
             );
             assert_eq!(problem("n/o/p/q", 160), None);
             assert_eq!(
                 problem("n/o/p/q", 400),
-                not_valid(Expired, "'n/o/p/q' is in 'n', which has expired")
+                not_valid(ErrorKind::Expired, "'n/o/p/q' is in 'n', which has expired")
             );
             assert_eq!(problem("n/o", 140), None);
             // n/r is in n, and no longer in n/o/p.
             assert_eq!(problem("n/r", 140), None);
             assert_eq!(
                 problem("n/r", 400),
-                not_valid(Expired, "'n/r' is in 'n', which has expired")
+                not_valid(ErrorKind::Expired, "'n/r' is in 'n', which has expired")
             );
         }
     }
@@ -1607,8 +1608,7 @@ mod tests {
     /// directory without being in it.
     #[test]
     fn revocations_of_directories() {
-        use crate::error::ValidityProblem::Revoked;
-        let revoked = |said: &str| Some((ErrorKind::NotValid(Revoked), said.to_string()));
+        let revoked = |said: &str| Some((ErrorKind::Revoked, said.to_string()));
         for order in ["", r#","order":"codepoint""#] {
             let root = format!(r#"{{"mediaType":"application/vnd.uapi.16.manifest"{}}}"#, order);
             let bytes = sequence(&[

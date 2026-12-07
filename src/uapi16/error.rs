@@ -8,7 +8,7 @@ use std::io;
 use crate::object::FileObject;
 use crate::record_decoder::Subject;
 use crate::strict::{ParseError, ParseErrorKind};
-use crate::{Features, NameBuf, NameProblem, MAX_CONTENTS, MAX_RECORD_SIZE};
+use crate::{Features, NameBuf, NameError, NameProblem, MAX_CONTENTS, MAX_RECORD_SIZE};
 
 /// What is wrong with a manifest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -32,7 +32,9 @@ pub enum ManifestProblem {
     /// A record does not start with the record separator.
     NoRecordSeparator,
     /// A record is larger than [`MAX_RECORD_SIZE`], its record separator
-    /// counted.
+    /// counted. An error is never [`ErrorKind::Manifest`] of it, but
+    /// [`ErrorKind::TooLarge`]: this is the rule the C API names for that
+    /// kind.
     RecordTooLarge,
     /// The manifest holds no object at all.
     NoObjects,
@@ -166,22 +168,25 @@ impl ManifestProblem {
     }
 }
 
-/// Why a file object must not be used now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum ValidityProblem {
-    /// Its `validity` is `revoked`.
-    Revoked,
-    /// The time is before its `validSinceUSec`.
-    NotYetValid,
-    /// The time is not before its `validUntilUSec`.
-    Expired,
+impl fmt::Display for ManifestProblem {
+    /// The name of the problem, see [`ManifestProblem::as_str`].
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
-/// How the files being added to a manifest cannot be described as asked.
+/// What kind of error an [`Error`] is. The C API has the same kinds, one
+/// for one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum TreeProblem {
+pub enum ErrorKind {
+    /// Reading or writing failed. [`Error::io_error`] is the error of the
+    /// system call that failed, where one did.
+    Io,
+    /// The name of a new manifest file is taken, see
+    /// [`ManifestOptions::create_at`](crate::ManifestOptions::create_at).
+    /// [`Error::io_error`] is the error of EEXIST.
+    Exists,
     /// The same name was added twice, for two different files that are not
     /// both directories.
     Duplicate,
@@ -208,10 +213,15 @@ pub enum TreeProblem {
     /// [`Error::feature`] gives the feature. Without a feature, the kernel
     /// is too old to tell mount points apart: statx() reports no mount ID.
     FeatureUnavailable,
-    /// A feature of a partition, such as [`Features::GPT_LABEL`], was asked
-    /// for. It does not apply to a tree of files. [`Error::feature`] gives
-    /// the feature.
-    FeatureNotForTrees,
+    /// A call does not apply to the object it was made on, such as a
+    /// target for a file object that is no symbolic link, or it was given
+    /// what it does not take: the name of a new manifest file that names no
+    /// file below its directory, or options with a feature of partitions,
+    /// such as [`Features::GPT_LABEL`], which does not apply to a tree of
+    /// files and which [`Error::feature`] gives. An [`InvalidValue`] and a
+    /// [`NameError`] are this kind of error too. The C API fails such a
+    /// call with -EINVAL, as an invalid argument.
+    InvalidArgument,
     /// A directory is its own ancestor: a mount point below it shows it
     /// again. That can only happen when the walk crosses mount points.
     /// [`Error::name`] gives the directory below.
@@ -222,49 +232,71 @@ pub enum TreeProblem {
     /// directory has none of those fields and would claim that they are
     /// cleared. [`Error::name`] gives the directory.
     MissingParent,
-}
-
-impl TreeProblem {
-    /// The name of the problem, such as `hardlinkMismatch`, for a caller
-    /// that passes it on, in the errors of an interface for example. The
-    /// names are stable.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            TreeProblem::Duplicate => "duplicate",
-            TreeProblem::Changed => "changed",
-            TreeProblem::HardlinkMismatch => "hardlinkMismatch",
-            TreeProblem::UnwritableName => "unwritableName",
-            TreeProblem::NotDirectory => "notDirectory",
-            TreeProblem::FeatureUnavailable => "featureUnavailable",
-            TreeProblem::FeatureNotForTrees => "featureNotForTrees",
-            TreeProblem::Loop => "loop",
-            TreeProblem::MissingParent => "missingParent",
-        }
-    }
-}
-
-/// What kind of error an [`Error`] is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum ErrorKind {
-    /// The manifest is malformed.
+    /// A record is larger than [`MAX_RECORD_SIZE`], its record separator
+    /// counted: one that a reader reads, or the one that a writer would
+    /// write for an object, such as one with more than 4 MiB of extended
+    /// attributes.
+    TooLarge,
+    /// The object takes nothing more: a [`Writer`](crate::Writer) whose
+    /// write or tee failed, and a [`Reader`](crate::Reader) that is fed
+    /// after an error ended the reading. The error says what the read or
+    /// the write that failed said, and names its record and its file object
+    /// where those are known.
+    Ended,
+    /// The manifest is malformed, or a file object is not one a manifest can
+    /// hold.
     Manifest(ManifestProblem),
-    /// A file object is revoked or outside its validity window.
-    NotValid(ValidityProblem),
-    /// The files being added to a manifest cannot be described as asked.
-    Tree(TreeProblem),
-    /// Reading or writing failed.
-    Io,
-    /// A call does not apply to the object it was made on, such as a
-    /// target for a file object that is no symbolic link. The C API fails
-    /// such a call with -EINVAL, as an invalid argument.
-    InvalidArgument,
+    /// A file object or a manifest is revoked: its `validity` is `revoked`,
+    /// or that of a directory it is in.
+    Revoked,
+    /// The time is before the `validSinceUSec` of a file object or a
+    /// manifest.
+    NotYetValid,
+    /// The time is not before the `validUntilUSec` of a file object or a
+    /// manifest.
+    Expired,
     /// The tee of the caller failed, which took the signed part of a
     /// manifest from a reader or a writer, see
     /// [`Reader::open_with_tee`](crate::Reader::open_with_tee).
     /// [`Error::io_error`] is its error. The C API has it as the error of
     /// a callback.
     Callback,
+}
+
+impl ErrorKind {
+    /// The name of the kind, such as `hardlinkMismatch`, and for
+    /// [`ErrorKind::Manifest`] the name of its problem, see
+    /// [`ManifestProblem::as_str`], for a caller that passes it on, in the
+    /// errors of an interface for example. The names are stable.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ErrorKind::Io => "io",
+            ErrorKind::Exists => "exists",
+            ErrorKind::Duplicate => "duplicate",
+            ErrorKind::Changed => "changed",
+            ErrorKind::HardlinkMismatch => "hardlinkMismatch",
+            ErrorKind::UnwritableName => "unwritableName",
+            ErrorKind::NotDirectory => "notDirectory",
+            ErrorKind::FeatureUnavailable => "featureUnavailable",
+            ErrorKind::InvalidArgument => "invalidArgument",
+            ErrorKind::Loop => "loop",
+            ErrorKind::MissingParent => "missingParent",
+            ErrorKind::TooLarge => "tooLarge",
+            ErrorKind::Ended => "ended",
+            ErrorKind::Manifest(problem) => problem.as_str(),
+            ErrorKind::Revoked => "revoked",
+            ErrorKind::NotYetValid => "notYetValid",
+            ErrorKind::Expired => "expired",
+            ErrorKind::Callback => "callback",
+        }
+    }
+}
+
+impl fmt::Display for ErrorKind {
+    /// The name of the kind, see [`ErrorKind::as_str`].
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// A field of an object of a manifest.
@@ -452,6 +484,58 @@ impl fmt::Display for Field {
     }
 }
 
+/// A value that is not one of its type: a string that does not parse into
+/// it, or bits or a file type that are none of it. It says what the value
+/// was to be, and has the string, where it was one: the name that no
+/// feature has, for example. It is the error of the parses of
+/// [`Sha256`](crate::Sha256), [`Uuid`](crate::Uuid),
+/// [`FatSerial`](crate::FatSerial), [`Features`] and
+/// [`InodeType`](crate::InodeType), of [`Mode::new`](crate::Mode::new) and
+/// of an inode type from a [`FileType`](std::fs::FileType).
+///
+/// It converts into an [`Error`] of the kind [`ErrorKind::InvalidArgument`],
+/// so `?` takes it in a function that returns one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvalidValue {
+    /// What the value was to be, such as "a feature of a manifest".
+    expected: &'static str,
+    /// The string that is not such a value, where there is one.
+    text: Option<String>,
+}
+
+impl InvalidValue {
+    /// A value that is none of what `expected` says, which is no string,
+    /// such as bits that are no mode.
+    pub(crate) const fn new(expected: &'static str) -> InvalidValue {
+        InvalidValue { expected, text: None }
+    }
+
+    /// The string `text`, which is none of what `expected` says.
+    pub(crate) fn of_text(expected: &'static str, text: &str) -> InvalidValue {
+        InvalidValue {
+            expected,
+            text: Some(text.to_owned()),
+        }
+    }
+
+    /// The string that is not such a value, such as the name that no
+    /// feature has. None for a value that was no string.
+    pub fn text(&self) -> Option<&str> {
+        self.text.as_deref()
+    }
+}
+
+impl fmt::Display for InvalidValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.text {
+            Some(text) => write!(f, "'{}' is not {}", text.escape_debug(), self.expected),
+            None => write!(f, "not {}", self.expected),
+        }
+    }
+}
+
+impl std::error::Error for InvalidValue {}
+
 /// What an error was caused by.
 #[derive(Debug)]
 enum Cause {
@@ -464,7 +548,8 @@ enum Cause {
 /// [`Error::kind`] says what kind of error it is. The other methods say
 /// what it is about, as far as that is known: the record of the manifest,
 /// the name of the file object, the field. The error prints as a sentence
-/// for a person.
+/// for a person, which names the record it is about first, where it is
+/// about one: `manifest record 5 (EFI/BOOT): ...`.
 ///
 /// The parts live behind one allocation, like those of [`io::Error`], so
 /// that a `Result` stays small.
@@ -569,13 +654,13 @@ impl Error {
 
     /// The I/O error `error`, which `about` says what it was about, as an
     /// I/O error of its kind for code that hands I/O errors on. Where it
-    /// becomes an error of this crate, it is one of the kind Io that says
-    /// both, "about: error", and whose cause is `error`, so that the errno
-    /// of the system call stays.
-    pub(crate) fn io_about(about: String, error: io::Error) -> io::Error {
-        let kind = error.kind();
+    /// becomes an error of this crate, it is one of the kind `kind` that
+    /// says both, "about: error", and whose cause is `error`, so that the
+    /// errno of the system call stays: [`ErrorKind::Io`], or
+    /// [`ErrorKind::Exists`] for EEXIST where a file gets a name.
+    pub(crate) fn io_about(kind: ErrorKind, about: String, error: io::Error) -> io::Error {
         let message = format!("{}: {}", about, error);
-        io::Error::new(kind, IoAbout(Error::new(ErrorKind::Io, message).caused_by(error)))
+        io::Error::new(error.kind(), IoAbout(Error::new(kind, message).caused_by(error)))
     }
 
     /// The error `error` of the tee that takes the signed part of a
@@ -600,18 +685,15 @@ impl Error {
         let (problem, message) = match error.kind {
             ParseErrorKind::Syntax => (
                 ManifestProblem::NotJson,
-                format!("manifest record {} is not valid JSON: {}", record_number, error),
+                format!("the record is not valid JSON: {}", error),
             ),
             ParseErrorKind::DuplicateKey => (
                 ManifestProblem::DuplicateKey,
-                format!(
-                    "manifest record {} has a key twice in an object: {}",
-                    record_number, error
-                ),
+                format!("the record has a key twice in an object: {}", error),
             ),
             ParseErrorKind::StringRule => (
                 ManifestProblem::InvalidString,
-                format!("manifest record {} has an invalid string: {}", record_number, error),
+                format!("the record has an invalid string: {}", error),
             ),
         };
         let mut e = Error::manifest(problem, message).in_record(record_number);
@@ -633,10 +715,10 @@ impl Error {
         .at(Field::Type)
     }
 
-    /// A file object after the root file object, which `subject` names,
-    /// that has no name.
-    pub(crate) fn no_name(subject: Subject<'_>) -> Error {
-        Error::manifest(ManifestProblem::NoName, format!("{} has no name", subject)).at(Field::Name)
+    /// A file object after the root file object that has no name, which
+    /// nothing names but the record it is in, where it is in one.
+    pub(crate) fn no_name() -> Error {
+        Error::manifest(ManifestProblem::NoName, "the file object has no name".into()).at(Field::Name)
     }
 
     /// A file object in the record with the number `record_number`, where
@@ -644,7 +726,7 @@ impl Error {
     pub(crate) fn file_after_signature(record_number: impl Into<Option<u64>>) -> Error {
         Error::manifest(
             ManifestProblem::FileAfterSignature,
-            "manifest contains a file object after a signature object".into(),
+            "a file object follows a signature object".into(),
         )
         .in_record(record_number)
     }
@@ -654,26 +736,30 @@ impl Error {
     pub(crate) fn data_after_trailer(record_number: impl Into<Option<u64>>) -> Error {
         Error::manifest(
             ManifestProblem::DataAfterTrailer,
-            "manifest contains data after the trailer object".into(),
+            "data follows the trailer object".into(),
         )
         .in_record(record_number)
     }
 
     /// A record larger than [`MAX_RECORD_SIZE`], its record separator
-    /// counted.
-    pub(crate) fn record_too_large() -> Error {
-        Error::manifest(
-            ManifestProblem::RecordTooLarge,
-            format!("manifest record exceeds {} bytes", MAX_RECORD_SIZE),
-        )
+    /// counted. For None it is the record that is read or written, which
+    /// the error names. `subject` names the object of the record otherwise,
+    /// one that is in no record yet, such as one that a walk found or that
+    /// a manifest writer was given, and its record would be too large.
+    pub(crate) fn record_too_large(subject: Option<&dyn fmt::Display>) -> Error {
+        let message = match subject {
+            Some(subject) => format!("{}: its record would exceed {} bytes", subject, MAX_RECORD_SIZE),
+            None => format!("the record exceeds {} bytes", MAX_RECORD_SIZE),
+        };
+        Error::new(ErrorKind::TooLarge, message)
     }
 
     /// A file object, which `subject` names, with more than
     /// [`MAX_CONTENTS`] contents objects.
-    pub(crate) fn too_many_contents(subject: impl fmt::Display) -> Error {
+    pub(crate) fn too_many_contents(subject: Subject<'_>) -> Error {
         Error::manifest(
             ManifestProblem::InvalidContents,
-            format!("{}: more than {} contents entries", subject, MAX_CONTENTS),
+            subject.says(format_args!("more than {} contents entries", MAX_CONTENTS)),
         )
         .at(Field::Contents)
     }
@@ -683,10 +769,10 @@ impl Error {
     pub(crate) fn offset_beyond_data(subject: Subject<'_>, offset: u64, total: u64) -> Error {
         Error::manifest(
             ManifestProblem::InvalidContents,
-            format!(
-                "{}: contents offset {} is beyond the data size {}",
-                subject, offset, total
-            ),
+            subject.says(format_args!(
+                "contents offset {} is beyond the data size {}",
+                offset, total
+            )),
         )
         .at(Field::Offset)
     }
@@ -696,12 +782,11 @@ impl Error {
     pub(crate) fn invalid_file_reference(subject: Subject<'_>, reason: NameProblem, file: &str) -> Error {
         Error::manifest(
             ManifestProblem::InvalidContents,
-            format!(
-                "{}: contents file reference: {}: '{}'",
-                subject,
+            subject.says(format_args!(
+                "contents file reference: {}: '{}'",
                 reason,
                 file.escape_debug()
-            ),
+            )),
         )
         .at(Field::File)
         .because(reason)
@@ -712,7 +797,11 @@ impl Error {
     pub(crate) fn unpermitted_flag(object: &FileObject, field: Field, subject: Subject<'_>) -> Error {
         Error::manifest(
             ManifestProblem::FieldNotPermitted,
-            format!("{}: '{}' is not permitted on a {}", subject, field, object.inode_type()),
+            subject.says(format_args!(
+                "'{}' is not permitted on a {}",
+                field,
+                object.inode_type()
+            )),
         )
         .at(field)
     }
@@ -733,30 +822,31 @@ impl Error {
     /// it. The name can be the very thing that is wrong.
     ///
     /// For the files being added to a manifest, it is the name of the file
-    /// in the manifest, and for [`TreeProblem::UnwritableName`] the name of
+    /// in the manifest, and for [`ErrorKind::UnwritableName`] the name of
     /// the directory the file is in.
     pub fn name(&self) -> Option<&str> {
         self.0.name.as_deref()
     }
 
-    /// The other name of the file, for [`TreeProblem::HardlinkMismatch`]:
+    /// The other name of the file, for [`ErrorKind::HardlinkMismatch`]:
     /// the name of the same inode that [`Error::name`] was compared with.
     pub fn hardlink_name(&self) -> Option<&str> {
         self.0.hardlink_name.as_deref()
     }
 
     /// The name of the file as its directory has it, for
-    /// [`TreeProblem::UnwritableName`]: one component, which need not be
+    /// [`ErrorKind::UnwritableName`]: one component, which need not be
     /// UTF-8.
     pub fn raw_name(&self) -> Option<&OsStr> {
         self.0.raw_name.as_deref()
     }
 
     /// Which rule of a name the name breaks: for
-    /// [`TreeProblem::UnwritableName`] the name [`Error::raw_name`] gives,
-    /// for [`ManifestProblem::InvalidName`] the name of the record, and for
+    /// [`ErrorKind::UnwritableName`] the name [`Error::raw_name`] gives,
+    /// for [`ManifestProblem::InvalidName`] the name of the record, for
     /// [`ManifestProblem::InvalidContents`] in [`Field::File`] the file a
-    /// contents object refers to.
+    /// contents object refers to, and for the error of a [`NameError`] the
+    /// string that is no name.
     pub fn name_problem(&self) -> Option<NameProblem> {
         self.0.name_problem
     }
@@ -767,9 +857,9 @@ impl Error {
     }
 
     /// The feature the error is about, for
-    /// [`TreeProblem::FeatureUnavailable`] and
-    /// [`TreeProblem::FeatureNotForTrees`]: a single one, such as
-    /// [`Features::MTIME`].
+    /// [`ErrorKind::FeatureUnavailable`] and for
+    /// [`ErrorKind::InvalidArgument`] of options with a feature of
+    /// partitions: a single one, such as [`Features::MTIME`].
     pub fn feature(&self) -> Option<Features> {
         self.0.feature
     }
@@ -781,25 +871,61 @@ impl Error {
             _ => None,
         }
     }
+
+    /// What the error says, without the record it is about in front, which
+    /// its Display names: for an error about the same record that says what
+    /// this one said, such as the one of a call on a reader that this one
+    /// ended.
+    pub(crate) fn said(&self) -> impl fmt::Display + '_ {
+        Said(self)
+    }
 }
 
 impl fmt::Display for Error {
+    /// What the error says, behind the record it is about, where it is
+    /// about one: `manifest record 5`, with the name of the file object
+    /// where the error has one, `manifest record 5 (EFI/BOOT)`. The record
+    /// is named here alone, so every message of an error about one names it
+    /// the same way, and none names it itself.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match (&self.0.kind, &self.0.cause) {
+        if let Some(record_number) = self.0.record_number {
+            write!(f, "manifest record {}", record_number)?;
+            // The root has the empty name.
+            if let Some(name) = self.0.name.as_deref().filter(|name| !name.is_empty()) {
+                write!(f, " ({})", name.escape_debug())?;
+            }
+            f.write_str(": ")?;
+        }
+        fmt::Display::fmt(&self.said(), f)
+    }
+}
+
+/// What an error says, without the record it is about, see
+/// [`Error::said`].
+struct Said<'a>(&'a Error);
+
+impl fmt::Display for Said<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Error(inner) = self.0;
+        match (&inner.kind, &inner.cause) {
             // An I/O error shows as its cause, but for one that says what
-            // it was about, such as one of a Writer after a write that
-            // failed, one of a file of a tree or one of Error::io_about().
-            (ErrorKind::Io, Some(Cause::Io(e))) if self.0.message.is_empty() => e.fmt(f),
-            _ => f.write_str(&self.0.message),
+            // it was about, such as one of a file of a tree or one of
+            // Error::io_about().
+            (ErrorKind::Io, Some(Cause::Io(e))) if inner.message.is_empty() => e.fmt(f),
+            _ => f.write_str(&inner.message),
         }
     }
 }
 
 impl std::error::Error for Error {
+    /// The source of the cause of the error, where it has one. The cause is
+    /// an I/O error, which [`Error::io_error`] gives, or what the JSON
+    /// parser said of a record. What the error says shows it already, and a
+    /// reporter that prints the chain of sources would print it twice.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.0.cause {
-            Some(Cause::Io(e)) => Some(e),
-            Some(Cause::Json(e)) => Some(e),
+            Some(Cause::Io(e)) => e.source(),
+            Some(Cause::Json(e)) => e.source(),
             None => None,
         }
     }
@@ -817,8 +943,33 @@ impl From<io::Error> for Error {
     }
 }
 
-/// An error of the kind Io that says what it was about, which an I/O error
-/// carries on its way up, see [`Error::io_about`].
+impl From<InvalidValue> for Error {
+    /// The value as the argument of a call that does not take it: an error
+    /// of the kind [`ErrorKind::InvalidArgument`] that says what the value
+    /// was to be.
+    fn from(error: InvalidValue) -> Error {
+        Error::new(ErrorKind::InvalidArgument, error.to_string())
+    }
+}
+
+impl From<NameError> for Error {
+    /// The string as the argument of a call that does not take it: an error
+    /// of the kind [`ErrorKind::InvalidArgument`] that says why it is not
+    /// the name of a file object, with the rule it breaks in
+    /// [`Error::name_problem`].
+    fn from(error: NameError) -> Error {
+        let problem = error.name_problem();
+        let message = format!(
+            "'{}' is not the name of a file object: {}",
+            error.as_str().escape_debug(),
+            problem
+        );
+        Error::new(ErrorKind::InvalidArgument, message).because(problem)
+    }
+}
+
+/// An error of the kind Io or Exists that says what it was about, which an
+/// I/O error carries on its way up, see [`Error::io_about`].
 #[derive(Debug)]
 struct IoAbout(Error);
 
@@ -835,12 +986,13 @@ impl std::error::Error for IoAbout {
 }
 
 impl From<Error> for io::Error {
-    /// An I/O error comes back as it went in. Any other error becomes
-    /// the payload of an I/O error of the kind `InvalidData`.
+    /// An I/O error comes back as it went in, and so does the one of a
+    /// name that is taken. Any other error becomes the payload of an I/O
+    /// error of the kind `InvalidData`.
     fn from(error: Error) -> io::Error {
         match *error.0 {
             Inner {
-                kind: ErrorKind::Io,
+                kind: ErrorKind::Io | ErrorKind::Exists,
                 cause: Some(Cause::Io(e)),
                 ..
             } => e,
@@ -860,12 +1012,17 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Io);
         assert_eq!(e.io_error().and_then(io::Error::raw_os_error), Some(libc::ENOSPC));
         assert_eq!(e.to_string(), io::Error::from_raw_os_error(libc::ENOSPC).to_string());
-        assert!(std::error::Error::source(&e).is_some());
+        assert!(std::error::Error::source(&e).is_none());
         assert_eq!(
             (e.name(), e.hardlink_name(), e.raw_name(), e.name_problem(), e.feature()),
             (None, None, None, None, None)
         );
         assert_eq!(io::Error::from(e).raw_os_error(), Some(libc::ENOSPC));
+        // So does the one of a name that is taken.
+        let eexist = io::Error::from_raw_os_error(libc::EEXIST);
+        let e = Error::from(Error::io_about(ErrorKind::Exists, "the file 'm'".to_string(), eexist));
+        assert_eq!(e.kind(), ErrorKind::Exists);
+        assert_eq!(io::Error::from(e).raw_os_error(), Some(libc::EEXIST));
         // Any other error is carried by an I/O error.
         let e = Error::manifest(ManifestProblem::NoTrailer, "incomplete".to_string());
         let io = io::Error::from(e);
@@ -882,14 +1039,94 @@ mod tests {
     #[test]
     fn io_errors_that_say_what_they_were_about() {
         let enoent = || io::Error::from_raw_os_error(libc::ENOENT);
-        let io = Error::io_about("the directory".to_string(), enoent());
+        let io = Error::io_about(ErrorKind::Io, "the directory".to_string(), enoent());
         assert_eq!(io.kind(), io::ErrorKind::NotFound);
         let e = Error::from(io);
         assert_eq!(e.kind(), ErrorKind::Io);
         assert_eq!(e.io_error().and_then(io::Error::raw_os_error), Some(libc::ENOENT));
         assert_eq!(e.to_string(), format!("the directory: {}", enoent()));
-        assert!(std::error::Error::source(&e).is_some());
+        assert!(std::error::Error::source(&e).is_none());
         assert_eq!(io::Error::from(e).raw_os_error(), Some(libc::ENOENT));
+    }
+
+    /// A value that does not parse and a string that is no name are
+    /// invalid arguments, which `?` takes as errors of this crate. The
+    /// error of a value says what it was to be, and gives back the string
+    /// where there was one. That of a name says the rule it breaks, and
+    /// is about no file object.
+    #[test]
+    fn invalid_values_and_names() {
+        fn feature(name: &str) -> Result<Features, Error> {
+            Ok(name.parse()?)
+        }
+        fn name(text: &str) -> Result<NameBuf, Error> {
+            Ok(NameBuf::new(text)?)
+        }
+        let refused = "hash".parse::<Features>().unwrap_err();
+        assert_eq!(refused.text(), Some("hash"));
+        let e = feature("hash").unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(e.to_string(), "'hash' is not a feature of a manifest");
+        assert_eq!(e.to_string(), refused.to_string());
+        assert!(std::error::Error::source(&e).is_none());
+        let e = Error::from(crate::Mode::new(u32::MAX).unwrap_err());
+        assert_eq!(e.to_string(), "not the bits of a mode");
+        let e = name("a//b").unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(e.name_problem(), Some(NameProblem::EmptyComponent));
+        assert_eq!(
+            e.to_string(),
+            "'a//b' is not the name of a file object: name has an empty component"
+        );
+        assert_eq!((e.name(), e.record_number(), e.field()), (None, None, None));
+    }
+
+    /// What an error says shows its cause, so the chain of its sources
+    /// goes on after the cause, and a reporter that prints the chain prints
+    /// nothing twice. io_error() gives the cause all the same.
+    #[test]
+    fn the_cause_shows_once() {
+        #[derive(Debug)]
+        struct Below;
+        impl fmt::Display for Below {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("below")
+            }
+        }
+        impl std::error::Error for Below {}
+        #[derive(Debug)]
+        struct Above(Below);
+        impl fmt::Display for Above {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("above")
+            }
+        }
+        impl std::error::Error for Above {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let chain = |e: &Error| {
+            let mut said = vec![e.to_string()];
+            let mut next = std::error::Error::source(e);
+            while let Some(source) = next {
+                said.push(source.to_string());
+                next = source.source();
+            }
+            said
+        };
+        let e = Error::from(io::Error::other(Above(Below)));
+        assert_eq!(chain(&e), ["above", "below"]);
+        assert_eq!(e.io_error().map(|io| io.to_string()), Some("above".to_string()));
+        let about = Error::from(Error::io_about(
+            ErrorKind::Io,
+            "a file".to_string(),
+            io::Error::other(Above(Below)),
+        ));
+        assert_eq!(chain(&about), ["a file: above", "below"]);
+        let e = Error::callback(io::Error::from(io::ErrorKind::WouldBlock));
+        assert_eq!(chain(&e).len(), 1, "{:?}", chain(&e));
+        assert!(e.io_error().is_some());
     }
 
     /// An error can be sent to another thread, shared between threads and
@@ -913,7 +1150,7 @@ mod tests {
             (Some(3), Some("a/b"), Some(Field::MtimeNsec))
         );
         assert_eq!(e.field().unwrap().to_string(), "mTimeNSec");
-        assert_eq!(e.to_string(), "message");
+        assert_eq!(e.to_string(), "manifest record 3 (a/b): message");
         assert!(e.io_error().is_none() && std::error::Error::source(&e).is_none());
         // What only some errors are about.
         assert_eq!(
@@ -929,9 +1166,35 @@ mod tests {
         assert_eq!(e.record_number(), Some(7));
         assert_eq!(
             e.to_string(),
-            "manifest record 7 is not valid JSON: EOF while parsing an object at byte 1"
+            "manifest record 7: the record is not valid JSON: EOF while parsing an object at byte 1"
         );
-        assert!(std::error::Error::source(&e).is_some());
+        assert!(std::error::Error::source(&e).is_none());
+    }
+
+    /// An error about a record names it in front of what it says, with the
+    /// name of the file object where it has one, and the root as the
+    /// record alone. One about no record says what it says.
+    #[test]
+    fn errors_name_their_records() {
+        let said = |record_number: Option<u64>, name: Option<&str>| {
+            let e = Error::manifest(ManifestProblem::Contradiction, "it is wrong".to_string());
+            let e = e.in_record(record_number);
+            match name {
+                Some(name) => e.named(name),
+                None => e,
+            }
+            .to_string()
+        };
+        assert_eq!(said(Some(5), Some("a/b")), "manifest record 5 (a/b): it is wrong");
+        assert_eq!(said(Some(5), Some("a\nb")), "manifest record 5 (a\\nb): it is wrong");
+        assert_eq!(said(Some(5), None), "manifest record 5: it is wrong");
+        assert_eq!(said(Some(0), Some("")), "manifest record 0: it is wrong");
+        assert_eq!(said(None, Some("a/b")), "it is wrong");
+        assert_eq!(said(None, None), "it is wrong");
+        // An I/O error says what its cause says, behind the record.
+        let io = Error::from(io::Error::from_raw_os_error(libc::EIO)).in_record(2);
+        let cause = io::Error::from_raw_os_error(libc::EIO);
+        assert_eq!(io.to_string(), format!("manifest record 2: {}", cause));
     }
 
     /// The names of the problems the vectors of refused.jsonl do not hold:
@@ -1009,69 +1272,42 @@ mod tests {
         assert_eq!(names.len(), ManifestProblem::ALL.len());
     }
 
-    /// Every problem of the files being added, in the order of the
-    /// variants.
-    const TREE_PROBLEMS: [TreeProblem; 9] = [
-        TreeProblem::Duplicate,
-        TreeProblem::Changed,
-        TreeProblem::HardlinkMismatch,
-        TreeProblem::UnwritableName,
-        TreeProblem::NotDirectory,
-        TreeProblem::FeatureUnavailable,
-        TreeProblem::FeatureNotForTrees,
-        TreeProblem::Loop,
-        TreeProblem::MissingParent,
-    ];
-
-    /// Where `problem` is in [`TREE_PROBLEMS`]. As a constant it does not
-    /// build for a problem that the list lacks.
-    const fn position_in_tree_problems(problem: TreeProblem) -> usize {
-        let mut position = 0;
-        while position < TREE_PROBLEMS.len() {
-            if TREE_PROBLEMS[position] as usize == problem as usize {
-                return position;
-            }
-            position += 1;
-        }
-        panic!("TREE_PROBLEMS lacks a problem");
-    }
-
-    /// TREE_PROBLEMS holds every problem once, in the order of the variants,
-    /// and each has its stable name, which no other one has. The match names
-    /// every problem, so a problem added to the enum does not build without
-    /// an arm here, and its arm, a constant, does not build until the list
-    /// has the problem.
+    /// The names of the kinds are stable, and those of a malformed manifest
+    /// are the names of its problems. No two kinds have the same name.
     #[test]
-    fn all_tree_problems() {
-        let position = |problem: TreeProblem| match problem {
-            TreeProblem::Duplicate => const { position_in_tree_problems(TreeProblem::Duplicate) },
-            TreeProblem::Changed => const { position_in_tree_problems(TreeProblem::Changed) },
-            TreeProblem::HardlinkMismatch => const { position_in_tree_problems(TreeProblem::HardlinkMismatch) },
-            TreeProblem::UnwritableName => const { position_in_tree_problems(TreeProblem::UnwritableName) },
-            TreeProblem::NotDirectory => const { position_in_tree_problems(TreeProblem::NotDirectory) },
-            TreeProblem::FeatureUnavailable => const { position_in_tree_problems(TreeProblem::FeatureUnavailable) },
-            TreeProblem::FeatureNotForTrees => const { position_in_tree_problems(TreeProblem::FeatureNotForTrees) },
-            TreeProblem::Loop => const { position_in_tree_problems(TreeProblem::Loop) },
-            TreeProblem::MissingParent => const { position_in_tree_problems(TreeProblem::MissingParent) },
-        };
-        for (i, &problem) in TREE_PROBLEMS.iter().enumerate() {
-            assert_eq!((position(problem), problem as usize), (i, i), "{:?}", problem);
+    fn kind_names() {
+        let kinds = [
+            (ErrorKind::Io, "io"),
+            (ErrorKind::Exists, "exists"),
+            (ErrorKind::Duplicate, "duplicate"),
+            (ErrorKind::Changed, "changed"),
+            (ErrorKind::HardlinkMismatch, "hardlinkMismatch"),
+            (ErrorKind::UnwritableName, "unwritableName"),
+            (ErrorKind::NotDirectory, "notDirectory"),
+            (ErrorKind::FeatureUnavailable, "featureUnavailable"),
+            (ErrorKind::InvalidArgument, "invalidArgument"),
+            (ErrorKind::Loop, "loop"),
+            (ErrorKind::MissingParent, "missingParent"),
+            (ErrorKind::TooLarge, "tooLarge"),
+            (ErrorKind::Ended, "ended"),
+            (ErrorKind::Revoked, "revoked"),
+            (ErrorKind::NotYetValid, "notYetValid"),
+            (ErrorKind::Expired, "expired"),
+            (ErrorKind::Callback, "callback"),
+        ];
+        let mut names = std::collections::HashSet::new();
+        for (kind, name) in kinds {
+            assert_eq!((kind.as_str(), kind.to_string().as_str()), (name, name));
+            assert!(names.insert(name), "{}", name);
         }
-        assert_eq!(
-            TREE_PROBLEMS.map(TreeProblem::as_str),
-            [
-                "duplicate",
-                "changed",
-                "hardlinkMismatch",
-                "unwritableName",
-                "notDirectory",
-                "featureUnavailable",
-                "featureNotForTrees",
-                "loop",
-                "missingParent",
-            ]
-        );
-        let names: std::collections::HashSet<&str> = TREE_PROBLEMS.iter().map(|problem| problem.as_str()).collect();
-        assert_eq!(names.len(), TREE_PROBLEMS.len());
+        for &problem in ManifestProblem::ALL {
+            assert_eq!(problem.to_string(), problem.as_str());
+            let kind = ErrorKind::Manifest(problem);
+            assert_eq!(
+                (kind.as_str(), kind.to_string().as_str()),
+                (problem.as_str(), problem.as_str())
+            );
+            assert!(!names.contains(kind.as_str()), "{}", kind);
+        }
     }
 }

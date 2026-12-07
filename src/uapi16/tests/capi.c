@@ -706,6 +706,12 @@ static int retain_features(uapi16_file_object *o, features_t features) {
         return uapi16_file_object_retain_features(o, list, list_of(features, list));
 }
 
+/* The name of the rule of the specification that the error `e` is about,
+ * or NULL for an error about none. */
+static const char *problem_name(const uapi16_error *e) {
+        return uapi16_manifest_problem_name(uapi16_error_manifest_problem(e));
+}
+
 /*
  * Checks that the call that returned `r` failed with the error `e` of the
  * kind `kind` and the errno `error`, about `path`, and that the error says
@@ -747,7 +753,7 @@ static void check_error(int r, const uapi16_error *e, uapi16_error_kind_t kind, 
                 check_eq(record, 77);
         }
         if (!(other & CHECK_PROBLEM))
-                check(!uapi16_error_problem(e));
+                check_eq(uapi16_error_manifest_problem(e), 0);
 }
 
 /* Checks that the error `e` is about the record `record` of a manifest,
@@ -777,8 +783,45 @@ static void check_misuse(int r, uapi16_error **e, int error) {
 static void check_ended(int r, uapi16_error **e) {
         check_error(r, *e, UAPI16_ERROR_ENDED, ESTALE, NULL, 0);
         check_str(uapi16_error_message(*e),
-                  "the object takes nothing more: it is finished, or a read, a write, a walk or its callback "
+                  "the object takes nothing more: it is finished, or a write, a walk or its callback "
                   "failed");
+        *e = uapi16_error_free(*e);
+        check(!*e);
+}
+
+/* What a call fails with on a writer of records that a write or its
+ * callback ended at the record `record` of the file `path`, or of no file
+ * for NULL: UAPI16_ERROR_ENDED about that record and that file, which says
+ * what the write failed with, `failed`, unless that is NULL. */
+static void check_write_ended(int r, uapi16_error **e, uint64_t record, const char *path, const char *failed) {
+        check_error(r, *e, UAPI16_ERROR_ENDED, ESTALE, path, CHECK_RECORD);
+        check_record(*e, record);
+        check(!failed || strstr(uapi16_error_message(*e), failed));
+        *e = uapi16_error_free(*e);
+        check(!*e);
+}
+
+/* The record of an error that is about none. */
+#define NO_RECORD UINT64_MAX
+
+/* What a call fails with on a reader that a read ended with an error that
+ * said `failed` behind its record, about the record `record`, or about none
+ * for NO_RECORD, and about the file `path`: UAPI16_ERROR_ENDED about the
+ * same, which names them first and says what the read failed with. */
+static void check_read_ended(int r, uapi16_error **e, uint64_t record, const char *path, const char *failed) {
+        _cleanup_(freep) char *said = NULL;
+
+        check_error(r, *e, UAPI16_ERROR_ENDED, ESTALE, path, record == NO_RECORD ? 0 : CHECK_RECORD);
+        if (record == NO_RECORD)
+                check(asprintf(&said, "an earlier read failed: %s", failed) > 0);
+        else if (path && *path)
+                check(asprintf(&said, "manifest record %" PRIu64 " (%s): an earlier read failed: %s", record, path,
+                               failed) > 0);
+        else
+                check(asprintf(&said, "manifest record %" PRIu64 ": an earlier read failed: %s", record, failed) > 0);
+        if (record != NO_RECORD)
+                check_record(*e, record);
+        check_str(uapi16_error_message(*e), said);
         *e = uapi16_error_free(*e);
         check(!*e);
 }
@@ -793,7 +836,7 @@ static void check_refused(int r, uapi16_error **e, const char *problem, const ch
                           const char *field) {
         check_error(r, *e, UAPI16_ERROR_MANIFEST, EBADMSG, path, CHECK_FIELD | CHECK_RECORD | CHECK_PROBLEM);
         check(*uapi16_error_message(*e));
-        check_str(uapi16_error_problem(*e), problem);
+        check_str(problem_name(*e), problem);
         if (field)
                 check_str(uapi16_error_field(*e), field);
         else
@@ -1541,7 +1584,7 @@ static void test_misuse(void) {
         check(!uapi16_error_field(NULL));
         check_eq(uapi16_error_record_number(NULL, &record), -EINVAL);
         check_eq(record, 77);
-        check(!uapi16_error_problem(NULL));
+        check_eq(uapi16_error_manifest_problem(NULL), 0);
         check(!uapi16_error_free(NULL));
         check(!uapi16_manifest_writer_free(NULL));
 }
@@ -1798,7 +1841,7 @@ static void test_error_places(void) {
         _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL, *none = NULL;
         _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
-        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL, *no_reader = NULL;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL, *no_reader = NULL, *fed = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *records = NULL, *no_records = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = make_hello("file");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *labelled = make_object("labelled");
@@ -1807,10 +1850,11 @@ static void test_error_places(void) {
         _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL, *no_signature = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *held = NULL;
         uapi16_error *holds[2], *e;
-        size_t before, begun;
+        size_t before, begun, taken = 77;
 
         check_eq(uapi16_manifest_writer_open(o, fd, &w, NULL), 0);
         reader = open_reader(manifest);
+        check_eq(uapi16_reader_new(NULL, NULL, &fed), 0);
         records = begin_records(NULL, written);
         begun = size_of(written);
         check_eq(uapi16_signature_object_new("openpgp", &signature), 0);
@@ -1834,6 +1878,7 @@ static void test_error_places(void) {
                 check_eq(uapi16_reader_open(manifest, NULL, NULL, &no_reader, &e), -EINVAL);
                 check_eq(uapi16_reader_next(reader, &no_object, &e), -EINVAL);
                 check_eq(uapi16_reader_next_signature(reader, &no_signature, &e), -EINVAL);
+                check_eq(uapi16_reader_feed(fed, RS, 1, &taken, &e), -EINVAL);
                 check_eq(uapi16_writer_begin(fd, NULL, NULL, NULL, &no_records, &e), -EINVAL);
                 check_eq(uapi16_writer_write_file(records, file, &e), -EINVAL);
                 check_eq(uapi16_writer_write_signature(records, signature, &e), -EINVAL);
@@ -1851,6 +1896,7 @@ static void test_error_places(void) {
                 check_eq(uapi16_file_object_new("a//b", &no_object, &e), -EINVAL);
                 check(e == holds[i]);
                 check(!none && !report && !no_reader && !no_records && !no_object && !no_signature);
+                check_eq(taken, 77);
         }
 
         /* The error is the one it was. */
@@ -1858,7 +1904,7 @@ static void test_error_places(void) {
         check_eq(uapi16_error_errno(held), EBADMSG);
         check_str(uapi16_error_path(held), "labelled");
         check_str(uapi16_error_field(held), "fsLabel");
-        check_str(uapi16_error_problem(held), "fieldNotPermitted");
+        check_str(problem_name(held), "fieldNotPermitted");
 
         /* No call made a file, wrote anything or kept a descriptor. */
         check_eq(count_entries(tmp_fd, "places-out"), 0);
@@ -1983,7 +2029,7 @@ static void test_error_messages(void) {
         check_eq(uapi16_writer_begin(out, root, NULL, NULL, &w, &e), 0);
         check_eq(uapi16_writer_write_file(w, x, &e), -EBADMSG);
         check_str(uapi16_error_message(e),
-                  "manifest object 1 (x): 'fsLabel' is only permitted on the root file object");
+                  "manifest record 1 (x): 'fsLabel' is only permitted on the root file object");
         check_eq(uapi16_error_record_number(e, &record), 0);
         check_eq(record, 1);
         check_str(uapi16_error_path(e), "x");
@@ -1994,13 +2040,19 @@ static void test_error_messages(void) {
         check_str(uapi16_error_message(e), "file object (x): 'fsLabel' is only permitted on the root file object");
         check_eq(uapi16_error_record_number(e, &record), -ENODATA);
         e = uapi16_error_free(e);
-        /* A field that only another object has, on the root. */
+        /* A field that only another object has, on the root, in the
+         * record of the root and in none yet. */
         w = uapi16_writer_free(w);
         check_eq(uapi16_file_object_set_size(root, 5), 0);
         check_eq(uapi16_writer_begin(out, root, NULL, NULL, &w, &e), -EBADMSG);
-        check_str(uapi16_error_message(e), "manifest object 0 (root): 'size' is not permitted on the root file object");
+        check_str(uapi16_error_message(e), "manifest record 0: 'size' is not permitted on the root file object");
         check_eq(uapi16_error_record_number(e, &record), 0);
         check_eq(record, 0);
+        check_str(uapi16_error_path(e), "");
+        e = uapi16_error_free(e);
+        check_eq(uapi16_manifest_writer_add_object(listing, root, &e), -EBADMSG);
+        check_str(uapi16_error_message(e), "root file object: 'size' is not permitted on the root file object");
+        check_eq(uapi16_error_record_number(e, &record), -ENODATA);
         check_str(uapi16_error_path(e), "");
 }
 
@@ -2814,10 +2866,11 @@ static int make_large(int dir_fd, const char *name) {
  * UAPI16_ERROR_TOO_LARGE: a file with more in its extended attributes than
  * a record of a manifest has room for. A file object of a caller has that
  * much wherever it is given it, and a writer refuses it and goes on. A
- * walk finds such a file where the file system of the temporary directory
- * takes that much. Where it does not, as ext4 does not, the file is made
- * on the tmpfs of /dev/shm. Where that does not take it either, the walk
- * has nothing to test.
+ * reader refuses a record that large, and names it. A walk finds such a
+ * file where the file system of the temporary directory takes that much.
+ * Where it does not, as ext4 does not, the file is made on the tmpfs of
+ * /dev/shm. Where that does not take it either, the walk has nothing to
+ * test.
  */
 static void test_too_large(void) {
         _cleanup_(closep) int tree = -1, memory = -1, out = scratch_file(), written = scratch_file();
@@ -2831,11 +2884,16 @@ static void test_too_large(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL, *walked = NULL;
         _cleanup_(freep) char *value = malloc(RECORD_MAX);
+        static const char head[] = ROOT RS "{\"name\":\"large\",\"pad\":\"", tail[] = "\"}\n" TRAILER;
+        const size_t text_size = sizeof(head) - 1 + RECORD_MAX + sizeof(tail) - 1;
+        _cleanup_(freep) char *text = malloc(text_size);
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        uapi16_file_object *none = NULL;
         char memory_path[] = MEMORY_TEMPLATE;
         size_t before;
         int r, walk;
 
-        check(value);
+        check(value && text);
         memset(value, 'x', RECORD_MAX);
         check_eq(uapi16_file_object_add_user_xattr(large, "large", value, RECORD_MAX), 0);
         check_eq(uapi16_file_object_set_user_xattrs(small, no_xattrs, 0), 0);
@@ -2846,7 +2904,8 @@ static void test_too_large(void) {
         before = size_of(written);
         r = uapi16_writer_write_file(records, large, &e);
         check_error(r, e, UAPI16_ERROR_TOO_LARGE, E2BIG, "large", CHECK_RECORD | CHECK_PROBLEM);
-        check_str(uapi16_error_problem(e), "recordTooLarge");
+        check_eq(uapi16_error_manifest_problem(e), UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE);
+        check_str(problem_name(e), "recordTooLarge");
         e = uapi16_error_free(e);
         check_eq(size_of(written), before);
         check_eq(uapi16_writer_write_file(records, small, &e), 0);
@@ -2859,9 +2918,24 @@ static void test_too_large(void) {
         w = open_writer(o);
         r = uapi16_manifest_writer_add_object(w, literal, &e);
         check_error(r, e, UAPI16_ERROR_TOO_LARGE, E2BIG, "literal", CHECK_PROBLEM);
-        check_str(uapi16_error_problem(e), "recordTooLarge");
+        check_str(problem_name(e), "recordTooLarge");
         e = uapi16_error_free(e);
         check_listed(w, 0, 1, 0);
+
+        /* A reader refuses such a record before it reads what it holds,
+         * and names the record, the one behind the root. */
+        memcpy(text, head, sizeof(head) - 1);
+        memcpy(text + sizeof(head) - 1, value, RECORD_MAX);
+        memcpy(text + sizeof(head) - 1 + RECORD_MAX, tail, sizeof(tail) - 1);
+        check_eq(uapi16_reader_open_memory(text, text_size, NULL, NULL, &reader, &e), 0);
+        read_root(reader);
+        r = uapi16_reader_next(reader, &none, &e);
+        check(!none);
+        check_error(r, e, UAPI16_ERROR_TOO_LARGE, E2BIG, NULL, CHECK_RECORD | CHECK_PROBLEM);
+        check_record(e, 1);
+        check_eq(uapi16_error_manifest_problem(e), UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE);
+        check_str(uapi16_error_message(e), "manifest record 1: the record exceeds 4194304 bytes");
+        e = uapi16_error_free(e);
 
         tree = make_large(tmp_fd, "large");
         if (tree < 0) {
@@ -2895,7 +2969,7 @@ static void test_too_large(void) {
                 check_eq(rmdir(memory_path), 0);
         }
         check_error(walk, walked, UAPI16_ERROR_TOO_LARGE, E2BIG, "file", CHECK_PROBLEM);
-        check_str(uapi16_error_problem(walked), "recordTooLarge");
+        check_str(problem_name(walked), "recordTooLarge");
         check(!report);
         check_eq(size_of(out), 0);
 }
@@ -3845,9 +3919,9 @@ struct forked {
         /* A file object with every field, one with none but its data, a
          * root, a symbolic link and one with its data at a URL. */
         uapi16_file_object *file, *hello, *root, *link, *fetched;
-        /* A reader that hands out file objects, the root it handed out,
-         * and a reader that hands out signature objects. */
-        uapi16_reader *reader, *signing;
+        /* A reader that hands out file objects, the root it handed out, a
+         * reader that hands out signature objects, and one that is fed. */
+        uapi16_reader *reader, *signing, *fed;
         const uapi16_file_object *reader_root;
         uapi16_writer *records, *finished_records;
         uapi16_signature_object *signature;
@@ -3886,7 +3960,7 @@ static void check_child(const struct forked *p) {
         uapi16_inode_token_t token = 77;
         uint32_t small = 77;
         uapi16_flags_t flags = FLAGS(77, 77);
-        size_t count = 77, size = 77, begun;
+        size_t count = 77, size = 77, taken = 77, begun;
         uapi16_file_object *theirs = p->hello;
         uapi16_signature_object *their_signature = p->signature;
         uapi16_contents_object *their_contents = p->contents, *list[3] = { NULL };
@@ -4038,6 +4112,10 @@ static void check_child(const struct forked *p) {
         check_misuse(uapi16_reader_next_signature(p->signing, &no_signature, &e), &e, ECHILD);
         check_misuse(uapi16_reader_next_signature(p->reader, &no_signature, &e), &e, ECHILD);
         check(!no_object && !no_signature);
+        /* Nor does a fed reader take anything. */
+        check_misuse(uapi16_reader_feed(p->fed, RS, 1, &taken, &e), &e, ECHILD);
+        check_eq(taken, 77);
+        check_eq(uapi16_reader_feed_end(p->fed), -ECHILD);
 
         /* A writer of records writes nothing here. */
         check_misuse(uapi16_writer_write_file(p->records, p->hello, &e), &e, ECHILD);
@@ -4385,6 +4463,7 @@ static void check_child(const struct forked *p) {
         check(!uapi16_file_object_free(p->root));
         check(!uapi16_reader_free(p->reader));
         check(!uapi16_reader_free(p->signing));
+        check(!uapi16_reader_free(p->fed));
         check(!uapi16_writer_free(p->records));
         check(!uapi16_writer_free(p->finished_records));
         check(!uapi16_signature_object_free(p->signature));
@@ -4427,6 +4506,7 @@ static void test_fork(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *fetched = make_object("fetched");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *got = NULL, *no_object = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL, *signing = NULL, *written_back = NULL;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *fed = NULL;
         _cleanup_(uapi16_writer_freep) uapi16_writer *records = NULL, *finished_records = NULL;
         _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL, *read_signature = NULL;
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents = NULL;
@@ -4492,6 +4572,7 @@ static void test_fork(void) {
         signing = open_reader(with_signature);
         got = next_object(signing, "a");
         got = uapi16_file_object_free(got);
+        check_eq(uapi16_reader_new(NULL, NULL, &fed), 0);
         check_eq(uapi16_reader_next(signing, &got, &e), UAPI16_READ_SIGNATURES_BEGIN);
 
         /* A writer of records that has written one, and one that is
@@ -4553,6 +4634,7 @@ static void test_fork(void) {
                 .reader = reader,
                 .reader_root = root_of(reader),
                 .signing = signing,
+                .fed = fed,
                 .records = records,
                 .finished_records = finished_records,
                 .signature = signature,
@@ -6250,7 +6332,7 @@ static void *read_shared(void *argument) {
                 check_eq(uapi16_error_errno(shared->error), EBADMSG);
                 check_str(uapi16_error_path(shared->error), "refused");
                 check_str(uapi16_error_field(shared->error), "fsLabel");
-                check_str(uapi16_error_problem(shared->error), "fieldNotPermitted");
+                check_str(problem_name(shared->error), "fieldNotPermitted");
                 check_eq(uapi16_error_record_number(shared->error, &record), -ENODATA);
         }
         return NULL;
@@ -7486,7 +7568,7 @@ static void test_largest_numbers(void) {
                 check_eq(uapi16_reader_open(refused_fd, NULL, NULL, &none, &e), 0);
                 check_eq(read_first(none, &e), -EBADMSG);
                 none = uapi16_reader_free(none);
-                check_str(uapi16_error_problem(e), "fieldRange");
+                check_str(problem_name(e), "fieldRange");
                 check_str(uapi16_error_field(e), refused_roots[i].field);
                 e = uapi16_error_free(e);
         }
@@ -7623,7 +7705,7 @@ static void test_retained_features(void) {
         w = begin_records(recording, written);
         r = uapi16_writer_write_file(w, o, &e);
         check_eq(r, -EBADMSG);
-        check_str(uapi16_error_problem(e), "unlistedFeature");
+        check_str(problem_name(e), "unlistedFeature");
         e = uapi16_error_free(e);
 
         /* Every feature it has, and every feature there is: nothing
@@ -10112,6 +10194,13 @@ static void test_no_order(void) {
 #define FILE_AFTER_SIGNATURE ROOT FILE_OBJECT("a") SIGNATURE_OBJECT("openpgp") FILE_OBJECT("b") TRAILER
 #define RECORD_AFTER_SIGNATURE 3
 
+/* What a reader says of such a file object, of a manifest that ends
+ * without its trailer, and of "a" after "b" in record 2 of a manifest that
+ * declares the code point order. */
+#define SAID_FILE_AFTER_SIGNATURE "a file object follows a signature object"
+#define SAID_NO_TRAILER "manifest lacks the trailer object, it is incomplete"
+#define SAID_OUT_OF_ORDER "comes after 'b', which it sorts before in the code point ordering"
+
 /* What a reader fails with that a manifest breaks the rule `problem` for:
  * an error of the kind UAPI16_ERROR_MANIFEST that names the rule. */
 static void check_broken(int r, uapi16_error **e, const char *problem) {
@@ -10119,7 +10208,7 @@ static void check_broken(int r, uapi16_error **e, const char *problem) {
         check(*e);
         check_eq(uapi16_error_kind(*e), UAPI16_ERROR_MANIFEST);
         check_eq(uapi16_error_errno(*e), EBADMSG);
-        check_str(uapi16_error_problem(*e), problem);
+        check_str(problem_name(*e), problem);
         *e = uapi16_error_free(*e);
 }
 
@@ -10257,8 +10346,10 @@ static void test_reading(void) {
         r = uapi16_reader_next_signature(reader, &signature, &e);
         check_record(e, RECORD_AFTER_SIGNATURE);
         check_broken(r, &e, "fileAfterSignature");
-        check_ended(uapi16_reader_next_signature(reader, &signature, &e), &e);
-        check_ended(uapi16_reader_next(reader, &file, &e), &e);
+        check_read_ended(uapi16_reader_next_signature(reader, &signature, &e), &e,
+                         RECORD_AFTER_SIGNATURE, NULL, SAID_FILE_AFTER_SIGNATURE);
+        check_read_ended(uapi16_reader_next(reader, &file, &e), &e,
+                         RECORD_AFTER_SIGNATURE, NULL, SAID_FILE_AFTER_SIGNATURE);
         check_eq(uapi16_reader_next_signature(reader, &signature, NULL), -ESTALE);
         check_eq(uapi16_reader_next(reader, &file, NULL), -ESTALE);
         /* A call that is not valid fails for that still. */
@@ -10275,8 +10366,10 @@ static void test_reading(void) {
         r = uapi16_reader_next(reader, &file, &e);
         check_record(e, RECORD_AFTER_SIGNATURE);
         check_broken(r, &e, "fileAfterSignature");
-        check_ended(uapi16_reader_next(reader, &file, &e), &e);
-        check_ended(uapi16_reader_next_signature(reader, &signature, &e), &e);
+        check_read_ended(uapi16_reader_next(reader, &file, &e), &e,
+                         RECORD_AFTER_SIGNATURE, NULL, SAID_FILE_AFTER_SIGNATURE);
+        check_read_ended(uapi16_reader_next_signature(reader, &signature, &e), &e,
+                         RECORD_AFTER_SIGNATURE, NULL, SAID_FILE_AFTER_SIGNATURE);
         reader = uapi16_reader_free(reader);
 
         /* A manifest that ends without its trailer is not complete: after
@@ -10287,8 +10380,8 @@ static void test_reading(void) {
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         file = uapi16_file_object_free(file);
         check_broken(uapi16_reader_next(reader, &file, &e), &e, "noTrailer");
-        check_ended(uapi16_reader_next(reader, &file, &e), &e);
-        check_ended(uapi16_reader_next_signature(reader, &signature, &e), &e);
+        check_read_ended(uapi16_reader_next(reader, &file, &e), &e, NO_RECORD, NULL, SAID_NO_TRAILER);
+        check_read_ended(uapi16_reader_next_signature(reader, &signature, &e), &e, NO_RECORD, NULL, SAID_NO_TRAILER);
         reader = uapi16_reader_free(reader);
         check_eq(uapi16_reader_open(cut_taken, NULL, NULL, &reader, &e), 0);
         read_root(reader);
@@ -10298,8 +10391,8 @@ static void test_reading(void) {
         check_eq(uapi16_reader_next_signature(reader, &signature, &e), UAPI16_READ_SIGNATURE);
         signature = uapi16_signature_object_free(signature);
         check_broken(uapi16_reader_next_signature(reader, &signature, &e), &e, "noTrailer");
-        check_ended(uapi16_reader_next_signature(reader, &signature, &e), &e);
-        check_ended(uapi16_reader_next(reader, &file, &e), &e);
+        check_read_ended(uapi16_reader_next_signature(reader, &signature, &e), &e, NO_RECORD, NULL, SAID_NO_TRAILER);
+        check_read_ended(uapi16_reader_next(reader, &file, &e), &e, NO_RECORD, NULL, SAID_NO_TRAILER);
         reader = uapi16_reader_free(reader);
         check_eq(uapi16_reader_open(cut_passed, NULL, NULL, &reader, &e), 0);
         read_root(reader);
@@ -10307,7 +10400,7 @@ static void test_reading(void) {
         file = uapi16_file_object_free(file);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES_BEGIN);
         check_broken(uapi16_reader_next(reader, &file, &e), &e, "noTrailer");
-        check_ended(uapi16_reader_next(reader, &file, &e), &e);
+        check_read_ended(uapi16_reader_next(reader, &file, &e), &e, NO_RECORD, NULL, SAID_NO_TRAILER);
         check(!e);
 }
 
@@ -10479,7 +10572,7 @@ static void test_manifests(void) {
         r = uapi16_reader_next(reader, &file, &e);
         check_record(e, 2);
         check_refused(r, &e, "outOfOrder", "a", NULL);
-        check_ended(uapi16_reader_next(reader, &file, &e), &e);
+        check_read_ended(uapi16_reader_next(reader, &file, &e), &e, 2, "a", SAID_OUT_OF_ORDER);
         reader = uapi16_reader_free(reader);
 
         /* So is one that does not come right after the object of its
@@ -10510,17 +10603,17 @@ static void test_manifests(void) {
         check_record(e, 2);
         check_str(uapi16_error_path(e), "b");
         field = uapi16_error_field(e);
-        problem = uapi16_error_problem(e);
+        problem = problem_name(e);
         check_str(field, "mode");
         check_str(problem, "unlistedFeature");
-        check(uapi16_error_field(e) == field && uapi16_error_problem(e) == problem);
+        check(uapi16_error_field(e) == field && problem_name(e) == problem);
         reader = uapi16_reader_free(reader);
         reader = open_reader(featured);
         file = next_object(reader, "a");
         file = uapi16_file_object_free(file);
         check_eq(uapi16_reader_next(reader, &file, &again), -EBADMSG);
         check(again && again != e);
-        check(uapi16_error_field(again) == field && uapi16_error_problem(again) == problem);
+        check(uapi16_error_field(again) == field && problem_name(again) == problem);
         e = uapi16_error_free(e);
         again = uapi16_error_free(again);
         check_str(field, "mode");
@@ -10556,7 +10649,7 @@ static void test_manifests(void) {
          * failed so takes nothing more. */
         check_eq(uapi16_reader_open(empty_file, NULL, NULL, &none, &e), 0);
         check_broken(read_first(none, &e), &e, "empty");
-        check_ended(read_first(none, &e), &e);
+        check_read_ended(read_first(none, &e), &e, NO_RECORD, NULL, "manifest contains no objects");
         none = uapi16_reader_free(none);
         check_eq(uapi16_reader_open(no_separator, NULL, NULL, &none, &e), 0);
         r = read_first(none, &e);
@@ -11249,12 +11342,13 @@ static off_t bytes_in(int fd) {
 
 /* Writes file objects with names of `size` bytes to `w` until a write
  * fails, which it does with the errno `full`: an error of the kind
- * UAPI16_ERROR_IO that is about no file. The writer takes nothing more
- * after that: the object that failed, another one and the end are all
- * UAPI16_ERROR_ENDED, and none of them writes anything to what `look`
- * shows, the file of the writer or the other end of its pipe. Stores in
- * `written` how many bytes are there, and returns how many records were
- * written. */
+ * UAPI16_ERROR_IO about the record and the file object that were not
+ * written. The writer takes nothing more after that: the object that
+ * failed, another one and the end are all UAPI16_ERROR_ENDED about that
+ * record and that object, which say what the write failed with, and none
+ * of them writes anything to what `look` shows, the file of the writer or
+ * the other end of its pipe. Stores in `written` how many bytes are there,
+ * and returns how many records were written. */
 static int fill_writer(uapi16_writer *w, size_t size, int full, int look, off_t *written) {
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *other = make_object("zz");
@@ -11278,15 +11372,16 @@ static int fill_writer(uapi16_writer *w, size_t size, int full, int look, off_t 
                         continue;
                 /* The error names the record that was not written, the
                  * root being record 0. */
-                check_error(r, e, UAPI16_ERROR_IO, full, NULL, CHECK_RECORD);
+                check_error(r, e, UAPI16_ERROR_IO, full, name, CHECK_RECORD);
                 check_eq(uapi16_error_record_number(e, &record), 0);
                 check_eq(record, (uint64_t) i + 1);
                 e = uapi16_error_free(e);
                 *written = bytes_in(look);
-                check_ended(uapi16_writer_write_file(w, o, &e), &e);
-                check_ended(uapi16_writer_write_file(w, other, &e), &e);
-                check_ended(uapi16_writer_write_signature(w, signature, &e), &e);
-                check_ended(uapi16_writer_finish(w, &e), &e);
+                check_write_ended(uapi16_writer_write_file(w, o, &e), &e, record, name, strerror(full));
+                check_write_ended(uapi16_writer_write_file(w, other, &e), &e, record, name, strerror(full));
+                check_write_ended(uapi16_writer_write_signature(w, signature, &e), &e, record, name, strerror(full));
+                check_write_ended(uapi16_writer_finish(w, &e), &e, record, name, strerror(full));
+                check_write_ended(uapi16_writer_write_file(w, o, &e), &e, record, name, strerror(full));
                 check_eq(bytes_in(look), *written);
                 return i;
         }
@@ -11794,12 +11889,12 @@ static void test_kept_objects(void) {
         check_refused(r, &e, "outOfOrder", "a", NULL);
         check(file == was);
         check_str(name_of(file), "b");
-        check_ended(uapi16_reader_next(reader, &file, &e), &e);
+        check_read_ended(uapi16_reader_next(reader, &file, &e), &e, 2, "a", SAID_OUT_OF_ORDER);
         check(file == was);
         check_str(name_of(file), "b");
         check_eq(uapi16_reader_next(reader, &none, NULL), -ESTALE);
         check(!none);
-        check_ended(uapi16_reader_next_signature(reader, &mine, &e), &e);
+        check_read_ended(uapi16_reader_next_signature(reader, &mine, &e), &e, 2, "a", SAID_OUT_OF_ORDER);
         check_str(mechanism_of(mine), "mine");
         reader = uapi16_reader_free(reader);
 
@@ -11814,7 +11909,8 @@ static void test_kept_objects(void) {
         check_refused(r, &e, "fileAfterSignature", NULL, NULL);
         check(signature == was_signature);
         check_str(mechanism_of(signature), "openpgp");
-        check_ended(uapi16_reader_next_signature(reader, &signature, &e), &e);
+        check_read_ended(uapi16_reader_next_signature(reader, &signature, &e), &e,
+                         RECORD_AFTER_SIGNATURE, NULL, SAID_FILE_AFTER_SIGNATURE);
         check(signature == was_signature);
         check_eq(uapi16_reader_next_signature(reader, &no_signature, NULL), -ESTALE);
         check(!no_signature);
@@ -11884,7 +11980,7 @@ static void test_error_records(void) {
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         check_eq(uapi16_reader_next(reader, &file, &e), -EBADMSG);
-        check_str(uapi16_error_problem(e), "outOfOrder");
+        check_str(problem_name(e), "outOfOrder");
         record = 77;
         check_eq(uapi16_error_record_number(e, &record), 0);
         check_eq(record, 3);
@@ -11898,7 +11994,7 @@ static void test_error_records(void) {
         reader = open_reader(cut);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         check_eq(uapi16_reader_next(reader, &file, &e), -EBADMSG);
-        check_str(uapi16_error_problem(e), "noTrailer");
+        check_str(problem_name(e), "noTrailer");
         record = 77;
         check_eq(uapi16_error_record_number(e, &record), -ENODATA);
         check_eq(record, 77);
@@ -13561,7 +13657,9 @@ static void test_signed_part(void) {
                 for (size_t i = 0; i < ELEMENTSOF(at); i++) {
                         for (size_t j = 0; j < ELEMENTSOF(returned); j++) {
                                 struct pieces taken = { .fail_at = at[i].fail_at, .returns = returned[j].returns };
-                                char said[64];
+                                _cleanup_(freep) char *failed = NULL;
+                                uint64_t record = NO_RECORD;
+                                char said[64], named[32];
                                 int r;
 
                                 check_eq(uapi16_reader_open_memory(text, strlen(text), keep_piece, &taken, &reader,
@@ -13578,14 +13676,23 @@ static void test_signed_part(void) {
                                                  returned[j].returns);
                                         check(strstr(uapi16_error_message(e), said));
                                 }
+                                /* Every later read says what failed, about
+                                 * the same record, which it names first. */
+                                check_eq(uapi16_error_record_number(e, &record), 0);
+                                snprintf(named, sizeof(named), "manifest record %" PRIu64 ": ", record);
+                                check(!strncmp(uapi16_error_message(e), named, strlen(named)));
+                                failed = strdup(uapi16_error_message(e) + strlen(named));
+                                check(failed);
                                 e = uapi16_error_free(e);
                                 check_eq(taken.count, at[i].fail_at);
                                 for (int again = 0; again < 2; again++) {
-                                        check_ended(uapi16_reader_next(reader, &file, &e), &e);
-                                        check_ended(uapi16_reader_next_signature(reader,
-                                                                                 &(uapi16_signature_object *) { NULL },
-                                                                                 &e),
-                                                    &e);
+                                        uapi16_signature_object *none = NULL;
+
+                                        r = uapi16_reader_next(reader, &file, &e);
+                                        check_read_ended(r, &e, record, NULL, failed);
+                                        r = uapi16_reader_next_signature(reader, &none, &e);
+                                        check_read_ended(r, &e, record, NULL, failed);
+                                        check(!none);
                                 }
                                 check_eq(taken.count, at[i].fail_at);
                                 reader = uapi16_reader_free(reader);
@@ -13670,7 +13777,7 @@ static int feed_in_pieces(uapi16_reader *reader, const char *text, size_t size, 
         for (size_t at = 0; at < strlen(text);) {
                 size_t left = strlen(text) - at;
 
-                check_eq(uapi16_reader_feed(reader, text + at, left < size ? left : size, &taken), 0);
+                check_eq(uapi16_reader_feed(reader, text + at, left < size ? left : size, &taken, NULL), 0);
                 check(taken > 0 && taken <= size);
                 at += taken;
                 r = read_fed(reader, &in_signatures, count);
@@ -13693,6 +13800,7 @@ static int feed_in_pieces(uapi16_reader *reader, const char *text, size_t size, 
 static void test_fed(void) {
         static const char text[] = HASHED SIGNATURE_OBJECT("pkcs7") TRAILER;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        uapi16_error *e = NULL;
         size_t taken = 77, count;
 
         for (size_t size = 1; size <= strlen(text); size++) {
@@ -13704,7 +13812,7 @@ static void test_fed(void) {
                 /* The root, "a" and the signature object. */
                 check_eq(count, 3);
                 check_same(got.bytes, got.size, HASHED, strlen(HASHED));
-                check_eq(uapi16_reader_feed(reader, RS, 1, &taken), -EINVAL);
+                check_eq(uapi16_reader_feed(reader, RS, 1, &taken, NULL), -EINVAL);
                 check_eq(uapi16_reader_feed_end(reader), 0);
                 reader = uapi16_reader_free(reader);
         }
@@ -13712,60 +13820,74 @@ static void test_fed(void) {
         /* What it takes ends with the record it reads, and it takes none
          * after that until it needs more. */
         check_eq(uapi16_reader_new(NULL, NULL, &reader), 0);
-        check_eq(uapi16_reader_feed(reader, text, strlen(text), &taken), 0);
+        check_eq(uapi16_reader_feed(reader, text, strlen(text), &taken, NULL), 0);
         check_eq(taken, 1);
-        check_eq(uapi16_reader_feed(reader, text + 1, strlen(text) - 1, &taken), 0);
+        check_eq(uapi16_reader_feed(reader, text + 1, strlen(text) - 1, &taken, NULL), 0);
         check_eq(taken, 0);
         check_eq(uapi16_reader_next(reader, &(uapi16_file_object *) { NULL }, NULL), -EAGAIN);
-        check_eq(uapi16_reader_feed(reader, text + 1, strlen(text) - 1, &taken), 0);
+        check_eq(uapi16_reader_feed(reader, text + 1, strlen(text) - 1, &taken, NULL), 0);
         check_eq(taken, 1);
         reader = uapi16_reader_free(reader);
 
         /* An input that ends inside a record, one that ends before the
-         * trailer, and one with a record behind the trailer. */
+         * trailer, and one with a record behind the trailer. Every later
+         * read says what failed, about the record that failed. */
         {
                 /* The first two fail once the input ended, which a feed
                  * after them fails for first, and the third one while it is
-                 * fed. */
+                 * fed, which every feed after it fails for. */
                 static const struct {
                         const char *text;
-                        int fed;
+                        bool input_ended;
+                        uint64_t record;
+                        const char *said;
                 } broken[] = {
-                        { HASHED "\x1e{\"mediaType\":\"application/vnd.uapi.16.trail", -EINVAL },
-                        { HASHED, -EINVAL },
-                        { HASHED TRAILER RS, -ESTALE },
+                        { HASHED "\x1e{\"mediaType\":\"application/vnd.uapi.16.trail", true, 3,
+                          "the record is not valid JSON: EOF while parsing a string at byte 43" },
+                        { HASHED, true, NO_RECORD, SAID_NO_TRAILER },
+                        { HASHED TRAILER RS, false, 4, "data follows the trailer object" },
                 };
 
                 for (size_t i = 0; i < ELEMENTSOF(broken); i++) {
                         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
-                        uapi16_error *e = NULL;
+                        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
+                        int r;
 
                         count = 0;
                         check_eq(uapi16_reader_new(NULL, NULL, &reader), 0);
                         check_eq(feed_in_pieces(reader, broken[i].text, 7, &count), -EBADMSG);
-                        check_ended(uapi16_reader_next(reader, &o, &e), &e);
+                        r = uapi16_reader_next(reader, &o, &e);
+                        check_read_ended(r, &e, broken[i].record, NULL, broken[i].said);
+                        r = uapi16_reader_next_signature(reader, &signature, &e);
+                        check_read_ended(r, &e, broken[i].record, NULL, broken[i].said);
                         /* A reader whose read failed takes nothing more. */
-                        check_eq(uapi16_reader_feed(reader, RS, 1, &taken), broken[i].fed);
+                        r = uapi16_reader_feed(reader, RS, 1, &taken, &e);
+                        if (broken[i].input_ended)
+                                check_misuse(r, &e, EINVAL);
+                        else
+                                check_read_ended(r, &e, broken[i].record, NULL, broken[i].said);
+                        check(!o && !signature);
                         reader = uapi16_reader_free(reader);
                 }
         }
 
-        /* What is not valid. */
+        /* What is not valid, which stores an error as every failure does. */
         check_eq(uapi16_reader_new(NULL, NULL, NULL), -EINVAL);
         check_eq(uapi16_reader_new(NULL, NULL, &reader), 0);
         taken = 77;
-        check_eq(uapi16_reader_feed(NULL, RS, 1, &taken), -EINVAL);
-        check_eq(uapi16_reader_feed(reader, RS, 1, NULL), -EINVAL);
-        check_eq(uapi16_reader_feed(reader, NULL, 1, &taken), -EINVAL);
+        check_misuse(uapi16_reader_feed(NULL, RS, 1, &taken, &e), &e, EINVAL);
+        check_misuse(uapi16_reader_feed(reader, RS, 1, NULL, &e), &e, EINVAL);
+        check_misuse(uapi16_reader_feed(reader, NULL, 1, &taken, &e), &e, EINVAL);
         check_eq(taken, 77);
-        check_eq(uapi16_reader_feed(reader, NULL, 0, &taken), 0);
+        check_eq(uapi16_reader_feed(reader, NULL, 0, &taken, &e), 0);
         check_eq(taken, 0);
         check_eq(uapi16_reader_feed_end(NULL), -EINVAL);
         reader = uapi16_reader_free(reader);
         check_eq(uapi16_reader_open_memory(text, strlen(text), NULL, NULL, &reader, NULL), 0);
-        check_eq(uapi16_reader_feed(reader, RS, 1, &taken), -EINVAL);
+        check_misuse(uapi16_reader_feed(reader, RS, 1, &taken, &e), &e, EINVAL);
         check_eq(uapi16_reader_feed_end(reader), -EINVAL);
         reader = uapi16_reader_free(reader);
+        check(!e);
 
         /* Records of another media type behind the signed part go to no
          * callback, also where they come in pieces. */
@@ -13883,21 +14005,22 @@ static void test_written_signed_part(void) {
                 data = NULL;
 
                 /* At the file object "a": its record is there, and the
-                 * writer takes nothing more, nor does its callback. */
+                 * writer takes nothing more, nor does its callback. The
+                 * errors are about "a". */
                 taken = (struct pieces) { .fail_at = 2, .returns = returned[j].returns };
                 empty(fd);
                 check_eq(uapi16_writer_begin(fd, NULL, keep_piece, &taken, &w, &e), 0);
                 r = uapi16_writer_write_file(w, a, &e);
-                check_error(r, e, UAPI16_ERROR_CALLBACK, returned[j].error, NULL, CHECK_RECORD);
+                check_error(r, e, UAPI16_ERROR_CALLBACK, returned[j].error, "a", CHECK_RECORD);
                 check_record(e, 1);
                 e = uapi16_error_free(e);
                 check_eq(taken.count, 2);
                 data = read_all(fd, &size);
                 check_same(data, size, with_a, with_a_size);
                 for (int again = 0; again < 2; again++) {
-                        check_ended(uapi16_writer_write_file(w, b, &e), &e);
-                        check_ended(uapi16_writer_write_signature(w, signature, &e), &e);
-                        check_ended(uapi16_writer_finish(w, &e), &e);
+                        check_write_ended(uapi16_writer_write_file(w, b, &e), &e, 1, "a", NULL);
+                        check_write_ended(uapi16_writer_write_signature(w, signature, &e), &e, 1, "a", NULL);
+                        check_write_ended(uapi16_writer_finish(w, &e), &e, 1, "a", NULL);
                 }
                 check_eq(taken.count, 2);
                 w = uapi16_writer_free(w);
@@ -14160,7 +14283,7 @@ static void test_signing_writer(void) {
         r = uapi16_manifest_writer_add_signature(w, large, &e);
         check_eq(r, -E2BIG);
         check_eq(uapi16_error_kind(e), UAPI16_ERROR_TOO_LARGE);
-        check_str(uapi16_error_problem(e), "recordTooLarge");
+        check_str(problem_name(e), "recordTooLarge");
         check_eq(uapi16_error_record_number(e, &record), 0);
         e = uapi16_error_free(e);
         check_eq(uapi16_manifest_writer_finish(w, &finished, &e), 0);
@@ -14491,7 +14614,7 @@ static int read_verified(const struct crypto *c, size_t n, const struct test_key
                                 ended = true;
                         } else {
                                 r = uapi16_reader_feed(reader, text + at, size - at < piece ? size - at : piece,
-                                                       &taken);
+                                                       &taken, NULL);
                                 check_eq(r, 0);
                                 at += taken;
                         }
@@ -14994,6 +15117,48 @@ static void test_numbers(void) {
         check_eq(UAPI16_NAME_PROBLEM_NONCHARACTER, 6);
         check_eq(UAPI16_NAME_PROBLEM_EMPTY_COMPONENT, 7);
         check_eq(UAPI16_NAME_PROBLEM_DOT_COMPONENT, 8);
+
+        /* uapi16_manifest_problem_t, and the names of the rules, which
+         * never change. A number that is no rule has none. */
+        check_eq(UAPI16_MANIFEST_PROBLEM_NOT_JSON, 1);
+        check_eq(UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY, 2);
+        check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_STRING, 3);
+        check_eq(UAPI16_MANIFEST_PROBLEM_NOT_OBJECT, 4);
+        check_eq(UAPI16_MANIFEST_PROBLEM_NOT_UTF8, 5);
+        check_eq(UAPI16_MANIFEST_PROBLEM_NUL_BYTE, 6);
+        check_eq(UAPI16_MANIFEST_PROBLEM_NO_RECORD_SEPARATOR, 7);
+        check_eq(UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE, 8);
+        check_eq(UAPI16_MANIFEST_PROBLEM_NO_OBJECTS, 9);
+        check_eq(UAPI16_MANIFEST_PROBLEM_NO_TRAILER, 10);
+        check_eq(UAPI16_MANIFEST_PROBLEM_DATA_AFTER_TRAILER, 11);
+        check_eq(UAPI16_MANIFEST_PROBLEM_FILE_AFTER_SIGNATURE, 12);
+        check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_MEDIA_TYPE, 13);
+        check_eq(UAPI16_MANIFEST_PROBLEM_ROOT_HAS_NAME, 14);
+        check_eq(UAPI16_MANIFEST_PROBLEM_ROOT_NOT_DIRECTORY, 15);
+        check_eq(UAPI16_MANIFEST_PROBLEM_NO_NAME, 16);
+        check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_NAME, 17);
+        check_eq(UAPI16_MANIFEST_PROBLEM_DUPLICATE_NAME, 18);
+        check_eq(UAPI16_MANIFEST_PROBLEM_MISPLACED, 19);
+        check_eq(UAPI16_MANIFEST_PROBLEM_OUT_OF_ORDER, 20);
+        check_eq(UAPI16_MANIFEST_PROBLEM_UNLISTED_FEATURE, 21);
+        check_eq(UAPI16_MANIFEST_PROBLEM_NO_TARGET, 22);
+        check_eq(UAPI16_MANIFEST_PROBLEM_UNKNOWN_TYPE, 23);
+        check_eq(UAPI16_MANIFEST_PROBLEM_WRONG_FIELD_TYPE, 24);
+        check_eq(UAPI16_MANIFEST_PROBLEM_FIELD_OUT_OF_RANGE, 25);
+        check_eq(UAPI16_MANIFEST_PROBLEM_FIELD_NOT_PERMITTED, 26);
+        check_eq(UAPI16_MANIFEST_PROBLEM_CONTRADICTION, 27);
+        check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS, 28);
+        check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE, 29);
+        check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES, 30);
+        check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_NOT_JSON), "notJson");
+        check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_NO_RECORD_SEPARATOR), "recordSeparator");
+        check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE), "recordTooLarge");
+        check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_ROOT_HAS_NAME), "firstHasName");
+        check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES),
+                  "extendedAttributes");
+        check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) 0));
+        check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) 31));
+        check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) UINT64_MAX));
 
         /* uapi16_read_only_t. */
         check_eq(UAPI16_READ_ONLY_UNSTATED, 0);

@@ -40,7 +40,7 @@ impl SignedPartFn {
     /// it runs uses neither the object this goes to nor anything that
     /// object owns, nor what the call that runs it holds, as the rules at
     /// the top of uapi16.h say. `userdata` is what it takes for as long as
-    /// this lives.
+    /// it is called, which a reader or a writer that ended no longer does.
     pub(super) unsafe fn new(callback: uapi16_signed_part_fn_t, userdata: *mut c_void) -> SignedPartFn {
         SignedPartFn { callback, userdata }
     }

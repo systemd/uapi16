@@ -4,7 +4,8 @@
 use std::fs::Metadata;
 use std::os::unix::fs::MetadataExt;
 
-use crate::object::{FileObject, InodeType, Mode, UnknownInodeType};
+use crate::error::InvalidValue;
+use crate::object::{FileObject, InodeType, Mode};
 use crate::{Features, NameBuf};
 
 impl FileObject {
@@ -28,7 +29,7 @@ impl FileObject {
     /// It fails for a file whose type is not an inode type.
     ///
     /// [`RootObject::features`]: crate::RootObject::features
-    pub fn from_metadata(name: NameBuf, meta: &Metadata, features: Features) -> Result<FileObject, UnknownInodeType> {
+    pub fn from_metadata(name: NameBuf, meta: &Metadata, features: Features) -> Result<FileObject, InvalidValue> {
         let inode_type = InodeType::try_from(meta.file_type())?;
         let mut object = FileObject::new(name);
         object.set_inode_type(inode_type);
