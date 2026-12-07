@@ -34,11 +34,11 @@
 //!   hands over `n_contents` objects at once, is the same with `n_contents`
 //!   pointers in a row, unless that count is 0 or more than anything in
 //!   memory holds. The caller uses an object no more once a call took it.
-//! - A list of features, extended attributes or HTTP header fields is
-//!   NULL, or aligned for its elements and valid for the read of as many
-//!   as its count says, unless that count is 0 or more than anything in
-//!   memory holds. The strings and the bytes its elements point to are as
-//!   above, and none of it changes during the call.
+//! - A list of features, extended attributes, HTTP header fields or
+//!   extension fields is NULL, or aligned for its elements and valid for
+//!   the read of as many as its count says, unless that count is 0 or more
+//!   than anything in memory holds. The strings and the bytes its elements
+//!   point to are as above, and none of it changes during the call.
 //! - Every `ret_` argument is NULL, or valid for the write of what it is
 //!   for. The `ret_object` and the `ret_signature` of the two functions
 //!   that read from a reader are valid for the read of a pointer as well,
@@ -63,15 +63,15 @@
 //! turned into references, borrowed descriptors, strings and slices where
 //! a function begins, a string, bytes and a list where a call reads them,
 //! in [`Descriptor`], [`Text`], [`Bytes`], [`FeatureList`], [`Xattrs`],
-//! [`HttpHeaders`], [`Place`], [`Refill`], [`Handover`], [`Handovers`],
-//! [`ErrorPlace`] and [`Object`], and everything after that is safe code.
-//! The function of a call copies the strings and the bytes it is given
-//! before it borrows an object to change it, as they can be those of the
-//! object the call changes, which may free them, and the method that makes
-//! the change takes the copies. A function that can't afford a copy, or
-//! whose call changes nothing, borrows them with an unsafe function of
-//! [`Text`] or [`Bytes`] instead, and says why nothing frees them while it
-//! borrows them. The exceptions are
+//! [`HttpHeaders`], [`ExtensionList`], [`Place`], [`Refill`],
+//! [`Handover`], [`Handovers`], [`ErrorPlace`] and [`Object`], and
+//! everything after that is safe code. The function of a call copies the
+//! strings and the bytes it is given before it borrows an object to change
+//! it, as they can be those of the object the call changes, which may free
+//! them, and the method that makes the change takes the copies. A function
+//! that can't afford a copy, or whose call changes nothing, borrows them
+//! with an unsafe function of [`Text`] or [`Bytes`] instead, and says why
+//! nothing frees them while it borrows them. The exceptions are
 //! [`Lent`], which holds a descriptor that a caller lends to an object,
 //! [`LentBytes`], which holds the bytes a caller lends to a reader,
 //! [`SourcePlace`], which writes a source of a caller a part at a time,
@@ -110,16 +110,18 @@ use rustix::fs::IFlags;
 
 use crate::decoder::Object as ReadObject;
 use crate::error::{Error, ErrorKind, Field, ManifestProblem};
+use crate::extension::Extensions;
 use crate::ioctl::DosAttributes;
 use crate::name::NamePair;
 use crate::record_decoder::{Subject, Vacant, ROOT_RECORD};
 use crate::sys::NewFile;
 use crate::wipe::{WipedCString, WipedString};
 use crate::{
-    Accept, AddFlags, ContentsLocation, ContentsObject, FatSerial, Features, Fed, FileObject, FilePath, FilePathBuf,
-    FileSystemIdentity, GptPartition, InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter,
-    Mode, Name, NameBuf, NameProblem, Order, Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject,
-    SignedManifestWriter, Source, SourceLocation, Uuid, Validity, ValidityWindow, Writer,
+    Accept, AddFlags, ContentsLocation, ContentsObject, ExtensionName, ExtensionValue, FatSerial, Features, Fed,
+    FileObject, FilePath, FilePathBuf, FileSystemIdentity, GptPartition, InodeAttributes, InodeType, ManifestOptions,
+    ManifestReport, ManifestWriter, Mode, Name, NameBuf, NameProblem, Order, Reader, Refused, RootObject, Sha256,
+    Sha256Context, SignatureObject, SignedManifestWriter, Source, SourceLocation, Uuid, Validity, ValidityWindow,
+    Writer,
 };
 
 mod finishing;

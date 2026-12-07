@@ -636,6 +636,40 @@ pub(super) fn text_in(text: Text<'_>) -> Result<String, uapi16_error> {
     text.get()?.into_string().map_err(|_| uapi16_error::misuse())
 }
 
+/// An extension field as a setter takes it: the name `name`, which has the
+/// form of one, and the value of the JSON text `value`, as
+/// ExtensionValue::parse() takes it. NULL is none of either.
+pub(super) fn extension_in(name: Text<'_>, value: Text<'_>) -> Result<(ExtensionName, ExtensionValue), uapi16_error> {
+    let name = extension_name_in(name.get()?)?;
+    let value = extension_value_in(value.get()?)?;
+    Ok((name, value))
+}
+
+/// The string `name` as the name of an extension field, which has the form
+/// of one. The error says why it is none, and has the rule of a name it
+/// breaks, as ExtensionName::new() gives them, or NameProblem::NotUtf8 for
+/// a name that is not UTF-8.
+pub(super) fn extension_name_in(name: CString) -> Result<ExtensionName, uapi16_error> {
+    let name = name.into_string().map_err(|_| {
+        let message = format!("not an extension name: {}", NameProblem::NotUtf8);
+        uapi16_error::bad_extension_name(Some(NameProblem::NotUtf8), message)
+    })?;
+    ExtensionName::new(name).map_err(|e| uapi16_error::bad_extension_name(e.name_problem(), e.to_string()))
+}
+
+/// The string `value` as the value of an extension field, which is JSON
+/// text as ExtensionValue::parse() takes it. The error has the rule of a
+/// manifest that the text breaks first, and says at which byte, as
+/// ExtensionValue::parse() does. A value that is not UTF-8 breaks
+/// ManifestProblem::NotUtf8, at its first byte that is not.
+pub(super) fn extension_value_in(value: CString) -> Result<ExtensionValue, uapi16_error> {
+    let value = value.into_string().map_err(|e| {
+        let message = format!("the value is not UTF-8 at byte {}", e.utf8_error().valid_up_to());
+        uapi16_error::bad_extension_value(Some(ManifestProblem::NotUtf8), message)
+    })?;
+    ExtensionValue::parse(&value).map_err(|e| uapi16_error::bad_extension_value(e.manifest_problem(), e.to_string()))
+}
+
 /// A size as a setter takes it, where UAPI16_SIZE_NONE is none.
 pub(super) fn size_in(size: u64) -> Option<u64> {
     (size != UAPI16_SIZE_NONE).then_some(size)
@@ -790,6 +824,20 @@ pub(super) struct uapi16_http_header_t {
     /// The name of the field.
     pub(super) name: *const c_char,
     /// Its value.
+    pub(super) value: *const c_char,
+}
+
+/// An extension field of an object: a name of the form x<Vendor>Foobar,
+/// such as "xAmutableQuarry", and its value, one JSON value as text, as
+/// uapi16_file_object_extension() hands it out and
+/// uapi16_file_object_set_extensions() takes it. The strings that an object
+/// hands out belong to it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub(super) struct uapi16_extension_t {
+    /// The name.
+    pub(super) name: *const c_char,
+    /// The value, JSON text, which a NUL ends.
     pub(super) value: *const c_char,
 }
 

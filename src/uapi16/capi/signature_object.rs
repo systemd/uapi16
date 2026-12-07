@@ -16,6 +16,8 @@ pub(super) struct uapi16_signature_object {
     pub(super) signature: SignatureObject,
     /// The mechanism as C takes it, from when a caller first asks for it.
     mechanism: OnceBox<Option<CString>>,
+    /// The extension fields as C takes them, see [`ExtensionTexts`].
+    extensions: ExtensionTexts,
     pub(super) process: Process,
 }
 
@@ -27,6 +29,7 @@ impl uapi16_signature_object {
         uapi16_signature_object {
             signature,
             mechanism: OnceBox::new(),
+            extensions: ExtensionTexts::default(),
             process: Process::current(),
         }
     }
@@ -62,6 +65,48 @@ impl uapi16_signature_object {
     fn signature(&self) -> Result<&SignatureObject, uapi16_error> {
         self.process.check()?;
         Ok(&self.signature)
+    }
+
+    /// What uapi16_signature_object_set_extensions() does with the copies
+    /// of the extension fields it is given: the object has them and no
+    /// other.
+    fn set_extensions(&mut self, extensions: BTreeMap<ExtensionName, ExtensionValue>) -> Result<(), uapi16_error> {
+        self.signature_mut()?.set_extensions(extensions);
+        self.extensions.reset();
+        Ok(())
+    }
+
+    /// What uapi16_signature_object_add_extension() does with the copies of
+    /// the name and the value it is given.
+    fn add_extension(&mut self, name: ExtensionName, value: ExtensionValue) -> Result<(), uapi16_error> {
+        self.process.check()?;
+        self.extensions.added(&name);
+        self.signature.add_extension(name, value);
+        Ok(())
+    }
+
+    /// What uapi16_signature_object_extensions() stores.
+    fn extension_count(&self) -> Result<usize, uapi16_error> {
+        Ok(self.signature()?.extensions().len())
+    }
+
+    /// What uapi16_signature_object_extension() stores: extension field
+    /// number `index`.
+    fn extension(&self, index: usize) -> Result<uapi16_extension_t, uapi16_error> {
+        // What a call is given comes first, then the process, and the
+        // strings are made after both.
+        if index >= self.signature.extensions().len() {
+            return Err(uapi16_error::misuse());
+        }
+        self.process.check()?;
+        self.extensions.field(&self.signature.extensions, index)
+    }
+
+    /// What uapi16_signature_object_extension_value() stores, for the
+    /// name `name`, which the call was given as UTF-8.
+    fn extension_value(&self, name: &str) -> Result<*const c_char, uapi16_error> {
+        self.process.check()?;
+        self.extensions.value_of(&self.signature.extensions, name)
     }
 }
 
@@ -204,6 +249,124 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_data(
             signature.signature()?.data().ok_or_else(uapi16_error::absent)
         })
     }
+}
+
+/// Puts the `n_extensions` extension fields at `extensions` in place of
+/// those of the signature object, as uapi16_file_object_set_extensions()
+/// does for a file object.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_signature_object_set_extensions(
+    signature: *mut uapi16_signature_object,
+    extensions: *const uapi16_extension_t,
+    n_extensions: usize,
+    reterr_error: *mut *mut uapi16_error,
+) -> c_int {
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `extensions` is NULL, or aligned and
+    // valid for the read of `n_extensions` extension fields unless that count
+    // is 0 or more than anything in memory holds. Their names and values are
+    // strings, and none of it changes during the call, but for what the call
+    // frees itself.
+    let extensions = unsafe { ExtensionList::new(extensions, n_extensions) };
+    let extensions = extensions.copy();
+    // SAFETY: by the rules of the caller `signature` is NULL or an object
+    // that nothing else uses during the call.
+    let object = unsafe { signature.as_mut() };
+    let set = match object {
+        Some(object) if reterr_error.is_clear() => extensions.and_then(|extensions| object.set_extensions(extensions)),
+        _ => Err(uapi16_error::misuse()),
+    };
+    reterr_error.returned(set)
+}
+
+/// Adds the extension field `name` with the JSON text `value` as its value
+/// to the signature object, or gives it that value, as
+/// uapi16_file_object_add_extension() does for a file object, which says
+/// what it takes and how it refuses the rest.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_signature_object_add_extension(
+    signature: *mut uapi16_signature_object,
+    name: *const c_char,
+    value: *const c_char,
+    reterr_error: *mut *mut uapi16_error,
+) -> c_int {
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `name` and `value` are NULL or
+    // strings that do not change during the call.
+    let (name, value) = unsafe { (Text::new(name), Text::new(value)) };
+    let field = extension_in(name, value);
+    // SAFETY: by the rules of the caller `signature` is NULL or an object
+    // that nothing else uses during the call.
+    let object = unsafe { signature.as_mut() };
+    let added = match object {
+        Some(object) if reterr_error.is_clear() => field.and_then(|(name, value)| object.add_extension(name, value)),
+        _ => Err(uapi16_error::misuse()),
+    };
+    reterr_error.returned(added)
+}
+
+/// Stores in `ret_count` how many extension fields the signature object
+/// has, 0 for none.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_signature_object_extensions(
+    signature: *const uapi16_signature_object,
+    ret_count: *mut usize,
+) -> c_int {
+    // SAFETY: by the rules of the caller `signature` is NULL or an object that
+    // nothing changes during the call, and `ret_count` is NULL or valid for
+    // the write of what is stored there.
+    unsafe { uapi16_signature_object::read(signature, ret_count, uapi16_signature_object::extension_count) }
+}
+
+/// Stores in `ret_extension` the extension field number `index` of the
+/// signature object, counting from 0 in the order of the names. An `index`
+/// that is not below the count of uapi16_signature_object_extensions() fails
+/// with -EINVAL. The name and the value belong to the object and live until
+/// it is changed or freed.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_signature_object_extension(
+    signature: *const uapi16_signature_object,
+    index: usize,
+    ret_extension: *mut uapi16_extension_t,
+) -> c_int {
+    // SAFETY: by the rules of the caller `signature` is NULL or an object that
+    // nothing changes during the call, and `ret_extension` is NULL or valid
+    // for the write of what is stored there.
+    unsafe { uapi16_signature_object::read(signature, ret_extension, |signature| signature.extension(index)) }
+}
+
+/// Stores in `ret_value` the value of the extension field `name` of the
+/// signature object. -ENODATA where it has no field of that name, which is
+/// so for every name that is not of the form x<Vendor>Foobar, and -EINVAL
+/// for a name that is not UTF-8. The value belongs to the object and lives
+/// until it is changed or freed.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_signature_object_extension_value(
+    signature: *const uapi16_signature_object,
+    name: *const c_char,
+    ret_value: *mut *const c_char,
+) -> c_int {
+    // SAFETY: by the rules of the caller `name` is NULL or a string that
+    // does not change during the call.
+    let name = unsafe { Text::new(name) };
+    // SAFETY: the call changes nothing and makes strings of the object for
+    // the caller, which frees none, so nothing frees the string while it is
+    // borrowed, also where it is one that the object handed out.
+    let name = unsafe { name.borrow() }.ok_or_else(uapi16_error::misuse);
+    let name = name.and_then(|name| name.to_str().map_err(|_| uapi16_error::misuse()));
+    // SAFETY: by the rules of the caller `signature` is NULL or an object that
+    // nothing changes during the call, and `ret_value` is NULL or valid for
+    // the write of what is stored there.
+    unsafe { uapi16_signature_object::read(signature, ret_value, |signature| signature.extension_value(name?)) }
 }
 
 /// Frees a signature object. NULL is fine. Returns NULL.

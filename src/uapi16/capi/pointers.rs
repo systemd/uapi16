@@ -701,6 +701,69 @@ impl<'a> HttpHeaders<'a> {
     }
 }
 
+/// Extension fields as a caller passes them: a pointer to the first and
+/// how many there are. Their names and values stay the caller's pointers
+/// until a call reads them, as a string does, see [`Text`]: they can be
+/// those of the object that the call changes.
+#[derive(Debug)]
+pub(super) struct ExtensionList<'a>(*const uapi16_extension_t, usize, PhantomData<&'a [uapi16_extension_t]>);
+
+impl<'a> ExtensionList<'a> {
+    /// The `count` extension fields at `extensions` of a caller.
+    ///
+    /// # Safety
+    ///
+    /// `extensions` is NULL, or aligned and valid for the read of `count`
+    /// extension fields unless `count` is 0 or more than anything in memory
+    /// holds. The name and the value of each are as [`Text::new`] takes them.
+    /// None of it changes for `'a`, but for the call itself, which can free
+    /// names and values once it copied them.
+    pub(super) unsafe fn new(extensions: *const uapi16_extension_t, count: usize) -> ExtensionList<'a> {
+        ExtensionList(extensions, count, PhantomData)
+    }
+
+    /// A copy of the extension fields, by their names: none for NULL and
+    /// for a count of 0. A field that uapi16_file_object_add_extension()
+    /// would not take, a name that comes twice and a count that nothing in
+    /// memory has fail with -EINVAL. The error of a field that is refused,
+    /// for a name or a value of NULL as well, names it, by its name, or by
+    /// its number where its name is refused.
+    pub(super) fn copy(self) -> Result<BTreeMap<ExtensionName, ExtensionValue>, uapi16_error> {
+        let ExtensionList(first, count, _) = self;
+        let mut extensions = BTreeMap::new();
+        if first.is_null() || count == 0 {
+            return Ok(extensions);
+        }
+        let size = count.checked_mul(size_of::<uapi16_extension_t>());
+        if size.is_none_or(|size| isize::try_from(size).is_err()) {
+            return Err(uapi16_error::misuse());
+        }
+        for index in 0..count {
+            // SAFETY: the pointer is not NULL and the count fits in memory,
+            // so the pointer is aligned and valid for the read of `count`
+            // extension fields, as whoever made this said, and `index` is
+            // below that.
+            let field = unsafe { first.add(index).read() };
+            // SAFETY: the name and the value are as Text::new() takes them,
+            // as whoever made this said, and they are read before the call
+            // changes anything.
+            let (name, value) = unsafe { (Text::new(field.name), Text::new(field.value)) };
+            let name = name.get().and_then(extension_name_in);
+            let name = name.map_err(|e| e.in_extension_field(index))?;
+            let named = |e: uapi16_error| e.in_extension_field(name.as_str().escape_debug());
+            let value = value.get().and_then(extension_value_in).map_err(named)?;
+            if extensions.contains_key(&name) {
+                return Err(named(uapi16_error::invalid_argument(
+                    libc::EINVAL,
+                    c"the name comes twice",
+                )));
+            }
+            extensions.insert(name, value);
+        }
+        Ok(extensions)
+    }
+}
+
 /// Features as a caller passes them: a pointer to the first and how many
 /// there are, as uapi16_manifest_options_set_features() takes them.
 #[derive(Clone, Copy, Debug)]
