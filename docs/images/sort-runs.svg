@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="470" viewBox="0 0 880 470" role="img" aria-labelledby="title desc">
 <title id="title">Records gather in memory and go to the scratch file as sorted runs</title>
-<desc id="desc">Records come in any order and gather in memory. Once memory is full, where each record starts is sorted by key, and the records are written in that order to the end of one scratch file, as a run. What is in memory at the end is sorted there.</desc>
+<desc id="desc">Records come in any order and gather in memory. Once memory is full, where each record starts is sorted by key, and the records are written in that order to blocks of one scratch file, as a run. What is in memory at the end is sorted there.</desc>
 <defs><pattern id="hatch" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)"><rect class="holebg" width="6" height="6"/><line class="hatchline" x1="0" y1="0" x2="0" y2="6"/></pattern></defs>
 <style>
 
@@ -294,43 +294,52 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   25.232% { opacity: 0; }
-  25.896% { opacity: 1; transform: translate(0.0px,0.0px); }
-  27.556% { transform: translate(-244.0px,148.0px); }
+  26.228% { opacity: 1; }
   98.008% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(-244.0px,148.0px); }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e22 { animation-name: k22; }
 @keyframes k22 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
-  26.062% { opacity: 0; }
-  26.726% { opacity: 1; transform: translate(0.0px,0.0px); }
-  28.386% { transform: translate(-82.0px,148.0px); }
+  25.232% { opacity: 0; }
+  25.896% { opacity: 1; transform: translate(0.0px,0.0px); }
+  27.556% { transform: translate(-240.0px,148.0px); }
   98.008% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(-82.0px,148.0px); }
+  100.000% { opacity: 0; transform: translate(-240.0px,148.0px); }
 }
 #e23 { animation-name: k23; }
 @keyframes k23 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
-  26.892% { opacity: 0; }
-  27.556% { opacity: 1; transform: translate(0.0px,0.0px); }
-  29.216% { transform: translate(20.0px,148.0px); }
+  26.062% { opacity: 0; }
+  26.726% { opacity: 1; transform: translate(0.0px,0.0px); }
+  28.386% { transform: translate(-78.0px,148.0px); }
   98.008% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(20.0px,148.0px); }
+  100.000% { opacity: 0; transform: translate(-78.0px,148.0px); }
 }
 #e24 { animation-name: k24; }
 @keyframes k24 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
-  27.722% { opacity: 0; }
-  28.386% { opacity: 1; transform: translate(0.0px,0.0px); }
-  30.046% { transform: translate(-30.0px,148.0px); }
+  26.892% { opacity: 0; }
+  27.556% { opacity: 1; transform: translate(0.0px,0.0px); }
+  29.216% { transform: translate(24.0px,148.0px); }
   98.008% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(-30.0px,148.0px); }
+  100.000% { opacity: 0; transform: translate(24.0px,148.0px); }
 }
 #e25 { animation-name: k25; }
 @keyframes k25 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.660% { opacity: 0; }
+  27.722% { opacity: 0; }
+  28.386% { opacity: 1; transform: translate(0.0px,0.0px); }
+  30.046% { transform: translate(-26.0px,148.0px); }
+  98.008% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(-26.0px,148.0px); }
+}
+#e26 { animation-name: k26; }
+@keyframes k26 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   30.544% { opacity: 0; }
@@ -338,8 +347,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.008% { opacity: 1; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e26 { animation-name: k26; }
-@keyframes k26 {
+#e27 { animation-name: k27; }
+@keyframes k27 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   32.537% { opacity: 0; }
@@ -349,8 +358,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.008% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e27 { animation-name: k27; }
-@keyframes k27 {
+#e28 { animation-name: k28; }
+@keyframes k28 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   33.632% { opacity: 0; }
@@ -362,8 +371,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.008% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(138.0px,0.0px); }
 }
-#e28 { animation-name: k28; }
-@keyframes k28 {
+#e29 { animation-name: k29; }
+@keyframes k29 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   35.458% { opacity: 0; }
@@ -375,8 +384,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.008% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(-46.0px,0.0px); }
 }
-#e29 { animation-name: k29; }
-@keyframes k29 {
+#e30 { animation-name: k30; }
+@keyframes k30 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   37.284% { opacity: 0; }
@@ -386,8 +395,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.008% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e30 { animation-name: k30; }
-@keyframes k30 {
+#e31 { animation-name: k31; }
+@keyframes k31 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   39.110% { opacity: 0; }
@@ -399,8 +408,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.008% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(-92.0px,0.0px); }
 }
-#e31 { animation-name: k31; }
-@keyframes k31 {
+#e32 { animation-name: k32; }
+@keyframes k32 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   41.169% { opacity: 0; }
@@ -410,48 +419,57 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.008% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e32 { animation-name: k32; }
-@keyframes k32 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.660% { opacity: 0; }
-  45.153% { opacity: 0; }
-  45.817% { opacity: 1; transform: translate(0.0px,0.0px); }
-  46.813% { transform: translate(82.0px,148.0px); }
-  98.008% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(82.0px,148.0px); }
-}
 #e33 { animation-name: k33; }
 @keyframes k33 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
-  45.651% { opacity: 0; }
-  46.315% { opacity: 1; transform: translate(0.0px,0.0px); }
-  47.311% { transform: translate(16.0px,148.0px); }
+  45.153% { opacity: 0; }
+  46.149% { opacity: 1; }
   98.008% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(16.0px,148.0px); }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e34 { animation-name: k34; }
 @keyframes k34 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
-  46.149% { opacity: 0; }
-  46.813% { opacity: 1; transform: translate(0.0px,0.0px); }
-  47.809% { transform: translate(134.0px,148.0px); }
+  45.153% { opacity: 0; }
+  45.817% { opacity: 1; transform: translate(0.0px,0.0px); }
+  46.813% { transform: translate(116.0px,148.0px); }
   98.008% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(134.0px,148.0px); }
+  100.000% { opacity: 0; transform: translate(116.0px,148.0px); }
 }
 #e35 { animation-name: k35; }
 @keyframes k35 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
-  46.647% { opacity: 0; }
-  47.311% { opacity: 1; transform: translate(0.0px,0.0px); }
-  48.307% { transform: translate(304.0px,148.0px); }
+  45.651% { opacity: 0; }
+  46.315% { opacity: 1; transform: translate(0.0px,0.0px); }
+  47.311% { transform: translate(50.0px,148.0px); }
   98.008% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(304.0px,148.0px); }
+  100.000% { opacity: 0; transform: translate(50.0px,148.0px); }
 }
 #e36 { animation-name: k36; }
 @keyframes k36 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.660% { opacity: 0; }
+  46.149% { opacity: 0; }
+  46.813% { opacity: 1; transform: translate(0.0px,0.0px); }
+  47.809% { transform: translate(168.0px,148.0px); }
+  98.008% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(168.0px,148.0px); }
+}
+#e37 { animation-name: k37; }
+@keyframes k37 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.660% { opacity: 0; }
+  46.647% { opacity: 0; }
+  47.311% { opacity: 1; transform: translate(0.0px,0.0px); }
+  48.307% { transform: translate(338.0px,148.0px); }
+  98.008% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(338.0px,148.0px); }
+}
+#e38 { animation-name: k38; }
+@keyframes k38 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   48.340% { opacity: 0; }
@@ -459,8 +477,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.008% { opacity: 1; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e37 { animation-name: k37; }
-@keyframes k37 {
+#e39 { animation-name: k39; }
+@keyframes k39 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   50.332% { opacity: 0; }
@@ -470,8 +488,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.008% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e38 { animation-name: k38; }
-@keyframes k38 {
+#e40 { animation-name: k40; }
+@keyframes k40 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   51.428% { opacity: 0; }
@@ -483,8 +501,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.008% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(138.0px,0.0px); }
 }
-#e39 { animation-name: k39; }
-@keyframes k39 {
+#e41 { animation-name: k41; }
+@keyframes k41 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   53.254% { opacity: 0; }
@@ -494,8 +512,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.008% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e40 { animation-name: k40; }
-@keyframes k40 {
+#e42 { animation-name: k42; }
+@keyframes k42 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   55.080% { opacity: 0; }
@@ -505,8 +523,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.008% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e41 { animation-name: k41; }
-@keyframes k41 {
+#e43 { animation-name: k43; }
+@keyframes k43 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   56.906% { opacity: 0; }
@@ -518,8 +536,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.008% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(-138.0px,0.0px); }
 }
-#e42 { animation-name: k42; }
-@keyframes k42 {
+#e44 { animation-name: k44; }
+@keyframes k44 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   58.964% { opacity: 0; }
@@ -529,48 +547,57 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.008% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e43 { animation-name: k43; }
-@keyframes k43 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.660% { opacity: 0; }
-  62.948% { opacity: 0; }
-  63.612% { opacity: 1; transform: translate(0.0px,0.0px); }
-  64.608% { transform: translate(208.0px,148.0px); }
-  98.008% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(208.0px,148.0px); }
-}
-#e44 { animation-name: k44; }
-@keyframes k44 {
-  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
-  1.660% { opacity: 0; }
-  63.446% { opacity: 0; }
-  64.110% { opacity: 1; transform: translate(0.0px,0.0px); }
-  65.106% { transform: translate(378.0px,148.0px); }
-  98.008% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(378.0px,148.0px); }
-}
 #e45 { animation-name: k45; }
 @keyframes k45 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
-  63.944% { opacity: 0; }
-  64.608% { opacity: 1; transform: translate(0.0px,0.0px); }
-  65.604% { transform: translate(376.0px,148.0px); }
+  62.948% { opacity: 0; }
+  63.944% { opacity: 1; }
   98.008% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(376.0px,148.0px); }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
 #e46 { animation-name: k46; }
 @keyframes k46 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
-  64.442% { opacity: 0; }
-  65.106% { opacity: 1; transform: translate(0.0px,0.0px); }
-  66.102% { transform: translate(534.0px,148.0px); }
+  62.948% { opacity: 0; }
+  63.612% { opacity: 1; transform: translate(0.0px,0.0px); }
+  64.608% { transform: translate(264.0px,148.0px); }
   98.008% { opacity: 1; }
-  100.000% { opacity: 0; transform: translate(534.0px,148.0px); }
+  100.000% { opacity: 0; transform: translate(264.0px,148.0px); }
 }
 #e47 { animation-name: k47; }
 @keyframes k47 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.660% { opacity: 0; }
+  63.446% { opacity: 0; }
+  64.110% { opacity: 1; transform: translate(0.0px,0.0px); }
+  65.106% { transform: translate(434.0px,148.0px); }
+  98.008% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(434.0px,148.0px); }
+}
+#e48 { animation-name: k48; }
+@keyframes k48 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.660% { opacity: 0; }
+  63.944% { opacity: 0; }
+  64.608% { opacity: 1; transform: translate(0.0px,0.0px); }
+  65.604% { transform: translate(432.0px,148.0px); }
+  98.008% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(432.0px,148.0px); }
+}
+#e49 { animation-name: k49; }
+@keyframes k49 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.660% { opacity: 0; }
+  64.442% { opacity: 0; }
+  65.106% { opacity: 1; transform: translate(0.0px,0.0px); }
+  66.102% { transform: translate(590.0px,148.0px); }
+  98.008% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(590.0px,148.0px); }
+}
+#e50 { animation-name: k50; }
+@keyframes k50 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   66.135% { opacity: 0; }
@@ -578,8 +605,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.008% { opacity: 1; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e48 { animation-name: k48; }
-@keyframes k48 {
+#e51 { animation-name: k51; }
+@keyframes k51 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   68.127% { opacity: 0; }
@@ -589,8 +616,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.008% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e49 { animation-name: k49; }
-@keyframes k49 {
+#e52 { animation-name: k52; }
+@keyframes k52 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   69.522% { opacity: 0; }
@@ -600,8 +627,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.008% { opacity: 1; }
   100.000% { opacity: 0; transform: translate(46.0px,0.0px); }
 }
-#e50 { animation-name: k50; }
-@keyframes k50 {
+#e53 { animation-name: k53; }
+@keyframes k53 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   71.846% { opacity: 0; }
@@ -611,8 +638,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.008% { opacity: 1; }
   100.000% { opacity: 0; transform: translate(-46.0px,0.0px); }
 }
-#e51 { animation-name: k51; }
-@keyframes k51 {
+#e54 { animation-name: k54; }
+@keyframes k54 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.660% { opacity: 0; }
   82.736% { opacity: 0; }
@@ -649,38 +676,41 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
 <g id="e16" class="a"><rect class="slot" x="150.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="170.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">c₁</text></g>
 <g id="e17" class="a"><rect class="slot" x="196.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="216.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">x</text></g>
 <g id="e18" class="a"><rect class="slot" x="242.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="262.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">a</text></g>
-<g id="e25" class="a"><text x="133.0" y="370.0" class="muted" font-size="12" text-anchor="middle">run 1</text></g>
-<g id="e27" class="a"><rect class="slot" x="104.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="124.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">q</text></g>
-<g id="e28" class="a"><rect class="slot" x="150.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="170.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">c₂</text></g>
-<g id="e29" class="a"><rect class="slot" x="196.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="216.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">f</text></g>
-<g id="e30" class="a"><rect class="slot" x="242.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="262.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">c₃</text></g>
-<g id="e36" class="a"><text x="355.0" y="370.0" class="muted" font-size="12" text-anchor="middle">run 2</text></g>
-<g id="e38" class="a"><rect class="slot" x="104.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="124.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">z</text></g>
-<g id="e39" class="a"><rect class="slot" x="150.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="170.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">e</text></g>
-<g id="e40" class="a"><rect class="slot" x="196.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="216.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">k</text></g>
-<g id="e41" class="a"><rect class="slot" x="242.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="262.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">b</text></g>
-<g id="e47" class="a"><text x="579.0" y="370.0" class="muted" font-size="12" text-anchor="middle">run 3</text></g>
-<g id="e49" class="a"><rect class="slot" x="104.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="124.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">h</text></g>
-<g id="e50" class="a"><rect class="slot" x="150.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="170.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">c₄</text></g>
-<g id="e21" class="a"><rect class="s1" x="272.0" y="166.0" width="48.0" height="30.0" rx="4"/><text x="296.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">a</text></g>
-<g id="e22" class="a"><rect class="s1" x="160.0" y="166.0" width="44.0" height="30.0" rx="4"/><text x="182.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">c₁</text></g>
-<g id="e23" class="a"><rect class="s1" x="104.0" y="166.0" width="52.0" height="30.0" rx="4"/><text x="130.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">m</text></g>
-<g id="e24" class="a"><rect class="s1" x="208.0" y="166.0" width="60.0" height="30.0" rx="4"/><text x="238.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">x</text></g>
-<g id="e32" class="a"><rect class="s2" x="164.0" y="166.0" width="44.0" height="30.0" rx="4"/><text x="186.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">c₂</text></g>
-<g id="e33" class="a"><rect class="s2" x="276.0" y="166.0" width="52.0" height="30.0" rx="4"/><text x="302.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">c₃</text></g>
-<g id="e34" class="a"><rect class="s2" x="212.0" y="166.0" width="60.0" height="30.0" rx="4"/><text x="242.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">f</text></g>
-<g id="e35" class="a"><rect class="s2" x="104.0" y="166.0" width="56.0" height="30.0" rx="4"/><text x="132.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">q</text></g>
-<g id="e43" class="a"><rect class="s3" x="264.0" y="166.0" width="60.0" height="30.0" rx="4"/><text x="294.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">b</text></g>
-<g id="e44" class="a"><rect class="s3" x="156.0" y="166.0" width="56.0" height="30.0" rx="4"/><text x="184.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">e</text></g>
-<g id="e45" class="a"><rect class="s3" x="216.0" y="166.0" width="44.0" height="30.0" rx="4"/><text x="238.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">k</text></g>
-<g id="e46" class="a"><rect class="s3" x="104.0" y="166.0" width="48.0" height="30.0" rx="4"/><text x="128.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">z</text></g>
+<g id="e21" class="a"><rect class="dash" x="28.0" y="310.0" width="240.0" height="38.0" rx="5"/></g>
+<g id="e26" class="a"><text x="148.0" y="370.0" class="muted" font-size="12" text-anchor="middle">run 1</text></g>
+<g id="e28" class="a"><rect class="slot" x="104.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="124.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">q</text></g>
+<g id="e29" class="a"><rect class="slot" x="150.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="170.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">c₂</text></g>
+<g id="e30" class="a"><rect class="slot" x="196.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="216.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">f</text></g>
+<g id="e31" class="a"><rect class="slot" x="242.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="262.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">c₃</text></g>
+<g id="e33" class="a"><rect class="dash" x="276.0" y="310.0" width="240.0" height="38.0" rx="5"/></g>
+<g id="e38" class="a"><text x="396.0" y="370.0" class="muted" font-size="12" text-anchor="middle">run 2</text></g>
+<g id="e40" class="a"><rect class="slot" x="104.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="124.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">z</text></g>
+<g id="e41" class="a"><rect class="slot" x="150.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="170.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">e</text></g>
+<g id="e42" class="a"><rect class="slot" x="196.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="216.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">k</text></g>
+<g id="e43" class="a"><rect class="slot" x="242.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="262.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">b</text></g>
+<g id="e45" class="a"><rect class="dash" x="524.0" y="310.0" width="240.0" height="38.0" rx="5"/></g>
+<g id="e50" class="a"><text x="644.0" y="370.0" class="muted" font-size="12" text-anchor="middle">run 3</text></g>
+<g id="e52" class="a"><rect class="slot" x="104.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="124.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">h</text></g>
+<g id="e53" class="a"><rect class="slot" x="150.0" y="214.0" width="40.0" height="26.0" rx="4"/><text x="170.0" y="231.5" class="ink" font-size="12" font-weight="600" text-anchor="middle">c₄</text></g>
+<g id="e22" class="a"><rect class="s1" x="272.0" y="166.0" width="48.0" height="30.0" rx="4"/><text x="296.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">a</text></g>
+<g id="e23" class="a"><rect class="s1" x="160.0" y="166.0" width="44.0" height="30.0" rx="4"/><text x="182.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">c₁</text></g>
+<g id="e24" class="a"><rect class="s1" x="104.0" y="166.0" width="52.0" height="30.0" rx="4"/><text x="130.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">m</text></g>
+<g id="e25" class="a"><rect class="s1" x="208.0" y="166.0" width="60.0" height="30.0" rx="4"/><text x="238.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">x</text></g>
+<g id="e34" class="a"><rect class="s2" x="164.0" y="166.0" width="44.0" height="30.0" rx="4"/><text x="186.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">c₂</text></g>
+<g id="e35" class="a"><rect class="s2" x="276.0" y="166.0" width="52.0" height="30.0" rx="4"/><text x="302.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">c₃</text></g>
+<g id="e36" class="a"><rect class="s2" x="212.0" y="166.0" width="60.0" height="30.0" rx="4"/><text x="242.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">f</text></g>
+<g id="e37" class="a"><rect class="s2" x="104.0" y="166.0" width="56.0" height="30.0" rx="4"/><text x="132.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">q</text></g>
+<g id="e46" class="a"><rect class="s3" x="264.0" y="166.0" width="60.0" height="30.0" rx="4"/><text x="294.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">b</text></g>
+<g id="e47" class="a"><rect class="s3" x="156.0" y="166.0" width="56.0" height="30.0" rx="4"/><text x="184.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">e</text></g>
+<g id="e48" class="a"><rect class="s3" x="216.0" y="166.0" width="44.0" height="30.0" rx="4"/><text x="238.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">k</text></g>
+<g id="e49" class="a"><rect class="s3" x="104.0" y="166.0" width="48.0" height="30.0" rx="4"/><text x="128.0" y="185.5" class="on" font-size="13" font-weight="600" text-anchor="middle">z</text></g>
 <g id="e14" class="a"><text x="24.0" y="431.0" class="ink" font-size="14">Records come in any order. Each is appended to memory behind the last one,</text><text x="24.0" y="450.0" class="ink" font-size="14">and where it starts is noted below it.</text></g>
 <g id="e19" class="a"><text x="24.0" y="431.0" class="ink" font-size="14">Memory is full. Before the next record is taken, the starts are sorted by key.</text><text x="24.0" y="450.0" class="ink" font-size="14">The records stay where they are. Equal keys keep the order they came in.</text></g>
-<g id="e20" class="a"><text x="24.0" y="450.0" class="ink" font-size="14">The records are written in that order to the scratch file, as run 1.</text></g>
-<g id="e26" class="a"><text x="24.0" y="450.0" class="ink" font-size="14">The next records gather in memory the same way.</text></g>
-<g id="e31" class="a"><text x="24.0" y="450.0" class="ink" font-size="14">Full again: sorted, and written as run 2, behind run 1 in the same file.</text></g>
-<g id="e37" class="a"><text x="24.0" y="450.0" class="ink" font-size="14">The next records gather in memory the same way.</text></g>
-<g id="e42" class="a"><text x="24.0" y="450.0" class="ink" font-size="14">Full again: sorted, and written as run 3, behind run 2 in the same file.</text></g>
-<g id="e48" class="a"><text x="24.0" y="431.0" class="ink" font-size="14">No more records come. The last ones are sorted in memory and stay there:</text><text x="24.0" y="450.0" class="ink" font-size="14">the merge takes them together with the runs.</text></g>
-<g id="e51" class="a"><text x="24.0" y="431.0" class="ink" font-size="14">One scratch file holds all runs, one behind the other.</text><text x="24.0" y="450.0" class="ink" font-size="14">A manifest whose records fit into memory never makes one.</text></g>
+<g id="e20" class="a"><text x="24.0" y="450.0" class="ink" font-size="14">The records are written in that order to a block of the scratch file: run 1.</text></g>
+<g id="e27" class="a"><text x="24.0" y="450.0" class="ink" font-size="14">The next records gather in memory the same way.</text></g>
+<g id="e32" class="a"><text x="24.0" y="450.0" class="ink" font-size="14">Full again: sorted, and written as run 2, into the next block of the same file.</text></g>
+<g id="e39" class="a"><text x="24.0" y="450.0" class="ink" font-size="14">The next records gather in memory the same way.</text></g>
+<g id="e44" class="a"><text x="24.0" y="450.0" class="ink" font-size="14">Full again: sorted, and written as run 3, into the next block of the same file.</text></g>
+<g id="e51" class="a"><text x="24.0" y="431.0" class="ink" font-size="14">No more records come. The last ones are sorted in memory and stay there:</text><text x="24.0" y="450.0" class="ink" font-size="14">the merge takes them together with the runs.</text></g>
+<g id="e54" class="a"><text x="24.0" y="431.0" class="ink" font-size="14">One scratch file holds all runs, each in blocks of its own.</text><text x="24.0" y="450.0" class="ink" font-size="14">A manifest whose records fit into memory never makes one.</text></g>
 </svg>

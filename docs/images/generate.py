@@ -488,19 +488,25 @@ def check_sort():
     return runs, leftover
 
 
+# How wide a block of the scratch file is drawn: each run of the example
+# takes a block of its own, which it fills only as far as it goes.
+BLOCK_WIDTH = 240
+
+
 def file_layout(runs, x0):
     """Where each record of `runs` is in the scratch file, drawn from
-    `x0`: one behind the other, and the runs one behind the other."""
+    `x0`: each run in a block of its own, its records one behind the other.
+    Returns where each record is, and where each block is."""
     places = {}
     spans = []
-    x = x0
-    for run in runs:
-        start = x
+    for number, run in enumerate(runs):
+        start = x0 + number * (BLOCK_WIDTH + 8)
+        x = start + 4
         for index in run:
             places[index] = x
             x += RECORDS[index][1] + 2
-        spans.append((start, x - 2))
-        x += 6
+        assert x - 2 <= start + BLOCK_WIDTH - 4
+        spans.append((start, start + BLOCK_WIDTH))
     return places, spans
 
 
@@ -508,7 +514,7 @@ def sort_runs():
     anim = Anim("sort-runs", 880, 470,
                 "Records gather in memory and go to the scratch file as sorted runs",
                 "Records come in any order and gather in memory. Once memory is full, where each "
-                "record starts is sorted by key, and the records are written in that order to the end "
+                "record starts is sorted by key, and the records are written in that order to blocks "
                 "of one scratch file, as a run. What is in memory at the end is sorted there.")
     title(anim, "The sort: records gather in memory and go out as sorted runs")
     anim.under(text_svg(24, 64, "added, in any order", "muted", 12))
@@ -557,8 +563,11 @@ def sort_runs():
         return order
 
     def write_run(number, order, beat):
-        """The records go to the end of the scratch file in the order of
-        the starts, in the color of their run."""
+        """The records go to a block of the scratch file of their own, in
+        the order of the starts, in the color of their run."""
+        start, end = spans[number - 1]
+        block = anim.add(rect_svg(start, file_y - 4, end - start, h + 8, "dash", rx=5), opacity=0.0)
+        block.show()
         at_arena = dict(memory)
         for step, index in enumerate(order):
             label, w = RECORDS[index]
@@ -567,7 +576,6 @@ def sort_runs():
             copy.show(at=at, duration=0.2)
             copy.move(places[index], file_y, at=at + 0.2, duration=beat * 0.5)
         anim.wait(beat * 0.25 * len(order) + beat * 0.6)
-        start, end = spans[number - 1]
         anim.text((start + end) / 2, 370, "run %d" % number, "muted", 12, anchor="middle", opacity=0.0).show()
         for index, _ in memory:
             records[index].hide(duration=0.4)
@@ -593,11 +601,11 @@ def sort_runs():
             order = sort_tags(2.2)
             assert order == run
             anim.wait(0.8)
-            anim.caption("The records are written in that order to the scratch file, as run 1.")
+            anim.caption("The records are written in that order to a block of the scratch file: run 1.")
             write_run(number, order, 1.0)
         else:
-            anim.caption("Full again: sorted, and written as run %d, behind run %d in the same file."
-                         % (number, number - 1))
+            anim.caption("Full again: sorted, and written as run %d, into the next block of the same file."
+                         % number)
             order = sort_tags(1.2)
             assert order == run
             write_run(number, order, 0.6)
@@ -610,7 +618,7 @@ def sort_runs():
     anim.wait(0.3)
     assert sort_tags(1.4) == leftover
     anim.wait(1.3)
-    anim.caption("One scratch file holds all runs, one behind the other.\n"
+    anim.caption("One scratch file holds all runs, each in blocks of its own.\n"
                  "A manifest whose records fit into memory never makes one.")
     anim.wait(0.6)
     anim.mark_poster()
@@ -622,7 +630,7 @@ def sort_merge():
     anim = Anim("sort-merge", 880, 540,
                 "The merge hands the records out in order",
                 "Three runs in the scratch file and two records in memory are merged. Each run is read "
-                "through a buffer of its own, and what was read leaves a hole in the scratch file. The "
+                "through a buffer of its own, and a block it has read goes back to the scratch space. The "
                 "next record is always the smallest of what the runs have next; with equal keys the "
                 "earlier run goes first, and what was in memory goes last.")
     title(anim, "The merge: the next record is the smallest of those the runs have next")
@@ -648,9 +656,12 @@ def sort_merge():
         anim.under(text_svg((start + end) / 2, 428, "run %d" % number, "muted", 12, anchor="middle"))
     run_of = {index: number for number, run in enumerate(runs, start=1) for index in run}
     elements, holes = {}, {}
+    for number, (start, end) in enumerate(spans, start=1):
+        anim.under(rect_svg(start, file_y - 4, end - start, h + 8, "dash", rx=5))
+        holes[number] = anim.add(rect_svg(start, file_y - 4, end - start, h + 8, "hole", rx=5), opacity=0.0,
+                                 layer=0)
     for index, number in run_of.items():
         label, w = RECORDS[index]
-        holes[index] = anim.add(rect_svg(places[index], file_y, w, h, "hole"), opacity=0.0, layer=0)
         elements[index] = anim.cell(places[index], file_y, w, h, label, series=number)
     x = 102
     for index in leftover:
@@ -672,7 +683,8 @@ def sort_merge():
 
     def refill(number, at, duration):
         """The buffer of run `number` reads the next records of the run:
-        two here. Their room in the file is given back."""
+        two here. Once it has read past the end of the run's block, the
+        block goes back to the scratch space."""
         for k in range(2):
             if not pending[number]:
                 break
@@ -680,10 +692,11 @@ def sort_merge():
             buffers[number].append(index)
             elements[index].move(slot_x(buffers[number], len(buffers[number]) - 1), rows[number],
                                  at=at + 0.1 * k, duration=duration)
-            holes[index].show(at=at + 0.1 * k + duration * 0.6, duration=0.3)
+        if not pending[number]:
+            holes[number].show(at=at + duration + 0.2, duration=0.3)
 
-    anim.caption("Each run is read through a buffer of its own. What was read is given back\n"
-                 "to the file system: it leaves a hole in the scratch file.")
+    anim.caption("Each run is read through a buffer of its own. Once the merge has read past the end of a\n"
+                 "block, it gives the block back to the scratch space, which punches it where it can.")
     for number in pending:
         refill(number, anim.t + 0.5 * (number - 1), 0.8)
     anim.wait(3.2)
@@ -735,7 +748,7 @@ def sort_merge():
         anim.wait(0.3 * beat)
     marker.hide()
     anim.caption("Every record was written to the scratch file once and read from it once,\n"
-                 "and the file gave its room back while the merge went on.")
+                 "and the file gave its blocks back while the merge went on.")
     anim.wait(0.6)
     anim.mark_poster()
     anim.wait(4.0)
@@ -789,26 +802,89 @@ def check_merge_plan():
     assert merge_plan(5, 0) == merge_plan(5, 2)
 
 
+class BlockStore:
+    """The blocks of the scratch file as scratch.rs hands them out: a block
+    that was given back is taken again before the file grows, the one given
+    back last first."""
+
+    def __init__(self, count=0):
+        self.count = count
+        self.free = []
+
+    def take(self):
+        if self.free:
+            return self.free.pop()
+        self.count += 1
+        return self.count - 1
+
+    def give(self, number):
+        self.free.append(number)
+
+    def in_use(self):
+        return self.count - len(self.free)
+
+
+def merge_blocks(store, inputs):
+    """What a merge of a pass does with the blocks of `store`, for the runs
+    `inputs`, which are lists of blocks: it reads the runs side by side,
+    gives a block back once it has read past it, and writes the run it
+    makes into the blocks it takes as it goes, see sort.rs. Returns the
+    blocks of the new run, and what happened in order, a list for every
+    block it took of the blocks given back before it was taken."""
+    total = sum(len(run) for run in inputs)
+    read = [0] * len(inputs)
+    made, steps = [], []
+    for j in range(total):
+        given = []
+        for i, run in enumerate(inputs):
+            while read[i] < (j * len(run)) // total:
+                store.give(run[read[i]])
+                given.append(run[read[i]])
+                read[i] += 1
+        block = store.take()
+        made.append(block)
+        steps.append((given, block))
+    given = []
+    for i, run in enumerate(inputs):
+        while read[i] < len(run):
+            store.give(run[read[i]])
+            given.append(run[read[i]])
+            read[i] += 1
+    steps.append((given, None))
+    return made, steps
+
+
+def check_merge_blocks():
+    store = BlockStore(18)
+    runs = [[2 * i, 2 * i + 1] for i in range(9)]
+    first, _ = merge_blocks(store, runs[0:3])
+    assert first == [18, 19, 20, 4, 2, 0] and store.count == 21 and store.free == [1, 3, 5]
+    second, _ = merge_blocks(store, runs[3:7])
+    assert second == [5, 3, 1, 21, 12, 10, 8, 6] and store.count == 22 and store.free == [7, 9, 11, 13]
+
+
 def sort_passes():
     check_merge_plan()
-    most, count = 4, 9
+    check_merge_blocks()
+    most, count, per_run = 4, 9, 2
     plan = merge_plan(count, most)
     assert plan == [[3, 4]]
-    anim = Anim("sort-passes", 880, 400,
+    anim = Anim("sort-passes", 880, 440,
                 "A pass merges some of the runs first when there are too many for one merge",
-                "Nine runs, and a merge takes four at most. A pass merges runs 1 to 3 and then runs 4 to 7, "
-                "each into a new run at the end of the scratch file, which stands where they stood, while "
-                "their room is given back. Then four runs are left, and the last merge takes all of them.")
+                "Nine runs of two blocks each, and a merge takes four at most. A pass merges runs 1 to 3 and "
+                "then runs 4 to 7, each into a new run that stands where they stood. The merges give the "
+                "blocks they read back, and the runs they write take those blocks before the file grows. "
+                "Then four runs are left, and the last merge takes all of them.")
     title(anim, "Passes: more runs than one merge takes")
     anim.under(text_svg(24, 64, "the runs, in the order of their records", "muted", 12))
     anim.under(text_svg(856, 64, "a merge takes 4 runs here, 512 in the library", "muted", 12, anchor="end"))
-    anim.under(text_svg(24, 156, "the scratch file", "muted", 12))
-    anim.under(rect_svg(24, 164, 832, 52, "panel", rx=6))
-    unit = 44
-    file_y, cell_h = 172, 36
+    anim.under(text_svg(24, 152, "the scratch file, in blocks: 2 a run here, 32 MiB of them in the library",
+                        "muted", 12))
+    anim.under(rect_svg(24, 160, 832, 48, "panel", rx=6))
+    block_w, cell_h, file_y = 32, 34, 167
 
-    def file_x(position):
-        return 28 + position * unit
+    def block_x(number):
+        return 30 + number * (block_w + 2)
 
     box_w, box_h, box_y = 56, 30, 72
 
@@ -816,39 +892,53 @@ def sort_passes():
         return 24 + slot * (box_w + 6)
 
     boxes = [anim.cell(box_x(i), box_y, box_w, box_h, "%d" % (i + 1), cls="neutral") for i in range(count)]
-    holes = []
-    for i in range(count):
-        anim.add(cell_svg(file_x(i), file_y, unit - 2, cell_h, "%d" % (i + 1), cls="neutral"))
-        holes.append(anim.bar(file_x(i), file_y, unit - 2, cell_h, "hole", rx=4, layer=2))
-    ahead = anim.add(rect_svg(file_x(count), file_y, 2 * unit - 2, cell_h, "dash"), file_x(count), file_y,
-                     opacity=0.0)
-    ahead_label = anim.text(file_x(count) + unit - 1, file_y + cell_h + 20, "taken ahead", "muted", 11,
-                            anchor="middle", opacity=0.0)
-    meter = 18
-    anim.under(text_svg(24, 268, "length of the file", "muted", 12))
-    anim.under(text_svg(24, 298, "room it takes", "muted", 12))
-    anim.under(rect_svg(150, 256, 16 * meter, 16, "dash", rx=3))
-    anim.under(rect_svg(150, 286, 16 * meter, 16, "dash", rx=3))
-    length = anim.bar(150, 256, 16 * meter, 16, "s7", sx=count / 16)
-    room = anim.bar(150, 286, 16 * meter, 16, "s1", sx=count / 16)
+    store = BlockStore(count * per_run)
+    runs = [[per_run * i + k for k in range(per_run)] for i in range(count)]
+    contents = {}
+    holes = {}
+    for i, run in enumerate(runs):
+        for block in run:
+            contents[block] = anim.cell(block_x(block), file_y, block_w, cell_h, "%d" % (i + 1), cls="neutral",
+                                        size=11)
 
-    anim.caption("Nine runs, and a merge takes four: four buffers of runs fit where the records were.\n"
-                 "In the library that is 512 runs, 64 KiB for each in the 32 MiB of the records.")
+    def hole(block):
+        if block not in holes:
+            holes[block] = anim.add(rect_svg(block_x(block), file_y, block_w, cell_h, "hole", rx=4), opacity=0.0,
+                                    layer=2)
+        return holes[block]
+
+    meter = 16
+    anim.under(text_svg(24, 262, "length of the file", "muted", 12))
+    anim.under(text_svg(24, 292, "blocks in use", "muted", 12))
+    anim.under(rect_svg(160, 250, 24 * meter, 16, "dash", rx=3))
+    anim.under(rect_svg(160, 280, 24 * meter, 16, "dash", rx=3))
+    length = anim.bar(160, 250, 24 * meter, 16, "s7", sx=store.count / 24)
+    in_use = anim.bar(160, 280, 24 * meter, 16, "s1", sx=store.in_use() / 24)
+    ahead = anim.add(rect_svg(block_x(store.count), file_y, 2 * block_w + 2, cell_h, "dash"), block_x(store.count),
+                     file_y, opacity=0.0)
+    ahead_label = anim.text(block_x(store.count) + block_w + 1, file_y + cell_h + 22, "taken ahead", "muted", 11,
+                            anchor="middle", opacity=0.0)
+
+    def meters(duration=0.4):
+        length.scale(store.count / 24, duration=duration)
+        in_use.scale(store.in_use() / 24, duration=duration)
+
+    anim.caption("Nine runs of two blocks each, and a merge takes four: four buffers of runs fit where the\n"
+                 "records were. In the library that is 512 runs, 64 KiB for each in the 32 MiB of the records.")
     anim.wait(4.6)
     anim.caption("Too many for one merge. A merge of n runs leaves n - 1 fewer, and the last merge is to\n"
                  "take four: from nine that is five fewer, a merge of three and one of four.")
-    anim.wait(4.8)
+    anim.wait(4.6)
 
     order = list(range(count))
-    position = count
+    captions = [
+        ("The smaller merge comes first: runs 1 to 3 become one. It reads them side by side, and once\n"
+         "it has read past a block, it gives the block back. Its run takes blocks as it writes."),
+        ("Then a full merge of runs 4 to 7. It takes the blocks the first merge gave back before the\n"
+         "file grows: for its eight blocks the file grows by one."),
+    ]
     for size_index, size in enumerate(plan[0]):
-        first = size_index == 0
-        if first:
-            anim.caption("The smaller merge comes first: runs 1 to 3 become one, written to the end of the file.\n"
-                         "What the merge read is given back as it goes, so the file takes about the same room.")
-        else:
-            anim.caption("Then a full merge, runs 4 to 7. Each new run stands where the runs it was made of\n"
-                         "stood, so the runs stay in the order of their records.")
+        anim.caption(captions[size_index])
         start_slot = size_index
         taken = order[start_slot:start_slot + size]
         outlines = []
@@ -857,45 +947,51 @@ def sort_passes():
                                opacity=0.0, layer=3)
             outline.show()
             outlines.append(outline)
-        ahead.move(file_x(position), file_y, duration=0.01)
-        ahead_label.move(file_x(position) + unit - 1, file_y + cell_h + 20, duration=0.01)
+        ahead.move(block_x(store.count), file_y, duration=0.01)
+        ahead_label.move(block_x(store.count) + block_w + 1, file_y + cell_h + 22, duration=0.01)
         ahead.show(at=anim.t + 0.2)
         ahead_label.show(at=anim.t + 0.2)
-        anim.wait(0.8)
-        new = anim.bar(file_x(position), file_y, size * unit - 2, cell_h, "s%d" % (size_index + 1), rx=4)
-        label = anim.text(file_x(position) + (size * unit - 2) / 2, file_y + 23,
-                          "runs %d-%d" % (taken[0] + 1, taken[-1] + 1), "on", 13, "600", "middle", opacity=0.0,
-                          layer=2)
-        for step in range(1, size + 1):
-            for run in taken:
-                holes[run].scale(step / size, duration=0.8)
-            new.scale(step / size, duration=0.8)
-            ahead.move(file_x(position + step), file_y, duration=0.8)
-            ahead_label.move(file_x(position + step) + unit - 1, file_y + cell_h + 20, duration=0.8)
-            length.scale((position + step) / 16, duration=0.8)
-            anim.wait(1.0)
-        label.show()
-        position += size
+        anim.wait(1.0)
+        label = "%d-%d" % (taken[0] + 1, taken[-1] + 1)
+        made, steps = merge_blocks(store, [runs[run] for run in taken])
+        for given, block in steps:
+            for number in given:
+                contents[number].hide(duration=0.3)
+                hole(number).show(duration=0.3)
+            if block is not None:
+                if block in holes:
+                    holes[block].hide(at=anim.t + 0.3, duration=0.3)
+                contents[block] = anim.cell(block_x(block), file_y, block_w, cell_h, label,
+                                            series=size_index + 1, opacity=0.0, size=10, layer=3)
+                contents[block].show(at=anim.t + 0.3, duration=0.3)
+                ahead.move(block_x(store.count), file_y, at=anim.t + 0.3, duration=0.4)
+                ahead_label.move(block_x(store.count) + block_w + 1, file_y + cell_h + 22, at=anim.t + 0.3,
+                                 duration=0.4)
+            meters()
+            anim.wait(0.8)
         for outline in outlines:
             outline.hide()
         for run in taken:
             boxes[run].hide()
-        box = anim.cell(box_x(start_slot), box_y, box_w, box_h, "%d-%d" % (taken[0] + 1, taken[-1] + 1),
-                        series=size_index + 1, opacity=0.0, size=12)
+        box = anim.cell(box_x(start_slot), box_y, box_w, box_h, label, series=size_index + 1, opacity=0.0, size=12)
         box.show(at=anim.t + 0.3)
         for slot, run in enumerate(order[start_slot + size:], start=start_slot + 1):
             boxes[run].move(box_x(slot), box_y, at=anim.t + 0.3, duration=0.6)
-        order = order[:start_slot] + [("merged", size_index)] + order[start_slot + size:]
-        anim.wait(3.0 if first else 1.2)
+        order = order[:start_slot] + [("merged", size_index, made)] + order[start_slot + size:]
+        anim.wait(2.2)
     anim.caption("The pass is over: four runs are left, and runs 8 and 9 were not touched. Nothing more\n"
                  "is written, so the room the file system took past the end of the file is given back.")
     anim.wait(1.0)
     ahead.hide()
     ahead_label.hide()
-    anim.wait(4.0)
-    anim.caption("The last merge takes all four runs and writes the manifest, and gives back\n"
-                 "the room of what it read as it goes.")
-    assert order == [("merged", 0), ("merged", 1), 7, 8]
+    anim.wait(0.6)
+    anim.mark_poster()
+    anim.wait(3.4)
+    anim.caption("The last merge takes all four runs and writes the manifest. It gives back every block it\n"
+                 "read, and once every block is back, the scratch file is emptied.")
+    assert [entry if isinstance(entry, int) else entry[:2] for entry in order] == [
+        ("merged", 0), ("merged", 1), 7, 8]
+    last = [order[0][2], order[1][2], runs[7], runs[8]]
     outlines = []
     for slot in range(4):
         outline = anim.add(rect_svg(box_x(slot) - 3, box_y - 3, box_w + 6, box_h + 6, "outline", rx=6),
@@ -903,155 +999,94 @@ def sort_passes():
         outline.show()
         outlines.append(outline)
     anim.wait(0.8)
-    merged_holes = [anim.bar(file_x(9), file_y, 3 * unit - 2, cell_h, "hole", rx=4, layer=3),
-                    anim.bar(file_x(12), file_y, 4 * unit - 2, cell_h, "hole", rx=4, layer=3)]
+    read = [0] * len(last)
     for step in range(1, 5):
-        for hole in merged_holes + [holes[7], holes[8]]:
-            hole.scale(step / 4, duration=0.8)
-        room.scale(count * (1 - step / 4) / 16, duration=0.8)
+        for i, run in enumerate(last):
+            while read[i] < (step * len(run)) // 4:
+                block = run[read[i]]
+                contents[block].hide(duration=0.3)
+                hole(block).show(duration=0.3)
+                store.give(block)
+                read[i] += 1
+        meters()
         anim.wait(1.0)
+    assert store.in_use() == 0
     for outline in outlines:
         outline.hide()
-    anim.wait(0.6)
-    anim.caption("Every record was written once and read once, and once more for each pass it was in:\n"
-                 "those of runs 1 to 7 once more, those of runs 8 and 9 not again.")
-    anim.wait(0.6)
-    anim.mark_poster()
-    anim.wait(4.4)
+    for block in holes:
+        holes[block].hide(at=anim.t + 0.4)
+    store.count, store.free = 0, []
+    meters(duration=0.6)
+    anim.wait(1.2)
+    anim.caption("The passes wrote 14 blocks, and the file grew by 4, where writing at its end would have\n"
+                 "grown it by 14. So it takes about the room of the records, also on FAT, which can't punch.")
+    anim.wait(5.2)
     return anim
 
 
-# The scratch space, see scratch.rs and OwnFiles and ScratchFile in
+# The scratch space, see scratch.rs, and OwnFiles and ScratchFile in
 # sys.rs.
-
-class Card:
-    """A scratch file as a card: its number, what it holds now, and how
-    much it holds. All of it moves together."""
-
-    W, H = 124, 66
-
-    def __init__(self, anim, number, x, y):
-        self.anim = anim
-        self.box = anim.add(rect_svg(x, y, Card.W, Card.H, "slot", rx=6)
-                            + text_svg(x + 10, y + 21, "#%d" % number, "ink", 15, "700"), x, y, opacity=0.0)
-        self.size = anim.bar(x + 10, y + Card.H - 16, Card.W - 20, 8, "s1", sx=0.0, opacity=0.0, layer=2)
-        self.parts = [self.box, self.size]
-        self.roles = {}
-        self.role = None
-        self.x, self.y = x, y
-
-    def role_text(self, text):
-        if text not in self.roles:
-            element = self.anim.text(self.x + 10, self.y + 39, text, "muted", 11, opacity=0.0, layer=2)
-            # A role that is shown later is moved to where the card is.
-            element.move(self.box.x + 10, self.box.y + 39, at=self.anim.t, duration=0.01)
-            self.roles[text] = element
-            self.parts.append(element)
-        return self.roles[text]
-
-    def show(self, role, at=None):
-        at = self.anim.t if at is None else at
-        self.box.show(at=at)
-        self.size.show(at=at)
-        self.set_role(role, at)
-
-    def set_role(self, role, at=None):
-        at = self.anim.t if at is None else at
-        if self.role is not None:
-            self.roles[self.role].hide(at=at)
-        element = self.role_text(role)
-        element.show(at=at + 0.3)
-        self.role = role
-
-    def move(self, x, y, at=None, duration=0.8):
-        dx, dy = x - self.box.x, y - self.box.y
-        for part in self.parts:
-            part.shift(dx, dy, at=at, duration=duration)
-
-    def fill(self, fraction, at=None, duration=0.8):
-        self.size.scale(fraction, at=at, duration=duration)
-
-    def hide(self, at=None):
-        for part in self.parts:
-            if part.opacity > 0:
-                part.hide(at=at)
-
-
-class ScratchModel:
-    """Scratch::hand_out() and Scratch::take_back(): a file that was given
-    back is emptied and handed out again before a new file is made."""
-
-    def __init__(self):
-        self.made = 0
-        self.given_back = []
-
-    def hand_out(self):
-        if self.given_back:
-            return self.given_back.pop(), False
-        self.made += 1
-        return self.made, True
-
-    def take_back(self, number):
-        self.given_back.append(number)
-
 
 def scratch_files():
     anim = Anim("scratch-files", 880, 516,
-                "Scratch files are made without a name, kept open, emptied and handed out again",
-                "The sort and the table of the hard links take scratch files from the scratch space as "
-                "they need them. A file is made without a name. One that is given back is emptied, stays "
-                "open, and is handed out again before a new file is made. A walk of a tree passes over "
-                "these files, which it knows by inode and status.")
-    title(anim, "Scratch files: made without a name, kept open, and handed out again")
+                "The scratch file is made without a name, handed out in blocks, and kept open",
+                "The sort and the table of the hard links take blocks of one scratch file as they need them. "
+                "The file is made without a name. A block that is given back is punched and handed out again "
+                "before the file grows. Once every block is back the file is emptied. A walk of a tree passes "
+                "over the file, which it knows by inode and status.")
+    title(anim, "Scratch files: one file without a name, handed out in blocks")
     anim.under(rect_svg(24, 52, 250, 250, "panel", rx=6))
-    anim.under(text_svg(36, 74, "the directory they are made in", "muted", 12))
+    anim.under(text_svg(36, 74, "the directory it is made in", "muted", 12))
     anim.under(text_svg(36, 96, "where the manifest is made, or", "muted", 11))
     anim.under(text_svg(36, 112, "$TMPDIR, or /var/tmp", "muted", 11))
     for i, entry in enumerate(["cache/", "spool/", "notes.txt"]):
         anim.under(text_svg(48, 146 + 22 * i, entry, "ink", 13, mono=True))
     anim.under(rect_svg(290, 52, 566, 250, "panel", rx=6))
-    anim.under(text_svg(302, 74, "in use", "muted", 12))
-    anim.under(text_svg(302, 194, "given back: emptied, and still open", "muted", 12))
+    anim.under(text_svg(302, 74, "the scratch file, in blocks of 1 MiB", "muted", 12))
+    legend = [("s1", "runs of the sort"), ("s2", "pages of the table"), ("s3", "first names")]
+    for i, (cls, text) in enumerate(legend):
+        anim.under(rect_svg(302 + i * 140, 190, 14, 14, cls, rx=3))
+        anim.under(text_svg(322 + i * 140, 202, text, "ink", 12))
+    anim.under(rect_svg(302, 220, 14, 14, "hole", rx=3))
+    anim.under(text_svg(322, 232, "given back: punched where the file system can", "ink", 12))
     anim.under(rect_svg(24, 316, 832, 124, "panel", rx=6))
     anim.under(text_svg(36, 338, "a walk of a tree that the directory is in, on NFS", "muted", 12))
+    block_w = 48
 
-    def slot(column, given_back=False):
-        return 302 + column * 136, 206 if given_back else 86
+    def block_x(number):
+        return 302 + number * (block_w + 4)
 
-    scratch = ScratchModel()
-    cards = {}
-    columns = {}
+    store = BlockStore()
+    contents = {}
+    holes = {}
+    users = {"run": "s1", "pages": "s2", "names": "s3"}
 
-    def hand_out(role, column):
-        number, new = scratch.hand_out()
-        if new:
-            x, y = slot(column)
-            cards[number] = Card(anim, number, x, y)
-            columns[number] = column
-            cards[number].show(role)
-        else:
-            x, y = slot(columns[number])
-            cards[number].move(x, y)
-            cards[number].set_role(role, at=anim.t + 0.4)
-        return number, new
+    def take(user, label, at=None):
+        block = store.take()
+        if block in holes:
+            holes[block].hide(at=at)
+        element = anim.cell(block_x(block), 100, block_w, 40, label, cls=users[user], size=11, opacity=0.0,
+                            layer=2)
+        element.show(at=None if at is None else at + 0.1)
+        contents[block] = element
+        return block
 
-    def take_back(number):
-        scratch.take_back(number)
-        x, y = slot(columns[number], given_back=True)
-        cards[number].move(x, y)
-        cards[number].fill(0.0, at=anim.t + 0.85, duration=0.6)
-        cards[number].set_role("empty", at=anim.t + 0.4)
+    def give(block, at=None):
+        store.give(block)
+        contents[block].hide(at=at)
+        if block not in holes:
+            holes[block] = anim.add(rect_svg(block_x(block), 100, block_w, 40, "hole", rx=4), opacity=0.0)
+        holes[block].show(at=at)
 
     anim.caption("Nothing is opened until something does not fit into memory: the scratch space\n"
                  "of a small manifest never makes a file.")
     anim.wait(3.6)
-    anim.caption("The sort writes its first run. No file was given back, so one is made with O_TMPFILE:\n"
-                 "it has no name in the directory, and it is gone once it is closed.")
+    anim.caption("The sort writes its first run. The first block makes the file, with O_TMPFILE: it has\n"
+                 "no name in the directory, and it is gone once it is closed.")
     note = anim.text(149, 236, "no new name here", "mark", 12, "600", "middle", opacity=0.0)
-    number, new = hand_out("the sort's runs", 0)
-    assert (number, new) == (1, True)
+    run1 = [take("run", "run", at=anim.t + 0.3 * i) for i in range(3)]
+    assert run1 == [0, 1, 2]
     note.show(at=anim.t + 0.6)
-    cards[1].fill(0.35, at=anim.t + 0.6)
     anim.wait(3.6)
     note.hide()
     anim.caption("Where the file system can't do that, as FAT, the file gets a name nobody can guess,\n"
@@ -1064,29 +1099,24 @@ def scratch_files():
     fat.hide(at=anim.t + 2.6)
     strike.hide(at=anim.t + 2.6)
     anim.wait(3.6)
-    anim.caption("The table of the hard links outgrows memory. It takes two files:\n"
-                 "one for its pages and one for the first names of its groups.")
-    assert hand_out("pages of the table", 1) == (2, True)
-    assert hand_out("first names", 2) == (3, True)
-    cards[2].fill(0.4, at=anim.t + 0.6)
-    cards[3].fill(0.2, at=anim.t + 0.6)
-    anim.wait(3.8)
-    anim.caption("The table doubles. Its groups are placed again in a table of twice the pages,\n"
-                 "in another file: none was given back, so a new one is made.")
-    assert hand_out("pages, twice as many", 3) == (4, True)
-    cards[4].fill(0.8, at=anim.t + 0.8, duration=2.0)
-    anim.wait(3.4)
-    anim.caption("Once the groups are all there, the old file is given back: it is emptied,\n"
-                 "which gives its room back, and it stays open.")
-    take_back(2)
-    anim.wait(3.6)
-    anim.caption("The next doubling is handed that file again instead of a new one. The two files\n"
-                 "take turns, and the one that is not used is empty.")
-    assert hand_out("pages, twice again", 1) == (2, False)
-    cards[2].fill(1.0, at=anim.t + 0.9, duration=1.6)
-    anim.wait(2.6)
-    take_back(4)
-    anim.wait(2.6)
+    anim.caption("The table of the hard links outgrows memory: its pages and its first names take\n"
+                 "blocks of the same file, and so does the next run of the sort.")
+    take("pages", "pages", at=anim.t)
+    take("pages", "pages", at=anim.t + 0.3)
+    take("names", "names", at=anim.t + 0.6)
+    take("run", "run", at=anim.t + 1.2)
+    take("run", "run", at=anim.t + 1.5)
+    anim.wait(4.0)
+    anim.caption("The merge gives back the blocks it has read. The scratch space punches them where the\n"
+                 "file system can, and hands them out again before the file grows.")
+    for i, block in enumerate(run1):
+        give(block, at=anim.t + 0.4 * i)
+    anim.wait(2.2)
+    again = take("pages", "pages", at=anim.t)
+    assert again == 2 and store.count == 8
+    anim.wait(0.8)
+    anim.mark_poster()
+    anim.wait(2.2)
     anim.caption("The directory can be in a tree that a manifest lists. NFS shows a file that was unlinked\n"
                  "while it is open under a name, and so does FUSE. A walk can come to such a name.")
     entries = ["cache/", ".nfs000000000a4f0001", "spool/"]
@@ -1096,32 +1126,28 @@ def scratch_files():
     walker.show(at=anim.t + 0.6)
     walker.move(0, 22, at=anim.t + 2.0, duration=0.5)
     anim.wait(3.8)
-    anim.caption("The walk knows the files of the manifest's own by inode and status,\n"
-                 "and passes over them.")
-    verdict = anim.text(250, 388, "inode and status of #1: passed over", "mark", 12, "600", opacity=0.0)
+    anim.caption("The walk knows the scratch file by its inode and its status, as one of the files\n"
+                 "of the manifest's own, and passes over it.")
+    verdict = anim.text(250, 388, "inode and status of the scratch file: passed over", "mark", 12, "600",
+                        opacity=0.0)
     verdict.show(at=anim.t + 0.3)
-    link = anim.add('<path class="line" d="M240 384 C 300 384, 330 160, 364 154"/>', opacity=0.0)
-    link.show(at=anim.t + 0.3)
     walker.move(0, 44, at=anim.t + 2.6, duration=0.5)
     anim.wait(3.6)
-    anim.caption("That is also why a file that was given back is not closed: NFS and FUSE remove such a name\n"
-                 "some time after the close, and a walk in between would list the file, or fail on it.")
+    anim.caption("That is also why the file is not closed before the manifest is written: NFS and FUSE remove\n"
+                 "such a name some time after the close, and a walk in between would list the file, or fail.")
     anim.wait(5.0)
     verdict.hide()
-    link.hide()
     walker.hide()
-    anim.caption("The manifest is written: every file is given back, emptied, and closed with the writer.\n"
-                 "No more files are made than are used at one time, here four.")
-    take_back(1)
-    take_back(2)
-    take_back(3)
+    anim.caption("Once every block is back, the file is emptied, and it is closed with the writer.\n"
+                 "So a manifest makes one scratch file at most.")
+    for i, block in enumerate(sorted(contents)):
+        if contents[block].opacity > 0:
+            give(block, at=anim.t + 0.15 * i)
     anim.wait(1.6)
-    anim.mark_poster()
-    anim.wait(3.4)
-    for card in cards.values():
-        card.hide()
-    anim.wait(0.8)
-    assert scratch.made == 4
+    assert store.in_use() == 0
+    for block in holes:
+        holes[block].hide()
+    anim.wait(4.4)
     return anim
 
 
@@ -1131,364 +1157,467 @@ def scratch_files():
 SLOTS = 3
 
 
-class TableModel:
-    """The pages of the table: a group goes into the page its hash gives
-    it, or into the next page with room, and a page it did not fit into
-    gets the mark of a page that overflowed, see Store::place()."""
+class LinearModel:
+    """The pages of the table, which grows by linear hashing: a group goes
+    into the page its key belongs into, or into the next page with room,
+    past the last page into one behind it but never back to the first, and
+    a page it did not fit into gets the mark of a page that overflowed. A
+    split places the groups of the page it splits and of the pages behind
+    it that groups pass again, see split_once() in hardlink.rs."""
 
-    def __init__(self, pages):
-        self.pages = [[] for _ in range(pages)]
-        self.marks = [False] * pages
+    def __init__(self, level):
+        self.level = level
+        self.split = 0
+        self.pages = [[] for _ in range(level)]
+        self.marks = [False] * level
+        self.round = None
+
+    def address(self, hashed, split=None):
+        split = self.split if split is None else split
+        wide = hashed & (2 * self.level - 1)
+        return wide if wide < self.level + split else wide - self.level
+
+    def ensure(self, number):
+        while len(self.pages) <= number:
+            self.pages.append([])
+            self.marks.append(False)
 
     def count(self):
         return sum(len(page) for page in self.pages)
 
-    def is_full(self):
-        """HardlinkTable::is_full(): one more group takes it over three
-        quarters of its room."""
-        return (self.count() + 1) * 4 > len(self.pages) * SLOTS * 3
-
-    def place(self, key, hashed):
-        """Places `key`, and returns its page and slot and the pages it
+    def place(self, key, number=None):
+        """Places `key`, and returns its page and slot, and the pages it
         marked."""
-        pages = len(self.pages)
-        number = hashed % pages
+        number = self.address(HASHES[key]) if number is None else number
         marked = []
-        for _ in range(pages):
+        while True:
+            self.ensure(number)
             if len(self.pages[number]) < SLOTS:
                 self.pages[number].append(key)
                 return number, len(self.pages[number]) - 1, marked
             if not self.marks[number]:
                 self.marks[number] = True
                 marked.append(number)
-            number = (number + 1) % pages
-        raise ValueError("the table is full")
+            number += 1
 
-    def find(self, key, hashed):
-        """HardlinkTable::find(): the pages a lookup goes through, and
-        whether it found the group."""
-        pages = len(self.pages)
-        number = hashed % pages
+    def find(self, key):
+        """The pages a lookup goes through, and whether it found the
+        group."""
+        number = self.address(HASHES[key])
         path = []
-        for _ in range(pages):
+        while number < len(self.pages):
             path.append(number)
             if key in self.pages[number]:
                 return path, True
             if not self.marks[number]:
                 return path, False
-            number = (number + 1) % pages
+            number += 1
         return path, False
 
-    def doubled(self, hashes):
-        """The table of twice the pages, with the groups of the pages
-        placed again one page after the other, see place_again(). Returns
-        it with where each group went, in the order they were placed."""
-        new = TableModel(2 * len(self.pages))
-        moves = []
-        for number, page in enumerate(self.pages):
-            for key in page:
-                target, slot, _ = new.place(key, hashes[key])
-                moves.append((key, number, target, slot))
-        return new, moves
+    def splits_due(self):
+        """HardlinkTable::splits_due() with PACE 2."""
+        began = self.round
+        if began is None:
+            if (self.count() + 1) * 4 <= self.level * SLOTS * 3:
+                return 0
+            began = self.count()
+        return min(self.level, 2 * (self.count() + 1 - began))
+
+    def split_once(self):
+        """Splits the next page. Returns the pages it took the groups out
+        of, where each went, the marks it cleared and set, the page it
+        added, and whether the level grew."""
+        split = self.split
+        first = split
+        last = split
+        while self.marks[last]:
+            last += 1
+        taken, cleared = [], []
+        for number in range(first, last + 1):
+            taken.extend((key, number) for key in self.pages[number])
+            self.pages[number] = []
+            if self.marks[number]:
+                cleared.append(number)
+                self.marks[number] = False
+        moves, marked = [], []
+        for key, old in taken:
+            number, slot, more = self.place(key, self.address(HASHES[key], split + 1))
+            marked.extend(more)
+            moves.append((key, old, number, slot))
+        added = self.level + split
+        self.ensure(added)
+        if self.round is None:
+            self.round = self.count()
+        self.split += 1
+        grew = self.split == self.level
+        if grew:
+            self.level *= 2
+            self.split = 0
+            self.round = None
+        return (first, last), moves, cleared, marked, added, grew
 
 
-HASHES = {"A": 2, "B": 4, "C": 6, "D": 3, "E": 10, "F": 14, "G": 5, "H": 7, "I": 11, "J": 9}
+HASHES = {"A": 2, "B": 4, "C": 6, "D": 3, "E": 10, "F": 14, "G": 5, "H": 7, "I": 11, "J": 9, "K": 8}
+
+
+def check_linear():
+    table = LinearModel(4)
+    for key in "ABCDEFGHI":
+        table.place(key)
+    assert table.pages == [["B"], ["G"], ["A", "C", "E"], ["D", "F", "H"], ["I"]]
+    assert table.marks == [False, False, True, True, False]
+    assert table.find("F") == ([2, 3], True) and table.find("J") == ([1], False)
+    # J begins a round and owes two splits.
+    assert table.splits_due() == 2
+    cluster, moves, _, _, added, _ = table.split_once()
+    assert cluster == (0, 0) and moves == [("B", 0, 4, 1)] and added == 4
+    cluster, moves, _, _, added, _ = table.split_once()
+    assert cluster == (1, 1) and moves == [("G", 1, 5, 0)] and added == 5
+    assert table.splits_due() == 2 and table.split == 2
+    assert table.place("J")[0] == 1
+    # K owes the two splits that end the round.
+    assert table.splits_due() == 4
+    cluster, moves, cleared, marked, added, _ = table.split_once()
+    assert cluster == (2, 4) and cleared == [2, 3] and marked == [] and added == 6
+    cluster, moves, _, _, added, grew = table.split_once()
+    assert cluster == (3, 3) and added == 7 and grew
+    assert table.place("K")[0] == 0
+    # The pages a doubling of the old table would have made.
+    assert [sorted(page) for page in table.pages] == [
+        ["K"], ["J"], ["A", "E"], ["D", "I"], ["B"], ["G"], ["C", "F"], ["H"]]
 
 
 def hardlink_table():
-    anim = Anim("hardlink-table", 880, 600,
+    check_linear()
+    anim = Anim("hardlink-table", 880, 580,
                 "The table of the hard links keeps a group for every inode with more than one name",
-                "Groups go into pages by a hash of their inode, and into the next page with room where "
-                "their page is full, which is then marked. A lookup goes on past a marked page and stops "
-                "at one without the mark. Before the table gets over three quarters full, it doubles, "
-                "and every group is placed again by its hash.")
+                "Groups go into pages by a hash of their inode, and into the next page with room where their "
+                "page is full, which is then marked. Past the last page they go into one behind it. A lookup "
+                "goes on past a marked page. From three quarters full on, every new group first splits two "
+                "pages, and the table grows a page at a time.")
     title(anim, "The hard links: a group for every inode with more than one name")
     anim.under(text_svg(24, 64, "next", "muted", 12))
+    anim.under(text_svg(856, 64, "4 KiB pages, 23 groups each: 3 here", "muted", 12, anchor="end"))
     page_w, cell_w, cell_h = 172, 48, 30
 
     def page_x(number):
         return 24 + (number % 4) * 186
 
-    def page_y(number, doubled):
-        if not doubled:
-            return 160
-        return 318 if number < 4 else 398
+    def page_y(number):
+        return 168 if number < 4 else 300
 
     def slot_x(number, slot):
         return page_x(number) + 8 + slot * (cell_w + 6)
 
-    old_pages = []
-    for number in range(4):
-        old_pages.append(anim.add(rect_svg(page_x(number), 160, page_w, 46, "slot", rx=6)))
-        old_pages.append(anim.text(page_x(number), 152, "page %d" % number, "muted", 12))
-    anim.under(text_svg(856, 118, "4 KiB pages, 23 groups each: 3 here", "muted", 12, anchor="end"))
-    marks = {}
-    for number in range(4):
-        marks[number] = anim.add('<circle class="mark" cx="%.1f" cy="160" r="7"/>' % (page_x(number) + page_w - 4),
-                                 opacity=0.0, layer=3)
-    anim.under('<circle class="mark" cx="36" cy="236" r="6"/>')
-    anim.under(text_svg(50, 241, "overflowed: a group of this page can be in the next one", "muted", 12))
+    pages, labels, marks = {}, {}, {}
 
-    table = TableModel(4)
+    def add_page(number, at=None, label=None):
+        y = page_y(number)
+        element = anim.add(rect_svg(page_x(number), y, page_w, 46, "slot", rx=6), opacity=0.0)
+        element.show(at=at)
+        text = anim.text(page_x(number), y - 8, label or "page %d" % number, "muted", 12, opacity=0.0)
+        text.show(at=at)
+        pages[number] = element
+        labels[number] = text
+
+    def mark(number, show=True, at=None):
+        if number not in marks:
+            marks[number] = anim.add('<circle class="mark" cx="%.1f" cy="%.1f" r="7"/>'
+                                     % (page_x(number) + page_w - 4, page_y(number)), opacity=0.0, layer=3)
+        if show:
+            marks[number].show(at=at)
+        else:
+            marks[number].hide(at=at)
+
+    for number in range(4):
+        add_page(number)
+    anim.under('<circle class="mark" cx="36" cy="388" r="6"/>')
+    anim.under(text_svg(50, 393, "overflowed: a group of this page can be in the next one", "muted", 12))
+    pointer = anim.add(arrow_svg(0, 0, 10, "mark"), 0, 0, opacity=0.0, layer=3)
+    pointer_label = anim.text(0, 0, "split", "mark", 12, "600", opacity=0.0, layer=3)
+
+    table = LinearModel(4)
     groups = {}
-    incoming_y = 72
 
-    def bring(key, beat, caption=None):
-        """Shows `key` and its hash as the next group, and places it."""
-        if caption:
-            anim.caption(caption)
-        element = anim.cell(60, incoming_y, cell_w, cell_h, key, series=1, opacity=0.0, layer=2)
+    def bring(key, beat):
+        element = anim.cell(60, 72, cell_w, cell_h, key, series=1, opacity=0.0, layer=2)
         element.show()
-        pages = len(table.pages)
-        info = anim.text(60 + cell_w + 12, incoming_y + 20,
-                         "inode %s: hash %d, page %d mod %d = %d" % (key, HASHES[key], HASHES[key], pages,
-                                                                       HASHES[key] % pages),
+        info = anim.text(60 + cell_w + 12, 92, "inode %s: hash %d, page %d" % (key, HASHES[key],
+                                                                              table.address(HASHES[key])),
                          "ink", 13, opacity=0.0)
         info.show()
         anim.wait(beat * 0.6)
-        number, slot, marked = table.place(key, HASHES[key])
+        number, slot, marked = table.place(key)
+        if number not in pages:
+            add_page(number, at=anim.t, label="page %d, behind the last" % number)
         for page in marked:
-            marks[page].show(at=anim.t + 0.2)
-        element.move(slot_x(number, slot), page_y(number, False) + 8, duration=beat * 0.6)
+            mark(page, at=anim.t + 0.2)
+        element.move(slot_x(number, slot), page_y(number) + 8, duration=beat * 0.6)
         info.hide(at=anim.t + beat * 0.2)
         anim.wait(beat * 0.8)
         groups[key] = element
         return number, marked
 
+    def frame(number):
+        return anim.add(rect_svg(page_x(number) - 4, page_y(number) - 4, page_w + 8, 54, "outline", rx=8),
+                        opacity=0.0, layer=3)
+
     anim.caption("A group holds an inode's key, its token, where its first name is, and what its file is\n"
-                 "like. It goes into the page its hash gives it.")
+                 "like. It goes into the page the hash of its key gives it.")
     for key in "ABCDE":
-        bring(key, 1.4 if key == "A" else 0.9)
-    assert table.pages == [["B"], [], ["A", "C", "E"], ["D"]]
-    number, marked = bring("F", 2.4,
-                           "Page 2 is full, so F goes into the next page with room, and page 2 gets a mark: a lookup\n"
-                           "that does not find its group there goes on to the next page.")
+        bring(key, 1.3 if key == "A" else 0.85)
+    anim.caption("Page 2 is full, so F goes into the next page with room, and page 2 gets a mark: a lookup\n"
+                 "that does not find its group there goes on to the next page.")
+    number, marked = bring("F", 2.4)
     assert (number, marked) == (3, [2])
-    anim.wait(1.6)
-    bring("G", 0.9, "More groups come.")
-    bring("H", 0.9)
-    number, marked = bring("I", 2.4, "From the last page a group goes on at the first.")
-    assert (number, marked) == (0, [3])
-    anim.wait(1.4)
-    anim.caption("Another name of F: the lookup starts at its page and goes on past the mark until\n"
-                 "it finds F. If the name does not show the same file, the error names both.")
-    path, found = table.find("F", HASHES["F"])
-    assert (path, found) == ([2, 3], True)
-    frame = anim.add(rect_svg(page_x(2) - 4, 156, page_w + 8, 54, "outline", rx=8), opacity=0.0, layer=3)
-    frame.show(at=anim.t + 0.3)
-    frame.move(page_x(3) - page_x(2), 0, at=anim.t + 1.6, duration=0.6)
-    hit = anim.add(rect_svg(slot_x(3, 1) - 3, 165, cell_w + 6, cell_h + 6, "outline", rx=5), opacity=0.0, layer=3)
-    hit.show(at=anim.t + 2.4)
-    anim.wait(4.2)
-    frame.hide()
-    hit.hide()
-    anim.caption("A new inode, J: its page has no mark, so the lookup stops there and J is new.\n"
-                 "But with J the table would be over three quarters full.")
-    path, found = table.find("J", HASHES["J"])
-    assert (path, found) == ([1], False) and table.is_full()
-    element = anim.cell(60, incoming_y, cell_w, cell_h, "J", series=1, opacity=0.0, layer=2)
-    element.show()
-    info = anim.text(60 + cell_w + 12, incoming_y + 20, "inode J: hash 9, page 9 mod 4 = 1", "ink", 13,
-                     opacity=0.0)
-    info.show()
-    frame = anim.add(rect_svg(page_x(1) - 4, 156, page_w + 8, 54, "outline", rx=8), opacity=0.0, layer=3)
-    frame.show(at=anim.t + 0.6)
-    anim.wait(4.0)
-    frame.hide()
-    info.hide()
-    anim.caption("So the table doubles first: every group is placed again, by its hash mod 8, in twice the\n"
-                 "pages. A group of page i goes to page i or i + 4, unless it had overflowed.")
-    for number in range(8):
-        y = page_y(number, True)
-        anim.add(rect_svg(page_x(number), y, page_w, 46, "slot", rx=6), opacity=0.0).show(at=anim.t + 0.05 * number)
-        anim.text(page_x(number), y - 8, "page %d" % number, "muted", 12, opacity=0.0).show(at=anim.t + 0.05 * number)
     anim.wait(1.2)
-    new, moves = table.doubled(HASHES)
-    assert [(key, old, target) for key, old, target, _ in moves] == [
-        ("B", 0, 4), ("I", 0, 3), ("G", 1, 5), ("A", 2, 2), ("C", 2, 6), ("E", 2, 2),
-        ("D", 3, 3), ("F", 3, 6), ("H", 3, 7)]
-    for key, old, target, slot in moves:
-        groups[key].move(slot_x(target, slot), page_y(target, True) + 8, duration=0.7)
-        anim.wait(0.75)
-    for number in range(4):
-        if table.marks[number]:
-            marks[number].hide()
-    for old in old_pages:
-        old.hide(duration=0.6)
-    anim.wait(0.6)
-    anim.caption("Then J goes in. The old pages are dropped: in memory that is all,\n"
-                 "and groups are never taken out again.")
-    number, slot, marked = new.place("J", HASHES["J"])
-    assert (number, marked) == (1, [])
-    info = anim.text(60 + cell_w + 12, incoming_y + 20, "inode J: hash 9, page 9 mod 8 = 1", "ink", 13,
-                     opacity=0.0)
-    info.show()
-    anim.wait(1.0)
-    element.move(slot_x(number, slot), page_y(number, True) + 8, duration=0.7)
-    info.hide(at=anim.t + 0.3)
-    anim.wait(2.6)
-    anim.caption("Up to 8 MiB the table stays in memory. Past that its pages and the first names\n"
-                 "move to scratch files, and a doubling goes from one file into another.")
+    anim.caption("More groups come.")
+    bring("G", 0.85)
+    bring("H", 0.85)
+    anim.caption("Page 3 is full too, and it is the last page. So I goes on into a page behind it,\n"
+                 "never back to page 0.")
+    number, marked = bring("I", 2.4)
+    assert (number, marked) == (4, [3])
+    anim.wait(1.6)
+    anim.caption("Another name of F: the lookup starts at the page its key belongs into, page 2, and goes\n"
+                 "on past the mark to page 3. If the name doesn't show the same file, the error names both.")
+    found = frame(2)
+    found.show(at=anim.t + 0.3)
+    found.move(page_x(3) - page_x(2), 0, at=anim.t + 1.6, duration=0.6)
+    anim.wait(4.0)
+    found.hide()
+    anim.caption("A new inode, J: page 1 has no mark, so the lookup stops there, and J is new. With J the\n"
+                 "table would be over three quarters full, so a round of splits begins.")
+    j = anim.cell(60, 72, cell_w, cell_h, "J", series=1, opacity=0.0, layer=2)
+    j.show()
+    looked = frame(1)
+    looked.show(at=anim.t + 0.4)
+    looked.hide(at=anim.t + 2.6)
+    anim.wait(4.2)
+
+    def point_at(number, at=None, duration=0.5):
+        x, y = page_x(number) + page_w / 2 - 4, page_y(number) + 64
+        pointer.move(x, y, at=at, duration=duration)
+        pointer_label.move(x + 14, y + 4, at=at, duration=duration)
+
+    def split(caption, beat=1.0):
+        if caption:
+            anim.caption(caption)
+        number = table.split
+        level = table.level
+        point_at(number)
+        anim.wait(0.6)
+        (first, last), moves, cleared, marked, added, grew = table.split_once()
+        frames = []
+        for page in range(first, last + 1):
+            outline = frame(page)
+            outline.show()
+            frames.append(outline)
+        anim.wait(0.8 * beat)
+        assert added == level + number
+        if added not in pages:
+            add_page(added, at=anim.t)
+        elif labels[added] is not None and number == 0:
+            labels[added].hide(at=anim.t)
+            anim.text(page_x(added), page_y(added) - 8, "page %d" % added, "muted", 12, opacity=0.0).show(
+                at=anim.t + 0.3)
+        for page in cleared:
+            mark(page, show=False, at=anim.t)
+        for page in marked:
+            mark(page, at=anim.t + 0.4)
+        for key, old, target, slot in moves:
+            groups[key].move(slot_x(target, slot), page_y(target) + 8, duration=0.7 * beat)
+        anim.wait(1.2 * beat)
+        for outline in frames:
+            outline.hide()
+        anim.wait(0.4)
+        return moves, grew
+
+    point_at(0, duration=0.01)
+    pointer.show()
+    pointer_label.show()
+    moves, _ = split("Split page 0: its groups go in again with one more page counted. B hashes to page 4\n"
+                     "now, so it moves there. Page 4 is a page of the table from here on.")
+    assert moves == [("B", 0, 4, 1)]
+    anim.wait(1.6)
+    moves, _ = split("Split page 1: G goes to page 5, which the split adds behind the others.")
+    assert moves == [("G", 1, 5, 0)]
+    anim.wait(1.4)
+    anim.caption("Then J goes in, into page 1 now. A group that comes during a round waits for\n"
+                 "two splits at most.")
+    number, slot, _ = table.place("J")
+    j.move(slot_x(number, slot), page_y(number) + 8, duration=0.7)
+    anim.wait(3.0)
+    k = anim.cell(60, 72, cell_w, cell_h, "K", series=1, opacity=0.0, layer=2)
+    k.show()
+    split("K comes and splits the last two pages. Page 2 is marked, so the split runs on to page 4, the\n"
+          "first page without a mark, and their groups all go in again, which keeps every mark exact.", 1.3)
+    anim.wait(2.4)
+    _, grew = split("Split page 3: H goes to page 7. All four pages are split, so the table has eight, and\n"
+                    "the next round begins when it is three quarters full again.")
+    assert grew
+    pointer.hide()
+    pointer_label.hide()
+    anim.wait(2.0)
+    anim.caption("K goes into page 0. Every group is where a doubling of the table would have put it,\n"
+                 "but no page was copied, and the table never held two copies of its pages.")
+    number, slot, _ = table.place("K")
+    k.move(slot_x(number, slot), page_y(number) + 8, duration=0.7)
     anim.wait(0.6)
     anim.mark_poster()
-    anim.wait(4.0)
+    anim.wait(5.0)
     return anim
 
 
-MORE_HASHES = {"K": 8, "L": 16, "M": 12, "N": 13, "O": 17, "P": 15, "Q": 24, "R": 21}
-
-
 def hardlink_disk():
-    anim = Anim("hardlink-disk", 880, 520,
-                "A table of the hard links on disk doubles into a second scratch file, and the two take turns",
-                "The pages of the table are in scratch file A, and memory keeps a few of them. When the "
-                "table doubles, it is handed scratch file B, places every group again in twice the pages "
-                "there, and gives A back, emptied but open. The next doubling is handed A again.")
-    title(anim, "A table on disk doubles into the other of two files")
-    anim.under(rect_svg(24, 50, 832, 102, "panel", rx=6))
-    anim.under(text_svg(36, 70, "memory: 5 places for pages, 251 in the library, a prime: page n goes to place n mod 5",
+    anim = Anim("hardlink-disk", 880, 560,
+                "On disk the pages of the table are in blocks of the scratch file, and a split writes its new "
+                "page first",
+                "The pages of the table are in blocks of the one scratch file, between blocks of the sort and "
+                "of the first names, and memory keeps a few of them. A split works on copies of the pages it "
+                "changes. It writes the page it adds to the file first, and only then do the copies take the "
+                "places of the pages, which writes nothing. A page whose place holds another page that "
+                "changed waits beside the cache until the next split writes it out.")
+    title(anim, "On disk: the pages in blocks of the scratch file")
+    anim.under(rect_svg(24, 50, 832, 104, "panel", rx=6))
+    anim.under(text_svg(36, 70, "memory: 3 places for pages here, 251 in the library; page n goes to place n mod 3",
                         "muted", 12))
-    page_w, page_h = 92, 46
+    page_w, page_h = 60, 44
 
     def place_x(place):
-        return 36 + place * 106
+        return 36 + place * 80
 
-    for place in range(5):
-        anim.under(rect_svg(place_x(place), 80, page_w + 4, page_h + 4, "slot", rx=5))
-        anim.under(text_svg(place_x(place) + (page_w + 4) / 2, 145, "place %d" % place, "muted", 10,
+    for place in range(3):
+        anim.under(rect_svg(place_x(place), 82, page_w + 8, page_h + 8, "slot", rx=5))
+        anim.under(text_svg(place_x(place) + (page_w + 8) / 2, 146, "place %d" % place, "muted", 10,
                             anchor="middle"))
-    rows = {"A": [184, 236], "B": [322]}
-    anim.under(text_svg(24, 172, "scratch file A", "muted", 12))
-    anim.under(rect_svg(24, 180, 832, 108, "panel", rx=6))
-    anim.under(text_svg(24, 310, "scratch file B", "muted", 12))
-    anim.under(rect_svg(24, 318, 832, 54, "panel", rx=6))
-    anim.under(text_svg(24, 396, "scratch file of the first names", "muted", 12))
-    anim.under(rect_svg(24, 404, 420, 34, "panel", rx=6))
+    anim.under(rect_svg(300, 82, 2 * (page_w + 8) + 16, page_h + 8, "dash", rx=5))
+    anim.under(text_svg(300 + (2 * (page_w + 8) + 16) / 2, 146, "beside the cache", "muted", 10,
+                        anchor="middle"))
+    anim.under(rect_svg(24, 168, 832, 92, "panel", rx=6))
+    anim.under(text_svg(36, 188, "copies of the pages a split changes", "muted", 12))
+    anim.under(text_svg(24, 290, "the scratch file, in blocks: two pages a block here, 256 in the library",
+                        "muted", 12))
+    anim.under(rect_svg(24, 298, 832, 66, "panel", rx=6))
+    block_w = 130
 
-    def page_xy(name, number):
-        return 28 + (number % 8) * 100, rows[name][number // 8]
+    def block_x(block):
+        return 30 + block * (block_w + 8)
 
-    def page_svg(name, number, dashed=False, at=None):
-        x, y = at or page_xy(name, number)
-        return (rect_svg(x, y, page_w, page_h, "dash" if dashed else "slot", rx=4)
-                + text_svg(x + 6, y + 14, "%d" % number, "muted", 10))
+    # The blocks of the file: the sort's, the table's pages, its first
+    # names. The table's pages are in blocks 1, 2 and 5: page n in the
+    # n / 2-th of them.
+    blocks = {0: ("s1", "run"), 3: ("s3", "first names"), 4: ("s1", "run")}
+    page_blocks = [1, 2, 5]
+    for block, (cls, label) in blocks.items():
+        anim.under(cell_svg(block_x(block), 306, block_w, 50, label, cls=cls, size=12))
+    for block in page_blocks:
+        anim.under(rect_svg(block_x(block), 306, block_w, 50, "panel", rx=4))
 
-    def dot_xy(name, number, slot):
-        x, y = page_xy(name, number)
-        return x + 24 + slot * 24, y + 29
+    def file_xy(number):
+        block = page_blocks[number // 2]
+        return block_x(block) + 3 + (number % 2) * (page_w + 4), 309
 
-    def dot_svg(x, y, key):
-        return ('<circle class="s1" cx="%.1f" cy="%.1f" r="9"/>' % (x, y)
-                + text_svg(x, y + 4, key, "on", 11, "700", "middle"))
+    def page_svg(x, y, number, keys):
+        svg = rect_svg(x, y, page_w, page_h, "slot", rx=4) + text_svg(x + 5, y + 13, "%d" % number, "muted", 10)
+        for slot, key in enumerate(keys):
+            cx, cy = x + 14 + slot * 17, y + 29
+            svg += '<circle class="s2" cx="%.1f" cy="%.1f" r="8"/>' % (cx, cy)
+            svg += text_svg(cx, cy + 4, key, "on", 10, "700", "middle")
+        return svg
 
-    def dot(name, number, slot, key):
-        x, y = dot_xy(name, number, slot)
-        return anim.add(dot_svg(x, y, key), x, y, opacity=0.0, layer=2)
+    def page(number, keys, at=None, opacity=0.0, layer=2):
+        x, y = at or file_xy(number)
+        return anim.add(page_svg(x, y, number, keys), x, y, opacity=opacity, layer=layer)
 
-    hashes = dict(HASHES)
-    table = TableModel(4)
+    table = LinearModel(4)
     for key in "ABCDEFGHI":
-        table.place(key, hashes[key])
-    assert table.pages == [["B", "I"], ["G"], ["A", "C", "E"], ["D", "F", "H"]]
-    pages_a = [anim.add(page_svg("A", number), opacity=0.0) for number in range(4)]
-    dots = {}
-    for number, page in enumerate(table.pages):
-        for slot, key in enumerate(page):
-            dots[key] = dot("A", number, slot, key)
-    names = anim.text(36, 426, "A's name, B's name, ... I's name", "ink", 12, mono=True, opacity=0.0)
+        table.place(key)
+    contents = {number: list(keys) for number, keys in enumerate(table.pages)}
+    on_disk = {number: page(number, keys, opacity=1.0, layer=1) for number, keys in contents.items()}
+    changed_mark = {}
 
-    anim.caption("The table outgrew memory: its pages are written to scratch file A as they are,\n"
-                 "and the first names to a file of their own.")
-    for number, element in enumerate(pages_a):
-        element.show(at=anim.t + 0.15 * number)
-    for i, key in enumerate("ABCDEFGHI"):
-        dots[key].show(at=anim.t + 0.6 + 0.05 * i)
-    names.show(at=anim.t + 1.0)
-    anim.wait(4.0)
+    def changed(element, x, y):
+        mark = anim.add('<circle class="mark" cx="%.1f" cy="%.1f" r="5"/>' % (x + page_w - 6, y + 7), x, y,
+                        opacity=0.0, layer=4)
+        mark.show(at=anim.t + 0.6)
+        changed_mark[element] = mark
+        return mark
+
+    anim.caption("The table is on disk. Its pages are in blocks of the one scratch file, which it takes as it\n"
+                 "grows, between the blocks of the sort and the block of its first names.")
+    anim.wait(4.6)
     anim.caption("Memory keeps a few pages, each in the place its number gives it. A lookup reads its page\n"
-                 "there, and the page that was there is written back first if it changed.")
-    cached = []
-    for number in [2, 0]:
-        x, y = page_xy("A", number)
-        svg = page_svg("A", number)
-        for slot, key in enumerate(table.pages[number]):
-            svg += dot_svg(*dot_xy("A", number, slot), key)
-        copy = anim.add(svg, x, y, opacity=0.0, layer=3)
-        copy.show()
-        copy.move(place_x(number % 5) + 2, 82, at=anim.t + 0.3, duration=0.9)
-        cached.append(copy)
-        anim.wait(1.8)
-    anim.wait(1.8)
-    anim.caption("Full: the table doubles. It is handed file B for the new table, which is made twice as\n"
-                 "long. Until pages are written there, that takes no room: the file is all holes.")
-    for copy in cached:
-        copy.hide()
-    pages_b = []
-    for number in range(8):
-        element = anim.add(page_svg("B", number, dashed=True), opacity=0.0)
-        element.show(at=anim.t + 0.08 * number)
-        pages_b.append(element)
-    anim.wait(3.8)
-    anim.caption("The pages of A are read in order, and every group is placed again in B by its hash mod 8,\n"
-                 "through the places in memory. A is only read, so it still has every group.")
-    new, moves = table.doubled(hashes)
-    for key, old, target, slot in moves:
-        dots[key].move(*dot_xy("B", target, slot), duration=0.7)
-        anim.wait(0.5)
-    for number, element in enumerate(pages_b):
-        solid = anim.add(page_svg("B", number), opacity=0.0)
-        solid.show(at=anim.t + 0.05 * number)
-        element.hide(at=anim.t + 0.05 * number)
-        pages_b[number] = solid
-    anim.wait(1.4)
-    anim.caption("Had the disk filled up half way, B would have been given back instead: the table goes on\n"
-                 "with A as it was, and the next attempt begins again.")
-    anim.wait(5.0)
-    anim.caption("All groups are in B, so A is given back: emptied, which gives its room back,\n"
-                 "and kept open, as every scratch file is.")
-    for number, element in enumerate(pages_a):
-        element.hide(at=anim.t + 0.05 * number)
-    empty_a = anim.text(40, 214, "empty, open", "muted", 13, opacity=0.0)
-    empty_a.show(at=anim.t + 0.6)
+                 "into that place, and writes the page there out first if it changed.")
+    looked = page(2, contents[2], layer=3)
+    looked.show()
+    looked.move(place_x(2) + 4, 86, at=anim.t + 0.3, duration=0.9)
     anim.wait(3.6)
-    anim.caption("More groups come.")
-    hashes.update(MORE_HASHES)
-    table = new
-    for i, key in enumerate(["J"] + list(MORE_HASHES)):
-        number, slot, marked = table.place(key, hashes[key])
-        assert marked == []
-        dots[key] = dot("B", number, slot, key)
-        dots[key].show(at=anim.t + 0.2 * i)
-    anim.text(300, 426, "... R's name", "ink", 12, mono=True, opacity=0.0).show(at=anim.t + 1.0)
+    anim.caption("Split page 0. A split works on copies of the pages it changes, here page 0 and page 4:\n"
+                 "B hashes to page 4 now. Read pages come from the cache or the file.")
+    (first, last), moves, _, _, added, _ = table.split_once()
+    assert (first, last) == (0, 0) and moves == [("B", 0, 4, 1)] and added == 4
+    copy0 = page(0, contents[0], layer=3)
+    copy0.show()
+    copy0.move(36, 198, at=anim.t + 0.3, duration=0.8)
+    copy4 = page(4, contents[4], layer=3)
+    copy4.show(at=anim.t + 0.4)
+    copy4.move(116, 198, at=anim.t + 0.7, duration=0.8)
+    anim.wait(1.8)
+    copy0.hide()
+    new0 = page(0, [], at=(36, 198), layer=3)
+    new0.show()
+    copy4.hide()
+    new4 = page(4, ["I", "B"], at=(116, 198), layer=3)
+    new4.show()
     anim.wait(2.6)
-    assert table.count() == 18 and table.is_full()
-    anim.caption("Full again. The next doubling is handed A again, the file that was given back,\n"
-                 "and makes it four times as long as it was. The two files take turns.")
-    empty_a.hide()
-    pages_a2 = []
-    for number in range(16):
-        element = anim.add(page_svg("A", number, dashed=True), opacity=0.0)
-        element.show(at=anim.t + 0.05 * number)
-        pages_a2.append(element)
-    anim.wait(1.6)
-    newer, moves = table.doubled(hashes)
-    for key, old, target, slot in moves:
-        dots[key].move(*dot_xy("A", target, slot), duration=0.5)
-        anim.wait(0.22)
-    anim.wait(0.6)
-    for number, element in enumerate(pages_a2):
-        solid = anim.add(page_svg("A", number), opacity=0.0)
-        solid.show(at=anim.t + 0.03 * number)
-        element.hide(at=anim.t + 0.03 * number)
-    for number, element in enumerate(pages_b):
-        element.hide(at=anim.t + 0.6 + 0.05 * number)
-    anim.text(40, 350, "empty, open", "muted", 13, opacity=0.0).show(at=anim.t + 1.2)
-    anim.wait(2.4)
-    anim.caption("So the pages take two files at most, and the names one. If the sort was handed the\n"
-                 "empty file in between, the next doubling has to make a new one.")
+    anim.caption("No page is new, so nothing is written. The copies take the places of pages 0 and 4,\n"
+                 "as pages that changed, which can't fail.")
+    new0.move(place_x(0) + 4, 86, duration=0.8)
+    new4.move(place_x(1) + 4, 86, at=anim.t + 0.2, duration=0.8)
+    changed(new0, place_x(0) + 4, 86)
+    changed(new4, place_x(1) + 4, 86)
+    anim.wait(3.8)
+    anim.caption("Split page 1: G goes to page 5, which is new. A page the split adds is written to the\n"
+                 "file first, behind the pages it holds, into a block the table takes when the last is full.")
+    (first, last), moves, _, _, added, _ = table.split_once()
+    assert (first, last) == (1, 1) and moves == [("G", 1, 5, 0)] and added == 5
+    copy1 = page(1, contents[1], layer=3)
+    copy1.show()
+    copy1.move(36, 198, at=anim.t + 0.3, duration=0.8)
+    new5 = page(5, [], at=(116, 198), layer=3)
+    new5.show(at=anim.t + 0.6)
+    anim.wait(1.8)
+    copy1.hide()
+    new1 = page(1, [], at=(36, 198), layer=3)
+    new1.show()
+    new5.hide()
+    filled5 = page(5, ["G"], at=(116, 198), layer=3)
+    filled5.show()
+    anim.wait(1.2)
+    filled5.move(*file_xy(5), duration=0.9)
+    anim.wait(2.6)
+    anim.caption("Only then does page 1 take its place. That place holds page 4, which changed, so page 1\n"
+                 "waits beside the cache. Had the write of page 5 failed, nothing would have changed.")
+    new1.move(304, 86, duration=0.9)
+    changed(new1, 304, 86)
+    anim.wait(4.8)
+    anim.caption("J goes into page 1 where it waits. The next split writes the pages out that wait first,\n"
+                 "so no more than those of one change ever wait.")
+    assert table.place("J")[0] == 1
+    new1.hide(at=anim.t + 0.6)
+    with_j = page(1, ["J"], at=(304, 86), layer=3)
+    with_j.show(at=anim.t + 0.6)
+    changed_mark[new1].hide(at=anim.t + 0.6)
+    anim.wait(2.6)
+    with_j.move(*file_xy(1), duration=0.9)
+    on_disk[1].hide(at=anim.t + 0.6)
+    anim.wait(2.6)
+    anim.caption("So the pages stay in the one scratch file, which only grows, a page at a time: nothing\n"
+                 "is copied when the table grows, and a split that fails leaves the table as it was.")
     anim.wait(0.6)
     anim.mark_poster()
-    anim.wait(4.6)
+    anim.wait(5.0)
     return anim
 
 
