@@ -13,6 +13,9 @@ uapi16 can:
 - read a manifest and check every object against the rules of the
   specification,
 - write a manifest and check it the same way,
+- keep the fields a vendor adds to an object, named in the style of
+  `x<Vendor>Foobar`, and write them back with their values as they were
+  written, but for the whitespace between their tokens,
 - list where the data of a file can be taken from, a file next to the
   manifest, a URL or the manifest itself, and say for each what to read,
   what to check it against, and what to decode and cut out of it,
