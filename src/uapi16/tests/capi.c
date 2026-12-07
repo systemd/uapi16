@@ -4238,11 +4238,13 @@ static void check_child(const struct forked *p) {
         check_eq(retain_features(p->file, features_none()), -ECHILD);
         check_eq(retain_features(p->file, FEATURES(UAPI16_FEATURE_MODE)), -ECHILD);
         /* What can't fail answers as in the parent: the features a root
-         * records, and those an object has the fields of. */
+         * records, those an object has the fields of, and whether a file is
+         * read-only for DOS, which the parent's is not. */
         check_recorded(p->root, FEATURES(DEFAULT_FEATURES));
         check_recorded(p->reader_root, FEATURES(DEFAULT_FEATURES));
         check(states(p->file, UAPI16_FEATURE_MODE) && states(p->file, UAPI16_FEATURE_FS_LABEL));
         check(!states(p->file, UAPI16_FEATURE_GPT_LABEL) && !states(p->file, NO_FEATURE));
+        check(!uapi16_file_object_is_dos_read_only(p->file));
         check_eq(small, 77);
         check_eq(number, 77);
         check_eq(token, 77);
@@ -6469,6 +6471,7 @@ static void test_file_objects(void) {
         check_eq(uapi16_file_object_read_only(o, &read_only), -ENODATA);
         check_eq(uapi16_file_object_symlink_target(o, &value, &size), -ENODATA);
         check(!user && read_only == 77 && !value && size == 77);
+        check(!uapi16_file_object_is_dos_read_only(o));
         check_eq(uapi16_file_object_check_validity(o, 0, &e), 0);
         check_eq(uapi16_file_object_check_validity(o, UINT64_MAX, NULL), 0);
 
@@ -6841,6 +6844,27 @@ static void test_file_objects(void) {
         features = WITH(features, UAPI16_FEATURE_READ_ONLY);
         check_stated(o, features);
 
+        /* Whether the file gets the read-only attribute of DOS: what
+         * readOnly says, and where the object doesn't say, whether its mode
+         * lets nobody write, as the specification has it. The object has
+         * the mode 0 now. NULL is not read-only. */
+        check(!uapi16_file_object_is_dos_read_only(o));
+        check_eq(uapi16_file_object_set_read_only(o, UAPI16_READ_ONLY_UNSTATED), 0);
+        check(uapi16_file_object_is_dos_read_only(o));
+        check_eq(uapi16_file_object_set_mode(o, 0200), 0);
+        check(!uapi16_file_object_is_dos_read_only(o));
+        check_eq(uapi16_file_object_set_mode(o, 0555), 0);
+        check(uapi16_file_object_is_dos_read_only(o));
+        check_eq(uapi16_file_object_set_read_only(o, UAPI16_READ_ONLY_NO), 0);
+        check(!uapi16_file_object_is_dos_read_only(o));
+        check_eq(uapi16_file_object_set_mode(o, 0777), 0);
+        check_eq(uapi16_file_object_set_read_only(o, UAPI16_READ_ONLY_YES), 0);
+        check(uapi16_file_object_is_dos_read_only(o));
+        check(!uapi16_file_object_is_dos_read_only(NULL));
+        check_eq(uapi16_file_object_set_mode(o, 0), 0);
+        check_eq(uapi16_file_object_set_read_only(o, UAPI16_READ_ONLY_NO), 0);
+        check_stated(o, features);
+
         /* The Linux inode flags, with the bits of the kernel: the flags the
          * object says something about, and those of them that are set. A
          * flag that is not stated is taken away, and the bits of `set` that
@@ -7200,6 +7224,15 @@ static void test_file_objects(void) {
         check_eq(uapi16_file_object_fat_serial(o, NULL), -EINVAL);
         features = WITH(features, UAPI16_FEATURE_FAT_SERIAL);
         check_stated(o, features);
+        /* The serial number that the specification derives from a UUID:
+         * its first four bytes, the first of them the highest. It needs a
+         * UUID and a place, and stores nothing where it fails. */
+        check_eq(uapi16_fat_serial_from_uuid(&read_uuid, &small), 0);
+        check_eq(small, 0x01020304);
+        small = 77;
+        check_eq(uapi16_fat_serial_from_uuid(NULL, &small), -EINVAL);
+        check_eq(uapi16_fat_serial_from_uuid(&read_uuid, NULL), -EINVAL);
+        check_eq(small, 77);
 
         /* The object has a field of every feature of a tree now, and no
          * object has none. */

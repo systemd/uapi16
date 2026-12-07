@@ -112,6 +112,7 @@ global:
         uapi16_file_object_group_name;
         uapi16_file_object_user_xattr;
         uapi16_file_object_read_only;
+        uapi16_file_object_is_dos_read_only;
         uapi16_file_object_set_inode_flags;
         uapi16_file_object_inode_flags;
         uapi16_file_object_set_dos_attributes;
@@ -190,6 +191,7 @@ global:
         uapi16_file_object_validity;
         uapi16_file_object_set_user_xattrs;
         uapi16_file_object_set_fat_serial;
+        uapi16_fat_serial_from_uuid;
         uapi16_reader_open;
         uapi16_reader_new;
         uapi16_reader_feed;

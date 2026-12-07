@@ -176,7 +176,8 @@
  *   uapi16_manifest_report_feature_dropped() return false for a feature
  *   this library doesn't have, for UAPI16_FEATURE_NONE and for NULL.
  *   uapi16_file_object_has_feature() answers for the default features
- *   where the root lists none.
+ *   where the root lists none. uapi16_file_object_is_dos_read_only()
+ *   can't fail and returns a bool as well, false for NULL.
  *
  * - Every setter takes its field away, with NULL or with the NONE or
  *   UNSTATED value of its type, such as UAPI16_SIZE_NONE, or, where the
@@ -2961,6 +2962,20 @@ int uapi16_file_object_read_only(const uapi16_file_object *object,
                                  uapi16_read_only_t *ret_read_only);
 
 /**
+ * Whether the file gets the read-only attribute in a file system with DOS
+ * attributes, such as FAT: what readOnly says, or else whether the mode
+ * gives nobody write permission. An object with neither is not read-only.
+ * The specification lets the mode stand in for readOnly for the DOS
+ * attribute only, and only where the manifest does not record the feature
+ * read-only. Where it records it, an object without readOnly is not
+ * read-only, and a reader fills that in. The read-only flag of a GPT
+ * partition, UAPI16_GPT_FLAG_READ_ONLY, is readOnly alone. false for NULL.
+ * It can't fail, so it answers for an object of the parent in the child of
+ * a fork() as well.
+ */
+bool uapi16_file_object_is_dos_read_only(const uapi16_file_object *object);
+
+/**
  * Sets the Linux inode flags, as the bits FS_IOC_GETFLAGS gives: those in
  * `stated` of `flags` are the flags the object says something about, and
  * those in `set` the ones of them that are set. A manifest has
@@ -3206,6 +3221,17 @@ int uapi16_file_object_set_fat_serial(uapi16_file_object *object,
 UAPI16_NODISCARD
 int uapi16_file_object_fat_serial(const uapi16_file_object *object,
                                   uint32_t *ret_fat_serial);
+
+/**
+ * Stores in `ret_fat_serial` the volume serial number that the
+ * specification derives from the file system UUID at `uuid`: its first four
+ * bytes, the first of them the highest. A FAT or exFAT file system takes it
+ * from fsUUID where the root has no fatSerial. A `uuid` of NULL fails with
+ * -EINVAL.
+ */
+UAPI16_NODISCARD
+int uapi16_fat_serial_from_uuid(const uapi16_uuid_t *uuid,
+                                uint32_t *ret_fat_serial);
 
 /**
  * Sets gptLabel, the label of the partition, to `label`. NULL takes it

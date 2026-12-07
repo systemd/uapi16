@@ -1980,6 +1980,9 @@ fn another_process() {
     let mut reader = unsafe { reader_of(&manifest) };
     let read = reader.next(Kept::new().place()).unwrap();
     assert_eq!(read, uapi16_read_t::UAPI16_READ_END);
+    let mut read_only = object(c"r");
+    let yes = uapi16_read_only_t::UAPI16_READ_ONLY_YES as ReadOnlyNumber;
+    read_only.set_read_only(yes).unwrap();
 
     options.process = elsewhere;
     created.process = elsewhere;
@@ -1993,6 +1996,7 @@ fn another_process() {
     reader.process = elsewhere;
     reader.root.process = elsewhere;
     root.process = elsewhere;
+    read_only.process = elsewhere;
 
     child(options.set_features(Features::NONE).unwrap_err());
     child(
@@ -2098,6 +2102,10 @@ fn another_process() {
     // order. Whether the manifest records a feature can't fail, and is
     // answered as in its own process.
     child(reader.root.order().unwrap_err());
+    // So is whether a file is read-only for DOS.
+    // SAFETY: `read_only` is an object of the test, which nothing changes
+    // now.
+    assert!(unsafe { uapi16_file_object_is_dos_read_only(&read_only) });
     // An object of another process is none to give to an object of
     // this one either: a file object to the two writers, a root to a
     // writer of records that begins, and a signature object.
@@ -5024,6 +5032,48 @@ fn send_and_sync() {
     send::<uapi16_writer>();
     send::<uapi16_signature_object>();
     send::<uapi16_sha256_context>();
+}
+
+/// Whether a file object is read-only for DOS, through its pointer: what
+/// readOnly says, and else whether its mode lets nobody write, and not for
+/// NULL. The serial number of FAT that a UUID gives is its first four
+/// bytes, the first of them the highest. This test needs no file system,
+/// so it runs under Miri as well.
+#[test]
+fn dos_rules_through_pointers() {
+    let uuid = uapi16_uuid_t {
+        bytes: [0x12, 0x34, 0xab, 0xcd, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    };
+    let (yes, no) = (
+        uapi16_read_only_t::UAPI16_READ_ONLY_YES as ReadOnlyNumber,
+        uapi16_read_only_t::UAPI16_READ_ONLY_NO as ReadOnlyNumber,
+    );
+    let mut serial = 77;
+    // SAFETY: the pointers are locals, the string is a literal, and the
+    // object is made once, freed once, and not used after that.
+    unsafe {
+        let mut o = ptr::null_mut();
+        assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut o, ptr::null_mut()), 0);
+        assert!(!uapi16_file_object_is_dos_read_only(o));
+        assert_eq!(uapi16_file_object_set_mode(o, 0o444), 0);
+        assert!(uapi16_file_object_is_dos_read_only(o));
+        assert_eq!(uapi16_file_object_set_mode(o, 0o200), 0);
+        assert!(!uapi16_file_object_is_dos_read_only(o));
+        assert_eq!(uapi16_file_object_set_read_only(o, yes), 0);
+        assert!(uapi16_file_object_is_dos_read_only(o));
+        assert_eq!(uapi16_file_object_set_mode(o, 0o444), 0);
+        assert_eq!(uapi16_file_object_set_read_only(o, no), 0);
+        assert!(!uapi16_file_object_is_dos_read_only(o));
+        assert!(!uapi16_file_object_is_dos_read_only(ptr::null()));
+        assert!(uapi16_file_object_free(o).is_null());
+
+        assert_eq!(uapi16_fat_serial_from_uuid(&uuid, &mut serial), 0);
+        assert_eq!(serial, 0x1234_abcd);
+        serial = 77;
+        assert_eq!(uapi16_fat_serial_from_uuid(ptr::null(), &mut serial), -libc::EINVAL);
+        assert_eq!(uapi16_fat_serial_from_uuid(&uuid, ptr::null_mut()), -libc::EINVAL);
+        assert_eq!(serial, 77);
+    }
 }
 
 /// NULL takes the UUID of a file system away, as None does in Rust.

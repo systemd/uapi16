@@ -1222,7 +1222,16 @@ impl FatSerial {
     }
 
     /// The serial number the specification derives from a file system
-    /// UUID: its first four bytes.
+    /// UUID: its first four bytes. A FAT or exFAT file system takes it from
+    /// `fsUUID` where the root has no `fatSerial`.
+    ///
+    /// ```
+    /// use uapi16::{FatSerial, Uuid};
+    ///
+    /// let uuid: Uuid = "1234abcd-5678-4ef0-9abc-def012345678".parse()?;
+    /// assert_eq!(FatSerial::from_uuid(&uuid), FatSerial::new(0x1234_abcd));
+    /// # Ok::<(), uapi16::InvalidValue>(())
+    /// ```
     pub fn from_uuid(uuid: &Uuid) -> FatSerial {
         let [a, b, c, d, ..] = *uuid.as_bytes();
         FatSerial(u32::from_be_bytes([a, b, c, d]))
@@ -1349,23 +1358,6 @@ impl FileSystemIdentity {
     /// Whether it says nothing.
     pub fn is_empty(&self) -> bool {
         self.uuid.is_none() && self.label.is_none() && self.fat_serial.is_none()
-    }
-
-    /// The volume serial number a FAT or exFAT file system takes from the
-    /// identity, as the specification has it: `fatSerial`, or else the one
-    /// derived from `fsUUID`, see [`FatSerial::from_uuid`].
-    ///
-    /// ```
-    /// use uapi16::{FatSerial, FileSystemIdentity};
-    ///
-    /// let mut identity = FileSystemIdentity::default();
-    /// identity.set_uuid("1234abcd-5678-4ef0-9abc-def012345678".parse().ok());
-    /// assert_eq!(identity.volume_serial(), Some(FatSerial::new(0x1234_abcd)));
-    /// identity.set_fat_serial(Some(FatSerial::new(0x5678_9abc)));
-    /// assert_eq!(identity.volume_serial(), Some(FatSerial::new(0x5678_9abc)));
-    /// ```
-    pub fn volume_serial(&self) -> Option<FatSerial> {
-        self.fat_serial.or_else(|| self.uuid.as_ref().map(FatSerial::from_uuid))
     }
 }
 

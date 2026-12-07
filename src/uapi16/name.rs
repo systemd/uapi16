@@ -363,7 +363,7 @@ impl Name {
     /// or begins with `Uapi16Manifest.`. A file of such a name is not listed
     /// in a manifest, and neither is a file below a directory of such a
     /// name.
-    pub fn is_reserved(name: &str) -> bool {
+    pub(crate) fn is_reserved(name: &str) -> bool {
         name.strip_prefix(FILE_NAME)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(SUFFIX_SEPARATOR) || rest.starts_with(SEPARATOR))
     }

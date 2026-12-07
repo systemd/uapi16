@@ -1670,6 +1670,24 @@ pub(super) unsafe extern "C" fn uapi16_file_object_read_only(
     }
 }
 
+/// Whether the file gets the read-only attribute in a file system with DOS
+/// attributes, such as FAT: what readOnly says, or else whether the mode
+/// gives nobody write permission. An object with neither is not read-only.
+/// The specification lets the mode stand in for readOnly for the DOS
+/// attribute only, and only where the manifest does not record the feature
+/// read-only. Where it records it, an object without readOnly is not
+/// read-only, and a reader fills that in. The read-only flag of a GPT
+/// partition, UAPI16_GPT_FLAG_READ_ONLY, is readOnly alone. false for NULL.
+/// It can't fail, so it answers for an object of the parent in the child of
+/// a fork() as well.
+#[no_mangle]
+pub(super) unsafe extern "C" fn uapi16_file_object_is_dos_read_only(object: *const uapi16_file_object) -> bool {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call.
+    let object = unsafe { object.as_ref() };
+    object.is_some_and(|object| object.file.inode().is_dos_read_only())
+}
+
 /// Sets the Linux inode flags, as the bits FS_IOC_GETFLAGS gives: those in
 /// `stated` of `flags` are the flags the object says something about, and
 /// those in `set` the ones of them that are set. A manifest has
@@ -2119,6 +2137,33 @@ pub(super) unsafe extern "C" fn uapi16_file_object_fat_serial(
                 .ok_or_else(uapi16_error::absent)
         })
     }
+}
+
+/// Stores in `ret_fat_serial` the volume serial number that the
+/// specification derives from the file system UUID at `uuid`: its first four
+/// bytes, the first of them the highest. A FAT or exFAT file system takes it
+/// from fsUUID where the root has no fatSerial. A `uuid` of NULL fails with
+/// -EINVAL.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_fat_serial_from_uuid(
+    uuid: *const uapi16_uuid_t,
+    ret_fat_serial: *mut u32,
+) -> c_int {
+    // SAFETY: by the rules of the caller `uuid` is NULL or valid for the
+    // read of a UUID, which is its bytes.
+    let uuid = unsafe { uuid.cast::<[u8; UAPI16_UUID_SIZE]>().as_ref() };
+    // SAFETY: by the rules of the caller `ret_fat_serial` is NULL or valid
+    // for the write of what is stored there.
+    let ret_fat_serial = unsafe { Place::new(ret_fat_serial) };
+    let derived = match (uuid, ret_fat_serial.needed()) {
+        (Some(uuid), Ok(ret_fat_serial)) => {
+            ret_fat_serial.store(FatSerial::from_uuid(&Uuid::new(*uuid)).get());
+            Ok(())
+        }
+        _ => Err(uapi16_error::misuse()),
+    };
+    ErrorPlace::NONE.returned(derived)
 }
 
 /// Sets gptLabel, the label of the partition, to `label`. NULL takes it

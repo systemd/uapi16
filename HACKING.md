@@ -52,6 +52,7 @@ The same goes for capi::tests::through_pointers,
 capi::tests::features_through_pointers,
 capi::tests::the_root_of_a_reader, capi::tests::handed_over,
 capi::tests::sources_through_pointers,
+capi::tests::dos_rules_through_pointers,
 capi::tests::partitions_through_pointers, capi::tests::error_messages,
 capi::tests::readers_of_memory, capi::tests::signed_part_callbacks,
 capi::tests::writer_callbacks, capi::tests::writers_through_pointers,
@@ -125,13 +126,16 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   uapi16_contents_object_http_headers() store 0. A string of an error is
   another exception: its getter can't fail and returns it, or NULL where
   the error has none, as uapi16_error_path() and uapi16_error_message()
-  do. The features are the last one: they are asked for one at a time,
+  do. The features are another one: they are asked for one at a time,
   and uapi16_file_object_has_feature(),
   uapi16_file_object_has_stated_feature() and
   uapi16_manifest_report_feature_dropped() can't fail and return a bool,
   false for a feature this library doesn't have, for UAPI16_FEATURE_NONE
   and for NULL. has_feature() answers for the default features where the
-  root lists none.
+  root lists none. uapi16_file_object_is_dos_read_only() is the last
+  one: it says what readOnly and the mode make of the read-only attribute
+  of DOS, as the specification has it, and it can't fail and returns a
+  bool as well, false for NULL.
 - Strings and bytes that come out belong to the object. They live until
   their field is set again or the object is freed.
 - Bytes come as a pointer and a size. Bytes that are there and empty are
