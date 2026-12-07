@@ -170,11 +170,17 @@ A file with a certificate that isn't one of these is refused as a whole.
 A pkcs7 signature has to be detached SignedData of CMS over id-data, in
 DER, with a contentType attribute of id-data where it has signed
 attributes, with at most 8 signers, and over SHA-256, SHA-384 or SHA-512.
+A signature of an ML-DSA or an SLH-DSA key needs signed attributes.
 A signature whose key field names none of the certificates is passed
 over.
 Of the others, the first 16 are tried.
 pkcs7 signatures need libcrypto.so.3 of OpenSSL 3, and those of Ed25519,
 ML-DSA and SLH-DSA keys OpenSSL 3.5 or later.
+Before 3.5, a certificate of an ML-DSA or an SLH-DSA key in any
+.B \-\-verify
+file makes
+.B check
+fail, whatever key signed the manifest.
 .PP
 .B check
 prints nothing for a valid manifest.
@@ -265,6 +271,9 @@ So is an SLH-DSA key of SHAKE, as RFC 9814 has a digest of SHAKE for it,
 which
 .B check
 doesn't take.
+.B check
+verifies the signatures of such keys that are made elsewhere, over
+SHA-256, SHA-384 or SHA-512.
 An encrypted key asks for its passphrase on the terminal, and fails
 without one.
 .TP
