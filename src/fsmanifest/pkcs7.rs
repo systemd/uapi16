@@ -10,7 +10,9 @@ use uapi16::SignatureObject;
 
 use crate::failure::Failure;
 use crate::keys;
-use crate::libcrypto::{Certificate, Cms, CmsSigner, Digest, Digests, KeyType, Libcrypto, PrivateKey, OPENSSL_3_2};
+use crate::libcrypto::{
+    Certificate, Cms, CmsSigner, Digest, Digests, KeyType, Libcrypto, PrivateKey, OPENSSL_3_2, OPENSSL_3_5,
+};
 
 /// The mechanism of pkcs7 signatures.
 pub(crate) const MECHANISM: &str = "pkcs7";
@@ -59,9 +61,21 @@ impl Pkcs7Signer {
         // algorithm is deterministic. EdDSA signs the whole of what it
         // signs at once, and can't take it in pieces. So RFC 8419 has
         // signed attributes for it, which carry the digest, SHA-512. Ed448
-        // would want SHAKE256, which systemd doesn't take.
+        // would want SHAKE256, which systemd doesn't take. ML-DSA and
+        // SLH-DSA sign the whole of it as well, and RFC 9882 and RFC 9814
+        // have signed attributes for them: SHA-512 for every parameter set
+        // of ML-DSA, and for SLH-DSA the digest of its set, SHA-256 for the
+        // sets of SHA-2 of 128 bits and SHA-512 for the others. Its sets of
+        // SHAKE would want SHAKE128 and SHAKE256, which systemd doesn't take
+        // either.
         let (digest, attributes) = match key.key_type() {
             KeyType::Ed448 => return Err(Failure::key(private_key, "an Ed448 key, which pkcs7 can't sign with")),
+            KeyType::SlhDsaShake => {
+                return Err(Failure::key(
+                    private_key,
+                    "an SLH-DSA-SHAKE key, which pkcs7 can't sign with",
+                ))
+            }
             // OpenSSL before 3.2 refuses EdDSA with the digest that CMS
             // needs, once all of the content went through.
             KeyType::Ed25519 if lib.version_number() < OPENSSL_3_2 => {
@@ -71,6 +85,24 @@ impl Pkcs7Signer {
                 ))
             }
             KeyType::Ed25519 => (Some(Digest::Sha512), true),
+            // OpenSSL has ML-DSA and SLH-DSA from 3.5 on, and its CMS signs
+            // with keys that take no digest from then on. A provider can
+            // bring the keys to an earlier one, whose CMS can't.
+            KeyType::MlDsa if lib.version_number() < OPENSSL_3_5 => {
+                return Err(Failure::key(
+                    private_key,
+                    "an ML-DSA key, which needs OpenSSL 3.5 or later",
+                ))
+            }
+            KeyType::SlhDsaSha2(_) if lib.version_number() < OPENSSL_3_5 => {
+                return Err(Failure::key(
+                    private_key,
+                    "an SLH-DSA key, which needs OpenSSL 3.5 or later",
+                ))
+            }
+            KeyType::MlDsa => (Some(Digest::Sha512), true),
+            KeyType::SlhDsaSha2(128) => (Some(Digest::Sha256), true),
+            KeyType::SlhDsaSha2(_) => (Some(Digest::Sha512), true),
             KeyType::Rsa | KeyType::Ec => (None, false),
             // libcrypto signs with the others, such as RSA-PSS, whose
             // SignerInfo says rsaEncryption, and SM2, which signs SM3, and
@@ -81,7 +113,10 @@ impl Pkcs7Signer {
                     .map_or_else(|| "another type".to_string(), |name| format!("the type {}", name));
                 return Err(Failure::key(
                     private_key,
-                    format!("a key of {}, and pkcs7 signs with RSA, EC and Ed25519 keys", which),
+                    format!(
+                        "a key of {}, and pkcs7 signs with RSA, EC, Ed25519, ML-DSA and SLH-DSA keys",
+                        which
+                    ),
                 ));
             }
         };

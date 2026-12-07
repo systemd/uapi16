@@ -113,6 +113,7 @@ functions! {
     EVP_sha512() -> *const sys::EvpMd;
     EVP_PKEY_get_base_id(*const sys::EvpPkey) -> c_int;
     EVP_PKEY_get0_type_name(*const sys::EvpPkey) -> *const c_char;
+    EVP_PKEY_is_a(*const sys::EvpPkey, *const c_char) -> c_int;
     EVP_PKEY_get_security_bits(*const sys::EvpPkey) -> c_int;
     EVP_PKEY_free(*mut sys::EvpPkey);
     PEM_read_bio_PrivateKey(*mut sys::Bio, *mut *mut sys::EvpPkey, sys::PasswordCallback, *mut c_void) -> *mut sys::EvpPkey;
@@ -174,6 +175,11 @@ const PEM_R_NO_START_LINE: c_ulong = 108;
 /// The first version of OpenSSL that signs with Ed25519 keys in CMS, as
 /// OpenSSL_version_num() counts them: 3.2.0.
 pub(crate) const OPENSSL_3_2: c_ulong = 0x3020_0000;
+
+/// The first version of OpenSSL that signs with ML-DSA and SLH-DSA keys in
+/// CMS: 3.5.0, which brought both, and whose CMS signs the signed
+/// attributes themselves with a key that takes no digest.
+pub(crate) const OPENSSL_3_5: c_ulong = 0x3050_0000;
 
 /// The symbol `name`, a name with a NUL at its end, of `library`.
 fn symbol(library: NonNull<c_void>, name: &'static str) -> Result<NonNull<c_void>, String> {
@@ -430,7 +436,9 @@ impl Certificate {
     /// an extension that is invalid, or critical and not understood, as
     /// RFC 5280 4.2 has it, one with an extended key usage that is not
     /// code signing, one with a key usage that doesn't allow digital
-    /// signatures, and one with a key of less than 112 bits of security.
+    /// signatures, one with a key that libcrypto can't read, such as one of
+    /// ML-DSA before OpenSSL 3.5, and one with a key of less than 112 bits
+    /// of security.
     pub(crate) fn problem(&self) -> Option<&'static str> {
         // SAFETY: The certificate is one of libcrypto, which computes and
         // keeps its extensions here, under a lock of its own.
@@ -440,7 +448,8 @@ impl Certificate {
         // SAFETY: As above.
         let usage = unsafe { (self.lib.0.X509_get_key_usage)(self.ptr.as_ptr()) };
         // SAFETY: X509_get0_pubkey() returns the key of the certificate,
-        // which the certificate keeps, or NULL.
+        // which the certificate keeps, or NULL where libcrypto can't read
+        // it.
         let key = unsafe { (self.lib.0.X509_get0_pubkey)(self.ptr.as_ptr()) };
         // SAFETY: key is a key of libcrypto where it is not NULL.
         let bits = (!key.is_null()).then(|| unsafe { (self.lib.0.EVP_PKEY_get_security_bits)(key) });
@@ -452,7 +461,9 @@ impl Certificate {
             Some("is not for code signing")
         } else if flags & EXFLAG_KUSAGE != 0 && usage & KU_DIGITAL_SIGNATURE == 0 {
             Some("doesn't allow digital signatures")
-        } else if bits.is_none_or(|bits| bits < 112) {
+        } else if bits.is_none() {
+            Some("has a key that libcrypto can't read")
+        } else if bits.is_some_and(|bits| bits < 112) {
             Some("has a key of less than 112 bits of security")
         } else {
             None
@@ -498,9 +509,37 @@ pub(crate) enum KeyType {
     Ec,
     Ed25519,
     Ed448,
+    /// An ML-DSA key of FIPS 204, of any of its parameter sets.
+    MlDsa,
+    /// An SLH-DSA key of FIPS 205 of a parameter set that hashes with SHA-2,
+    /// with the bits of security of the set: 128, 192 or 256.
+    SlhDsaSha2(u16),
+    /// An SLH-DSA key of a parameter set that hashes with SHAKE.
+    SlhDsaShake,
     /// Any other, such as one of RSA-PSS, SM2 or DSA.
     Other,
 }
+
+/// The parameter sets of ML-DSA and SLH-DSA by the names libcrypto has for
+/// them, with the type of their keys. libcrypto knows these keys by their
+/// names alone, and EVP_PKEY_get_base_id() has no number for them.
+const PARAMETER_SETS: [(&CStr, KeyType); 15] = [
+    (c"ML-DSA-44", KeyType::MlDsa),
+    (c"ML-DSA-65", KeyType::MlDsa),
+    (c"ML-DSA-87", KeyType::MlDsa),
+    (c"SLH-DSA-SHA2-128s", KeyType::SlhDsaSha2(128)),
+    (c"SLH-DSA-SHA2-128f", KeyType::SlhDsaSha2(128)),
+    (c"SLH-DSA-SHA2-192s", KeyType::SlhDsaSha2(192)),
+    (c"SLH-DSA-SHA2-192f", KeyType::SlhDsaSha2(192)),
+    (c"SLH-DSA-SHA2-256s", KeyType::SlhDsaSha2(256)),
+    (c"SLH-DSA-SHA2-256f", KeyType::SlhDsaSha2(256)),
+    (c"SLH-DSA-SHAKE-128s", KeyType::SlhDsaShake),
+    (c"SLH-DSA-SHAKE-128f", KeyType::SlhDsaShake),
+    (c"SLH-DSA-SHAKE-192s", KeyType::SlhDsaShake),
+    (c"SLH-DSA-SHAKE-192f", KeyType::SlhDsaShake),
+    (c"SLH-DSA-SHAKE-256s", KeyType::SlhDsaShake),
+    (c"SLH-DSA-SHAKE-256f", KeyType::SlhDsaShake),
+];
 
 /// Bytes that are overwritten with zeroes when they go away, such as a
 /// passphrase. Their buffer has room for as many as they are made for, and
@@ -640,8 +679,19 @@ impl PrivateKey {
             NID_X9_62_ID_EC_PUBLIC_KEY => KeyType::Ec,
             NID_ED25519 => KeyType::Ed25519,
             NID_ED448 => KeyType::Ed448,
-            _ => KeyType::Other,
+            _ => PARAMETER_SETS
+                .iter()
+                .find(|(name, _)| self.is_a(name))
+                .map_or(KeyType::Other, |&(_, key_type)| key_type),
         }
+    }
+
+    /// Whether the key is of the type `name`, by any name libcrypto has
+    /// for the type.
+    fn is_a(&self, name: &CStr) -> bool {
+        // SAFETY: The key is one of libcrypto, and name a string with a NUL
+        // at its end, which EVP_PKEY_is_a() only reads.
+        unsafe { (self.lib.0.EVP_PKEY_is_a)(self.ptr.as_ptr(), name.as_ptr()) == 1 }
     }
 
     /// The name libcrypto has for the type of the key, such as RSA-PSS, if

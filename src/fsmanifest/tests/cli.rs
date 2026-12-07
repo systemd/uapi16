@@ -1061,6 +1061,84 @@ fn generate_signs_with_pkcs7() {
     }
 }
 
+/// Whether `run` failed for a libcrypto before OpenSSL 3.5, which can't
+/// read keys of ML-DSA and SLH-DSA, or can't sign with them where a
+/// provider brings them.
+fn before_openssl_3_5(run: &Run) -> bool {
+    run.status == TROUBLE
+        && (run.stderr.contains("a key that libcrypto can't read") || run.stderr.contains("needs OpenSSL 3.5 or later"))
+}
+
+/// The OIDs of SHA-256 and of SHA-512 in DER, and the one of the
+/// messageDigest attribute, which signed attributes have.
+const SHA256_OID: &[u8] = &[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
+const SHA512_OID: &[u8] = &[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
+const MESSAGE_DIGEST_OID: &[u8] = &[0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x04];
+
+/// Whether `bytes` have `part` anywhere in them.
+fn has(bytes: &[u8], part: &[u8]) -> bool {
+    bytes.windows(part.len()).any(|window| window == part)
+}
+
+#[test]
+fn generate_signs_with_ml_dsa_and_slh_dsa() {
+    if !has_libcrypto("generate_signs_with_ml_dsa_and_slh_dsa") {
+        return;
+    }
+    let tmp = TempDir::new("pqc");
+    let tree = tmp.tree();
+    // The digest of RFC 9882 for ML-DSA, and the one of RFC 9814 for the
+    // set of SLH-DSA, with signed attributes. Neither certificate has the
+    // OID of a digest, so the one the signature has is the one it signed.
+    for (name, digest, other_digest) in [
+        ("ml-dsa-65", SHA512_OID, SHA256_OID),
+        ("slh-dsa-sha2-128f", SHA256_OID, SHA512_OID),
+    ] {
+        let (private_key, certificate) = (key(&format!("{}.key", name)), key(&format!("{}.crt", name)));
+        let out = tmp.path(name);
+        let run = Run::of(&[
+            "generate",
+            "--private-key",
+            &private_key,
+            "--certificate",
+            &certificate,
+            &tree,
+            &out,
+        ]);
+        if before_openssl_3_5(&run) {
+            eprintln!("skipping {}: {}", name, run.stderr);
+            continue;
+        }
+        run.silent();
+        let (_, objects) = signatures(&fs::read(&out).unwrap());
+        let der = objects[0].data().unwrap();
+        assert!(has(der, MESSAGE_DIGEST_OID), "{}", name);
+        assert!(has(der, digest) && !has(der, other_digest), "{}", name);
+        Run::of(&["check", "--verify", &certificate, &out]).silent();
+        let other = key("ec.crt");
+        let said = Run::of(&["check", "--verify", &other, &out]).failure();
+        assert_eq!(
+            said,
+            format!("{}: no pkcs7 signature verifies against the keys of {}", out, other)
+        );
+    }
+    // What openssl cms signed, with the attributes it adds of its own.
+    let pem = fs::read_to_string(key("ml-dsa-65.cms")).unwrap();
+    let data: String = pem.lines().filter(|line| !line.starts_with("-----")).collect();
+    let signature = format!(
+        r#"{{"mediaType":"application/vnd.uapi.16.signature","mechanism":"pkcs7","data":"{}"}}"#,
+        data
+    );
+    let path = tmp.path("openssl");
+    fs::write(&path, sequence(&[ROOT, &signature, TRAILER])).unwrap();
+    let run = Run::of(&["check", "--verify", &key("ml-dsa-65.crt"), &path]);
+    if before_openssl_3_5(&run) {
+        eprintln!("skipping what openssl cms signed: {}", run.stderr);
+    } else {
+        run.silent();
+    }
+}
+
 #[test]
 fn check_verifies_against_the_keys_it_is_given() {
     if !has_libcrypto("check_verifies_against_the_keys_it_is_given") {
@@ -1171,10 +1249,31 @@ fn generate_refuses_keys_it_cannot_sign_with() {
     assert_eq!(
         said,
         format!(
-            "{}: a key of the type RSA-PSS, and pkcs7 signs with RSA, EC and Ed25519 keys",
+            "{}: a key of the type RSA-PSS, and pkcs7 signs with RSA, EC, Ed25519, ML-DSA and SLH-DSA keys",
             pss
         )
     );
+    // An SLH-DSA key of SHAKE, as RFC 9814 has a digest of SHAKE for it,
+    // which check doesn't take.
+    let shake = key("slh-dsa-shake-128s.key");
+    let run = Run::of(&[
+        "generate",
+        "--private-key",
+        &shake,
+        "--certificate",
+        &key("slh-dsa-shake-128s.crt"),
+        &tree,
+        &out,
+    ]);
+    if before_openssl_3_5(&run) {
+        eprintln!("skipping SLH-DSA of SHAKE: {}", run.stderr);
+    } else {
+        let said = run.failure();
+        assert_eq!(
+            said,
+            format!("{}: an SLH-DSA-SHAKE key, which pkcs7 can't sign with", shake)
+        );
+    }
     // An encrypted key without a terminal, whose passphrase is on standard
     // input, which is never read for it.
     let encrypted = key("ec-encrypted.key");
