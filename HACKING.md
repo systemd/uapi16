@@ -66,6 +66,7 @@ capi::tests::validity_through_pointers,
 capi::tests::lent_contents_objects,
 capi::tests::threads_read_lent_contents_objects,
 capi::tests::lists_after_adds,
+capi::tests::lists_after_set,
 capi::tests::extensions_through_pointers,
 capi::tests::extension_errors_through_pointers and
 capi::tests::checks_what_a_caller_passes.

@@ -25,7 +25,7 @@ pub(super) struct Texts {
     /// The names of the extended attributes, in their order. An add puts
     /// the name of a new one where it goes among them, and the others stay
     /// where they are.
-    xattr_names: OnceBox<Vec<CString>>,
+    xattr_names: OnceBox<Runs<CString>>,
     extensions: ExtensionTexts,
     /// The strings of the sources, each at its number, made for all of
     /// them when a caller first asks for one. They go when the contents
@@ -79,7 +79,7 @@ impl SourceTexts {
 /// field it gives a value anew, and leaves the other strings where they
 /// are. They go when the fields are set.
 #[derive(Debug, Default)]
-pub(super) struct ExtensionTexts(OnceBox<Vec<(CString, OnceBox<CString>)>>);
+pub(super) struct ExtensionTexts(OnceBox<Runs<(CString, OnceBox<CString>)>>);
 
 impl ExtensionTexts {
     /// Forgets the strings, as the fields they are of are gone.
@@ -95,18 +95,23 @@ impl ExtensionTexts {
         let Some(texts) = self.0.get_mut() else {
             return;
         };
-        match texts.binary_search_by(|(listed, _)| listed.to_bytes().cmp(name.as_str().as_bytes())) {
-            Ok(at) => texts[at].1.reset(),
+        match texts.search(ExtensionTexts::order(name.as_str())) {
+            Ok(at) => texts.at_mut(at).1.reset(),
             Err(at) => texts.insert(at, (CString::new(name.as_str()).unwrap_or_default(), OnceBox::new())),
         }
     }
 
+    /// How the strings of a field are ordered against the name `name`.
+    fn order(name: &str) -> impl Fn(&(CString, OnceBox<CString>)) -> Ordering + '_ {
+        |(listed, _)| listed.to_bytes().cmp(name.as_bytes())
+    }
+
     /// The names of `fields`, the fields of the object, each with the place
     /// of its value.
-    fn names(&self, fields: &Extensions) -> &[(CString, OnceBox<CString>)] {
+    fn names(&self, fields: &Extensions) -> &Runs<(CString, OnceBox<CString>)> {
         let listed = || {
             let name = |name: &ExtensionName| CString::new(name.as_str()).unwrap_or_default();
-            fields.iter().map(|(field, _)| (name(field), OnceBox::new())).collect()
+            Runs::new(fields.iter().map(|(field, _)| (name(field), OnceBox::new())))
         };
         self.0.get_or_init(listed)
     }
@@ -139,8 +144,8 @@ impl ExtensionTexts {
             return Err(uapi16_error::absent());
         }
         let names = self.names(fields);
-        let at = names.binary_search_by(|(listed, _)| listed.to_bytes().cmp(name.as_bytes()));
-        let (listed, value) = &names[at.map_err(|_| uapi16_error::absent())?];
+        let at = names.search(ExtensionTexts::order(name));
+        let (listed, value) = names.at(at.map_err(|_| uapi16_error::absent())?);
         Ok(ExtensionTexts::value(fields, listed, value).as_ptr())
     }
 }
@@ -566,7 +571,7 @@ impl uapi16_file_object {
         // of a new attribute goes where it is in their order. A name has
         // no NUL, so the strings are in the order of the names.
         if let Some(names) = self.texts.xattr_names.get_mut() {
-            if let Err(at) = names.binary_search(&text) {
+            if let Err(at) = names.search(|listed| listed.cmp(&text)) {
                 names.insert(at, text);
             }
         }
@@ -592,9 +597,9 @@ impl uapi16_file_object {
             return Err(uapi16_error::misuse());
         }
         self.process.check()?;
-        let listed = || match inode.user_xattrs() {
-            Some(xattrs) => xattrs.map(|(name, _)| CString::new(name).unwrap_or_default()).collect(),
-            None => Vec::new(),
+        let listed = || {
+            let xattrs = inode.user_xattrs().into_iter().flatten();
+            Runs::new(xattrs.map(|(name, _)| CString::new(name).unwrap_or_default()))
         };
         let name = self.texts.xattr_names.get_or_init(listed).get(index);
         let name = name.ok_or_else(uapi16_error::misuse)?;

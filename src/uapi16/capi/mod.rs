@@ -129,6 +129,7 @@ mod lend;
 mod once_box;
 mod pointers;
 mod process;
+mod runs;
 
 // cbindgen writes the functions and the constants of uapi16.h in the
 // order it reads them: those of this file first, then those of each
@@ -172,5 +173,6 @@ use self::once_box::*;
 use self::pointers::*;
 use self::process::*;
 use self::reader::*;
+use self::runs::*;
 use self::signature_object::*;
 use self::types::*;
