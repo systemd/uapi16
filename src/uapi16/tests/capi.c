@@ -4015,6 +4015,8 @@ static void check_child(const struct forked *p) {
         check_misuse(uapi16_writer_write_signature(p->records, NULL, &e), &e, EINVAL);
         check_misuse(uapi16_writer_finish(NULL, &e), &e, EINVAL);
         check_eq(uapi16_signature_object_set_key(NULL, "k", 1), -EINVAL);
+        check_eq(uapi16_signature_object_set_mechanism(p->signature, NULL), -EINVAL);
+        check_eq(uapi16_signature_object_set_mechanism(p->signature, "\xff"), -EINVAL);
         check_eq(uapi16_file_object_set_type(p->file, 0), -EINVAL);
         check_eq(uapi16_file_object_set_read_only(p->file, 3), -EINVAL);
         check_eq(uapi16_file_object_set_sha256(NULL, &hash), -EINVAL);
@@ -4128,6 +4130,7 @@ static void check_child(const struct forked *p) {
         /* A signature object is not changed here. */
         check_eq(uapi16_signature_object_set_key(p->signature, "other", 5), -ECHILD);
         check_eq(uapi16_signature_object_set_key(p->signature, NULL, 0), -ECHILD);
+        check_eq(uapi16_signature_object_set_mechanism(p->signature, "pkcs7"), -ECHILD);
         check_eq(uapi16_signature_object_set_data(p->signature, "data", 4), -ECHILD);
         check_eq(uapi16_signature_object_set_data(p->signature, NULL, 0), -ECHILD);
 
@@ -12135,6 +12138,26 @@ static void test_signatures(void) {
         check_eq(uapi16_signature_object_new(NULL, &none), -EINVAL);
         check_eq(uapi16_signature_object_new("openpgp", NULL), -EINVAL);
         check(!none);
+
+        /* The mechanism goes back to its setter, which keeps a copy, also
+         * of the string the object handed out, which it frees. NULL is no
+         * mechanism, which every signature object has, and neither is a
+         * string that is not UTF-8. A call that fails changes nothing. */
+        mechanism[0] = 'p';
+        check_eq(uapi16_signature_object_set_mechanism(s, mechanism), 0);
+        mechanism[0] = 'o';
+        name = mechanism_of(s);
+        check_str(name, "ppenpgp");
+        check_eq(uapi16_signature_object_set_mechanism(s, name), 0);
+        name = mechanism_of(s);
+        check_str(name, "ppenpgp");
+        check_eq(uapi16_signature_object_set_mechanism(s, NULL), -EINVAL);
+        check_eq(uapi16_signature_object_set_mechanism(s, "\xff"), -EINVAL);
+        check_eq(uapi16_signature_object_set_mechanism(NULL, "pkcs7"), -EINVAL);
+        check_str(name, "ppenpgp");
+        check_eq(uapi16_signature_object_set_mechanism(s, mechanism), 0);
+        name = mechanism_of(s);
+        check_str(name, "openpgp");
 
         /* The key and the data are bytes, of which it keeps a copy. */
         check_eq(uapi16_signature_object_set_key(s, key, strlen(key)), 0);

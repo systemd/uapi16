@@ -193,10 +193,11 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   getter stores a value for an object without the field, with that
   value. Bytes and lists that are NULL are none, whatever their size.
   What every object has is the exception: the name and the type of a
-  file object, and the features of options and of the root. NULL fails
-  with -EINVAL for a name, a type has no NONE, and options and a root
-  that are given NULL or a count of 0 as features record none. On the
-  root the default features take the list away.
+  file object, the mechanism of a signature object, and the features of
+  options and of the root. NULL fails with -EINVAL for a name and a
+  mechanism, a type has no NONE, and options and a root that are given
+  NULL or a count of 0 as features record none. On the root the default
+  features take the list away.
 - A NONE value is never the value of a field: a reader refuses a
   manifest that has it, and a writer an object that has it, with
   fieldRange, as for the user ID 4294967295. So whatever a getter stores

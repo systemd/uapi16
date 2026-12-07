@@ -5942,9 +5942,9 @@ unsafe fn first_source(object: *const uapi16_file_object) -> uapi16_source_t {
 /// them before it frees them: the name, the owners, the label, an
 /// extended attribute and the target of a file object, the strings of
 /// its sources, the file, the URL, the encoding, a header field and the
-/// literal of a contents object, and the key and the signature of a
-/// signature object. Miri holds the calls to that, as no reference to
-/// what they are given may last into the change.
+/// literal of a contents object, and the mechanism, the key and the
+/// signature of a signature object. Miri holds the calls to that, as no
+/// reference to what they are given may last into the change.
 #[test]
 fn own_strings() {
     let (mut data, mut size): (*const c_void, usize) = (ptr::null(), 0);
@@ -6158,6 +6158,12 @@ fn own_strings() {
 
         let mut s: *mut uapi16_signature_object = ptr::null_mut();
         assert_eq!(uapi16_signature_object_new(c"openpgp".as_ptr(), &mut s), 0);
+        let mechanism = got(uapi16_signature_object_mechanism, s).unwrap();
+        assert_eq!(uapi16_signature_object_set_mechanism(s, mechanism.add(1)), 0);
+        assert_eq!(
+            CStr::from_ptr(got(uapi16_signature_object_mechanism, s).unwrap()),
+            c"penpgp"
+        );
         assert_eq!(uapi16_signature_object_set_key(s, c"key".as_ptr().cast(), 3), 0);
         assert_eq!(uapi16_signature_object_key(s, &mut data, &mut size), 0);
         assert_eq!(

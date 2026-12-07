@@ -121,10 +121,10 @@
  *   that of its first version. A string, bytes, a list or a value that is
  *   NULL is valid for a setter, which takes its field away with it, and
  *   where a call says what NULL does, as for a list of features, which is
- *   none then. The name of a file object, which every object has, is the
- *   exception. A place that is NULL is valid for a report, which the
- *   caller does not want then. If memory runs out or the library panics,
- *   the process aborts.
+ *   none then. The name of a file object and the mechanism of a signature
+ *   object, which every such object has, are the exception. A place that
+ *   is NULL is valid for a report, which the caller does not want then. If
+ *   memory runs out or the library panics, the process aborts.
  *
  * - A value that this library doesn't know and a later one may, which a
  *   later version of this header names, fails with -EOPNOTSUPP: a feature,
@@ -188,9 +188,10 @@
  *   UNSTATED value of its type, such as UAPI16_SIZE_NONE, or, where the
  *   getter stores a value for an object without the field, see above,
  *   with that value. What every object has is the exception: the name
- *   and the type of a file object, and the features of options and of the
- *   root. NULL or a count of 0 records no features there, and on the root
- *   the default features take the list away.
+ *   and the type of a file object, the mechanism of a signature object,
+ *   and the features of options and of the root. NULL or a count of 0
+ *   records no features there, and on the root the default features take
+ *   the list away.
  *
  * - A NONE value is never the value of a field, so whatever a getter
  *   stores goes back to its setter as it is: a reader refuses a manifest
@@ -2669,6 +2670,15 @@ uapi16_writer *uapi16_writer_free(uapi16_writer *writer);
 UAPI16_NODISCARD
 int uapi16_signature_object_new(const char *mechanism,
                                 uapi16_signature_object **ret_signature);
+
+/**
+ * Sets how the signature was made, its mechanism, to `mechanism`, such as
+ * "openpgp" or "pkcs7". Every signature object has one, so NULL fails with
+ * -EINVAL, as for the name of a file object.
+ */
+UAPI16_NODISCARD
+int uapi16_signature_object_set_mechanism(uapi16_signature_object *signature,
+                                          const char *mechanism);
 
 /**
  * Stores how the signature was made in `ret_mechanism`: its mechanism. The

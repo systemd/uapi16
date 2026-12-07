@@ -37,6 +37,16 @@ impl uapi16_signature_object {
         Ok(uapi16_signature_object::of(SignatureObject::new(mechanism)))
     }
 
+    /// What uapi16_signature_object_set_mechanism() does. The mechanism is
+    /// copied before anything changes, as it can be the one the object
+    /// handed out.
+    fn set_mechanism(&mut self, mechanism: Text<'_>) -> Result<(), uapi16_error> {
+        let mechanism = text_in(mechanism)?;
+        self.signature_mut()?.set_mechanism(mechanism);
+        self.mechanism.reset();
+        Ok(())
+    }
+
     /// What uapi16_signature_object_mechanism() stores.
     fn mechanism(&self) -> Result<*const c_char, uapi16_error> {
         Texts::stored(&self.mechanism, Some(self.signature()?.mechanism()))
@@ -76,6 +86,23 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_new(
     // SAFETY: by the rules of the caller `ret_signature` is NULL or valid for
     // the write of a pointer.
     unsafe { uapi16_signature_object::returned(made, ret_signature, ErrorPlace::NONE) }
+}
+
+/// Sets how the signature was made, its mechanism, to `mechanism`, such as
+/// "openpgp" or "pkcs7". Every signature object has one, so NULL fails with
+/// -EINVAL, as for the name of a file object.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_signature_object_set_mechanism(
+    signature: *mut uapi16_signature_object,
+    mechanism: *const c_char,
+) -> c_int {
+    // SAFETY: by the rules of the caller `mechanism` is NULL or a string
+    // that does not change during the call.
+    let mechanism = unsafe { Text::new(mechanism) };
+    // SAFETY: by the rules of the caller `signature` is NULL or an object
+    // that nothing else uses during the call.
+    unsafe { uapi16_signature_object::change(signature, |signature| signature.set_mechanism(mechanism)) }
 }
 
 /// Stores how the signature was made in `ret_mechanism`: its mechanism. The
