@@ -21,7 +21,16 @@ OpenSSL 3 made them:
         -addext extendedKeyUsage=codeSigning
     openssl pkey -in ec.key -aes256 -passout pass:fsmanifest \
         -out ec-encrypted.key
+    iv=$(openssl rand -hex 16 | tr a-f A-F)
+    { echo "-----BEGIN CERTIFICATE-----"; echo "Proc-Type: 4,ENCRYPTED"
+      echo "DEK-Info: AES-128-CBC,$iv"; echo
+      openssl x509 -in ec.crt -outform DER |
+          openssl enc -aes-128-cbc -md md5 -pass pass:fsmanifest \
+              -S ${iv:0:16} -iv $iv -a
+      echo "-----END CERTIFICATE-----"; } > ec-encrypted.crt
 
 tls.crt is for TLS servers only, and so for no signature of a manifest.
 rsa-pss.key is an RSA-PSS key, which pkcs7 doesn't sign with.
 ec-encrypted.key is ec.key, encrypted with the passphrase fsmanifest.
+ec-encrypted.crt is ec.crt, encrypted with the passphrase fsmanifest the
+way OpenSSL encrypts a key in PEM, which no certificate needs.

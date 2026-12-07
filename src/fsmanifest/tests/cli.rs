@@ -1198,6 +1198,25 @@ fn generate_refuses_keys_it_cannot_sign_with() {
         }
         None => eprintln!("skipping an encrypted key: no setsid"),
     }
+    // An encrypted certificate, the same way. A certificate has no
+    // passphrase, and the block is broken PEM.
+    let encrypted = key("ec-encrypted.crt");
+    let args = [
+        "generate",
+        "--private-key",
+        &key("ec.key"),
+        "--certificate",
+        &encrypted,
+        &tree,
+        &out,
+    ];
+    match without_terminal(&args, b"fsmanifest\n") {
+        Some(run) => {
+            let said = run.failure();
+            assert!(said.starts_with(&format!("{}: broken PEM: ", encrypted)), "{}", said);
+        }
+        None => eprintln!("skipping an encrypted certificate: no setsid"),
+    }
     assert_eq!(tmp.entries(), ["tree"]);
 }
 

@@ -9,6 +9,7 @@ use std::path::Path;
 use rustix::termios::{self, LocalModes, OptionalActions};
 
 use crate::failure::Failure;
+use crate::libcrypto::WipedBytes;
 use crate::signals::Catch;
 
 /// The most a file of keys or certificates may hold, far more than a key
@@ -35,12 +36,13 @@ pub(crate) fn read(path: &Path) -> Result<Vec<u8>, Failure> {
 
 /// Asks for the passphrase of the encrypted key in the file `path` on the
 /// terminal, which doesn't show what is typed, and returns it. Fails
-/// without a terminal, where OpenSSL would read standard input.
+/// without a terminal, where OpenSSL would read standard input. What is
+/// typed is wiped once it goes away, whether it is returned or not.
 ///
 /// A signal from the terminal that ends or stops fsmanifest, or a SIGTERM,
 /// takes effect once the terminal shows what is typed again, see the
 /// module signals. After a stop it asks again.
-pub(crate) fn ask_passphrase(path: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
     let mut tty = OpenOptions::new()
         .read(true)
         .write(true)
@@ -83,8 +85,8 @@ pub(crate) fn ask_passphrase(path: &Path) -> Result<Vec<u8>, String> {
 /// The line that is typed on the terminal `tty`, without the newline at
 /// its end. Fails with EINTR once one of the signals that `catch` catches
 /// came.
-fn read_line(mut tty: &File, catch: &Catch) -> io::Result<Vec<u8>> {
-    let mut line = Vec::with_capacity(MAX_PASSPHRASE);
+fn read_line(mut tty: &File, catch: &Catch) -> io::Result<WipedBytes> {
+    let mut line = WipedBytes::with_capacity(MAX_PASSPHRASE);
     let mut byte = [0];
     loop {
         if catch.came() {
