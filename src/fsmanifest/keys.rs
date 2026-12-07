@@ -89,9 +89,7 @@ fn read_line(mut tty: &File, catch: &Catch) -> io::Result<WipedBytes> {
     let mut line = WipedBytes::with_capacity(MAX_PASSPHRASE);
     let mut byte = [0];
     loop {
-        if catch.came() {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
+        catch.wait(tty)?;
         match tty.read(&mut byte) {
             Ok(0) => return Ok(line),
             Ok(_) if byte[0] == b'\n' => return Ok(line),
