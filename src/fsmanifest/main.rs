@@ -21,6 +21,7 @@ mod libcrypto;
 mod pkcs7;
 mod signers;
 mod stdout;
+mod verify;
 
 use std::process::ExitCode;
 

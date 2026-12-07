@@ -69,7 +69,7 @@ def tests(names, stub, missing):
             "fsmanifest generate --",
             {"--features", "--cross-mounts", "--graceful", "--only-available-features", "--help"} | signing,
         ),
-        ("fsmanifest check -", {"-h", "--help"}),
+        ("fsmanifest check -", {"-h", "--help", "--verify"}),
         ("fsmanifest generate ", directories),
         ("fsmanifest generate my", {"my dir"}),
         ("fsmanifest generate tree ", files),
@@ -98,6 +98,10 @@ def tests(names, stub, missing):
         ("fsmanifest generate --certificate t", {"tree", "tree.manifest"}),
         ("fsmanifest generate --private-key k --certificate c ", directories),
         ("fsmanifest generate --certificate c --private-key=k tree ", files),
+        ("fsmanifest check --verify ", files),
+        ("fsmanifest check --verify=tr", {"tree", "tree.manifest"}),
+        ("fsmanifest check --verify c ", files),
+        ("fsmanifest check --verify c --verify=d tree.manifest t", set()),
     ]
 
 

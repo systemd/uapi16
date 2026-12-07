@@ -49,7 +49,7 @@ _fsmanifest() {
 	local options values signing='--private-key= --certificate='
 	case ${words[1]} in
 	generate) options="--features= --cross-mounts --graceful --only-available-features $signing -h --help" ;;
-	check) options='-h --help' ;;
+	check) options='--verify= -h --help' ;;
 	*) return ;;
 	esac
 	values=" $options "

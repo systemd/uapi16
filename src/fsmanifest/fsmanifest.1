@@ -132,14 +132,43 @@ The manifest also has to be one that may be used now: its root file
 object is not revoked, and the time is inside its validity window.
 .PP
 .B check
-does not look at the validity of the other file objects, and it does
-not verify signatures cryptographically.
+does not look at the validity of the other file objects.
+It verifies signatures only with
+.BR \-\-verify .
 .PP
 Options:
+.TP
+.BI \-\-verify= FILE
+Verify the signatures of the manifest against the keys in
+.IR FILE ,
+and refuse the manifest unless one of them verifies.
+.I FILE
+has certificates in PEM for pkcs7 signatures.
+The option can be given more than once.
 .TP
 .BR \-h ", " \-\-help
 Show the help of
 .BR check .
+.PP
+Each certificate is trusted on its own, as systemd and erofs-utils trust
+the certificates of manifests: no chain of certificates, and no time of
+validity of a certificate, as the manifest has a validity window of its
+own.
+A certificate that says what it is for has to be one for code signing,
+one that says how its key may be used has to allow digital signatures,
+and one with an extension that is critical and not understood is
+refused.
+Its key needs at least 112 bits of security, which RSA has from 2048
+bits on.
+A file with a certificate that isn't one of these is refused as a whole.
+.PP
+A pkcs7 signature has to be detached SignedData of CMS over id-data, in
+DER, with a contentType attribute of id-data where it has signed
+attributes, with at most 8 signers, and over SHA-256, SHA-384 or SHA-512.
+A signature whose key field names none of the certificates is passed
+over.
+Of the others, the first 16 are tried.
+pkcs7 signatures need libcrypto.so.3 of OpenSSL 3.
 .PP
 .B check
 prints nothing for a valid manifest.
@@ -169,11 +198,9 @@ The certificate in the PEM file
 of the key of the
 .B \-\-private\-key
 in the same place.
-It goes into the signature, and has to be one that the verifiers of
-systemd and erofs-utils take: one for code signing where it says what it
-is for, one that allows digital signatures where it says how its key may
-be used, without an extension that is critical and not understood, and
-with a key of at least 112 bits of security.
+It goes into the signature, and has to be one that
+.B check
+takes.
 .PP
 Each key of these options can be given more than once, and makes a
 signature of its own, in the order given.
@@ -197,6 +224,9 @@ exits with 0 on success and with 2 on failure.
 .B check
 exits with 0 for a valid manifest, and with 2 for any other, or when the
 manifest can't be read.
+With
+.BR \-\-verify ,
+a manifest none of whose signatures verifies is not valid.
 .SH EXAMPLES
 Write the manifest of
 .I /efi
@@ -232,12 +262,13 @@ fsmanifest check esp.manifest
 .PP
 Sign the manifest of
 .I /efi
-with a key and its certificate:
+with a key and its certificate, and verify it:
 .PP
 .RS
 .EX
 fsmanifest generate \-\-private\-key=key.pem \-\-certificate=cert.pem \e
     /efi esp.manifest
+fsmanifest check \-\-verify=cert.pem esp.manifest
 .EE
 .RE
 .SH "SEE ALSO"

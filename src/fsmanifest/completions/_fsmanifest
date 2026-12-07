@@ -67,6 +67,7 @@ _fsmanifest() {
       ;;
     check)
       _arguments -S \
+        '*--verify=[Verify the signatures against the keys in FILE]:FILE:_files' \
         '(- *)'{-h,--help}'[Show this help]' \
         '1:MANIFEST:_files' && ret=0
       ;;

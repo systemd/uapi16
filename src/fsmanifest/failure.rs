@@ -63,8 +63,16 @@ pub(crate) enum Failure {
         /// Why not.
         problem: String,
     },
-    /// What failed, as the message says, such as making a signature.
+    /// What failed, as the message says, such as making or verifying a
+    /// signature.
     Message(String),
+    /// No signature of a manifest verifies.
+    Unverified {
+        /// Where the manifest was read from.
+        input: Input,
+        /// Why none verifies.
+        problem: String,
+    },
 }
 
 impl Failure {
@@ -106,6 +114,7 @@ impl fmt::Display for Failure {
             Failure::Libcrypto(error) => write!(f, "pkcs7 signatures need {} of OpenSSL 3: {}", SONAME, error),
             Failure::Key { path, problem } => write!(f, "{}: {}", path.display(), problem),
             Failure::Message(message) => f.write_str(message),
+            Failure::Unverified { input, problem } => write!(f, "{}: {}", input, problem),
         }
     }
 }

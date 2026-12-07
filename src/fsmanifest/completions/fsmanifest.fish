@@ -43,7 +43,7 @@ function __fsmanifest_argument
             switch "$argv[1]:$word"
                 case '*:--'
                     set dashes 1
-                case 'generate:--features' 'generate:--private-key' 'generate:--certificate'
+                case 'generate:--features' 'check:--verify' 'generate:--private-key' 'generate:--certificate'
                     set list 1
                 # A - alone is an argument, the standard input or output.
                 # fish 4 has no ? that matches any character.
@@ -101,5 +101,6 @@ complete -c fsmanifest -n '__fsmanifest_command generate' -s h -l help -d 'Show 
 complete -c fsmanifest -n '__fsmanifest_argument generate 1' -a '(__fish_complete_directories)'
 complete -c fsmanifest -n '__fsmanifest_argument generate 2' -F
 
+complete -c fsmanifest -n '__fsmanifest_command check' -l verify -r -F -d 'Verify the signatures against the keys in FILE'
 complete -c fsmanifest -n '__fsmanifest_command check' -s h -l help -d 'Show this help'
 complete -c fsmanifest -n '__fsmanifest_argument check 1' -F

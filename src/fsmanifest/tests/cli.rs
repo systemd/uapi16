@@ -1010,7 +1010,14 @@ fn generate_signs_with_pkcs7() {
     // What the signature is over is all that the manifest without it has
     // in front of its trailer.
     assert_eq!(signatures(&Run::of(&["generate", &tree]).output()).0, signed);
+    Run::of(&["check", "--verify", &ec_crt, &out]).silent();
     Run::of(&["check", &out]).silent();
+    let other = key("ed25519.crt");
+    let said = Run::of(&["check", &format!("--verify={}", other), &out]).failure();
+    assert_eq!(
+        said,
+        format!("{}: no pkcs7 signature verifies against the keys of {}", out, other)
+    );
     // Two signers, to standard output.
     let both = Run::of(&[
         "generate",
@@ -1027,6 +1034,7 @@ fn generate_signs_with_pkcs7() {
     .output();
     let (_, objects) = signatures(&both);
     assert_eq!(objects.len(), 2);
+    Run::fed(&["check", "--verify", &ec_crt, "-"], &both).silent();
     // Ed25519 as systemd signs with it, which needs OpenSSL 3.2.
     let ed = tmp.path("ed25519");
     let run = Run::of(&[
@@ -1042,6 +1050,53 @@ fn generate_signs_with_pkcs7() {
         eprintln!("skipping Ed25519: {}", run.stderr);
     } else {
         run.silent();
+        Run::of(&["check", "--verify", &key("ed25519.crt"), &ed]).silent();
+    }
+}
+
+#[test]
+fn check_verifies_against_the_keys_it_is_given() {
+    if !has_libcrypto("check_verifies_against_the_keys_it_is_given") {
+        return;
+    }
+    let tmp = TempDir::new("verify");
+    let path = tmp.path("manifest");
+    let ec = key("ec.crt");
+    let verify = format!("--verify={}", ec);
+    let openpgp = r#"{"mediaType":"application/vnd.uapi.16.signature","mechanism":"openpgp","data":"AAAA"}"#;
+    let unprintable = r#"{"mediaType":"application/vnd.uapi.16.signature","mechanism":"é","data":"AAAA"}"#;
+    let against = format!("no pkcs7 signature verifies against the keys of {}", ec);
+    for (records, said) in [
+        (&[ROOT, TRAILER][..], "not signed"),
+        (&[ROOT, SIGNATURE, TRAILER], against.as_str()),
+        (&[ROOT, openpgp, TRAILER], "no pkcs7 signature, only openpgp"),
+        (
+            &[ROOT, unprintable, TRAILER],
+            "no pkcs7 signature, only signatures of other mechanisms",
+        ),
+    ] {
+        fs::write(&path, sequence(records)).unwrap();
+        assert_eq!(
+            Run::of(&["check", &verify, &path]).failure(),
+            format!("{}: {}", path, said)
+        );
+    }
+    // What is wrong with the manifest itself is found first.
+    let said = Run::fed(&["check", &verify, "-"], &sequence(&[ROOT, r#"{"name":7}"#, TRAILER])).failure();
+    assert_eq!(said, "standard input: manifest record 1: 'name' is not a string");
+    // Files of keys that can't be used.
+    let empty = tmp.path("empty");
+    fs::write(&empty, "").unwrap();
+    let missing = tmp.path("missing");
+    for (file, said) in [
+        (key("tls.crt"), "certificate 1 is not for code signing"),
+        (empty, "no certificate in PEM"),
+        (missing, "No such file or directory (os error 2)"),
+    ] {
+        assert_eq!(
+            Run::of(&["check", "--verify", &file, &path]).failure(),
+            format!("{}: {}", file, said)
+        );
     }
 }
 

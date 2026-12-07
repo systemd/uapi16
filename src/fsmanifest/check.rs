@@ -13,6 +13,7 @@ use uapi16::{Object, Reader};
 
 use crate::command::Command;
 use crate::failure::Failure;
+use crate::verify::{Tally, Verifiers};
 
 /// Where a manifest is read from.
 #[derive(Debug)]
@@ -54,6 +55,19 @@ impl fmt::Display for Input {
 pub(crate) struct Check {
     /// Where the manifest is read from.
     input: Input,
+    /// The files of the keys that a signature has to verify against, of
+    /// `--verify`.
+    verify: Vec<PathBuf>,
+}
+
+/// Why a manifest is refused.
+enum Problem {
+    /// It is not valid, or can't be read.
+    Manifest(uapi16::Error),
+    /// None of its signatures verifies, for the reason it says.
+    Unverified(String),
+    /// Its signatures can't be verified.
+    Failed(Failure),
 }
 
 impl Check {
@@ -76,11 +90,20 @@ compared with each other. The manifest also has to be one that may be
 used now: its root file object is not revoked, and the time is inside
 its validity window.
 
-check does not look at the validity of the other file objects, and it
-does not verify signatures cryptographically.
+check does not look at the validity of the other file objects. It
+verifies signatures only with --verify.
 
 Options:
-  -h, --help  Show this help.
+  --verify=FILE  Verify the signatures of the manifest against the keys
+                 in FILE, and refuse it unless one of them verifies.
+                 FILE has certificates in PEM for pkcs7 signatures. Can
+                 be given more than once.
+  -h, --help     Show this help.
+
+Each certificate is trusted on its own: no chain of certificates, and no
+time of validity. A certificate has to be one for signing, with a key
+of at least 112 bits of security, or its file is refused. pkcs7 needs
+libcrypto.so.3 of OpenSSL 3.
 
 check prints nothing for a valid manifest. For any other it says on
 standard error what is wrong. Where a record is wrong, it names the
@@ -93,8 +116,10 @@ manifest can't be read.
     /// The command of the arguments behind `check`, which `parser` reads.
     pub(crate) fn parse(mut parser: lexopt::Parser) -> Result<Command, lexopt::Error> {
         let mut manifest = None;
+        let mut verify = Vec::new();
         while let Some(arg) = parser.next()? {
             match arg {
+                Long("verify") => verify.push(parser.value()?.into()),
                 Long("help") => return Command::flag(&mut parser, "--help", Command::Help(Check::HELP)),
                 Short('h') => return Command::flag(&mut parser, "-h", Command::Help(Check::HELP)),
                 Value(path) if manifest.is_none() => manifest = Some(path),
@@ -103,33 +128,73 @@ manifest can't be read.
         }
         Ok(Command::Check(Check {
             input: Input::from(manifest.ok_or("missing argument MANIFEST")?),
+            verify,
         }))
     }
 
-    /// Checks the manifest.
+    /// Checks the manifest, and verifies its signatures where --verify asks
+    /// for it.
     pub(crate) fn run(self) -> Result<(), Failure> {
-        let checked = match &self.input {
-            Input::Stdin => Check::read(io::stdin().lock()),
-            Input::File(path) => Check::read(File::open(path).map_err(|error| Failure::open(path, error))?),
+        let verifiers = match self.verify.is_empty() {
+            true => Verifiers::none(),
+            false => Verifiers::load(&self.verify)?,
         };
-        checked.map_err(|error| Failure::Check {
-            input: self.input,
-            error,
+        let checked = match &self.input {
+            Input::Stdin => Check::read(io::stdin().lock(), verifiers),
+            Input::File(path) => {
+                let file = File::open(path).map_err(|error| Failure::open(path, error))?;
+                Check::read(file, verifiers)
+            }
+        };
+        checked.map_err(|problem| match problem {
+            Problem::Manifest(error) => Failure::Check {
+                input: self.input,
+                error,
+            },
+            Problem::Unverified(problem) => Failure::Unverified {
+                input: self.input,
+                problem,
+            },
+            Problem::Failed(failure) => failure,
         })
     }
 
     /// Reads the manifest `input` holds to its end, once, which checks
-    /// every object of it, and then checks that it may be used now.
-    fn read(input: impl Read) -> Result<(), uapi16::Error> {
+    /// every object of it. Then, where `verifiers` verify anything, one of
+    /// its signatures has to verify, and last it has to be one that may be
+    /// used now. Nothing a manifest says counts before one of its
+    /// signatures verified, its validity included.
+    fn read(input: impl Read, verifiers: Verifiers) -> Result<(), Problem> {
+        let verify = verifiers.verify_any();
+        let mut reader = Reader::open_with_tee(input, verifiers);
+        let mut tally = Tally::default();
         let mut root = None;
-        for object in Reader::open(input) {
-            if let Object::Root(read) = object? {
-                root = Some(read);
+        while let Some(object) = reader.next() {
+            // A verifier that failed to take what the tee handed over says
+            // why, and the manifest is not to blame.
+            let object = object.map_err(|error| match reader.tee_mut().take_failure() {
+                Some(failure) => Problem::Failed(failure),
+                None => Problem::Manifest(error),
+            })?;
+            match object {
+                Object::Root(read) => root = Some(read),
+                // The tee had all that the signatures are over once the
+                // first of them came.
+                Object::Signature(signature) if verify => {
+                    tally.count(reader.tee_mut(), &signature).map_err(Problem::Failed)?;
+                }
+                _ => {}
             }
+        }
+        if verify {
+            let verifiers = reader.tee_mut();
+            let verdict = tally.verdict(verifiers.wanted(), &verifiers.against());
+            verdict.map_err(Problem::Unverified)?;
         }
         // A reader returns the root file object first, and ends without an
         // error only after the trailer object.
-        root.map_or(Ok(()), |root| root.check_validity(Check::now_usec()))
+        let valid = root.map_or(Ok(()), |root| root.check_validity(Check::now_usec()));
+        valid.map_err(Problem::Manifest)
     }
 
     /// The time now in microseconds since the epoch, as the validity of a
@@ -154,9 +219,12 @@ mod tests {
     /// manifest from, none for standard input.
     fn file(args: &[&str]) -> Option<PathBuf> {
         match parse(args) {
-            Ok(Command::Check(Check { input: Input::Stdin })) => None,
+            Ok(Command::Check(Check {
+                input: Input::Stdin, ..
+            })) => None,
             Ok(Command::Check(Check {
                 input: Input::File(path),
+                ..
             })) => Some(path),
             other => panic!("{:?}", other),
         }
@@ -195,6 +263,19 @@ mod tests {
             "invalid option '--cross-mounts'"
         );
         assert_eq!(refusal(&["--features=help"]), "invalid option '--features'");
+        assert_eq!(refusal(&["--private-key=k", "m"]), "invalid option '--private-key'");
+        assert_eq!(refusal(&["m", "--verify"]), "missing argument for option '--verify'");
+    }
+
+    #[test]
+    fn keys_to_verify_with() {
+        let check = |args: &[&str]| match parse(args) {
+            Ok(Command::Check(check)) => check.verify,
+            other => panic!("{:?}", other),
+        };
+        assert!(check(&["m"]).is_empty());
+        let verify = check(&["--verify=a.pem", "m", "--verify", "b.pem"]);
+        assert_eq!(verify, [PathBuf::from("a.pem"), PathBuf::from("b.pem")]);
     }
 
     #[test]

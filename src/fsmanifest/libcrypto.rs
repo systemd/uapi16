@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! libcrypto of OpenSSL 3, which makes pkcs7 signatures.
+//! libcrypto of OpenSSL 3, which makes and verifies pkcs7 signatures.
 //!
 //! fsmanifest doesn't link it. It loads it with dlopen() the first time a
-//! command needs it, so fsmanifest runs without it, and only signing with
-//! pkcs7 fails there. This is the one module of fsmanifest
+//! command needs it, so fsmanifest runs without it, and only signing and
+//! verifying with pkcs7 fails there. This is the one module of fsmanifest
 //! with unsafe code. The functions of libcrypto it calls are declared
 //! below as the headers of OpenSSL 3 declare them, and the types below
 //! call them and free what they return. No pointer of libcrypto leaves
@@ -11,9 +11,10 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void, CStr};
+use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CStr};
 use std::io;
 use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
 use std::ptr::{self, NonNull};
 use std::sync::OnceLock;
 
@@ -37,7 +38,17 @@ mod sys {
         };
     }
 
-    opaque!(Bio, CmsContentInfo, CmsSignerInfo, EvpMd, EvpPkey, Stack, X509);
+    opaque!(
+        Asn1Object,
+        Bio,
+        BioMethod,
+        CmsContentInfo,
+        CmsSignerInfo,
+        EvpMd,
+        EvpPkey,
+        Stack,
+        X509
+    );
 
     /// What OpenSSL calls for the passphrase of a key, a pem_password_cb.
     pub(super) type PasswordCallback = Option<unsafe extern "C" fn(*mut c_char, c_int, c_int, *mut c_void) -> c_int>;
@@ -84,10 +95,20 @@ functions! {
     ERR_peek_last_error() -> c_ulong;
     ERR_clear_error();
     ERR_error_string_n(c_ulong, *mut c_char, usize);
+    OBJ_obj2nid(*const sys::Asn1Object) -> c_int;
+    OBJ_nid2obj(c_int) -> *mut sys::Asn1Object;
+    OPENSSL_sk_num(*const sys::Stack) -> c_int;
+    OPENSSL_sk_value(*const sys::Stack, c_int) -> *mut c_void;
+    BIO_new(*const sys::BioMethod) -> *mut sys::Bio;
     BIO_new_mem_buf(*const c_void, c_int) -> *mut sys::Bio;
+    BIO_s_null() -> *const sys::BioMethod;
+    BIO_f_md() -> *const sys::BioMethod;
+    BIO_ctrl(*mut sys::Bio, c_int, c_long, *mut c_void) -> c_long;
+    BIO_push(*mut sys::Bio, *mut sys::Bio) -> *mut sys::Bio;
     BIO_write(*mut sys::Bio, *const c_void, c_int) -> c_int;
     BIO_free_all(*mut sys::Bio);
     EVP_sha256() -> *const sys::EvpMd;
+    EVP_sha384() -> *const sys::EvpMd;
     EVP_sha512() -> *const sys::EvpMd;
     EVP_PKEY_get_base_id(*const sys::EvpPkey) -> c_int;
     EVP_PKEY_get0_type_name(*const sys::EvpPkey) -> *const c_char;
@@ -105,16 +126,31 @@ functions! {
     CMS_add1_signer(*mut sys::CmsContentInfo, *mut sys::X509, *mut sys::EvpPkey, *const sys::EvpMd, c_uint) -> *mut sys::CmsSignerInfo;
     CMS_dataInit(*mut sys::CmsContentInfo, *mut sys::Bio) -> *mut sys::Bio;
     CMS_dataFinal(*mut sys::CmsContentInfo, *mut sys::Bio) -> c_int;
+    d2i_CMS_ContentInfo(*mut *mut sys::CmsContentInfo, *mut *const u8, c_long) -> *mut sys::CmsContentInfo;
     i2d_CMS_ContentInfo(*const sys::CmsContentInfo, *mut *mut u8) -> c_int;
     CMS_ContentInfo_free(*mut sys::CmsContentInfo);
+    CMS_get0_type(*const sys::CmsContentInfo) -> *const sys::Asn1Object;
+    CMS_get0_eContentType(*mut sys::CmsContentInfo) -> *const sys::Asn1Object;
+    CMS_is_detached(*mut sys::CmsContentInfo) -> c_int;
+    CMS_get0_SignerInfos(*mut sys::CmsContentInfo) -> *mut sys::Stack;
+    CMS_signed_get_attr_count(*const sys::CmsSignerInfo) -> c_int;
+    CMS_signed_get0_data_by_OBJ(*const sys::CmsSignerInfo, *const sys::Asn1Object, c_int, c_int) -> *mut c_void;
+    CMS_SignerInfo_set1_signer_cert(*mut sys::CmsSignerInfo, *mut sys::X509);
+    CMS_SignerInfo_verify(*mut sys::CmsSignerInfo) -> c_int;
+    CMS_SignerInfo_verify_content(*mut sys::CmsSignerInfo, *mut sys::Bio) -> c_int;
 }
 
 // The values of the headers of OpenSSL 3 that fsmanifest passes and
 // compares.
 const NID_RSA_ENCRYPTION: c_int = 6;
+const NID_PKCS7_DATA: c_int = 21;
+const NID_PKCS7_SIGNED: c_int = 22;
+const NID_PKCS9_CONTENT_TYPE: c_int = 50;
 const NID_X9_62_ID_EC_PUBLIC_KEY: c_int = 408;
 const NID_ED25519: c_int = 1087;
 const NID_ED448: c_int = 1088;
+const V_ASN1_OBJECT: c_int = 6;
+const BIO_C_SET_MD: c_int = 111;
 const CMS_DETACHED: c_uint = 0x40;
 const CMS_BINARY: c_uint = 0x80;
 const CMS_NOATTR: c_uint = 0x100;
@@ -233,11 +269,23 @@ impl Libcrypto {
     fn md(&self, digest: Digest) -> *const sys::EvpMd {
         let md = match digest {
             Digest::Sha256 => self.0.EVP_sha256,
+            Digest::Sha384 => self.0.EVP_sha384,
             Digest::Sha512 => self.0.EVP_sha512,
         };
         // SAFETY: The EVP_sha*() functions take nothing and return a
         // digest that libcrypto keeps.
         unsafe { md() }
+    }
+
+    /// The number of the object `object`, or 0, NID_undef, for none.
+    ///
+    /// # Safety
+    ///
+    /// `object` is NULL or an object of libcrypto that lives for the call.
+    unsafe fn nid(&self, object: *const sys::Asn1Object) -> c_int {
+        // SAFETY: OBJ_obj2nid() takes an object of libcrypto or NULL, for
+        // which it returns NID_undef, and the caller passes one of them.
+        unsafe { (self.0.OBJ_obj2nid)(object) }
     }
 }
 
@@ -245,7 +293,23 @@ impl Libcrypto {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Digest {
     Sha256,
+    Sha384,
     Sha512,
+}
+
+impl Digest {
+    /// The digests a pkcs7 signature can use, as for systemd and
+    /// erofs-utils.
+    const ALL: [Digest; 3] = [Digest::Sha256, Digest::Sha384, Digest::Sha512];
+}
+
+/// What a BIO that [`Bio::new()`] makes does.
+#[derive(Clone, Copy, Debug)]
+enum BioKind {
+    /// It takes what is written to it, and keeps nothing: BIO_s_null().
+    Null,
+    /// It takes the digest of what goes through it: BIO_f_md().
+    Md,
 }
 
 /// A BIO of libcrypto, with the chain behind it, and with what it borrows
@@ -281,6 +345,25 @@ impl<'a> Bio<'a> {
         // SAFETY: Nobody else has the new BIO, and it reads bytes, which
         // live for 'a.
         unsafe { Bio::from_raw(lib, ptr) }.ok_or_else(|| lib.failed("out of memory"))
+    }
+
+    /// A new BIO of the kind `kind`.
+    fn new(lib: &'static Libcrypto, kind: BioKind) -> Result<Bio<'a>, String> {
+        let method = match kind {
+            BioKind::Null => lib.0.BIO_s_null,
+            BioKind::Md => lib.0.BIO_f_md,
+        };
+        // SAFETY: BIO_s_null() and BIO_f_md() take nothing and return a
+        // method of BIOs that libcrypto keeps, and BIO_new() makes a BIO
+        // of it.
+        let ptr = unsafe { (lib.0.BIO_new)(method()) };
+        // SAFETY: Nobody else has the new BIO, and it reads nothing.
+        unsafe { Bio::from_raw(lib, ptr) }.ok_or_else(|| lib.failed("out of memory"))
+    }
+
+    /// The BIO, which the caller owns from now on.
+    fn into_raw(self) -> *mut sys::Bio {
+        ManuallyDrop::new(self).ptr.as_ptr()
     }
 
     /// Writes as much of `bytes` as one call of BIO_write() takes.
@@ -553,6 +636,25 @@ pub(crate) struct Cms {
 }
 
 impl Cms {
+    /// The ContentInfo in DER at the start of `der`, and how many bytes of
+    /// `der` it takes, or None where libcrypto finds none there.
+    pub(crate) fn parse(lib: &'static Libcrypto, der: &[u8]) -> Option<(Cms, usize)> {
+        let size = c_long::try_from(der.len()).ok()?;
+        let start = der.as_ptr();
+        let mut cursor = start;
+        // SAFETY: d2i_CMS_ContentInfo() reads at most size bytes at
+        // cursor, which der holds, and moves cursor past those it takes.
+        // NULL in place of a ContentInfo asks for a new one.
+        let ptr = unsafe { (lib.0.d2i_CMS_ContentInfo)(ptr::null_mut(), &raw mut cursor, size) };
+        let cms = Cms {
+            lib,
+            ptr: NonNull::new(ptr)?,
+        };
+        // SAFETY: cursor points into der, or right behind it.
+        let taken = unsafe { cursor.offset_from(start) };
+        Some((cms, usize::try_from(taken).ok()?))
+    }
+
     /// The ContentInfo in DER, as libcrypto encodes it.
     pub(crate) fn to_der(&self) -> Result<Vec<u8>, String> {
         // SAFETY: With NULL in place of where to write it,
@@ -572,12 +674,124 @@ impl Cms {
         }
         Ok(der)
     }
+
+    /// Whether the ContentInfo is SignedData.
+    pub(crate) fn is_signed_data(&self) -> bool {
+        // SAFETY: CMS_get0_type() returns the type of the ContentInfo,
+        // which it keeps.
+        let content_type = unsafe { (self.lib.0.CMS_get0_type)(self.ptr.as_ptr()) };
+        // SAFETY: content_type is the type the ContentInfo keeps.
+        unsafe { self.lib.nid(content_type) == NID_PKCS7_SIGNED }
+    }
+
+    /// Whether the content is of the type data, eContentType id-data.
+    pub(crate) fn is_over_data(&mut self) -> bool {
+        // SAFETY: CMS_get0_eContentType() returns the type of the content,
+        // which the ContentInfo keeps, or NULL for a ContentInfo without
+        // one.
+        let content_type = unsafe { (self.lib.0.CMS_get0_eContentType)(self.ptr.as_ptr()) };
+        // SAFETY: content_type is the type the ContentInfo keeps, or NULL.
+        unsafe { self.lib.nid(content_type) == NID_PKCS7_DATA }
+    }
+
+    /// Whether the ContentInfo is detached, without the content.
+    pub(crate) fn is_detached(&mut self) -> bool {
+        // SAFETY: CMS_is_detached() takes any ContentInfo, and returns -1
+        // for one without content.
+        unsafe { (self.lib.0.CMS_is_detached)(self.ptr.as_ptr()) == 1 }
+    }
+
+    /// The SignerInfos of SignedData, none for anything else.
+    fn signer_infos(&mut self) -> *mut sys::Stack {
+        // SAFETY: CMS_get0_SignerInfos() returns the SignerInfos of
+        // SignedData, which it keeps, and NULL for anything else.
+        unsafe { (self.lib.0.CMS_get0_SignerInfos)(self.ptr.as_ptr()) }
+    }
+
+    /// How many signers SignedData has.
+    pub(crate) fn signers(&mut self) -> usize {
+        let infos = self.signer_infos();
+        // SAFETY: OPENSSL_sk_num() takes a stack or NULL, for which it
+        // returns -1.
+        let count = unsafe { (self.lib.0.OPENSSL_sk_num)(infos) };
+        usize::try_from(count).unwrap_or(0)
+    }
+
+    /// The signer `index` of SignedData.
+    pub(crate) fn signer(&mut self, index: usize) -> Option<SignerInfo<'_>> {
+        let index = c_int::try_from(index).ok()?;
+        let infos = self.signer_infos();
+        // SAFETY: OPENSSL_sk_value() takes a stack or NULL, and returns
+        // NULL for an index past its end. The SignerInfos of a
+        // ContentInfo are SignerInfos.
+        let ptr = unsafe { (self.lib.0.OPENSSL_sk_value)(infos, index) };
+        NonNull::new(ptr.cast()).map(|ptr| SignerInfo {
+            lib: self.lib,
+            ptr,
+            _cms: PhantomData,
+        })
+    }
 }
 
 impl Drop for Cms {
     fn drop(&mut self) {
         // SAFETY: The ContentInfo is owned, and with it its SignerInfos.
         unsafe { (self.lib.0.CMS_ContentInfo_free)(self.ptr.as_ptr()) }
+    }
+}
+
+/// A signer of SignedData, which belongs to its ContentInfo.
+pub(crate) struct SignerInfo<'a> {
+    lib: &'static Libcrypto,
+    ptr: NonNull<sys::CmsSignerInfo>,
+    _cms: PhantomData<&'a mut Cms>,
+}
+
+impl SignerInfo<'_> {
+    /// Whether the signer has signed attributes, which its signature is
+    /// over then, and which carry the digest of the content.
+    pub(crate) fn has_signed_attributes(&self) -> bool {
+        // SAFETY: CMS_signed_get_attr_count() returns -1 for a SignerInfo
+        // without signed attributes.
+        unsafe { (self.lib.0.CMS_signed_get_attr_count)(self.ptr.as_ptr()) >= 0 }
+    }
+
+    /// Whether the signed attributes have exactly one contentType, and
+    /// that is id-data.
+    pub(crate) fn content_type_is_data(&self) -> bool {
+        // SAFETY: OBJ_nid2obj() returns the object of a number libcrypto
+        // knows, which it keeps.
+        let oid = unsafe { (self.lib.0.OBJ_nid2obj)(NID_PKCS9_CONTENT_TYPE) };
+        if oid.is_null() {
+            return false;
+        }
+        // SAFETY: With -3 for lastpos, CMS_signed_get0_data_by_OBJ()
+        // returns the value of the one attribute of the type oid, which
+        // the SignerInfo keeps, where there is exactly one and its value
+        // is of the type V_ASN1_OBJECT, so an object, and NULL otherwise.
+        let value = unsafe { (self.lib.0.CMS_signed_get0_data_by_OBJ)(self.ptr.as_ptr(), oid, -3, V_ASN1_OBJECT) };
+        // SAFETY: value is the object the SignerInfo keeps, or NULL.
+        unsafe { self.lib.nid(value.cast()) == NID_PKCS7_DATA }
+    }
+
+    /// Whether the signer signed what went through `digests` with the key
+    /// of `certificate`, whatever certificate it names: its signature over
+    /// the signed attributes where `attributes` says it has them, and the
+    /// digest of the content, which they have or it is over.
+    pub(crate) fn verify(&mut self, certificate: &Certificate, digests: &mut Digests, attributes: bool) -> bool {
+        // SAFETY: CMS_SignerInfo_set1_signer_cert() makes the SignerInfo
+        // take the certificate, which libcrypto counts, so it may go
+        // before the SignerInfo.
+        unsafe { (self.lib.0.CMS_SignerInfo_set1_signer_cert)(self.ptr.as_ptr(), certificate.ptr.as_ptr()) };
+        // SAFETY: CMS_SignerInfo_verify() verifies the signature over the
+        // signed attributes with the key of the certificate it took.
+        if attributes && unsafe { (self.lib.0.CMS_SignerInfo_verify)(self.ptr.as_ptr()) } <= 0 {
+            return false;
+        }
+        // SAFETY: CMS_SignerInfo_verify_content() takes the digest it needs
+        // from a copy of the context of the BIO of digests that has it,
+        // and changes nothing of digests.
+        unsafe { (self.lib.0.CMS_SignerInfo_verify_content)(self.ptr.as_ptr(), digests.0.ptr.as_ptr()) > 0 }
     }
 }
 
@@ -658,6 +872,42 @@ impl CmsSigner {
 impl io::Write for CmsSigner {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.bio.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The digests that a pkcs7 signature can be over, of everything written
+/// to it. Which one a signature uses is known only once the signatures
+/// are read, behind the signed part, so the signed part goes through each
+/// of them, as for systemd and erofs-utils, and is never kept.
+pub(crate) struct Digests(Bio<'static>);
+
+impl Digests {
+    pub(crate) fn new(lib: &'static Libcrypto) -> Result<Digests, String> {
+        let mut chain = Bio::new(lib, BioKind::Null)?;
+        for digest in Digest::ALL {
+            let bio = Bio::new(lib, BioKind::Md)?;
+            // SAFETY: BIO_set_md() is BIO_ctrl() with BIO_C_SET_MD and the
+            // digest, which libcrypto keeps, on a BIO of BIO_f_md().
+            let set = unsafe { (lib.0.BIO_ctrl)(bio.ptr.as_ptr(), BIO_C_SET_MD, 0, lib.md(digest).cast_mut().cast()) };
+            if set <= 0 {
+                return Err(lib.failed("can't set up the digests of pkcs7 signatures"));
+            }
+            // SAFETY: BIO_push() puts the chain behind bio and returns bio,
+            // which owns the chain then.
+            unsafe { (lib.0.BIO_push)(bio.ptr.as_ptr(), chain.into_raw()) };
+            chain = bio;
+        }
+        Ok(Digests(chain))
+    }
+}
+
+impl io::Write for Digests {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {

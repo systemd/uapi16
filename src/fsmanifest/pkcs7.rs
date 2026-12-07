@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! pkcs7 signatures: SignedData of CMS in DER, detached and over data,
-//! with the SHA-256 of the certificate of the key in the key field, as
-//! systemd makes them.
+//! with the SHA-256 of the certificate of the key in the key field. That is
+//! how systemd makes them, and how systemd and erofs-utils verify them.
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -10,10 +10,15 @@ use uapi16::SignatureObject;
 
 use crate::failure::Failure;
 use crate::keys;
-use crate::libcrypto::{Certificate, CmsSigner, Digest, KeyType, Libcrypto, PrivateKey, OPENSSL_3_2};
+use crate::libcrypto::{Certificate, Cms, CmsSigner, Digest, Digests, KeyType, Libcrypto, PrivateKey, OPENSSL_3_2};
 
 /// The mechanism of pkcs7 signatures.
 pub(crate) const MECHANISM: &str = "pkcs7";
+
+/// The most signers a pkcs7 signature may have and still be tried, as for
+/// erofs-utils. A signature of a manifest has one signer, and one with
+/// thousands would take seconds to try.
+const MAX_SIGNERS: usize = 8;
 
 /// libcrypto, loaded.
 fn libcrypto() -> Result<&'static Libcrypto, Failure> {
@@ -104,6 +109,129 @@ impl Pkcs7Signer {
 impl Write for Pkcs7Signer {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.signer.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A certificate that pkcs7 signatures are verified with.
+pub(crate) struct Trusted {
+    certificate: Certificate,
+    /// Its SHA-256, which the key field of its signatures has.
+    sha256: [u8; 32],
+}
+
+/// The certificates in the PEM `pem` of the file `path`: at least one, and
+/// each one that systemd and erofs-utils take. A file with one that they
+/// don't take is refused as a whole.
+pub(crate) fn certificates(path: &Path, pem: &[u8]) -> Result<Vec<Trusted>, Failure> {
+    let lib = libcrypto()?;
+    let certificates = Certificate::read_all(lib, pem).map_err(|problem| Failure::key(path, problem))?;
+    if certificates.is_empty() {
+        return Err(Failure::key(path, "no certificate in PEM"));
+    }
+    let mut trusted = Vec::with_capacity(certificates.len());
+    for (number, certificate) in certificates.into_iter().enumerate() {
+        if let Some(problem) = certificate.problem() {
+            return Err(Failure::key(path, format!("certificate {} {}", number + 1, problem)));
+        }
+        let sha256 = certificate.sha256().map_err(|problem| Failure::key(path, problem))?;
+        trusted.push(Trusted { certificate, sha256 });
+    }
+    Ok(trusted)
+}
+
+/// Verifies pkcs7 signatures of what is written to it against
+/// certificates. Each certificate is trusted on its own: no chain, no
+/// time of validity, as for systemd and erofs-utils.
+pub(crate) struct Pkcs7Verifier {
+    lib: &'static Libcrypto,
+    certificates: Vec<Trusted>,
+    digests: Digests,
+}
+
+impl Pkcs7Verifier {
+    pub(crate) fn new(certificates: Vec<Trusted>) -> Result<Pkcs7Verifier, Failure> {
+        let lib = libcrypto()?;
+        let digests = Digests::new(lib).map_err(Failure::Message)?;
+        Ok(Pkcs7Verifier {
+            lib,
+            certificates,
+            digests,
+        })
+    }
+
+    /// Whether `key`, the key field of a signature, which isn't empty,
+    /// names one of the certificates.
+    pub(crate) fn names_ours(&self, key: &[u8]) -> bool {
+        self.certificates.iter().any(|trusted| trusted.sha256[..] == *key)
+    }
+
+    /// Whether `signature`, a pkcs7 signature, is one over what was written
+    /// by the key of one of the certificates, the one its key field names
+    /// where it names one. A signature of more signers than
+    /// [`MAX_SIGNERS`] is not tried.
+    pub(crate) fn verify(&mut self, signature: &SignatureObject) -> bool {
+        let verified = self.try_signers(signature);
+        self.lib.clear_errors();
+        verified
+    }
+
+    fn try_signers(&mut self, signature: &SignatureObject) -> bool {
+        let Some(der) = signature.data() else {
+            return false;
+        };
+        // An empty key names no key, as for systemd.
+        let key = signature.key().filter(|key| !key.is_empty());
+        let Some((mut cms, taken)) = Cms::parse(self.lib, der) else {
+            return false;
+        };
+        // Nothing behind it, and nothing that libcrypto doesn't write back
+        // byte for byte. That keeps out BER wherever libcrypto decodes it.
+        // And a SignedData that is detached, over data.
+        if taken != der.len()
+            || cms.to_der().ok().as_deref() != Some(der)
+            || !cms.is_signed_data()
+            || !cms.is_over_data()
+            || !cms.is_detached()
+        {
+            return false;
+        }
+        let signers = cms.signers();
+        if signers > MAX_SIGNERS {
+            return false;
+        }
+        for index in 0..signers {
+            let Some(mut signer) = cms.signer(index) else {
+                continue;
+            };
+            // With signed attributes the signature is over them, and they
+            // carry the type and the digest of what was signed, as for
+            // CMS_verify().
+            let attributes = signer.has_signed_attributes();
+            if attributes && !signer.content_type_is_data() {
+                continue;
+            }
+            for trusted in &self.certificates {
+                // One that names its key is only tried with that.
+                if key.is_some_and(|key| *key != trusted.sha256[..]) {
+                    continue;
+                }
+                // Our certificate, whatever the signature carries.
+                if signer.verify(&trusted.certificate, &mut self.digests, attributes) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+impl Write for Pkcs7Verifier {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.digests.write(bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {
