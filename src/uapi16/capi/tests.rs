@@ -3305,8 +3305,8 @@ fn writer_callbacks() {
         let taken = Box::into_raw(Box::<Taken>::default());
         let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
         writer.add_object(&file).unwrap();
-        let mut callback = SignedPartFn::new(Some(take), taken.cast());
-        let (signed, _) = writer.finish_signed_part(&mut callback).unwrap();
+        let callback = SignedPartFn::new(Some(take), taken.cast());
+        let (signed, _) = writer.finish_signed_part(callback).unwrap();
         let (manifest, _) = signed.finish().unwrap();
         assert_eq!((*taken).bytes, manifest[..manifest.len() - trailer.len()]);
         drop(Box::from_raw(taken));

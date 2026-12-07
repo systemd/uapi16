@@ -112,7 +112,7 @@ impl WriterStage {
     /// writer of [`WriterStage::Signed`] and its report.
     fn finish_signed_part(
         self,
-        callback: &mut SignedPartFn,
+        callback: SignedPartFn,
     ) -> Result<(SignedManifestWriter<Output>, ManifestReport), Error> {
         match self {
             WriterStage::Adding(writer) => writer.finish_signed_part(callback),
@@ -220,12 +220,12 @@ impl uapi16_manifest_writer {
     /// What uapi16_manifest_writer_finish_signed_part() does, with
     /// `callback`. One that comes again returns what the first one came
     /// to. One that fails finishes the writer with its error.
-    fn finish_signed_part(&mut self, mut callback: SignedPartFn) -> Result<uapi16_manifest_report, uapi16_error> {
+    fn finish_signed_part(&mut self, callback: SignedPartFn) -> Result<uapi16_manifest_report, uapi16_error> {
         self.process.check()?;
         if let Some(ended) = &self.signed_part {
             return Ok(uapi16_manifest_report { report: ended.clone()? });
         }
-        match self.writer.take()?.finish_signed_part(&mut callback) {
+        match self.writer.take()?.finish_signed_part(callback) {
             Ok((writer, report)) => {
                 self.writer = Finishing::Open(WriterStage::Signed(writer));
                 self.signed_part = Some(Ok(report));

@@ -694,16 +694,18 @@ impl<W: Write> ManifestWriter<W> {
     /// [`Writer::write_file`](crate::Writer::write_file) refuses of a file
     /// object of a caller where it comes.
     pub fn finish(self) -> Result<(W, ManifestReport), Error> {
-        let (signed, _) = self.finish_signed_part(&mut io::sink())?;
+        let (signed, _) = self.finish_signed_part(io::sink())?;
         signed.finish()
     }
 
     /// Writes the signed part of the manifest, the root and the file
     /// objects, and hands it to `tee` as it goes, in pieces of at most
-    /// [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE) bytes. Returns a writer
-    /// that takes the signature objects of the manifest, and the report of
-    /// what the manifest lists, which is the one
-    /// [`SignedManifestWriter::finish`] returns: a caller can refuse an
+    /// [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE) bytes. `tee` is taken by
+    /// value, as [`Reader::open_with_tee`](crate::Reader::open_with_tee)
+    /// takes it, so a caller that keeps it passes a `&mut` of it, as the
+    /// example does. Returns a writer that takes the signature objects of
+    /// the manifest, and the report of what the manifest lists, which is the
+    /// one [`SignedManifestWriter::finish`] returns: a caller can refuse an
     /// incomplete manifest by its counts before it signs it, such as one
     /// that [`ManifestReport::entries_omitted`] says a graceful walk left
     /// something out of.
@@ -745,7 +747,7 @@ impl<W: Write> ManifestWriter<W> {
     /// let (manifest, _) = writer.finish()?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn finish_signed_part(self, tee: &mut impl Write) -> Result<(SignedManifestWriter<W>, ManifestReport), Error> {
+    pub fn finish_signed_part(self, mut tee: impl Write) -> Result<(SignedManifestWriter<W>, ManifestReport), Error> {
         let ManifestWriter {
             walker,
             mut out,
@@ -756,7 +758,7 @@ impl<W: Write> ManifestWriter<W> {
         // closed with it: the scratch file stays open until the signed part
         // is written.
         let (mut writing, omitted) = walker.finish();
-        let written = Self::write_signed_part(&mut writing, &mut out, &new_file, tee);
+        let written = Self::write_signed_part(&mut writing, &mut out, &new_file, &mut tee);
         let encoder = writing.take_encoder();
         // The signed part is written, or it failed. Either way the blocks of
         // the scratch file go back before it is closed, which empties it: a
@@ -873,7 +875,7 @@ fn failed(new_file: &Option<NewFile>, error: io::Error) -> io::Error {
 /// ```compile_fail
 /// # use uapi16::{FileObject, ManifestOptions, NameBuf};
 /// let writer = ManifestOptions::new().open(Vec::new())?;
-/// let (mut writer, _) = writer.finish_signed_part(&mut std::io::sink())?;
+/// let (mut writer, _) = writer.finish_signed_part(std::io::sink())?;
 /// writer.add_object(&FileObject::new(NameBuf::new("a")?))?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -1698,11 +1700,11 @@ mod tests {
         assert_eq!(signatures, [first, second]);
         assert!(reader.into_parts().1 == signed_part);
 
-        let (signed, _) = writer().finish_signed_part(&mut io::sink()).unwrap();
+        let (signed, _) = writer().finish_signed_part(io::sink()).unwrap();
         assert!(signed.finish().unwrap().0 == plain);
 
         for kind in [io::ErrorKind::Other, io::ErrorKind::WouldBlock] {
-            let e = writer().finish_signed_part(&mut Refusing(kind)).unwrap_err();
+            let e = writer().finish_signed_part(Refusing(kind)).unwrap_err();
             assert_eq!(e.kind(), ErrorKind::Callback);
             assert_eq!(e.io_error().map(io::Error::kind), Some(io::ErrorKind::Other));
         }
@@ -1733,7 +1735,7 @@ mod tests {
         distinct.push(signature("pkcs7", Some(&[]), None));
         distinct.push(signature("pkcs7", None, Some(&[])));
         let writer = ManifestOptions::new().open(Vec::new()).unwrap();
-        let (mut signed, _) = writer.finish_signed_part(&mut io::sink()).unwrap();
+        let (mut signed, _) = writer.finish_signed_part(io::sink()).unwrap();
         for signature in distinct.iter().chain(distinct.iter().rev()) {
             signed.add_signature(signature).unwrap();
             signed.add_signature(signature).unwrap();
@@ -3385,7 +3387,7 @@ mod tests {
                 }
                 End::Dropped => drop(writer),
                 End::Signed => {
-                    let (signed, _) = writer.finish_signed_part(&mut io::sink()).unwrap();
+                    let (signed, _) = writer.finish_signed_part(io::sink()).unwrap();
                     assert!(sizes().iter().all(|&size| size == 0), "{:?}: {:?}", case, sizes());
                     // The new file has the signed part, and gets the rest.
                     assert!(manifest.as_ref().is_none_or(|manifest| size(manifest) > 0));
@@ -3393,9 +3395,7 @@ mod tests {
                     assert!(manifest.as_ref().is_none_or(|manifest| size(manifest) > 0));
                 }
                 End::TeeFailed => {
-                    let e = writer
-                        .finish_signed_part(&mut Refusing(io::ErrorKind::Other))
-                        .unwrap_err();
+                    let e = writer.finish_signed_part(Refusing(io::ErrorKind::Other)).unwrap_err();
                     assert_eq!(e.kind(), ErrorKind::Callback);
                     assert_eq!(manifest.as_ref().map(size), Some(0));
                 }
