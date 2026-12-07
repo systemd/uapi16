@@ -155,6 +155,11 @@ impl Catch {
         }
     }
 
+    /// Whether `signal` came since the signals were caught.
+    pub(crate) fn came(&self, signal: c_int) -> bool {
+        CAME.load(Ordering::SeqCst) & bit(signal) != 0
+    }
+
     /// Gives the signals their old actions back, and raises each one that
     /// came again: one that ends fsmanifest ends it here, and one that
     /// stops it returns once fsmanifest goes on. Returns whether one
@@ -248,6 +253,7 @@ mod tests {
             // SAFETY: raise() takes any signal, and its handler, record(),
             // ran once it returns.
             unsafe { libc::raise(signal) };
+            assert!(catch.came(signal));
             assert_eq!(catch.wait(&file).unwrap_err().kind(), io::ErrorKind::Interrupted);
             // And again, as the byte stays in the pipe.
             assert_eq!(catch.wait(&file).unwrap_err().kind(), io::ErrorKind::Interrupted);
