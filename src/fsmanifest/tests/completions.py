@@ -76,6 +76,8 @@ def tests(names, stub, missing):
         ("fsmanifest generate tree tree.manifest t", set()),
         ("fsmanifest generate -- -tree ", files),
         ("fsmanifest generate --features mtime ", directories),
+        ("fsmanifest generate --graceful tree ", files),
+        ("fsmanifest generate tree --cross-mounts ", files),
         ("fsmanifest check ", files),
         ("fsmanifest check tree.manifest t", set()),
         ("fsmanifest generate --features=", lists | {"help"}),

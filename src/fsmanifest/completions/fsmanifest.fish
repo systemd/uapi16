@@ -45,7 +45,11 @@ function __fsmanifest_argument
                     set dashes 1
                 case 'generate:--features'
                     set list 1
-                case '*:-?*'
+                # A - alone is an argument, the standard input or output.
+                # fish 4 has no ? that matches any character.
+                case '*:-'
+                    set args (math $args + 1)
+                case '*:-*'
                 case '*'
                     set args (math $args + 1)
             end
