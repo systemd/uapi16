@@ -59,8 +59,9 @@ capi::tests::writer_callbacks, capi::tests::writers_through_pointers,
 capi::tests::fed_readers, capi::tests::errors_of_fed_readers,
 capi::tests::validity_through_pointers,
 capi::tests::lent_contents_objects,
-capi::tests::threads_read_lent_contents_objects and
-capi::tests::lists_after_adds.
+capi::tests::threads_read_lent_contents_objects,
+capi::tests::lists_after_adds and
+capi::tests::checks_what_a_caller_passes.
 A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
 ## One behavior
@@ -240,6 +241,10 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 - Every unsafe block has a `// SAFETY:` comment that says why it holds.
   Every unsafe function has a `# Safety` section that says what its
   caller promises.
+- A function of capi copies the strings and the bytes it is given
+  before it borrows an object to change it, and the methods take the
+  copies, see capi/mod.rs. Only Miri's own_strings catches a call that
+  does it the other way round.
 
 ## Using LLMs and AI tools
 

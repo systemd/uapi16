@@ -1517,10 +1517,15 @@ impl ContentsObject {
     /// The values the object had are overwritten with zeroes, and so are
     /// those of a call that fails.
     pub fn set_http_headers(&mut self, headers: Vec<(String, String)>) -> Result<(), Error> {
-        let headers: Vec<_> = headers
+        let headers = headers
             .into_iter()
-            .map(|(name, value)| (name, WipedString::from(value)))
-            .collect();
+            .map(|(name, value)| (name, WipedString::from(value)));
+        self.set_wiped_http_headers(headers.collect())
+    }
+
+    /// What [`ContentsObject::set_http_headers`] does, with values that
+    /// are wiped already, as the C API copies them.
+    pub(crate) fn set_wiped_http_headers(&mut self, headers: Vec<(String, WipedString)>) -> Result<(), Error> {
         let names = headers.iter().map(|(name, _)| name.as_str());
         if let Some(name) = ContentsObject::name_given_twice(names) {
             let message = format!("HTTP header field '{}' is given twice", name.escape_debug());
@@ -1542,13 +1547,14 @@ impl ContentsObject {
     /// whatever its case, the name `name` and the value `value` where the
     /// object has it already. The value it had is overwritten with zeroes.
     pub fn add_http_header(&mut self, name: String, value: String) {
-        self.add_http_header_numbered(name, value);
+        self.add_http_header_numbered(name, WipedString::from(value));
     }
 
-    /// What [`ContentsObject::add_http_header`] does. Returns the number of
-    /// the field that has the value now, counting from 0.
-    pub(crate) fn add_http_header_numbered(&mut self, name: String, value: String) -> usize {
-        self.http_headers.add(name, WipedString::from(value))
+    /// What [`ContentsObject::add_http_header`] does, with a value that is
+    /// wiped already, as the C API copies it. Returns the number of the
+    /// field that has the value now, counting from 0.
+    pub(crate) fn add_http_header_numbered(&mut self, name: String, value: WipedString) -> usize {
+        self.http_headers.add(name, value)
     }
 
     /// `encoding`: the HTTP content coding the data is stored in, in

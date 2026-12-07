@@ -424,7 +424,11 @@ pub(super) unsafe extern "C" fn uapi16_reader_open_memory(
     // is freed or ended, and a reader that ended calls it no more.
     let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
     let made = if !ret_reader.is_null() && reterr_error.is_clear() {
-        bytes.get().map(|bytes| {
+        // SAFETY: the reader borrows the bytes, which nothing frees or
+        // changes until it is freed, as the caller says, and the call
+        // frees nothing.
+        let bytes = unsafe { bytes.borrow() };
+        bytes.map(|bytes| {
             // SAFETY: the bytes stay where they are and as they are until
             // the reader is freed, which is when it is dropped, as the
             // caller says.
@@ -509,8 +513,9 @@ pub(super) unsafe extern "C" fn uapi16_reader_feed(
     // write of a size.
     let ret_taken = unsafe { Place::new(ret_taken) };
     let fed = match (reader, ret_taken.needed()) {
-        (Some(reader), Ok(ret_taken)) if reterr_error.is_clear() => bytes
-            .get()
+        // SAFETY: nothing frees the bytes during the call: the reader copies
+        // those it takes, and frees nothing that it handed out.
+        (Some(reader), Ok(ret_taken)) if reterr_error.is_clear() => unsafe { bytes.borrow() }
             .and_then(|bytes| reader.feed(bytes))
             .map(|taken| ret_taken.store(taken)),
         _ => Err(uapi16_error::misuse()),

@@ -224,14 +224,14 @@ impl uapi16_file_object {
         }
     }
 
-    /// What uapi16_file_object_new() does. A new root is that of a new root
-    /// file object, which declares the code point order.
-    pub(super) fn new(name: Text<'_>) -> Result<uapi16_file_object, uapi16_error> {
-        let name = Name::from_text(name)?;
+    /// What uapi16_file_object_new() does with the copy of the name it is
+    /// given. A new root is that of a new root file object, which declares
+    /// the code point order.
+    pub(super) fn new(name: NameBuf) -> uapi16_file_object {
         if name.is_root() {
-            return Ok(uapi16_file_object::of_root(&RootObject::default()));
+            return uapi16_file_object::of_root(&RootObject::default());
         }
-        Ok(uapi16_file_object::of_file(FileObject::new(name.to_owned())))
+        uapi16_file_object::of_file(FileObject::new(name))
     }
 
     /// The object of this process for the root file object `root`, such as
@@ -338,14 +338,14 @@ impl uapi16_file_object {
         fields.find(|(_, has)| *has).map(|(field, _)| field)
     }
 
-    /// What uapi16_file_object_set_name() does.
-    pub(super) fn set_name(&mut self, name: Text<'_>) -> Result<(), uapi16_error> {
-        let name = Name::from_text(name)?;
+    /// What uapi16_file_object_set_name() does with the copy of the name it
+    /// is given.
+    pub(super) fn set_name(&mut self, name: NameBuf) -> Result<(), uapi16_error> {
         if self.is_root() || name.is_root() {
             return Err(uapi16_error::misuse());
         }
         self.process.check()?;
-        self.file.set_name(name.to_owned());
+        self.file.set_name(name);
         self.texts.name.reset();
         self.texts.sources.reset();
         Ok(())
@@ -423,10 +423,9 @@ impl uapi16_file_object {
         Ok(&self.file_system)
     }
 
-    /// What uapi16_file_object_set_user_name() does: NULL takes the name
-    /// away.
-    pub(super) fn set_user_name(&mut self, name: Text<'_>) -> Result<(), uapi16_error> {
-        let name = name.optional().map(text_in).transpose()?;
+    /// What uapi16_file_object_set_user_name() does with the copy of the
+    /// name it is given. None takes the name away.
+    pub(super) fn set_user_name(&mut self, name: Option<String>) -> Result<(), uapi16_error> {
         self.inode_mut()?.set_user_name(name);
         self.texts.user_name.reset();
         Ok(())
@@ -437,10 +436,9 @@ impl uapi16_file_object {
         Texts::stored(&self.texts.user_name, self.inode()?.user_name())
     }
 
-    /// What uapi16_file_object_set_group_name() does: NULL takes the name
-    /// away.
-    pub(super) fn set_group_name(&mut self, name: Text<'_>) -> Result<(), uapi16_error> {
-        let name = name.optional().map(text_in).transpose()?;
+    /// What uapi16_file_object_set_group_name() does with the copy of the
+    /// name it is given. None takes the name away.
+    pub(super) fn set_group_name(&mut self, name: Option<String>) -> Result<(), uapi16_error> {
         self.inode_mut()?.set_group_name(name);
         self.texts.group_name.reset();
         Ok(())
@@ -462,12 +460,10 @@ impl uapi16_file_object {
         Ok(())
     }
 
-    /// What uapi16_file_object_set_user_xattrs() does: the object lists
-    /// the attributes `xattrs` and no other, and NULL takes them away. It
-    /// copies all of them before it changes anything, as they can be its
-    /// own.
-    pub(super) fn set_user_xattrs(&mut self, xattrs: Xattrs<'_>) -> Result<(), uapi16_error> {
-        let xattrs = xattrs.copy()?;
+    /// What uapi16_file_object_set_user_xattrs() does with the copy of the
+    /// attributes it is given: the object lists them and no other, and None
+    /// takes them away.
+    pub(super) fn set_user_xattrs(&mut self, xattrs: Option<BTreeMap<String, Vec<u8>>>) -> Result<(), uapi16_error> {
         self.inode_mut()?.set_user_xattrs(xattrs);
         // The names that were handed out are those of the attributes it
         // listed before. The next call that hands one out makes them anew.
@@ -475,9 +471,9 @@ impl uapi16_file_object {
         Ok(())
     }
 
-    /// What uapi16_file_object_add_user_xattr() does.
-    pub(super) fn add_user_xattr(&mut self, name: Text<'_>, value: Bytes<'_>) -> Result<(), uapi16_error> {
-        let (name, value) = (text_in(name)?, value.get()?.to_vec());
+    /// What uapi16_file_object_add_user_xattr() does with the copies of the
+    /// name and the value it is given.
+    pub(super) fn add_user_xattr(&mut self, name: String, value: Vec<u8>) -> Result<(), uapi16_error> {
         let inode = self.inode_mut()?;
         let text = CString::new(name.as_str()).unwrap_or_default();
         inode.add_user_xattr(name, value);
@@ -617,13 +613,12 @@ impl uapi16_file_object {
         Ok(attributes)
     }
 
-    /// What uapi16_file_object_set_symlink_target() does. What the call is
-    /// given is checked first, then the process, and only then the type of
+    /// What uapi16_file_object_set_symlink_target() does with the copy of
+    /// the target it is given. The process is checked before the type of
     /// the object, which a call that sets the type changes: an object that
-    /// is no symbolic link is no valid one for the call. None for NULL
-    /// takes the target away.
-    pub(super) fn set_symlink_target(&mut self, target: Option<Bytes<'_>>) -> Result<(), uapi16_error> {
-        let target = target.map(Bytes::get).transpose()?.map(<[u8]>::to_vec);
+    /// is no symbolic link is no valid one for the call. None takes the
+    /// target away.
+    pub(super) fn set_symlink_target(&mut self, target: Option<Vec<u8>>) -> Result<(), uapi16_error> {
         self.file_mut()?.set_symlink_target(target)?;
         self.contents_changed();
         Ok(())
@@ -854,10 +849,9 @@ impl uapi16_file_object {
         Ok(place.get_or_init(|| uapi16_contents_object::of(contents.clone())))
     }
 
-    /// What uapi16_file_object_set_fs_label() does: NULL takes the label
-    /// away.
-    pub(super) fn set_fs_label(&mut self, label: Text<'_>) -> Result<(), uapi16_error> {
-        let label = label.optional().map(text_in).transpose()?;
+    /// What uapi16_file_object_set_fs_label() does with the copy of the
+    /// label it is given. None takes the label away.
+    pub(super) fn set_fs_label(&mut self, label: Option<String>) -> Result<(), uapi16_error> {
         self.file_system_mut()?.set_label(label);
         self.texts.fs_label.reset();
         Ok(())
@@ -889,10 +883,9 @@ impl uapi16_file_object {
         self.gpt()?.and_then(field).ok_or_else(uapi16_error::absent)
     }
 
-    /// What uapi16_file_object_set_gpt_label() does: NULL takes the label
-    /// away.
-    fn set_gpt_label(&mut self, label: Text<'_>) -> Result<(), uapi16_error> {
-        let label = label.optional().map(text_in).transpose()?;
+    /// What uapi16_file_object_set_gpt_label() does with the copy of the
+    /// label it is given. None takes the label away.
+    fn set_gpt_label(&mut self, label: Option<String>) -> Result<(), uapi16_error> {
         self.change_gpt(|gpt| gpt.set_label(label))?;
         self.texts.gpt_label.reset();
         Ok(())
@@ -1146,8 +1139,9 @@ pub(super) unsafe extern "C" fn uapi16_file_object_new(
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
+    let name = NameBuf::from_text(name);
     let made = if !ret_object.is_null() && reterr_error.is_clear() {
-        uapi16_file_object::new(name)
+        name.map(uapi16_file_object::new)
     } else {
         Err(uapi16_error::misuse())
     };
@@ -1180,14 +1174,15 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_name(
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
     let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
-    // SAFETY: by the rules of the caller `object` is NULL or an object that
-    // nothing else uses during the call.
-    let object = unsafe { object.as_mut() };
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
+    let name = NameBuf::from_text(name);
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    let object = unsafe { object.as_mut() };
     let set = match object {
-        Some(object) if reterr_error.is_clear() => object.set_name(name),
+        Some(object) if reterr_error.is_clear() => name.and_then(|name| object.set_name(name)),
         _ => Err(uapi16_error::misuse()),
     };
     reterr_error.returned(set)
@@ -1326,9 +1321,10 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_user_name(
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
+    let name = name.optional().map(text_in).transpose();
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.set_user_name(name)) }
+    unsafe { uapi16_file_object::change(object, |object| object.set_user_name(name?)) }
 }
 
 /// Stores the name of the owning user in `ret_user_name`. The string belongs
@@ -1355,9 +1351,10 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_group_name(
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
+    let name = name.optional().map(text_in).transpose();
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.set_group_name(name)) }
+    unsafe { uapi16_file_object::change(object, |object| object.set_group_name(name?)) }
 }
 
 /// Stores the name of the owning group in `ret_group_name`. The string belongs
@@ -1588,9 +1585,10 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_user_xattrs(
     // values are valid for the read of their sizes, and none of it changes
     // during the call, but for what the call frees itself.
     let xattrs = unsafe { Xattrs::new(xattrs, n_xattrs) };
+    let xattrs = xattrs.copy();
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.set_user_xattrs(xattrs)) }
+    unsafe { uapi16_file_object::change(object, |object| object.set_user_xattrs(xattrs?)) }
 }
 
 /// Adds the extended attribute `name` of the user namespace with the `size`
@@ -1611,9 +1609,10 @@ pub(super) unsafe extern "C" fn uapi16_file_object_add_user_xattr(
     // SAFETY: by the rules of the caller `value` is NULL or valid for the
     // read of `size` bytes, unless `size` is 0.
     let value = unsafe { Bytes::new(value, size) };
+    let (name, value) = (text_in(name), value.get());
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.add_user_xattr(name, value)) }
+    unsafe { uapi16_file_object::change(object, |object| object.add_user_xattr(name?, value?)) }
 }
 
 /// Stores in `ret_count` how many extended attributes of the user namespace
@@ -1797,9 +1796,10 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_symlink_target(
     // SAFETY: by the rules of the caller `target` is NULL or valid for the
     // read of `size` bytes, unless `size` is 0.
     let target = unsafe { Bytes::optional(target, size) };
+    let target = target.map(Bytes::get).transpose();
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.set_symlink_target(target)) }
+    unsafe { uapi16_file_object::change(object, |object| object.set_symlink_target(target?)) }
 }
 
 /// Stores the target of a symbolic link in `ret_target`, and its size in
@@ -1919,9 +1919,9 @@ pub(super) unsafe extern "C" fn uapi16_accept_from_encoding(
     // SAFETY: by the rules of the caller `ret_accept` is NULL or valid for
     // the write of a set of flags.
     let ret_accept = unsafe { Place::new(ret_accept) };
-    let stored = match (name.read().map(CStr::to_str), ret_accept.needed()) {
+    let stored = match (name.read().map(CString::into_string), ret_accept.needed()) {
         (Some(Ok(name)), Ok(ret_accept)) => {
-            let bit = Accept::from_encoding(name).ok_or_else(uapi16_error::absent);
+            let bit = Accept::from_encoding(&name).ok_or_else(uapi16_error::absent);
             bit.map(|bit| ret_accept.store(bit.bits()))
         }
         _ => Err(uapi16_error::misuse()),
@@ -2059,9 +2059,10 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_fs_label(
     // SAFETY: by the rules of the caller `label` is NULL or a string that
     // does not change during the call.
     let label = unsafe { Text::new(label) };
+    let label = label.optional().map(text_in).transpose();
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.set_fs_label(label)) }
+    unsafe { uapi16_file_object::change(object, |object| object.set_fs_label(label?)) }
 }
 
 /// Stores the label of the file system in `ret_fs_label`. The string belongs
@@ -2207,9 +2208,10 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_gpt_label(
     // SAFETY: by the rules of the caller `label` is NULL or a string that
     // does not change during the call.
     let label = unsafe { Text::new(label) };
+    let label = label.optional().map(text_in).transpose();
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.set_gpt_label(label)) }
+    unsafe { uapi16_file_object::change(object, |object| object.set_gpt_label(label?)) }
 }
 
 /// Stores gptLabel in `ret_gpt_label`. The string belongs to the object.

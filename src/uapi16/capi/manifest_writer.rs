@@ -335,12 +335,15 @@ unsafe extern "C" fn uapi16_manifest_writer_create_at(
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
+    let name = uapi16_manifest_options::file_name(name);
     // A writer that nobody takes would be dropped, so no place for it is
     // no call. Neither is a place for the error that holds something.
     let made = match options {
-        // SAFETY: by the rules of the caller `dir_fd` stays open until the
-        // writer is freed, which is when it is dropped.
-        Some(options) if !ret_writer.is_null() && reterr_error.is_clear() => unsafe { options.create_at(dir, name) },
+        Some(options) if !ret_writer.is_null() && reterr_error.is_clear() => name.and_then(|name| {
+            // SAFETY: by the rules of the caller `dir_fd` stays open until
+            // the writer is freed, which is when it is dropped.
+            unsafe { options.create_at(dir, name) }
+        }),
         _ => Err(uapi16_error::misuse()),
     };
     // SAFETY: by the rules of the caller `ret_writer` is NULL or valid for the

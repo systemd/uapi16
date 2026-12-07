@@ -633,8 +633,7 @@ pub const UAPI16_SIZE_NONE: u64 = u64::MAX;
 
 /// A string as a setter takes it: UTF-8, which a caller is told to pass.
 pub(super) fn text_in(text: Text<'_>) -> Result<String, uapi16_error> {
-    let text = text.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
-    Ok(text.to_owned())
+    text.get()?.into_string().map_err(|_| uapi16_error::misuse())
 }
 
 /// A size as a setter takes it, where UAPI16_SIZE_NONE is none.
@@ -1525,27 +1524,27 @@ impl uapi16_order_t {
     }
 }
 
-impl Name {
+impl NameBuf {
     /// The name a caller in C passes as `text`: the empty string for the
     /// root of the tree, which has no name, and the name of a file object
     /// for any other file.
-    pub(super) fn from_text(text: Text<'_>) -> Result<&Name, uapi16_error> {
-        let text = text.get()?.to_str();
+    pub(super) fn from_text(text: Text<'_>) -> Result<NameBuf, uapi16_error> {
+        let text = text.get()?.into_string();
         let text = text.map_err(|_| uapi16_error::bad_name(NameProblem::NotUtf8))?;
         if text.is_empty() {
-            return Ok(Name::ROOT);
+            return Ok(Name::ROOT.to_owned());
         }
-        Name::new(text).map_err(uapi16_error::bad_name)
+        NameBuf::new(text).map_err(|e| uapi16_error::bad_name(e.name_problem()))
     }
 }
 
-impl FilePath {
+impl FilePathBuf {
     /// The path a caller in C passes as `text`: that of a file next to the
     /// manifest.
-    pub(super) fn from_text(text: Text<'_>) -> Result<&FilePath, uapi16_error> {
-        let text = text.get()?.to_str();
+    pub(super) fn from_text(text: Text<'_>) -> Result<FilePathBuf, uapi16_error> {
+        let text = text.get()?.into_string();
         let text = text.map_err(|_| uapi16_error::bad_name(NameProblem::NotUtf8))?;
-        FilePath::new(text).map_err(uapi16_error::bad_name)
+        FilePathBuf::new(text).map_err(|e| uapi16_error::bad_name(e.name_problem()))
     }
 }
 
@@ -1616,8 +1615,11 @@ pub(super) unsafe extern "C" fn uapi16_name_compare(name: *const c_char, other: 
     let (name, other) = unsafe { (Text::new(name), Text::new(other)) };
     // A string that is not UTF-8 is no name. Its bytes that are none are
     // taken as the replacement character, so that every two strings have an
-    // order.
-    let (name, other) = (name.lossy(), other.lossy());
+    // order. The strings are not copied: a sort calls this for every two
+    // names it compares, and a copy costs more than the comparison.
+    // SAFETY: the call changes nothing, so nothing frees the strings while
+    // they are compared.
+    let (name, other) = unsafe { (name.lossy(), other.lossy()) };
     // The three numbers of uapi16_name_order_t are small.
     uapi16_name_order_t::of(NamePair::new(&name, &other).ordering()) as c_int
 }
@@ -1641,7 +1643,7 @@ pub(super) unsafe extern "C" fn uapi16_feature_from_name(name: *const c_char) ->
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
-    let name = name.get().ok().and_then(|name| name.to_str().ok());
+    let name = name.get().ok().and_then(|name| name.into_string().ok());
     let feature = name.and_then(|name| name.parse::<Features>().ok());
     let feature = feature.and_then(uapi16_feature_t::of);
     feature.unwrap_or(uapi16_feature_t::UAPI16_FEATURE_NONE) as FeatureNumber

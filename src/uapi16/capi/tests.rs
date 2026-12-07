@@ -57,6 +57,7 @@ impl uapi16_manifest_options {
         top: Descriptor<'_>,
         flags: uapi16_add_flags_t,
     ) -> Result<uapi16_manifest_report, uapi16_error> {
+        let name = uapi16_manifest_options::file_name(name)?;
         // SAFETY: the writer is dropped before this returns, and the
         // descriptor is open for that long, as whoever made `dir` said.
         let mut writer = unsafe { self.create_at(dir, name) }?;
@@ -228,7 +229,7 @@ fn kind_and_errno(error: Error) -> (uapi16_error_kind_t, c_int) {
 
 /// A file object of the C API with the name `name`.
 fn object(name: &CStr) -> uapi16_file_object {
-    uapi16_file_object::new(text(name)).unwrap()
+    uapi16_file_object::new(NameBuf::from_text(text(name)).unwrap())
 }
 
 /// A new root of the C API that records `features`.
@@ -241,7 +242,9 @@ fn root_recording(features: Features) -> uapi16_file_object {
 /// A contents object of the C API that names the file `file`.
 fn in_file(file: &CStr) -> uapi16_contents_object {
     let mut contents = uapi16_contents_object::of(ContentsObject::default());
-    contents.set_file(text(file)).unwrap();
+    contents
+        .set_file(Some(FilePathBuf::from_text(text(file)).unwrap()))
+        .unwrap();
     contents
 }
 
@@ -606,7 +609,7 @@ fn what_an_error_is_about() {
 
     let error = Error::new(ErrorKind::UnwritableName, String::new())
         .named("a")
-        .raw_named(OsStr::from_bytes(b"\xff"))
+        .raw_named(std::ffi::OsStr::from_bytes(b"\xff"))
         .because(NameProblem::NotUtf8);
     let error = uapi16_error::from(error);
     assert_eq!(error.raw_name.as_deref(), Some(&b"\xff"[..]));
@@ -699,11 +702,11 @@ fn checks_what_a_caller_passes() {
             (uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT, libc::EOPNOTSUPP)
         );
     };
-    assert_eq!(Name::from_text(text(c"")).unwrap(), Name::ROOT);
-    assert_eq!(Name::from_text(text(c"a/b")).unwrap().as_str(), "a/b");
+    assert_eq!(NameBuf::from_text(text(c"")).unwrap(), Name::ROOT);
+    assert_eq!(NameBuf::from_text(text(c"a/b")).unwrap().as_str(), "a/b");
     assert_eq!(
         // SAFETY: NULL is no string.
-        misuse(Name::from_text(unsafe { Text::new(ptr::null()) }).unwrap_err()),
+        misuse(NameBuf::from_text(unsafe { Text::new(ptr::null()) }).unwrap_err()),
         None
     );
     for (name, problem) in [
@@ -714,7 +717,7 @@ fn checks_what_a_caller_passes() {
         (c"a\x01", uapi16_name_problem_t::UAPI16_NAME_PROBLEM_CONTROL_CHARACTER),
     ] {
         assert_eq!(
-            misuse(Name::from_text(text(name)).unwrap_err()),
+            misuse(NameBuf::from_text(text(name)).unwrap_err()),
             Some(problem),
             "{:?}",
             name
@@ -805,9 +808,28 @@ fn checks_what_a_caller_passes() {
     unsafe { Place::<u64>::new(ptr::null_mut()) }.store(1);
 
     // A string that is no UTF-8 has an order all the same.
+    // SAFETY: NULL is no string, and the other one stays as it is.
+    unsafe {
+        assert_eq!(Text::new(ptr::null()).lossy(), "");
+        assert_eq!(text(c"a\xffb").lossy(), "a\u{fffd}b");
+    }
+    // The safe readers hand out copies, and the unsafe one the string or
+    // the bytes themselves.
+    let some = c"some";
+    let copy = text(some).get().unwrap();
+    assert_eq!(copy.as_c_str(), some);
+    assert_ne!(copy.as_ptr(), some.as_ptr());
+    // SAFETY: the string stays as it is.
+    assert_eq!(unsafe { text(some).borrow() }.map(CStr::as_ptr), Some(some.as_ptr()));
+    // SAFETY: as above.
+    assert_eq!(unsafe { bytes(b"abc").borrow() }.unwrap(), b"abc");
+    // A copy that is wiped when it goes, of a string that has to be UTF-8.
+    let wiped = text(some).wiped().unwrap();
+    assert_eq!(wiped.as_str(), "some");
+    assert_ne!(wiped.as_ptr(), some.as_ptr().cast());
+    misuse(text(c"\xff").wiped().unwrap_err());
     // SAFETY: NULL is no string.
-    assert_eq!(unsafe { Text::new(ptr::null()) }.lossy(), "");
-    assert_eq!(text(c"a\xffb").lossy(), "a\u{fffd}b");
+    misuse(unsafe { Text::new(ptr::null()) }.wiped().unwrap_err());
 }
 
 /// The features a caller passes as a list, and one at a time.
@@ -1125,10 +1147,13 @@ fn file_objects() {
     assert_eq!(o.file.inode_type().st_mode(), libc::S_IFREG);
     assert!(!o.is_root());
 
-    o.set_name(text(c"dir/other")).unwrap();
+    o.set_name(NameBuf::new("dir/other").unwrap()).unwrap();
     assert_eq!(name(&o).as_c_str(), c"dir/other");
-    assert_eq!(o.set_name(text(c"")).unwrap_err().errno, libc::EINVAL);
-    assert_eq!(o.set_name(text(c"a//b")).unwrap_err().errno, libc::EINVAL);
+    assert_eq!(o.set_name(Name::ROOT.to_owned()).unwrap_err().errno, libc::EINVAL);
+    // SAFETY: `o` is an object that nothing else uses, and the name is a
+    // string.
+    let set = unsafe { uapi16_file_object_set_name(&mut o, c"a//b".as_ptr(), ptr::null_mut()) };
+    assert_eq!(set, -libc::EINVAL);
     assert_eq!(name(&o).as_c_str(), c"dir/other");
 
     for (inode_type, st_mode) in [
@@ -1161,22 +1186,25 @@ fn file_objects() {
     absent(o.user_name().unwrap_err());
     absent(o.group_name().unwrap_err());
     absent(o.fs_label().unwrap_err());
-    o.set_user_name(text(c"root")).unwrap();
-    o.set_group_name(text(c"wheel")).unwrap();
+    o.set_user_name(Some("root".into())).unwrap();
+    o.set_group_name(Some("wheel".into())).unwrap();
     let (user, group) = (o.user_name().unwrap(), o.group_name().unwrap());
     // SAFETY: the two are strings of the object, which is not changed
     // while they are read.
     let (user, group) = unsafe { (CStr::from_ptr(user), CStr::from_ptr(group)) };
     assert_eq!((user, group), (c"root", c"wheel"));
     assert_eq!(o.user_name().unwrap(), o.user_name().unwrap());
-    assert_eq!(o.set_user_name(text(c"\xff")).unwrap_err().errno, libc::EINVAL);
+    // SAFETY: `o` is an object that nothing else uses, and the name is a
+    // string.
+    let set = unsafe { uapi16_file_object_set_user_name(&mut o, c"\xff".as_ptr()) };
+    assert_eq!(set, -libc::EINVAL);
     assert_eq!(o.file.inode().user_name(), Some("root"));
     // NULL takes the name away.
-    // SAFETY: NULL is no string.
-    o.set_user_name(unsafe { Text::new(ptr::null()) }).unwrap();
+    // SAFETY: as above, and NULL is no string.
+    assert_eq!(unsafe { uapi16_file_object_set_user_name(&mut o, ptr::null()) }, 0);
     assert_eq!(o.file.inode().user_name(), None);
     absent(o.user_name().unwrap_err());
-    o.set_user_name(text(c"root")).unwrap();
+    o.set_user_name(Some("root".into())).unwrap();
 
     o.set_inode_token(7).unwrap();
     assert_eq!(o.file.inode_token().map(NonZeroU64::get), Some(7));
@@ -1187,11 +1215,11 @@ fn file_objects() {
     // order of their names.
     absent(o.user_xattrs().unwrap_err());
     assert_eq!(o.user_xattr(0).unwrap_err().errno, libc::EINVAL);
-    o.set_user_xattrs(xattrs(&[])).unwrap();
+    o.set_user_xattrs(Some(BTreeMap::new())).unwrap();
     assert_eq!(o.user_xattrs().unwrap(), 0);
-    o.add_user_xattr(text(c"b"), bytes(b"two")).unwrap();
-    o.add_user_xattr(text(c"a"), bytes(b"")).unwrap();
-    o.add_user_xattr(text(c"b"), bytes(b"2\x00")).unwrap();
+    o.add_user_xattr("b".into(), b"two".to_vec()).unwrap();
+    o.add_user_xattr("a".into(), b"".to_vec()).unwrap();
+    o.add_user_xattr("b".into(), b"2\x00".to_vec()).unwrap();
     assert_eq!(o.user_xattrs().unwrap(), 2);
     let xattr = |o: &uapi16_file_object, i| {
         let uapi16_xattr_t { name, value, size } = o.user_xattr(i).unwrap();
@@ -1215,15 +1243,15 @@ fn file_objects() {
         assert_eq!(o.user_xattr(0).unwrap_err().errno, libc::ECHILD);
         o.process = made;
     }
-    o.set_user_xattrs(xattrs(&[])).unwrap();
+    o.set_user_xattrs(Some(BTreeMap::new())).unwrap();
     assert_eq!(o.user_xattrs().unwrap(), 0);
     // None of the names that were handed out is one of its attributes.
     assert_eq!(o.user_xattr(0).unwrap_err().errno, libc::EINVAL);
     // The names that were handed out are made anew after every change:
     // of all the attributes, and of one that is added.
-    o.add_user_xattr(text(c"z"), bytes(b"1")).unwrap();
+    o.add_user_xattr("z".into(), b"1".to_vec()).unwrap();
     assert_eq!(xattr(&o, 0), (c"z".to_owned(), b"1".to_vec()));
-    o.add_user_xattr(text(c"y"), bytes(b"2")).unwrap();
+    o.add_user_xattr("y".into(), b"2".to_vec()).unwrap();
     assert_eq!(xattr(&o, 0), (c"y".to_owned(), b"2".to_vec()));
     assert_eq!(xattr(&o, 1), (c"z".to_owned(), b"1".to_vec()));
     // A list takes the place of what the object listed. An attribute
@@ -1231,7 +1259,7 @@ fn file_objects() {
     // and change nothing, also in another process, where what the
     // call is given comes first.
     let list = [attribute(c"b", b"2"), attribute(c"a", b"")];
-    o.set_user_xattrs(xattrs(&list)).unwrap();
+    o.set_user_xattrs(xattrs(&list).copy().unwrap()).unwrap();
     assert_eq!(o.user_xattrs().unwrap(), 2);
     assert_eq!(xattr(&o, 0), (c"a".to_owned(), b"".to_vec()));
     assert_eq!(xattr(&o, 1), (c"b".to_owned(), b"2".to_vec()));
@@ -1249,24 +1277,31 @@ fn file_objects() {
         &[no_value],
         &[attribute(c"\xff", b"1")],
     ];
+    // SAFETY: `o` is an object that nothing else uses, and each list is
+    // valid for the read of its attributes, whose names are strings or
+    // NULL and whose values are valid for the read of their sizes or NULL.
+    let set = |o: &mut uapi16_file_object, list: &[uapi16_xattr_t]| unsafe {
+        uapi16_file_object_set_user_xattrs(o, list.as_ptr(), list.len())
+    };
     for list in wrong {
-        assert_eq!(o.set_user_xattrs(xattrs(list)).unwrap_err().errno, libc::EINVAL);
+        assert_eq!(set(&mut o, list), -libc::EINVAL);
         assert_eq!(o.user_xattrs().unwrap(), 2);
         assert_eq!(xattr(&o, 1), (c"b".to_owned(), b"2".to_vec()));
     }
     if let Some(elsewhere) = Process::elsewhere() {
         let made = mem::replace(&mut o.process, elsewhere);
-        assert_eq!(o.set_user_xattrs(xattrs(wrong[0])).unwrap_err().errno, libc::EINVAL);
-        assert_eq!(o.set_user_xattrs(xattrs(&list)).unwrap_err().errno, libc::ECHILD);
+        assert_eq!(set(&mut o, wrong[0]), -libc::EINVAL);
+        assert_eq!(set(&mut o, &list), -libc::ECHILD);
         o.process = made;
     }
     // NULL takes the list away, whatever the count is, and an empty
     // one lists none.
-    // SAFETY: NULL is no attributes.
-    o.set_user_xattrs(unsafe { Xattrs::new(ptr::null(), 2) }).unwrap();
+    // SAFETY: `o` is an object that nothing else uses, and NULL is no
+    // attributes.
+    assert_eq!(unsafe { uapi16_file_object_set_user_xattrs(&mut o, ptr::null(), 2) }, 0);
     absent(o.user_xattrs().unwrap_err());
     assert_eq!(o.user_xattr(0).unwrap_err().errno, libc::EINVAL);
-    o.set_user_xattrs(xattrs(&[])).unwrap();
+    o.set_user_xattrs(Some(BTreeMap::new())).unwrap();
     assert_eq!(o.user_xattrs().unwrap(), 0);
 
     // Whether it is read-only has three answers, and a setter for
@@ -1360,7 +1395,7 @@ fn file_objects() {
     let mut own = in_file(c"blobs/1");
     assert_eq!(own.file().unwrap(), own.file().unwrap());
     absent(own.url().unwrap_err());
-    own.set_url(text(c"https://example.com/1")).unwrap();
+    own.set_url(Some("https://example.com/1".into())).unwrap();
     absent(own.file().unwrap_err());
     // SAFETY: the URL is a string of the contents object, which is not
     // changed while this reads it.
@@ -1374,13 +1409,13 @@ fn file_objects() {
     hand_over_all(&mut o, Vec::new()).unwrap();
     assert_eq!(o.contents().unwrap(), 0);
     assert!(implied(&o));
-    let empty = own.set_file(text(c"")).unwrap_err();
+    let empty = FilePathBuf::from_text(text(c"")).unwrap_err();
     assert_eq!(
         empty.name_problem,
         Some(uapi16_name_problem_t::UAPI16_NAME_PROBLEM_EMPTY)
     );
     o.set_type(libc::S_IFLNK).unwrap();
-    o.set_symlink_target(Some(bytes(b"to\xff"))).unwrap();
+    o.set_symlink_target(Some(b"to\xff".to_vec())).unwrap();
     assert_eq!(o.symlink_target().unwrap(), b"to\xff");
     let sources: Vec<_> = o.file.sources(kinds).map(|source| source.location()).collect();
     assert_eq!(sources, [SourceLocation::Literal(b"to\xff")]);
@@ -1400,9 +1435,9 @@ fn file_objects() {
         // object, which is not changed while this reads them.
         unsafe { (CStr::from_ptr(name).to_owned(), CStr::from_ptr(value).to_owned()) }
     };
-    own.add_http_header(text(c"Gone"), text(c"1")).unwrap();
+    own.add_http_header("Gone".into(), "1".into()).unwrap();
     let list = [http_header(c"X-B", c"2"), http_header(c"X-A", c"")];
-    own.set_http_headers(headers(&list)).unwrap();
+    own.set_http_headers(headers(&list).copy().unwrap()).unwrap();
     assert_eq!(own.http_headers().unwrap(), 2);
     assert_eq!(field(&own, 0), (c"X-B".to_owned(), c"2".to_owned()));
     assert_eq!(field(&own, 1), (c"X-A".to_owned(), c"".to_owned()));
@@ -1426,27 +1461,31 @@ fn file_objects() {
         [a, b, http_header(c"C", c"\xff"), d],
         [a, b, http_header(c"b", c"3"), d],
     ];
+    // SAFETY: `own` is an object that nothing else uses, and each list is
+    // valid for the read of its header fields, whose names and values are
+    // strings or NULL.
+    let set = |own: &mut uapi16_contents_object, list: &[uapi16_http_header_t]| unsafe {
+        uapi16_contents_object_set_http_headers(own, list.as_ptr(), list.len())
+    };
     for list in &wrong {
-        assert_eq!(own.set_http_headers(headers(list)).unwrap_err().errno, libc::EINVAL);
+        assert_eq!(set(&mut own, list), -libc::EINVAL);
         assert_eq!(own.http_headers().unwrap(), 2);
         assert_eq!(field(&own, 0), (c"X-B".to_owned(), c"2".to_owned()));
     }
     if let Some(elsewhere) = Process::elsewhere() {
         let made = mem::replace(&mut own.process, elsewhere);
-        assert_eq!(
-            own.set_http_headers(headers(&wrong[4])).unwrap_err().errno,
-            libc::EINVAL
-        );
-        assert_eq!(own.set_http_headers(headers(&list)).unwrap_err().errno, libc::ECHILD);
+        assert_eq!(set(&mut own, &wrong[4]), -libc::EINVAL);
+        assert_eq!(set(&mut own, &list), -libc::ECHILD);
         own.process = made;
     }
-    // SAFETY: NULL is no header fields.
-    let none = unsafe { HttpHeaders::new(ptr::null(), 2) };
-    own.set_http_headers(none).unwrap();
+    // SAFETY: `own` is an object that nothing else uses, and NULL is no
+    // header fields.
+    let set = unsafe { uapi16_contents_object_set_http_headers(&mut own, ptr::null(), 2) };
+    assert_eq!(set, 0);
     assert_eq!(own.http_headers().unwrap(), 0);
     assert_eq!(own.http_header(0).unwrap_err().errno, libc::EINVAL);
-    own.set_http_headers(headers(&list)).unwrap();
-    own.set_http_headers(headers(&[])).unwrap();
+    own.set_http_headers(headers(&list).copy().unwrap()).unwrap();
+    own.set_http_headers(Vec::new()).unwrap();
     assert_eq!(own.http_headers().unwrap(), 0);
 
     // What the object states, as the features of its fields.
@@ -1480,9 +1519,12 @@ fn roots() {
     assert_eq!(root.file.inode_type().st_mode(), libc::S_IFDIR);
     root.set_type(libc::S_IFDIR).unwrap();
     assert_eq!(root.set_type(libc::S_IFREG).unwrap_err().errno, libc::EINVAL);
-    assert_eq!(root.set_name(text(c"a")).unwrap_err().errno, libc::EINVAL);
+    assert_eq!(
+        root.set_name(NameBuf::new("a").unwrap()).unwrap_err().errno,
+        libc::EINVAL
+    );
     root.set_mode(0o755).unwrap();
-    root.set_fs_label(text(c"label")).unwrap();
+    root.set_fs_label(Some("label".into())).unwrap();
     root.file_system_mut().unwrap().set_fat_serial(Some(FatSerial::new(7)));
     // SAFETY: fs_label() returns a string of the object, which is not
     // changed while it is read.
@@ -1552,7 +1594,7 @@ fn roots() {
     // The other way round, in a record and in none yet.
     let mut file = object(c"a/file");
     file.as_file(Some(3)).unwrap();
-    file.set_fs_label(text(c"label")).unwrap();
+    file.set_fs_label(Some("label".into())).unwrap();
     assert_eq!(
         refused(file.as_file(None).unwrap_err(), c"fsLabel").as_deref(),
         Some(c"a/file")
@@ -1716,7 +1758,7 @@ fn root_adds() {
         writer.add_object(&object(c"file")).unwrap();
         let mut root = object(c"");
         root.set_mode(0o750).unwrap();
-        root.set_fs_label(text(c"label")).unwrap();
+        root.set_fs_label(Some("label".into())).unwrap();
         let uuid = Uuid::new([3; Uuid::SIZE]);
         root.file_system_mut().unwrap().set_uuid(Some(uuid));
         writer.add_object(&root).unwrap();
@@ -1748,7 +1790,7 @@ fn root_adds() {
 fn stated_features() {
     type Setter = fn(&mut uapi16_file_object);
     let root_only_fields: [(Features, Setter); 4] = [
-        (Features::FS_LABEL, |o| o.set_fs_label(text(c"label")).unwrap()),
+        (Features::FS_LABEL, |o| o.set_fs_label(Some("label".into())).unwrap()),
         (Features::FS_UUID, |o| {
             o.file_system_mut().unwrap().set_uuid(Some(Uuid::new([1; Uuid::SIZE])))
         }),
@@ -1766,8 +1808,8 @@ fn stated_features() {
                 let mut expected = Features::NONE;
                 if with_inode_attributes {
                     o.set_mode(0o755).unwrap();
-                    o.set_user_xattrs(xattrs(&[])).unwrap();
-                    o.add_user_xattr(text(c"key"), bytes(b"value")).unwrap();
+                    o.set_user_xattrs(Some(BTreeMap::new())).unwrap();
+                    o.add_user_xattr("key".into(), b"value".to_vec()).unwrap();
                     expected |= Features::MODE | Features::USER_XATTR;
                 }
                 for (place, (feature, set)) in root_only_fields.iter().enumerate() {
@@ -1822,9 +1864,9 @@ fn validity_checks() {
             if with_fields {
                 for o in [&mut root, &mut file] {
                     o.set_mode(0o755).unwrap();
-                    o.set_user_xattrs(xattrs(&[])).unwrap();
-                    o.add_user_xattr(text(c"key"), bytes(b"value")).unwrap();
-                    o.set_fs_label(text(c"label")).unwrap();
+                    o.set_user_xattrs(Some(BTreeMap::new())).unwrap();
+                    o.add_user_xattr("key".into(), b"value".to_vec()).unwrap();
+                    o.set_fs_label(Some("label".into())).unwrap();
                 }
             }
             for (now, valid) in TIMES.into_iter().zip(holds) {
@@ -1849,11 +1891,11 @@ fn retained_features() {
     let mut o = object(c"dir/file");
     o.set_mode(libc::S_IFREG | 0o644).unwrap();
     o.inode_mut().unwrap().set_uid(Some(1));
-    o.set_user_name(text(c"user")).unwrap();
-    o.set_group_name(text(c"group")).unwrap();
+    o.set_user_name(Some("user".into())).unwrap();
+    o.set_group_name(Some("group".into())).unwrap();
     o.file_mut().unwrap().set_size(Some(3));
-    o.set_user_xattrs(xattrs(&[])).unwrap();
-    o.add_user_xattr(text(c"key"), bytes(b"value")).unwrap();
+    o.set_user_xattrs(Some(BTreeMap::new())).unwrap();
+    o.add_user_xattr("key".into(), b"value".to_vec()).unwrap();
     o.set_inode_token(4).unwrap();
     hand_over(&mut o, in_file(c"blobs/1")).unwrap();
     let (name, user, group) = (o.name().unwrap(), o.user_name().unwrap(), o.group_name().unwrap());
@@ -1883,11 +1925,11 @@ fn retained_features() {
     assert_eq!(o.user_xattr(0).unwrap_err().errno, libc::EINVAL);
     // The names of the attributes that went are not handed out for the
     // ones that come after them.
-    o.add_user_xattr(text(c"later"), bytes(b"1")).unwrap();
+    o.add_user_xattr("later".into(), b"1".to_vec()).unwrap();
     let later = o.user_xattr(0).unwrap().name;
     // SAFETY: the name is a string of the object, which is there.
     assert_eq!(unsafe { CStr::from_ptr(later) }, c"later");
-    o.set_user_xattrs(xattrs(&[])).unwrap();
+    o.set_user_xattrs(Some(BTreeMap::new())).unwrap();
     o.retain_features(kept).unwrap();
     // What belongs to no feature stays.
     assert_eq!(o.file.inode_type(), InodeType::Regular);
@@ -1902,7 +1944,7 @@ fn retained_features() {
     // The root loses what only it has the same way.
     let mut root = object(c"");
     root.set_mode(0o755).unwrap();
-    root.set_fs_label(text(c"label")).unwrap();
+    root.set_fs_label(Some("label".into())).unwrap();
     root.file_system_mut().unwrap().set_fat_serial(Some(FatSerial::new(7)));
     root.file_system_mut()
         .unwrap()
@@ -1966,7 +2008,7 @@ fn another_process() {
     let mut options = uapi16_manifest_options::new();
     // SAFETY: here and below, `dir` and `nowhere` stay open until the
     // test ends, and what borrows them is dropped before that.
-    let mut created = unsafe { options.create_at(descriptor(&dir), text(c"m")) }.unwrap();
+    let mut created = unsafe { options.create_at(descriptor(&dir), "m".into()) }.unwrap();
     // The name the new file has until it gets its own, where the file
     // system makes no file without a name.
     let names = || fs::read_dir(&out.0).unwrap().map(|entry| entry.unwrap().file_name());
@@ -1980,8 +2022,8 @@ fn another_process() {
     link.set_type(libc::S_IFLNK).unwrap();
     let mut fetched = object(c"f");
     let mut at_url = uapi16_contents_object::of(ContentsObject::default());
-    at_url.set_url(text(c"https://example.com/f")).unwrap();
-    at_url.add_http_header(text(c"Accept"), text(c"*/*")).unwrap();
+    at_url.set_url(Some("https://example.com/f".into())).unwrap();
+    at_url.add_http_header("Accept".into(), "*/*".into()).unwrap();
     hand_over(&mut fetched, at_url).unwrap();
     let mut contents = in_file(c"blobs/1");
     let mut sha256 = uapi16_sha256_context::new();
@@ -2038,7 +2080,7 @@ fn another_process() {
     child(options.set_sync(true).unwrap_err());
     // SAFETY: as above.
     unsafe {
-        child(options.create_at(descriptor(&dir), text(c"n")).err().unwrap());
+        child(options.create_at(descriptor(&dir), "n".into()).err().unwrap());
         child(options.open(descriptor(&nowhere)).err().unwrap());
         child(uapi16_writer::begin(descriptor(&nowhere), Some(&root), SignedPartFn::none()).unwrap_err());
     }
@@ -2047,7 +2089,7 @@ fn another_process() {
     // A writer that is finished says so only in its own process.
     child(finished.finish().unwrap_err());
     child(file.set_mode(0o644).unwrap_err());
-    child(file.set_name(text(c"b")).unwrap_err());
+    child(file.set_name(NameBuf::new("b").unwrap()).unwrap_err());
     child(file.user_xattrs().unwrap_err());
     child(file.contents().unwrap_err());
     // SAFETY: NULL is no places.
@@ -2067,10 +2109,10 @@ fn another_process() {
     child(root.order().unwrap_err());
     // A target goes to a symbolic link alone, which a call checks for
     // after the process: the type is a field, which set_type() changes.
-    child(link.set_symlink_target(Some(bytes(b"to"))).unwrap_err());
+    child(link.set_symlink_target(Some(b"to".to_vec())).unwrap_err());
     child(link.symlink_target().unwrap_err());
     child(file.symlink_target().unwrap_err());
-    child(file.set_symlink_target(Some(bytes(b"to"))).unwrap_err());
+    child(file.set_symlink_target(Some(b"to".to_vec())).unwrap_err());
     // So do the sources, and a header field that is not there fails
     // for that first.
     let mut source = MaybeUninit::<uapi16_source_t>::uninit();
@@ -2101,23 +2143,30 @@ fn another_process() {
     let handed = unsafe { Handover::new(&mut no_contents) }.unwrap();
     assert_eq!(file.add_contents_object(handed).unwrap_err().errno, libc::EINVAL);
     let mut contents = contents;
-    child(contents.set_file(text(c"d")).unwrap_err());
-    child(contents.set_url(text(c"https://example.com/")).unwrap_err());
-    child(contents.set_literal(Some(bytes(b"x"))).unwrap_err());
-    child(contents.set_encoding(text(c"gzip")).unwrap_err());
-    child(contents.add_http_header(text(c"Accept"), text(c"*/*")).unwrap_err());
+    child(contents.set_file(Some(FilePathBuf::new("d").unwrap())).unwrap_err());
+    child(contents.set_url(Some("https://example.com/".into())).unwrap_err());
+    child(contents.set_literal(Some(b"x".to_vec())).unwrap_err());
+    child(contents.set_encoding(Some("gzip".into())).unwrap_err());
+    child(contents.add_http_header("Accept".into(), "*/*".into()).unwrap_err());
     let accept = [http_header(c"Accept", c"*/*")];
-    child(contents.set_http_headers(headers(&accept)).unwrap_err());
-    child(contents.set_http_headers(headers(&[])).unwrap_err());
+    child(contents.set_http_headers(headers(&accept).copy().unwrap()).unwrap_err());
+    child(contents.set_http_headers(Vec::new()).unwrap_err());
     child(contents.contents().unwrap_err());
     child(contents.http_headers().unwrap_err());
-    assert_eq!(contents.set_file(text(c"")).unwrap_err().errno, libc::EINVAL);
+    // What a call is given is checked first, and copied before the call
+    // gets to the object.
+    // SAFETY: `contents` is an object that nothing else uses, and the file
+    // is a string.
+    let set = unsafe { uapi16_contents_object_set_file(&mut contents, c"".as_ptr(), ptr::null_mut()) };
+    assert_eq!(set, -libc::EINVAL);
     let twice = [http_header(c"Accept", c"*/*"), http_header(c"accept", c"*/*")];
-    let refused = contents.set_http_headers(headers(&twice)).unwrap_err();
-    assert_eq!(refused.errno, libc::EINVAL);
+    // SAFETY: as above, and the list is valid for the read of its header
+    // fields, whose names and values are strings.
+    let refused = unsafe { uapi16_contents_object_set_http_headers(&mut contents, twice.as_ptr(), twice.len()) };
+    assert_eq!(refused, -libc::EINVAL);
     assert_eq!(contents.http_header(0).unwrap_err().errno, libc::EINVAL);
     assert_eq!(file.contents_object(0).unwrap_err().errno, libc::EINVAL);
-    child(sha256.update(bytes(b"x")).unwrap_err());
+    child(sha256.update(b"x").unwrap_err());
     child(sha256.finish().unwrap_err());
     child(records.write_file(&object(c"x")).unwrap_err());
     child(records.finish().unwrap_err());
@@ -2147,7 +2196,7 @@ fn another_process() {
         // SAFETY: as above.
         let refused = unsafe { uapi16_writer::begin(descriptor(&nowhere), Some(&foreign), SignedPartFn::none()) };
         child(refused.unwrap_err());
-        let mut signature = uapi16_signature_object::new(text(c"openpgp")).unwrap();
+        let mut signature = uapi16_signature_object::new("openpgp".into());
         signature.process = elsewhere;
         child(of_records.write_signature(&signature).unwrap_err());
         of_records.write_file(&object(c"x")).unwrap();
@@ -2250,12 +2299,14 @@ fn another_process() {
     };
     assert_eq!(found, (-libc::EOPNOTSUPP, -libc::ECHILD));
     assert_eq!(file.set_type(0).unwrap_err().errno, libc::EINVAL);
-    assert_eq!(file.set_name(text(c"a//b")).unwrap_err().errno, libc::EINVAL);
-    assert_eq!(
-        // SAFETY: NULL is no bytes, whatever the size.
-        sha256.update(unsafe { Bytes::new(ptr::null(), 1) }).unwrap_err().errno,
-        libc::EINVAL
-    );
+    // SAFETY: `file` is an object that nothing else uses, and the name is
+    // a string.
+    let set = unsafe { uapi16_file_object_set_name(&mut file, c"a//b".as_ptr(), ptr::null_mut()) };
+    assert_eq!(set, -libc::EINVAL);
+    // SAFETY: `sha256` is an object that nothing else uses, and NULL is no
+    // bytes, whatever the size.
+    let updated = unsafe { uapi16_sha256_context_update(&mut sha256, ptr::null(), 1) };
+    assert_eq!(updated, -libc::EINVAL);
     // SAFETY: -1 is negative, and only a number that is not has to be
     // open.
     let nowhere_to = unsafe { Descriptor::new(-1) };
@@ -2351,10 +2402,10 @@ fn the_functions() {
         object.set_type(st_mode).unwrap();
         if let Some(data) = data {
             let mut sha256 = uapi16_sha256_context::new();
-            sha256.update(bytes(data)).unwrap();
+            sha256.update(data).unwrap();
             let hash = Sha256::from(sha256.finish().unwrap());
             assert_eq!(Sha256::from(sha256.finish().unwrap()), hash);
-            assert_eq!(sha256.update(bytes(data)).unwrap_err().errno, libc::ESTALE);
+            assert_eq!(sha256.update(data).unwrap_err().errno, libc::ESTALE);
             let file = object.file_mut().unwrap();
             file.set_size(Some(data.len() as u64));
             file.set_sha256(Some(hash));
@@ -2647,7 +2698,7 @@ fn reading() {
         let mut kept = Kept::new();
         assert_eq!(reader.next_signature(kept.place()).unwrap(), UAPI16_READ_END);
         assert!(kept.get().is_none());
-        kept.place().store(uapi16_signature_object::new(text(c"mine")).unwrap());
+        kept.place().store(uapi16_signature_object::new("mine".into()));
         let mine = kept.0;
         for _ in 0..2 {
             assert_eq!(reader.next_signature(kept.place()).unwrap(), UAPI16_READ_END);
@@ -2757,14 +2808,14 @@ fn refilled_objects() {
     inode.set_uid(Some(1));
     inode.set_gid(Some(2));
     inode.set_mtime_nsec(Some(3));
-    full.set_user_name(text(c"user")).unwrap();
-    full.set_group_name(text(c"group")).unwrap();
+    full.set_user_name(Some("user".into())).unwrap();
+    full.set_group_name(Some("group".into())).unwrap();
     let file = full.file_mut().unwrap();
     file.set_size(Some(0));
     file.set_sha256(Some(Sha256::digest(b"")));
     full.set_inode_token(9).unwrap();
-    full.set_user_xattrs(xattrs(&[])).unwrap();
-    full.add_user_xattr(text(c"key"), bytes(b"value")).unwrap();
+    full.set_user_xattrs(Some(BTreeMap::new())).unwrap();
+    full.add_user_xattr("key".into(), b"value".to_vec()).unwrap();
     full.set_read_only(uapi16_read_only_t::UAPI16_READ_ONLY_YES as u64)
         .unwrap();
     full.set_inode_flags(flags(0x20 | 0x10, 0x20)).unwrap();
@@ -2876,8 +2927,9 @@ fn refilled_objects() {
     // names of the first record are not those of the second.
     let named = |name: &CStr, attribute: &CStr| {
         let mut o = object(name);
-        o.set_user_xattrs(xattrs(&[])).unwrap();
-        o.add_user_xattr(text(attribute), bytes(b"1")).unwrap();
+        o.set_user_xattrs(Some(BTreeMap::new())).unwrap();
+        o.add_user_xattr(attribute.to_str().unwrap().into(), b"1".to_vec())
+            .unwrap();
         o
     };
     let root = root_recording(Features::USER_XATTR);
@@ -2963,25 +3015,26 @@ fn lent_descriptors() {
         // keeps there. For a longer name the writer opens the
         // directory of the file itself.
         for (name, shared) in [(c"m", true), (c"sub/m", false)] {
-            let writer = options.create_at(descriptor(&dir), text(name)).unwrap();
+            let name = uapi16_manifest_options::file_name(text(name)).unwrap();
+            let writer = options.create_at(descriptor(&dir), name.clone()).unwrap();
             let lent = writer.directory.as_ref().expect("the directory of a new file");
             assert_eq!(lent.as_raw_fd(), dir.as_raw_fd());
             assert_eq!(Arc::strong_count(lent) > 1, shared, "{:?}", name);
             drop(writer);
             assert!(open(&dir));
         }
-        let mut writer = options.create_at(descriptor(&dir), text(c"m")).unwrap();
+        let mut writer = options.create_at(descriptor(&dir), "m".into()).unwrap();
         writer.finish().unwrap();
         assert!(open(&dir));
         drop(writer);
         assert!(open(&dir));
         // A name that is taken makes no writer.
-        let exists = options.create_at(descriptor(&dir), text(c"m")).err().unwrap();
+        let exists = options.create_at(descriptor(&dir), "m".into()).err().unwrap();
         assert_eq!(exists.kind, uapi16_error_kind_t::UAPI16_ERROR_EXISTS);
         assert!(open(&dir));
         // In another process the writer leaves the descriptor open as
         // well.
-        let mut writer = options.create_at(descriptor(&dir), text(c"n")).unwrap();
+        let mut writer = options.create_at(descriptor(&dir), "n".into()).unwrap();
         if let Some(elsewhere) = Process::elsewhere() {
             writer.process = elsewhere;
         }
@@ -3036,7 +3089,7 @@ fn through_a_pipe() {
         let out_of_order = writer.write_file(&object(c"a")).unwrap_err();
         assert_eq!(out_of_order.problem, Some(ManifestProblem::OutOfOrder));
         let mut labeled = object(c"c");
-        labeled.set_fs_label(text(c"label")).unwrap();
+        labeled.set_fs_label(Some("label".into())).unwrap();
         let not_permitted = writer.write_file(&labeled).unwrap_err();
         assert_eq!(not_permitted.problem, Some(ManifestProblem::FieldNotPermitted));
         assert_eq!(
@@ -3045,7 +3098,7 @@ fn through_a_pipe() {
         );
         writer.write_file(&object(c"c")).unwrap();
         writer
-            .write_signature(&uapi16_signature_object::new(text(c"openpgp")).unwrap())
+            .write_signature(&uapi16_signature_object::new("openpgp".into()))
             .unwrap();
         writer.finish().unwrap();
     }
@@ -4687,6 +4740,28 @@ fn lent_contents_objects() {
         assert_eq!(lend(o, 0), Err(libc::EINVAL));
         assert_eq!(uapi16_file_object_set_symlink_target(o, c"to".as_ptr().cast(), 2), 0);
         lend(o, 0).unwrap();
+        assert!(uapi16_file_object_free(o).is_null());
+
+        // A string that a lent contents object handed out can go to a call
+        // that frees the lent object, which copies it first: here the
+        // value of a header field, as the target of a symbolic link.
+        assert_eq!(uapi16_file_object_new(c"l".as_ptr(), &mut o, ptr::null_mut()), 0);
+        assert_eq!(uapi16_contents_object_new(&mut c), 0);
+        assert_eq!(uapi16_contents_object_set_url(c, url.as_ptr()), 0);
+        let (authorization, bearer) = (c"Authorization", c"Bearer t");
+        assert_eq!(
+            uapi16_contents_object_add_http_header(c, authorization.as_ptr(), bearer.as_ptr()),
+            0
+        );
+        assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
+        assert_eq!(uapi16_file_object_set_type(o, libc::S_IFLNK), 0);
+        assert_eq!(
+            uapi16_contents_object_http_header(lend(o, 0).unwrap(), 0, &mut header),
+            0
+        );
+        let length = CStr::from_ptr(header.value).count_bytes();
+        assert_eq!(uapi16_file_object_set_symlink_target(o, header.value.cast(), length), 0);
+        assert_eq!(literal(lend(o, 0).unwrap()), b"Bearer t");
         assert!(uapi16_file_object_free(o).is_null());
 
         // A reader that fills the object again frees what it lent, and the

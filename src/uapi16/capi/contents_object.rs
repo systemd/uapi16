@@ -82,15 +82,10 @@ impl uapi16_contents_object {
         Ok(())
     }
 
-    /// What uapi16_contents_object_set_file() does. NULL names no place,
-    /// and the empty name is that of the root, which is no file next to a
-    /// manifest.
-    pub(super) fn set_file(&mut self, file: Text<'_>) -> Result<(), uapi16_error> {
-        let Some(file) = file.optional() else {
-            return self.set_location(ContentsLocation::Implied);
-        };
-        let file = FilePath::from_text(file)?;
-        self.set_location(ContentsLocation::File(file.to_owned()))
+    /// What uapi16_contents_object_set_file() does with the copy of the
+    /// file it is given. None names no place.
+    pub(super) fn set_file(&mut self, file: Option<FilePathBuf>) -> Result<(), uapi16_error> {
+        self.set_location(file.map_or(ContentsLocation::Implied, ContentsLocation::File))
     }
 
     /// What uapi16_contents_object_file() stores.
@@ -98,14 +93,11 @@ impl uapi16_contents_object {
         Texts::stored(&self.texts.file, self.contents()?.file().map(FilePath::as_str))
     }
 
-    /// What uapi16_contents_object_set_url() does. NULL takes the URL
-    /// away, and names no place, as it does for a file.
-    pub(super) fn set_url(&mut self, url: Text<'_>) -> Result<(), uapi16_error> {
-        let Some(url) = url.optional() else {
-            return self.set_location(ContentsLocation::Implied);
-        };
-        let url = text_in(url)?;
-        self.set_location(ContentsLocation::Url(url))
+    /// What uapi16_contents_object_set_url() does with the copy of the URL
+    /// it is given. None takes the URL away, and names no place, as it does
+    /// for a file.
+    pub(super) fn set_url(&mut self, url: Option<String>) -> Result<(), uapi16_error> {
+        self.set_location(url.map_or(ContentsLocation::Implied, ContentsLocation::Url))
     }
 
     /// What uapi16_contents_object_url() stores.
@@ -113,14 +105,11 @@ impl uapi16_contents_object {
         Texts::stored(&self.texts.url, self.contents()?.url())
     }
 
-    /// What uapi16_contents_object_set_literal() does. None for NULL takes
-    /// the literal away, and names no place, as it does for a file.
-    pub(super) fn set_literal(&mut self, data: Option<Bytes<'_>>) -> Result<(), uapi16_error> {
-        let Some(data) = data else {
-            return self.set_location(ContentsLocation::Implied);
-        };
-        let data = data.get()?.to_vec();
-        self.set_location(ContentsLocation::Literal(data))
+    /// What uapi16_contents_object_set_literal() does with the copy of the
+    /// bytes it is given. None takes the literal away, and names no place,
+    /// as it does for a file.
+    pub(super) fn set_literal(&mut self, data: Option<Vec<u8>>) -> Result<(), uapi16_error> {
+        self.set_location(data.map_or(ContentsLocation::Implied, ContentsLocation::Literal))
     }
 
     /// What uapi16_contents_object_literal() stores.
@@ -128,10 +117,9 @@ impl uapi16_contents_object {
         self.contents()?.literal().ok_or_else(uapi16_error::absent)
     }
 
-    /// What uapi16_contents_object_set_encoding() does: NULL takes the
-    /// encoding away.
-    pub(super) fn set_encoding(&mut self, encoding: Text<'_>) -> Result<(), uapi16_error> {
-        let encoding = encoding.optional().map(text_in).transpose()?;
+    /// What uapi16_contents_object_set_encoding() does with the copy of
+    /// the encoding it is given. None takes the encoding away.
+    pub(super) fn set_encoding(&mut self, encoding: Option<String>) -> Result<(), uapi16_error> {
         self.contents_mut()?.set_encoding(encoding);
         self.texts.encoding.reset();
         Ok(())
@@ -142,34 +130,21 @@ impl uapi16_contents_object {
         Texts::stored(&self.texts.encoding, self.contents()?.encoding())
     }
 
-    /// What uapi16_contents_object_set_http_headers() does: the object has
-    /// the header fields `headers` in place of those it had, and none for
-    /// NULL. What the call is given is checked first, then the process, and
-    /// the names and the values are copied only after both, and before
-    /// anything changes, as they can be the object's own: a call that fails
-    /// leaves no copy of a value behind.
-    pub(super) fn set_http_headers(&mut self, headers: HttpHeaders<'_>) -> Result<(), uapi16_error> {
-        let headers = headers.checked()?;
-        let contents = self.contents_mut()?;
-        let headers = headers
-            .into_iter()
-            .map(|(name, value)| (name.to_owned(), value.to_owned()));
-        contents.set_http_headers(headers.collect())?;
+    /// What uapi16_contents_object_set_http_headers() does with the copy
+    /// of the header fields it is given: the object has them in place of
+    /// those it had.
+    pub(super) fn set_http_headers(&mut self, headers: Vec<(String, WipedString)>) -> Result<(), uapi16_error> {
+        self.contents_mut()?.set_wiped_http_headers(headers)?;
         // The strings that were handed out are those of the fields it had.
         // The next call that hands one out makes them anew.
         self.texts.http_headers.reset();
         Ok(())
     }
 
-    /// What uapi16_contents_object_add_http_header() does. What the call is
-    /// given is checked first, then the process, and the value is copied
-    /// only after both, into the copy the object keeps: a call that fails
-    /// leaves no copy of it behind.
-    pub(super) fn add_http_header(&mut self, name: Text<'_>, value: Text<'_>) -> Result<(), uapi16_error> {
-        let name = text_in(name)?;
-        let value = value.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
-        let contents = self.contents_mut()?;
-        let field = contents.add_http_header_numbered(name, value.to_owned());
+    /// What uapi16_contents_object_add_http_header() does with the copies
+    /// of the name and the value it is given.
+    pub(super) fn add_http_header(&mut self, name: String, value: WipedString) -> Result<(), uapi16_error> {
+        let field = self.contents_mut()?.add_http_header_numbered(name, value);
         // The strings of the other fields that were handed out stay where
         // they are.
         if let Some(headers) = self.texts.http_headers.get_mut() {
@@ -285,14 +260,15 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_set_file(
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
     let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
-    // SAFETY: by the rules of the caller `contents` is NULL or an object that
-    // nothing else uses during the call.
-    let object = unsafe { contents.as_mut() };
     // SAFETY: by the rules of the caller `file` is NULL or a string that
     // does not change during the call.
     let file = unsafe { Text::new(file) };
+    let file = file.optional().map(FilePathBuf::from_text).transpose();
+    // SAFETY: by the rules of the caller `contents` is NULL or an object that
+    // nothing else uses during the call.
+    let object = unsafe { contents.as_mut() };
     let set = match object {
-        Some(object) if reterr_error.is_clear() => object.set_file(file),
+        Some(object) if reterr_error.is_clear() => file.and_then(|file| object.set_file(file)),
         _ => Err(uapi16_error::misuse()),
     };
     reterr_error.returned(set)
@@ -326,9 +302,10 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_set_url(
     // SAFETY: by the rules of the caller `url` is NULL or a string that does
     // not change during the call.
     let url = unsafe { Text::new(url) };
+    let url = url.optional().map(text_in).transpose();
     // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_contents_object::change(contents, |object| object.set_url(url)) }
+    unsafe { uapi16_contents_object::change(contents, |object| object.set_url(url?)) }
 }
 
 /// Stores the URL the data is at in `ret_url`. -ENODATA where the object names
@@ -360,9 +337,10 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_set_literal(
     // SAFETY: by the rules of the caller `data` is NULL or valid for the read
     // of `size` bytes, unless `size` is 0.
     let data = unsafe { Bytes::optional(data, size) };
+    let data = data.map(Bytes::get).transpose();
     // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_contents_object::change(contents, |object| object.set_literal(data)) }
+    unsafe { uapi16_contents_object::change(contents, |object| object.set_literal(data?)) }
 }
 
 /// Stores the data that the manifest carries itself in `ret_literal`, and its
@@ -395,9 +373,10 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_set_encoding(
     // SAFETY: by the rules of the caller `encoding` is NULL or a string that
     // does not change during the call.
     let encoding = unsafe { Text::new(encoding) };
+    let encoding = encoding.optional().map(text_in).transpose();
     // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_contents_object::change(contents, |object| object.set_encoding(encoding)) }
+    unsafe { uapi16_contents_object::change(contents, |object| object.set_encoding(encoding?)) }
 }
 
 /// Stores the encoding the data is stored in in `ret_encoding`. -ENODATA where
@@ -608,9 +587,10 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_set_http_headers(
     // strings, and none of it changes during the call, but for what the
     // call frees itself.
     let headers = unsafe { HttpHeaders::new(headers, n_headers) };
+    let headers = headers.copy();
     // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_contents_object::change(contents, |object| object.set_http_headers(headers)) }
+    unsafe { uapi16_contents_object::change(contents, |object| object.set_http_headers(headers?)) }
 }
 
 /// Adds the header field `name` with the value `value` to the HTTP requests
@@ -631,9 +611,10 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_add_http_header(
     // SAFETY: by the rules of the caller `name` and `value` are NULL or
     // strings that do not change during the call.
     let (name, value) = unsafe { (Text::new(name), Text::new(value)) };
+    let (name, value) = (text_in(name), value.wiped());
     // SAFETY: by the rules of the caller `contents` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_contents_object::change(contents, |object| object.add_http_header(name, value)) }
+    unsafe { uapi16_contents_object::change(contents, |object| object.add_http_header(name?, value?)) }
 }
 
 /// Stores in `ret_count` how many header fields the object has for the HTTP

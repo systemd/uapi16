@@ -62,7 +62,14 @@
 //! a function begins, a string, bytes and a list of features where a call
 //! reads them, in [`Descriptor`], [`Text`], [`Bytes`], [`FeatureList`],
 //! [`Place`], [`Refill`], [`Handover`], [`Handovers`], [`ErrorPlace`] and
-//! [`Object`], and everything after that is safe code. The exceptions are
+//! [`Object`], and everything after that is safe code. The function of a
+//! call copies the strings and the bytes it is given before it borrows an
+//! object to change it, as they can be those of the object the call
+//! changes, which may free them, and the method that makes the change
+//! takes the copies. A function that can't afford a copy, or whose call
+//! changes nothing, borrows them with an unsafe function of [`Text`] or
+//! [`Bytes`] instead, and says why nothing frees them while it borrows
+//! them. The exceptions are
 //! [`Lent`], which holds a descriptor that a caller lends to an object,
 //! [`LentBytes`], which holds the bytes a caller lends to a reader,
 //! [`SourcePlace`], which writes a source of a caller a part at a time,
@@ -83,15 +90,15 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr};
+use std::ffi::{c_char, c_int, c_void, CStr, CString, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::marker::PhantomData;
 use std::mem;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::PathBuf;
 use std::ptr::{self, NonNull};
 use std::slice;
 use std::sync::atomic::{self, AtomicBool, AtomicPtr, AtomicUsize};
@@ -105,11 +112,11 @@ use crate::ioctl::DosAttributes;
 use crate::name::NamePair;
 use crate::record_decoder::{Subject, Vacant, ROOT_RECORD};
 use crate::sys::NewFile;
-use crate::wipe::WipedCString;
+use crate::wipe::{WipedCString, WipedString};
 use crate::{
-    Accept, AddFlags, ContentsLocation, ContentsObject, FatSerial, Features, Fed, FileObject, FilePath,
+    Accept, AddFlags, ContentsLocation, ContentsObject, FatSerial, Features, Fed, FileObject, FilePath, FilePathBuf,
     FileSystemIdentity, GptPartition, InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter,
-    Mode, Name, NameProblem, Order, Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject,
+    Mode, Name, NameBuf, NameProblem, Order, Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject,
     SignedManifestWriter, Source, SourceLocation, Uuid, Validity, ValidityWindow, Writer,
 };
 
