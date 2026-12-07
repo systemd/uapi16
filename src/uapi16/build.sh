@@ -32,7 +32,8 @@ where CARGO_BUILD_TARGET or its configuration names the target. This
 fails unless --builddir names the directory cargo put the library into.
 
 CC is the C compiler that links the shared library [cc]. CFLAGS and
-LDFLAGS are what it is given besides, in that order.
+LDFLAGS are what it is given besides, in that order. OBJCOPY takes the
+bitcode of the std of Rust out of the static library [objcopy].
 EOF
 }
 
@@ -139,6 +140,20 @@ fi
 	"libuapi16.a, which cargo did not do again. Run 'cargo clean --manifest-path" \
 	"$here/Cargo.toml --release -p uapi16', with the --target of this build if it has" \
 	"one, and then this again"
+
+# The members of the static library that come from the std of Rust carry
+# its bitcode, in the sections .llvmbc and .llvmcmd, which only an LTO
+# with the LLVM of that rustc reads. No member of uapi16 has them, and the
+# shared library gets none. Go refuses an archive with them where it
+# links one itself, with "disallowed LTO section .llvmbc", so they go.
+# That takes about a third off the size of the library as well. A
+# library that has none, as one that cargo did not build again, keeps
+# its sections and symbols as they are. Only the table of the names of
+# its sections can come out in another order.
+#
+# $OBJCOPY is a list of words.
+# shellcheck disable=SC2086
+${OBJCOPY:-objcopy} --remove-section=.llvmbc --remove-section=.llvmcmd "$static"
 
 # The shared library is all of the static one. libuapi16.sym exports the
 # functions of uapi16.h from it and nothing else, and a name in it that the

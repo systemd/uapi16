@@ -591,6 +591,17 @@ jobs:
       - name: Install
         run: src/uapi16/install.sh --prefix="$RUNNER_TEMP/usr"
 
+      - name: Check that the static library carries no bitcode
+        # build.sh takes the sections .llvmbc and .llvmcmd out of every
+        # member of libuapi16.a, which Go refuses. readelf lists the
+        # sections of each member.
+        run: |
+          sections=$(readelf -S --wide "$RUNNER_TEMP/usr/lib/libuapi16.a")
+          if printf '%s\n' "$sections" | grep -E '\.llvm(bc|cmd)( |$)'; then
+            echo "::error::a member of libuapi16.a carries bitcode"
+            exit 1
+          fi
+
       - name: Install and link the static library alone
         # install.sh --disable-shared installs libuapi16.a, uapi16.h and
         # uapi16.pc, which has what a static link needs in Libs then. So
