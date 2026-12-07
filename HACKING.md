@@ -38,6 +38,11 @@ libcrypto.so.3 of OpenSSL 3 is installed, which they load with dlopen(),
 and say that they skip that where it is not, which fails CI. Neither the
 library nor the build of the tests depends on OpenSSL.
 
+The tests of fsmanifest sign and verify with pkcs7 where libcrypto.so.3
+is installed, and with Ed25519, ML-DSA and SLH-DSA keys where it is
+OpenSSL 3.5 or later. The job for x86_64 in CI has that, and fails where
+any test of fsmanifest says that it skips.
+
 uapi16.h is what cbindgen 0.29.4 writes from capi/ and cbindgen.toml,
 and CI checks that. Don't edit it by hand. In src/uapi16:
 

@@ -1062,11 +1062,11 @@ fn generate_signs_with_pkcs7() {
 }
 
 /// Whether `run` failed for a libcrypto before OpenSSL 3.5, which can't
-/// read keys of ML-DSA and SLH-DSA, or can't sign with them where a
-/// provider brings them.
+/// read keys of ML-DSA and SLH-DSA. A refusal that names OpenSSL 3.5 is no
+/// reason to skip: from 3.5 on it is a check of the version that is wrong,
+/// and before then only a provider that brings the keys leads to it.
 fn before_openssl_3_5(run: &Run) -> bool {
-    run.status == TROUBLE
-        && (run.stderr.contains("a key that libcrypto can't read") || run.stderr.contains("needs OpenSSL 3.5 or later"))
+    run.status == TROUBLE && run.stderr.contains("a key that libcrypto can't read")
 }
 
 /// The OIDs of SHA-256 and of SHA-512 in DER, and the one of the
