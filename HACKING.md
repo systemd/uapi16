@@ -102,9 +102,13 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
 ## Objects
 
-- A constructor is named `_new` and returns an int. It stores the new
-  object in its last argument where it succeeds, and writes nothing
-  there where it fails.
+- A call that makes an object returns an int. It stores the new object
+  in its `ret_` argument, such as `ret_reader`, where it succeeds, and
+  writes nothing there where it fails. One that makes an object of what
+  it is given alone is named `_new`, such as uapi16_file_object_new().
+  The others are named after how they make it, such as
+  uapi16_reader_open(), uapi16_writer_begin() and
+  uapi16_manifest_writer_create_at().
 - A free function takes NULL and returns NULL.
 - An object is used by one thread at a time. The library takes no locks,
   installs no signal handlers, and runs no thread of its own once a call
@@ -124,8 +128,9 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   stores nothing. A few getters store the value of an object without the
   field instead: uapi16_file_object_inode_flags(), dos_attributes() and
   gpt_named_flags() store 0 in both `stated` and `set`,
-  valid_since_usec() stores 0 and validity() UAPI16_VALIDITY_GOOD, and
-  the counts uapi16_file_object_contents() and
+  valid_since_usec() stores 0 and validity() UAPI16_VALIDITY_GOOD,
+  uapi16_contents_object_offset() stores 0, and the counts
+  uapi16_file_object_contents() and
   uapi16_contents_object_http_headers() store 0. A string of an error is
   another exception: its getter can't fail and returns it, or NULL where
   the error has none, as uapi16_error_path() and uapi16_error_message()

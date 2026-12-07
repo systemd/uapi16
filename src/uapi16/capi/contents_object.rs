@@ -559,7 +559,7 @@ unsafe extern "C" fn uapi16_contents_object_original_sha256(
 
 /// Sets where the data of the file object starts in the decoded data. 0 is
 /// the start, which is where it starts in an object that was given no
-/// offset.
+/// offset, and takes the offset away: a writer writes none then.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_set_offset(
@@ -572,7 +572,8 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_set_offset(
 }
 
 /// Stores where the data of the file object starts in the decoded data in
-/// `ret_offset`.
+/// `ret_offset`. An object without an offset stores 0, the start, which
+/// uapi16_contents_object_set_offset() takes as none.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_offset(

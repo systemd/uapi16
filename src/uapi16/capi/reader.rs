@@ -635,7 +635,7 @@ pub(super) unsafe extern "C" fn uapi16_reader_next(
 /// uapi16_reader_next() returned UAPI16_READ_SIGNATURES_BEGIN or
 /// UAPI16_READ_END fails with -EINVAL. `ret_signature` points to NULL or to a
 /// signature object of the caller, and is used as uapi16_reader_next() uses
-/// its `ret_signature`. The object is freed with
+/// its `ret_object`. The object is freed with
 /// uapi16_signature_object_free().
 #[no_mangle]
 #[must_use]

@@ -173,7 +173,8 @@
  *   uapi16_file_object_dos_attributes() and
  *   uapi16_file_object_gpt_named_flags() store 0 in both `stated` and
  *   `set`, uapi16_file_object_valid_since_usec() stores 0 and
- *   uapi16_file_object_validity() UAPI16_VALIDITY_GOOD, and the counts
+ *   uapi16_file_object_validity() UAPI16_VALIDITY_GOOD,
+ *   uapi16_contents_object_offset() stores 0, and the counts
  *   uapi16_file_object_contents() and uapi16_contents_object_http_headers()
  *   store 0. The features are asked for one at a time, by calls that
  *   can't fail and return a bool: uapi16_file_object_has_feature(),
@@ -2156,14 +2157,15 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
  * takes changes its own directory while the walk reads it.
  *
  * A `top_fd` that is not a directory fails with UAPI16_ERROR_NOT_DIRECTORY
- * before the walk, as does one whose status can't be read, and the writer
- * is as it was: nothing was walked. A walk that fails ends the writer, the
- * one add that does not leave it as it was: a walk can't be undone. It gives
- * back what it kept of the tree in its scratch file, which empties the file,
- * and gives up the new file of uapi16_manifest_writer_create_at(), at once,
- * so that nothing of a manifest of half a tree is written or signed. Every
- * later call but uapi16_manifest_writer_free() fails with
- * UAPI16_ERROR_ENDED, uapi16_manifest_writer_finish() included.
+ * before the walk, and one whose status can't be read with UAPI16_ERROR_IO.
+ * Both are about the root, the empty name, and the writer is as it was:
+ * nothing was walked. A walk that fails ends the writer, the one add that
+ * does not leave it as it was: a walk can't be undone. It gives back what it
+ * kept of the tree in its scratch file, which empties the file, and gives up
+ * the new file of uapi16_manifest_writer_create_at(), at once, so that
+ * nothing of a manifest of half a tree is written or signed. Every later call
+ * but uapi16_manifest_writer_free() fails with UAPI16_ERROR_ENDED,
+ * uapi16_manifest_writer_finish() included.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_add_tree(uapi16_manifest_writer *writer,
@@ -2548,7 +2550,7 @@ int uapi16_reader_next(uapi16_reader *reader,
  * uapi16_reader_next() returned UAPI16_READ_SIGNATURES_BEGIN or
  * UAPI16_READ_END fails with -EINVAL. `ret_signature` points to NULL or to a
  * signature object of the caller, and is used as uapi16_reader_next() uses
- * its `ret_signature`. The object is freed with
+ * its `ret_object`. The object is freed with
  * uapi16_signature_object_free().
  */
 UAPI16_NODISCARD
@@ -3162,7 +3164,10 @@ int uapi16_file_object_source_http_header(const uapi16_file_object *object,
 /**
  * Stores in `ret_accept` the bit of the content coding `name`, whatever
  * the case of the name, as HTTP has it. -ENODATA for a name without a
- * bit, which only UAPI16_ACCEPT_ENCODING_OTHER takes.
+ * bit, which only UAPI16_ACCEPT_ENCODING_OTHER takes. It answers for the
+ * library that is loaded, which can have bits for codings that the header
+ * a program was built with has none for. So a program asks it at run time
+ * for each coding it decodes, rather than naming their bits itself.
  */
 UAPI16_NODISCARD
 int uapi16_accept_from_encoding(const char *name,
@@ -3765,7 +3770,7 @@ int uapi16_contents_object_original_sha256(const uapi16_contents_object *content
 /**
  * Sets where the data of the file object starts in the decoded data. 0 is
  * the start, which is where it starts in an object that was given no
- * offset.
+ * offset, and takes the offset away: a writer writes none then.
  */
 UAPI16_NODISCARD
 int uapi16_contents_object_set_offset(uapi16_contents_object *contents,
@@ -3773,7 +3778,8 @@ int uapi16_contents_object_set_offset(uapi16_contents_object *contents,
 
 /**
  * Stores where the data of the file object starts in the decoded data in
- * `ret_offset`.
+ * `ret_offset`. An object without an offset stores 0, the start, which
+ * uapi16_contents_object_set_offset() takes as none.
  */
 UAPI16_NODISCARD
 int uapi16_contents_object_offset(const uapi16_contents_object *contents,
@@ -3969,8 +3975,11 @@ const void *uapi16_error_raw_name(const uapi16_error *error, size_t *ret_size);
 
 /**
  * Which rule of a name the name breaks: for UAPI16_ERROR_UNWRITABLE_NAME
- * the name of uapi16_error_raw_name(), and for a name passed to a file
- * object that is no name, that one. 0 for any other error.
+ * the name of uapi16_error_raw_name(), for UAPI16_ERROR_MANIFEST with
+ * UAPI16_MANIFEST_PROBLEM_INVALID_NAME the name of the record, and with
+ * UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS about the field "file" the file
+ * that a contents object names, and for a name or the path of a file that
+ * a call is given and that is none, that one. 0 for any other error.
  */
 uapi16_name_problem_t uapi16_error_name_problem(const uapi16_error *error);
 
@@ -3991,9 +4000,13 @@ const char *uapi16_error_field(const uapi16_error *error);
 /**
  * Stores in `ret_record_number` the number of the record the error is about,
  * counting from 0, which is the record of the root. For a reader that is the
- * record that failed, and for a writer of records the number the record it
- * refused would have had. -ENODATA if the error is about no record, as no
- * error of a manifest writer is.
+ * record that failed. For a writer of records it is the number the record it
+ * refused would have had, and so it is for a manifest writer, which writes
+ * its records when it finishes: for a signature object that
+ * uapi16_manifest_writer_add_signature() refuses, and for an object that a
+ * finish refuses where it writes it. -ENODATA if the error is about no
+ * record, as those of uapi16_manifest_writer_add_object() and of the walk
+ * are.
  */
 UAPI16_NODISCARD
 int uapi16_error_record_number(const uapi16_error *error,

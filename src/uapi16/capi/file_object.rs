@@ -1918,7 +1918,10 @@ pub(super) unsafe extern "C" fn uapi16_file_object_source_http_header(
 
 /// Stores in `ret_accept` the bit of the content coding `name`, whatever
 /// the case of the name, as HTTP has it. -ENODATA for a name without a
-/// bit, which only UAPI16_ACCEPT_ENCODING_OTHER takes.
+/// bit, which only UAPI16_ACCEPT_ENCODING_OTHER takes. It answers for the
+/// library that is loaded, which can have bits for codings that the header
+/// a program was built with has none for. So a program asks it at run time
+/// for each coding it decodes, rather than naming their bits itself.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_accept_from_encoding(

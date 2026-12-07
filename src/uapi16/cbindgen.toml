@@ -204,7 +204,8 @@ after_includes = '''
  *   uapi16_file_object_dos_attributes() and
  *   uapi16_file_object_gpt_named_flags() store 0 in both `stated` and
  *   `set`, uapi16_file_object_valid_since_usec() stores 0 and
- *   uapi16_file_object_validity() UAPI16_VALIDITY_GOOD, and the counts
+ *   uapi16_file_object_validity() UAPI16_VALIDITY_GOOD,
+ *   uapi16_contents_object_offset() stores 0, and the counts
  *   uapi16_file_object_contents() and uapi16_contents_object_http_headers()
  *   store 0. The features are asked for one at a time, by calls that
  *   can't fail and return a bool: uapi16_file_object_has_feature(),

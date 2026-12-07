@@ -494,14 +494,15 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_add_object(
 /// takes changes its own directory while the walk reads it.
 ///
 /// A `top_fd` that is not a directory fails with UAPI16_ERROR_NOT_DIRECTORY
-/// before the walk, as does one whose status can't be read, and the writer
-/// is as it was: nothing was walked. A walk that fails ends the writer, the
-/// one add that does not leave it as it was: a walk can't be undone. It gives
-/// back what it kept of the tree in its scratch file, which empties the file,
-/// and gives up the new file of uapi16_manifest_writer_create_at(), at once,
-/// so that nothing of a manifest of half a tree is written or signed. Every
-/// later call but uapi16_manifest_writer_free() fails with
-/// UAPI16_ERROR_ENDED, uapi16_manifest_writer_finish() included.
+/// before the walk, and one whose status can't be read with UAPI16_ERROR_IO.
+/// Both are about the root, the empty name, and the writer is as it was:
+/// nothing was walked. A walk that fails ends the writer, the one add that
+/// does not leave it as it was: a walk can't be undone. It gives back what it
+/// kept of the tree in its scratch file, which empties the file, and gives up
+/// the new file of uapi16_manifest_writer_create_at(), at once, so that
+/// nothing of a manifest of half a tree is written or signed. Every later call
+/// but uapi16_manifest_writer_free() fails with UAPI16_ERROR_ENDED,
+/// uapi16_manifest_writer_finish() included.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_manifest_writer_add_tree(

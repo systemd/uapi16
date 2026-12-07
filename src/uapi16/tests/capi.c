@@ -11955,9 +11955,10 @@ static void test_kept_objects(void) {
  * that an error is about, counting from 0, which is the record of the root.
  * For a reader that is the record that failed, and for a writer of records the
  * number the record it refused would have had. An error about no record
- * has none, as no error of a manifest writer has, and the call fails with
- * -ENODATA. It needs an error and a place, and stores nothing where it
- * fails.
+ * has none, as those of the adds of a manifest writer have, and the call
+ * fails with -ENODATA. It needs an error and a place, and stores nothing
+ * where it fails. A signature object that a manifest writer refuses is
+ * about the record it would have been, see test_signing_writer().
  */
 static void test_error_records(void) {
         _cleanup_(closep) int written = scratch_file(), listed = scratch_file();
@@ -12074,10 +12075,11 @@ static void test_error_records(void) {
         check_refused(r, &e, "fieldNotPermitted", "c", "fsLabel");
         check_eq(uapi16_writer_finish(records, &e), 0);
 
-        /* An error of a manifest writer is about no record: it has no
-         * records before it finishes, and writes them in its own order.
-         * That holds for an object it refuses, for a root it refuses, and
-         * for what it finds when it finishes. */
+        /* An error of the adds of a manifest writer is about no record: it
+         * has no records before it finishes, and writes them in its own
+         * order. That holds for an object it refuses, for a root it
+         * refuses, and for two files of one name that it finds when it
+         * finishes. */
         check_eq(set_features(o, FEATURES(DEFAULT_FEATURES)), 0);
         check_eq(uapi16_manifest_writer_open(o, listed, &w, &e), 0);
         r = uapi16_manifest_writer_add_object(w, given, &e);
