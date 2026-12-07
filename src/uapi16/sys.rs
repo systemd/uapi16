@@ -4079,7 +4079,6 @@ mod tests {
                 return;
             }
         }
-        let before = names_in(queues).len();
         let file = match ScratchFile::create_in(directory.as_fd(), &mut own) {
             Ok(file) => file,
             Err(e) => {
@@ -4087,14 +4086,16 @@ mod tests {
                 return;
             }
         };
-        assert_eq!(file.file.metadata().unwrap().nlink(), 0);
-        // Other processes make and remove queues, but ours is gone.
-        let prefix = ScratchFile::NAME_PREFIX.as_bytes();
-        let left = names_in(queues)
-            .iter()
-            .filter(|name| name.as_encoded_bytes().starts_with(prefix))
-            .count();
-        assert_eq!(left, 0, "{} entries before", before);
+        let metadata = file.file.metadata().unwrap();
+        assert_eq!(metadata.nlink(), 0);
+        // Other processes make and remove queues, and test runs that go at
+        // the same time make scratch files with the same prefix, so look
+        // for a name of our file by its inode.
+        let left: Vec<_> = names_in(queues)
+            .into_iter()
+            .filter(|name| fs::symlink_metadata(queues.join(name)).is_ok_and(|entry| entry.ino() == metadata.ino()))
+            .collect();
+        assert!(left.is_empty(), "{:?} still name the scratch file", left);
     }
 
     /// The variables that name the root directory of a btrfs and of an
