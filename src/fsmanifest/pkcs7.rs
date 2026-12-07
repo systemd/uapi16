@@ -3,6 +3,7 @@
 //! with the SHA-256 of the certificate of the key in the key field. That is
 //! how systemd makes them, and how systemd and erofs-utils verify them.
 
+use std::ffi::c_ulong;
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -53,72 +54,23 @@ impl Pkcs7Signer {
         let pem = keys::read(private_key)?;
         let key = PrivateKey::read(lib, &pem, || keys::ask_passphrase(private_key))
             .map_err(|problem| Failure::key(private_key, problem))?;
-        // As systemd signs. Without signed attributes the signature is over
-        // the digest of the content, the default one of the key. That
-        // keeps it small, and the same for the same content where the
-        // algorithm is deterministic. EdDSA signs the whole of what it
-        // signs at once, and can't take it in pieces. So RFC 8419 has
-        // signed attributes for it, which carry the digest, SHA-512. Ed448
-        // would want SHAKE256, which systemd doesn't take. ML-DSA and
-        // SLH-DSA sign the whole of it as well, and RFC 9882 and RFC 9814
-        // have signed attributes for them: SHA-512 for every parameter set
-        // of ML-DSA, and for SLH-DSA the digest of its set, SHA-256 for the
-        // sets of SHA-2 of 128 bits and SHA-512 for the others. Its sets of
-        // SHAKE would want SHAKE128 and SHAKE256, which systemd doesn't take
-        // either.
-        let (digest, attributes) = match key.key_type() {
-            KeyType::Ed448 => return Err(Failure::key(private_key, "an Ed448 key, which pkcs7 can't sign with")),
-            KeyType::SlhDsaShake => {
-                return Err(Failure::key(
-                    private_key,
-                    "an SLH-DSA-SHAKE key, which pkcs7 can't sign with",
-                ))
-            }
-            // OpenSSL before 3.5 can't sign with EdDSA in CMS. 3.1 to 3.4
-            // refuse it in CMS_add1_signer(). 3.0 refuses it once all of
-            // the content went through, as it signs the signed attributes
-            // with the digest then, which EdDSA doesn't take.
-            KeyType::Ed25519 if lib.version_number() < OPENSSL_3_5 => {
-                return Err(Failure::key(
-                    private_key,
-                    "an Ed25519 key, which needs OpenSSL 3.5 or later",
-                ))
-            }
-            KeyType::Ed25519 => (Some(Digest::Sha512), true),
-            // OpenSSL has ML-DSA and SLH-DSA from 3.5 on, and its CMS signs
-            // with keys that take no digest from then on. A provider can
-            // bring the keys to an earlier one, whose CMS can't.
-            KeyType::MlDsa if lib.version_number() < OPENSSL_3_5 => {
-                return Err(Failure::key(
-                    private_key,
-                    "an ML-DSA key, which needs OpenSSL 3.5 or later",
-                ))
-            }
-            KeyType::SlhDsaSha2(_) if lib.version_number() < OPENSSL_3_5 => {
-                return Err(Failure::key(
-                    private_key,
-                    "an SLH-DSA key, which needs OpenSSL 3.5 or later",
-                ))
-            }
-            KeyType::MlDsa => (Some(Digest::Sha512), true),
-            KeyType::SlhDsaSha2(digest) => (Some(digest), true),
-            KeyType::Rsa | KeyType::Ec => (None, false),
-            // libcrypto signs with the others, such as RSA-PSS, whose
-            // SignerInfo says rsaEncryption, and SM2, which signs SM3, and
-            // no verifier takes what it makes.
-            KeyType::Other => {
-                let which = key
-                    .type_name()
-                    .map_or_else(|| "another type".to_string(), |name| format!("the type {}", name));
-                return Err(Failure::key(
-                    private_key,
-                    format!(
-                        "a key of {}, and pkcs7 signs with RSA, EC, Ed25519, ML-DSA and SLH-DSA keys",
-                        which
-                    ),
-                ));
-            }
+        // libcrypto signs with keys of other types, such as RSA-PSS, whose
+        // SignerInfo says rsaEncryption, and SM2, which signs SM3, and no
+        // verifier takes what it makes.
+        let Some(key_type) = key.key_type() else {
+            let which = key
+                .type_name()
+                .map_or_else(|| "another type".to_string(), |name| format!("the type {}", name));
+            return Err(Failure::key(
+                private_key,
+                format!(
+                    "a key of {}, and pkcs7 signs with RSA, EC, Ed25519, ML-DSA and SLH-DSA keys",
+                    which
+                ),
+            ));
         };
+        let (digest, attributes) = digest_and_attributes(key_type, lib.version_number())
+            .map_err(|problem| Failure::key(private_key, problem))?;
         let signer = CmsSigner::new(lib, &cert, &key, digest, attributes).map_err(|problem| {
             Failure::Message(format!(
                 "{} and {}: {}",
@@ -147,6 +99,44 @@ impl Write for Pkcs7Signer {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+/// What pkcs7 signs with a key of the type `key_type`, where libcrypto is
+/// of the version `version` as OpenSSL_version_num() counts them: the
+/// digest of the content, None for the default one of the key, and whether
+/// it signs signed attributes, which carry the digest then. Or why it
+/// doesn't sign with such a key.
+fn digest_and_attributes(key_type: KeyType, version: c_ulong) -> Result<(Option<Digest>, bool), &'static str> {
+    // As systemd signs. Without signed attributes the signature is over the
+    // digest of the content, the default one of the key. That keeps it
+    // small, and the same for the same content where the algorithm is
+    // deterministic. EdDSA signs the whole of what it signs at once, and
+    // can't take it in pieces. So RFC 8419 has signed attributes for it,
+    // which carry the digest, SHA-512. Ed448 would want SHAKE256, which
+    // systemd doesn't take. ML-DSA and SLH-DSA sign the whole of it as well,
+    // and RFC 9882 and RFC 9814 have signed attributes for them: SHA-512 for
+    // every parameter set of ML-DSA, and for SLH-DSA the digest of its set,
+    // SHA-256 for the sets of SHA-2 of 128 bits and SHA-512 for the others.
+    // Its sets of SHAKE would want SHAKE128 and SHAKE256, which systemd
+    // doesn't take either.
+    match key_type {
+        KeyType::Ed448 => Err("an Ed448 key, which pkcs7 can't sign with"),
+        KeyType::SlhDsaShake => Err("an SLH-DSA-SHAKE key, which pkcs7 can't sign with"),
+        // OpenSSL before 3.5 can't sign with EdDSA in CMS. 3.1 to 3.4 refuse
+        // it in CMS_add1_signer(). 3.0 refuses it once all of the content
+        // went through, as it signs the signed attributes with the digest
+        // then, which EdDSA doesn't take.
+        KeyType::Ed25519 if version < OPENSSL_3_5 => Err("an Ed25519 key, which needs OpenSSL 3.5 or later"),
+        KeyType::Ed25519 => Ok((Some(Digest::Sha512), true)),
+        // OpenSSL has ML-DSA and SLH-DSA from 3.5 on, and its CMS signs with
+        // keys that take no digest from then on. A provider can bring the
+        // keys to an earlier one, whose CMS can't.
+        KeyType::MlDsa if version < OPENSSL_3_5 => Err("an ML-DSA key, which needs OpenSSL 3.5 or later"),
+        KeyType::SlhDsaSha2(_) if version < OPENSSL_3_5 => Err("an SLH-DSA key, which needs OpenSSL 3.5 or later"),
+        KeyType::MlDsa => Ok((Some(Digest::Sha512), true)),
+        KeyType::SlhDsaSha2(digest) => Ok((Some(digest), true)),
+        KeyType::Rsa | KeyType::Ec => Ok((None, false)),
     }
 }
 
@@ -270,5 +260,43 @@ impl Write for Pkcs7Verifier {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn how_each_type_of_key_signs() {
+        // Releases of OpenSSL as OpenSSL_version_num() counts them: 3.0.0
+        // and 3.4.8 before 3.5, and 3.5.0 and 3.6.5 from then on.
+        let before = [0x3000_0000, 0x3040_0080];
+        let since = [0x3050_0000, 0x3060_0050];
+        let default_digest = Ok((None, false));
+        let sha256 = Ok((Some(Digest::Sha256), true));
+        let sha512 = Ok((Some(Digest::Sha512), true));
+        let ed25519 = Err("an Ed25519 key, which needs OpenSSL 3.5 or later");
+        let ml_dsa = Err("an ML-DSA key, which needs OpenSSL 3.5 or later");
+        let slh_dsa = Err("an SLH-DSA key, which needs OpenSSL 3.5 or later");
+        let ed448 = Err("an Ed448 key, which pkcs7 can't sign with");
+        let shake = Err("an SLH-DSA-SHAKE key, which pkcs7 can't sign with");
+        for (key_type, before_3_5, from_3_5) in [
+            (KeyType::Rsa, default_digest, default_digest),
+            (KeyType::Ec, default_digest, default_digest),
+            (KeyType::Ed25519, ed25519, sha512),
+            (KeyType::Ed448, ed448, ed448),
+            (KeyType::MlDsa, ml_dsa, sha512),
+            (KeyType::SlhDsaSha2(Digest::Sha256), slh_dsa, sha256),
+            (KeyType::SlhDsaSha2(Digest::Sha512), slh_dsa, sha512),
+            (KeyType::SlhDsaShake, shake, shake),
+        ] {
+            for (versions, expected) in [(before, before_3_5), (since, from_3_5)] {
+                for version in versions {
+                    let made = digest_and_attributes(key_type, version);
+                    assert_eq!(made, expected, "{:?} with {:#x}", key_type, version);
+                }
+            }
+        }
     }
 }

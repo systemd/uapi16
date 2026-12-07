@@ -497,7 +497,8 @@ impl Drop for Certificate {
     }
 }
 
-/// The type of a private key, as far as signing with it differs.
+/// The type of a private key that pkcs7 knows, as far as signing with it
+/// differs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KeyType {
     /// An RSA key of rsaEncryption, which signs a digest.
@@ -514,8 +515,6 @@ pub(crate) enum KeyType {
     SlhDsaSha2(Digest),
     /// An SLH-DSA key of a parameter set that hashes with SHAKE.
     SlhDsaShake,
-    /// Any other, such as one of RSA-PSS, SM2 or DSA.
-    Other,
 }
 
 /// The parameter sets of ML-DSA and SLH-DSA by the names libcrypto has for
@@ -670,18 +669,19 @@ impl PrivateKey {
         }
     }
 
-    /// The type of the key.
-    pub(crate) fn key_type(&self) -> KeyType {
+    /// The type of the key, None for a key of another type, such as one of
+    /// RSA-PSS, SM2 or DSA.
+    pub(crate) fn key_type(&self) -> Option<KeyType> {
         // SAFETY: The key is one of libcrypto.
         match unsafe { (self.lib.0.EVP_PKEY_get_base_id)(self.ptr.as_ptr()) } {
-            NID_RSA_ENCRYPTION => KeyType::Rsa,
-            NID_X9_62_ID_EC_PUBLIC_KEY => KeyType::Ec,
-            NID_ED25519 => KeyType::Ed25519,
-            NID_ED448 => KeyType::Ed448,
+            NID_RSA_ENCRYPTION => Some(KeyType::Rsa),
+            NID_X9_62_ID_EC_PUBLIC_KEY => Some(KeyType::Ec),
+            NID_ED25519 => Some(KeyType::Ed25519),
+            NID_ED448 => Some(KeyType::Ed448),
             _ => PARAMETER_SETS
                 .iter()
                 .find(|(name, _)| self.is_a(name))
-                .map_or(KeyType::Other, |&(_, key_type)| key_type),
+                .map(|&(_, key_type)| key_type),
         }
     }
 
@@ -1069,5 +1069,32 @@ mod tests {
         // The errors of OpenSSL 3 are the library in bits 23 to 30 and the
         // reason below, and PEM_R_NO_START_LINE is "no start line".
         assert_eq!((ERR_LIB_PEM << ERR_LIB_OFFSET) | PEM_R_NO_START_LINE, 0x0480_006c);
+    }
+
+    #[test]
+    fn the_parameter_sets() {
+        let mut sha2 = Vec::new();
+        for (name, key_type) in PARAMETER_SETS {
+            let name = name.to_str().unwrap();
+            match key_type {
+                KeyType::MlDsa => assert!(name.starts_with("ML-DSA-"), "{}", name),
+                KeyType::SlhDsaShake => assert!(name.starts_with("SLH-DSA-SHAKE-"), "{}", name),
+                KeyType::SlhDsaSha2(digest) => sha2.push((name, digest)),
+                other => panic!("{}: {:?}", name, other),
+            }
+        }
+        // RFC 9814 4 has SHA-256 for the sets of SHA-2 of 128 bits, and
+        // SHA-512 for those of 192 and 256 bits.
+        assert_eq!(
+            sha2,
+            [
+                ("SLH-DSA-SHA2-128s", Digest::Sha256),
+                ("SLH-DSA-SHA2-128f", Digest::Sha256),
+                ("SLH-DSA-SHA2-192s", Digest::Sha512),
+                ("SLH-DSA-SHA2-192f", Digest::Sha512),
+                ("SLH-DSA-SHA2-256s", Digest::Sha512),
+                ("SLH-DSA-SHA2-256f", Digest::Sha512),
+            ]
+        );
     }
 }
