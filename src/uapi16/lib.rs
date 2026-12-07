@@ -185,9 +185,7 @@ pub use decoder::Object;
 pub use digest::{Sha256, Sha256Context};
 pub use error::{Error, ErrorKind, Field, InvalidValue, ManifestProblem};
 pub use features::{Features, Order};
-pub use manifest::{
-    AddTreeError, ManifestOptions, ManifestReport, ManifestWriter, NoTree, SignedManifestWriter, WithTree,
-};
+pub use manifest::{AddTreeError, ManifestOptions, ManifestReport, ManifestWriter, SignedManifestWriter};
 pub use name::{FilePath, FilePathBuf, Name, NameBuf, NameError, NameProblem};
 pub use object::{
     ContentsLocation, ContentsObject, FatSerial, FileObject, FileSystemIdentity, FilledIn, GptPartition,

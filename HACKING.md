@@ -93,7 +93,8 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   uapi16_file_object_add_feature() and
   uapi16_manifest_writer_add_object(). uapi16_manifest_writer_add_tree()
   is the other exception: a writer takes one walk, and a second one fails
-  with -EINVAL. In Rust it does not compile.
+  with -EINVAL. In Rust it fails with ErrorKind::InvalidArgument, and its
+  error hands the writer back.
 
 ## Objects
 

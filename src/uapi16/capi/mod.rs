@@ -106,7 +106,7 @@ use crate::{
     Accept, AddFlags, ContentsLocation, ContentsObject, FatSerial, Features, Fed, FileObject, FilePath,
     FileSystemIdentity, GptPartition, InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter,
     Mode, Name, NameProblem, Order, Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject,
-    SignedManifestWriter, Source, SourceLocation, Uuid, Validity, ValidityWindow, WithTree, Writer,
+    SignedManifestWriter, Source, SourceLocation, Uuid, Validity, ValidityWindow, Writer,
 };
 
 mod finishing;

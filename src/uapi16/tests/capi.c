@@ -14256,8 +14256,11 @@ static void test_signing_writer(void) {
         whole = read_all(plain, &whole_size);
 
         w = open_walked(o, fd, tree, before, after);
-        /* One walk, and no signature object before the signed part. */
-        check_misuse(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e), &e, EINVAL);
+        /* One walk, which the writer of the crate holds the writer to, and
+         * no signature object before the signed part. */
+        r = uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e);
+        check_str(uapi16_error_message(e), "the writer walked a tree already, and takes one walk");
+        check_misuse(r, &e, EINVAL);
         check_misuse(uapi16_manifest_writer_add_signature(w, pkcs7, &e), &e, EINVAL);
         check_eq(size_of(fd), 0);
         check_eq(uapi16_manifest_writer_finish_signed_part(w, keep_piece, &taken, &report, &e), 0);

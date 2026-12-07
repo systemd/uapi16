@@ -77,12 +77,14 @@ impl Write for Output {
 /// A writer of a manifest of the C API, at the stage its calls brought it
 /// to. The Rust API has the order of the calls in its types, and the C
 /// API checks it here.
+// Adding is more than three times the size of Signed, which clippy
+// warns about. A writer of the C API has one stage at a time, and is in
+// a box already, so the room Signed leaves unused costs nothing that
+// matters.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum WriterStage {
-    /// It takes adds and one walk.
+    /// It takes adds and one walk, see uapi16_manifest_writer_add_tree().
     Adding(ManifestWriter<Output>),
-    /// It took the walk, see uapi16_manifest_writer_add_tree(), and takes
-    /// adds.
-    Walked(ManifestWriter<Output, WithTree>),
     /// Its signed part is written, see
     /// uapi16_manifest_writer_finish_signed_part(), and it takes signature
     /// objects.
@@ -94,7 +96,6 @@ impl WriterStage {
     fn add_object(&mut self, object: &FileObject) -> Result<(), uapi16_error> {
         match self {
             WriterStage::Adding(writer) => Ok(writer.add_object(object)?),
-            WriterStage::Walked(writer) => Ok(writer.add_object(object)?),
             WriterStage::Signed(_) => Err(uapi16_error::misuse()),
         }
     }
@@ -103,7 +104,6 @@ impl WriterStage {
     pub(super) fn add_root(&mut self, root: &RootObject) -> Result<(), uapi16_error> {
         match self {
             WriterStage::Adding(writer) => Ok(writer.add_root(root)?),
-            WriterStage::Walked(writer) => Ok(writer.add_root(root)?),
             WriterStage::Signed(_) => Err(uapi16_error::misuse()),
         }
     }
@@ -116,7 +116,6 @@ impl WriterStage {
     ) -> Result<(SignedManifestWriter<Output>, ManifestReport), Error> {
         match self {
             WriterStage::Adding(writer) => writer.finish_signed_part(callback),
-            WriterStage::Walked(writer) => writer.finish_signed_part(callback),
             WriterStage::Signed(_) => unreachable!("a writer finishes its signed part once"),
         }
     }
@@ -126,7 +125,7 @@ impl WriterStage {
     fn add_signature(&mut self, signature: &SignatureObject) -> Result<(), uapi16_error> {
         match self {
             WriterStage::Signed(writer) => Ok(writer.add_signature(signature)?),
-            WriterStage::Adding(_) | WriterStage::Walked(_) => Err(uapi16_error::misuse()),
+            WriterStage::Adding(_) => Err(uapi16_error::misuse()),
         }
     }
 
@@ -137,7 +136,6 @@ impl WriterStage {
     fn finish(self) -> Result<ManifestReport, Error> {
         let finished = match self {
             WriterStage::Adding(writer) => writer.finish(),
-            WriterStage::Walked(writer) => writer.finish(),
             WriterStage::Signed(writer) => writer.finish(),
         };
         Ok(finished?.1)
@@ -147,7 +145,6 @@ impl WriterStage {
     fn abandon(self) {
         match self {
             WriterStage::Adding(writer) => writer.abandon(),
-            WriterStage::Walked(writer) => writer.abandon(),
             WriterStage::Signed(writer) => writer.abandon(),
         }
     }
@@ -187,12 +184,13 @@ impl uapi16_manifest_writer {
         }
     }
 
-    /// What uapi16_manifest_writer_add_tree() does. A writer that took a
-    /// walk or wrote its signed part takes none. A `top` that no walk can
-    /// start at, such as one that is not a directory, fails before the
-    /// walk, and the writer comes back as it was. A walk that fails ends
-    /// the writer. A flag of a later library comes after a descriptor that
-    /// is none, which no library takes.
+    /// What uapi16_manifest_writer_add_tree() does. A writer that wrote its
+    /// signed part takes no walk, and one that took a walk takes no other,
+    /// which the writer of the crate refuses. A `top` that no walk can start
+    /// at, such as one that is not a directory, fails before the walk, and
+    /// the writer comes back as it was. A walk that fails ends the writer. A
+    /// flag of a later library comes after a descriptor that is none, which
+    /// no library takes.
     pub(super) fn add_tree(&mut self, top: Descriptor<'_>, flags: uapi16_add_flags_t) -> Result<(), uapi16_error> {
         let top = top.borrow()?;
         let flags = AddFlags::from_bits(flags)?;
@@ -206,7 +204,7 @@ impl uapi16_manifest_writer {
         };
         match writer.add_tree(top, flags) {
             Ok(walked) => {
-                self.writer = Finishing::Open(WriterStage::Walked(walked));
+                self.writer = Finishing::Open(WriterStage::Adding(walked));
                 Ok(())
             }
             Err(e) => {
