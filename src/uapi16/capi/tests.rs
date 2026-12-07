@@ -1784,6 +1784,54 @@ fn root_adds() {
     assert_eq!(read.features(), features);
 }
 
+/// The C writer of records writes the extension fields of the objects it
+/// is given, those of the root among them, and the C reader hands them
+/// out again.
+#[test]
+fn extension_fields_written_and_read() {
+    let out = TempDir::new("capi-extension-fields");
+    let field = |name: &str, text: &str| (ExtensionName::new(name).unwrap(), ExtensionValue::parse(text).unwrap());
+    let mut read = RootObject::default();
+    read.set_order(None);
+    read.set_extensions([field("xRoot", "[ 1.0 ]")].into());
+    let root = uapi16_file_object::of_root(&read);
+    let mut file = FileObject::new(NameBuf::new("a").unwrap());
+    file.set_extensions([field("xFile", r#"{"b":null}"#)].into());
+    let file = uapi16_file_object::of_file(file);
+    let mut signature = SignatureObject::new("pkcs7");
+    signature.set_extensions([field("xSig", "true")].into());
+    let signature = uapi16_signature_object::of(signature);
+    let into = tempfile(&out);
+    {
+        // SAFETY: `into` is open until the writer was dropped.
+        let writer = unsafe { uapi16_writer::begin(descriptor(&into), Some(&root), SignedPartFn::none()) };
+        let mut writer = writer.unwrap();
+        writer.write_file(&file).unwrap();
+        writer.write_signature(&signature).unwrap();
+        writer.finish().unwrap();
+    }
+    (&into).rewind().unwrap();
+    let mut text = String::new();
+    (&into).read_to_string(&mut text).unwrap();
+    for record in [
+        r#"{"mediaType":"application/vnd.uapi.16.manifest","xRoot":[1.0]}"#,
+        r#"{"name":"a","xFile":{"b":null}}"#,
+        r#"{"mechanism":"pkcs7","mediaType":"application/vnd.uapi.16.signature","xSig":true}"#,
+    ] {
+        assert!(text.contains(record), "{}", text);
+    }
+    (&into).rewind().unwrap();
+    // SAFETY: the reader is dropped before `into`.
+    let reader = unsafe { reader_of(&into) };
+    let handed_out = reader.reader.root().unwrap();
+    assert_eq!(
+        handed_out.extension_value("xRoot").map(ExtensionValue::as_str),
+        Some("[1.0]")
+    );
+    let again = uapi16_file_object::of_root(handed_out);
+    assert_eq!(again.unchecked_root().extensions().len(), 1);
+}
+
 /// The features an object states are those of its file object and of
 /// the root it would be. The two getters answer from the fields that
 /// are there, without a copy of what is in them, so the answer is held

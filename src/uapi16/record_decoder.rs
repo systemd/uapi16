@@ -4206,7 +4206,9 @@ mod tests {
     }
 
     /// Every field is read by the name it is written with, the one of
-    /// [`Field::as_str`], in the objects it is a field of.
+    /// [`Field::as_str`], in the objects it is a field of. Every name sorts
+    /// before every extension name, which a writer relies on to write the
+    /// extension fields last.
     #[test]
     fn fields_are_read_by_their_names() {
         let tables = [
@@ -4221,6 +4223,11 @@ mod tests {
                 assert_eq!(table.find(field.as_str()), Some((place, field)), "{}", field);
                 assert_eq!(fields_of(field), &table[..], "{}", field);
                 assert!(names.insert(field.as_str()), "{}", field);
+                assert!(
+                    field.as_str() < "xA" && !ExtensionName::has_form(field.as_str()),
+                    "{}",
+                    field
+                );
             }
             assert_eq!(table.find("xUnknown"), None);
         }

@@ -407,6 +407,22 @@ pub(crate) mod testing {
     /// A signature object.
     pub(crate) const SIGNATURE: &str =
         r#"{"mediaType":"application/vnd.uapi.16.signature","mechanism":"pkcs7","data":"AAAA"}"#;
+    /// The two values quarry hands over for the extension fields of its
+    /// file objects: a raw <, > and &, a raw U+2028, the escapes their
+    /// publisher wrote, an integer that no double holds, a field that is
+    /// null, and a key that is no extension name.
+    pub(crate) const QUARRY: [&str; 2] = [
+        concat!(
+            r#"{"url":"https://example.com/?a=1&b=<2>","sep":"x"#,
+            "\u{2028}",
+            r#"y","esc":"\u003c\/\u00e9","n":9007199254740993,"null":null}"#
+        ),
+        concat!(
+            r#"{"custom":{"other":{"k":"<&>"#,
+            "\u{2028}",
+            r#""}},"x-foo":"a<b\u2028c"}"#
+        ),
+    ];
     /// The hash of "hello", in hex.
     pub(crate) const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
     /// The hash of "world", in hex.

@@ -213,6 +213,11 @@ impl ExtensionValue {
     pub fn as_str(&self) -> &str {
         self.text.get()
     }
+
+    /// The text as serde_json writes it: as it is.
+    pub(crate) fn raw(&self) -> &RawValue {
+        &self.text
+    }
 }
 
 impl PartialEq for ExtensionValue {
