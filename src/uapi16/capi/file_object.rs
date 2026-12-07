@@ -111,7 +111,8 @@ impl Texts {
 /// value a caller sets.
 ///
 /// The object keeps a copy of every string and of all bytes it is given,
-/// and takes the contents objects it is given.
+/// and takes the contents objects it is given. It lends its own contents
+/// objects, see uapi16_file_object_contents_object().
 #[derive(Debug)]
 pub(super) struct uapi16_file_object {
     /// What the object says of the file. The root is here as well, under
@@ -132,6 +133,13 @@ pub(super) struct uapi16_file_object {
     pub(super) features: Option<Features>,
     order: Option<Order>,
     texts: Texts,
+    /// The contents objects as uapi16_file_object_contents_object() lends
+    /// them, one place for each, made for all of them when a caller first
+    /// asks for one. Each is made in its place when a caller first asks for
+    /// it, as the contents object of its number, and stays where it is. They
+    /// go with every change of the contents objects, see
+    /// [`uapi16_file_object::contents_changed`].
+    lent: OnceBox<Box<[OnceBox<uapi16_contents_object>]>>,
     pub(super) process: Process,
 }
 
@@ -211,18 +219,19 @@ impl uapi16_file_object {
             features: None,
             order: None,
             texts: Texts::default(),
+            lent: OnceBox::new(),
             process: Process::current(),
         }
     }
 
-    /// What uapi16_file_object_new() does. A new root is that of a new root
-    /// file object, which declares the code point order.
-    pub(super) fn new(name: Text<'_>) -> Result<uapi16_file_object, uapi16_error> {
-        let name = Name::from_text(name)?;
+    /// What uapi16_file_object_new() does with the copy of the name it is
+    /// given. A new root is that of a new root file object, which declares
+    /// the code point order.
+    pub(super) fn new(name: NameBuf) -> uapi16_file_object {
         if name.is_root() {
-            return Ok(uapi16_file_object::of_root(&RootObject::default()));
+            return uapi16_file_object::of_root(&RootObject::default());
         }
-        Ok(uapi16_file_object::of_file(FileObject::new(name.to_owned())))
+        uapi16_file_object::of_file(FileObject::new(name))
     }
 
     /// The object of this process for the root file object `root`, such as
@@ -282,33 +291,18 @@ impl uapi16_file_object {
     }
 
     /// The object as the root file object a writer takes. The root has no
-    /// size, no hash, no contents, no token, no device numbers, no DOS
-    /// attributes and no fields of a partition, so an object that states
-    /// one of them is refused, as a reader refuses a root with such a
-    /// field. An object with another name is no root. The error names the
-    /// root as a reader does, as the record with the number `record_number`,
-    /// that of the root for a writer of records, or as one that is in no
-    /// record yet for None.
+    /// size, no hash, no contents, no token, no device numbers, no fields of
+    /// a partition and no DOS attributes, so an object that states one of
+    /// them is refused, for the first of them that a reader refuses a root
+    /// with such fields for. An object with another name is no root. The
+    /// error names the root as a reader does, as the record with the number
+    /// `record_number`, that of the root for a writer of records, or as one
+    /// that is in no record yet for None.
     pub(super) fn to_root(&self, record_number: Option<u64>) -> Result<RootObject, uapi16_error> {
         if !self.is_root() {
             return Err(uapi16_error::misuse());
         }
-        let object = &self.file;
-        let stated = |field, has: bool| has && !object.filled_in().contains(field);
-        let only_files_have = [
-            (Field::Size, stated(Field::Size, object.size().is_some())),
-            (Field::Sha256, stated(Field::Sha256, object.sha256().is_some())),
-            (Field::Contents, !object.contents().is_empty()),
-            (Field::InodeToken, object.inode_token().is_some()),
-            (Field::Major, object.major().is_some()),
-            (Field::Minor, object.minor().is_some()),
-            (Field::FlagArchive, object.flag_archive().is_some()),
-            (Field::FlagHidden, object.flag_hidden().is_some()),
-            (Field::FlagSystem, object.flag_system().is_some()),
-        ];
-        let mut fields = only_files_have.into_iter();
-        let field = fields.find_map(|(field, has)| has.then_some(field));
-        match field.or_else(|| object.gpt().and_then(GptPartition::first_field)) {
+        match self.file.file_only_field(Vacant::NONE) {
             Some(field) => Err(self.not_permitted(field, record_number, "is not permitted on the root file object")),
             None => Ok(self.unchecked_root()),
         }
@@ -344,14 +338,14 @@ impl uapi16_file_object {
         fields.find(|(_, has)| *has).map(|(field, _)| field)
     }
 
-    /// What uapi16_file_object_set_name() does.
-    pub(super) fn set_name(&mut self, name: Text<'_>) -> Result<(), uapi16_error> {
-        let name = Name::from_text(name)?;
+    /// What uapi16_file_object_set_name() does with the copy of the name it
+    /// is given.
+    pub(super) fn set_name(&mut self, name: NameBuf) -> Result<(), uapi16_error> {
         if self.is_root() || name.is_root() {
             return Err(uapi16_error::misuse());
         }
         self.process.check()?;
-        self.file.set_name(name.to_owned());
+        self.file.set_name(name);
         self.texts.name.reset();
         self.texts.sources.reset();
         Ok(())
@@ -366,12 +360,15 @@ impl uapi16_file_object {
 
     /// What uapi16_file_object_set_type() does.
     pub(super) fn set_type(&mut self, st_mode: u32) -> Result<(), uapi16_error> {
-        let inode_type = InodeType::from_st_mode(st_mode).ok_or_else(uapi16_error::misuse)?;
+        let inode_type = InodeType::from_st_mode(st_mode).map_err(|_| uapi16_error::misuse())?;
         if self.is_root() && inode_type != InodeType::Directory {
             return Err(uapi16_error::misuse());
         }
         self.process.check()?;
         self.file.set_inode_type(inode_type);
+        // A type with data fills in what follows from the contents objects,
+        // also in them, where it was not filled in before.
+        self.lent.reset();
         Ok(())
     }
 
@@ -380,7 +377,7 @@ impl uapi16_file_object {
     pub(super) fn set_mode(&mut self, st_mode: u32) -> Result<(), uapi16_error> {
         let mode = match st_mode {
             UAPI16_MODE_NONE => None,
-            st_mode => Some(Mode::new(st_mode & !libc::S_IFMT).map_err(|_| uapi16_error::misuse())?),
+            st_mode => Some(Mode::from_st_mode(st_mode).map_err(|_| uapi16_error::misuse())?),
         };
         self.process.check()?;
         self.file.inode_mut().set_mode(mode);
@@ -426,10 +423,9 @@ impl uapi16_file_object {
         Ok(&self.file_system)
     }
 
-    /// What uapi16_file_object_set_user_name() does: NULL takes the name
-    /// away.
-    pub(super) fn set_user_name(&mut self, name: Text<'_>) -> Result<(), uapi16_error> {
-        let name = name.optional().map(text_in).transpose()?;
+    /// What uapi16_file_object_set_user_name() does with the copy of the
+    /// name it is given. None takes the name away.
+    pub(super) fn set_user_name(&mut self, name: Option<String>) -> Result<(), uapi16_error> {
         self.inode_mut()?.set_user_name(name);
         self.texts.user_name.reset();
         Ok(())
@@ -440,10 +436,9 @@ impl uapi16_file_object {
         Texts::stored(&self.texts.user_name, self.inode()?.user_name())
     }
 
-    /// What uapi16_file_object_set_group_name() does: NULL takes the name
-    /// away.
-    pub(super) fn set_group_name(&mut self, name: Text<'_>) -> Result<(), uapi16_error> {
-        let name = name.optional().map(text_in).transpose()?;
+    /// What uapi16_file_object_set_group_name() does with the copy of the
+    /// name it is given. None takes the name away.
+    pub(super) fn set_group_name(&mut self, name: Option<String>) -> Result<(), uapi16_error> {
         self.inode_mut()?.set_group_name(name);
         self.texts.group_name.reset();
         Ok(())
@@ -465,12 +460,10 @@ impl uapi16_file_object {
         Ok(())
     }
 
-    /// What uapi16_file_object_set_user_xattrs() does: the object lists
-    /// the attributes `xattrs` and no other, and NULL takes them away. It
-    /// copies all of them before it changes anything, as they can be its
-    /// own.
-    pub(super) fn set_user_xattrs(&mut self, xattrs: Xattrs<'_>) -> Result<(), uapi16_error> {
-        let xattrs = xattrs.copy()?;
+    /// What uapi16_file_object_set_user_xattrs() does with the copy of the
+    /// attributes it is given: the object lists them and no other, and None
+    /// takes them away.
+    pub(super) fn set_user_xattrs(&mut self, xattrs: Option<BTreeMap<String, Vec<u8>>>) -> Result<(), uapi16_error> {
         self.inode_mut()?.set_user_xattrs(xattrs);
         // The names that were handed out are those of the attributes it
         // listed before. The next call that hands one out makes them anew.
@@ -478,9 +471,9 @@ impl uapi16_file_object {
         Ok(())
     }
 
-    /// What uapi16_file_object_add_user_xattr() does.
-    pub(super) fn add_user_xattr(&mut self, name: Text<'_>, value: Bytes<'_>) -> Result<(), uapi16_error> {
-        let (name, value) = (text_in(name)?, value.get()?.to_vec());
+    /// What uapi16_file_object_add_user_xattr() does with the copies of the
+    /// name and the value it is given.
+    pub(super) fn add_user_xattr(&mut self, name: String, value: Vec<u8>) -> Result<(), uapi16_error> {
         let inode = self.inode_mut()?;
         let text = CString::new(name.as_str()).unwrap_or_default();
         inode.add_user_xattr(name, value);
@@ -620,15 +613,14 @@ impl uapi16_file_object {
         Ok(attributes)
     }
 
-    /// What uapi16_file_object_set_symlink_target() does. What the call is
-    /// given is checked first, then the process, and only then the type of
+    /// What uapi16_file_object_set_symlink_target() does with the copy of
+    /// the target it is given. The process is checked before the type of
     /// the object, which a call that sets the type changes: an object that
-    /// is no symbolic link is no valid one for the call. None for NULL
-    /// takes the target away.
-    pub(super) fn set_symlink_target(&mut self, target: Option<Bytes<'_>>) -> Result<(), uapi16_error> {
-        let target = target.map(Bytes::get).transpose()?.map(<[u8]>::to_vec);
+    /// is no symbolic link is no valid one for the call. None takes the
+    /// target away.
+    pub(super) fn set_symlink_target(&mut self, target: Option<Vec<u8>>) -> Result<(), uapi16_error> {
         self.file_mut()?.set_symlink_target(target)?;
-        self.texts.sources.reset();
+        self.contents_changed();
         Ok(())
     }
 
@@ -652,7 +644,7 @@ impl uapi16_file_object {
             contents
         });
         self.file.set_contents(taken.collect());
-        self.texts.sources.reset();
+        self.contents_changed();
         Ok(())
     }
 
@@ -674,12 +666,22 @@ impl uapi16_file_object {
         // The strings of the sources that were handed out stay where they
         // are, and those of the new one go after them. Where the object had
         // no contents objects, the new one takes the place of the source of
-        // its own name.
+        // its own name. The contents objects that were lent go, as they go
+        // where the contents objects are set.
         match (self.texts.sources.get_mut(), self.file.source(added, Accept::NONE)) {
             (Some(texts), Some(source)) if added > 0 => texts.push(SourceTexts::of(&source)),
             _ => self.texts.sources.reset(),
         }
+        self.lent.reset();
         Ok(())
+    }
+
+    /// Forgets what the object made of its contents objects for a caller,
+    /// once they changed: the strings of the sources and the contents
+    /// objects it lent. Each is made anew when a caller asks for it.
+    fn contents_changed(&mut self) {
+        self.texts.sources.reset();
+        self.lent.reset();
     }
 
     /// The strings of the sources, see [`Texts`], made for all of them
@@ -832,19 +834,24 @@ impl uapi16_file_object {
         Ok(self.file()?.contents().len())
     }
 
-    /// What uapi16_file_object_contents_object() does: a copy of contents
-    /// object number `index`.
-    pub(super) fn contents_object(&self, index: usize) -> Result<uapi16_contents_object, uapi16_error> {
+    /// What uapi16_file_object_contents_object() stores: contents object
+    /// number `index` as the object lends it. It is made when a caller first
+    /// asks for it, and stays where it is until the contents objects change.
+    pub(super) fn contents_object(&self, index: usize) -> Result<&uapi16_contents_object, uapi16_error> {
         // What a call is given comes first, then the process.
         let contents = self.file.contents().get(index).ok_or_else(uapi16_error::misuse)?;
         self.process.check()?;
-        Ok(uapi16_contents_object::of(contents.clone()))
+        let count = self.file.contents().len();
+        let lent = self.lent.get_or_init(|| (0..count).map(|_| OnceBox::new()).collect());
+        let place = lent
+            .get(index)
+            .expect("the contents objects that are lent go with every change of them");
+        Ok(place.get_or_init(|| uapi16_contents_object::of(contents.clone())))
     }
 
-    /// What uapi16_file_object_set_fs_label() does: NULL takes the label
-    /// away.
-    pub(super) fn set_fs_label(&mut self, label: Text<'_>) -> Result<(), uapi16_error> {
-        let label = label.optional().map(text_in).transpose()?;
+    /// What uapi16_file_object_set_fs_label() does with the copy of the
+    /// label it is given. None takes the label away.
+    pub(super) fn set_fs_label(&mut self, label: Option<String>) -> Result<(), uapi16_error> {
         self.file_system_mut()?.set_label(label);
         self.texts.fs_label.reset();
         Ok(())
@@ -876,10 +883,9 @@ impl uapi16_file_object {
         self.gpt()?.and_then(field).ok_or_else(uapi16_error::absent)
     }
 
-    /// What uapi16_file_object_set_gpt_label() does: NULL takes the label
-    /// away.
-    fn set_gpt_label(&mut self, label: Text<'_>) -> Result<(), uapi16_error> {
-        let label = label.optional().map(text_in).transpose()?;
+    /// What uapi16_file_object_set_gpt_label() does with the copy of the
+    /// label it is given. None takes the label away.
+    fn set_gpt_label(&mut self, label: Option<String>) -> Result<(), uapi16_error> {
         self.change_gpt(|gpt| gpt.set_label(label))?;
         self.texts.gpt_label.reset();
         Ok(())
@@ -1083,9 +1089,10 @@ impl uapi16_file_object {
             self.texts.gpt_label.reset();
         }
         // The target of a symbolic link goes without its feature, and the
-        // strings of its source with it.
+        // strings of its source and the contents object that was lent with
+        // it.
         if self.file.contents().len() != had_contents {
-            self.texts.sources.reset();
+            self.contents_changed();
         }
         Ok(())
     }
@@ -1132,8 +1139,9 @@ pub(super) unsafe extern "C" fn uapi16_file_object_new(
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
+    let name = NameBuf::from_text(name);
     let made = if !ret_object.is_null() && reterr_error.is_clear() {
-        uapi16_file_object::new(name)
+        name.map(uapi16_file_object::new)
     } else {
         Err(uapi16_error::misuse())
     };
@@ -1166,14 +1174,15 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_name(
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
     let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
-    // SAFETY: by the rules of the caller `object` is NULL or an object that
-    // nothing else uses during the call.
-    let object = unsafe { object.as_mut() };
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
+    let name = NameBuf::from_text(name);
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    let object = unsafe { object.as_mut() };
     let set = match object {
-        Some(object) if reterr_error.is_clear() => object.set_name(name),
+        Some(object) if reterr_error.is_clear() => name.and_then(|name| object.set_name(name)),
         _ => Err(uapi16_error::misuse()),
     };
     reterr_error.returned(set)
@@ -1312,9 +1321,10 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_user_name(
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
+    let name = name.optional().map(text_in).transpose();
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.set_user_name(name)) }
+    unsafe { uapi16_file_object::change(object, |object| object.set_user_name(name?)) }
 }
 
 /// Stores the name of the owning user in `ret_user_name`. The string belongs
@@ -1341,9 +1351,10 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_group_name(
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
+    let name = name.optional().map(text_in).transpose();
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.set_group_name(name)) }
+    unsafe { uapi16_file_object::change(object, |object| object.set_group_name(name?)) }
 }
 
 /// Stores the name of the owning group in `ret_group_name`. The string belongs
@@ -1574,9 +1585,10 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_user_xattrs(
     // values are valid for the read of their sizes, and none of it changes
     // during the call, but for what the call frees itself.
     let xattrs = unsafe { Xattrs::new(xattrs, n_xattrs) };
+    let xattrs = xattrs.copy();
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.set_user_xattrs(xattrs)) }
+    unsafe { uapi16_file_object::change(object, |object| object.set_user_xattrs(xattrs?)) }
 }
 
 /// Adds the extended attribute `name` of the user namespace with the `size`
@@ -1597,9 +1609,10 @@ pub(super) unsafe extern "C" fn uapi16_file_object_add_user_xattr(
     // SAFETY: by the rules of the caller `value` is NULL or valid for the
     // read of `size` bytes, unless `size` is 0.
     let value = unsafe { Bytes::new(value, size) };
+    let (name, value) = (text_in(name), value.get());
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.add_user_xattr(name, value)) }
+    unsafe { uapi16_file_object::change(object, |object| object.add_user_xattr(name?, value?)) }
 }
 
 /// Stores in `ret_count` how many extended attributes of the user namespace
@@ -1668,6 +1681,24 @@ pub(super) unsafe extern "C" fn uapi16_file_object_read_only(
             Ok(uapi16_read_only_t::of(Some(read_only)) as ReadOnlyNumber)
         })
     }
+}
+
+/// Whether the file gets the read-only attribute in a file system with DOS
+/// attributes, such as FAT: what readOnly says, or else whether the mode
+/// gives nobody write permission. An object with neither is not read-only.
+/// The specification lets the mode stand in for readOnly for the DOS
+/// attribute only, and only where the manifest does not record the feature
+/// read-only. Where it records it, an object without readOnly is not
+/// read-only, and a reader fills that in. The read-only flag of a GPT
+/// partition, UAPI16_GPT_FLAG_READ_ONLY, is readOnly alone. false for NULL.
+/// It can't fail, so it answers for an object of the parent in the child of
+/// a fork() as well.
+#[no_mangle]
+pub(super) unsafe extern "C" fn uapi16_file_object_is_dos_read_only(object: *const uapi16_file_object) -> bool {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call.
+    let object = unsafe { object.as_ref() };
+    object.is_some_and(|object| object.file.inode().is_dos_read_only())
 }
 
 /// Sets the Linux inode flags, as the bits FS_IOC_GETFLAGS gives: those in
@@ -1765,9 +1796,10 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_symlink_target(
     // SAFETY: by the rules of the caller `target` is NULL or valid for the
     // read of `size` bytes, unless `size` is 0.
     let target = unsafe { Bytes::optional(target, size) };
+    let target = target.map(Bytes::get).transpose();
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.set_symlink_target(target)) }
+    unsafe { uapi16_file_object::change(object, |object| object.set_symlink_target(target?)) }
 }
 
 /// Stores the target of a symbolic link in `ret_target`, and its size in
@@ -1871,7 +1903,10 @@ pub(super) unsafe extern "C" fn uapi16_file_object_source_http_header(
 
 /// Stores in `ret_accept` the bit of the content coding `name`, whatever
 /// the case of the name, as HTTP has it. -ENODATA for a name without a
-/// bit, which only UAPI16_ACCEPT_ENCODING_OTHER takes.
+/// bit, which only UAPI16_ACCEPT_ENCODING_OTHER takes. It answers for the
+/// library that is loaded, which can have bits for codings that the header
+/// a program was built with has none for. So a program asks it at run time
+/// for each coding it decodes, rather than naming their bits itself.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_accept_from_encoding(
@@ -1884,9 +1919,9 @@ pub(super) unsafe extern "C" fn uapi16_accept_from_encoding(
     // SAFETY: by the rules of the caller `ret_accept` is NULL or valid for
     // the write of a set of flags.
     let ret_accept = unsafe { Place::new(ret_accept) };
-    let stored = match (name.read().map(CStr::to_str), ret_accept.needed()) {
+    let stored = match (name.read().map(CString::into_string), ret_accept.needed()) {
         (Some(Ok(name)), Ok(ret_accept)) => {
-            let bit = Accept::from_encoding(name).ok_or_else(uapi16_error::absent);
+            let bit = Accept::from_encoding(&name).ok_or_else(uapi16_error::absent);
             bit.map(|bit| ret_accept.store(bit.bits()))
         }
         _ => Err(uapi16_error::misuse()),
@@ -1982,27 +2017,35 @@ pub(super) unsafe extern "C" fn uapi16_file_object_contents(
     unsafe { uapi16_file_object::read(object, ret_count, uapi16_file_object::contents) }
 }
 
-/// Makes a copy of contents object number `index` of `object`, counting from 0
-/// in their order, and stores it in `ret_contents`. A change of the copy does
-/// not change `object`. An `index` that is not below the count of
-/// uapi16_file_object_contents() fails with -EINVAL.
+/// Stores in `ret_contents` contents object number `index` of `object`,
+/// counting from 0 in their order. It belongs to `object`, which lends it,
+/// as it lends its strings: the caller reads it with the getters of a
+/// contents object, and does not change it, free it or hand it to a call
+/// that takes a contents object. It lives until `object` is freed, or until
+/// a call changes the contents objects of `object`:
+/// uapi16_file_object_set_contents() and
+/// uapi16_file_object_add_contents_object(), which may move them,
+/// uapi16_file_object_set_symlink_target(), uapi16_file_object_set_type(),
+/// which can fill in what follows from them, and
+/// uapi16_file_object_retain_features() where it takes the target of a
+/// symbolic link away. A reader that fills `object` again ends it as well.
+/// An `index` that is not below the count of uapi16_file_object_contents()
+/// fails with -EINVAL.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_file_object_contents_object(
     object: *const uapi16_file_object,
     index: usize,
-    ret_contents: *mut *mut uapi16_contents_object,
+    ret_contents: *mut *const uapi16_contents_object,
 ) -> c_int {
     // SAFETY: by the rules of the caller `object` is NULL or an object that
-    // nothing changes during the call.
-    let object = unsafe { object.as_ref() };
-    let made = match object {
-        Some(object) if !ret_contents.is_null() => object.contents_object(index),
-        _ => Err(uapi16_error::misuse()),
-    };
-    // SAFETY: by the rules of the caller `ret_contents` is NULL or valid for
-    // the write of a pointer.
-    unsafe { uapi16_contents_object::returned(made, ret_contents, ErrorPlace::NONE) }
+    // nothing changes during the call, and `ret_contents` is NULL or valid
+    // for the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_contents, |object| {
+            object.contents_object(index).map(ptr::from_ref)
+        })
+    }
 }
 
 /// Sets the label of the file system. NULL takes it away. Only the root has
@@ -2016,9 +2059,10 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_fs_label(
     // SAFETY: by the rules of the caller `label` is NULL or a string that
     // does not change during the call.
     let label = unsafe { Text::new(label) };
+    let label = label.optional().map(text_in).transpose();
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.set_fs_label(label)) }
+    unsafe { uapi16_file_object::change(object, |object| object.set_fs_label(label?)) }
 }
 
 /// Stores the label of the file system in `ret_fs_label`. The string belongs
@@ -2121,6 +2165,33 @@ pub(super) unsafe extern "C" fn uapi16_file_object_fat_serial(
     }
 }
 
+/// Stores in `ret_fat_serial` the volume serial number that the
+/// specification derives from the file system UUID at `uuid`: its first four
+/// bytes, the first of them the highest. A FAT or exFAT file system takes it
+/// from fsUUID where the root has no fatSerial. A `uuid` of NULL fails with
+/// -EINVAL.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_fat_serial_from_uuid(
+    uuid: *const uapi16_uuid_t,
+    ret_fat_serial: *mut u32,
+) -> c_int {
+    // SAFETY: by the rules of the caller `uuid` is NULL or valid for the
+    // read of a UUID, which is its bytes.
+    let uuid = unsafe { uuid.cast::<[u8; UAPI16_UUID_SIZE]>().as_ref() };
+    // SAFETY: by the rules of the caller `ret_fat_serial` is NULL or valid
+    // for the write of what is stored there.
+    let ret_fat_serial = unsafe { Place::new(ret_fat_serial) };
+    let derived = match (uuid, ret_fat_serial.needed()) {
+        (Some(uuid), Ok(ret_fat_serial)) => {
+            ret_fat_serial.store(FatSerial::from_uuid(&Uuid::new(*uuid)).get());
+            Ok(())
+        }
+        _ => Err(uapi16_error::misuse()),
+    };
+    ErrorPlace::NONE.returned(derived)
+}
+
 /// Sets gptLabel, the label of the partition, to `label`. NULL takes it
 /// away. The empty string is a label, which a writer writes as
 /// "gptLabel":"", and not the same as none: a consumer that writes a
@@ -2137,9 +2208,10 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_gpt_label(
     // SAFETY: by the rules of the caller `label` is NULL or a string that
     // does not change during the call.
     let label = unsafe { Text::new(label) };
+    let label = label.optional().map(text_in).transpose();
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing else uses during the call.
-    unsafe { uapi16_file_object::change(object, |object| object.set_gpt_label(label)) }
+    unsafe { uapi16_file_object::change(object, |object| object.set_gpt_label(label?)) }
 }
 
 /// Stores gptLabel in `ret_gpt_label`. The string belongs to the object.

@@ -413,7 +413,7 @@ impl Walk {
         }
     }
 
-    /// Goes into the directory `name`, whose entries are `entries`.
+    /// Goes into `level`, the directory `name`.
     fn push(&mut self, level: Level, name: NameBuf) {
         if let Some(ancestors) = &mut self.ancestors {
             ancestors.insert(level.status.identity.inode_id());
@@ -1635,7 +1635,7 @@ mod tests {
                 subvolume: None,
             },
             file_type: FileType::RegularFile,
-            mode: Mode::from_st_mode(0o644),
+            mode: Mode::from_bits_truncate(0o644),
             nlink: 1,
             uid,
             gid,

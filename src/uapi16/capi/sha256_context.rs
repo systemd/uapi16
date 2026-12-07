@@ -33,16 +33,9 @@ impl uapi16_sha256_context {
         self.context.working()
     }
 
-    /// What uapi16_sha256_context_update() does.
-    pub(super) fn update(&mut self, data: Bytes<'_>) -> Result<(), uapi16_error> {
-        let data = data.get()?;
+    /// What uapi16_sha256_context_update() does with the bytes it is given.
+    pub(super) fn update(&mut self, data: &[u8]) -> Result<(), uapi16_error> {
         self.context()?.update(data);
-        Ok(())
-    }
-
-    /// What uapi16_sha256_context_update_zeros() does.
-    pub(super) fn update_zeros(&mut self, size: u64) -> Result<(), uapi16_error> {
-        self.context()?.update_zeros(size);
         Ok(())
     }
 
@@ -77,29 +70,20 @@ pub(super) unsafe extern "C" fn uapi16_sha256_context_update(
     data: *const c_void,
     size: usize,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `sha256` is NULL or an object that
-    // nothing else uses during the call.
-    let sha256 = unsafe { sha256.as_mut() };
     // SAFETY: by the rules of the caller `data` is NULL or valid for the
     // read of `size` bytes, unless `size` is 0.
     let data = unsafe { Bytes::new(data, size) };
-    let updated = sha256
-        .ok_or_else(uapi16_error::misuse)
-        .and_then(|sha256| sha256.update(data));
-    ErrorPlace::NONE.returned(updated)
-}
-
-/// Takes `size` zero bytes as more of the data, such as a hole of a sparse
-/// file that the caller did not read.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_sha256_context_update_zeros(sha256: *mut uapi16_sha256_context, size: u64) -> c_int {
+    // The bytes are hashed where they are: a caller passes as many as it
+    // likes, and a copy would take as much memory again.
+    // SAFETY: nothing frees the bytes during the call: it changes the
+    // computation alone, which hands out no bytes they could be.
+    let data = unsafe { data.borrow() };
     // SAFETY: by the rules of the caller `sha256` is NULL or an object that
     // nothing else uses during the call.
     let sha256 = unsafe { sha256.as_mut() };
     let updated = sha256
         .ok_or_else(uapi16_error::misuse)
-        .and_then(|sha256| sha256.update_zeros(size));
+        .and_then(|sha256| sha256.update(data?));
     ErrorPlace::NONE.returned(updated)
 }
 

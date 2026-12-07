@@ -284,7 +284,7 @@ pub(super) enum uapi16_name_problem_t {
     UAPI16_NAME_PROBLEM_NOT_UTF8 = 1,
     /// It is empty.
     UAPI16_NAME_PROBLEM_EMPTY = 2,
-    /// It is longer than 4095 bytes.
+    /// It is longer than UAPI16_NAME_MAX bytes.
     UAPI16_NAME_PROBLEM_TOO_LONG = 3,
     /// Its first component is Uapi16Manifest or begins with
     /// Uapi16Manifest., which the specification reserves for the manifest
@@ -633,8 +633,7 @@ pub const UAPI16_SIZE_NONE: u64 = u64::MAX;
 
 /// A string as a setter takes it: UTF-8, which a caller is told to pass.
 pub(super) fn text_in(text: Text<'_>) -> Result<String, uapi16_error> {
-    let text = text.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
-    Ok(text.to_owned())
+    text.get()?.into_string().map_err(|_| uapi16_error::misuse())
 }
 
 /// A size as a setter takes it, where UAPI16_SIZE_NONE is none.
@@ -683,6 +682,23 @@ const _: () = assert!(UAPI16_CONTENTS_MAX == crate::MAX_CONTENTS);
 pub const UAPI16_RECORD_SIZE_MAX: usize = 4 * 1024 * 1024;
 
 const _: () = assert!(UAPI16_RECORD_SIZE_MAX == crate::MAX_RECORD_SIZE);
+
+/// The byte every record starts with, 0x1E, the ASCII record separator.
+// It is for C, and Rust has RECORD_SEPARATOR, which the assertion below
+// holds it to. rustc 1.85 doesn't count that as a use.
+#[allow(unreachable_pub, dead_code)]
+pub const UAPI16_RECORD_SEPARATOR: u8 = 0x1E;
+
+const _: () = assert!(UAPI16_RECORD_SEPARATOR == crate::RECORD_SEPARATOR);
+
+/// The most bytes the name of a file object has, as the specification
+/// says, without the NUL that ends it in C, as NAME_MAX counts them.
+// It is for C, and Rust has Name::MAX_LEN, which the assertion below holds
+// it to. rustc 1.85 doesn't count that as a use.
+#[allow(unreachable_pub, dead_code)]
+pub const UAPI16_NAME_MAX: usize = 4095;
+
+const _: () = assert!(UAPI16_NAME_MAX == Name::MAX_LEN);
 
 /// Takes a piece of the signed part of a manifest: the `size` bytes at
 /// `data`, which are there during the call only, with the `userdata` its
@@ -880,8 +896,9 @@ pub(super) struct uapi16_source_t {
     pub(super) refused: RefusedNumber,
     /// UAPI16_SOURCE_HAS_FILE: the path of the file of a source of
     /// UAPI16_SOURCE_KIND_FILE, relative to the directory of the manifest. It
-    /// is UTF-8 without a NUL or another control character, at most 4095
-    /// bytes long, and none of its components is "", "." or "..".
+    /// is UTF-8 without a NUL or another control character, at most
+    /// UAPI16_NAME_MAX bytes long, and none of its components is "", "." or
+    /// "..".
     pub(super) file: *const c_char,
     /// UAPI16_SOURCE_HAS_URL: the URL of a source of UAPI16_SOURCE_KIND_URL,
     /// an absolute URI of any scheme.
@@ -1077,11 +1094,14 @@ impl uapi16_read_only_t {
         (uapi16_read_only_t::UAPI16_READ_ONLY_YES, Some(true)),
     ];
 
-    /// What C has for what a file object says of `readOnly`.
+    /// What C has for what a file object says of `readOnly`. The match
+    /// has every answer.
     pub(super) fn of(read_only: Option<bool>) -> uapi16_read_only_t {
-        let mut all = uapi16_read_only_t::ALL.into_iter();
-        let found = all.find(|(_, rust)| *rust == read_only);
-        found.map_or(uapi16_read_only_t::UAPI16_READ_ONLY_UNSTATED, |(c, _)| c)
+        match read_only {
+            None => uapi16_read_only_t::UAPI16_READ_ONLY_UNSTATED,
+            Some(false) => uapi16_read_only_t::UAPI16_READ_ONLY_NO,
+            Some(true) => uapi16_read_only_t::UAPI16_READ_ONLY_YES,
+        }
     }
 
     /// What a file object says of `readOnly` for the number `read_only` of
@@ -1494,35 +1514,37 @@ impl uapi16_order_t {
             .ok_or_else(uapi16_error::unknown)
     }
 
-    /// The number C has for the order `order`, or for none.
+    /// The number C has for the order `order`, or for none. The match has
+    /// every order, so one that is added does not build until it is here.
     pub(super) fn of(order: Option<Order>) -> uapi16_order_t {
-        let mut all = uapi16_order_t::ALL.into_iter();
-        all.find(|(_, rust)| *rust == order)
-            .map_or(uapi16_order_t::UAPI16_ORDER_NONE, |(c, _)| c)
+        match order {
+            None => uapi16_order_t::UAPI16_ORDER_NONE,
+            Some(Order::Codepoint) => uapi16_order_t::UAPI16_ORDER_CODEPOINT,
+        }
     }
 }
 
-impl Name {
+impl NameBuf {
     /// The name a caller in C passes as `text`: the empty string for the
     /// root of the tree, which has no name, and the name of a file object
     /// for any other file.
-    pub(super) fn from_text(text: Text<'_>) -> Result<&Name, uapi16_error> {
-        let text = text.get()?.to_str();
+    pub(super) fn from_text(text: Text<'_>) -> Result<NameBuf, uapi16_error> {
+        let text = text.get()?.into_string();
         let text = text.map_err(|_| uapi16_error::bad_name(NameProblem::NotUtf8))?;
         if text.is_empty() {
-            return Ok(Name::ROOT);
+            return Ok(Name::ROOT.to_owned());
         }
-        Name::new(text).map_err(uapi16_error::bad_name)
+        NameBuf::new(text).map_err(|e| uapi16_error::bad_name(e.name_problem()))
     }
 }
 
-impl FilePath {
+impl FilePathBuf {
     /// The path a caller in C passes as `text`: that of a file next to the
     /// manifest.
-    pub(super) fn from_text(text: Text<'_>) -> Result<&FilePath, uapi16_error> {
-        let text = text.get()?.to_str();
+    pub(super) fn from_text(text: Text<'_>) -> Result<FilePathBuf, uapi16_error> {
+        let text = text.get()?.into_string();
         let text = text.map_err(|_| uapi16_error::bad_name(NameProblem::NotUtf8))?;
-        FilePath::new(text).map_err(uapi16_error::bad_name)
+        FilePathBuf::new(text).map_err(|e| uapi16_error::bad_name(e.name_problem()))
     }
 }
 
@@ -1560,30 +1582,19 @@ impl AddFlags {
 }
 
 impl InodeType {
-    /// Every type, with the bits `st_mode` has for it.
-    pub(super) const ST_MODES: [(InodeType, u32); 7] = [
-        (InodeType::Regular, libc::S_IFREG),
-        (InodeType::Directory, libc::S_IFDIR),
-        (InodeType::Symlink, libc::S_IFLNK),
-        (InodeType::Fifo, libc::S_IFIFO),
-        (InodeType::CharDevice, libc::S_IFCHR),
-        (InodeType::BlockDevice, libc::S_IFBLK),
-        (InodeType::Socket, libc::S_IFSOCK),
-    ];
-
-    /// The type the bits of the file type in `st_mode` are, if they are
-    /// one.
-    pub(super) fn from_st_mode(st_mode: u32) -> Option<InodeType> {
-        let bits = st_mode & libc::S_IFMT;
-        let mut all = InodeType::ST_MODES.into_iter();
-        all.find(|(_, known)| *known == bits).map(|(inode_type, _)| inode_type)
-    }
-
-    /// The bits `st_mode` has for the type.
+    /// The bits `st_mode` has for the type, as InodeType::from_st_mode()
+    /// takes them. The match has every type, so one that is added does not
+    /// build until it is here.
     pub(super) fn st_mode(self) -> u32 {
-        let mut all = InodeType::ST_MODES.into_iter();
-        all.find(|(inode_type, _)| *inode_type == self)
-            .map_or(0, |(_, bits)| bits)
+        match self {
+            InodeType::Regular => libc::S_IFREG,
+            InodeType::Directory => libc::S_IFDIR,
+            InodeType::Symlink => libc::S_IFLNK,
+            InodeType::Fifo => libc::S_IFIFO,
+            InodeType::CharDevice => libc::S_IFCHR,
+            InodeType::BlockDevice => libc::S_IFBLK,
+            InodeType::Socket => libc::S_IFSOCK,
+        }
     }
 }
 
@@ -1604,8 +1615,11 @@ pub(super) unsafe extern "C" fn uapi16_name_compare(name: *const c_char, other: 
     let (name, other) = unsafe { (Text::new(name), Text::new(other)) };
     // A string that is not UTF-8 is no name. Its bytes that are none are
     // taken as the replacement character, so that every two strings have an
-    // order.
-    let (name, other) = (name.lossy(), other.lossy());
+    // order. The strings are not copied: a sort calls this for every two
+    // names it compares, and a copy costs more than the comparison.
+    // SAFETY: the call changes nothing, so nothing frees the strings while
+    // they are compared.
+    let (name, other) = unsafe { (name.lossy(), other.lossy()) };
     // The three numbers of uapi16_name_order_t are small.
     uapi16_name_order_t::of(NamePair::new(&name, &other).ordering()) as c_int
 }
@@ -1629,7 +1643,7 @@ pub(super) unsafe extern "C" fn uapi16_feature_from_name(name: *const c_char) ->
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
-    let name = name.get().ok().and_then(|name| name.to_str().ok());
+    let name = name.get().ok().and_then(|name| name.into_string().ok());
     let feature = name.and_then(|name| name.parse::<Features>().ok());
     let feature = feature.and_then(uapi16_feature_t::of);
     feature.unwrap_or(uapi16_feature_t::UAPI16_FEATURE_NONE) as FeatureNumber

@@ -65,17 +65,18 @@ impl uapi16_manifest_options {
     /// as UTF-8, as the other strings that go in are. A name that names no
     /// file below a directory is refused here, as an argument that is not
     /// valid, before anything is looked up.
-    pub(super) fn file_name(name: Text<'_>) -> Result<&Path, uapi16_error> {
-        let name = Path::new(OsStr::from_bytes(name.get()?.to_bytes()));
-        if NewFile::split(name).is_none() {
+    pub(super) fn file_name(name: Text<'_>) -> Result<PathBuf, uapi16_error> {
+        let name = PathBuf::from(OsString::from_vec(name.get()?.into_bytes()));
+        if NewFile::split(&name).is_none() {
             return Err(uapi16_error::misuse());
         }
         Ok(name)
     }
 
-    /// What uapi16_manifest_writer_create_at() does. The writer has `dir`
-    /// on loan: a file whose name has one component and what else the
-    /// writer keeps in the directory of the file use `dir` itself.
+    /// What uapi16_manifest_writer_create_at() does with the copy of the
+    /// name it is given. The writer has `dir` on loan: a file whose name
+    /// has one component and what else the writer keeps in the directory of
+    /// the file use `dir` itself.
     ///
     /// # Safety
     ///
@@ -83,14 +84,13 @@ impl uapi16_manifest_options {
     pub(super) unsafe fn create_at(
         &self,
         dir: Descriptor<'_>,
-        name: Text<'_>,
+        name: PathBuf,
     ) -> Result<uapi16_manifest_writer, uapi16_error> {
-        let name = uapi16_manifest_options::file_name(name)?;
         // SAFETY: the writer keeps the `Lent` until it is dropped, and the
         // descriptor stays open for that long, as the caller says.
         let dir = unsafe { dir.lend::<Arc<OwnedFd>>() }?;
         self.process.check()?;
-        let writer = self.options.create_at_lent(&dir, name)?;
+        let writer = self.options.create_at_lent(&dir, &name)?;
         Ok(uapi16_manifest_writer::new(writer.map_out(Output::NewFile), Some(dir)))
     }
 

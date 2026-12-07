@@ -67,6 +67,30 @@ impl InodeType {
     pub const fn is_device(self) -> bool {
         matches!(self, InodeType::CharDevice | InodeType::BlockDevice)
     }
+
+    /// The type that the bits of the file type in `st_mode` say, as stat()
+    /// gives it, and as the C API takes it. The other bits are not read,
+    /// and bits of the file type that are no type fail.
+    ///
+    /// ```
+    /// use uapi16::InodeType;
+    ///
+    /// assert_eq!(InodeType::from_st_mode(0o100644), Ok(InodeType::Regular));
+    /// assert_eq!(InodeType::from_st_mode(0o040000), Ok(InodeType::Directory));
+    /// assert!(InodeType::from_st_mode(0o644).is_err());
+    /// ```
+    pub fn from_st_mode(st_mode: u32) -> Result<InodeType, InvalidValue> {
+        Ok(match st_mode & libc::S_IFMT {
+            libc::S_IFREG => InodeType::Regular,
+            libc::S_IFDIR => InodeType::Directory,
+            libc::S_IFLNK => InodeType::Symlink,
+            libc::S_IFIFO => InodeType::Fifo,
+            libc::S_IFCHR => InodeType::CharDevice,
+            libc::S_IFBLK => InodeType::BlockDevice,
+            libc::S_IFSOCK => InodeType::Socket,
+            _ => return Err(InvalidValue::new("the bits of a file type")),
+        })
+    }
 }
 
 impl fmt::Display for InodeType {
@@ -135,6 +159,7 @@ impl TryFrom<fs::FileType> for InodeType {
 /// assert!(mode.is_writable());
 /// assert!(!Mode::new(0o444)?.is_writable());
 /// assert!(Mode::new(0o100644).is_err());
+/// assert_eq!(Mode::from_st_mode(0o100644)?, mode);
 /// # Ok::<(), uapi16::InvalidValue>(())
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -149,11 +174,19 @@ impl Mode {
     /// the owner, of the group and of everybody else.
     const WRITE: u32 = 0o222;
 
-    /// The mode of the file mode `st_mode`: its permission bits with the
-    /// set-user-ID, the set-group-ID and the sticky bit, without the bits
-    /// of the file type.
-    pub(crate) const fn from_st_mode(st_mode: u32) -> Mode {
-        Mode(st_mode & Mode::ALL)
+    /// The mode with the bits of `bits` that a mode has, and without any
+    /// other, such as those of the file type in an `st_mode` that the
+    /// kernel gave.
+    pub(crate) const fn from_bits_truncate(bits: u32) -> Mode {
+        Mode(bits & Mode::ALL)
+    }
+
+    /// The mode of `st_mode`, as stat() gives it, and as the C API takes
+    /// it: its permission bits with the set-user-ID, the set-group-ID and
+    /// the sticky bit. The bits of the file type are not read, see
+    /// [`InodeType::from_st_mode`], and any other bit fails.
+    pub fn from_st_mode(st_mode: u32) -> Result<Mode, InvalidValue> {
+        Mode::new(st_mode & !libc::S_IFMT)
     }
 
     /// The mode with the bits `bits`. Bits that a mode does not have, such
@@ -1222,7 +1255,16 @@ impl FatSerial {
     }
 
     /// The serial number the specification derives from a file system
-    /// UUID: its first four bytes.
+    /// UUID: its first four bytes. A FAT or exFAT file system takes it from
+    /// `fsUUID` where the root has no `fatSerial`.
+    ///
+    /// ```
+    /// use uapi16::{FatSerial, Uuid};
+    ///
+    /// let uuid: Uuid = "1234abcd-5678-4ef0-9abc-def012345678".parse()?;
+    /// assert_eq!(FatSerial::from_uuid(&uuid), FatSerial::new(0x1234_abcd));
+    /// # Ok::<(), uapi16::InvalidValue>(())
+    /// ```
     pub fn from_uuid(uuid: &Uuid) -> FatSerial {
         let [a, b, c, d, ..] = *uuid.as_bytes();
         FatSerial(u32::from_be_bytes([a, b, c, d]))
@@ -1350,23 +1392,6 @@ impl FileSystemIdentity {
     pub fn is_empty(&self) -> bool {
         self.uuid.is_none() && self.label.is_none() && self.fat_serial.is_none()
     }
-
-    /// The volume serial number a FAT or exFAT file system takes from the
-    /// identity, as the specification has it: `fatSerial`, or else the one
-    /// derived from `fsUUID`, see [`FatSerial::from_uuid`].
-    ///
-    /// ```
-    /// use uapi16::{FatSerial, FileSystemIdentity};
-    ///
-    /// let mut identity = FileSystemIdentity::default();
-    /// identity.set_uuid("1234abcd-5678-4ef0-9abc-def012345678".parse().ok());
-    /// assert_eq!(identity.volume_serial(), Some(FatSerial::new(0x1234_abcd)));
-    /// identity.set_fat_serial(Some(FatSerial::new(0x5678_9abc)));
-    /// assert_eq!(identity.volume_serial(), Some(FatSerial::new(0x5678_9abc)));
-    /// ```
-    pub fn volume_serial(&self) -> Option<FatSerial> {
-        self.fat_serial.or_else(|| self.uuid.as_ref().map(FatSerial::from_uuid))
-    }
 }
 
 /// The location of a contents object: where it says the data is. It names
@@ -1492,10 +1517,15 @@ impl ContentsObject {
     /// The values the object had are overwritten with zeroes, and so are
     /// those of a call that fails.
     pub fn set_http_headers(&mut self, headers: Vec<(String, String)>) -> Result<(), Error> {
-        let headers: Vec<_> = headers
+        let headers = headers
             .into_iter()
-            .map(|(name, value)| (name, WipedString::from(value)))
-            .collect();
+            .map(|(name, value)| (name, WipedString::from(value)));
+        self.set_wiped_http_headers(headers.collect())
+    }
+
+    /// What [`ContentsObject::set_http_headers`] does, with values that
+    /// are wiped already, as the C API copies them.
+    pub(crate) fn set_wiped_http_headers(&mut self, headers: Vec<(String, WipedString)>) -> Result<(), Error> {
         let names = headers.iter().map(|(name, _)| name.as_str());
         if let Some(name) = ContentsObject::name_given_twice(names) {
             let message = format!("HTTP header field '{}' is given twice", name.escape_debug());
@@ -1517,13 +1547,14 @@ impl ContentsObject {
     /// whatever its case, the name `name` and the value `value` where the
     /// object has it already. The value it had is overwritten with zeroes.
     pub fn add_http_header(&mut self, name: String, value: String) {
-        self.add_http_header_numbered(name, value);
+        self.add_http_header_numbered(name, WipedString::from(value));
     }
 
-    /// What [`ContentsObject::add_http_header`] does. Returns the number of
-    /// the field that has the value now, counting from 0.
-    pub(crate) fn add_http_header_numbered(&mut self, name: String, value: String) -> usize {
-        self.http_headers.add(name, WipedString::from(value))
+    /// What [`ContentsObject::add_http_header`] does, with a value that is
+    /// wiped already, as the C API copies it. Returns the number of the
+    /// field that has the value now, counting from 0.
+    pub(crate) fn add_http_header_numbered(&mut self, name: String, value: WipedString) -> usize {
+        self.http_headers.add(name, value)
     }
 
     /// `encoding`: the HTTP content coding the data is stored in, in
@@ -3222,10 +3253,27 @@ impl RootObject {
 
     /// Takes away the fields of every feature that is not in `features`,
     /// those of the inode attributes among them, as
-    /// [`FileObject::retain_features`] does for a file object. The C API
-    /// has one function for the two, and a listing takes away what a walk
-    /// dropped.
-    pub(crate) fn retain_features(&mut self, features: Features) {
+    /// [`FileObject::retain_features`] does for a file object. So a caller
+    /// sets all it knows of the root directory and its file system, and
+    /// keeps what its manifest records, as [`Writer::begin`] and
+    /// [`ManifestWriter::add_root`] refuse a root with a field of a feature
+    /// the manifest does not record. The features and the order the root
+    /// declares stay, and so does its window.
+    ///
+    /// ```
+    /// use uapi16::{RootObject, Writer};
+    ///
+    /// let mut root = RootObject::default();
+    /// root.file_system_mut().set_label(Some("ESP".to_owned()));
+    /// // The default features have no label of a file system.
+    /// assert!(Writer::begin(Vec::new(), &root).is_err());
+    /// root.retain_features(root.features());
+    /// assert!(Writer::begin(Vec::new(), &root).is_ok());
+    /// ```
+    ///
+    /// [`Writer::begin`]: crate::Writer::begin
+    /// [`ManifestWriter::add_root`]: crate::ManifestWriter::add_root
+    pub fn retain_features(&mut self, features: Features) {
         for (field, feature) in RootObject::FEATURE_FIELDS {
             if !features.contains(feature) {
                 self.take_feature_field(field);
@@ -3403,6 +3451,40 @@ mod tests {
             assert_eq!(Mode::new(bits).unwrap().is_writable(), writable, "{:o}", bits);
         }
         assert_eq!(format!("{:?}", Mode::new(0o644).unwrap()), "Mode(0o644)");
+    }
+
+    /// The type and the mode of an `st_mode`, as the C API takes them: the
+    /// bits of the file type say the type, and a mode leaves them out, all
+    /// of them, and refuses any other bit that is none of a mode.
+    #[test]
+    fn st_modes() {
+        for (bits, inode_type) in [
+            (libc::S_IFREG, InodeType::Regular),
+            (libc::S_IFDIR, InodeType::Directory),
+            (libc::S_IFLNK, InodeType::Symlink),
+            (libc::S_IFIFO, InodeType::Fifo),
+            (libc::S_IFCHR, InodeType::CharDevice),
+            (libc::S_IFBLK, InodeType::BlockDevice),
+            (libc::S_IFSOCK, InodeType::Socket),
+        ] {
+            assert_eq!(InodeType::from_st_mode(bits), Ok(inode_type));
+            assert_eq!(InodeType::from_st_mode(bits | 0o7777), Ok(inode_type));
+            assert_eq!(Mode::from_st_mode(bits | 0o644), Mode::new(0o644));
+        }
+        let no_type = InvalidValue::new("the bits of a file type");
+        for bits in [
+            0, 0o644, 0o030000, 0o050000, 0o070000, 0o110000, 0o130000, 0o150000, 0o160000,
+        ] {
+            assert_eq!(InodeType::from_st_mode(bits), Err(no_type.clone()), "{:o}", bits);
+        }
+        assert_eq!(InodeType::from_st_mode(libc::S_IFMT), Err(no_type));
+        assert_eq!(Mode::from_st_mode(libc::S_IFMT | 0o7777), Mode::new(0o7777));
+        assert_eq!(Mode::from_st_mode(0o4755), Mode::new(0o4755));
+        let refused = InvalidValue::new("the bits of a mode");
+        for bits in [0o200000, 0o200644, libc::S_IFREG | 0o200000, u32::MAX] {
+            assert_eq!(Mode::from_st_mode(bits), Err(refused.clone()), "{:o}", bits);
+        }
+        assert_eq!(Mode::from_bits_truncate(u32::MAX), Mode::new(0o7777).unwrap());
     }
 
     #[test]
@@ -4150,7 +4232,7 @@ mod tests {
             |o, n| partition(o, |gpt| gpt.set_flag_no_auto(n.flag())),
             |o, n| partition(o, |gpt| gpt.set_flag_grow_file_system(n.flag())),
             // Of its inode attributes.
-            |o, n| o.inode_mut().set_mode(n.value(Mode::from_st_mode(0o644))),
+            |o, n| o.inode_mut().set_mode(n.value(Mode::from_bits_truncate(0o644))),
             |o, n| o.inode_mut().set_uid(n.value(1)),
             |o, n| o.inode_mut().set_gid(n.value(1)),
             |o, n| o.inode_mut().set_user_name(n.value("u".into())),

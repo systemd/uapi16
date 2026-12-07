@@ -77,12 +77,14 @@ impl Write for Output {
 /// A writer of a manifest of the C API, at the stage its calls brought it
 /// to. The Rust API has the order of the calls in its types, and the C
 /// API checks it here.
+// Adding is more than three times the size of Signed, which clippy
+// warns about. A writer of the C API has one stage at a time, and is in
+// a box already, so the room Signed leaves unused costs nothing that
+// matters.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum WriterStage {
-    /// It takes adds and one walk.
+    /// It takes adds and one walk, see uapi16_manifest_writer_add_tree().
     Adding(ManifestWriter<Output>),
-    /// It took the walk, see uapi16_manifest_writer_add_tree(), and takes
-    /// adds.
-    Walked(ManifestWriter<Output, WithTree>),
     /// Its signed part is written, see
     /// uapi16_manifest_writer_finish_signed_part(), and it takes signature
     /// objects.
@@ -94,7 +96,6 @@ impl WriterStage {
     fn add_object(&mut self, object: &FileObject) -> Result<(), uapi16_error> {
         match self {
             WriterStage::Adding(writer) => Ok(writer.add_object(object)?),
-            WriterStage::Walked(writer) => Ok(writer.add_object(object)?),
             WriterStage::Signed(_) => Err(uapi16_error::misuse()),
         }
     }
@@ -103,7 +104,6 @@ impl WriterStage {
     pub(super) fn add_root(&mut self, root: &RootObject) -> Result<(), uapi16_error> {
         match self {
             WriterStage::Adding(writer) => Ok(writer.add_root(root)?),
-            WriterStage::Walked(writer) => Ok(writer.add_root(root)?),
             WriterStage::Signed(_) => Err(uapi16_error::misuse()),
         }
     }
@@ -112,11 +112,10 @@ impl WriterStage {
     /// writer of [`WriterStage::Signed`] and its report.
     fn finish_signed_part(
         self,
-        callback: &mut SignedPartFn,
+        callback: SignedPartFn,
     ) -> Result<(SignedManifestWriter<Output>, ManifestReport), Error> {
         match self {
             WriterStage::Adding(writer) => writer.finish_signed_part(callback),
-            WriterStage::Walked(writer) => writer.finish_signed_part(callback),
             WriterStage::Signed(_) => unreachable!("a writer finishes its signed part once"),
         }
     }
@@ -126,7 +125,7 @@ impl WriterStage {
     fn add_signature(&mut self, signature: &SignatureObject) -> Result<(), uapi16_error> {
         match self {
             WriterStage::Signed(writer) => Ok(writer.add_signature(signature)?),
-            WriterStage::Adding(_) | WriterStage::Walked(_) => Err(uapi16_error::misuse()),
+            WriterStage::Adding(_) => Err(uapi16_error::misuse()),
         }
     }
 
@@ -137,7 +136,6 @@ impl WriterStage {
     fn finish(self) -> Result<ManifestReport, Error> {
         let finished = match self {
             WriterStage::Adding(writer) => writer.finish(),
-            WriterStage::Walked(writer) => writer.finish(),
             WriterStage::Signed(writer) => writer.finish(),
         };
         Ok(finished?.1)
@@ -147,7 +145,6 @@ impl WriterStage {
     fn abandon(self) {
         match self {
             WriterStage::Adding(writer) => writer.abandon(),
-            WriterStage::Walked(writer) => writer.abandon(),
             WriterStage::Signed(writer) => writer.abandon(),
         }
     }
@@ -187,12 +184,13 @@ impl uapi16_manifest_writer {
         }
     }
 
-    /// What uapi16_manifest_writer_add_tree() does. A writer that took a
-    /// walk or wrote its signed part takes none. A `top` that no walk can
-    /// start at, such as one that is not a directory, fails before the
-    /// walk, and the writer comes back as it was. A walk that fails ends
-    /// the writer. A flag of a later library comes after a descriptor that
-    /// is none, which no library takes.
+    /// What uapi16_manifest_writer_add_tree() does. A writer that wrote its
+    /// signed part takes no walk, and one that took a walk takes no other,
+    /// which the writer of the crate refuses. A `top` that no walk can start
+    /// at, such as one that is not a directory, fails before the walk, and
+    /// the writer comes back as it was. A walk that fails ends the writer. A
+    /// flag of a later library comes after a descriptor that is none, which
+    /// no library takes.
     pub(super) fn add_tree(&mut self, top: Descriptor<'_>, flags: uapi16_add_flags_t) -> Result<(), uapi16_error> {
         let top = top.borrow()?;
         let flags = AddFlags::from_bits(flags)?;
@@ -206,7 +204,7 @@ impl uapi16_manifest_writer {
         };
         match writer.add_tree(top, flags) {
             Ok(walked) => {
-                self.writer = Finishing::Open(WriterStage::Walked(walked));
+                self.writer = Finishing::Open(WriterStage::Adding(walked));
                 Ok(())
             }
             Err(e) => {
@@ -222,12 +220,12 @@ impl uapi16_manifest_writer {
     /// What uapi16_manifest_writer_finish_signed_part() does, with
     /// `callback`. One that comes again returns what the first one came
     /// to. One that fails finishes the writer with its error.
-    fn finish_signed_part(&mut self, mut callback: SignedPartFn) -> Result<uapi16_manifest_report, uapi16_error> {
+    fn finish_signed_part(&mut self, callback: SignedPartFn) -> Result<uapi16_manifest_report, uapi16_error> {
         self.process.check()?;
         if let Some(ended) = &self.signed_part {
             return Ok(uapi16_manifest_report { report: ended.clone()? });
         }
-        match self.writer.take()?.finish_signed_part(&mut callback) {
+        match self.writer.take()?.finish_signed_part(callback) {
             Ok((writer, report)) => {
                 self.writer = Finishing::Open(WriterStage::Signed(writer));
                 self.signed_part = Some(Ok(report));
@@ -337,12 +335,15 @@ unsafe extern "C" fn uapi16_manifest_writer_create_at(
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
+    let name = uapi16_manifest_options::file_name(name);
     // A writer that nobody takes would be dropped, so no place for it is
     // no call. Neither is a place for the error that holds something.
     let made = match options {
-        // SAFETY: by the rules of the caller `dir_fd` stays open until the
-        // writer is freed, which is when it is dropped.
-        Some(options) if !ret_writer.is_null() && reterr_error.is_clear() => unsafe { options.create_at(dir, name) },
+        Some(options) if !ret_writer.is_null() && reterr_error.is_clear() => name.and_then(|name| {
+            // SAFETY: by the rules of the caller `dir_fd` stays open until
+            // the writer is freed, which is when it is dropped.
+            unsafe { options.create_at(dir, name) }
+        }),
         _ => Err(uapi16_error::misuse()),
     };
     // SAFETY: by the rules of the caller `ret_writer` is NULL or valid for the
@@ -496,14 +497,15 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_add_object(
 /// takes changes its own directory while the walk reads it.
 ///
 /// A `top_fd` that is not a directory fails with UAPI16_ERROR_NOT_DIRECTORY
-/// before the walk, as does one whose status can't be read, and the writer
-/// is as it was: nothing was walked. A walk that fails ends the writer, the
-/// one add that does not leave it as it was: a walk can't be undone. It gives
-/// back what it kept of the tree in its scratch file, which empties the file,
-/// and gives up the new file of uapi16_manifest_writer_create_at(), at once,
-/// so that nothing of a manifest of half a tree is written or signed. Every
-/// later call but uapi16_manifest_writer_free() fails with
-/// UAPI16_ERROR_ENDED, uapi16_manifest_writer_finish() included.
+/// before the walk, and one whose status can't be read with UAPI16_ERROR_IO.
+/// Both are about the root, the empty name, and the writer is as it was:
+/// nothing was walked. A walk that fails ends the writer, the one add that
+/// does not leave it as it was: a walk can't be undone. It gives back what it
+/// kept of the tree in its scratch file, which empties the file, and gives up
+/// the new file of uapi16_manifest_writer_create_at(), at once, so that
+/// nothing of a manifest of half a tree is written or signed. Every later call
+/// but uapi16_manifest_writer_free() fails with UAPI16_ERROR_ENDED,
+/// uapi16_manifest_writer_finish() included.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_manifest_writer_add_tree(

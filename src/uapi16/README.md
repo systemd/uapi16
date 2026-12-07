@@ -135,6 +135,14 @@ A program that uses the library gets the flags for it from pkg-config:
 
     cc -o program program.c $(pkg-config --cflags --libs uapi16)
 
+install.sh --disable-shared installs no shared library, only the static
+one with uapi16.h and uapi16.pc. uapi16.pc then has what a static link
+needs in Libs, so the same flags link the static library, also for a
+build that runs pkg-config without --static, as cgo does. A
+libuapi16.so that an earlier full install left in the libdir is what
+-luapi16 links, though, and install.sh leaves it there, so remove it
+first.
+
 ## License
 
 LGPL-2.1-or-later, see LICENSE.

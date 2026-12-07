@@ -31,10 +31,19 @@ impl uapi16_signature_object {
         }
     }
 
-    /// What uapi16_signature_object_new() does.
-    pub(super) fn new(mechanism: Text<'_>) -> Result<uapi16_signature_object, uapi16_error> {
-        let mechanism = mechanism.get()?.to_str().map_err(|_| uapi16_error::misuse())?;
-        Ok(uapi16_signature_object::of(SignatureObject::new(mechanism)))
+    /// What uapi16_signature_object_new() does with the copy of the
+    /// mechanism it is given.
+    pub(super) fn new(mechanism: String) -> uapi16_signature_object {
+        uapi16_signature_object::of(SignatureObject::new(mechanism))
+    }
+
+    /// What uapi16_signature_object_set_mechanism() does with the copy of
+    /// the mechanism it is given, which can be a copy of the one the object
+    /// handed out.
+    fn set_mechanism(&mut self, mechanism: String) -> Result<(), uapi16_error> {
+        self.signature_mut()?.set_mechanism(mechanism);
+        self.mechanism.reset();
+        Ok(())
     }
 
     /// What uapi16_signature_object_mechanism() stores.
@@ -68,14 +77,33 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_new(
     // SAFETY: by the rules of the caller `mechanism` is NULL or a string
     // that does not change during the call.
     let mechanism = unsafe { Text::new(mechanism) };
+    let mechanism = text_in(mechanism);
     let made = if ret_signature.is_null() {
         Err(uapi16_error::misuse())
     } else {
-        uapi16_signature_object::new(mechanism)
+        mechanism.map(uapi16_signature_object::new)
     };
     // SAFETY: by the rules of the caller `ret_signature` is NULL or valid for
     // the write of a pointer.
     unsafe { uapi16_signature_object::returned(made, ret_signature, ErrorPlace::NONE) }
+}
+
+/// Sets how the signature was made, its mechanism, to `mechanism`, such as
+/// "openpgp" or "pkcs7". Every signature object has one, so NULL fails with
+/// -EINVAL, as for the name of a file object.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_signature_object_set_mechanism(
+    signature: *mut uapi16_signature_object,
+    mechanism: *const c_char,
+) -> c_int {
+    // SAFETY: by the rules of the caller `mechanism` is NULL or a string
+    // that does not change during the call.
+    let mechanism = unsafe { Text::new(mechanism) };
+    let mechanism = text_in(mechanism);
+    // SAFETY: by the rules of the caller `signature` is NULL or an object
+    // that nothing else uses during the call.
+    unsafe { uapi16_signature_object::change(signature, |signature| signature.set_mechanism(mechanism?)) }
 }
 
 /// Stores how the signature was made in `ret_mechanism`: its mechanism. The
@@ -101,14 +129,15 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_set_key(
     key: *const c_void,
     size: usize,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `signature` is NULL or an object that
-    // nothing else uses during the call.
-    let signature = unsafe { signature.as_mut() };
     // SAFETY: by the rules of the caller `key` is NULL or valid for the
     // read of `size` bytes.
     let key = unsafe { Bytes::optional(key, size) };
+    let key = key.map(Bytes::get).transpose();
+    // SAFETY: by the rules of the caller `signature` is NULL or an object that
+    // nothing else uses during the call.
+    let signature = unsafe { signature.as_mut() };
     let set = signature.ok_or_else(uapi16_error::misuse).and_then(|signature| {
-        let key = key.map(Bytes::get).transpose()?.map(<[u8]>::to_vec);
+        let key = key?;
         signature.signature_mut().map(|signature| signature.set_key(key))
     });
     ErrorPlace::NONE.returned(set)
@@ -143,14 +172,15 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_set_data(
     data: *const c_void,
     size: usize,
 ) -> c_int {
-    // SAFETY: by the rules of the caller `signature` is NULL or an object that
-    // nothing else uses during the call.
-    let signature = unsafe { signature.as_mut() };
     // SAFETY: by the rules of the caller `data` is NULL or valid for the
     // read of `size` bytes.
     let data = unsafe { Bytes::optional(data, size) };
+    let data = data.map(Bytes::get).transpose();
+    // SAFETY: by the rules of the caller `signature` is NULL or an object that
+    // nothing else uses during the call.
+    let signature = unsafe { signature.as_mut() };
     let set = signature.ok_or_else(uapi16_error::misuse).and_then(|signature| {
-        let data = data.map(Bytes::get).transpose()?.map(<[u8]>::to_vec);
+        let data = data?;
         signature.signature_mut().map(|signature| signature.set_data(data))
     });
     ErrorPlace::NONE.returned(set)

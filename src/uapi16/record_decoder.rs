@@ -411,30 +411,6 @@ impl Draft {
         self.object.gpt_or_insert_default()
     }
 
-    /// The first field the draft has that only the file objects after the
-    /// root file object have: the contents, the size and the hash of a
-    /// file, its inode token and device numbers, the fields of a partition
-    /// and the DOS attributes. Contents without a contents object and the
-    /// token 0 count too.
-    fn file_only_field(&self) -> Option<Field> {
-        let object = &*self.object;
-        [
-            (Field::Size, object.size().is_some()),
-            (Field::Sha256, object.sha256().is_some()),
-            (Field::Contents, !object.contents().is_empty() || self.vacant.contents),
-            (
-                Field::InodeToken,
-                object.inode_token().is_some() || self.vacant.inode_token,
-            ),
-            (Field::Major, object.major().is_some()),
-            (Field::Minor, object.minor().is_some()),
-        ]
-        .into_iter()
-        .find_map(|(field, has)| has.then_some(field))
-        .or_else(|| object.gpt().and_then(GptPartition::first_field))
-        .or_else(|| object.dos_flags().feature_fields().map(|(field, _)| field).next())
-    }
-
     /// Checks the draft of the first record as the root file object: it
     /// has no name, is a directory and has none of the fields only the
     /// other file objects have. [`RootObject::check_consistency`] checks
@@ -446,7 +422,7 @@ impl Draft {
         if !matches!(self.inode_type, None | Some(InodeType::Directory)) {
             return Err(Error::root_not_directory());
         }
-        match self.file_only_field() {
+        match self.object.file_only_field(self.vacant) {
             Some(field) => Err(Error::manifest(
                 ManifestProblem::FieldNotPermitted,
                 format!("'{}' is not permitted on the root file object", field),
@@ -562,6 +538,30 @@ impl FileObject {
             Some(field) => Err(Error::unpermitted_flag(self, field, subject)),
             None => Ok(()),
         }
+    }
+
+    /// The first field the object has that only the file objects after the
+    /// root file object have, in the order a reader finds them in the
+    /// record of a root: the size and the hash of a file but what a reader
+    /// filled in, its contents and its inode token, also where `vacant`
+    /// says a record states them as none, its device numbers, the fields of
+    /// a partition and the DOS attributes. A reader refuses a root with such
+    /// a field for the first, and so do the writers of the C API, which
+    /// hold the root as a file object, with [`Vacant::NONE`].
+    pub(crate) fn file_only_field(&self, vacant: Vacant) -> Option<Field> {
+        let stated = |field, has: bool| has && !self.filled_in().contains(field);
+        [
+            (Field::Size, stated(Field::Size, self.size().is_some())),
+            (Field::Sha256, stated(Field::Sha256, self.sha256().is_some())),
+            (Field::Contents, !self.contents().is_empty() || vacant.contents),
+            (Field::InodeToken, self.inode_token().is_some() || vacant.inode_token),
+            (Field::Major, self.major().is_some()),
+            (Field::Minor, self.minor().is_some()),
+        ]
+        .into_iter()
+        .find_map(|(field, has)| has.then_some(field))
+        .or_else(|| self.gpt().and_then(GptPartition::first_field))
+        .or_else(|| self.dos_flags().feature_fields().map(|(field, _)| field).next())
     }
 
     /// Fills in what follows from the contents objects, as a reader does:

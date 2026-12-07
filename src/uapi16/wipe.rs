@@ -91,10 +91,11 @@ impl fmt::Debug for WipedString {
 /// A string as C takes it, which ends in a NUL, and which is overwritten
 /// with zeroes when it is dropped. A string with a NUL of its own is the
 /// empty string, which C can take, as with the other strings the C API
-/// hands out.
+/// hands out. That one has no buffer, and neither has the default, which
+/// is the empty string as well.
 #[cfg(feature = "capi")]
 #[derive(Default)]
-pub(crate) struct WipedCString(mem::ManuallyDrop<std::ffi::CString>);
+pub(crate) struct WipedCString(Option<std::ffi::CString>);
 
 #[cfg(feature = "capi")]
 impl WipedCString {
@@ -107,7 +108,7 @@ impl WipedCString {
         let mut bytes = vec![0; text.len() + 1].into_boxed_slice().into_vec();
         bytes[..text.len()].copy_from_slice(text.as_bytes());
         match std::ffi::CString::from_vec_with_nul(bytes) {
-            Ok(text) => WipedCString(mem::ManuallyDrop::new(text)),
+            Ok(text) => WipedCString(Some(text)),
             Err(e) => {
                 drop(wiped(e.into_bytes()));
                 WipedCString::default()
@@ -117,7 +118,7 @@ impl WipedCString {
 
     /// The string, as C takes it.
     pub(crate) fn as_ptr(&self) -> *const std::ffi::c_char {
-        self.0.as_ptr()
+        self.0.as_deref().unwrap_or(c"").as_ptr()
     }
 }
 
@@ -131,10 +132,9 @@ impl fmt::Debug for WipedCString {
 #[cfg(feature = "capi")]
 impl Drop for WipedCString {
     fn drop(&mut self) {
-        // SAFETY: the string is taken out once, here, and nothing uses the
-        // place it was in after it was dropped.
-        let text = unsafe { mem::ManuallyDrop::take(&mut self.0) };
-        drop(wiped(text.into_bytes_with_nul()));
+        if let Some(text) = self.0.take() {
+            drop(wiped(text.into_bytes_with_nul()));
+        }
     }
 }
 
@@ -170,10 +170,12 @@ mod tests {
     }
 
     /// The same for one as C takes it. One with a NUL of its own is the
-    /// empty string.
+    /// empty string, and so is the default. Either takes no more room than
+    /// a CString.
     #[cfg(feature = "capi")]
     #[test]
     fn wiped_c_strings() {
+        assert_eq!(size_of::<WipedCString>(), size_of::<std::ffi::CString>());
         let text = WipedCString::new("Bearer secret");
         // SAFETY: the pointer is that of the string, which ends in a NUL
         // and lives for as long as `text`.
@@ -188,7 +190,10 @@ mod tests {
         assert_eq!(unsafe { std::ffi::CStr::from_ptr(empty.as_ptr()) }, c"");
         drop(text);
         drop(nul);
-        drop(WipedCString::default());
+        let none = WipedCString::default();
+        // SAFETY: as above.
+        assert_eq!(unsafe { std::ffi::CStr::from_ptr(none.as_ptr()) }, c"");
+        drop(none);
     }
 
     /// The copies a contents object keeps of the values of its header

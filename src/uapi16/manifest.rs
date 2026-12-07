@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Write};
-use std::marker::PhantomData;
 use std::ops::ControlFlow;
 #[cfg(feature = "capi")]
 use std::os::fd::OwnedFd;
@@ -217,7 +216,7 @@ impl ManifestOptions {
             walker,
             out,
             new_file: None,
-            tree: PhantomData,
+            walked: false,
         })
     }
 
@@ -290,7 +289,7 @@ impl ManifestOptions {
             walker,
             out,
             new_file: Some(new_file),
-            tree: PhantomData,
+            walked: false,
         })
     }
 }
@@ -339,45 +338,27 @@ impl Default for ManifestOptions {
 /// [`ManifestWriter::finish`] or [`ManifestWriter::finish_signed_part`] writes
 /// nothing.
 ///
-/// `Tree` says whether a tree was walked into the writer: [`NoTree`] for
-/// one that [`ManifestOptions::create_at`] or [`ManifestOptions::open`]
-/// made, and [`WithTree`] for one that [`ManifestWriter::add_tree`] gave,
-/// which has no `add_tree()` of its own. A second walk does not compile:
-///
-/// ```compile_fail
-/// # use uapi16::{AddFlags, ManifestOptions};
-/// # let top = std::fs::File::open(".")?;
-/// let writer = ManifestOptions::new().open(Vec::new())?;
-/// let writer = writer.add_tree(&top, AddFlags::NONE)?;
-/// let writer = writer.add_tree(&top, AddFlags::NONE)?;
-/// # Ok::<(), uapi16::Error>(())
-/// ```
-pub struct ManifestWriter<W, Tree = NoTree> {
+/// A writer takes one walk, see [`ManifestWriter::add_tree`]. A second one
+/// fails with [`ErrorKind::InvalidArgument`], and its error hands the
+/// writer back as it was.
+pub struct ManifestWriter<W> {
     walker: Walker,
     out: W,
     /// The file of [`ManifestOptions::create_at`], which gets its name once
     /// the manifest is complete.
     new_file: Option<NewFile>,
-    tree: PhantomData<Tree>,
+    /// Whether [`ManifestWriter::add_tree`] walked a tree into the writer,
+    /// which takes no other walk then.
+    walked: bool,
 }
-
-/// A [`ManifestWriter`] that no tree was walked into: it takes one walk,
-/// [`ManifestWriter::add_tree`].
-#[derive(Debug)]
-pub enum NoTree {}
-
-/// A [`ManifestWriter`] that [`ManifestWriter::add_tree`] walked a tree
-/// into: it takes no other walk.
-#[derive(Debug)]
-pub enum WithTree {}
 
 /// The error of [`ManifestWriter::add_tree`], which took the writer: what
 /// the call failed with, and the writer, where the call gives it back. As
 /// [`IntoInnerError`](std::io::IntoInnerError) hands back the
 /// [`BufWriter`](std::io::BufWriter) whose flush failed, this hands back
-/// the writer where nothing was walked: for a `top` that no walk can start
-/// at. A walk that began and failed ended the writer, and then there is
-/// none.
+/// the writer where nothing was walked: for a second walk, and for a `top`
+/// that no walk can start at. A walk that began and failed ended the
+/// writer, and then there is none.
 ///
 /// It converts into the [`Error`] it holds, so `?` takes it where the
 /// writer is not needed.
@@ -452,7 +433,7 @@ impl<W> From<AddTreeError<W>> for Error {
     }
 }
 
-impl<W: fmt::Debug, Tree> fmt::Debug for ManifestWriter<W, Tree> {
+impl<W: fmt::Debug> fmt::Debug for ManifestWriter<W> {
     /// The writer the manifest goes to, but not what the writer keeps of
     /// the files until the manifest is written.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -462,23 +443,23 @@ impl<W: fmt::Debug, Tree> fmt::Debug for ManifestWriter<W, Tree> {
     }
 }
 
-impl<W, Tree> ManifestWriter<W, Tree> {
+impl<W> ManifestWriter<W> {
     /// The same writer, writing to what `wrap` makes of what it writes to:
     /// the C API has one type for the new file and for the descriptor of
     /// its caller that its writers write to.
     #[cfg(feature = "capi")]
-    pub(crate) fn map_out<O>(self, wrap: impl FnOnce(W) -> O) -> ManifestWriter<O, Tree> {
+    pub(crate) fn map_out<O>(self, wrap: impl FnOnce(W) -> O) -> ManifestWriter<O> {
         let ManifestWriter {
             walker,
             out,
             new_file,
-            tree,
+            walked,
         } = self;
         ManifestWriter {
             walker,
             out: wrap(out),
             new_file,
-            tree,
+            walked,
         }
     }
 }
@@ -486,8 +467,9 @@ impl<W, Tree> ManifestWriter<W, Tree> {
 impl<W: Write> ManifestWriter<W> {
     /// The directory `top` and everything below it, with `top` as the
     /// root. [`ManifestWriter::add_object`] and [`ManifestWriter::add_root`]
-    /// may come before and after, and a writer takes one walk: this returns
-    /// one that has no `add_tree()`.
+    /// may come before and after, and a writer takes one walk: a second one
+    /// fails with [`ErrorKind::InvalidArgument`] before `top` is looked at,
+    /// and its error hands the writer back as it was.
     ///
     /// Where the features record [`Features::FLAG_HIDDEN`],
     /// [`Features::FLAG_SYSTEM`] or [`Features::FLAG_ARCHIVE`], a tree on a
@@ -623,7 +605,15 @@ impl<W: Write> ManifestWriter<W> {
     /// let (manifest, report) = writer.finish()?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn add_tree(mut self, top: impl AsFd, flags: AddFlags) -> Result<ManifestWriter<W, WithTree>, AddTreeError<W>> {
+    pub fn add_tree(mut self, top: impl AsFd, flags: AddFlags) -> Result<ManifestWriter<W>, AddTreeError<W>> {
+        if self.walked {
+            let message = "the writer walked a tree already, and takes one walk";
+            let error = Error::new(ErrorKind::InvalidArgument, message.to_owned());
+            return Err(AddTreeError {
+                error,
+                writer: Some(Box::new(self)),
+            });
+        }
         let top = top.as_fd();
         if let Err(error) = Walker::top_entry(top) {
             return Err(AddTreeError {
@@ -635,19 +625,10 @@ impl<W: Write> ManifestWriter<W> {
             self.give_up();
             return Err(AddTreeError { error, writer: None });
         }
-        let ManifestWriter {
-            walker, out, new_file, ..
-        } = self;
-        Ok(ManifestWriter {
-            walker,
-            out,
-            new_file,
-            tree: PhantomData,
-        })
+        self.walked = true;
+        Ok(self)
     }
-}
 
-impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// The root directory, as the root file object `root` of a caller
     /// describes it: its inode attributes, the identity of its file system
     /// and its window of validity, which is that of the whole manifest. The
@@ -713,16 +694,18 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// [`Writer::write_file`](crate::Writer::write_file) refuses of a file
     /// object of a caller where it comes.
     pub fn finish(self) -> Result<(W, ManifestReport), Error> {
-        let (signed, _) = self.finish_signed_part(&mut io::sink())?;
+        let (signed, _) = self.finish_signed_part(io::sink())?;
         signed.finish()
     }
 
     /// Writes the signed part of the manifest, the root and the file
     /// objects, and hands it to `tee` as it goes, in pieces of at most
-    /// [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE) bytes. Returns a writer
-    /// that takes the signature objects of the manifest, and the report of
-    /// what the manifest lists, which is the one
-    /// [`SignedManifestWriter::finish`] returns: a caller can refuse an
+    /// [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE) bytes. `tee` is taken by
+    /// value, as [`Reader::open_with_tee`](crate::Reader::open_with_tee)
+    /// takes it, so a caller that keeps it passes a `&mut` of it, as the
+    /// example does. Returns a writer that takes the signature objects of
+    /// the manifest, and the report of what the manifest lists, which is the
+    /// one [`SignedManifestWriter::finish`] returns: a caller can refuse an
     /// incomplete manifest by its counts before it signs it, such as one
     /// that [`ManifestReport::entries_omitted`] says a graceful walk left
     /// something out of.
@@ -764,7 +747,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
     /// let (manifest, _) = writer.finish()?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn finish_signed_part(self, tee: &mut impl Write) -> Result<(SignedManifestWriter<W>, ManifestReport), Error> {
+    pub fn finish_signed_part(self, mut tee: impl Write) -> Result<(SignedManifestWriter<W>, ManifestReport), Error> {
         let ManifestWriter {
             walker,
             mut out,
@@ -775,7 +758,7 @@ impl<W: Write, Tree> ManifestWriter<W, Tree> {
         // closed with it: the scratch file stays open until the signed part
         // is written.
         let (mut writing, omitted) = walker.finish();
-        let written = Self::write_signed_part(&mut writing, &mut out, &new_file, tee);
+        let written = Self::write_signed_part(&mut writing, &mut out, &new_file, &mut tee);
         let encoder = writing.take_encoder();
         // The signed part is written, or it failed. Either way the blocks of
         // the scratch file go back before it is closed, which empties it: a
@@ -892,7 +875,7 @@ fn failed(new_file: &Option<NewFile>, error: io::Error) -> io::Error {
 /// ```compile_fail
 /// # use uapi16::{FileObject, ManifestOptions, NameBuf};
 /// let writer = ManifestOptions::new().open(Vec::new())?;
-/// let (mut writer, _) = writer.finish_signed_part(&mut std::io::sink())?;
+/// let (mut writer, _) = writer.finish_signed_part(std::io::sink())?;
 /// writer.add_object(&FileObject::new(NameBuf::new("a")?))?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -1717,11 +1700,11 @@ mod tests {
         assert_eq!(signatures, [first, second]);
         assert!(reader.into_parts().1 == signed_part);
 
-        let (signed, _) = writer().finish_signed_part(&mut io::sink()).unwrap();
+        let (signed, _) = writer().finish_signed_part(io::sink()).unwrap();
         assert!(signed.finish().unwrap().0 == plain);
 
         for kind in [io::ErrorKind::Other, io::ErrorKind::WouldBlock] {
-            let e = writer().finish_signed_part(&mut Refusing(kind)).unwrap_err();
+            let e = writer().finish_signed_part(Refusing(kind)).unwrap_err();
             assert_eq!(e.kind(), ErrorKind::Callback);
             assert_eq!(e.io_error().map(io::Error::kind), Some(io::ErrorKind::Other));
         }
@@ -1752,7 +1735,7 @@ mod tests {
         distinct.push(signature("pkcs7", Some(&[]), None));
         distinct.push(signature("pkcs7", None, Some(&[])));
         let writer = ManifestOptions::new().open(Vec::new()).unwrap();
-        let (mut signed, _) = writer.finish_signed_part(&mut io::sink()).unwrap();
+        let (mut signed, _) = writer.finish_signed_part(io::sink()).unwrap();
         for signature in distinct.iter().chain(distinct.iter().rev()) {
             signed.add_signature(signature).unwrap();
             signed.add_signature(signature).unwrap();
@@ -1810,8 +1793,9 @@ mod tests {
     }
 
     /// A writer takes one walk, with adds before and after it, and lists
-    /// them all. The walk that fails is the one add that ends the writer,
-    /// see gives_its_scratch_files_back().
+    /// them all. A second walk fails and hands the writer back. The walk
+    /// that fails is the one add that ends the writer, see
+    /// gives_its_scratch_files_back().
     #[test]
     fn walks_one_tree() {
         let tree = tree("manifest-one-tree");
@@ -1826,7 +1810,14 @@ mod tests {
         let (error, writer) = e.into_parts();
         assert_eq!(error.name(), Some(""));
         let writer = writer.unwrap();
-        let mut writer = writer.add_tree(open_path(&tree.0), AddFlags::NONE).unwrap();
+        let writer = writer.add_tree(open_path(&tree.0), AddFlags::NONE).unwrap();
+        // A second walk fails before its top is looked at, here one that
+        // no walk can start at, and the error hands the writer back as it
+        // was.
+        let e = writer.add_tree(not_a_directory.as_fd(), AddFlags::NONE).unwrap_err();
+        assert_eq!(e.error().kind(), ErrorKind::InvalidArgument);
+        assert_eq!(e.to_string(), "the writer walked a tree already, and takes one walk");
+        let mut writer = e.into_inner().unwrap();
         writer.add_object(&FileObject::new(testing::name("zzz"))).unwrap();
         let (out, report) = writer.finish().unwrap();
         let (walked, walked_report) = ManifestOptions::new()
@@ -2982,7 +2973,7 @@ mod tests {
             writer: ManifestWriter<W>,
             tree: &Path,
             large: &[FileObject],
-        ) -> ManifestWriter<W, WithTree> {
+        ) -> ManifestWriter<W> {
             let mut writer = writer.add_tree(open_path(tree), AddFlags::NONE).unwrap();
             for object in large {
                 writer.add_object(object).unwrap();
@@ -3396,7 +3387,7 @@ mod tests {
                 }
                 End::Dropped => drop(writer),
                 End::Signed => {
-                    let (signed, _) = writer.finish_signed_part(&mut io::sink()).unwrap();
+                    let (signed, _) = writer.finish_signed_part(io::sink()).unwrap();
                     assert!(sizes().iter().all(|&size| size == 0), "{:?}: {:?}", case, sizes());
                     // The new file has the signed part, and gets the rest.
                     assert!(manifest.as_ref().is_none_or(|manifest| size(manifest) > 0));
@@ -3404,9 +3395,7 @@ mod tests {
                     assert!(manifest.as_ref().is_none_or(|manifest| size(manifest) > 0));
                 }
                 End::TeeFailed => {
-                    let e = writer
-                        .finish_signed_part(&mut Refusing(io::ErrorKind::Other))
-                        .unwrap_err();
+                    let e = writer.finish_signed_part(Refusing(io::ErrorKind::Other)).unwrap_err();
                     assert_eq!(e.kind(), ErrorKind::Callback);
                     assert_eq!(manifest.as_ref().map(size), Some(0));
                 }
@@ -3486,7 +3475,6 @@ mod tests {
         fn send_sync_static<T: Send + Sync + 'static>() {}
         send::<ManifestWriter<File>>();
         send::<ManifestWriter<Vec<u8>>>();
-        send::<ManifestWriter<File, WithTree>>();
         send::<SignedManifestWriter<File>>();
         send::<AddTreeError<File>>();
         send_sync::<ManifestOptions>();

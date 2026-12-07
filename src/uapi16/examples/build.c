@@ -71,11 +71,13 @@ static void free_link(void *node) {
 }
 
 /* Copies the `size` bytes of `in` to `out` and stores their hash. A hole is
- * not read: it stays a hole in the image and goes into the hash as zeros. */
+ * not read: it stays a hole in the image and goes into the hash as zeros,
+ * from a buffer of them. */
 static int copy_and_hash(int in, int out, off_t size,
                          uapi16_sha256_digest_t *ret_hash) {
         _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *sha = NULL;
         static char buffer[1 << 16];
+        static const char zeros[1 << 16];
         off_t at = 0;
         int r;
 
@@ -91,11 +93,16 @@ static int copy_and_hash(int in, int out, off_t size,
                 if (data < 0 || data > size)
                         data = size; /* a hole up to the end */
                 if (data > at) {
-                        r = uapi16_sha256_context_update_zeros(
-                                        sha, (uint64_t) (data - at));
-                        if (r < 0)
-                                return r;
-                        at = data;
+                        while (at < data) {
+                                size_t n = data - at < (off_t) sizeof(zeros)
+                                           ? (size_t) (data - at)
+                                           : sizeof(zeros);
+
+                                r = uapi16_sha256_context_update(sha, zeros, n);
+                                if (r < 0)
+                                        return r;
+                                at += (off_t) n;
+                        }
                         continue;
                 }
                 end = lseek(in, at, SEEK_HOLE);
@@ -104,7 +111,7 @@ static int copy_and_hash(int in, int out, off_t size,
                 if (end > size)
                         end = size;
                 while (at < end) {
-                        size_t want = (size_t) (end - at) < sizeof(buffer)
+                        size_t want = end - at < (off_t) sizeof(buffer)
                                       ? (size_t) (end - at)
                                       : sizeof(buffer);
                         ssize_t n = pread(in, buffer, want, at);

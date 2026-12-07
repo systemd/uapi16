@@ -52,11 +52,16 @@ The same goes for capi::tests::through_pointers,
 capi::tests::features_through_pointers,
 capi::tests::the_root_of_a_reader, capi::tests::handed_over,
 capi::tests::sources_through_pointers,
+capi::tests::dos_rules_through_pointers,
 capi::tests::partitions_through_pointers, capi::tests::error_messages,
 capi::tests::readers_of_memory, capi::tests::signed_part_callbacks,
 capi::tests::writer_callbacks, capi::tests::writers_through_pointers,
-capi::tests::fed_readers, capi::tests::errors_of_fed_readers and
-capi::tests::validity_through_pointers.
+capi::tests::fed_readers, capi::tests::errors_of_fed_readers,
+capi::tests::validity_through_pointers,
+capi::tests::lent_contents_objects,
+capi::tests::threads_read_lent_contents_objects,
+capi::tests::lists_after_adds and
+capi::tests::checks_what_a_caller_passes.
 A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
 ## One behavior
@@ -93,13 +98,18 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   uapi16_file_object_add_feature() and
   uapi16_manifest_writer_add_object(). uapi16_manifest_writer_add_tree()
   is the other exception: a writer takes one walk, and a second one fails
-  with -EINVAL. In Rust it does not compile.
+  with -EINVAL. In Rust it fails with ErrorKind::InvalidArgument, and its
+  error hands the writer back.
 
 ## Objects
 
-- A constructor is named `_new` and returns an int. It stores the new
-  object in its last argument where it succeeds, and writes nothing
-  there where it fails.
+- A call that makes an object returns an int. It stores the new object
+  in its `ret_` argument, such as `ret_reader`, where it succeeds, and
+  writes nothing there where it fails. One that makes an object of what
+  it is given alone is named `_new`, such as uapi16_file_object_new().
+  The others are named after how they make it, such as
+  uapi16_reader_open(), uapi16_writer_begin() and
+  uapi16_manifest_writer_create_at().
 - A free function takes NULL and returns NULL.
 - An object is used by one thread at a time. The library takes no locks,
   installs no signal handlers, and runs no thread of its own once a call
@@ -119,20 +129,27 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   stores nothing. A few getters store the value of an object without the
   field instead: uapi16_file_object_inode_flags(), dos_attributes() and
   gpt_named_flags() store 0 in both `stated` and `set`,
-  valid_since_usec() stores 0 and validity() UAPI16_VALIDITY_GOOD, and
-  the counts uapi16_file_object_contents() and
+  valid_since_usec() stores 0 and validity() UAPI16_VALIDITY_GOOD,
+  uapi16_contents_object_offset() stores 0, and the counts
+  uapi16_file_object_contents() and
   uapi16_contents_object_http_headers() store 0. A string of an error is
   another exception: its getter can't fail and returns it, or NULL where
   the error has none, as uapi16_error_path() and uapi16_error_message()
-  do. The features are the last one: they are asked for one at a time,
+  do. The features are another one: they are asked for one at a time,
   and uapi16_file_object_has_feature(),
   uapi16_file_object_has_stated_feature() and
   uapi16_manifest_report_feature_dropped() can't fail and return a bool,
   false for a feature this library doesn't have, for UAPI16_FEATURE_NONE
   and for NULL. has_feature() answers for the default features where the
-  root lists none.
+  root lists none. uapi16_file_object_is_dos_read_only() is the last
+  one: it says what readOnly and the mode make of the read-only attribute
+  of DOS, as the specification has it, and it can't fail and returns a
+  bool as well, false for NULL.
 - Strings and bytes that come out belong to the object. They live until
-  their field is set again or the object is freed.
+  their field is set again or the object is freed. So does a contents
+  object that uapi16_file_object_contents_object() lends, which lives
+  until the contents objects change, the type is set or a reader fills
+  the object again, as Rust's FileObject::contents() borrows them.
 - Bytes come as a pointer and a size. Bytes that are there and empty are
   a pointer that is not NULL, with the size 0. A list comes the same way,
   as a pointer to its first element and how many there are, such as the
@@ -182,10 +199,11 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   getter stores a value for an object without the field, with that
   value. Bytes and lists that are NULL are none, whatever their size.
   What every object has is the exception: the name and the type of a
-  file object, and the features of options and of the root. NULL fails
-  with -EINVAL for a name, a type has no NONE, and options and a root
-  that are given NULL or a count of 0 as features record none. On the
-  root the default features take the list away.
+  file object, the mechanism of a signature object, and the features of
+  options and of the root. NULL fails with -EINVAL for a name and a
+  mechanism, a type has no NONE, and options and a root that are given
+  NULL or a count of 0 as features record none. On the root the default
+  features take the list away.
 - A NONE value is never the value of a field: a reader refuses a
   manifest that has it, and a writer an object that has it, with
   fieldRange, as for the user ID 4294967295. So whatever a getter stores
@@ -223,6 +241,10 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 - Every unsafe block has a `// SAFETY:` comment that says why it holds.
   Every unsafe function has a `# Safety` section that says what its
   caller promises.
+- A function of capi copies the strings and the bytes it is given
+  before it borrows an object to change it, and the methods take the
+  copies, see capi/mod.rs. Only Miri's own_strings catches a call that
+  does it the other way round.
 
 ## Using LLMs and AI tools
 

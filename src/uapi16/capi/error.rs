@@ -290,8 +290,11 @@ unsafe extern "C" fn uapi16_error_raw_name(error: *const uapi16_error, ret_size:
 }
 
 /// Which rule of a name the name breaks: for UAPI16_ERROR_UNWRITABLE_NAME
-/// the name of uapi16_error_raw_name(), and for a name passed to a file
-/// object that is no name, that one. 0 for any other error.
+/// the name of uapi16_error_raw_name(), for UAPI16_ERROR_MANIFEST with
+/// UAPI16_MANIFEST_PROBLEM_INVALID_NAME the name of the record, and with
+/// UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS about the field "file" the file
+/// that a contents object names, and for a name or the path of a file that
+/// a call is given and that is none, that one. 0 for any other error.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_error_name_problem(error: *const uapi16_error) -> NameProblemNumber {
     // SAFETY: by the rules of the caller `error` is NULL or an error that was
@@ -329,9 +332,13 @@ pub(super) unsafe extern "C" fn uapi16_error_field(error: *const uapi16_error) -
 
 /// Stores in `ret_record_number` the number of the record the error is about,
 /// counting from 0, which is the record of the root. For a reader that is the
-/// record that failed, and for a writer of records the number the record it
-/// refused would have had. -ENODATA if the error is about no record, as no
-/// error of a manifest writer is.
+/// record that failed. For a writer of records it is the number the record it
+/// refused would have had, and so it is for a manifest writer, which writes
+/// its records when it finishes: for a signature object that
+/// uapi16_manifest_writer_add_signature() refuses, and for an object that a
+/// finish refuses where it writes it. -ENODATA if the error is about no
+/// record, as those of uapi16_manifest_writer_add_object() and of the walk
+/// are.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_error_record_number(

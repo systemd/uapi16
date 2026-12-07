@@ -97,10 +97,15 @@ impl Write for SignedPartFn {
 /// It stays the caller's pointer until a call reads it. A caller can pass a
 /// string of the object that the call changes, such as the name of a file
 /// object to uapi16_file_object_set_name() of that object, and the change
-/// frees it. So a call copies what it reads before it changes anything, and
-/// no reference to the string is left then, not even one in an argument or
-/// in a closure, which would have to stay valid for as long as they last.
-#[derive(Clone, Copy, Debug)]
+/// frees it. So the function of a call copies it with one of the safe
+/// readers before it borrows the object to change it, and what makes the
+/// change takes the copy. A reader takes the string by value, and a Text
+/// is no Copy, so the string is read once. The unsafe readers hand out the
+/// string itself, for a call that can't afford a copy or that changes
+/// nothing, and no reference to it may be left once the call changes
+/// something that could free it, not even one in an argument or in a
+/// closure.
+#[derive(Debug)]
 pub(super) struct Text<'a>(*const c_char, PhantomData<&'a CStr>);
 
 impl<'a> Text<'a> {
@@ -115,17 +120,29 @@ impl<'a> Text<'a> {
         Text(text, PhantomData)
     }
 
-    /// The string, or None for NULL.
-    pub(super) fn read(self) -> Option<&'a CStr> {
-        // SAFETY: the pointer is NULL, or points to bytes that end in a NUL
-        // and stay as they are for `'a`, as whoever made the string said,
-        // and no call has freed them before it read them.
-        (!self.0.is_null()).then(|| unsafe { CStr::from_ptr(self.0) })
+    /// A copy of the string, or None for NULL.
+    pub(super) fn read(self) -> Option<CString> {
+        // SAFETY: the copy is made here, and the reference is gone when this
+        // returns.
+        unsafe { self.borrow() }.map(CStr::to_owned)
     }
 
-    /// The string, which has to be one.
-    pub(super) fn get(self) -> Result<&'a CStr, uapi16_error> {
+    /// A copy of the string, which has to be one.
+    pub(super) fn get(self) -> Result<CString, uapi16_error> {
         self.read().ok_or_else(uapi16_error::misuse)
+    }
+
+    /// A copy of the string, which has to be one, and UTF-8, that is
+    /// overwritten with zeroes when it goes, as one that can carry a
+    /// credential, also where the call fails. The bytes are checked where
+    /// they are, so a string that is no UTF-8 leaves no copy behind, and
+    /// the one copy is made right into what is overwritten.
+    pub(super) fn wiped(self) -> Result<WipedString, uapi16_error> {
+        // SAFETY: the copy is made here, and the reference is gone when this
+        // returns.
+        let text = unsafe { self.borrow() }.ok_or_else(uapi16_error::misuse)?;
+        let text = text.to_str().map_err(|_| uapi16_error::misuse())?;
+        Ok(WipedString::from(text.to_owned()))
     }
 
     /// The string, where NULL is none.
@@ -133,10 +150,30 @@ impl<'a> Text<'a> {
         (!self.0.is_null()).then_some(self)
     }
 
+    /// The string itself, or None for NULL.
+    ///
+    /// # Safety
+    ///
+    /// Nothing frees or changes the string while the reference lives: the
+    /// call drops it before it changes anything that could hold the
+    /// string, such as the object it was handed out by.
+    pub(super) unsafe fn borrow(self) -> Option<&'a CStr> {
+        // SAFETY: the pointer is NULL, or points to bytes that end in a NUL
+        // and stay as they are for `'a`, as whoever made the string said,
+        // and nothing frees them while the reference lives, as the caller
+        // says.
+        (!self.0.is_null()).then(|| unsafe { CStr::from_ptr(self.0) })
+    }
+
     /// The string as text, whatever it is: NULL is the empty string, and
     /// bytes that are not UTF-8 become the replacement character.
-    pub(super) fn lossy(self) -> Cow<'a, str> {
-        self.read().map_or(Cow::Borrowed(""), CStr::to_string_lossy)
+    ///
+    /// # Safety
+    ///
+    /// As for [`Text::borrow`].
+    pub(super) unsafe fn lossy(self) -> Cow<'a, str> {
+        // SAFETY: as the caller says.
+        unsafe { self.borrow() }.map_or(Cow::Borrowed(""), CStr::to_string_lossy)
     }
 }
 
@@ -476,8 +513,11 @@ impl<'a, T: Object> Handovers<'a, T> {
 
 /// Bytes as a caller passes them: a pointer and how many there are. They
 /// stay the caller's pointer until a call reads them, as a string does, see
-/// [`Text`]: they can be bytes of the object that the call changes.
-#[derive(Clone, Copy, Debug)]
+/// [`Text`]: they can be bytes of the object that the call changes. So the
+/// function of a call copies them with the safe reader before it borrows
+/// the object to change it, and the unsafe one hands out the bytes
+/// themselves.
+#[derive(Debug)]
 pub(super) struct Bytes<'a>(Option<(*const u8, usize)>, PhantomData<&'a [u8]>);
 
 impl<'a> Bytes<'a> {
@@ -515,15 +555,28 @@ impl<'a> Bytes<'a> {
         Some(unsafe { Bytes::new(data, size) })
     }
 
-    /// The bytes, which have to be there.
-    pub(super) fn get(self) -> Result<&'a [u8], uapi16_error> {
+    /// A copy of the bytes, which have to be there.
+    pub(super) fn get(self) -> Result<Vec<u8>, uapi16_error> {
+        // SAFETY: the copy is made here, and the reference is gone when this
+        // returns.
+        unsafe { self.borrow() }.map(<[u8]>::to_vec)
+    }
+
+    /// The bytes themselves, which have to be there.
+    ///
+    /// # Safety
+    ///
+    /// Nothing frees or changes the bytes while the reference lives, as for
+    /// [`Text::borrow`].
+    pub(super) unsafe fn borrow(self) -> Result<&'a [u8], uapi16_error> {
         match self.0 {
             None => Err(uapi16_error::misuse()),
             Some((_, 0)) => Ok(&[]),
             // SAFETY: the size is not 0 and not over isize::MAX, and the
             // pointer is not NULL, so it is valid for the read of as many
             // bytes that stay as they are for `'a`, as whoever made the bytes
-            // said, and no call has freed them before it read them.
+            // said, and nothing frees them while the reference lives, as the
+            // caller says.
             Some((data, size)) => Ok(unsafe { slice::from_raw_parts(data, size) }),
         }
     }
@@ -533,7 +586,7 @@ impl<'a> Bytes<'a> {
 /// how many there are. Their names and values stay the caller's pointers
 /// until a call reads them, as a string does, see [`Text`]: they can be
 /// those of the object that the call changes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub(super) struct Xattrs<'a>(*const uapi16_xattr_t, usize, PhantomData<&'a [uapi16_xattr_t]>);
 
 impl<'a> Xattrs<'a> {
@@ -573,7 +626,7 @@ impl<'a> Xattrs<'a> {
             // Bytes::new() take them, as whoever made this said, and they
             // are read before the call changes anything.
             let (name, value) = unsafe { (Text::new(xattr.name), Bytes::new(xattr.value, xattr.size)) };
-            let (name, value) = (text_in(name)?, value.get()?.to_vec());
+            let (name, value) = (text_in(name)?, value.get()?);
             if xattrs.insert(name, value).is_some() {
                 return Err(uapi16_error::misuse());
             }
@@ -586,7 +639,7 @@ impl<'a> Xattrs<'a> {
 /// many there are. Their names and values stay the caller's pointers until
 /// a call reads them, as a string does, see [`Text`]: they can be those of
 /// the object that the call changes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub(super) struct HttpHeaders<'a>(
     *const uapi16_http_header_t,
     usize,
@@ -607,13 +660,14 @@ impl<'a> HttpHeaders<'a> {
         HttpHeaders(headers, count, PhantomData)
     }
 
-    /// The header fields, in their order, or none for NULL, whatever the
-    /// count is. A field that uapi16_contents_object_add_http_header()
-    /// would not take, a name that comes twice, whatever its case, and a
-    /// count that nothing in memory has fail with -EINVAL. Nothing is
-    /// copied: the strings are those of the caller, which a call copies
-    /// before it changes anything.
-    pub(super) fn checked(self) -> Result<Vec<(&'a str, &'a str)>, uapi16_error> {
+    /// A copy of the header fields, in their order, or none for NULL,
+    /// whatever the count is. A field that
+    /// uapi16_contents_object_add_http_header() would not take, a name that
+    /// comes twice, whatever its case, and a count that nothing in memory
+    /// has fail with -EINVAL. Each value is copied as [`Text::wiped`] does,
+    /// so a call that fails leaves no copy of a value behind that nothing
+    /// overwrites.
+    pub(super) fn copy(self) -> Result<Vec<(String, WipedString)>, uapi16_error> {
         let HttpHeaders(first, count, _) = self;
         if first.is_null() {
             return Ok(Vec::new());
@@ -622,9 +676,6 @@ impl<'a> HttpHeaders<'a> {
         if size.is_none_or(|size| isize::try_from(size).is_err()) {
             return Err(uapi16_error::misuse());
         }
-        let utf8 = |text: Text<'a>| -> Result<&'a str, uapi16_error> {
-            text.get()?.to_str().map_err(|_| uapi16_error::misuse())
-        };
         let mut headers = Vec::new();
         for index in 0..count {
             // SAFETY: the pointer is not NULL and the count fits in memory,
@@ -635,12 +686,11 @@ impl<'a> HttpHeaders<'a> {
             // as whoever made this said, and they are read before the call
             // changes anything.
             let (name, value) = unsafe { (Text::new(header.name), Text::new(header.value)) };
-            let (name, value) = (utf8(name)?, utf8(value)?);
-            headers.push((name, value));
+            headers.push((text_in(name)?, value.wiped()?));
         }
         // As ContentsObject::set_http_headers() finds a name that comes
         // twice, before the call looks at its process.
-        if ContentsObject::name_given_twice(headers.iter().map(|&(name, _)| name)).is_some() {
+        if ContentsObject::name_given_twice(headers.iter().map(|(name, _)| name.as_str())).is_some() {
             return Err(uapi16_error::misuse());
         }
         Ok(headers)

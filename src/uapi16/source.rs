@@ -94,8 +94,12 @@ impl Accept {
     /// The content coding dcz, a dictionary-compressed Zstandard stream.
     pub const DCZ: Accept = Accept(1 << 22);
     /// Every bit there is: every kind of source, every refusal that a bit
-    /// waives, and every content coding with a bit.
-    pub const ALL: Accept = Accept(0xff | (0x7f << 16));
+    /// waives, and every content coding with a bit. It grows with each bit
+    /// a later version adds, so it is no value for a caller, who would
+    /// waive refusals it does not know of. The C API tells a bit from none
+    /// with it.
+    #[cfg(any(test, feature = "capi"))]
+    pub(crate) const ALL: Accept = Accept(0xff | (0x7f << 16));
 
     /// Every bit, by the name of its constant, in their order.
     const NAMES: [(&'static str, Accept); 15] = [

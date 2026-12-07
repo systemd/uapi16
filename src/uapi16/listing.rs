@@ -1026,7 +1026,7 @@ mod tests {
                 subvolume: None,
             },
             file_type,
-            mode: Mode::from_st_mode(0o644),
+            mode: Mode::from_bits_truncate(0o644),
             nlink,
             uid: 0,
             gid: 0,
@@ -1059,7 +1059,7 @@ mod tests {
     /// which is the inode `inode`.
     fn directory(directory_name: &str, mode: u32, inode: u64) -> Add {
         let mut status = status(FileType::Directory, inode, 2);
-        status.mode = Mode::from_st_mode(mode);
+        status.mode = Mode::from_bits_truncate(mode);
         let mut object = FileObject::new(name(directory_name));
         object.set_inode_type(InodeType::Directory);
         object.inode_mut().set_mode(Some(status.mode));
@@ -1089,7 +1089,7 @@ mod tests {
     /// The root of a tree with the mode `mode`.
     fn root(mode: u32) -> Add {
         let mut root = RootObject::default();
-        root.inode.set_mode(Some(Mode::from_st_mode(mode)));
+        root.inode.set_mode(Some(Mode::from_bits_truncate(mode)));
         Add::WalkedRoot(Box::new(root))
     }
 
@@ -1785,7 +1785,7 @@ mod tests {
         let Add::Walked(mut object, status, data) = file("n", b"data", 40, 1) else {
             unreachable!()
         };
-        object.inode_mut().set_mode(Some(Mode::from_st_mode(0o600)));
+        object.inode_mut().set_mode(Some(Mode::from_bits_truncate(0o600)));
         assert_eq!(
             kind(&[file("n", b"data", 40, 1), Add::Walked(object, status, data)]),
             changed
@@ -1952,7 +1952,7 @@ mod tests {
             ),
             (
                 |o| {
-                    o.inode_mut().set_mode(Some(Mode::from_st_mode(0o644)));
+                    o.inode_mut().set_mode(Some(Mode::from_bits_truncate(0o644)));
                     o.inode_mut().set_read_only(Some(true));
                 },
                 ErrorKind::Manifest(ManifestProblem::Contradiction),
@@ -2055,7 +2055,7 @@ mod tests {
         with.push(directory("a/b", 0o700, 53));
         let (text, _) = manifest(Features::DEFAULT, &with, Memory::All).unwrap();
         let whole = read_whole(text.as_bytes()).unwrap();
-        assert_eq!(whole.objects[1].inode().mode(), Some(Mode::from_st_mode(0o700)));
+        assert_eq!(whole.objects[1].inode().mode(), Some(Mode::from_bits_truncate(0o700)));
         let said_by_absence = [
             Features::READ_ONLY,
             Features::USER_XATTR,
@@ -2166,7 +2166,7 @@ mod tests {
         }
         let (text, totals, _, _) = write(listing, u64::MAX).unwrap();
         let whole = read_whole(text.as_bytes()).unwrap();
-        assert_eq!(whole.root.inode().mode(), Some(Mode::from_st_mode(0o755)));
+        assert_eq!(whole.root.inode().mode(), Some(Mode::from_bits_truncate(0o755)));
         assert_eq!((whole.objects.len(), totals.directories), (0, 1));
     }
 
@@ -2325,7 +2325,7 @@ mod tests {
     fn roots() {
         let features = Features::DEFAULT | Features::FS_LABEL | Features::FS_UUID | Features::MTIME;
         let mut first = RootObject::default();
-        first.inode.set_mode(Some(Mode::from_st_mode(0o700)));
+        first.inode.set_mode(Some(Mode::from_bits_truncate(0o700)));
         first.inode.set_mtime_nsec(Some(7));
         first.file_system.label = Some("ESP".into());
         first.file_system.uuid = Some(crate::Uuid::new([9; 16]));
