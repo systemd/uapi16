@@ -5,14 +5,21 @@
 //! below it, and `fsmanifest check` checks a manifest. Each command
 //! describes itself with `--help`.
 //!
+//! Unsafe code is denied, but in the module libcrypto, which calls
+//! libcrypto of OpenSSL.
+//!
 //! [UAPI.16 file manifests]: https://uapi-group.org/specifications/specs/file_manifest/
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod check;
 mod command;
 mod failure;
 mod generate;
+mod keys;
+mod libcrypto;
+mod pkcs7;
+mod signers;
 mod stdout;
 
 use std::process::ExitCode;

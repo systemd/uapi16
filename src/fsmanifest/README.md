@@ -1,6 +1,6 @@
 # fsmanifest
 
-fsmanifest is a command-line tool that generates and checks
+fsmanifest is a command-line tool that generates, checks and signs
 [UAPI.16 file manifests][spec].
 
 `fsmanifest generate` writes the manifest of a directory and everything
@@ -54,12 +54,26 @@ now: that its root file object is not revoked, and that the time is
 inside its validity window. It does not look at the validity of the
 other file objects, and it does not verify signatures cryptographically.
 
+`fsmanifest generate` signs the manifest it writes with the keys its
+options name. A pkcs7 signature, as systemd makes them, is made with a
+private key and its certificate in PEM:
+
+    fsmanifest generate --private-key=key.pem --certificate=cert.pem /efi esp.manifest
+
+Each option of a key can be given more than once, for a signature of
+each key. A signature is over everything in front of the first signature
+object. The certificate has to be one that the verifiers of systemd and
+erofs-utils take, which fsmanifest.1 describes.
+
 fsmanifest exits with 0 on success and with 2 on failure. Each command
 describes its options with `--help`.
 
 fsmanifest supports Linux 5.10 or newer, the minimum baseline of
 systemd. It does not build for any other system, Android included.
-fsmanifest needs Rust 1.85 or newer.
+fsmanifest needs Rust 1.85 or newer. pkcs7 signatures need
+libcrypto.so.3 of OpenSSL 3, which fsmanifest loads with dlopen() when
+it makes one and doesn't link, and which its ELF note of
+dlopen() names for packagers.
 
 ## License
 

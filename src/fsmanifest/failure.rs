@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::check::Input;
+use crate::libcrypto::SONAME;
 use crate::NAME;
 
 /// What the tool exits with, as diff and cmp have it: 0 on success and 2
@@ -52,6 +53,18 @@ pub(crate) enum Failure {
         input: Input,
         error: uapi16::Error,
     },
+    /// libcrypto of OpenSSL 3 can't be loaded, for what dlopen() says.
+    Libcrypto(String),
+    /// A file of keys or certificates that the command line names can't
+    /// be used.
+    Key {
+        /// Its path, as the command line has it.
+        path: PathBuf,
+        /// Why not.
+        problem: String,
+    },
+    /// What failed, as the message says, such as making a signature.
+    Message(String),
 }
 
 impl Failure {
@@ -60,6 +73,15 @@ impl Failure {
         Failure::Open {
             path: path.to_path_buf(),
             error,
+        }
+    }
+
+    /// The failure of the file of keys or certificates `path` for
+    /// `problem`.
+    pub(crate) fn key(path: &Path, problem: impl Into<String>) -> Failure {
+        Failure::Key {
+            path: path.to_path_buf(),
+            problem: problem.into(),
         }
     }
 
@@ -81,6 +103,9 @@ impl fmt::Display for Failure {
             Failure::Generate(error) => error.fmt(f),
             // The library names the record that is wrong itself.
             Failure::Check { input, error } => write!(f, "{}: {}", input, error),
+            Failure::Libcrypto(error) => write!(f, "pkcs7 signatures need {} of OpenSSL 3: {}", SONAME, error),
+            Failure::Key { path, problem } => write!(f, "{}: {}", path.display(), problem),
+            Failure::Message(message) => f.write_str(message),
         }
     }
 }

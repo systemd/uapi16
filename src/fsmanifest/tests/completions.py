@@ -61,12 +61,13 @@ def tests(names, stub, missing):
     directories = {"tree", "other", "my dir"}
     lists = set(names) | {"default", "none"}
     keywords = {"default", "none", "help"}
+    signing = {"--private-key", "--certificate"}
     return [
         ("fsmanifest ", {"generate", "check"}),
         ("fsmanifest -", {"-h", "--help", "--version"}),
         (
             "fsmanifest generate --",
-            {"--features", "--cross-mounts", "--graceful", "--only-available-features", "--help"},
+            {"--features", "--cross-mounts", "--graceful", "--only-available-features", "--help"} | signing,
         ),
         ("fsmanifest check -", {"-h", "--help"}),
         ("fsmanifest generate ", directories),
@@ -91,6 +92,12 @@ def tests(names, stub, missing):
         (f"{stub} generate --features=", STUB_NAMES | keywords),
         (f"{stub} generate --features ", STUB_NAMES | keywords),
         (f"{missing} generate --features=", keywords),
+        # The options that take a file, and the arguments behind them.
+        ("fsmanifest generate --private-key ", files),
+        ("fsmanifest generate --private-key=tr", {"tree", "tree.manifest"}),
+        ("fsmanifest generate --certificate t", {"tree", "tree.manifest"}),
+        ("fsmanifest generate --private-key k --certificate c ", directories),
+        ("fsmanifest generate --certificate c --private-key=k tree ", files),
     ]
 
 
@@ -106,14 +113,15 @@ def split(line):
 def matches(line, completed):
     """The matches of the last word of line among the words completed:
     without the comma zsh puts behind a feature, without the slash behind a
-    directory, without --features= in front of a list, and without the =
-    behind --features."""
+    directory, without the option and its = in front of a value, such as
+    --features= in front of a list, and without the = behind an option."""
     _, word = split(line)
+    option = word[: word.index("=") + 1] if word.startswith("--") and "=" in word else None
     found = set()
     for match in completed:
         match = match.rstrip(",/")
-        if word.startswith("--features="):
-            match = match.removeprefix("--features=")
+        if option:
+            match = match.removeprefix(option)
         else:
             match = match.removesuffix("=")
         found.add(match)

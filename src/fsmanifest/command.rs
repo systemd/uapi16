@@ -36,7 +36,7 @@ Usage: fsmanifest generate [OPTIONS] DIR [MANIFEST]
        fsmanifest -h | --help
        fsmanifest --version
 
-Generates and checks UAPI.16 file manifests.
+Generates, checks and signs UAPI.16 file manifests.
 
 Commands:
   generate  Write the manifest of a directory and everything below it

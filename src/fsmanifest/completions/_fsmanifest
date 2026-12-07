@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 #
 # The completion of fsmanifest for zsh: its commands and their options, a
-# directory and a file for the arguments of a command, and the names of
-# the features after --features. The names come from fsmanifest generate
-# --features=help.
+# directory and a file for the arguments of a command, the names of the
+# features after --features, and a file after an option that takes one.
+# The names come from fsmanifest generate --features=help.
 
 # The names --features takes, with commas between them: the first word of
 # each line of fsmanifest generate --features=help up to the first empty
@@ -48,6 +48,11 @@ _fsmanifest() {
     ;;
   argument)
     curcontext=${curcontext%:*:*}:fsmanifest-$words[1]:
+    # The options of signing.
+    local -a signing=(
+      '*--private-key=[Sign with the private key in the PEM file PATH]:PATH:_files'
+      '*--certificate=[The certificate of the key of --private-key in the same place]:PATH:_files'
+    )
     case $words[1] in
     generate)
       _arguments -S \
@@ -55,6 +60,7 @@ _fsmanifest() {
         '--cross-mounts[Walk into mount points]' \
         "--graceful[Leave out files that a manifest can't hold or that may not be read]" \
         '--only-available-features[Record only the features that the file systems provide]' \
+        $signing \
         '(- *)'{-h,--help}'[Show this help]' \
         '1:DIR:_files -/' \
         '2:MANIFEST:_files' && ret=0

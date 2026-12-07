@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use lexopt::prelude::*;
-use uapi16::{AddFlags, ErrorKind, Features, ManifestOptions, ManifestReport};
+use uapi16::{AddFlags, ErrorKind, Features, ManifestOptions, ManifestReport, ManifestWriter};
 
 use crate::command::Command;
 use crate::failure::Failure;
+use crate::signers::{signing_help, Signing};
 use crate::stdout::StandardOutput;
 use crate::NAME;
 
@@ -113,6 +114,8 @@ pub(crate) struct Generate {
     features: Features,
     /// How the directory is walked.
     flags: AddFlags,
+    /// Who signs the manifest.
+    signing: Signing,
 }
 
 impl Generate {
@@ -120,7 +123,8 @@ impl Generate {
     pub(crate) const NAME: &'static str = "generate";
 
     /// What `--help` prints for the command.
-    pub(crate) const HELP: &'static str = "\
+    pub(crate) const HELP: &'static str = concat!(
+        "\
 Usage: fsmanifest generate [OPTIONS] DIR [MANIFEST]
 
 Writes the manifest of the directory DIR and everything below it to the
@@ -160,12 +164,16 @@ Options:
                    provide is left out for all files.
   -h, --help       Show this help.
 
+",
+        signing_help!(),
+        "
 A field that has no value a manifest can hold is left out, such as a
 modification time before 1970. generate prints nothing on success, and
 says on standard error how many files and fields it left out.
 
 Exit status: 0 on success, 2 on failure.
-";
+"
+    );
 
     /// What `--features=help` prints behind the name of a default feature.
     const DEFAULT_MARK: &'static str = " (default)";
@@ -200,10 +208,15 @@ none for no features.
     pub(crate) fn parse(mut parser: lexopt::Parser) -> Result<Command, lexopt::Error> {
         let mut features = Features::DEFAULT;
         let mut flags = AddFlags::NONE;
+        let mut signing = Signing::default();
         let mut dir = None;
         let mut manifest = None;
         while let Some(arg) = parser.next()? {
             match arg {
+                Long(option) if Signing::OPTIONS.contains(&option) => {
+                    let option = option.to_string();
+                    signing.take(&option, &mut parser)?;
+                }
                 Long("features") => match parser.value()?.string()?.parse()? {
                     FeatureRequest::Names => return Ok(Command::Features),
                     FeatureRequest::Record(listed) => features = listed,
@@ -218,11 +231,14 @@ none for no features.
                 unexpected => return Err(unexpected.unexpected()),
             }
         }
+        let dir = dir.ok_or("missing argument DIR")?;
+        signing.check()?;
         Ok(Command::Generate(Generate {
-            dir: dir.ok_or("missing argument DIR")?,
+            dir,
             output: Output::from(manifest),
             features,
             flags,
+            signing,
         }))
     }
 
@@ -242,30 +258,53 @@ none for no features.
         let report = match &self.output {
             Output::Stdout => {
                 let out = StandardOutput::open().map_err(Failure::Stdout)?;
-                options
-                    .open(out)
-                    .and_then(|writer| writer.add_tree(&top, self.flags)?.finish())
-                    .map(|(_, report)| report)
-                    .map_err(Failure::Generate)?
+                let writer = options.open(out).map_err(Failure::Generate)?;
+                self.write(writer, &top, Failure::Generate)?
             }
             Output::File(path) => {
                 let (dir, name) = Output::place(path)?;
                 let dir = Generate::open_dir(dir)?;
+                let failed = |error: uapi16::Error| match error.kind() {
+                    ErrorKind::Exists => Failure::Exists(path.clone()),
+                    _ => Failure::Generate(error),
+                };
                 // The file is on disk before it gets its name. Its name can
                 // be taken when the writer is made or when the file gets it.
-                options
-                    .sync(true)
-                    .create_at(&dir, name)
-                    .and_then(|writer| writer.add_tree(&top, self.flags)?.finish())
-                    .map(|(_, report)| report)
-                    .map_err(|error| match error.kind() {
-                        ErrorKind::Exists => Failure::Exists(path.clone()),
-                        _ => Failure::Generate(error),
-                    })?
+                let writer = options.sync(true).create_at(&dir, name).map_err(failed)?;
+                self.write(writer, &top, failed)?
             }
         };
         Generate::report_omitted(&report);
         Ok(())
+    }
+
+    /// Writes the manifest of the tree `top` with `writer`, signed where
+    /// the command line asks for it, and returns what it lists. `failed`
+    /// makes a failure of what the library says. The signers start once
+    /// the manifest has a place, and before the tree is walked, so that a
+    /// MANIFEST that exists fails before a passphrase is asked for, and a
+    /// key that can't be used fails before the walk.
+    fn write<W: Write>(
+        &self,
+        writer: ManifestWriter<W>,
+        top: &File,
+        failed: impl Fn(uapi16::Error) -> Failure,
+    ) -> Result<ManifestReport, Failure> {
+        let signers = match self.signing.signs() {
+            true => Some(self.signing.start()?),
+            false => None,
+        };
+        let writer = writer.add_tree(top, self.flags).map_err(|error| failed(error.into()))?;
+        let Some(mut signers) = signers else {
+            return writer.finish().map(|(_, report)| report).map_err(failed);
+        };
+        let signed = writer.finish_signed_part(&mut signers);
+        let (mut writer, report) = signed.map_err(|error| signers.take_failure().unwrap_or_else(|| failed(error)))?;
+        for signature in signers.finish()? {
+            writer.add_signature(&signature).map_err(&failed)?;
+        }
+        writer.finish().map_err(failed)?;
+        Ok(report)
     }
 
     /// Says on standard error what the manifest that `report` is of leaves
@@ -363,6 +402,7 @@ mod tests {
         assert_eq!(dashes.dir, Path::new("--help"));
         assert_eq!(dashes.output.file(), Some(Path::new("--graceful")));
         assert_eq!(dashes.flags, AddFlags::NONE);
+        assert!(!dashes.signing.signs());
         assert_eq!(refusal(&[]), "missing argument DIR");
         assert_eq!(refusal(&["--graceful"]), "missing argument DIR");
         assert_eq!(refusal(&["dir", "out", "more"]), r#"unexpected argument "more""#);

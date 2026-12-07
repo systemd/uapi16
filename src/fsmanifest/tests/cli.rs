@@ -3,6 +3,7 @@
 //! and what it exits with.
 
 use std::ffi::OsStr;
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -11,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use uapi16::{Features, FileObject, InodeType, Object, Order, Reader, RootObject, Sha256, MAX_RECORD_SIZE};
+use uapi16::{
+    Features, FileObject, InodeType, Object, Order, Reader, RootObject, Sha256, SignatureObject, MAX_RECORD_SIZE,
+};
 
 /// What the tool exits with on success.
 const SUCCESS: Option<i32> = Some(0);
@@ -306,6 +309,11 @@ fn refuses_a_command_line_it_does_not_take() {
         (&["check"], "missing argument MANIFEST"),
         (&["check", "a", "b"], r#"unexpected argument "b""#),
         (&["check", "--cross-mounts", "a"], "invalid option '--cross-mounts'"),
+        (
+            &["generate", "--private-key=k", "a"],
+            "every --private-key needs a --certificate, and the other way round",
+        ),
+        (&["check", "--private-key=k", "a"], "invalid option '--private-key'"),
     ] {
         assert_eq!(Run::of(args).failure(), said, "{:?}", args);
     }
@@ -922,4 +930,228 @@ fn check_fails_for_a_file_it_cannot_read() {
         said,
         format!("{}: manifest record 0: Is a directory (os error 21)", directory)
     );
+}
+
+/// The key or the certificate `name` of tests/keys.
+fn key(name: &str) -> String {
+    format!("{}/tests/keys/{}", env!("CARGO_MANIFEST_DIR"), name)
+}
+
+/// The SHA-256 of tests/keys/ec.crt in DER, which the key field of its
+/// signatures has.
+const EC_SHA256: &str = "0032fefb951d37853cde72d23cbbfcccf28fb6f7defed67c97ad7f9ad7743b5c";
+
+/// What the tool says where libcrypto of OpenSSL 3 can't be loaded.
+const NO_LIBCRYPTO: &str = "pkcs7 signatures need libcrypto.so.3 of OpenSSL 3";
+
+/// Whether libcrypto of OpenSSL 3 can be loaded, which pkcs7 needs, and
+/// which a static binary of musl can't load. Says that `test` skips where
+/// it can't.
+fn has_libcrypto(test: &str) -> bool {
+    let (private_key, certificate) = (key("ec.key"), key("ec.crt"));
+    let run = Run::of(&[
+        "generate",
+        "--private-key",
+        &private_key,
+        "--certificate",
+        &certificate,
+        &key(""),
+    ]);
+    if run.status == TROUBLE && run.stderr.contains(NO_LIBCRYPTO) {
+        eprintln!("skipping {}: {}", test, run.stderr.trim_end());
+        return false;
+    }
+    true
+}
+
+/// `bytes` in lower case hex digits.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{:02x}", byte);
+        hex
+    })
+}
+
+/// The signed part of the manifest `bytes`, and its signature objects.
+fn signatures(bytes: &[u8]) -> (Vec<u8>, Vec<SignatureObject>) {
+    let mut reader = Reader::open_with_tee(bytes, Vec::new());
+    let mut signatures = Vec::new();
+    for object in reader.by_ref() {
+        if let Object::Signature(signature) = object.unwrap() {
+            signatures.push(signature);
+        }
+    }
+    (reader.into_parts().1, signatures)
+}
+
+#[test]
+fn generate_signs_with_pkcs7() {
+    if !has_libcrypto("generate_signs_with_pkcs7") {
+        return;
+    }
+    let tmp = TempDir::new("pkcs7");
+    let tree = tmp.tree();
+    let (ec_key, ec_crt) = (key("ec.key"), key("ec.crt"));
+    let out = tmp.path("signed");
+    Run::of(&[
+        "generate",
+        "--private-key",
+        &ec_key,
+        "--certificate",
+        &ec_crt,
+        &tree,
+        &out,
+    ])
+    .silent();
+    let (signed, objects) = signatures(&fs::read(&out).unwrap());
+    assert_eq!(objects.len(), 1);
+    assert_eq!(objects[0].mechanism(), "pkcs7");
+    assert_eq!(hex(objects[0].key().unwrap()), EC_SHA256);
+    // What the signature is over is all that the manifest without it has
+    // in front of its trailer.
+    assert_eq!(signatures(&Run::of(&["generate", &tree]).output()).0, signed);
+    Run::of(&["check", &out]).silent();
+    // Two signers, to standard output.
+    let both = Run::of(&[
+        "generate",
+        "--private-key",
+        &ec_key,
+        "--certificate",
+        &ec_crt,
+        "--private-key",
+        &ec_key,
+        "--certificate",
+        &ec_crt,
+        &tree,
+    ])
+    .output();
+    let (_, objects) = signatures(&both);
+    assert_eq!(objects.len(), 2);
+    // Ed25519 as systemd signs with it, which needs OpenSSL 3.2.
+    let ed = tmp.path("ed25519");
+    let run = Run::of(&[
+        "generate",
+        "--private-key",
+        &key("ed25519.key"),
+        "--certificate",
+        &key("ed25519.crt"),
+        &tree,
+        &ed,
+    ]);
+    if run.status == TROUBLE && run.stderr.contains("needs OpenSSL 3.2 or later") {
+        eprintln!("skipping Ed25519: {}", run.stderr);
+    } else {
+        run.silent();
+    }
+}
+
+#[test]
+fn generate_refuses_keys_it_cannot_sign_with() {
+    if !has_libcrypto("generate_refuses_keys_it_cannot_sign_with") {
+        return;
+    }
+    let tmp = TempDir::new("unusable");
+    let tree = tmp.tree();
+    let out = tmp.path("out");
+    let tls = key("tls.crt");
+    let said = Run::of(&[
+        "generate",
+        "--private-key",
+        &key("tls.key"),
+        "--certificate",
+        &tls,
+        &tree,
+        &out,
+    ])
+    .failure();
+    assert_eq!(said, format!("{}: the certificate is not for code signing", tls));
+    let (ec_key, ed_crt) = (key("ec.key"), key("ed25519.crt"));
+    let said = Run::of(&[
+        "generate",
+        "--private-key",
+        &ec_key,
+        "--certificate",
+        &ed_crt,
+        &tree,
+        &out,
+    ])
+    .failure();
+    let mismatch = format!("{} and {}: can't sign with the key and the certificate", ec_key, ed_crt);
+    assert!(said.starts_with(&mismatch), "{}", said);
+    // A key file without a key.
+    let said = Run::of(&[
+        "generate",
+        "--private-key",
+        &ed_crt,
+        "--certificate",
+        &ed_crt,
+        &tree,
+        &out,
+    ])
+    .failure();
+    assert!(
+        said.starts_with(&format!("{}: no private key in PEM", ed_crt)),
+        "{}",
+        said
+    );
+    // An RSA-PSS key, whose signatures no verifier takes.
+    let pss = key("rsa-pss.key");
+    let said = Run::of(&[
+        "generate",
+        "--private-key",
+        &pss,
+        "--certificate",
+        &key("rsa-pss.crt"),
+        &tree,
+        &out,
+    ])
+    .failure();
+    assert_eq!(
+        said,
+        format!(
+            "{}: a key of the type RSA-PSS, and pkcs7 signs with RSA, EC and Ed25519 keys",
+            pss
+        )
+    );
+    // An encrypted key without a terminal, whose passphrase is on standard
+    // input, which is never read for it.
+    let encrypted = key("ec-encrypted.key");
+    let args = [
+        "generate",
+        "--private-key",
+        &encrypted,
+        "--certificate",
+        &key("ec.crt"),
+        &tree,
+        &out,
+    ];
+    match without_terminal(&args, b"fsmanifest\n") {
+        Some(run) => {
+            let said = run.failure();
+            let refused = format!(
+                "{}: an encrypted key, and no terminal to ask for its passphrase on: ",
+                encrypted
+            );
+            assert!(said.starts_with(&refused), "{}", said);
+        }
+        None => eprintln!("skipping an encrypted key: no setsid"),
+    }
+    assert_eq!(tmp.entries(), ["tree"]);
+}
+
+/// Runs the tool with the arguments `args` without a terminal that it
+/// controls, as setsid runs it, and with `input` on standard input. None
+/// where there is no setsid.
+fn without_terminal(args: &[&str], input: &[u8]) -> Option<Run> {
+    let mut setsid = Command::new("setsid");
+    setsid.arg("--wait").arg(env!("CARGO_BIN_EXE_fsmanifest")).args(args);
+    setsid
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut run = setsid.spawn().ok()?;
+    let mut stdin = run.stdin.take().unwrap();
+    let _ = stdin.write_all(input);
+    drop(stdin);
+    Some(run.wait_with_output().unwrap().into())
 }
