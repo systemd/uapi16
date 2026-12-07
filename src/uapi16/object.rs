@@ -3247,10 +3247,27 @@ impl RootObject {
 
     /// Takes away the fields of every feature that is not in `features`,
     /// those of the inode attributes among them, as
-    /// [`FileObject::retain_features`] does for a file object. The C API
-    /// has one function for the two, and a listing takes away what a walk
-    /// dropped.
-    pub(crate) fn retain_features(&mut self, features: Features) {
+    /// [`FileObject::retain_features`] does for a file object. So a caller
+    /// sets all it knows of the root directory and its file system, and
+    /// keeps what its manifest records, as [`Writer::begin`] and
+    /// [`ManifestWriter::add_root`] refuse a root with a field of a feature
+    /// the manifest does not record. The features and the order the root
+    /// declares stay, and so does its window.
+    ///
+    /// ```
+    /// use uapi16::{RootObject, Writer};
+    ///
+    /// let mut root = RootObject::default();
+    /// root.file_system_mut().set_label(Some("ESP".to_owned()));
+    /// // The default features have no label of a file system.
+    /// assert!(Writer::begin(Vec::new(), &root).is_err());
+    /// root.retain_features(root.features());
+    /// assert!(Writer::begin(Vec::new(), &root).is_ok());
+    /// ```
+    ///
+    /// [`Writer::begin`]: crate::Writer::begin
+    /// [`ManifestWriter::add_root`]: crate::ManifestWriter::add_root
+    pub fn retain_features(&mut self, features: Features) {
         for (field, feature) in RootObject::FEATURE_FIELDS {
             if !features.contains(feature) {
                 self.take_feature_field(field);
