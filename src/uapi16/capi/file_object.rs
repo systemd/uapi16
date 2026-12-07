@@ -375,7 +375,7 @@ impl uapi16_file_object {
 
     /// What uapi16_file_object_set_type() does.
     pub(super) fn set_type(&mut self, st_mode: u32) -> Result<(), uapi16_error> {
-        let inode_type = InodeType::from_st_mode(st_mode).ok_or_else(uapi16_error::misuse)?;
+        let inode_type = InodeType::from_st_mode(st_mode).map_err(|_| uapi16_error::misuse())?;
         if self.is_root() && inode_type != InodeType::Directory {
             return Err(uapi16_error::misuse());
         }
@@ -392,7 +392,7 @@ impl uapi16_file_object {
     pub(super) fn set_mode(&mut self, st_mode: u32) -> Result<(), uapi16_error> {
         let mode = match st_mode {
             UAPI16_MODE_NONE => None,
-            st_mode => Some(Mode::new(st_mode & !libc::S_IFMT).map_err(|_| uapi16_error::misuse())?),
+            st_mode => Some(Mode::from_st_mode(st_mode).map_err(|_| uapi16_error::misuse())?),
         };
         self.process.check()?;
         self.file.inode_mut().set_mode(mode);

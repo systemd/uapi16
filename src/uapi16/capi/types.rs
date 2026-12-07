@@ -1589,14 +1589,6 @@ impl InodeType {
         (InodeType::Socket, libc::S_IFSOCK),
     ];
 
-    /// The type the bits of the file type in `st_mode` are, if they are
-    /// one.
-    pub(super) fn from_st_mode(st_mode: u32) -> Option<InodeType> {
-        let bits = st_mode & libc::S_IFMT;
-        let mut all = InodeType::ST_MODES.into_iter();
-        all.find(|(_, known)| *known == bits).map(|(inode_type, _)| inode_type)
-    }
-
     /// The bits `st_mode` has for the type.
     pub(super) fn st_mode(self) -> u32 {
         let mut all = InodeType::ST_MODES.into_iter();

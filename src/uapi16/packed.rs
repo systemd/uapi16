@@ -769,7 +769,7 @@ mod tests {
                 flags.fill_in(crate::Features::FLAG_NO_COW, InodeType::Regular);
                 o.inode_mut().set_flags(flags);
             },
-            |o| o.inode_mut().set_mode(Some(Mode::from_st_mode(0))),
+            |o| o.inode_mut().set_mode(Some(Mode::from_bits_truncate(0))),
             |o| o.inode_mut().set_uid(Some(0)),
             |o| o.inode_mut().set_gid(Some(0)),
             |o| o.inode_mut().set_user_name(Some("".into())),

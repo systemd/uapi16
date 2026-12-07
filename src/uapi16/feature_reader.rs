@@ -767,7 +767,7 @@ mod tests {
             (0o644, None, None),
         ];
         for (mode, dos_read_only, read_only) in cases {
-            status.mode = Mode::from_st_mode(mode);
+            status.mode = Mode::from_bits_truncate(mode);
             let entry = Entry::new(Handle::Borrowed(entry.handle()), status, false);
             let mut inode = InodeAttributes::default();
             let read = reader.read_inode(&entry, &mut None, dos_read_only, &mut inode);

@@ -1635,7 +1635,7 @@ mod tests {
                 subvolume: None,
             },
             file_type: FileType::RegularFile,
-            mode: Mode::from_st_mode(0o644),
+            mode: Mode::from_bits_truncate(0o644),
             nlink: 1,
             uid,
             gid,

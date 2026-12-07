@@ -35,7 +35,7 @@ impl FileObject {
         object.set_inode_type(inode_type);
         let inode = object.inode_mut();
         if features.contains(Features::MODE) && inode_type != InodeType::Symlink {
-            inode.set_mode(Some(Mode::from_st_mode(meta.mode())));
+            inode.set_mode(Some(Mode::from_bits_truncate(meta.mode())));
         }
         // A manifest can't record the two IDs that stand for no ID, and a
         // writer refuses them.
@@ -109,7 +109,7 @@ mod tests {
                 let has = |feature: Features| features.contains(feature);
                 let mut inode = InodeAttributes::default();
                 let mode = has(Features::MODE) && *inode_type != InodeType::Symlink;
-                inode.set_mode(mode.then(|| Mode::from_st_mode(meta.mode())));
+                inode.set_mode(mode.then(|| Mode::from_bits_truncate(meta.mode())));
                 inode.set_uid(has(Features::UID).then(|| meta.uid()));
                 inode.set_gid(has(Features::GID).then(|| meta.gid()));
                 if has(Features::MTIME) {

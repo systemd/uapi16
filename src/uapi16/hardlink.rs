@@ -2048,7 +2048,7 @@ mod tests {
                 subvolume: None,
             },
             file_type: FileType::RegularFile,
-            mode: Mode::from_st_mode(0o644),
+            mode: Mode::from_bits_truncate(0o644),
             nlink: 2,
             uid: 3,
             gid: 4,
@@ -2889,7 +2889,7 @@ mod tests {
             major: u32::MAX,
             minor: 7,
         };
-        other.mode = Mode::from_st_mode(0o7777);
+        other.mode = Mode::from_bits_truncate(0o7777);
         let object = FileObject::new(name("a"));
         let all = [
             likeness(5, b"hello"),
@@ -2952,7 +2952,7 @@ mod tests {
         type Change = fn(&mut Status);
         let changes: [(&str, Change, bool); 13] = [
             ("type", |s| s.file_type = FileType::Fifo, false),
-            ("mode", |s| s.mode = Mode::from_st_mode(0o600), false),
+            ("mode", |s| s.mode = Mode::from_bits_truncate(0o600), false),
             ("uid", |s| s.uid ^= 1, false),
             ("gid", |s| s.gid ^= 1, false),
             ("rdev", |s| s.rdev.minor ^= 1, false),
@@ -2996,13 +2996,15 @@ mod tests {
     #[test]
     fn fields_that_have_to_agree() {
         let mut base = FileObject::new(name("first"));
-        base.inode_mut().set_mode(Some(Mode::from_st_mode(0o644)));
+        base.inode_mut().set_mode(Some(Mode::from_bits_truncate(0o644)));
         base.set_size(Some(5));
         let fields = Likeness::fields(&base);
         type Change = fn(&mut FileObject);
         let counted: [(&str, Change); 20] = [
             ("type", |o| o.set_inode_type(InodeType::Fifo)),
-            ("mode", |o| o.inode_mut().set_mode(Some(Mode::from_st_mode(0o600)))),
+            ("mode", |o| {
+                o.inode_mut().set_mode(Some(Mode::from_bits_truncate(0o600)))
+            }),
             ("no mode", |o| o.inode_mut().set_mode(None)),
             ("uid", |o| o.inode_mut().set_uid(Some(0))),
             ("gid", |o| o.inode_mut().set_gid(Some(0))),

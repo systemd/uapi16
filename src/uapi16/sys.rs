@@ -352,7 +352,7 @@ impl Status {
                 subvolume: mask.contains(Status::SUBVOL).then_some(statx.stx_subvol),
             },
             file_type: FileType::from_raw_mode(mode),
-            mode: Mode::from_st_mode(mode),
+            mode: Mode::from_bits_truncate(mode),
             nlink: statx.stx_nlink,
             uid: statx.stx_uid,
             gid: statx.stx_gid,
@@ -2355,7 +2355,7 @@ mod tests {
             path
         );
         assert_eq!(status.file_type, FileType::from_raw_mode(meta.mode()), "{:?}", path);
-        assert_eq!(status.mode, Mode::from_st_mode(meta.mode()), "{:?}", path);
+        assert_eq!(status.mode, Mode::from_bits_truncate(meta.mode()), "{:?}", path);
         assert_eq!(u64::from(status.nlink), meta.nlink(), "{:?}", path);
         assert_eq!(
             (status.uid, status.gid, status.size),

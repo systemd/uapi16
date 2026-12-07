@@ -427,7 +427,7 @@ mod tests {
                 subvolume: None,
             },
             file_type: FileType::RegularFile,
-            mode: Mode::from_st_mode(0o644),
+            mode: Mode::from_bits_truncate(0o644),
             nlink: 1,
             uid: 3,
             gid: 4,
@@ -457,7 +457,7 @@ mod tests {
             ("ctime", |s| s.ctime.seconds ^= 1, true),
             ("nlink", |s| s.nlink ^= 1, true),
             ("type", |s| s.file_type = FileType::Fifo, false),
-            ("mode", |s| s.mode = Mode::from_st_mode(0o1234), false),
+            ("mode", |s| s.mode = Mode::from_bits_truncate(0o1234), false),
             ("uid", |s| s.uid ^= 1, false),
             ("gid", |s| s.gid ^= 1, false),
             ("btime", |s| s.btime = None, false),
@@ -483,7 +483,7 @@ mod tests {
         type Change = fn(&mut Status);
         let changes: [(&str, Change, bool); 14] = [
             ("type", |s| s.file_type = FileType::Fifo, false),
-            ("mode", |s| s.mode = Mode::from_st_mode(0o645), false),
+            ("mode", |s| s.mode = Mode::from_bits_truncate(0o645), false),
             ("uid", |s| s.uid ^= 1, false),
             ("gid", |s| s.gid ^= 1, false),
             ("nlink", |s| s.nlink ^= 1, false),
