@@ -5,6 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
 
+use crate::extension::{ExtensionNameError, ExtensionValueError};
 use crate::object::FileObject;
 use crate::record_decoder::Subject;
 use crate::strict::{ParseError, ParseErrorKind};
@@ -948,6 +949,29 @@ impl From<InvalidValue> for Error {
     /// of the kind [`ErrorKind::InvalidArgument`] that says what the value
     /// was to be.
     fn from(error: InvalidValue) -> Error {
+        Error::new(ErrorKind::InvalidArgument, error.to_string())
+    }
+}
+
+impl From<ExtensionNameError> for Error {
+    /// The string as the name of an extension field that a call does not
+    /// take: an error of the kind [`ErrorKind::InvalidArgument`] that says
+    /// why, with the rule of a name it breaks in [`Error::name_problem`],
+    /// where it breaks one.
+    fn from(error: ExtensionNameError) -> Error {
+        let e = Error::new(ErrorKind::InvalidArgument, error.to_string());
+        match error.name_problem() {
+            Some(problem) => e.because(problem),
+            None => e,
+        }
+    }
+}
+
+impl From<ExtensionValueError> for Error {
+    /// The text as the value of an extension field that a call does not
+    /// take: an error of the kind [`ErrorKind::InvalidArgument`] that says
+    /// the rule the text breaks and where.
+    fn from(error: ExtensionValueError) -> Error {
         Error::new(ErrorKind::InvalidArgument, error.to_string())
     }
 }

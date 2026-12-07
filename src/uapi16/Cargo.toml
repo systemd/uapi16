@@ -41,8 +41,9 @@ capi = []
 libc.workspace = true
 serde_core.workspace = true
 # Without float_roundtrip serde_json refuses some spellings of the largest
-# doubles as out of range, such as 1.7976931348623158e308.
-serde_json = { workspace = true, features = ["float_roundtrip"] }
+# doubles as out of range, such as 1.7976931348623158e308. raw_value hands
+# out the text of a value as it is written, which an extension field keeps.
+serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 sha2.workspace = true
 
 # uapi16 supports Linux only. A build for another system fails with the

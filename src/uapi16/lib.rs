@@ -148,6 +148,7 @@ mod decoder;
 mod digest;
 mod encoder;
 mod error;
+mod extension;
 mod feature_reader;
 mod features;
 mod hardlink;
@@ -184,6 +185,7 @@ mod writer;
 pub use decoder::Object;
 pub use digest::{Sha256, Sha256Context};
 pub use error::{Error, ErrorKind, Field, InvalidValue, ManifestProblem};
+pub use extension::{ExtensionName, ExtensionNameError, ExtensionValue, ExtensionValueError};
 pub use features::{Features, Order};
 pub use manifest::{AddTreeError, ManifestOptions, ManifestReport, ManifestWriter, SignedManifestWriter};
 pub use name::{FilePath, FilePathBuf, Name, NameBuf, NameError, NameProblem};
@@ -236,10 +238,8 @@ pub(crate) mod testing {
         NameBuf, Object, Reader, RootObject, Sha256, SignatureObject, Uuid, Validity, Writer, RECORD_END,
         RECORD_SEPARATOR,
     };
-    use crate::strict::{ParseError, Skip, Strict};
     use crate::tree::{InodeId, Status};
     use rustix::fs::OFlags;
-    use serde_core::de::DeserializeSeed;
     use std::collections::BTreeMap;
     use std::fs;
     use std::num::NonZeroU64;
@@ -458,21 +458,84 @@ pub(crate) mod testing {
     /// How many arrays and objects serde_json reads inside each other.
     pub(crate) const MAX_NESTING: usize = 127;
 
-    /// Reads the JSON text `text` the way a reader reads a value it passes
-    /// over: every key and every string held to the rules of a manifest.
-    pub(crate) fn read_json(text: &str) -> Result<(), ParseError> {
-        let mut strict = Strict::default();
-        let mut json = serde_json::Deserializer::from_str(text);
-        let read = Skip(&mut strict).deserialize(&mut json).and_then(|()| json.end());
-        read.map_err(|e| strict.error(text, &e))
-    }
-
     /// The JSON value of `text`, none for a text a reader refuses, see
     /// [`read_json`]: one with a key twice in an object too, which
     /// serde_json's own Value takes.
+    ///
+    /// [`read_json`]: crate::strict::read_json
     pub(crate) fn json(text: &str) -> Option<serde_json::Value> {
-        read_json(text).ok()?;
+        crate::strict::read_json(text).ok()?;
         serde_json::from_str(text).ok()
+    }
+
+    /// Pairs of JSON texts, each with whether the specification calls their
+    /// values equivalent: strings once their escapes are decoded, without
+    /// normalization, numbers by their exact decimal value, objects field by
+    /// field without the fields that are null, at every depth, and arrays
+    /// element by element, in their order, with their nulls. Nothing else is
+    /// interpreted, as the examples of the specification have it.
+    pub(crate) fn equivalent_values() -> Vec<(String, String, bool)> {
+        let mut values: Vec<(String, String, bool)> = [
+            // Strings, once their escapes are decoded, by their code points.
+            ("\"\u{e9}\"", r#""\u00e9""#, true),
+            ("\"\u{e9}\"", "\"e\u{301}\"", false),
+            (r#""a/b""#, r#""a\/b""#, true),
+            ("\"\u{1f600}\"", r#""\ud83d\uDE00""#, true),
+            (r#""\"\\\n""#, r#""\u0022\u005c\u000A""#, true),
+            // Numbers by their exact decimal value.
+            ("1", "1.0", true),
+            ("1", "1e0", true),
+            ("1", "1E0", true),
+            ("1", "10e-1", true),
+            ("1", "0.1e1", true),
+            ("1", "-1", false),
+            ("-0", "0", true),
+            ("0", "0.0", true),
+            ("0", "0e7", true),
+            ("-0.0e-7", "0", true),
+            ("9007199254740993", "9007199254740992", false),
+            ("1e-400", "0", false),
+            ("1e-400", "0.1e-399", true),
+            ("1e-99999999999999999999", "1e-99999999999999999998", false),
+            ("1e-99999999999999999999", "10e-100000000000000000000", true),
+            ("1e-99999999999999999999", "0", false),
+            ("1e-99999999999999999998", "0", false),
+            ("1", "\"1\"", false),
+            // Objects field by field, in any order, and a field that is
+            // null is none, at every depth.
+            (r#"{"a":1,"b":2}"#, r#"{"b":2,"a":1}"#, true),
+            (r#"{"\u0062":1,"a":2}"#, r#"{"a":2,"b":1}"#, true),
+            (r#"{"a":null}"#, "{}", true),
+            (r#"{"a":{"b":null}}"#, r#"{"a":{}}"#, true),
+            (r#"[{"a":[{"b":null}],"c":null}]"#, r#"[{"a":[{}]}]"#, true),
+            (r#"{"a":{}}"#, "{}", false),
+            (r#"{"a":1}"#, r#"{"a":1,"b":false}"#, false),
+            // Arrays element by element, in their order, with their nulls.
+            ("[1,2]", "[2,1]", false),
+            ("[null]", "[]", false),
+            ("[1,[2]]", "[1.0, [ 2e0 ]]", true),
+            // Nothing else is interpreted: case, and the two alphabets of
+            // Base64.
+            (r#""ab""#, r#""AB""#, false),
+            (r#""/w==""#, r#""_w==""#, false),
+            ("true", "false", false),
+            ("true", "1", false),
+        ]
+        .into_iter()
+        .map(|(one, other, equivalent)| (one.to_owned(), other.to_owned(), equivalent))
+        .collect();
+        // Numbers of 300 digits, and exponents that no i128 holds.
+        let long = "1".repeat(300);
+        let big = "1234567890123456789012345678901234567890";
+        values.extend([
+            (long.clone(), long.clone(), true),
+            (long.clone(), format!("{}.0e0", long), true),
+            (long.clone(), format!("{}2", &long[1..]), false),
+            (format!("1e-{}", big), format!("0.1e-{}89", &big[..38]), true),
+            (format!("1e-{}", big), format!("100e-{}2", &big[..39]), true),
+            (format!("1e-{}", big), format!("1e-{}1", &big[..39]), false),
+        ]);
+        values
     }
 
     /// A reader of the manifest that `input` holds, which read its root

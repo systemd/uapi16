@@ -107,6 +107,9 @@ const NUL_IN_STRING: &str = "NUL in string";
 const NONCHARACTER_IN_STRING: &str = "noncharacter in string";
 /// What an object that has a key twice is told.
 const DUPLICATE_KEY: &str = "duplicate key";
+/// What a text with more arrays and objects inside each other than are
+/// read is told, as serde_json tells it.
+pub(crate) const RECURSION_LIMIT: &str = "recursion limit exceeded";
 
 /// The noncharacters that are not at the end of a plane.
 const NONCHARACTER_BLOCK: std::ops::RangeInclusive<u32> = 0xFDD0..=0xFDEF;
@@ -552,12 +555,23 @@ impl<'de> Visitor<'de> for Skip<'_, 'de> {
     }
 }
 
+/// Reads the JSON text `text` the way a reader reads a value it passes
+/// over: one JSON value, with every key and every string held to the rules
+/// of a manifest, and every number in the range of a double, as serde_json
+/// reads it. What is wrong is at a byte of `text`.
+pub(crate) fn read_json(text: &str) -> Result<(), ParseError> {
+    let mut strict = Strict::default();
+    let mut json = serde_json::Deserializer::from_str(text);
+    let read = Skip(&mut strict).deserialize(&mut json).and_then(|()| json.end());
+    read.map_err(|e| strict.error(text, &e))
+}
+
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
 
     use super::*;
-    use crate::testing::{read_json, MAX_NESTING};
+    use crate::testing::MAX_NESTING;
 
     #[test]
     fn whitespace_is_four_bytes() {
