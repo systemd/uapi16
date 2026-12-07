@@ -40,9 +40,9 @@ pub(crate) fn read(path: &Path) -> Result<Vec<u8>, Failure> {
 /// without a terminal, where OpenSSL would read standard input. What is
 /// typed is wiped once it goes away, whether it is returned or not.
 ///
-/// A signal from the terminal that ends or stops fsmanifest, or a SIGTERM,
+/// A signal that ends or stops fsmanifest, such as a Ctrl-C or a SIGTERM,
 /// takes effect once the terminal shows what is typed again, see the
-/// module signals. After a stop it asks again.
+/// module signals for which ones. After a stop it asks again.
 pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
     let mut tty = OpenOptions::new()
         .read(true)

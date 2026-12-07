@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! The signals that end or stop fsmanifest from its terminal, caught while
-//! a passphrase is asked for there, as readpassphrase(3) of OpenBSD
-//! catches them.
+//! The signals that end or stop fsmanifest, caught while a passphrase is
+//! asked for on its terminal, as readpassphrase(3) of OpenBSD catches
+//! them.
 //!
 //! The terminal doesn't show what is typed while the passphrase is asked
 //! for, and has to show it again before such a signal takes effect.
@@ -33,14 +33,26 @@ use rustix::event::{self, PollFd, PollFlags};
 use rustix::io::Errno;
 use rustix::pipe::{self, PipeFlags};
 
-/// The signals that the terminal sends, and SIGTERM: those of
-/// readpassphrase(3) but SIGALRM and SIGPIPE, which nothing sends at the
-/// prompt.
-const SIGNALS: [c_int; 7] = [
+/// The signals that end or stop fsmanifest unless they are caught: those
+/// that the terminal sends, SIGTERM, those of timers and those of limits of
+/// resources. The ones that stop it come last, so that [`Catch::end`]
+/// raises one that ends it first.
+///
+/// The others are left alone: SIGKILL and SIGSTOP, which can't be caught,
+/// SIGPIPE, which Rust's runtime ignores, SIGUSR1 and SIGUSR2, which
+/// OpenSSL's prompt didn't catch either, the signals of faults, such as
+/// SIGSEGV, and SIGIO, SIGPWR, SIGSTKFLT and the real-time signals, which
+/// nothing sends to a prompt.
+const SIGNALS: [c_int; 12] = [
     libc::SIGHUP,
     libc::SIGINT,
     libc::SIGQUIT,
     libc::SIGTERM,
+    libc::SIGALRM,
+    libc::SIGVTALRM,
+    libc::SIGPROF,
+    libc::SIGXCPU,
+    libc::SIGXFSZ,
     libc::SIGTSTP,
     libc::SIGTTIN,
     libc::SIGTTOU,
@@ -292,5 +304,11 @@ mod tests {
             bits.iter().fold(0, |all, bit| all | bit).count_ones() as usize,
             SIGNALS.len()
         );
+    }
+
+    #[test]
+    fn stops_last() {
+        let stops = [libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU];
+        assert_eq!(SIGNALS[SIGNALS.len() - stops.len()..], stops);
     }
 }
