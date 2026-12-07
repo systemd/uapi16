@@ -103,7 +103,7 @@ use crate::decoder::Object as ReadObject;
 use crate::error::{Error, ErrorKind, Field, ManifestProblem};
 use crate::ioctl::DosAttributes;
 use crate::name::NamePair;
-use crate::record_decoder::{Subject, ROOT_RECORD};
+use crate::record_decoder::{Subject, Vacant, ROOT_RECORD};
 use crate::sys::NewFile;
 use crate::wipe::WipedCString;
 use crate::{

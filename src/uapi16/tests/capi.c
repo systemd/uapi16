@@ -8143,6 +8143,27 @@ static void test_roots(void) {
         }
         check_eq(size_of(refused_to), 0);
 
+        /* A root with several of them is refused for the one a reader
+         * refuses such a record for: the field of a partition comes before
+         * the DOS attribute. */
+        {
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *both = make_object("");
+                _cleanup_(closep) int fd = manifest_file(
+                        RS "{\"features\":[\"flag-hidden\",\"gpt-label\"],\"flagHidden\":true,"
+                           "\"gptLabel\":\"label\",\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\"}\n" TRAILER);
+                uapi16_reader *refusing = NULL;
+
+                check_eq(uapi16_file_object_set_dos_attributes(both, FLAGS(DOS_HIDDEN, DOS_HIDDEN)), 0);
+                check_eq(uapi16_file_object_set_gpt_label(both, "label"), 0);
+                r = uapi16_writer_begin(refused_to, both, NULL, NULL, &none, &e);
+                check_refused(r, &e, "fieldNotPermitted", "", "gptLabel");
+                check_eq(uapi16_reader_open(fd, NULL, NULL, &refusing, &e), 0);
+                r = read_first(refusing, &e);
+                check_refused(r, &e, "fieldNotPermitted", "", "gptLabel");
+                refusing = uapi16_reader_free(refusing);
+                check_eq(size_of(refused_to), 0);
+        }
+
         /* What is no root is none for a writer of records to begin with. */
         check_misuse(uapi16_writer_begin(refused_to, other, NULL, NULL, &none, &e), &e, EINVAL);
         check(!none);

@@ -291,33 +291,18 @@ impl uapi16_file_object {
     }
 
     /// The object as the root file object a writer takes. The root has no
-    /// size, no hash, no contents, no token, no device numbers, no DOS
-    /// attributes and no fields of a partition, so an object that states
-    /// one of them is refused, as a reader refuses a root with such a
-    /// field. An object with another name is no root. The error names the
-    /// root as a reader does, as the record with the number `record_number`,
-    /// that of the root for a writer of records, or as one that is in no
-    /// record yet for None.
+    /// size, no hash, no contents, no token, no device numbers, no fields of
+    /// a partition and no DOS attributes, so an object that states one of
+    /// them is refused, for the first of them that a reader refuses a root
+    /// with such fields for. An object with another name is no root. The
+    /// error names the root as a reader does, as the record with the number
+    /// `record_number`, that of the root for a writer of records, or as one
+    /// that is in no record yet for None.
     pub(super) fn to_root(&self, record_number: Option<u64>) -> Result<RootObject, uapi16_error> {
         if !self.is_root() {
             return Err(uapi16_error::misuse());
         }
-        let object = &self.file;
-        let stated = |field, has: bool| has && !object.filled_in().contains(field);
-        let only_files_have = [
-            (Field::Size, stated(Field::Size, object.size().is_some())),
-            (Field::Sha256, stated(Field::Sha256, object.sha256().is_some())),
-            (Field::Contents, !object.contents().is_empty()),
-            (Field::InodeToken, object.inode_token().is_some()),
-            (Field::Major, object.major().is_some()),
-            (Field::Minor, object.minor().is_some()),
-            (Field::FlagArchive, object.flag_archive().is_some()),
-            (Field::FlagHidden, object.flag_hidden().is_some()),
-            (Field::FlagSystem, object.flag_system().is_some()),
-        ];
-        let mut fields = only_files_have.into_iter();
-        let field = fields.find_map(|(field, has)| has.then_some(field));
-        match field.or_else(|| object.gpt().and_then(GptPartition::first_field)) {
+        match self.file.file_only_field(Vacant::NONE) {
             Some(field) => Err(self.not_permitted(field, record_number, "is not permitted on the root file object")),
             None => Ok(self.unchecked_root()),
         }

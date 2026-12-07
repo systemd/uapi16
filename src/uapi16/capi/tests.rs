@@ -1514,6 +1514,24 @@ fn roots() {
         set(&mut root);
         assert_eq!(refused(root.to_root(None).unwrap_err(), field).as_deref(), Some(c""));
     }
+    // A root with several of them is refused for the one a reader refuses
+    // such a record for: the field of a partition comes before the DOS
+    // attribute.
+    let mut both = object(c"");
+    both.set_dos_attributes(flags(0x02, 0x02)).unwrap();
+    let gpt = both.file_mut().unwrap().gpt_or_insert_default();
+    gpt.set_label(Some("label".to_owned()));
+    assert_eq!(
+        refused(both.to_root(None).unwrap_err(), c"gptLabel").as_deref(),
+        Some(c"")
+    );
+    let record = concat!(
+        r#"{"features":["flag-hidden","gpt-label"],"flagHidden":true,"gptLabel":"label","#,
+        r#""mediaType":"application/vnd.uapi.16.manifest"}"#,
+    );
+    let in_memory = crate::testing::sequence(&[record]);
+    let e = Reader::open(&in_memory[..]).next().unwrap().unwrap_err();
+    assert_eq!(e.field(), Some(Field::GptLabel));
     // It says what a reader says of such a record, as the root in no
     // record yet or as the first record.
     let mut sized = object(c"");
