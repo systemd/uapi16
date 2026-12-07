@@ -111,7 +111,8 @@ impl Texts {
 /// value a caller sets.
 ///
 /// The object keeps a copy of every string and of all bytes it is given,
-/// and takes the contents objects it is given.
+/// and takes the contents objects it is given. It lends its own contents
+/// objects, see uapi16_file_object_contents_object().
 #[derive(Debug)]
 pub(super) struct uapi16_file_object {
     /// What the object says of the file. The root is here as well, under
@@ -132,6 +133,13 @@ pub(super) struct uapi16_file_object {
     pub(super) features: Option<Features>,
     order: Option<Order>,
     texts: Texts,
+    /// The contents objects as uapi16_file_object_contents_object() lends
+    /// them, one place for each, made for all of them when a caller first
+    /// asks for one. Each is made in its place when a caller first asks for
+    /// it, as the contents object of its number, and stays where it is. They
+    /// go with every change of the contents objects, see
+    /// [`uapi16_file_object::contents_changed`].
+    lent: OnceBox<Box<[OnceBox<uapi16_contents_object>]>>,
     pub(super) process: Process,
 }
 
@@ -211,6 +219,7 @@ impl uapi16_file_object {
             features: None,
             order: None,
             texts: Texts::default(),
+            lent: OnceBox::new(),
             process: Process::current(),
         }
     }
@@ -372,6 +381,9 @@ impl uapi16_file_object {
         }
         self.process.check()?;
         self.file.set_inode_type(inode_type);
+        // A type with data fills in what follows from the contents objects,
+        // also in them, where it was not filled in before.
+        self.lent.reset();
         Ok(())
     }
 
@@ -628,7 +640,7 @@ impl uapi16_file_object {
     pub(super) fn set_symlink_target(&mut self, target: Option<Bytes<'_>>) -> Result<(), uapi16_error> {
         let target = target.map(Bytes::get).transpose()?.map(<[u8]>::to_vec);
         self.file_mut()?.set_symlink_target(target)?;
-        self.texts.sources.reset();
+        self.contents_changed();
         Ok(())
     }
 
@@ -652,7 +664,7 @@ impl uapi16_file_object {
             contents
         });
         self.file.set_contents(taken.collect());
-        self.texts.sources.reset();
+        self.contents_changed();
         Ok(())
     }
 
@@ -674,12 +686,22 @@ impl uapi16_file_object {
         // The strings of the sources that were handed out stay where they
         // are, and those of the new one go after them. Where the object had
         // no contents objects, the new one takes the place of the source of
-        // its own name.
+        // its own name. The contents objects that were lent go, as they go
+        // where the contents objects are set.
         match (self.texts.sources.get_mut(), self.file.source(added, Accept::NONE)) {
             (Some(texts), Some(source)) if added > 0 => texts.push(SourceTexts::of(&source)),
             _ => self.texts.sources.reset(),
         }
+        self.lent.reset();
         Ok(())
+    }
+
+    /// Forgets what the object made of its contents objects for a caller,
+    /// once they changed: the strings of the sources and the contents
+    /// objects it lent. Each is made anew when a caller asks for it.
+    fn contents_changed(&mut self) {
+        self.texts.sources.reset();
+        self.lent.reset();
     }
 
     /// The strings of the sources, see [`Texts`], made for all of them
@@ -832,13 +854,19 @@ impl uapi16_file_object {
         Ok(self.file()?.contents().len())
     }
 
-    /// What uapi16_file_object_contents_object() does: a copy of contents
-    /// object number `index`.
-    pub(super) fn contents_object(&self, index: usize) -> Result<uapi16_contents_object, uapi16_error> {
+    /// What uapi16_file_object_contents_object() stores: contents object
+    /// number `index` as the object lends it. It is made when a caller first
+    /// asks for it, and stays where it is until the contents objects change.
+    pub(super) fn contents_object(&self, index: usize) -> Result<&uapi16_contents_object, uapi16_error> {
         // What a call is given comes first, then the process.
         let contents = self.file.contents().get(index).ok_or_else(uapi16_error::misuse)?;
         self.process.check()?;
-        Ok(uapi16_contents_object::of(contents.clone()))
+        let count = self.file.contents().len();
+        let lent = self.lent.get_or_init(|| (0..count).map(|_| OnceBox::new()).collect());
+        let place = lent
+            .get(index)
+            .expect("the contents objects that are lent go with every change of them");
+        Ok(place.get_or_init(|| uapi16_contents_object::of(contents.clone())))
     }
 
     /// What uapi16_file_object_set_fs_label() does: NULL takes the label
@@ -1083,9 +1111,10 @@ impl uapi16_file_object {
             self.texts.gpt_label.reset();
         }
         // The target of a symbolic link goes without its feature, and the
-        // strings of its source with it.
+        // strings of its source and the contents object that was lent with
+        // it.
         if self.file.contents().len() != had_contents {
-            self.texts.sources.reset();
+            self.contents_changed();
         }
         Ok(())
     }
@@ -2000,27 +2029,35 @@ pub(super) unsafe extern "C" fn uapi16_file_object_contents(
     unsafe { uapi16_file_object::read(object, ret_count, uapi16_file_object::contents) }
 }
 
-/// Makes a copy of contents object number `index` of `object`, counting from 0
-/// in their order, and stores it in `ret_contents`. A change of the copy does
-/// not change `object`. An `index` that is not below the count of
-/// uapi16_file_object_contents() fails with -EINVAL.
+/// Stores in `ret_contents` contents object number `index` of `object`,
+/// counting from 0 in their order. It belongs to `object`, which lends it,
+/// as it lends its strings: the caller reads it with the getters of a
+/// contents object, and does not change it, free it or hand it to a call
+/// that takes a contents object. It lives until `object` is freed, or until
+/// a call changes the contents objects of `object`:
+/// uapi16_file_object_set_contents() and
+/// uapi16_file_object_add_contents_object(), which may move them,
+/// uapi16_file_object_set_symlink_target(), uapi16_file_object_set_type(),
+/// which can fill in what follows from them, and
+/// uapi16_file_object_retain_features() where it takes the target of a
+/// symbolic link away. A reader that fills `object` again ends it as well.
+/// An `index` that is not below the count of uapi16_file_object_contents()
+/// fails with -EINVAL.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_file_object_contents_object(
     object: *const uapi16_file_object,
     index: usize,
-    ret_contents: *mut *mut uapi16_contents_object,
+    ret_contents: *mut *const uapi16_contents_object,
 ) -> c_int {
     // SAFETY: by the rules of the caller `object` is NULL or an object that
-    // nothing changes during the call.
-    let object = unsafe { object.as_ref() };
-    let made = match object {
-        Some(object) if !ret_contents.is_null() => object.contents_object(index),
-        _ => Err(uapi16_error::misuse()),
-    };
-    // SAFETY: by the rules of the caller `ret_contents` is NULL or valid for
-    // the write of a pointer.
-    unsafe { uapi16_contents_object::returned(made, ret_contents, ErrorPlace::NONE) }
+    // nothing changes during the call, and `ret_contents` is NULL or valid
+    // for the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_contents, |object| {
+            object.contents_object(index).map(ptr::from_ref)
+        })
+    }
 }
 
 /// Sets the label of the file system. NULL takes it away. Only the root has

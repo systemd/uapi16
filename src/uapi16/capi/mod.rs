@@ -15,7 +15,11 @@
 //! - An object is NULL, or a pointer that a function of this module
 //!   returned and that was not freed since. No two calls use an object at
 //!   the same time, except for calls that only read it: those of reports
-//!   and errors, and of a file object that nothing changes.
+//!   and errors, and of a file object that nothing changes and of the
+//!   contents objects it lends. An object that a function lends, the root
+//!   of uapi16_reader_root() and a contents object of
+//!   uapi16_file_object_contents_object(), goes to calls that only read
+//!   it, and only for as long as that function says.
 //! - A string is NULL, or points to bytes that end in a NUL and that do
 //!   not change during the call.
 //! - Bytes are a pointer and a size. Unless the size is 0, the pointer is

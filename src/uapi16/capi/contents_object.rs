@@ -20,8 +20,8 @@ struct ContentsTexts {
 
 /// A contents object: one place the data of a file object can be taken
 /// from, and how the data is stored there. Made by
-/// uapi16_contents_object_new() and by uapi16_file_object_contents_object(),
-/// and freed by uapi16_contents_object_free().
+/// uapi16_contents_object_new(), and freed by uapi16_contents_object_free().
+/// A file object lends its own, see uapi16_file_object_contents_object().
 ///
 /// It names one place at most: a file next to the manifest, a URL, or the
 /// data itself, which the manifest carries as a literal. One that names
@@ -251,7 +251,9 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_new(ret_contents: *mut *m
     unsafe { uapi16_contents_object::returned(made, ret_contents, ErrorPlace::NONE) }
 }
 
-/// Frees a contents object. NULL is fine. Returns NULL.
+/// Frees a contents object. NULL is fine. Returns NULL. A contents object
+/// of uapi16_file_object_contents_object() belongs to its file object and
+/// is not freed with this.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_contents_object_free(
     contents: *mut uapi16_contents_object,

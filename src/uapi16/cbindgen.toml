@@ -95,7 +95,12 @@ after_includes = '''
  *   uapi16_manifest_writer_create_at() is a path, which is taken as the
  *   bytes it is. Strings and bytes that come out belong to the object they
  *   come from. They live until it is freed, or until a call sets their
- *   field again, takes it away or fills the object again.
+ *   field again, takes it away or fills the object again. An object that a
+ *   call lends, the root of uapi16_reader_root() and a contents object of
+ *   uapi16_file_object_contents_object(), belongs to the object it comes
+ *   from in the same way: the caller only reads it, with the getters of its
+ *   type, and does not change it, free it or hand it to a call that takes
+ *   an object.
  *
  * - uapi16_feature_t is 32 bits wide and unsigned: a feature is a number.
  *   In C++ and from C23 on it is an enum whose underlying type is
@@ -232,7 +237,8 @@ after_includes = '''
  *   is given and leaves NULL in their places, so a second call with them
  *   fails with -EINVAL.
  *
- * - A file object that no thread changes can be read from any thread.
+ * - A file object that no thread changes can be read from any thread, and
+ *   so can the contents objects it lends.
  *
  * - A reader that failed to read an object, a writer that failed to write
  *   a record or whose callback failed, a manifest writer whose walk failed,

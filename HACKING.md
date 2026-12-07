@@ -56,8 +56,11 @@ capi::tests::dos_rules_through_pointers,
 capi::tests::partitions_through_pointers, capi::tests::error_messages,
 capi::tests::readers_of_memory, capi::tests::signed_part_callbacks,
 capi::tests::writer_callbacks, capi::tests::writers_through_pointers,
-capi::tests::fed_readers, capi::tests::errors_of_fed_readers and
-capi::tests::validity_through_pointers.
+capi::tests::fed_readers, capi::tests::errors_of_fed_readers,
+capi::tests::validity_through_pointers,
+capi::tests::lent_contents_objects,
+capi::tests::threads_read_lent_contents_objects and
+capi::tests::lists_after_adds.
 A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
 ## One behavior
@@ -137,7 +140,10 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   of DOS, as the specification has it, and it can't fail and returns a
   bool as well, false for NULL.
 - Strings and bytes that come out belong to the object. They live until
-  their field is set again or the object is freed.
+  their field is set again or the object is freed. So does a contents
+  object that uapi16_file_object_contents_object() lends, which lives
+  until the contents objects change, the type is set or a reader fills
+  the object again, as Rust's FileObject::contents() borrows them.
 - Bytes come as a pointer and a size. Bytes that are there and empty are
   a pointer that is not NULL, with the size 0. A list comes the same way,
   as a pointer to its first element and how many there are, such as the

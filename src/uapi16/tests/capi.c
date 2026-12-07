@@ -1000,7 +1000,7 @@ static uapi16_file_object *make_link(const char *name, const char *target) {
 /* Checks that the first contents object of `o` says that the data is in
  * the file `file`, from `offset` on. NULL is no contents object at all. */
 static void check_contents_file(const uapi16_file_object *o, const char *file, uint64_t offset) {
-        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *c = NULL;
+        const uapi16_contents_object *c = NULL;
         size_t count = 77;
         uint64_t got = 77;
 
@@ -3964,6 +3964,7 @@ static void check_child(const struct forked *p) {
         uapi16_file_object *theirs = p->hello;
         uapi16_signature_object *their_signature = p->signature;
         uapi16_contents_object *their_contents = p->contents, *list[3] = { NULL };
+        const uapi16_contents_object *lent = NULL;
         const char *name = NULL, *text = NULL;
         const uapi16_file_object *root = NULL;
         uapi16_read_only_t read_only = 77;
@@ -4025,7 +4026,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_add_contents_object(p->file, NULL), -EINVAL);
         check_eq(uapi16_file_object_add_contents_object(p->file, &no_contents), -EINVAL);
         check_eq(uapi16_file_object_contents(p->file, NULL), -EINVAL);
-        check_eq(uapi16_file_object_contents_object(p->file, 1, &no_contents), -EINVAL);
+        check_eq(uapi16_file_object_contents_object(p->file, 1, &lent), -EINVAL);
         check_eq(uapi16_file_object_contents_object(p->file, 0, NULL), -EINVAL);
         check_eq(uapi16_contents_object_set_file(p->contents, "a//b", NULL), -EINVAL);
         check_eq(uapi16_contents_object_set_url(p->contents, "https://\xff"), -EINVAL);
@@ -4034,7 +4035,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_contents_object_original_size(p->contents, NULL), -EINVAL);
         check_eq(uapi16_contents_object_add_http_header(p->contents, "Accept", NULL), -EINVAL);
         check_eq(http_header_of(p->contents, 1, &name, &text), -EINVAL);
-        check(!no_contents && !name && !text);
+        check(!no_contents && !lent && !name && !text);
         check_eq(uapi16_sha256_context_update(p->sha, NULL, 1), -EINVAL);
         check_eq(uapi16_sha256_context_finish(p->sha, NULL), -EINVAL);
         check_eq(uapi16_sha256_context_update_zeros(NULL, 1), -EINVAL);
@@ -4156,8 +4157,8 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_set_inode_token(p->file, 9), -ECHILD);
         check_eq(uapi16_file_object_inode_token(p->file, &token), -ECHILD);
         check_eq(uapi16_file_object_contents(p->file, &count), -ECHILD);
-        check_eq(uapi16_file_object_contents_object(p->file, 0, &no_contents), -ECHILD);
-        check(!no_contents);
+        check_eq(uapi16_file_object_contents_object(p->file, 0, &lent), -ECHILD);
+        check(!lent);
         check_eq(uapi16_file_object_set_user_xattrs(p->file, no_xattrs, 0), -ECHILD);
         check_eq(uapi16_file_object_set_user_xattrs(p->file, NULL, 0), -ECHILD);
         /* A list that is not valid fails for that first. */
@@ -4396,8 +4397,8 @@ static void check_child(const struct forked *p) {
         count = 77;
         check_eq(uapi16_file_object_contents(own, &count), 0);
         check_eq(count, 1);
-        check_eq(uapi16_file_object_contents_object(own, 0, &no_contents), 0);
-        check_str(url_of(no_contents), "https://example.com/child");
+        check_eq(uapi16_file_object_contents_object(own, 0, &lent), 0);
+        check_str(url_of(lent), "https://example.com/child");
         /* So does a list: one with a contents object of the parent in it,
          * here the second of three, fails, and changes nothing, and the
          * caller keeps all of them. A file object of the parent takes no
@@ -6445,6 +6446,7 @@ static void test_file_objects(void) {
         char text[] = "copied", bytes[] = { 'b', 0, 'c' };
         const char *name, *user, *group, *label, *xattr_name = NULL;
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents = NULL, *first = NULL, *second = NULL;
+        const uapi16_contents_object *lent = NULL, *again = NULL;
         features_t features = features_none();
         uint64_t number = 77, offset = 77;
         uapi16_inode_token_t token = 77;
@@ -6992,8 +6994,8 @@ static void test_file_objects(void) {
         check(!literal_of(o, NULL));
         check_eq(uapi16_file_object_contents(o, &count), 0);
         check_eq(count, 0);
-        check_eq(uapi16_file_object_contents_object(o, 0, &contents), -EINVAL);
-        check(!contents);
+        check_eq(uapi16_file_object_contents_object(o, 0, &lent), -EINVAL);
+        check(!lent);
         check_eq(set_contents_file(o, "blobs/1", &e), 0);
         check_eq(source_kind_of(o), UAPI16_SOURCE_KIND_FILE);
         check(!literal_of(o, &size));
@@ -7012,34 +7014,34 @@ static void test_file_objects(void) {
         check_eq(uapi16_file_object_contents(o, &count), 0);
         check_eq(count, 2);
         check_contents_file(o, "blobs/2", 0);
-        /* It hands out copies of them, which are the caller's: a change of
-         * one changes no other. */
-        check_eq(uapi16_file_object_contents_object(o, 1, &contents), 0);
-        check_str(file_of(contents), "blobs/3");
-        check_eq(uapi16_contents_object_offset(contents, &offset), 0);
+        /* It lends them, as they are the object's: each from one place,
+         * which a call that changes another field leaves where it is. */
+        check_eq(uapi16_file_object_contents_object(o, 1, &lent), 0);
+        check_str(file_of(lent), "blobs/3");
+        check_eq(uapi16_contents_object_offset(lent, &offset), 0);
         check_eq(offset, 5);
-        check_eq(uapi16_contents_object_set_offset(contents, 6), 0);
-        contents = uapi16_contents_object_free(contents);
-        check_eq(uapi16_file_object_contents_object(o, 1, &contents), 0);
+        check_eq(uapi16_file_object_set_mode(o, 0), 0);
+        check_eq(uapi16_file_object_contents_object(o, 1, &again), 0);
+        check(again == lent);
         offset = 77;
-        check_eq(uapi16_contents_object_offset(contents, &offset), 0);
+        check_eq(uapi16_contents_object_offset(lent, &offset), 0);
         check_eq(offset, 5);
-        contents = uapi16_contents_object_free(contents);
         /* A call that is not valid changes nothing and stores nothing, and
          * the caller keeps what it handed over. */
         count = 77;
         first = make_contents("blobs/4");
-        check_eq(uapi16_file_object_contents_object(o, 2, &contents), -EINVAL);
-        check_eq(uapi16_file_object_contents_object(o, SIZE_MAX, &contents), -EINVAL);
+        lent = NULL;
+        check_eq(uapi16_file_object_contents_object(o, 2, &lent), -EINVAL);
+        check_eq(uapi16_file_object_contents_object(o, SIZE_MAX, &lent), -EINVAL);
         check_eq(uapi16_file_object_contents_object(o, 0, NULL), -EINVAL);
-        check_eq(uapi16_file_object_contents_object(NULL, 0, &contents), -EINVAL);
+        check_eq(uapi16_file_object_contents_object(NULL, 0, &lent), -EINVAL);
         check_eq(uapi16_file_object_contents(NULL, &count), -EINVAL);
         check_eq(uapi16_file_object_contents(o, NULL), -EINVAL);
         check_eq(uapi16_file_object_set_contents(NULL, &first, 1), -EINVAL);
         check_eq(uapi16_file_object_add_contents_object(NULL, &first), -EINVAL);
         check_eq(uapi16_file_object_add_contents_object(o, NULL), -EINVAL);
         check_eq(uapi16_file_object_add_contents_object(o, &second), -EINVAL);
-        check(!contents && first && !second);
+        check(!lent && first && !second);
         check_str(file_of(first), "blobs/4");
         check_eq(count, 77);
         check_eq(uapi16_file_object_contents(o, &count), 0);
@@ -7089,11 +7091,10 @@ static void test_file_objects(void) {
          * file. */
         check_eq(uapi16_file_object_contents(o, &count), 0);
         check_eq(count, 1);
-        check_eq(uapi16_file_object_contents_object(o, 0, &contents), 0);
-        check(!file_of(contents));
-        value = contents_literal_of(contents, &size);
+        check_eq(uapi16_file_object_contents_object(o, 0, &lent), 0);
+        check(!file_of(lent));
+        value = contents_literal_of(lent, &size);
         check_same(value, size, target, 3);
-        contents = uapi16_contents_object_free(contents);
         value = symlink_target_of(o, &size);
         check_same(value, size, target, 3);
         check_eq(uapi16_file_object_set_symlink_target(o, target, sizeof(target)), 0);
@@ -7445,7 +7446,7 @@ static void check_contents_files(const uapi16_file_object *o, const char *const 
         size_t count = 77, n;
 
         for (n = 0; files[n]; n++) {
-                _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *c = NULL;
+                const uapi16_contents_object *c = NULL;
 
                 check_eq(uapi16_file_object_contents_object(o, n, &c), 0);
                 check_str(file_of(c), files[n]);
@@ -7461,8 +7462,7 @@ static void check_contents_files(const uapi16_file_object *o, const char *const 
  * is, and so does a pointer with the count 0, which is not read. A list
  * with NULL in a place or with a contents object twice, a count that
  * nothing in memory has and no file object fail, and change nothing: the
- * caller keeps every contents object. The copies that a file object hands
- * out go back to it as any other contents object does.
+ * caller keeps every contents object.
  */
 static void test_contents_lists(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = make_object("o");
@@ -7470,7 +7470,7 @@ static void test_contents_lists(void) {
                                            make_contents("blobs/3") };
         uapi16_contents_object *no_second[] = { list[0], NULL, list[2] };
         uapi16_contents_object *twice[] = { list[0], list[0], list[2] };
-        uapi16_contents_object *copies[2] = { NULL, NULL }, *got = NULL;
+        const uapi16_contents_object *got = NULL;
         uint64_t offset = 77;
         size_t count = 77;
 
@@ -7499,17 +7499,8 @@ static void test_contents_lists(void) {
         check_eq(uapi16_file_object_contents_object(o, 1, &got), 0);
         check_eq(uapi16_contents_object_offset(got, &offset), 0);
         check_eq(offset, 5);
-        got = uapi16_contents_object_free(got);
         check_eq(uapi16_file_object_set_contents(o, list, ELEMENTSOF(list)), -EINVAL);
         check_contents_files(o, (const char *[]) { "blobs/1", "blobs/2", "blobs/3", NULL });
-
-        /* The copies the object hands out go back to it, here the last one
-         * first. */
-        check_eq(uapi16_file_object_contents_object(o, 2, &copies[0]), 0);
-        check_eq(uapi16_file_object_contents_object(o, 0, &copies[1]), 0);
-        check_eq(uapi16_file_object_set_contents(o, copies, ELEMENTSOF(copies)), 0);
-        check(!copies[0] && !copies[1]);
-        check_contents_files(o, (const char *[]) { "blobs/3", "blobs/1", NULL });
 
         /* NULL takes them all away, whatever the count is, and so does a
          * pointer with the count 0. */
@@ -7575,6 +7566,7 @@ static void test_largest_numbers(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = make_object(""), *a = NULL, *b = NULL,
                                                                 *c = NULL;
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents = NULL;
+        const uapi16_contents_object *lent = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
         _cleanup_(freep) char *written = NULL;
         features_t features = { 0 };
@@ -7638,11 +7630,14 @@ static void test_largest_numbers(void) {
         check_eq(uapi16_file_object_set_minor(b, number), 0);
         check_eq(uapi16_writer_write_file(w, b, &e), 0);
         c = next_object(reader, "c");
-        check_eq(uapi16_file_object_contents_object(c, 0, &contents), 0);
-        check_eq(uapi16_contents_object_encoded_size(contents, &number), 0);
+        check_eq(uapi16_file_object_contents_object(c, 0, &lent), 0);
+        check_eq(uapi16_contents_object_new(&contents), 0);
+        check_eq(uapi16_contents_object_set_file(contents, file_of(lent), &e), 0);
+        check_eq(uapi16_contents_object_set_encoding(contents, encoding_of(lent)), 0);
+        check_eq(uapi16_contents_object_encoded_size(lent, &number), 0);
         check_eq(number, UINT64_MAX - 1);
         check_eq(uapi16_contents_object_set_encoded_size(contents, number), 0);
-        check_eq(uapi16_contents_object_original_size(contents, &number), 0);
+        check_eq(uapi16_contents_object_original_size(lent, &number), 0);
         check_eq(number, UINT64_MAX - 1);
         check_eq(uapi16_contents_object_set_original_size(contents, number), 0);
         check_eq(uapi16_file_object_set_contents(c, &contents, 1), 0);
@@ -11262,8 +11257,7 @@ static void check_same_object(const uapi16_file_object *a, const uapi16_file_obj
         check_eq(uapi16_file_object_contents(b, &count_b), r);
         check_eq(count_a, count_b);
         for (size_t i = 0; r == 0 && i < count_a; i++) {
-                _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents_a = NULL;
-                _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *contents_b = NULL;
+                const uapi16_contents_object *contents_a = NULL, *contents_b = NULL;
 
                 check_eq(uapi16_file_object_contents_object(a, i, &contents_a), 0);
                 check_eq(uapi16_file_object_contents_object(b, i, &contents_b), 0);
@@ -11306,7 +11300,7 @@ static void check_bare_object(const uapi16_file_object *o, const char *name) {
         uapi16_inode_token_t token = 77;
         size_t count = 77, size = 77, contents_count = 77;
         const char *xattr = NULL;
-        uapi16_contents_object *contents = NULL;
+        const uapi16_contents_object *contents = NULL;
         const void *value = NULL;
 
         check_str(name_of(o), name);
@@ -12267,8 +12261,9 @@ static void test_contents_objects(void) {
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *c = NULL, *none = NULL;
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *in_file = NULL, *at_url = NULL;
-        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *literal = NULL, *got = NULL;
+        _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *literal = NULL;
         _cleanup_(uapi16_contents_object_freep) uapi16_contents_object *whole = NULL;
+        const uapi16_contents_object *got = NULL, *given = NULL;
         uapi16_contents_object *too_many[UAPI16_CONTENTS_MAX + 1];
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *part = make_object("part");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *hashed = make_object("hashed");
@@ -12513,8 +12508,8 @@ static void test_contents_objects(void) {
         check_eq(uapi16_file_object_contents(read, &count), 0);
         check_eq(count, 2);
         check_eq(uapi16_file_object_contents_object(read, 1, &got), 0);
-        check_eq(uapi16_file_object_contents_object(part, 1, &at_url), 0);
-        check_same_contents(at_url, got);
+        check_eq(uapi16_file_object_contents_object(part, 1, &given), 0);
+        check_same_contents(given, got);
         check_eq(http_header_of(got, 0, &name, NULL), 0);
         check_str(name, "Accept");
         name = NULL;
@@ -12533,6 +12528,7 @@ static void test_contents_objects(void) {
         check_eq(uapi16_contents_object_add_http_header(none, "Accept", "*/*"), 0);
         check_eq(uapi16_file_object_set_contents(part, &none, 1), 0);
         check_refused(uapi16_writer_write_file(w, part, &e), &e, "contents", "part", "httpHeaders");
+        check_eq(uapi16_contents_object_new(&at_url), 0);
         check_eq(uapi16_contents_object_set_url(at_url, "example.com/blob"), 0);
         check_eq(uapi16_file_object_set_contents(part, &at_url, 1), 0);
         check_refused(uapi16_writer_write_file(w, part, &e), &e, "contents", "part", "url");
@@ -12810,8 +12806,8 @@ static void check_unmarked(void) {
  * The value of a header field can carry a credential, so the library
  * overwrites the copies an object keeps with zeroes before their memory is
  * freed: when a field of the name or a list takes its place, when the
- * fields are taken away and when the object is freed, the copy a getter
- * hands out among them, and when a reader fills a file object again. A call
+ * fields are taken away and when the object is freed, and when a reader
+ * fills a file object again, which frees the contents object it lent. A call
  * that adds a field or sets a list makes no copy it frees, also where it
  * fails. That can be seen where the free() of the library is that of the
  * test, as for the static library.
@@ -12838,7 +12834,8 @@ static void test_wiped_values(void) {
         _cleanup_(closep) int fd = manifest_file(manifest);
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
-        uapi16_contents_object *c = make_contents(NULL), *copy = NULL;
+        uapi16_contents_object *c = make_contents(NULL);
+        const uapi16_contents_object *lent = NULL;
         uapi16_http_header_t field;
         const char *value = NULL;
         char *mine;
@@ -12930,17 +12927,14 @@ static void test_wiped_values(void) {
         check(!uapi16_contents_object_free(c));
         check_wiped();
 
-        /* A reader fills a file object again, and a copy of its contents
-         * object is freed. The file object hands out the value with its
-         * source as well. */
+        /* A reader fills a file object again, and the contents object it
+         * lent goes with what it held. The file object hands out the value
+         * with its source as well. */
         reader = open_reader(fd);
         check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_FILE);
-        check_eq(uapi16_file_object_contents_object(o, 0, &copy), 0);
-        check_eq(http_header_of(copy, 0, NULL, &value), 0);
+        check_eq(uapi16_file_object_contents_object(o, 0, &lent), 0);
+        check_eq(http_header_of(lent, 0, NULL, &value), 0);
         check_str(value, "Bearer " SECRET);
-        look_for(SECRET);
-        check(!uapi16_contents_object_free(copy));
-        check_wiped();
         check_eq(uapi16_file_object_source_http_header(o, 0, 0, &field), 0);
         check_str(field.value, "Bearer " SECRET);
         look_for(SECRET);

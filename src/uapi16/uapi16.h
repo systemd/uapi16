@@ -66,7 +66,12 @@
  *   uapi16_manifest_writer_create_at() is a path, which is taken as the
  *   bytes it is. Strings and bytes that come out belong to the object they
  *   come from. They live until it is freed, or until a call sets their
- *   field again, takes it away or fills the object again.
+ *   field again, takes it away or fills the object again. An object that a
+ *   call lends, the root of uapi16_reader_root() and a contents object of
+ *   uapi16_file_object_contents_object(), belongs to the object it comes
+ *   from in the same way: the caller only reads it, with the getters of its
+ *   type, and does not change it, free it or hand it to a call that takes
+ *   an object.
  *
  * - uapi16_feature_t is 32 bits wide and unsigned: a feature is a number.
  *   In C++ and from C23 on it is an enum whose underlying type is
@@ -203,7 +208,8 @@
  *   is given and leaves NULL in their places, so a second call with them
  *   fails with -EINVAL.
  *
- * - A file object that no thread changes can be read from any thread.
+ * - A file object that no thread changes can be read from any thread, and
+ *   so can the contents objects it lends.
  *
  * - A reader that failed to read an object, a writer that failed to write
  *   a record or whose callback failed, a manifest writer whose walk failed,
@@ -1380,8 +1386,8 @@ typedef uint64_t uapi16_validity_t;
 /**
  * A contents object: one place the data of a file object can be taken
  * from, and how the data is stored there. Made by
- * uapi16_contents_object_new() and by uapi16_file_object_contents_object(),
- * and freed by uapi16_contents_object_free().
+ * uapi16_contents_object_new(), and freed by uapi16_contents_object_free().
+ * A file object lends its own, see uapi16_file_object_contents_object().
  *
  * It names one place at most: a file next to the manifest, a URL, or the
  * data itself, which the manifest carries as a literal. One that names
@@ -1439,7 +1445,8 @@ typedef struct uapi16_error uapi16_error;
  * value a caller sets.
  *
  * The object keeps a copy of every string and of all bytes it is given,
- * and takes the contents objects it is given.
+ * and takes the contents objects it is given. It lends its own contents
+ * objects, see uapi16_file_object_contents_object().
  */
 typedef struct uapi16_file_object uapi16_file_object;
 
@@ -3167,15 +3174,25 @@ int uapi16_file_object_contents(const uapi16_file_object *object,
                                 size_t *ret_count);
 
 /**
- * Makes a copy of contents object number `index` of `object`, counting from 0
- * in their order, and stores it in `ret_contents`. A change of the copy does
- * not change `object`. An `index` that is not below the count of
- * uapi16_file_object_contents() fails with -EINVAL.
+ * Stores in `ret_contents` contents object number `index` of `object`,
+ * counting from 0 in their order. It belongs to `object`, which lends it,
+ * as it lends its strings: the caller reads it with the getters of a
+ * contents object, and does not change it, free it or hand it to a call
+ * that takes a contents object. It lives until `object` is freed, or until
+ * a call changes the contents objects of `object`:
+ * uapi16_file_object_set_contents() and
+ * uapi16_file_object_add_contents_object(), which may move them,
+ * uapi16_file_object_set_symlink_target(), uapi16_file_object_set_type(),
+ * which can fill in what follows from them, and
+ * uapi16_file_object_retain_features() where it takes the target of a
+ * symbolic link away. A reader that fills `object` again ends it as well.
+ * An `index` that is not below the count of uapi16_file_object_contents()
+ * fails with -EINVAL.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_contents_object(const uapi16_file_object *object,
                                        size_t index,
-                                       uapi16_contents_object **ret_contents);
+                                       const uapi16_contents_object **ret_contents);
 
 /**
  * Sets the label of the file system. NULL takes it away. Only the root has
@@ -3539,7 +3556,9 @@ int uapi16_file_object_check_validity(const uapi16_file_object *object,
 UAPI16_NODISCARD int uapi16_contents_object_new(uapi16_contents_object **ret_contents);
 
 /**
- * Frees a contents object. NULL is fine. Returns NULL.
+ * Frees a contents object. NULL is fine. Returns NULL. A contents object
+ * of uapi16_file_object_contents_object() belongs to its file object and
+ * is not freed with this.
  */
 uapi16_contents_object *uapi16_contents_object_free(uapi16_contents_object *contents);
 

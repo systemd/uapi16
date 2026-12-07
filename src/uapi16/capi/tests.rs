@@ -1298,8 +1298,7 @@ fn file_objects() {
 
     // Where the data can be taken from. A regular file without contents
     // objects has it in the file of its own name. The object takes the
-    // contents objects it is given, in their order, and hands out
-    // copies of them.
+    // contents objects it is given, in their order, and lends them.
     let kinds = Accept::FILE | Accept::URL | Accept::LITERAL;
     let implied = |o: &uapi16_file_object| {
         let sources: Vec<_> = o.file.sources(kinds).map(|source| source.is_implied()).collect();
@@ -1325,29 +1324,30 @@ fn file_objects() {
     assert_eq!(named(&o, 0), (c"blobs/1".to_owned(), 2));
     assert_eq!(named(&o, 1), (c"blobs/2".to_owned(), 0));
     assert_eq!(o.contents_object(2).unwrap_err().errno, libc::EINVAL);
+    // Each stays where it is when another field changes.
+    let lent = ptr::from_ref(o.contents_object(0).unwrap());
+    o.set_mode(0o600).unwrap();
+    assert!(ptr::eq(o.contents_object(0).unwrap(), lent));
     // The strings of a contents object stay until it names another
     // place.
-    let mut copy = o.contents_object(0).unwrap();
-    assert_eq!(copy.file().unwrap(), copy.file().unwrap());
-    absent(copy.url().unwrap_err());
-    copy.set_url(text(c"https://example.com/1")).unwrap();
-    absent(copy.file().unwrap_err());
+    let mut own = in_file(c"blobs/1");
+    assert_eq!(own.file().unwrap(), own.file().unwrap());
+    absent(own.url().unwrap_err());
+    own.set_url(text(c"https://example.com/1")).unwrap();
+    absent(own.file().unwrap_err());
     // SAFETY: the URL is a string of the contents object, which is not
     // changed while this reads it.
-    assert_eq!(unsafe { CStr::from_ptr(copy.url().unwrap()) }, c"https://example.com/1");
-    assert_eq!(named(&o, 0), (c"blobs/1".to_owned(), 2));
-    // A list takes the place of the contents objects, in its order, and
-    // a copy the object handed out goes back to it as any other does. No
+    assert_eq!(unsafe { CStr::from_ptr(own.url().unwrap()) }, c"https://example.com/1");
+    // A list takes the place of the contents objects, in its order. No
     // list takes them all away.
-    let second = o.contents_object(1).unwrap();
-    hand_over_all(&mut o, vec![in_file(c"blobs/3"), second]).unwrap();
+    hand_over_all(&mut o, vec![in_file(c"blobs/3"), in_file(c"blobs/2")]).unwrap();
     assert_eq!(o.contents().unwrap(), 2);
     assert_eq!(named(&o, 0), (c"blobs/3".to_owned(), 0));
     assert_eq!(named(&o, 1), (c"blobs/2".to_owned(), 0));
     hand_over_all(&mut o, Vec::new()).unwrap();
     assert_eq!(o.contents().unwrap(), 0);
     assert!(implied(&o));
-    let empty = copy.set_file(text(c"")).unwrap_err();
+    let empty = own.set_file(text(c"")).unwrap_err();
     assert_eq!(
         empty.name_problem,
         Some(uapi16_name_problem_t::UAPI16_NAME_PROBLEM_EMPTY)
@@ -1373,12 +1373,12 @@ fn file_objects() {
         // object, which is not changed while this reads them.
         unsafe { (CStr::from_ptr(name).to_owned(), CStr::from_ptr(value).to_owned()) }
     };
-    copy.add_http_header(text(c"Gone"), text(c"1")).unwrap();
+    own.add_http_header(text(c"Gone"), text(c"1")).unwrap();
     let list = [http_header(c"X-B", c"2"), http_header(c"X-A", c"")];
-    copy.set_http_headers(headers(&list)).unwrap();
-    assert_eq!(copy.http_headers().unwrap(), 2);
-    assert_eq!(field(&copy, 0), (c"X-B".to_owned(), c"2".to_owned()));
-    assert_eq!(field(&copy, 1), (c"X-A".to_owned(), c"".to_owned()));
+    own.set_http_headers(headers(&list)).unwrap();
+    assert_eq!(own.http_headers().unwrap(), 2);
+    assert_eq!(field(&own, 0), (c"X-B".to_owned(), c"2".to_owned()));
+    assert_eq!(field(&own, 1), (c"X-A".to_owned(), c"".to_owned()));
     let (a, b, d) = (
         http_header(c"A", c"1"),
         http_header(c"B", c"2"),
@@ -1400,27 +1400,27 @@ fn file_objects() {
         [a, b, http_header(c"b", c"3"), d],
     ];
     for list in &wrong {
-        assert_eq!(copy.set_http_headers(headers(list)).unwrap_err().errno, libc::EINVAL);
-        assert_eq!(copy.http_headers().unwrap(), 2);
-        assert_eq!(field(&copy, 0), (c"X-B".to_owned(), c"2".to_owned()));
+        assert_eq!(own.set_http_headers(headers(list)).unwrap_err().errno, libc::EINVAL);
+        assert_eq!(own.http_headers().unwrap(), 2);
+        assert_eq!(field(&own, 0), (c"X-B".to_owned(), c"2".to_owned()));
     }
     if let Some(elsewhere) = Process::elsewhere() {
-        let made = mem::replace(&mut copy.process, elsewhere);
+        let made = mem::replace(&mut own.process, elsewhere);
         assert_eq!(
-            copy.set_http_headers(headers(&wrong[4])).unwrap_err().errno,
+            own.set_http_headers(headers(&wrong[4])).unwrap_err().errno,
             libc::EINVAL
         );
-        assert_eq!(copy.set_http_headers(headers(&list)).unwrap_err().errno, libc::ECHILD);
-        copy.process = made;
+        assert_eq!(own.set_http_headers(headers(&list)).unwrap_err().errno, libc::ECHILD);
+        own.process = made;
     }
     // SAFETY: NULL is no header fields.
     let none = unsafe { HttpHeaders::new(ptr::null(), 2) };
-    copy.set_http_headers(none).unwrap();
-    assert_eq!(copy.http_headers().unwrap(), 0);
-    assert_eq!(copy.http_header(0).unwrap_err().errno, libc::EINVAL);
-    copy.set_http_headers(headers(&list)).unwrap();
-    copy.set_http_headers(headers(&[])).unwrap();
-    assert_eq!(copy.http_headers().unwrap(), 0);
+    own.set_http_headers(none).unwrap();
+    assert_eq!(own.http_headers().unwrap(), 0);
+    assert_eq!(own.http_header(0).unwrap_err().errno, libc::EINVAL);
+    own.set_http_headers(headers(&list)).unwrap();
+    own.set_http_headers(headers(&[])).unwrap();
+    assert_eq!(own.http_headers().unwrap(), 0);
 
     // What the object states, as the features of its fields.
     let mut plain = object(c"plain");
@@ -4513,6 +4513,181 @@ fn features_through_pointers() {
     }
 }
 
+/// Two threads read one file object that nothing changes, and the contents
+/// object it lends, at once, as the rules of the caller allow: both get the
+/// same one, and the same strings of it, whichever asks first. Miri runs
+/// this as well, which holds the first asks that race to that.
+#[test]
+fn threads_read_lent_contents_objects() {
+    let mut contents: *mut uapi16_contents_object = ptr::null_mut();
+    let mut file: *mut uapi16_file_object = ptr::null_mut();
+    // SAFETY: the places are locals, the strings are strings, and the
+    // objects are those the calls made.
+    unsafe {
+        assert_eq!(uapi16_contents_object_new(&mut contents), 0);
+        assert_eq!(
+            uapi16_contents_object_set_url(contents, c"https://example.com/f".as_ptr()),
+            0
+        );
+        let added = uapi16_contents_object_add_http_header(contents, c"Accept".as_ptr(), c"*/*".as_ptr());
+        assert_eq!(added, 0);
+        assert_eq!(uapi16_file_object_new(c"f".as_ptr(), &mut file, ptr::null_mut()), 0);
+        assert_eq!(uapi16_file_object_add_contents_object(file, &mut contents), 0);
+    }
+    // SAFETY: the file object stays until it is freed below, and nothing
+    // changes it before that.
+    let object = unsafe { &*file };
+    let read = || {
+        let mut lent: *const uapi16_contents_object = ptr::null();
+        let mut url: *const c_char = ptr::null();
+        let mut header = uapi16_http_header_t {
+            name: ptr::null(),
+            value: ptr::null(),
+        };
+        // SAFETY: nothing changes the file object while the threads read
+        // it, and the places are locals. The contents object is one the
+        // file object lends, which lives as long as nothing changes the
+        // file object, and so do its strings.
+        unsafe {
+            assert_eq!(uapi16_file_object_contents_object(object, 0, &mut lent), 0);
+            assert_eq!(uapi16_contents_object_url(lent, &mut url), 0);
+            assert_eq!(uapi16_contents_object_http_header(lent, 0, &mut header), 0);
+            assert_eq!(CStr::from_ptr(url), c"https://example.com/f");
+            assert_eq!(CStr::from_ptr(header.value), c"*/*");
+        }
+        [lent.addr(), url.addr(), header.name.addr(), header.value.addr()]
+    };
+    let read: Vec<_> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..2).map(|_| scope.spawn(read)).collect();
+        threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+    });
+    assert_eq!(read[0], read[1]);
+    // SAFETY: the file object is one the call made, and the threads are
+    // done with it.
+    assert!(unsafe { uapi16_file_object_free(file) }.is_null());
+}
+
+/// A file object lends its contents objects, each from one place, which
+/// stays as long as the contents objects do: a call that changes another
+/// field, and one that fails, leave it where it is. A call that changes
+/// them, and a reader that fills the object again, free what was lent, as
+/// the file object frees it with itself. The strings a lent contents
+/// object hands out are its own. This test needs no file system, so it
+/// runs under Miri as well, which holds every read of a lent object to
+/// that, and finds one that is freed twice or never.
+#[test]
+fn lent_contents_objects() {
+    use uapi16_read_t::*;
+    let manifest = crate::testing::manifest(&[
+        r#"{"name":"a","contents":[{"literal":"aGk="}]}"#,
+        r#"{"name":"b","contents":[{"literal":"aG8="}]}"#,
+    ]);
+    // SAFETY: the pointers are locals, the strings are literals, every
+    // object is made once and freed once by whoever has it then, and a
+    // contents object that a file object lends is read only until a call
+    // changes the contents objects of the file object or frees it. The
+    // bytes of the manifest are there until the reader is freed.
+    unsafe {
+        let mut o: *mut uapi16_file_object = ptr::null_mut();
+        let mut c: *mut uapi16_contents_object = ptr::null_mut();
+        assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut o, ptr::null_mut()), 0);
+        assert_eq!(uapi16_contents_object_new(&mut c), 0);
+        assert_eq!(uapi16_contents_object_set_literal(c, c"hello".as_ptr().cast(), 5), 0);
+        assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
+        assert_eq!(uapi16_contents_object_new(&mut c), 0);
+        let url = c"https://example.com/a";
+        assert_eq!(uapi16_contents_object_set_url(c, url.as_ptr()), 0);
+        assert_eq!(
+            uapi16_contents_object_add_http_header(c, c"Accept".as_ptr(), c"*/*".as_ptr()),
+            0
+        );
+        assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
+        let lend = |o: *const uapi16_file_object, index| {
+            let mut lent: *const uapi16_contents_object = ptr::null();
+            match uapi16_file_object_contents_object(o, index, &mut lent) {
+                0 => Ok(lent),
+                r => Err(-r),
+            }
+        };
+        let literal = |lent| got_bytes(uapi16_contents_object_literal, lent).unwrap();
+        let first = lend(o, 0).unwrap();
+        let second = lend(o, 1).unwrap();
+        assert_eq!(literal(first), b"hello");
+        let lent_url = got(uapi16_contents_object_url, second).unwrap();
+        assert_eq!(CStr::from_ptr(lent_url), url);
+        let mut header = uapi16_http_header_t {
+            name: ptr::null(),
+            value: ptr::null(),
+        };
+        assert_eq!(uapi16_contents_object_http_header(second, 0, &mut header), 0);
+        assert_eq!(CStr::from_ptr(header.name), c"Accept");
+        // Asked again, each comes from where it was. A call that changes
+        // another field, and calls that fail, leave both there, and so the
+        // strings they handed out.
+        assert_eq!(lend(o, 0), Ok(first));
+        assert_eq!(uapi16_file_object_set_mode(o, 0o644), 0);
+        assert_eq!(uapi16_file_object_set_name(o, c"b".as_ptr(), ptr::null_mut()), 0);
+        let mut none: *mut uapi16_contents_object = ptr::null_mut();
+        assert_eq!(uapi16_file_object_add_contents_object(o, &mut none), -libc::EINVAL);
+        let mut twice = [ptr::null_mut(); 2];
+        assert_eq!(uapi16_contents_object_new(&mut twice[0]), 0);
+        twice[1] = twice[0];
+        assert_eq!(uapi16_file_object_set_contents(o, twice.as_mut_ptr(), 2), -libc::EINVAL);
+        assert!(uapi16_contents_object_free(twice[0]).is_null());
+        assert_eq!(lend(o, 2), Err(libc::EINVAL));
+        assert_eq!((lend(o, 0), lend(o, 1)), (Ok(first), Ok(second)));
+        assert_eq!(literal(first), b"hello");
+        assert_eq!(CStr::from_ptr(lent_url), url);
+        assert_eq!(CStr::from_ptr(header.name), c"Accept");
+        // A call that sets the type frees them, as a type with data can
+        // fill in what follows from them, and the next ask lends them
+        // anew.
+        assert_eq!(uapi16_file_object_set_type(o, libc::S_IFREG), 0);
+        assert_eq!(literal(lend(o, 0).unwrap()), b"hello");
+        // So do an add and a list.
+        assert_eq!(uapi16_contents_object_new(&mut c), 0);
+        assert_eq!(uapi16_contents_object_set_literal(c, c"world".as_ptr().cast(), 5), 0);
+        assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
+        assert_eq!(literal(lend(o, 2).unwrap()), b"world");
+        let mut list = [ptr::null_mut()];
+        assert_eq!(uapi16_contents_object_new(&mut list[0]), 0);
+        assert_eq!(uapi16_contents_object_set_literal(list[0], c"x".as_ptr().cast(), 1), 0);
+        assert_eq!(uapi16_file_object_set_contents(o, list.as_mut_ptr(), 1), 0);
+        assert_eq!(literal(lend(o, 0).unwrap()), b"x");
+        assert_eq!(lend(o, 1), Err(libc::EINVAL));
+        // So does the target of a symbolic link, set and taken away by a
+        // call that keeps no feature.
+        assert_eq!(uapi16_file_object_set_type(o, libc::S_IFLNK), 0);
+        assert_eq!(uapi16_file_object_set_symlink_target(o, c"to".as_ptr().cast(), 2), 0);
+        assert_eq!(literal(lend(o, 0).unwrap()), b"to");
+        assert_eq!(uapi16_file_object_retain_features(o, ptr::null(), 0), 0);
+        assert_eq!(lend(o, 0), Err(libc::EINVAL));
+        assert_eq!(uapi16_file_object_set_symlink_target(o, c"to".as_ptr().cast(), 2), 0);
+        lend(o, 0).unwrap();
+        assert!(uapi16_file_object_free(o).is_null());
+
+        // A reader that fills the object again frees what it lent, and the
+        // object lends what it was filled with.
+        let mut reader = ptr::null_mut();
+        let (null, nothing) = (None, ptr::null_mut());
+        let (data, size) = (manifest.as_ptr().cast(), manifest.len());
+        assert_eq!(
+            uapi16_reader_open_memory(data, size, null, nothing, &mut reader, ptr::null_mut()),
+            0
+        );
+        let mut object = ptr::null_mut();
+        let read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
+        assert_eq!(read, UAPI16_READ_ROOT as c_int);
+        for expected in [b"hi", b"ho"] {
+            let read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
+            assert_eq!(read, UAPI16_READ_FILE as c_int);
+            assert_eq!(literal(lend(object, 0).unwrap()), expected);
+        }
+        assert!(uapi16_file_object_free(object).is_null());
+        assert!(uapi16_reader_free(reader).is_null());
+    }
+}
+
 /// Contents objects that a caller hands over, as C hands them over, one
 /// at a time and in a list: the file object takes them and leaves NULL
 /// in their places, where the call succeeds, and leaves all of them
@@ -4546,9 +4721,10 @@ fn handed_over() {
         assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
         assert!(c.is_null());
         assert_eq!(got(uapi16_file_object_contents, o), Ok(1));
-        assert_eq!(uapi16_file_object_contents_object(o, 0, &mut c), 0);
-        assert_eq!(got_bytes(uapi16_contents_object_literal, c), Ok(b"hi".to_vec()));
-        // The copy goes as well.
+        let mut lent: *const uapi16_contents_object = ptr::null();
+        assert_eq!(uapi16_file_object_contents_object(o, 0, &mut lent), 0);
+        assert_eq!(got_bytes(uapi16_contents_object_literal, lent), Ok(b"hi".to_vec()));
+        assert_eq!(uapi16_contents_object_new(&mut c), 0);
         assert_eq!(uapi16_file_object_add_contents_object(o, &mut c), 0);
         assert_eq!(got(uapi16_file_object_contents, o), Ok(2));
 
@@ -4591,18 +4767,9 @@ fn handed_over() {
         // So a call that comes again with the same places takes nothing.
         assert_eq!(uapi16_file_object_set_contents(o, list.as_mut_ptr(), 3), -libc::EINVAL);
         assert_eq!(got(uapi16_file_object_contents, o), Ok(3));
-        // The copies the object hands out go back to it, here the last
-        // one first.
-        let mut copies: [*mut uapi16_contents_object; 2] = [ptr::null_mut(); 2];
-        assert_eq!(uapi16_file_object_contents_object(o, 2, &mut copies[0]), 0);
-        assert_eq!(uapi16_file_object_contents_object(o, 0, &mut copies[1]), 0);
-        assert_eq!(uapi16_file_object_set_contents(o, copies.as_mut_ptr(), 2), 0);
-        assert_eq!(copies, [ptr::null_mut(); 2]);
-        assert_eq!(got(uapi16_file_object_contents, o), Ok(2));
-        for (index, literal) in [b"3", b"1"].into_iter().enumerate() {
-            assert_eq!(uapi16_file_object_contents_object(o, index, &mut c), 0);
-            assert_eq!(got_bytes(uapi16_contents_object_literal, c), Ok(literal.to_vec()));
-            assert!(uapi16_contents_object_free(c).is_null());
+        for (index, literal) in [b"1", b"2", b"3"].into_iter().enumerate() {
+            assert_eq!(uapi16_file_object_contents_object(o, index, &mut lent), 0);
+            assert_eq!(got_bytes(uapi16_contents_object_literal, lent), Ok(literal.to_vec()));
         }
         // NULL takes all of them away, whatever the count is, and so does
         // the count 0, for which the places are not read.
