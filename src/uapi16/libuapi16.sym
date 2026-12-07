@@ -154,7 +154,6 @@ global:
         uapi16_contents_object_http_header;
         uapi16_sha256_context_new;
         uapi16_sha256_context_update;
-        uapi16_sha256_context_update_zeros;
         uapi16_sha256_context_finish;
         uapi16_sha256_context_free;
         uapi16_file_object_set_gpt_label;

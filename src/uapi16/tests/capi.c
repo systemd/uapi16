@@ -4038,7 +4038,6 @@ static void check_child(const struct forked *p) {
         check(!no_contents && !lent && !name && !text);
         check_eq(uapi16_sha256_context_update(p->sha, NULL, 1), -EINVAL);
         check_eq(uapi16_sha256_context_finish(p->sha, NULL), -EINVAL);
-        check_eq(uapi16_sha256_context_update_zeros(NULL, 1), -EINVAL);
         check_eq(uapi16_error_record_number(p->error, NULL), -EINVAL);
 
         /* So does one whose `reterr` points to something, here to the
@@ -4295,8 +4294,6 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_sha256_context_finish(p->sha, &hash), -ECHILD);
         check_eq(uapi16_sha256_context_update(p->finished_sha, "lo", 2), -ECHILD);
         check_eq(uapi16_sha256_context_finish(p->finished_sha, &hash), -ECHILD);
-        check_eq(uapi16_sha256_context_update_zeros(p->sha, 2), -ECHILD);
-        check_eq(uapi16_sha256_context_update_zeros(p->finished_sha, 2), -ECHILD);
         check(number == 77 && token == 77 && hash.bytes[0] == 0);
 
         /* A getter fails for the process as well, before it looks for its
@@ -15320,88 +15317,6 @@ static void test_numbers(void) {
         check_eq(_Alignof(uapi16_sha256_digest_t), _Alignof(uint64_t));
 }
 
-/* The SHA-256 hashes of one zero byte, of a block of them and of 1 MiB of
- * them, and of data with a hole in it: "head", 70000 zero bytes, "tail". */
-#define SHA256_OF_A_ZERO "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d"
-#define SHA256_OF_A_BLOCK_OF_ZEROS "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b"
-#define SHA256_OF_A_MEBIBYTE_OF_ZEROS "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
-#define SHA256_OF_SPARSE "dc88e94cb1c1c9c8d87cddab651038ca0bd748af7e7e8a7b714a26f842a9acd6"
-#define HOLE 70000
-
-/*
- * Zero bytes that a caller did not read, such as a hole of a sparse file,
- * count as data: uapi16_sha256_context_update_zeros() hashes them as
- * uapi16_sha256_context_update() hashes as many bytes that are zero.
- */
-static void test_zeros(void) {
-        /* None, one, and the sizes around the 64 bytes of a block of the
-         * hash and around the 56 its padding starts at. */
-        static const uint64_t sizes[] = { 0, 1, 2, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129,
-                                          4095, 4096, 4097, HOLE, 1024 * 1024 + 3 };
-        static const char zeros[4096];
-        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *s = NULL, *finished = make_sha256();
-        uapi16_sha256_digest_t hash, expected;
-
-        /* Known hashes of zero bytes alone: one, a block, and 1 MiB in
-         * pieces of many sizes. No zero bytes are no data. */
-        s = make_sha256();
-        check_eq(uapi16_sha256_context_update_zeros(s, 0), 0);
-        check_eq(uapi16_sha256_context_finish(s, &hash), 0);
-        check_hash(&hash, SHA256_OF_NOTHING);
-        s = uapi16_sha256_context_free(s);
-        s = make_sha256();
-        check_eq(uapi16_sha256_context_update_zeros(s, 1), 0);
-        check_eq(uapi16_sha256_context_finish(s, &hash), 0);
-        check_hash(&hash, SHA256_OF_A_ZERO);
-        s = uapi16_sha256_context_free(s);
-        s = make_sha256();
-        check_eq(uapi16_sha256_context_update_zeros(s, 64), 0);
-        check_eq(uapi16_sha256_context_finish(s, &hash), 0);
-        check_hash(&hash, SHA256_OF_A_BLOCK_OF_ZEROS);
-        s = uapi16_sha256_context_free(s);
-        s = make_sha256();
-        for (uint64_t done = 0, piece = 1; done < 1024 * 1024; done += piece, piece = piece * 3 + 1) {
-                if (piece > 1024 * 1024 - done)
-                        piece = 1024 * 1024 - done;
-                check_eq(uapi16_sha256_context_update_zeros(s, piece), 0);
-        }
-        check_eq(uapi16_sha256_context_finish(s, &hash), 0);
-        check_hash(&hash, SHA256_OF_A_MEBIBYTE_OF_ZEROS);
-        s = uapi16_sha256_context_free(s);
-
-        /* Zero bytes between other data, for every size: the hash is the
-         * one of the same bytes through uapi16_sha256_context_update(). */
-        for (size_t i = 0; i < ELEMENTSOF(sizes); i++) {
-                _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *skipped = make_sha256();
-                _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *read = make_sha256();
-
-                check_eq(uapi16_sha256_context_update(skipped, "head", 4), 0);
-                check_eq(uapi16_sha256_context_update_zeros(skipped, sizes[i]), 0);
-                check_eq(uapi16_sha256_context_update(skipped, "tail", 4), 0);
-                check_eq(uapi16_sha256_context_finish(skipped, &hash), 0);
-                check_eq(uapi16_sha256_context_update(read, "head", 4), 0);
-                for (uint64_t left = sizes[i]; left > 0;) {
-                        size_t piece = left < sizeof(zeros) ? (size_t) left : sizeof(zeros);
-
-                        check_eq(uapi16_sha256_context_update(read, zeros, piece), 0);
-                        left -= piece;
-                }
-                check_eq(uapi16_sha256_context_update(read, "tail", 4), 0);
-                check_eq(uapi16_sha256_context_finish(read, &expected), 0);
-                check_eq(memcmp(&hash, &expected, sizeof(hash)), 0);
-                if (sizes[i] == HOLE)
-                        check_hash(&hash, SHA256_OF_SPARSE);
-        }
-
-        /* A computation that is finished takes no zero bytes, not even
-         * none, and no computation is none to give them to. */
-        check_eq(uapi16_sha256_context_finish(finished, &hash), 0);
-        check_eq(uapi16_sha256_context_update_zeros(finished, 1), -ESTALE);
-        check_eq(uapi16_sha256_context_update_zeros(finished, 0), -ESTALE);
-        check_eq(uapi16_sha256_context_update_zeros(NULL, 1), -EINVAL);
-        check_eq(uapi16_sha256_context_update_zeros(NULL, 0), -EINVAL);
-}
-
 int main(int argc, char *argv[]) {
         static const struct {
                 const char *name;
@@ -15478,7 +15393,6 @@ int main(int argc, char *argv[]) {
                 { "scratch files of a signed part", test_scratch_files_of_a_signed_part },
                 { "openssl", test_openssl },
                 { "sha256", test_sha256 },
-                { "zeros", test_zeros },
                 { "names and features", test_names_and_features },
                 { "numbers", test_numbers },
         };

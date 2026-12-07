@@ -3798,14 +3798,6 @@ int uapi16_sha256_context_update(uapi16_sha256_context *sha256,
                                  size_t size);
 
 /**
- * Takes `size` zero bytes as more of the data, such as a hole of a sparse
- * file that the caller did not read.
- */
-UAPI16_NODISCARD
-int uapi16_sha256_context_update_zeros(uapi16_sha256_context *sha256,
-                                       uint64_t size);
-
-/**
  * Ends the computation and stores the hash of all the data in `ret_digest`. A
  * later finish stores the same hash, and a later update fails with
  * -ESTALE.

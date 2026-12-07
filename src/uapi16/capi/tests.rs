@@ -1898,28 +1898,6 @@ fn retained_features() {
     }
 }
 
-/// Zero bytes that a caller did not read count as data for a hash.
-#[test]
-fn zeros() {
-    const HOLE: u64 = 70_000;
-    let mut data = b"head".to_vec();
-    data.resize(data.len() + HOLE as usize, 0);
-    data.extend_from_slice(b"tail");
-    let mut sha256 = uapi16_sha256_context::new();
-    sha256.update(bytes(b"head")).unwrap();
-    sha256.update_zeros(HOLE).unwrap();
-    sha256.update_zeros(0).unwrap();
-    sha256.update(bytes(b"tail")).unwrap();
-    let hash = Sha256::from(sha256.finish().unwrap());
-    assert_eq!(hash, Sha256::digest(&data));
-    assert_eq!(sha256.update_zeros(1).unwrap_err().errno, libc::ESTALE);
-    let mut sha256 = uapi16_sha256_context::new();
-    if let Some(elsewhere) = Process::elsewhere() {
-        sha256.process = elsewhere;
-        assert_eq!(sha256.update_zeros(1).unwrap_err().errno, libc::ECHILD);
-    }
-}
-
 /// In another process than the one that made it, an object only fails
 /// where it can, and a writer that is dropped there leaves the file of
 /// its manifest to its parent. A call fails for what it is given first,

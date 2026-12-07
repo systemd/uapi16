@@ -40,12 +40,6 @@ impl uapi16_sha256_context {
         Ok(())
     }
 
-    /// What uapi16_sha256_context_update_zeros() does.
-    pub(super) fn update_zeros(&mut self, size: u64) -> Result<(), uapi16_error> {
-        self.context()?.update_zeros(size);
-        Ok(())
-    }
-
     /// What uapi16_sha256_context_finish() does: the hash of all the data,
     /// also for a finish that comes again.
     pub(super) fn finish(&mut self) -> Result<[u8; Sha256::SIZE], uapi16_error> {
@@ -86,20 +80,6 @@ pub(super) unsafe extern "C" fn uapi16_sha256_context_update(
     let updated = sha256
         .ok_or_else(uapi16_error::misuse)
         .and_then(|sha256| sha256.update(data));
-    ErrorPlace::NONE.returned(updated)
-}
-
-/// Takes `size` zero bytes as more of the data, such as a hole of a sparse
-/// file that the caller did not read.
-#[no_mangle]
-#[must_use]
-unsafe extern "C" fn uapi16_sha256_context_update_zeros(sha256: *mut uapi16_sha256_context, size: u64) -> c_int {
-    // SAFETY: by the rules of the caller `sha256` is NULL or an object that
-    // nothing else uses during the call.
-    let sha256 = unsafe { sha256.as_mut() };
-    let updated = sha256
-        .ok_or_else(uapi16_error::misuse)
-        .and_then(|sha256| sha256.update_zeros(size));
     ErrorPlace::NONE.returned(updated)
 }
 
