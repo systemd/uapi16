@@ -458,12 +458,12 @@ impl Certificate {
             Some("is not for code signing")
         } else if flags & EXFLAG_KUSAGE != 0 && usage & KU_DIGITAL_SIGNATURE == 0 {
             Some("doesn't allow digital signatures")
-        } else if bits.is_none() {
-            Some("has a key that libcrypto can't read")
-        } else if bits.is_some_and(|bits| bits < 112) {
-            Some("has a key of less than 112 bits of security")
         } else {
-            None
+            match bits {
+                None => Some("has a key that libcrypto can't read"),
+                Some(bits) if bits < 112 => Some("has a key of less than 112 bits of security"),
+                Some(_) => None,
+            }
         }
     }
 
