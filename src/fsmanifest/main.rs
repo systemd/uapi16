@@ -2,18 +2,27 @@
 //! fsmanifest, a command-line tool for [UAPI.16 file manifests].
 //!
 //! `fsmanifest generate` writes the manifest of a directory and everything
-//! below it, and `fsmanifest check` checks a manifest. Each command
-//! describes itself with `--help`.
+//! below it, `fsmanifest check` checks a manifest, and `fsmanifest sign`
+//! adds signatures to one. Each command describes itself with `--help`.
+//!
+//! Unsafe code is denied, but in the module libcrypto, which calls
+//! libcrypto of OpenSSL.
 //!
 //! [UAPI.16 file manifests]: https://uapi-group.org/specifications/specs/file_manifest/
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod check;
 mod command;
 mod failure;
 mod generate;
+mod keys;
+mod libcrypto;
+mod pkcs7;
+mod sign;
+mod signers;
 mod stdout;
+mod verify;
 
 use std::process::ExitCode;
 

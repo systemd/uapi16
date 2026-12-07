@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 #
 # The completion of fsmanifest for bash: its commands and their options,
-# a directory and a file for the arguments of a command, and the names of
-# the features after --features. The names come from fsmanifest generate
-# --features=help.
+# a directory and a file for the arguments of a command, the names of the
+# features after --features, and a file after an option that takes one.
+# The names come from fsmanifest generate --features=help.
 
 # Prints the names --features takes, one on each line: the first word of
 # each line of fsmanifest generate --features=help up to the first empty
@@ -40,38 +40,51 @@ _fsmanifest() {
 		if [[ $cur == -* ]]; then
 			COMPREPLY=($(compgen -W '-h --help --version' -- "$cur"))
 		else
-			COMPREPLY=($(compgen -W 'generate check' -- "$cur"))
+			COMPREPLY=($(compgen -W 'generate check sign' -- "$cur"))
 		fi
 		return
 	fi
 
-	local options
+	# The options of the command. Those that take a value end in a =.
+	local options values signing='--private-key= --certificate='
 	case ${words[1]} in
-	generate) options='--features= --cross-mounts --graceful --only-available-features -h --help' ;;
-	check) options='-h --help' ;;
+	generate) options="--features= --cross-mounts --graceful --only-available-features $signing -h --help" ;;
+	check) options='--verify= -h --help' ;;
+	sign) options="$signing -h --help" ;;
 	*) return ;;
 	esac
+	values=" $options "
 
 	# How many arguments come before the word being completed, and whether
-	# a -- came, after which every word is an argument. --features takes
-	# the word behind it, unless its list is behind a =.
-	local args=0 dashes=0 list
+	# a -- came, after which every word is an argument. An option that takes
+	# a value takes the word behind it, unless its value is behind a =.
+	local args=0 dashes=0 option list
 	for ((i = 2; i < ${#words[@]} - 1; i++)); do
 		if ((dashes)); then
 			((args++))
 			continue
 		fi
-		case ${words[1]}:${words[i]} in
-		*:--) dashes=1 ;;
-		generate:--features) ((i++)) ;;
-		*:-?*) ;;
+		case ${words[i]} in
+		--) dashes=1 ;;
+		-?*)
+			if [[ $values == *" ${words[i]}= "* ]]; then
+				option=${words[i]}
+				((i++))
+			fi
+			;;
 		*) ((args++)) ;;
 		esac
 	done
 	if ((i == ${#words[@]})); then
-		# The word being completed is the list behind --features.
-		list=$cur
-	elif ((!dashes)) && [[ ${words[1]} == generate && $cur == --features=* ]]; then
+		# The word being completed is the value of the option in front of
+		# it.
+		:
+	elif ((!dashes)) && [[ $cur == --*=* && $values == *" ${cur%%=*}= "* ]]; then
+		option=${cur%%=*}
+	else
+		option=
+	fi
+	if [[ $option == --features ]]; then
 		list=${cur#--features=}
 	fi
 
@@ -96,6 +109,11 @@ _fsmanifest() {
 			[[ $name == "${list##*,}"* ]] && COMPREPLY+=("$front$name")
 		done
 		compopt -o nospace
+	elif [[ -n $option ]]; then
+		# A file, whose name readline completes as it does for a command
+		# without a completion.
+		compopt -o default
+		COMPREPLY=()
 	elif ((!dashes)) && [[ $cur == -* ]]; then
 		COMPREPLY=($(compgen -W "$options" -- "$cur"))
 		[[ ${COMPREPLY[*]} == *= ]] && compopt -o nospace
@@ -104,7 +122,7 @@ _fsmanifest() {
 		# a command without a completion.
 		case ${words[1]}:$args in
 		generate:0) compopt -o dirnames ;;
-		generate:1 | check:0) compopt -o default ;;
+		generate:1 | check:0 | sign:0 | sign:1) compopt -o default ;;
 		esac
 	fi
 }

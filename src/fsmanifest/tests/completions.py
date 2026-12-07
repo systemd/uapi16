@@ -61,14 +61,16 @@ def tests(names, stub, missing):
     directories = {"tree", "other", "my dir"}
     lists = set(names) | {"default", "none"}
     keywords = {"default", "none", "help"}
+    signing = {"--private-key", "--certificate"}
     return [
-        ("fsmanifest ", {"generate", "check"}),
+        ("fsmanifest ", {"generate", "check", "sign"}),
         ("fsmanifest -", {"-h", "--help", "--version"}),
         (
             "fsmanifest generate --",
-            {"--features", "--cross-mounts", "--graceful", "--only-available-features", "--help"},
+            {"--features", "--cross-mounts", "--graceful", "--only-available-features", "--help"} | signing,
         ),
-        ("fsmanifest check -", {"-h", "--help"}),
+        ("fsmanifest check -", {"-h", "--help", "--verify"}),
+        ("fsmanifest sign -", {"-h", "--help"} | signing),
         ("fsmanifest generate ", directories),
         ("fsmanifest generate my", {"my dir"}),
         ("fsmanifest generate tree ", files),
@@ -76,6 +78,8 @@ def tests(names, stub, missing):
         ("fsmanifest generate tree tree.manifest t", set()),
         ("fsmanifest generate -- -tree ", files),
         ("fsmanifest generate --features mtime ", directories),
+        ("fsmanifest generate --graceful tree ", files),
+        ("fsmanifest generate tree --cross-mounts ", files),
         ("fsmanifest check ", files),
         ("fsmanifest check tree.manifest t", set()),
         ("fsmanifest generate --features=", lists | {"help"}),
@@ -89,6 +93,20 @@ def tests(names, stub, missing):
         (f"{stub} generate --features=", STUB_NAMES | keywords),
         (f"{stub} generate --features ", STUB_NAMES | keywords),
         (f"{missing} generate --features=", keywords),
+        # The options that take a file, and the arguments behind them.
+        ("fsmanifest generate --private-key ", files),
+        ("fsmanifest generate --private-key=tr", {"tree", "tree.manifest"}),
+        ("fsmanifest generate --certificate t", {"tree", "tree.manifest"}),
+        ("fsmanifest generate --private-key k --certificate c ", directories),
+        ("fsmanifest generate --certificate c --private-key=k tree ", files),
+        ("fsmanifest check --verify ", files),
+        ("fsmanifest check --verify=tr", {"tree", "tree.manifest"}),
+        ("fsmanifest check --verify c ", files),
+        ("fsmanifest check --verify c --verify=d tree.manifest t", set()),
+        ("fsmanifest sign ", files),
+        ("fsmanifest sign --private-key k tree.manifest ", files),
+        ("fsmanifest sign --private-key k --certificate c t", {"tree", "tree.manifest"}),
+        ("fsmanifest sign a b t", set()),
     ]
 
 
@@ -104,14 +122,15 @@ def split(line):
 def matches(line, completed):
     """The matches of the last word of line among the words completed:
     without the comma zsh puts behind a feature, without the slash behind a
-    directory, without --features= in front of a list, and without the =
-    behind --features."""
+    directory, without the option and its = in front of a value, such as
+    --features= in front of a list, and without the = behind an option."""
     _, word = split(line)
+    option = word[: word.index("=") + 1] if word.startswith("--") and "=" in word else None
     found = set()
     for match in completed:
         match = match.rstrip(",/")
-        if word.startswith("--features="):
-            match = match.removeprefix("--features=")
+        if option:
+            match = match.removeprefix(option)
         else:
             match = match.removesuffix("=")
         found.add(match)

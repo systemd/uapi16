@@ -1,0 +1,27 @@
+These keys and certificates are for the tests of fsmanifest, and sign
+nothing else. Each certificate signs itself and is good for 100 years.
+OpenSSL 3 made them:
+
+    openssl req -x509 -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+        -nodes -keyout ec.key -out ec.crt -subj "/CN=fsmanifest test ec" \
+        -days 36500 -addext keyUsage=critical,digitalSignature \
+        -addext extendedKeyUsage=codeSigning
+    openssl req -x509 -new -newkey ed25519 \
+        -nodes -keyout ed25519.key -out ed25519.crt \
+        -subj "/CN=fsmanifest test ed25519" \
+        -days 36500 -addext keyUsage=critical,digitalSignature \
+        -addext extendedKeyUsage=codeSigning
+    openssl req -x509 -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+        -nodes -keyout tls.key -out tls.crt -subj "/CN=fsmanifest test tls" \
+        -days 36500 -addext extendedKeyUsage=serverAuth
+    openssl req -x509 -new -newkey rsa-pss -pkeyopt rsa_keygen_bits:2048 \
+        -nodes -keyout rsa-pss.key -out rsa-pss.crt \
+        -subj "/CN=fsmanifest test rsa-pss" \
+        -days 36500 -addext keyUsage=critical,digitalSignature \
+        -addext extendedKeyUsage=codeSigning
+    openssl pkey -in ec.key -aes256 -passout pass:fsmanifest \
+        -out ec-encrypted.key
+
+tls.crt is for TLS servers only, and so for no signature of a manifest.
+rsa-pss.key is an RSA-PSS key, which pkcs7 doesn't sign with.
+ec-encrypted.key is ec.key, encrypted with the passphrase fsmanifest.

@@ -1,7 +1,7 @@
 .\" SPDX-License-Identifier: LGPL-2.1-or-later
 .TH FSMANIFEST 1 "" fsmanifest
 .SH NAME
-fsmanifest \- generate and check UAPI.16 file manifests
+fsmanifest \- generate, check and sign UAPI.16 file manifests
 .SH SYNOPSIS
 .B fsmanifest generate
 .RI [ OPTIONS ]
@@ -12,13 +12,19 @@ fsmanifest \- generate and check UAPI.16 file manifests
 .RI [ OPTIONS ]
 .I MANIFEST
 .br
+.B fsmanifest sign
+.RI [ OPTIONS ]
+.I IN
+.RI [ OUT ]
+.br
 .B fsmanifest
 .BR \-h " | " \-\-help
 .br
 .B fsmanifest \-\-version
 .SH DESCRIPTION
 .B fsmanifest
-is a command-line tool that generates and checks UAPI.16 file manifests.
+is a command-line tool that generates, checks and signs UAPI.16 file
+manifests.
 .SH COMMANDS
 .SS generate
 Writes the manifest of the directory
@@ -103,6 +109,11 @@ A feature one of them can't provide is left out for all files.
 Show the help of
 .BR generate .
 .PP
+.B generate
+signs the manifest with the options of
+.B SIGNING
+below.
+.PP
 A field that has no value a manifest can hold is left out, such as a
 modification time before 1970.
 .B generate
@@ -126,19 +137,145 @@ The manifest also has to be one that may be used now: its root file
 object is not revoked, and the time is inside its validity window.
 .PP
 .B check
-does not look at the validity of the other file objects, and it does
-not verify signatures cryptographically.
+does not look at the validity of the other file objects.
+It verifies signatures only with
+.BR \-\-verify .
 .PP
 Options:
+.TP
+.BI \-\-verify= FILE
+Verify the signatures of the manifest against the keys in
+.IR FILE ,
+and refuse the manifest unless one of them verifies.
+.I FILE
+has certificates in PEM for pkcs7 signatures.
+The option can be given more than once.
 .TP
 .BR \-h ", " \-\-help
 Show the help of
 .BR check .
 .PP
+Each certificate is trusted on its own, as systemd and erofs-utils trust
+the certificates of manifests: no chain of certificates, and no time of
+validity of a certificate, as the manifest has a validity window of its
+own.
+A certificate that says what it is for has to be one for code signing,
+one that says how its key may be used has to allow digital signatures,
+and one with an extension that is critical and not understood is
+refused.
+Its key needs at least 112 bits of security, which RSA has from 2048
+bits on.
+A file with a certificate that isn't one of these is refused as a whole.
+.PP
+A pkcs7 signature has to be detached SignedData of CMS over id-data, in
+DER, with a contentType attribute of id-data where it has signed
+attributes, with at most 8 signers, and over SHA-256, SHA-384 or SHA-512.
+A signature whose key field names none of the certificates is passed
+over.
+Of the others, the first 16 are tried.
+pkcs7 signatures need libcrypto.so.3 of OpenSSL 3.
+.PP
 .B check
 prints nothing for a valid manifest.
 For any other it says on standard error what is wrong.
 Where a record is wrong, it names the record.
+.SS sign
+Adds signatures to the manifest in the file
+.IR IN ,
+or the one on standard input with
+.B \-
+for
+.IR IN ,
+and writes the signed manifest to the new file
+.IR OUT .
+Without
+.IR OUT ,
+or with
+.B \-
+for it, the manifest goes to standard output.
+So a manifest can be written on one machine and signed on another, which
+has the key but not the tree.
+.PP
+A signature is over everything in front of the first signature object,
+which goes to
+.I OUT
+byte for byte.
+So the signatures the manifest has stay valid, and the new ones come
+behind them.
+A new signature vouches for all of the signed part, also for what
+.B sign
+passes over and doesn't show, such as objects of other media types.
+The signature objects the manifest has are written again with their
+mechanism, key and data, and any other member of them is left out, as
+are objects of other media types behind the first signature object.
+.PP
+.B sign
+refuses a manifest that
+.B check
+refuses for what it holds, but not one that may not be used now, such as
+one whose validity window begins later.
+It doesn't verify the signatures the manifest has, which
+.B check \-\-verify
+does.
+.PP
+An
+.I OUT
+that exists already is an error.
+Where anything fails,
+.I OUT
+is removed.
+A run that is killed can leave part of
+.I OUT
+behind, which ends without a trailer, so no reader takes it.
+.PP
+Options:
+.TP
+.BR \-h ", " \-\-help
+Show the help of
+.BR sign .
+.PP
+The options of
+.B SIGNING
+below say who signs.
+.B sign
+prints nothing on success.
+.SH SIGNING
+.B generate
+and
+.B sign
+take these options.
+.TP
+.BI \-\-private\-key= PATH
+Sign with the private key in the PEM file
+.IR PATH :
+a pkcs7 signature, as systemd makes them, which needs libcrypto.so.3 of
+OpenSSL 3.
+It is detached SignedData of CMS in DER, and its key field is the
+SHA-256 of the certificate.
+An Ed25519 key signs SHA-512 with signed attributes, as RFC 8419 has it,
+which needs OpenSSL 3.2 or later.
+An RSA or an EC key signs its default digest without signed attributes.
+Any other key is refused, such as one of Ed448, RSA-PSS or SM2.
+An encrypted key asks for its passphrase on the terminal, and fails
+without one.
+.TP
+.BI \-\-certificate= PATH
+The certificate in the PEM file
+.I PATH
+of the key of the
+.B \-\-private\-key
+in the same place.
+It goes into the signature, and has to be one that
+.B check
+takes.
+.PP
+Each key of these options can be given more than once, and makes a
+signature of its own, in the order given.
+The keys are read once the new file has its place, and before the tree is
+walked or the manifest is read.
+Where a signer fails, no new file is left.
+Standard output has what went out before then, which ends without a
+trailer, so no reader takes it.
 .SH OPTIONS
 .TP
 .BR \-h ", " \-\-help
@@ -154,6 +291,9 @@ exits with 0 on success and with 2 on failure.
 .B check
 exits with 0 for a valid manifest, and with 2 for any other, or when the
 manifest can't be read.
+With
+.BR \-\-verify ,
+a manifest none of whose signatures verifies is not valid.
 .SH EXAMPLES
 Write the manifest of
 .I /efi
@@ -186,7 +326,32 @@ Check the manifest:
 fsmanifest check esp.manifest
 .EE
 .RE
+.PP
+Sign the manifest of
+.I /efi
+with a key and its certificate, and verify it:
+.PP
+.RS
+.EX
+fsmanifest generate \-\-private\-key=key.pem \-\-certificate=cert.pem \e
+    /efi esp.manifest
+fsmanifest check \-\-verify=cert.pem esp.manifest
+.EE
+.RE
+.PP
+Sign a manifest that another machine generated with a key and its
+certificate, and verify it:
+.PP
+.RS
+.EX
+fsmanifest sign \-\-private\-key=key.pem \-\-certificate=cert.pem \e
+    esp.manifest esp.signed
+fsmanifest check \-\-verify=cert.pem esp.signed
+.EE
+.RE
 .SH "SEE ALSO"
+.BR openssl\-cms (1)
+.PP
 The specification of UAPI.16 file manifests:
 .br
 .UR https://uapi-group.org/specifications/specs/file_manifest/
