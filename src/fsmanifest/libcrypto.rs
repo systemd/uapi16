@@ -3,11 +3,11 @@
 //!
 //! fsmanifest doesn't link it. It loads it with dlopen() the first time a
 //! command needs it, so fsmanifest runs without it, and only signing and
-//! verifying with pkcs7 fails there. This is the one module of fsmanifest
-//! with unsafe code. The functions of libcrypto it calls are declared
-//! below as the headers of OpenSSL 3 declare them, and the types below
-//! call them and free what they return. No pointer of libcrypto leaves
-//! the module.
+//! verifying with pkcs7 fails there. This is one of the two modules of
+//! fsmanifest with unsafe code, signals is the other. The functions of
+//! libcrypto it calls are declared below as the headers of OpenSSL 3
+//! declare them, and the types below call them and free what they return.
+//! No pointer of libcrypto leaves the module.
 
 #![allow(unsafe_code)]
 

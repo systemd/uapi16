@@ -18,7 +18,8 @@ path = "main.rs"
 
 [dependencies]
 lexopt.workspace = true
-# Loads libcrypto of OpenSSL with dlopen().
+# Loads libcrypto of OpenSSL with dlopen(), and catches signals while the
+# passphrase of a key is asked for.
 libc.workspace = true
 # Turns off what the terminal shows while the passphrase of a key is typed.
 rustix = { workspace = true, features = ["termios"] }

@@ -238,9 +238,11 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
 - The crate denies unsafe code. The exceptions are the casts in name.rs,
   the modules ioctl, nss and wipe, and the module capi.
-- fsmanifest denies unsafe code as well. The exception is its module
+- fsmanifest denies unsafe code as well. The exceptions are its module
   libcrypto, which loads libcrypto of OpenSSL with dlopen() and calls
-  it. No pointer of libcrypto leaves that module.
+  it, and its module signals, which catches signals with sigaction()
+  while a passphrase is asked for. No pointer of libcrypto leaves its
+  module.
 - Every unsafe block has a `// SAFETY:` comment that says why it holds.
   Every unsafe function has a `# Safety` section that says what its
   caller promises.
