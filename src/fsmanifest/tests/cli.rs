@@ -1489,6 +1489,42 @@ fn sign_adds_signatures() {
     assert!(!tmp.entries().contains(&"out".to_string()));
 }
 
+/// A record of nothing but whitespace, or of nothing at all, at the end of
+/// the signed part of IN is a part of what sign signs, as the
+/// specification has it, and goes to OUT byte for byte, right in front of
+/// the new signature object, which check verifies. That is a record
+/// separator followed by a newline or by blanks, and a record separator
+/// right in front of another one. The same holds for IN with a signature
+/// object behind such a record, which sign keeps in front of the new one.
+#[test]
+fn sign_keeps_blank_records_in_front_of_the_signatures() {
+    if !has_libcrypto("sign_keeps_blank_records_in_front_of_the_signatures") {
+        return;
+    }
+    let tmp = TempDir::new("sign-blank");
+    let (ec_key, ec_crt) = (key("ec.key"), key("ec.crt"));
+    let (input, out) = (tmp.path("in"), tmp.path("out"));
+    let sign = || Run::of(&["sign", "--private-key", &ec_key, "--certificate", &ec_crt, &input, &out]);
+    for blank in [&b"\x1e\n"[..], b"\x1e \n", b"\x1e \t\r\n", b"\x1e"] {
+        let signed = [&sequence(&[ORDERED_ROOT, r#"{"name":"a","size":0}"#])[..], blank].concat();
+        fs::write(&input, [&signed[..], &sequence(&[TRAILER])].concat()).unwrap();
+        sign().silent();
+        let bytes = fs::read(&out).unwrap();
+        assert!(bytes.starts_with(&signed), "{:?}", blank);
+        let (part, objects) = signatures(&bytes);
+        assert_eq!((part, objects.len()), (signed.clone(), 1), "{:?}", blank);
+        Run::of(&["check", "--verify", &ec_crt, &out]).silent();
+        // OUT has the record in front of its first signature object now,
+        // and keeps it when it is signed once more.
+        fs::rename(&out, &input).unwrap();
+        sign().silent();
+        let (part, objects) = signatures(&fs::read(&out).unwrap());
+        assert_eq!((part, objects.len()), (signed, 2), "{:?}", blank);
+        Run::of(&["check", "--verify", &ec_crt, &out]).silent();
+        fs::remove_file(&out).unwrap();
+    }
+}
+
 /// Nothing has the name of OUT before sign wrote the whole manifest and
 /// signed it. Here sign waits for its input, a FIFO, which it reads once
 /// it made OUT and read its key, and looking for OUT meanwhile finds

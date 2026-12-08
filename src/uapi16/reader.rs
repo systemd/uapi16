@@ -713,6 +713,63 @@ mod tests {
         }
     }
 
+    /// What a reader fed `bytes` in pieces of `piece` bytes hands its tee,
+    /// and whether it read the manifest to its end without an error.
+    fn fed_in_pieces(bytes: &[u8], piece: usize) -> (Vec<u8>, bool) {
+        let mut reader = Reader::new_with_tee(Vec::new());
+        let mut rest = bytes;
+        loop {
+            match reader.next() {
+                Some(Ok(_)) => {}
+                Some(Err(e)) if e.io_error().map(io::Error::kind) == Some(io::ErrorKind::WouldBlock) => {
+                    if rest.is_empty() {
+                        reader.feed_end();
+                    } else {
+                        let taken = reader.feed(&rest[..piece.min(rest.len())]).unwrap();
+                        rest = &rest[taken..];
+                    }
+                }
+                Some(Err(_)) | None => break,
+            }
+        }
+        let complete = reader.is_complete();
+        (reader.into_parts().1, complete)
+    }
+
+    /// A record of nothing but whitespace, or of nothing at all, right in
+    /// front of the first signature object is in the signed part, as the
+    /// specification has it: all the bytes up to the record separator of
+    /// that object. So the tee has it, from a reader of all of the
+    /// manifest and from one that is fed it in pieces of any size, as it
+    /// has such a record in front of the trailer of a manifest that is not
+    /// signed. That is a record separator followed by a newline or by other
+    /// whitespace, and a record separator right in front of another one.
+    /// systemd leaves such a record in front of the first signature object
+    /// out of what it verifies.
+    #[test]
+    fn blank_records_in_front_of_the_first_signature() {
+        let head = sequence(&[ROOT, r#"{"name":"a"}"#]);
+        for blank in [&b"\x1e\n"[..], b"\x1e \n", b"\x1e \t\r\n", b"\x1e"] {
+            let signed = [&head[..], blank].concat();
+            for (behind, objects) in [(sequence(&[SIGNATURE, TRAILER]), 3), (sequence(&[TRAILER]), 2)] {
+                let bytes = [&signed[..], &behind].concat();
+                let mut reader = Reader::open_with_tee(&bytes[..], Vec::new());
+                let read = reader.by_ref().collect::<Result<Vec<Object>, Error>>().unwrap();
+                assert!(read.len() == objects && reader.is_complete(), "{:?}", blank);
+                assert_eq!(reader.into_parts().1, signed, "{:?}", blank);
+                for piece in 1..=bytes.len() {
+                    assert_eq!(
+                        fed_in_pieces(&bytes, piece),
+                        (signed.clone(), true),
+                        "{:?} {}",
+                        blank,
+                        piece
+                    );
+                }
+            }
+        }
+    }
+
     /// Hands out the bytes of a manifest a few at a time, and says now
     /// and then that a signal interrupted the read.
     #[derive(Debug)]
