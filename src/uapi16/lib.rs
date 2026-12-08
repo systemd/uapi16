@@ -226,7 +226,8 @@ pub use object::{
 pub use reader::{Fed, Object, Reader};
 pub use source::{Accept, Refused, Source, SourceLocation, SourcePlan};
 pub use verify::{
-    IntoVerifiedError, ManifestVerified, SignatureVerified, SignatureVerifier, Unverified, Verdict, VerifyFlags,
+    IntoVerifiedError, ManifestVerified, NoVerifier, SignatureVerified, SignatureVerifier, Unverified, Verdict,
+    VerifyFlags,
 };
 pub use walk::AddFlags;
 pub use writer::Writer;
@@ -272,8 +273,8 @@ pub(crate) mod testing {
     use super::reader::READ_SIZE;
     use super::{
         ContentsLocation, ContentsObject, Error, Features, FileObject, FilePathBuf, GptPartition, InodeType, Mode,
-        NameBuf, Object, Reader, RootObject, Sha256, SignatureObject, Uuid, Validity, Writer, RECORD_END,
-        RECORD_SEPARATOR,
+        NameBuf, Object, Reader, RootObject, Sha256, SignatureObject, SignatureVerified, SignatureVerifier, Uuid,
+        Validity, Verdict, Writer, RECORD_END, RECORD_SEPARATOR,
     };
     use crate::tree::{InodeId, Status};
     use rustix::fs::OFlags;
@@ -669,6 +670,97 @@ pub(crate) mod testing {
         let mut writer = Writer::open(out);
         writer.begin_signatures().unwrap();
         writer
+    }
+
+    /// A verifier of `mechanisms` that judges a signature object by its
+    /// data alone: "good" is verified, "declined" declined, "fail" an error
+    /// of EPERM, "block" one that would block, and anything else bad. It
+    /// notes each signature object it judges, as its mechanism and its data,
+    /// and the signed part it takes.
+    #[derive(Debug, Default)]
+    pub(crate) struct Script {
+        pub(crate) mechanisms: Vec<String>,
+        pub(crate) judged: Vec<String>,
+        pub(crate) signed: Vec<u8>,
+    }
+
+    impl Script {
+        pub(crate) fn of(mechanisms: &[&str]) -> Script {
+            Script {
+                mechanisms: mechanisms.iter().map(|mechanism| mechanism.to_string()).collect(),
+                ..Script::default()
+            }
+        }
+    }
+
+    impl std::io::Write for Script {
+        fn write(&mut self, piece: &[u8]) -> std::io::Result<usize> {
+            self.signed.extend_from_slice(piece);
+            Ok(piece.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl SignatureVerifier for Script {
+        fn mechanisms(&self) -> Vec<String> {
+            self.mechanisms.clone()
+        }
+
+        fn verify(&mut self, signature: &SignatureObject) -> std::io::Result<Verdict> {
+            let data = String::from_utf8_lossy(signature.data().unwrap_or_default()).into_owned();
+            self.judged.push(format!("{}:{}", signature.mechanism(), data));
+            match data.as_str() {
+                "good" => Ok(Verdict::Verified(SignatureVerified::assertion())),
+                "declined" => Ok(Verdict::Declined),
+                "fail" => Err(std::io::Error::from_raw_os_error(libc::EPERM)),
+                "block" => Err(std::io::ErrorKind::WouldBlock.into()),
+                _ => Ok(Verdict::Bad),
+            }
+        }
+    }
+
+    /// What the tee and the verifier of a writer took, piece by piece, each
+    /// with the name of what took it, see [`Logging`].
+    pub(crate) type Log = std::rc::Rc<std::cell::RefCell<Vec<(&'static str, Vec<u8>)>>>;
+
+    /// A tee or a verifier of pkcs7 that notes each piece it takes in the
+    /// [`Log`] it shares with the other, under its name. It judges every
+    /// signature object bad.
+    pub(crate) struct Logging(pub(crate) &'static str, pub(crate) Log);
+
+    impl std::io::Write for Logging {
+        fn write(&mut self, piece: &[u8]) -> std::io::Result<usize> {
+            self.1.borrow_mut().push((self.0, piece.to_vec()));
+            Ok(piece.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl SignatureVerifier for Logging {
+        fn mechanisms(&self) -> Vec<String> {
+            vec!["pkcs7".to_string()]
+        }
+
+        fn verify(&mut self, _: &SignatureObject) -> std::io::Result<Verdict> {
+            Ok(Verdict::Bad)
+        }
+    }
+
+    /// Holds `log` to each piece going to the tee first, and then the same
+    /// piece to the verifier.
+    pub(crate) fn in_pairs(log: &Log) {
+        let log = log.borrow();
+        assert!(!log.is_empty());
+        for pair in log.chunks(2) {
+            let paired = matches!(pair, [("tee", tee), ("verifier", verifier)] if tee == verifier);
+            assert!(paired, "{:?}", log);
+        }
     }
 
     /// Writes the manifest `whole`.

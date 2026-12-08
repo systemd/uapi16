@@ -53,6 +53,10 @@ pub(super) struct uapi16_manifest_writer {
     /// uapi16_manifest_writer_set_signed_part_fn(), until the call that
     /// writes the signed part takes it.
     own: SignedPartFn,
+    /// What every call fails with once the verifier failed and ended the
+    /// writer: UAPI16_ERROR_ENDED, which says what the verifier failed with,
+    /// about its record.
+    failed: Option<uapi16_error>,
     pub(super) process: Process,
 }
 
@@ -96,11 +100,11 @@ impl Write for Output {
 #[allow(clippy::large_enum_variant)]
 pub(super) enum WriterStage {
     /// It takes adds and one walk, see uapi16_manifest_writer_add_tree().
-    Adding(ManifestWriter<Output>),
+    Adding(ManifestWriter<Output, WriterOps>),
     /// Its signed part is written, see
     /// uapi16_manifest_writer_finish_signed_part(), and it takes signature
     /// objects.
-    Signed(SignedManifestWriter<Output>),
+    Signed(SignedManifestWriter<Output, WriterOps>),
 }
 
 impl WriterStage {
@@ -125,7 +129,7 @@ impl WriterStage {
     fn finish_signed_part(
         self,
         callback: SignedPartFn,
-    ) -> Result<(SignedManifestWriter<Output>, ManifestReport), Error> {
+    ) -> Result<(SignedManifestWriter<Output, WriterOps>, ManifestReport), Error> {
         match self {
             WriterStage::Adding(writer) => writer.finish_signed_part(callback),
             WriterStage::Signed(_) => unreachable!("a writer finishes its signed part once"),
@@ -133,10 +137,14 @@ impl WriterStage {
     }
 
     /// [`SignedManifestWriter::add_signature`], which comes once the
-    /// signed part is written.
-    fn add_signature(&mut self, signature: &SignatureObject) -> Result<(), uapi16_error> {
+    /// signed part is written, where ops->verify of the verifier, where the
+    /// writer has one, judges the object `object` of the caller, whose
+    /// signature object it is.
+    fn add_signature(&mut self, object: &uapi16_signature_object) -> Result<(), uapi16_error> {
         match self {
-            WriterStage::Signed(writer) => Ok(writer.add_signature(signature)?),
+            WriterStage::Signed(writer) => {
+                Ok(writer.add_signature_judged(&object.signature, |ops, _| ops.verdict_of(object))?)
+            }
             WriterStage::Adding(_) => Err(uapi16_error::misuse()),
         }
     }
@@ -189,17 +197,29 @@ impl uapi16_manifest_writer {
     /// descriptor of the caller where that is None.
     pub(super) fn new(writer: ManifestWriter<Output>, directory: Option<Lent<Arc<OwnedFd>>>) -> uapi16_manifest_writer {
         uapi16_manifest_writer {
-            writer: Finishing::Open(WriterStage::Adding(writer)),
+            writer: Finishing::Open(WriterStage::Adding(writer.of_caller(WriterOps::none()))),
             directory,
             signed_part: None,
             own: SignedPartFn::none(),
+            failed: None,
             process: Process::current(),
         }
     }
 
-    /// The writer, unless it is finished: one that is takes nothing more.
+    /// The writer, unless it is finished: one that is takes nothing more,
+    /// and one whose verifier ended it says what the verifier failed with.
     fn writer(&mut self) -> Result<&mut WriterStage, uapi16_error> {
+        self.check_failed()?;
         self.writer.working()
+    }
+
+    /// Fails where the verifier ended the writer, with the error that says
+    /// what it failed with.
+    fn check_failed(&self) -> Result<(), uapi16_error> {
+        match &self.failed {
+            Some(failed) => Err(failed.clone()),
+            None => Ok(()),
+        }
     }
 
     /// What uapi16_manifest_writer_add_object() does. A call that is not
@@ -275,6 +295,12 @@ impl uapi16_manifest_writer {
     /// writer with its error.
     fn finish_signed_part(&mut self) -> Result<uapi16_manifest_report, uapi16_error> {
         self.process.check()?;
+        // A writer whose verifier failed takes nothing more, also no call
+        // that comes again.
+        self.check_failed()?;
+        if matches!(self.writer, Finishing::Ended) {
+            return Err(uapi16_error::ended());
+        }
         if let Some(ended) = &self.signed_part {
             return Ok(uapi16_manifest_report { report: ended.clone()? });
         }
@@ -294,11 +320,60 @@ impl uapi16_manifest_writer {
         }
     }
 
-    /// What uapi16_manifest_writer_add_signature() does.
+    /// What uapi16_manifest_writer_add_signature() does. The verifier
+    /// judges the object of the caller, which the call holds for it. A
+    /// verifier that failed ends the writer, as a walk that failed does,
+    /// and the new file of uapi16_manifest_writer_create_at() goes with it.
     fn add_signature(&mut self, signature: &uapi16_signature_object) -> Result<(), uapi16_error> {
         self.process.check()?;
         signature.process.check()?;
-        self.writer()?.add_signature(&signature.signature)
+        self.check_failed()?;
+        let writer = self.writer.working()?;
+        let added = writer.add_signature(signature);
+        if let WriterStage::Signed(signed) = writer {
+            if let Err(e) = signed.check_ended() {
+                self.failed = Some(e.into());
+                self.writer = Finishing::Ended;
+            }
+        }
+        added
+    }
+
+    /// What uapi16_manifest_writer_set_verifier() does, with the copies of
+    /// what it is given, as uapi16_writer_set_verifier() has them. Before
+    /// the signed part is written, the verifier takes it there where it has
+    /// a callback for it, and after, it takes none.
+    pub(super) fn set_verifier(
+        &mut self,
+        mechanisms: Vec<String>,
+        signed_part: SignedPartFn,
+        verify: VerifyFn,
+        later: bool,
+    ) -> Result<(), uapi16_error> {
+        let mechanisms = Gate::checked_mechanisms(mechanisms)?;
+        // A writer's verifier judges.
+        if verify.is_none() {
+            return Err(uapi16_error::misuse());
+        }
+        if later {
+            return Err(uapi16_error::later_struct());
+        }
+        self.process.check()?;
+        match self.writer()? {
+            WriterStage::Adding(writer) => {
+                let judging = WriterVerifier::of_caller(mechanisms, !signed_part.is_none())?;
+                writer.set_verifier_of(WriterOps::new(signed_part, verify), judging)?;
+            }
+            WriterStage::Signed(writer) => {
+                writer.check_ended()?;
+                if !signed_part.is_none() {
+                    return Err(uapi16_error::misuse());
+                }
+                let judging = WriterVerifier::of_caller(mechanisms, false)?;
+                writer.set_verifier_of(WriterOps::new(signed_part, verify), judging)?;
+            }
+        }
+        Ok(())
     }
 
     /// What uapi16_manifest_writer_set_max_signatures() does: for the
@@ -321,6 +396,7 @@ impl uapi16_manifest_writer {
     /// uapi16_manifest_writer_finish_signed_part() that failed.
     pub(super) fn finish(&mut self) -> Result<uapi16_manifest_report, uapi16_error> {
         self.process.check()?;
+        self.check_failed()?;
         let own = mem::replace(&mut self.own, SignedPartFn::none());
         let report = self.writer.finish(|writer| Ok(writer.finish(own)?))?;
         Ok(uapi16_manifest_report { report })
@@ -332,6 +408,7 @@ impl uapi16_manifest_writer {
     /// stays as it was.
     pub(super) fn finish_unsigned(&mut self) -> Result<uapi16_manifest_report, uapi16_error> {
         self.process.check()?;
+        self.check_failed()?;
         if let Ok(WriterStage::Signed(writer)) = self.writer.working() {
             writer.check_unsigned()?;
         }
@@ -683,9 +760,9 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_set_signed_part_fn(
 /// uapi16_manifest_writer_finish() gives.
 ///
 /// The writer hands the signed part to the callback of the caller, see
-/// uapi16_manifest_writer_set_signed_part_fn(), as it writes it. A signer
-/// takes it there, makes its signatures over it, and adds their signature
-/// objects with uapi16_manifest_writer_add_signature().
+/// uapi16_manifest_writer_set_signed_part_fn(), as it writes it, and to its
+/// verifier. A signer takes it there, makes its signatures over it, and
+/// adds their signature objects with uapi16_manifest_writer_add_signature().
 /// uapi16_manifest_writer_finish() writes them and the trailer.
 ///
 /// Adds fail with -EINVAL after this. A second call does nothing, never calls
@@ -767,6 +844,73 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_add_signature(
         _ => Err(uapi16_error::misuse()),
     };
     reterr_error.returned(added)
+}
+
+/// Has a verifier judge every signature object that
+/// uapi16_manifest_writer_add_signature() is given from now on, before it is
+/// added, as uapi16_writer_set_verifier() says for a writer of records: one
+/// that ops->verify doesn't judge UAPI16_VERDICT_VERIFIED is refused with
+/// UAPI16_ERROR_NOT_VERIFIED, and so is one of another mechanism. A
+/// signature object that the writer doesn't add again, as it added it
+/// before, reaches no verifier. A callback that fails ends the writer: every
+/// later call fails with UAPI16_ERROR_ENDED, which says what the callback
+/// failed with, about the record of the signature object, and the new file
+/// of uapi16_manifest_writer_create_at() goes.
+///
+/// A verifier that comes before uapi16_manifest_writer_finish_signed_part()
+/// gets the signed part there, through ops->signed_part, after the callback
+/// of uapi16_manifest_writer_set_signed_part_fn(), or, with an
+/// ops->signed_part that is NULL, judges against what that callback took.
+/// One that comes after it gets none of it, and its ops->signed_part is
+/// NULL. Where the writer finishes without that call,
+/// uapi16_manifest_writer_finish() or uapi16_manifest_writer_finish_unsigned()
+/// writes the signed part, and the verifier gets it there: a callback that
+/// fails then fails that finish with UAPI16_ERROR_CALLBACK.
+///
+/// A writer takes one verifier, at any time before it takes nothing more.
+/// Fails as uapi16_writer_set_verifier() does, with -EINVAL for an
+/// ops->signed_part that is not NULL once the signed part is written.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_manifest_writer_set_verifier(
+    writer: *mut uapi16_manifest_writer,
+    mechanisms: *const *const c_char,
+    n_mechanisms: usize,
+    ops: *const uapi16_verifier_ops_t,
+    size: usize,
+    userdata: *mut c_void,
+) -> c_int {
+    // SAFETY: by the rules of the caller `mechanisms` is NULL or valid for
+    // the read of `n_mechanisms` strings, which are copied here, before the
+    // call borrows the writer, and `ops` is NULL or valid for the read of
+    // `size` bytes, which are copied here as well.
+    let (mechanisms, ops) = unsafe {
+        (
+            TextList::new(mechanisms, n_mechanisms).copy(),
+            OpsPlace::new(ops, size).read(),
+        )
+    };
+    let verifier = ops.map(|(ops, later)| {
+        // SAFETY: by the rules of the caller the callbacks of `ops` are NULL
+        // or as uapi16_verifier_ops_t says, which take `userdata` until the
+        // writer is freed or ended, and a writer that ended calls them no
+        // more.
+        let callbacks = unsafe {
+            (
+                SignedPartFn::new(ops.signed_part, userdata),
+                VerifyFn::new(ops.verify, userdata),
+            )
+        };
+        (callbacks, later)
+    });
+    // SAFETY: by the rules of the caller `writer` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe {
+        uapi16_manifest_writer::change(writer, |writer| {
+            let ((signed_part, verify), later) = verifier?;
+            writer.set_verifier(mechanisms?, signed_part, verify, later)
+        })
+    }
 }
 
 /// Sets how many signature objects the writer adds at most to `max`, as

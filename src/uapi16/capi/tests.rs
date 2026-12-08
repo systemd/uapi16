@@ -2276,7 +2276,8 @@ fn roots() {
     // with what only a manifest that was read can say of it, as in Rust.
     let stage = || {
         let out = File::options().write(true).open("/dev/null").unwrap();
-        WriterStage::Adding(ManifestOptions::new().open(Output::NewFile(out)).unwrap())
+        let writer = ManifestOptions::new().open(Output::NewFile(out)).unwrap();
+        WriterStage::Adding(writer.of_caller(WriterOps::none()))
     };
     let e = stage().add_root(&handed_out.to_root(None).unwrap()).unwrap_err();
     assert_eq!(
@@ -3426,6 +3427,47 @@ fn the_functions() {
         drop(Box::from_raw(taken));
     }
     assert_eq!(read(again), written);
+
+    // Writers with a verifier, set before they write the signed part,
+    // which it takes: a writer of records, and a manifest writer that
+    // writes it in its finish.
+    let (verifies, verified) = (tempfile(&out), tempfile(&out));
+    let judges = [
+        Box::into_raw(Box::<Judge>::default()),
+        Box::into_raw(Box::<Judge>::default()),
+    ];
+    // SAFETY: each writer is made once and freed once, and the
+    // descriptors, the root, the options and the Judges are there until
+    // then, which only the callbacks of the writers use meanwhile.
+    unsafe {
+        let ops = size_of::<uapi16_verifier_ops_t>();
+        let mut writer = ptr::null_mut();
+        assert_eq!(
+            uapi16_writer_open(verifies.as_raw_fd(), &mut writer, ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            uapi16_writer_set_verifier(writer, list.as_ptr(), 1, &JUDGE_OPS, ops, judges[0].cast()),
+            0
+        );
+        assert_eq!(uapi16_writer_begin(writer, &root, ptr::null_mut()), 0);
+        assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
+        uapi16_writer_free(writer);
+        let mut manifest_writer = ptr::null_mut();
+        let opened = uapi16_manifest_writer_open(&options, verified.as_raw_fd(), &mut manifest_writer, ptr::null_mut());
+        assert_eq!(opened, 0);
+        let set =
+            uapi16_manifest_writer_set_verifier(manifest_writer, list.as_ptr(), 1, &JUDGE_OPS, ops, judges[1].cast());
+        assert_eq!(set, 0);
+        let finished = uapi16_manifest_writer_finish(manifest_writer, ptr::null_mut(), ptr::null_mut());
+        assert_eq!(finished, 0);
+        uapi16_manifest_writer_free(manifest_writer);
+        for (judge, file) in judges.into_iter().zip([verifies, verified]) {
+            let judge = Box::from_raw(judge);
+            let written = read(file);
+            assert!(!judge.signed.is_empty() && written.starts_with(&judge.signed));
+        }
+    }
     drop(tmp);
 }
 
@@ -4717,6 +4759,115 @@ fn unsigned_finishes() {
             uapi16_manifest_writer_finish_unsigned(ptr::null_mut(), ptr::null_mut(), ptr::null_mut()),
             -libc::EINVAL
         );
+
+        // A writer with a verifier writes a signature object that its
+        // ops->verify judges verified, and refuses one that it doesn't with
+        // -EKEYREJECTED: it writes it not, and doesn't count it. Once the
+        // root went out, a verifier with an ops->signed_part would get none
+        // of it, and is refused. The Judge is there until the writers that
+        // use it are freed, and only their callbacks use it meanwhile.
+        let judge = Box::into_raw(Box::<Judge>::default());
+        let (list, size) = ([c"pkcs7".as_ptr()], size_of::<uapi16_verifier_ops_t>());
+        let verify_only = uapi16_verifier_ops_t {
+            signed_part: None,
+            verify: Some(judge_verify),
+        };
+        let noted = |data: &str| {
+            let mut signature = SignatureObject::new("pkcs7");
+            signature.set_data(Some(data.as_bytes().to_vec()));
+            signature.add_extension(
+                ExtensionName::new("xNote").unwrap(),
+                ExtensionValue::parse("1").unwrap(),
+            );
+            uapi16_signature_object::of(signature)
+        };
+        let (bad, good, failing) = (noted("bad"), noted("good"), noted("EPERM"));
+        let mut expected = crate::testing::begun(Vec::new(), &RootObject::default()).unwrap();
+        expected.write_signature(&good.signature).unwrap();
+        let expected = expected.finish().unwrap();
+        let written = written_by(|fd| {
+            for before_root in [true, false] {
+                let mut writer = ptr::null_mut();
+                assert_eq!(uapi16_writer_open(fd, &mut writer, ptr::null_mut()), 0);
+                let verifier = |ops: &uapi16_verifier_ops_t| {
+                    uapi16_writer_set_verifier(writer, list.as_ptr(), 1, ops, size, judge.cast())
+                };
+                if before_root {
+                    assert_eq!(verifier(&JUDGE_OPS), 0);
+                }
+                assert_eq!(uapi16_writer_begin(writer, ptr::null(), ptr::null_mut()), 0);
+                if !before_root {
+                    assert_eq!(verifier(&JUDGE_OPS), -libc::EINVAL);
+                    assert_eq!(verifier(&verify_only), 0);
+                }
+                let refused = uapi16_writer_write_signature(writer, &bad, ptr::null_mut());
+                assert_eq!(refused, -libc::EKEYREJECTED);
+                assert_eq!(uapi16_writer_write_signature(writer, &good, ptr::null_mut()), 0);
+                assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
+                uapi16_writer_free(writer);
+            }
+        });
+        assert_eq!(written, [&expected[..], &expected[..]].concat());
+        let ended = uapi16_error_kind_t::UAPI16_ERROR_ENDED as u64;
+        let written = written_by(|fd| {
+            let mut sorting = ptr::null_mut();
+            assert_eq!(
+                uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
+                0
+            );
+            let set = uapi16_manifest_writer_set_verifier(sorting, list.as_ptr(), 1, &JUDGE_OPS, size, judge.cast());
+            assert_eq!(set, 0);
+            let signed = uapi16_manifest_writer_finish_signed_part(sorting, ptr::null_mut(), ptr::null_mut());
+            assert_eq!(signed, 0);
+            let refused = uapi16_manifest_writer_add_signature(sorting, &bad, ptr::null_mut());
+            assert_eq!(refused, -libc::EKEYREJECTED);
+            assert_eq!(uapi16_manifest_writer_add_signature(sorting, &good, ptr::null_mut()), 0);
+            let finished = uapi16_manifest_writer_finish(sorting, ptr::null_mut(), ptr::null_mut());
+            assert_eq!(finished, 0);
+            uapi16_manifest_writer_free(sorting);
+
+            // A verify that fails ends the manifest writer: every call
+            // after it says what the verify failed with, about the record
+            // of its signature object.
+            assert_eq!(
+                uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
+                0
+            );
+            let signed = uapi16_manifest_writer_finish_signed_part(sorting, ptr::null_mut(), ptr::null_mut());
+            assert_eq!(signed, 0);
+            let set = uapi16_manifest_writer_set_verifier(sorting, list.as_ptr(), 1, &verify_only, size, judge.cast());
+            assert_eq!(set, 0);
+            let failed = uapi16_manifest_writer_add_signature(sorting, &failing, ptr::null_mut());
+            assert_eq!(failed, -libc::EPERM);
+            let mut error = ptr::null_mut();
+            let after = uapi16_manifest_writer_add_signature(sorting, &good, &mut error);
+            assert_eq!(after, -libc::ESTALE);
+            assert_eq!(uapi16_error_kind(error), ended);
+            assert_eq!(got(uapi16_error_record_number, error), Ok(1));
+            uapi16_error_free(error);
+            assert_eq!(uapi16_manifest_writer_set_max_signatures(sorting, 1), -libc::ESTALE);
+            let again = uapi16_manifest_writer_finish_signed_part(sorting, ptr::null_mut(), ptr::null_mut());
+            assert_eq!(again, -libc::ESTALE);
+            uapi16_manifest_writer_free(sorting);
+        });
+        let root_alone = crate::testing::begun(Vec::new(), &RootObject::default())
+            .unwrap()
+            .get_ref()
+            .clone();
+        assert_eq!(written, [&expected[..], &root_alone[..]].concat());
+        assert_eq!(
+            (*judge).judged,
+            [
+                "pkcs7:bad",
+                "pkcs7:good",
+                "pkcs7:bad",
+                "pkcs7:good",
+                "pkcs7:bad",
+                "pkcs7:good",
+                "pkcs7:EPERM"
+            ]
+        );
+        drop(Box::from_raw(judge));
 
         uapi16_signature_object_free(pkcs7);
         uapi16_manifest_options_free(options);
@@ -6342,6 +6493,88 @@ fn reader_orders() {
                 assert_eq!(call(reader, stays.0), stays.1, "{:?}", state);
                 uapi16_reader_free(reader);
             }
+        }
+        drop(Box::from_raw(judge));
+    }
+}
+
+/// The verifier of a writer of the C API, as the writer of the crate holds
+/// it: ops->verify judges the signature object of the caller, which the
+/// call holds as shared while it runs, through its getters, which fill the
+/// caches of that object, and ops->signed_part takes the signed part where
+/// the verifier came before the root. What it refuses is not written, and
+/// a verdict this library doesn't have, or a callback that fails, ends the
+/// writer. This test needs no file system, so it runs under Miri as well.
+#[test]
+fn writer_verifiers() {
+    let judge = Box::into_raw(Box::<Judge>::default());
+    let signature = |data: &str| {
+        let mut signature = SignatureObject::new("pkcs7");
+        signature.set_data(Some(data.as_bytes().to_vec()));
+        signature.add_extension(
+            ExtensionName::new("xNote").unwrap(),
+            ExtensionValue::parse("1").unwrap(),
+        );
+        uapi16_signature_object::of(signature)
+    };
+    // SAFETY: the Judge is there until the writers that use it are
+    // dropped, and only their callbacks use it meanwhile, and the test
+    // after them.
+    unsafe {
+        // The verifier of the C API, set in place, as
+        // uapi16_writer_set_verifier() sets it.
+        let set = |writer: &mut Writer<Vec<u8>, io::Sink, WriterOps>, signed_part: uapi16_signed_part_fn_t| {
+            let takes_signed_part = signed_part.is_some();
+            let judging = WriterVerifier::of_caller(vec!["pkcs7".to_string()], takes_signed_part).unwrap();
+            let ops = WriterOps::new(
+                SignedPartFn::new(signed_part, judge.cast()),
+                VerifyFn::new(Some(judge_verify), judge.cast()),
+            );
+            writer.set_verifier_of(ops, judging)
+        };
+        let mut writer = Writer::open_with_tee_for(Vec::new(), io::sink(), false, WriterOps::none());
+        set(&mut writer, Some(judge_signed_part)).unwrap();
+        writer.begin(&crate::testing::unordered_root()).unwrap();
+        writer.write_file(&FileObject::new(crate::testing::name("a"))).unwrap();
+        assert_eq!((*judge).signed, *writer.get_ref());
+        let written = writer.get_ref().len();
+        for (data, kind) in [("bad", ErrorKind::NotVerified), ("declined", ErrorKind::NotVerified)] {
+            let refused = signature(data);
+            let e = writer
+                .write_signature_judged(&refused.signature, |ops, _| ops.verdict_of(&refused))
+                .unwrap_err();
+            assert_eq!((e.kind(), e.record_number()), (kind, Some(2)));
+        }
+        assert_eq!(writer.get_ref().len(), written);
+        let good = signature("good");
+        writer
+            .write_signature_judged(&good.signature, |ops, _| ops.verdict_of(&good))
+            .unwrap();
+        // The callback read the object of the caller through the getters,
+        // which keep what they made in it.
+        let mut mechanism = ptr::null();
+        assert_eq!(uapi16_signature_object_mechanism(&good, &mut mechanism), 0);
+        assert_eq!(CStr::from_ptr(mechanism), c"pkcs7");
+        assert_eq!((*judge).judged, ["pkcs7:bad", "pkcs7:declined", "pkcs7:good"]);
+        writer.finish().unwrap();
+
+        // A verdict this library doesn't have ends the writer, as a
+        // callback that fails does, about the record the object would
+        // have been.
+        for (data, errno) in [("two", libc::EOPNOTSUPP), ("EPERM", libc::EPERM), ("EINTR", libc::EIO)] {
+            let mut writer = Writer::open_with_tee_for(Vec::new(), io::sink(), false, WriterOps::none());
+            writer.begin(&crate::testing::unordered_root()).unwrap();
+            set(&mut writer, None).unwrap();
+            let failing = signature(data);
+            let e = writer
+                .write_signature_judged(&failing.signature, |ops, _| ops.verdict_of(&failing))
+                .unwrap_err();
+            assert_eq!((e.kind(), e.record_number()), (ErrorKind::Callback, Some(1)));
+            assert_eq!(uapi16_error::from(e).errno, errno);
+            let e = writer
+                .write_file(&FileObject::new(crate::testing::name("a")))
+                .unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Ended);
         }
         drop(Box::from_raw(judge));
     }

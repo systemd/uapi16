@@ -149,9 +149,11 @@ after_includes = '''
  *   fails ends the reader or the writer that ran it.
  *
  * - No call makes or verifies a signature. A reader counts the verdicts of
- *   the caller's verifier, see uapi16_reader_set_verifier(). Who verifies
- *   is set by the caller before a reader reads, and nothing in a manifest
- *   changes it.
+ *   the caller's verifier, see uapi16_reader_set_verifier(), and a writer
+ *   refuses what the caller's verifier did not take, see
+ *   uapi16_writer_set_verifier(). A verifier judges in its verify, which it
+ *   needs. Who verifies is set by the caller before a reader reads, and
+ *   nothing in a manifest changes it.
  *
  * - After fork(), the child can't use the objects of its parent: a
  *   function that can fail fails with -ECHILD there. Reports and errors
@@ -267,26 +269,28 @@ after_includes = '''
  *   uapi16_reader_set_verifier() and uapi16_writer_set_max_signatures(),
  *   store no error either and fail as such a setter does, with -E2BIG for
  *   a struct of a later header besides, and also for the state of their
- *   object: a reader with -EINVAL once it read and for a second verifier,
- *   and a writer with -ESTALE once it takes nothing more and with -EINVAL
- *   once it wrote a signature object.
+ *   object: a reader with -EINVAL once it read, a writer with -ESTALE once
+ *   it takes nothing more and with -EINVAL once it wrote a signature object
+ *   for how many it writes, and either with -EINVAL for a second verifier.
  *
  * - A setter that is called again with the same arguments changes nothing
  *   more, and returns what it returned before. The exceptions are
  *   uapi16_file_object_set_contents(), which takes the contents objects it
  *   is given and leaves NULL in their places, so a second call with them
- *   fails with -EINVAL, and uapi16_reader_set_verifier(), which takes one
- *   verifier, so a second call fails with -EINVAL whatever its arguments.
+ *   fails with -EINVAL, and uapi16_reader_set_verifier(),
+ *   uapi16_writer_set_verifier() and uapi16_manifest_writer_set_verifier(),
+ *   as an object takes one verifier, so a second call fails with -EINVAL
+ *   whatever its arguments.
  *
  * - A file object that no thread changes can be read from any thread, and
  *   so can the contents objects it lends.
  *
  * - A reader that failed to read an object or whose callback failed, a
  *   writer that failed to write a record or whose callback failed, a
- *   manifest writer whose walk failed, and a writer and a computation that
- *   are finished take nothing more: a later call that gives them more fails
- *   with -ESTALE. A finish that comes again returns what the first one
- *   returned, and writes nothing.
+ *   manifest writer whose walk or whose verifier failed, and a writer and a
+ *   computation that are finished take nothing more: a later call that
+ *   gives them more fails with -ESTALE. A finish that comes again returns
+ *   what the first one returned, and writes nothing.
  */
 
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || \

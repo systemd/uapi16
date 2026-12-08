@@ -75,7 +75,8 @@ capi::tests::extension_errors_through_pointers,
 capi::tests::through_a_pipe, capi::tests::generations,
 capi::runs::tests, capi::tests::signature_objects_past_the_most,
 capi::tests::unsigned_finishes,
-capi::tests::verifier_ops, capi::tests::verifier_callbacks and
+capi::tests::verifier_ops, capi::tests::verifier_callbacks,
+capi::tests::writer_verifiers and
 capi::tests::checks_what_a_caller_passes.
 A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
@@ -84,7 +85,10 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 - The Rust API and the C API behave the same. A change to what a call
   does goes into both, in the same series.
 - They differ only where the language forces it.
-- The writer takes what the reader takes, and refuses what it refuses.
+- The writer takes what the reader takes, and refuses what it refuses. A
+  writer with a verifier is the one exception: it refuses a signature
+  object that its verifier doesn't judge VERIFIED, which every reader
+  takes, as its caller asked it to.
 
 ## Calls
 
@@ -121,10 +125,11 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   uapi16_manifest_writer_add_object(). uapi16_manifest_writer_add_tree()
   is the other exception: a writer takes one walk, and a second one
   fails with -EINVAL. In Rust it fails with ErrorKind::InvalidArgument,
-  and its error hands the writer back. uapi16_reader_set_verifier() is
-  an exception as well: a reader takes one verifier, and a second call
-  fails with -EINVAL whatever its arguments, as a second walk does. So
-  are uapi16_reader_set_signed_part_fn(),
+  and its error hands the writer back. uapi16_reader_set_verifier(),
+  uapi16_writer_set_verifier() and uapi16_manifest_writer_set_verifier()
+  are exceptions as well: an object takes one verifier, and a second
+  call fails with -EINVAL whatever its arguments, as a second walk does.
+  So are uapi16_reader_set_signed_part_fn(),
   uapi16_writer_set_signed_part_fn() and
   uapi16_manifest_writer_set_signed_part_fn(), as an object takes one
   callback for its signed part. A call that failed set nothing, so no
@@ -259,10 +264,10 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   store no error either and fail as such a setter does, with -E2BIG for
   a struct of a later header besides, and also for the state of their
   object, after the checks of what they are given and of their process,
-  as "Calls" has them: a reader with -EINVAL once it read and for a
-  second verifier, a writer with -ESTALE once it takes nothing more and
-  with -EINVAL once it wrote a signature object, and either with -EINVAL
-  for a second callback of the signed part.
+  as "Calls" has them: a reader with -EINVAL once it read, a writer with
+  -ESTALE once it takes nothing more and with -EINVAL once it wrote a
+  signature object for how many it writes, and either with -EINVAL for a
+  second verifier or a second callback of the signed part.
 - A value that a later header can name and this library doesn't know is
   the exception: a feature, an order, a state of validity, a flag or a
   bit of flags of a later library fails with -EOPNOTSUPP instead, so that

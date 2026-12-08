@@ -19,6 +19,7 @@ use crate::listing::{Listing, Totals, Writing};
 use crate::scratch::Scratch;
 use crate::sys::NewFile;
 use crate::tree::Failure;
+use crate::verify::{NoVerifier, SignatureVerifier, Untaken, WriterVerifier};
 use crate::walk::{Add, AddFlags, Omitted, Walker, STEP_BUDGET};
 use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD_SIZE};
 
@@ -228,6 +229,10 @@ impl ManifestOptions {
             new_file: None,
             walked: false,
             max_signatures: crate::DEFAULT_MAX_SIGNATURES,
+            verifier: NoVerifier,
+            judging: None,
+            refused: None,
+            failed: None,
         })
     }
 
@@ -302,6 +307,10 @@ impl ManifestOptions {
             new_file: Some(new_file),
             walked: false,
             max_signatures: crate::DEFAULT_MAX_SIGNATURES,
+            verifier: NoVerifier,
+            judging: None,
+            refused: None,
+            failed: None,
         })
     }
 }
@@ -366,7 +375,7 @@ impl Default for ManifestOptions {
 /// A writer takes one walk, see [`ManifestWriter::add_tree`]. A second one
 /// fails with [`ErrorKind::InvalidArgument`], and its error hands the
 /// writer back as it was.
-pub struct ManifestWriter<W> {
+pub struct ManifestWriter<W, V = NoVerifier> {
     walker: Walker,
     out: W,
     /// The file of [`ManifestOptions::create_at`], which gets its name once
@@ -378,6 +387,19 @@ pub struct ManifestWriter<W> {
     /// How many signature objects the [`SignedManifestWriter`] adds at
     /// most, see [`ManifestWriter::set_max_signatures`].
     max_signatures: u64,
+    /// What takes the signed part and judges the signature objects the
+    /// [`SignedManifestWriter`] is given, see
+    /// [`ManifestWriter::with_verifier`], and [`NoVerifier`] for a writer
+    /// that has none.
+    verifier: V,
+    /// How the writer judges with it, once it took it.
+    judging: Option<WriterVerifier<V>>,
+    /// The error of a verifier that the writer can't take, which its next
+    /// call returns.
+    refused: Option<Error>,
+    /// The error that every call fails with once that call ended the
+    /// writer.
+    failed: Option<Error>,
 }
 
 /// The error of [`ManifestWriter::add_tree`], which took the writer: what
@@ -405,14 +427,14 @@ pub struct ManifestWriter<W> {
 /// let (manifest, _) = writer.add_tree(&esp, AddFlags::NONE)?.finish()?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-pub struct AddTreeError<W> {
+pub struct AddTreeError<W, V = NoVerifier> {
     error: Error,
     /// The writer, in a box of its own, so that the error stays small:
     /// a writer has a kilobyte and more.
-    writer: Option<Box<ManifestWriter<W>>>,
+    writer: Option<Box<ManifestWriter<W, V>>>,
 }
 
-impl<W> AddTreeError<W> {
+impl<W, V> AddTreeError<W, V> {
     /// What the call failed with.
     pub fn error(&self) -> &Error {
         &self.error
@@ -420,7 +442,7 @@ impl<W> AddTreeError<W> {
 
     /// The writer the call took, as it was, where nothing was walked: None
     /// for a walk that began and failed, which ended the writer.
-    pub fn into_inner(self) -> Option<ManifestWriter<W>> {
+    pub fn into_inner(self) -> Option<ManifestWriter<W, V>> {
         self.writer.map(|writer| *writer)
     }
 
@@ -431,12 +453,12 @@ impl<W> AddTreeError<W> {
 
     /// What the call failed with, and the writer of
     /// [`AddTreeError::into_inner`].
-    pub fn into_parts(self) -> (Error, Option<ManifestWriter<W>>) {
+    pub fn into_parts(self) -> (Error, Option<ManifestWriter<W, V>>) {
         (self.error, self.writer.map(|writer| *writer))
     }
 }
 
-impl<W: fmt::Debug> fmt::Debug for AddTreeError<W> {
+impl<W: fmt::Debug, V> fmt::Debug for AddTreeError<W, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AddTreeError")
             .field("error", &self.error)
@@ -445,23 +467,23 @@ impl<W: fmt::Debug> fmt::Debug for AddTreeError<W> {
     }
 }
 
-impl<W> fmt::Display for AddTreeError<W> {
+impl<W, V> fmt::Display for AddTreeError<W, V> {
     /// What the error the call failed with says.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.error.fmt(f)
     }
 }
 
-impl<W: fmt::Debug> std::error::Error for AddTreeError<W> {
+impl<W: fmt::Debug, V> std::error::Error for AddTreeError<W, V> {
     /// The source of the error the call failed with, as [`Error`] has it.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         std::error::Error::source(&self.error)
     }
 }
 
-impl<W> From<AddTreeError<W>> for Error {
+impl<W, V> From<AddTreeError<W, V>> for Error {
     /// What the call failed with. The writer goes.
-    fn from(error: AddTreeError<W>) -> Error {
+    fn from(error: AddTreeError<W, V>) -> Error {
         error.error
     }
 }
@@ -566,7 +588,7 @@ impl<X> From<FinishUnsignedError<X>> for Error {
     }
 }
 
-impl<W: fmt::Debug> fmt::Debug for ManifestWriter<W> {
+impl<W: fmt::Debug, V> fmt::Debug for ManifestWriter<W, V> {
     /// The writer the manifest goes to, but not what the writer keeps of
     /// the files until the manifest is written.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -576,18 +598,22 @@ impl<W: fmt::Debug> fmt::Debug for ManifestWriter<W> {
     }
 }
 
-impl<W> ManifestWriter<W> {
+impl<W, V> ManifestWriter<W, V> {
     /// The same writer, writing to what `wrap` makes of what it writes to:
     /// the C API has one type for the new file and for the descriptor of
     /// its caller that its writers write to.
     #[cfg(feature = "capi")]
-    pub(crate) fn map_out<O>(self, wrap: impl FnOnce(W) -> O) -> ManifestWriter<O> {
+    pub(crate) fn map_out<O>(self, wrap: impl FnOnce(W) -> O) -> ManifestWriter<O, V> {
         let ManifestWriter {
             walker,
             out,
             new_file,
             walked,
             max_signatures,
+            verifier,
+            judging,
+            refused,
+            failed,
         } = self;
         ManifestWriter {
             walker,
@@ -595,11 +621,92 @@ impl<W> ManifestWriter<W> {
             new_file,
             walked,
             max_signatures,
+            verifier,
+            judging,
+            refused,
+            failed,
+        }
+    }
+}
+
+impl<W> ManifestWriter<W> {
+    /// The same writer, with `verifier`, a verifier of the C API, which it
+    /// takes for none until uapi16_manifest_writer_set_verifier() sets it
+    /// in place, see [`ManifestWriter::set_verifier_of`]: the C API has one
+    /// type for its verifier.
+    #[cfg(feature = "capi")]
+    pub(crate) fn of_caller<V>(self, verifier: V) -> ManifestWriter<W, V> {
+        let ManifestWriter {
+            walker,
+            out,
+            new_file,
+            walked,
+            max_signatures,
+            failed,
+            ..
+        } = self;
+        ManifestWriter {
+            walker,
+            out,
+            new_file,
+            walked,
+            max_signatures,
+            verifier,
+            judging: None,
+            refused: None,
+            failed,
         }
     }
 }
 
 impl<W: Write> ManifestWriter<W> {
+    /// The writer, with `verifier` to judge the signature objects that the
+    /// [`SignedManifestWriter`] of [`ManifestWriter::finish_signed_part`]
+    /// is given, as [`Writer::with_verifier`](crate::Writer::with_verifier)
+    /// says for a writer of records. It takes the signed part as
+    /// [`ManifestWriter::finish_signed_part`] writes it, after the tee of
+    /// that call, and goes on to the [`SignedManifestWriter`]. Where the
+    /// writer finishes without that call, [`ManifestWriter::finish`] writes
+    /// the signed part, and the verifier takes it there: one whose write
+    /// fails then fails the finish with an error of the kind
+    /// [`ErrorKind::Callback`]. A verifier of no mechanism, or of one that
+    /// no signature object can have, is refused at the next call of the
+    /// writer, which fails with an error of the kind
+    /// [`ErrorKind::InvalidArgument`] and ends the writer: every later call
+    /// fails with an error of the kind [`ErrorKind::Ended`], and the file of
+    /// [`ManifestOptions::create_at`] goes.
+    pub fn with_verifier<V: Write + SignatureVerifier>(self, verifier: V) -> ManifestWriter<W, V> {
+        // The writer asks the verifier for its mechanisms once, here. It
+        // writes no signed part before finish_signed_part(), so the verifier
+        // takes all of it.
+        let (judging, refused) = match WriterVerifier::of(&verifier, true) {
+            Ok(judging) => (Some(judging), None),
+            Err(e) => (None, Some(e)),
+        };
+        let ManifestWriter {
+            walker,
+            out,
+            new_file,
+            walked,
+            max_signatures,
+            failed,
+            ..
+        } = self;
+        ManifestWriter {
+            walker,
+            out,
+            new_file,
+            walked,
+            max_signatures,
+            verifier,
+            judging,
+            refused,
+            failed,
+        }
+    }
+}
+
+impl<W: Write, V> ManifestWriter<W, V> {
     /// The directory `top` and everything below it, with `top` as the
     /// root. [`ManifestWriter::add_object`] and [`ManifestWriter::add_root`]
     /// may come before and after, and a writer takes one walk: a second one
@@ -735,7 +842,11 @@ impl<W: Write> ManifestWriter<W> {
     /// let (manifest, report) = writer.finish()?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn add_tree(mut self, top: impl AsFd, flags: AddFlags) -> Result<ManifestWriter<W>, AddTreeError<W>> {
+    pub fn add_tree(mut self, top: impl AsFd, flags: AddFlags) -> Result<ManifestWriter<W, V>, AddTreeError<W, V>> {
+        if let Err(error) = self.check_ended() {
+            self.give_up();
+            return Err(AddTreeError { error, writer: None });
+        }
         if self.walked {
             let message = "the writer walked a tree already, and takes one walk";
             let error = Error::new(ErrorKind::InvalidArgument, message.to_owned());
@@ -781,6 +892,7 @@ impl<W: Write> ManifestWriter<W> {
     ///
     /// [`ManifestProblem::FieldNotPermitted`]: crate::ManifestProblem::FieldNotPermitted
     pub fn add_root(&mut self, root: &RootObject) -> Result<(), Error> {
+        self.check_ended()?;
         self.run(Add::Root(root))
     }
 
@@ -795,6 +907,7 @@ impl<W: Write> ManifestWriter<W> {
     /// with [`ErrorKind::HardlinkMismatch`], and [`Error::hardlink_name`]
     /// names the first of them.
     pub fn add_object(&mut self, object: &FileObject) -> Result<(), Error> {
+        self.check_ended()?;
         self.run(Add::Object(object))
     }
 
@@ -805,6 +918,56 @@ impl<W: Write> ManifestWriter<W> {
     /// set, as a reader takes that many.
     pub fn set_max_signatures(&mut self, max: u64) {
         self.max_signatures = max;
+    }
+
+    /// Takes `verifier`, a verifier of the C API, which judges as `judging`
+    /// says, in place of the one that the writer was made with, which judged
+    /// nothing, see [`ManifestWriter::of_caller`]. `judging` has the
+    /// mechanisms checked already, as in C, where what the call is given
+    /// comes first. A writer takes one verifier.
+    #[cfg(feature = "capi")]
+    pub(crate) fn set_verifier_of(&mut self, verifier: V, judging: WriterVerifier<V>) -> Result<(), Error> {
+        self.check_ended()?;
+        if self.judging.is_some() {
+            let message = "the writer has a verifier, and takes one";
+            return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()));
+        }
+        self.verifier = verifier;
+        self.judging = Some(judging);
+        Ok(())
+    }
+
+    /// The verifier of the writer, see [`ManifestWriter::with_verifier`].
+    pub fn verifier(&self) -> &V {
+        &self.verifier
+    }
+
+    /// The verifier of the writer, to change it, see
+    /// [`ManifestWriter::with_verifier`].
+    pub fn verifier_mut(&mut self) -> &mut V {
+        &mut self.verifier
+    }
+
+    /// Fails where a call ended the writer, with the error every call fails
+    /// with then, and with the error of a verifier that the writer can't
+    /// take, see [`ManifestWriter::with_verifier`], the first time, which
+    /// ends the writer: the file of [`ManifestOptions::create_at`] goes
+    /// then. A writer that ended before keeps saying what ended it.
+    fn check_ended(&mut self) -> Result<(), Error> {
+        if let Some(error) = self.refused.take() {
+            if self.failed.is_none() {
+                let message = format!("an earlier call failed: {}", error.said());
+                self.failed = Some(Error::new(ErrorKind::Ended, message));
+            }
+            if let Some(new_file) = &self.new_file {
+                new_file.give_up();
+            }
+            return Err(error);
+        }
+        match &self.failed {
+            Some(failed) => Err(Error::new(ErrorKind::Ended, failed.said().to_string())),
+            None => Ok(()),
+        }
     }
 
     /// Does the add `add` from its beginning to its end, a step at a time.
@@ -890,19 +1053,35 @@ impl<W: Write> ManifestWriter<W> {
     /// let (manifest, _) = writer.finish()?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn finish_signed_part(self, mut tee: impl Write) -> Result<(SignedManifestWriter<W>, ManifestReport), Error> {
+    pub fn finish_signed_part(
+        mut self,
+        mut tee: impl Write,
+    ) -> Result<(SignedManifestWriter<W, V>, ManifestReport), Error> {
+        if let Err(e) = self.check_ended() {
+            self.give_up();
+            return Err(e);
+        }
         let ManifestWriter {
             walker,
             mut out,
             new_file,
             max_signatures,
+            mut verifier,
+            judging,
             ..
         } = self;
         // No add comes any more. The walker goes here, and nothing is
         // closed with it: the scratch file stays open until the signed part
         // is written.
         let (mut writing, omitted) = walker.finish();
-        let written = Self::write_signed_part(&mut writing, &mut out, &new_file, &mut tee);
+        let written = Self::write_signed_part(
+            &mut writing,
+            &mut out,
+            &new_file,
+            &mut tee,
+            judging.as_ref(),
+            &mut verifier,
+        );
         let encoder = writing.take_encoder();
         // The signed part is written, or it failed. Either way the blocks of
         // the scratch file go back before it is closed, which empties it: a
@@ -929,6 +1108,10 @@ impl<W: Write> ManifestWriter<W> {
             records: Vec::new(),
             added: HashSet::new(),
             max_signatures,
+            verifier,
+            judging,
+            refused: None,
+            failed: None,
         };
         Ok((signed, report))
     }
@@ -941,6 +1124,8 @@ impl<W: Write> ManifestWriter<W> {
         out: &mut W,
         new_file: &Option<NewFile>,
         tee: &mut impl Write,
+        judging: Option<&WriterVerifier<V>>,
+        verifier: &mut V,
     ) -> Result<Totals, Error> {
         let mut text = String::new();
         loop {
@@ -950,6 +1135,10 @@ impl<W: Write> ManifestWriter<W> {
             // have more than one record holds.
             for piece in text.as_bytes().chunks(MAX_RECORD_SIZE) {
                 tee.write_all(piece).map_err(Error::callback)?;
+                // A verifier that came before takes it after the tee.
+                if let Some(judging) = judging {
+                    judging.take(verifier, piece).map_err(Error::callback)?;
+                }
             }
             text.clear();
             if let ControlFlow::Break(totals) = step {
@@ -1023,7 +1212,7 @@ fn failed(new_file: &Option<NewFile>, error: io::Error) -> io::Error {
 /// writer.add_object(&FileObject::new(NameBuf::new("a")?))?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-pub struct SignedManifestWriter<W> {
+pub struct SignedManifestWriter<W, V = NoVerifier> {
     out: W,
     /// The file of [`ManifestOptions::create_at`], which gets its name once
     /// the manifest is complete.
@@ -1041,9 +1230,21 @@ pub struct SignedManifestWriter<W> {
     /// How many it adds at most, see
     /// [`SignedManifestWriter::set_max_signatures`].
     max_signatures: u64,
+    /// What judges the signature objects before they are added, see
+    /// [`SignedManifestWriter::with_verifier`], and [`NoVerifier`] for a
+    /// writer that has none.
+    verifier: V,
+    /// How the writer judges with it, once it took it.
+    judging: Option<WriterVerifier<V>>,
+    /// The error of a verifier that the writer can't take, which its next
+    /// call returns.
+    refused: Option<Error>,
+    /// The error of the verifier that failed, which ended the writer, see
+    /// [`SignedManifestWriter::check_ended`].
+    failed: Option<Error>,
 }
 
-impl<W: fmt::Debug> fmt::Debug for SignedManifestWriter<W> {
+impl<W: fmt::Debug, V> fmt::Debug for SignedManifestWriter<W, V> {
     /// The writer the manifest goes to, what the manifest lists and how
     /// many signature objects were added.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1056,6 +1257,49 @@ impl<W: fmt::Debug> fmt::Debug for SignedManifestWriter<W> {
 }
 
 impl<W: Write> SignedManifestWriter<W> {
+    /// The writer, with `verifier` to judge the signature objects that
+    /// [`SignedManifestWriter::add_signature`] is given from now on, as
+    /// [`Writer::with_verifier`](crate::Writer::with_verifier) says for a
+    /// writer of records. The signed part is written by now, so the verifier
+    /// takes none of it: it judges against what the tee of
+    /// [`ManifestWriter::finish_signed_part`] took. A verifier of no
+    /// mechanism, or of one that no signature object can have, is refused
+    /// at the next call of the writer, which fails with an error of the kind
+    /// [`ErrorKind::InvalidArgument`] and ends the writer.
+    pub fn with_verifier<V: Write + SignatureVerifier>(self, verifier: V) -> SignedManifestWriter<W, V> {
+        // The writer asks the verifier for its mechanisms once, here.
+        let (judging, refused) = match WriterVerifier::of(&verifier, false) {
+            Ok(judging) => (Some(judging), None),
+            Err(e) => (None, Some(e)),
+        };
+        let SignedManifestWriter {
+            out,
+            new_file,
+            encoder,
+            report,
+            records,
+            added,
+            max_signatures,
+            failed,
+            ..
+        } = self;
+        SignedManifestWriter {
+            out,
+            new_file,
+            encoder,
+            report,
+            records,
+            added,
+            max_signatures,
+            verifier,
+            judging,
+            refused,
+            failed,
+        }
+    }
+}
+
+impl<W: Write, V> SignedManifestWriter<W, V> {
     /// Adds the signature object `signature`, which
     /// [`SignedManifestWriter::finish`] writes behind the signed part. It is
     /// put together now, so one that makes a record larger than
@@ -1078,6 +1322,33 @@ impl<W: Write> SignedManifestWriter<W> {
     ///
     /// [`DEFAULT_MAX_SIGNATURES`]: crate::DEFAULT_MAX_SIGNATURES
     pub fn add_signature(&mut self, signature: &SignatureObject) -> Result<(), Error> {
+        self.add_signature_by(signature, WriterVerifier::judge)
+    }
+
+    /// What [`SignedManifestWriter::add_signature`] does, where `judge`
+    /// judges the signature object for the verifier, for the manifest
+    /// writer of the C API, whose ops->verify judges the object of its
+    /// caller, which it has in hand.
+    #[cfg(feature = "capi")]
+    pub(crate) fn add_signature_judged(
+        &mut self,
+        signature: &SignatureObject,
+        judge: impl FnOnce(&mut V, &SignatureObject) -> Result<crate::Verdict, Error>,
+    ) -> Result<(), Error> {
+        self.add_signature_by(signature, |judging, verifier, signature, record| {
+            judging.judge_with(verifier, signature, record, judge)
+        })
+    }
+
+    /// What [`SignedManifestWriter::add_signature`] does, where `judge`
+    /// judges the signature object with the verifier, if the writer has
+    /// one.
+    fn add_signature_by(
+        &mut self,
+        signature: &SignatureObject,
+        judge: impl FnOnce(&WriterVerifier<V>, &mut V, &SignatureObject, Option<u64>) -> Result<(), Untaken>,
+    ) -> Result<(), Error> {
+        self.check_ended()?;
         if self.added.contains(signature) {
             return Ok(());
         }
@@ -1086,6 +1357,21 @@ impl<W: Write> SignedManifestWriter<W> {
         if self.added.len() as u64 >= self.max_signatures {
             self.encoder.clear_record();
             return Err(Error::too_many_written(self.max_signatures).in_record(record_number));
+        }
+        if let Some(judging) = &self.judging {
+            let judged = judge(judging, &mut self.verifier, signature, record_number);
+            if judged.is_err() {
+                self.encoder.clear_record();
+            }
+            match judged {
+                Ok(()) => {}
+                Err(Untaken::Refused(e)) => return Err(e),
+                Err(Untaken::Failed(e)) => {
+                    let message = format!("an earlier add failed: {}", e.said());
+                    self.failed = Some(Error::new(ErrorKind::Ended, message).in_record(e.record_number()));
+                    return Err(e);
+                }
+            }
         }
         self.records.extend_from_slice(&self.encoder.record);
         self.encoder.clear_record();
@@ -1099,6 +1385,7 @@ impl<W: Write> SignedManifestWriter<W> {
     /// says for a writer of records. Fails with an error of the kind
     /// [`ErrorKind::InvalidArgument`] once a signature object was added.
     pub fn set_max_signatures(&mut self, max: u64) -> Result<(), Error> {
+        self.check_ended()?;
         if !self.added.is_empty() {
             let message = "the writer added a signature object, and how many it adds is set before the first";
             return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()));
@@ -1121,7 +1408,13 @@ impl<W: Write> SignedManifestWriter<W> {
     /// what [`ManifestWriter::finish_signed_part`] wrote, and the file of
     /// [`ManifestOptions::create_at`] goes. A writer that signs nothing
     /// after all says so with [`SignedManifestWriter::finish_unsigned`].
-    pub fn finish(self) -> Result<(W, ManifestReport), Error> {
+    pub fn finish(mut self) -> Result<(W, ManifestReport), Error> {
+        if let Err(e) = self.check_ended() {
+            if let Some(new_file) = &self.new_file {
+                new_file.give_up();
+            }
+            return Err(e);
+        }
         if self.added.is_empty() {
             if let Some(new_file) = &self.new_file {
                 new_file.give_up();
@@ -1141,11 +1434,70 @@ impl<W: Write> SignedManifestWriter<W> {
     /// the writer back then, as it was, see [`FinishUnsignedError`]: that is
     /// no call to finish unsigned, and a signature that was added is not
     /// dropped.
-    pub fn finish_unsigned(self) -> Result<(W, ManifestReport), FinishUnsignedError<SignedManifestWriter<W>>> {
+    pub fn finish_unsigned(mut self) -> Result<(W, ManifestReport), FinishUnsignedError<SignedManifestWriter<W, V>>> {
+        if let Err(error) = self.check_ended() {
+            if let Some(new_file) = &self.new_file {
+                new_file.give_up();
+            }
+            return Err(FinishUnsignedError::new(error, None));
+        }
         if let Err(error) = self.check_unsigned() {
             return Err(FinishUnsignedError::new(error, Some(self)));
         }
         self.finished().map_err(|error| FinishUnsignedError::new(error, None))
+    }
+
+    /// Takes `verifier`, a verifier of the C API, which judges as `judging`
+    /// says, as [`ManifestWriter::set_verifier_of`] does. The signed part is
+    /// written by now, so the verifier takes none of it. A writer takes one
+    /// verifier, also where the [`ManifestWriter`] had one, and none once
+    /// its verifier failed.
+    #[cfg(feature = "capi")]
+    pub(crate) fn set_verifier_of(&mut self, verifier: V, judging: WriterVerifier<V>) -> Result<(), Error> {
+        self.check_ended()?;
+        if self.judging.is_some() {
+            let message = "the writer has a verifier, and takes one";
+            return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()));
+        }
+        self.verifier = verifier;
+        self.judging = Some(judging);
+        Ok(())
+    }
+
+    /// The verifier of the writer, see
+    /// [`SignedManifestWriter::with_verifier`], such as to ask it why it
+    /// refused a signature object.
+    pub fn verifier(&self) -> &V {
+        &self.verifier
+    }
+
+    /// The verifier of the writer, to change it, see
+    /// [`SignedManifestWriter::with_verifier`].
+    pub fn verifier_mut(&mut self) -> &mut V {
+        &mut self.verifier
+    }
+
+    /// Fails where a verifier that failed ended the writer, with the error
+    /// every call fails with then, which says what the verifier failed
+    /// with, and with the error of a verifier that the writer can't take,
+    /// see [`SignedManifestWriter::with_verifier`], the first time, which
+    /// ends the writer as well. A writer that ended before keeps saying
+    /// what ended it. The C API asks it before it looks at the object of a
+    /// call.
+    pub(crate) fn check_ended(&mut self) -> Result<(), Error> {
+        if let Some(error) = self.refused.take() {
+            if self.failed.is_none() {
+                let message = format!("an earlier call failed: {}", error.said());
+                self.failed = Some(Error::new(ErrorKind::Ended, message));
+            }
+            return Err(error);
+        }
+        match &self.failed {
+            Some(failed) => {
+                Err(Error::new(ErrorKind::Ended, failed.said().to_string()).in_record(failed.record_number()))
+            }
+            None => Ok(()),
+        }
     }
 
     /// Fails where a signature object was added, which no finish without
@@ -2086,6 +2438,127 @@ mod tests {
         assert_eq!(refused.kind(), ErrorKind::TooManySignatures);
         assert_eq!(signed.finish().unwrap_err().kind(), ErrorKind::Unsigned);
         assert_eq!(names_in(&out.0), ["m", "plain", "signed"]);
+    }
+
+    /// A manifest writer with a verifier adds a signature object only where
+    /// the verifier judged it verified, and refuses the others, which are
+    /// not added and don't count. A verifier set before the signed part
+    /// takes it from finish_signed_part(), after the tee, and goes on to
+    /// the writer of the signature objects. One set on that writer takes
+    /// none of the signed part. A signature object that is not added again
+    /// reaches no verifier. A verifier that fails ends the writer, whose
+    /// finish leaves no file then, and so does one that the writer can't
+    /// take, at its next call.
+    #[test]
+    fn manifest_writers_check_what_they_are_given_to_sign() {
+        let out = TempDir::new("manifest-verifier");
+        let dir = File::open(&out.0).unwrap();
+        let judged_by = |mechanism: &str, data: &str| {
+            let mut signature = SignatureObject::new(mechanism);
+            signature.set_data(Some(data.as_bytes().to_vec()));
+            signature
+        };
+        let writer = |name: &str| {
+            let mut writer = ManifestOptions::new().create_at(&dir, Path::new(name)).unwrap();
+            writer.add_object(&FileObject::new(testing::name("a"))).unwrap();
+            writer
+        };
+        let invalid = |e: Error| assert_eq!(e.kind(), ErrorKind::InvalidArgument, "{}", e);
+        let before = writer("before").with_verifier(testing::Script::of(&["pkcs7"]));
+        let mut tee = Vec::new();
+        let (mut signed, _) = before.finish_signed_part(&mut tee).unwrap();
+        assert_eq!(signed.verifier().signed, tee);
+        for (mechanism, data) in [("pkcs7", "bad"), ("pkcs7", "declined"), ("openpgp", "good")] {
+            let e = signed.add_signature(&judged_by(mechanism, data)).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::NotVerified, "{}", e);
+        }
+        let good = judged_by("pkcs7", "good");
+        signed.add_signature(&good).unwrap();
+        signed.add_signature(&good).unwrap();
+        assert_eq!(signed.verifier().judged, ["pkcs7:bad", "pkcs7:declined", "pkcs7:good"]);
+        signed.finish().unwrap();
+        let read = read_whole(&fs::read(out.0.join("before")).unwrap()).unwrap();
+        assert_eq!(read.signatures, std::slice::from_ref(&good));
+
+        // Set once the signed part is written, as a second signer does: it
+        // takes none of the signed part.
+        let (mut signed, _) = writer("after").finish_signed_part(io::sink()).unwrap();
+        signed.add_signature(&judged_by("pkcs7", "bad")).unwrap();
+        let mut signed = signed.with_verifier(testing::Script::of(&["pkcs7"]));
+        let e = signed.add_signature(&judged_by("pkcs7", "declined")).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::NotVerified);
+        signed.add_signature(&good).unwrap();
+        assert!(signed.verifier().signed.is_empty());
+        signed.finish().unwrap();
+
+        // What it refused doesn't count.
+        let refused = writer("refused").with_verifier(testing::Script::of(&["pkcs7"]));
+        let (mut signed, _) = refused.finish_signed_part(io::sink()).unwrap();
+        assert_eq!(
+            signed.add_signature(&judged_by("pkcs7", "bad")).unwrap_err().kind(),
+            ErrorKind::NotVerified
+        );
+        assert_eq!(signed.finish().unwrap_err().kind(), ErrorKind::Unsigned);
+
+        // A verifier that fails ends the writer.
+        let (signed, _) = writer("failed").finish_signed_part(io::sink()).unwrap();
+        let mut signed = signed.with_verifier(testing::Script::of(&["pkcs7"]));
+        let e = signed.add_signature(&judged_by("pkcs7", "fail")).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Callback);
+        let ended = signed.add_signature(&good).unwrap_err();
+        assert!(
+            ended.kind() == ErrorKind::Ended && ended.to_string().contains("judging"),
+            "{}",
+            ended
+        );
+        assert_eq!(signed.set_max_signatures(1).unwrap_err().kind(), ErrorKind::Ended);
+        assert_eq!(signed.finish().unwrap_err().kind(), ErrorKind::Ended);
+        assert_eq!(names_in(&out.0), ["after", "before"]);
+
+        // A verifier of no mechanism, or of one that no signature object can
+        // have, takes nothing: the next call fails, and ends the writer, and
+        // the new file goes. That comes first, before what the call is
+        // given.
+        for mechanisms in [&[][..], &["pkcs7\u{fffe}"][..]] {
+            let mut none = writer("none").with_verifier(testing::Script::of(mechanisms));
+            invalid(none.add_object(&FileObject::new(testing::name("b"))).unwrap_err());
+            let e = none.add_root(&RootObject::default()).unwrap_err();
+            assert!(
+                e.kind() == ErrorKind::Ended && e.to_string().contains("an earlier call failed"),
+                "{}",
+                e
+            );
+            assert_eq!(none.finish().unwrap_err().kind(), ErrorKind::Ended);
+            let none = writer("none").with_verifier(testing::Script::of(mechanisms));
+            invalid(none.finish_signed_part(io::sink()).unwrap_err());
+            let none = writer("none").with_verifier(testing::Script::of(mechanisms));
+            let e = none.add_tree(&dir, AddFlags::NONE).unwrap_err();
+            assert_eq!(e.error().kind(), ErrorKind::InvalidArgument, "{}", e);
+            assert!(e.into_inner().is_none());
+            let (signed, _) = writer("none").finish_signed_part(io::sink()).unwrap();
+            let mut signed = signed.with_verifier(testing::Script::of(mechanisms));
+            invalid(signed.add_signature(&good).unwrap_err());
+            assert_eq!(signed.add_signature(&good).unwrap_err().kind(), ErrorKind::Ended);
+            assert_eq!(
+                signed.finish_unsigned().unwrap_err().into_error().kind(),
+                ErrorKind::Ended
+            );
+        }
+        assert_eq!(names_in(&out.0), ["after", "before"]);
+    }
+
+    /// A manifest writer hands each piece of the signed part to the tee of
+    /// [`ManifestWriter::finish_signed_part`] first, and then the same piece
+    /// to its verifier.
+    #[test]
+    fn manifest_writer_tee_before_verifier() {
+        let log = testing::Log::default();
+        let writer = ManifestOptions::new()
+            .open(Vec::new())
+            .unwrap()
+            .with_verifier(testing::Logging("verifier", log.clone()));
+        let _ = writer.finish_signed_part(testing::Logging("tee", log.clone())).unwrap();
+        testing::in_pairs(&log);
     }
 
     /// A step of the signed part that is larger than a record goes to the
@@ -3902,17 +4375,21 @@ mod tests {
         assert!(left.len() > FILES && left.iter().all(|&size| size == 0), "{:?}", left);
     }
 
-    /// A writer can go to another thread where what it writes to can, and
-    /// so can the options, the report and the errors.
+    /// A writer can go to another thread, and be shared between threads,
+    /// where what it writes to and its verifier can, and so can the
+    /// options, the report and the errors.
     #[test]
     fn send_and_sync() {
-        fn send<T: Send>() {}
         fn send_sync<T: Send + Sync>() {}
         fn send_sync_static<T: Send + Sync + 'static>() {}
-        send::<ManifestWriter<File>>();
-        send::<ManifestWriter<Vec<u8>>>();
-        send::<SignedManifestWriter<File>>();
-        send::<AddTreeError<File>>();
+        send_sync::<ManifestWriter<File>>();
+        send_sync::<ManifestWriter<Vec<u8>, testing::Script>>();
+        send_sync::<SignedManifestWriter<File>>();
+        send_sync::<SignedManifestWriter<File, testing::Script>>();
+        send_sync::<crate::Writer<File, File>>();
+        send_sync::<crate::Writer<File, File, testing::Script>>();
+        send_sync::<AddTreeError<File>>();
+        send_sync::<AddTreeError<File, testing::Script>>();
         send_sync::<ManifestOptions>();
         send_sync::<ManifestReport>();
         send_sync::<AddFlags>();

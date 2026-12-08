@@ -136,6 +136,25 @@ pub(super) struct VerifyFn {
 unsafe impl Send for VerifyFn {}
 
 impl VerifyFn {
+    /// None, for no callback.
+    pub(super) fn none() -> VerifyFn {
+        VerifyFn {
+            callback: None,
+            userdata: ptr::null_mut(),
+        }
+    }
+
+    /// What ops->verify of a writer says of the signature object `object`
+    /// of the caller: its verdict, or the error of a callback that failed or
+    /// gave a number that is no verdict. The verify of a writer is never
+    /// NULL, and one that is would be an error as well.
+    pub(super) fn verdict_of(&self, object: &uapi16_signature_object) -> Result<Verdict, Error> {
+        self.judge(object)?.ok_or_else(|| {
+            let message = "the verifier of the writer has no verify";
+            Error::new(ErrorKind::Callback, message.to_string())
+        })
+    }
+
     /// The callback `callback` of a caller with its `userdata`, which may
     /// be NULL, for none.
     ///
@@ -970,6 +989,47 @@ impl<'a, T> Place<'a, T> {
             // a `T`, as whoever made it said.
             unsafe { self.0.write(value) };
         }
+    }
+}
+
+/// The verifier of a writer of the C API, as the writer of the crate holds
+/// it: ops->signed_part and ops->verify with their `userdata`, which run
+/// inside the calls of that writer only. The writer judges the object of
+/// its caller with ops->verify in the call that is given it, see
+/// [`Writer::write_signature_judged`]. The one that a writer is made with
+/// has neither, and stays until uapi16_writer_set_verifier() or
+/// uapi16_manifest_writer_set_verifier() sets one in its place.
+#[derive(Debug)]
+pub(super) struct WriterOps {
+    signed_part: SignedPartFn,
+    verify: VerifyFn,
+}
+
+impl WriterOps {
+    /// The verifier with the callbacks `signed_part` and `verify`.
+    pub(super) fn new(signed_part: SignedPartFn, verify: VerifyFn) -> WriterOps {
+        WriterOps { signed_part, verify }
+    }
+
+    /// The verifier of a writer that has none yet, which takes nothing.
+    pub(super) fn none() -> WriterOps {
+        WriterOps::new(SignedPartFn::none(), VerifyFn::none())
+    }
+
+    /// What ops->verify says of the signature object `object` of the
+    /// caller, see [`VerifyFn::verdict_of`].
+    pub(super) fn verdict_of(&self, object: &uapi16_signature_object) -> Result<Verdict, Error> {
+        self.verify.verdict_of(object)
+    }
+}
+
+impl Write for WriterOps {
+    fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
+        self.signed_part.write(piece)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 

@@ -441,6 +441,166 @@ impl Mechanism {
     }
 }
 
+/// The verifier of a writer that has none: the default of [`Writer`],
+/// [`ManifestWriter`] and [`SignedManifestWriter`] until they are given one,
+/// see [`Writer::with_verifier`].
+///
+/// [`ManifestWriter`]: crate::ManifestWriter
+/// [`SignedManifestWriter`]: crate::SignedManifestWriter
+/// [`Writer`]: crate::Writer
+/// [`Writer::with_verifier`]: crate::Writer::with_verifier
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct NoVerifier;
+
+/// How a writer judges with its verifier, a `V`, see
+/// [`Writer::with_verifier`]: the mechanisms of the verifier, which the
+/// writer asked for once, whether the verifier takes the signed part,
+/// which it does where it came before the writer wrote any of it, and how
+/// the writer hands it the signed part and has it judge, which the writer
+/// knows from where it took the verifier, so that it needs no more of a
+/// `V` itself.
+///
+/// [`Writer::with_verifier`]: crate::Writer::with_verifier
+pub(crate) struct WriterVerifier<V> {
+    mechanisms: Vec<String>,
+    takes_signed_part: bool,
+    take: fn(&mut V, &[u8]) -> io::Result<()>,
+    judge: fn(&mut V, &SignatureObject) -> Result<Verdict, Error>,
+}
+
+impl<V> fmt::Debug for WriterVerifier<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WriterVerifier")
+            .field("mechanisms", &self.mechanisms)
+            .field("takes_signed_part", &self.takes_signed_part)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a verifier of a writer took no signature object: it refused it,
+/// after which the writer goes on, or it failed, which ends the writer.
+#[derive(Debug)]
+pub(crate) enum Untaken {
+    Refused(Error),
+    Failed(Error),
+}
+
+impl<V> WriterVerifier<V> {
+    /// How a writer judges with `verifier`, a verifier of the caller, which
+    /// takes the signed part where `takes_signed_part` says so. A verifier
+    /// of no mechanism, or of one that no signature object can have, would
+    /// take nothing, and is refused, as a reader refuses it.
+    pub(crate) fn of(verifier: &V, takes_signed_part: bool) -> Result<WriterVerifier<V>, Error>
+    where
+        V: io::Write + SignatureVerifier,
+    {
+        Ok(WriterVerifier {
+            mechanisms: Gate::checked_mechanisms(verifier.mechanisms())?,
+            takes_signed_part,
+            take: |verifier, piece| verifier.write_all(piece),
+            judge: |verifier, signature| verifier.verify(signature).map_err(Error::verifier),
+        })
+    }
+
+    /// How a writer of the C API judges with its verifier, of the
+    /// mechanisms `mechanisms`, which takes the signed part where
+    /// `takes_signed_part` says so. The writer of the C API judges the
+    /// object of its caller in the call that is given it, see
+    /// [`Writer::write_signature_judged`], so the writer never asks the
+    /// verifier to judge on its own, which fails.
+    ///
+    /// [`Writer::write_signature_judged`]: crate::Writer::write_signature_judged
+    #[cfg(feature = "capi")]
+    pub(crate) fn of_caller(mechanisms: Vec<String>, takes_signed_part: bool) -> Result<WriterVerifier<V>, Error>
+    where
+        V: io::Write,
+    {
+        Ok(WriterVerifier {
+            mechanisms: Gate::checked_mechanisms(mechanisms)?,
+            takes_signed_part,
+            take: |verifier, piece| verifier.write_all(piece),
+            judge: |_, _| {
+                let message = "the writer of the C API judges the object of its caller in the call that is given it";
+                Err(Error::new(ErrorKind::Callback, message.to_string()))
+            },
+        })
+    }
+
+    /// Whether the verifier takes the signed part.
+    pub(crate) fn takes_signed_part(&self) -> bool {
+        self.takes_signed_part
+    }
+
+    /// Hands `verifier` the piece `piece` of the signed part, where it
+    /// takes it.
+    pub(crate) fn take(&self, verifier: &mut V, piece: &[u8]) -> io::Result<()> {
+        match self.takes_signed_part {
+            true => (self.take)(verifier, piece),
+            false => Ok(()),
+        }
+    }
+
+    /// Judges `signature`, which the writer is to write as the record
+    /// `record`, with `verifier`, as [`WriterVerifier::judge_with`] does.
+    pub(crate) fn judge(
+        &self,
+        verifier: &mut V,
+        signature: &SignatureObject,
+        record: Option<u64>,
+    ) -> Result<(), Untaken> {
+        self.judge_with(verifier, signature, record, self.judge)
+    }
+
+    /// Judges `signature`, which the writer is to write as the record
+    /// `record`, with `judge`, which is handed `verifier`: fine for one it
+    /// judged [`Verdict::Verified`], refused for one it judged otherwise and
+    /// for one of another mechanism, which it is never given, and failed
+    /// where it failed. The errors name the mechanisms of the verifier,
+    /// which came from the caller, and never one of the object.
+    pub(crate) fn judge_with(
+        &self,
+        verifier: &mut V,
+        signature: &SignatureObject,
+        record: Option<u64>,
+        judge: impl FnOnce(&mut V, &SignatureObject) -> Result<Verdict, Error>,
+    ) -> Result<(), Untaken> {
+        let names = |mechanisms: &[String]| {
+            let names: Vec<String> = mechanisms
+                .iter()
+                .map(|mechanism| mechanism.escape_debug().to_string())
+                .collect();
+            names.join(", ")
+        };
+        if !self
+            .mechanisms
+            .iter()
+            .any(|mechanism| mechanism == signature.mechanism())
+        {
+            let message = format!(
+                "the signature object is of none of the mechanisms of the verifier of the writer, {}",
+                names(&self.mechanisms)
+            );
+            return Err(Untaken::Refused(
+                Error::new(ErrorKind::NotVerified, message).in_record(record),
+            ));
+        }
+        let verdict = judge(verifier, signature).map_err(|e| Untaken::Failed(e.in_record(record)))?;
+        let said = match verdict {
+            Verdict::Verified(_) => return Ok(()),
+            Verdict::Declined => "declined (another key or algorithm, or good but not enough)",
+            Verdict::Bad => "bad",
+        };
+        let message = format!(
+            "the verifier of the writer, of {}, did not verify the signature object: {}",
+            names(&self.mechanisms),
+            said
+        );
+        Err(Untaken::Refused(
+            Error::new(ErrorKind::NotVerified, message).in_record(record),
+        ))
+    }
+}
+
 /// What a reader checks of the signature objects of its manifest: that it
 /// has no more of them than the reader takes, and, where the reader has a
 /// verifier, that the verdicts of the verifier allow the end of the
@@ -721,7 +881,7 @@ impl Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{name, unordered_root, PIECES};
+    use crate::testing::{name, unordered_root, Script, PIECES};
     use crate::{FileObject, Object, Reader};
     use std::io::{Read, Write};
 
@@ -751,56 +911,6 @@ mod tests {
     /// object record 1.
     fn trailer_of(signatures: usize) -> u64 {
         2 + signatures as u64
-    }
-
-    /// A verifier of `mechanisms` that judges a signature object by its
-    /// data alone: "good" is verified, "declined" declined, "fail" an error
-    /// of EPERM, "block" one that would block, and anything else bad. It
-    /// notes each signature object it judges, as its mechanism and its data,
-    /// and the signed part it takes.
-    #[derive(Debug, Default)]
-    struct Script {
-        mechanisms: Vec<String>,
-        judged: Vec<String>,
-        signed: Vec<u8>,
-    }
-
-    impl Script {
-        fn of(mechanisms: &[&str]) -> Script {
-            Script {
-                mechanisms: mechanisms.iter().map(|mechanism| mechanism.to_string()).collect(),
-                ..Script::default()
-            }
-        }
-    }
-
-    impl Write for Script {
-        fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
-            self.signed.extend_from_slice(piece);
-            Ok(piece.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl SignatureVerifier for Script {
-        fn mechanisms(&self) -> Vec<String> {
-            self.mechanisms.clone()
-        }
-
-        fn verify(&mut self, signature: &SignatureObject) -> io::Result<Verdict> {
-            let data = String::from_utf8_lossy(signature.data().unwrap_or_default()).into_owned();
-            self.judged.push(format!("{}:{}", signature.mechanism(), data));
-            match data.as_str() {
-                "good" => Ok(Verdict::Verified(SignatureVerified::assertion())),
-                "declined" => Ok(Verdict::Declined),
-                "fail" => Err(io::Error::from_raw_os_error(libc::EPERM)),
-                "block" => Err(io::ErrorKind::WouldBlock.into()),
-                _ => Ok(Verdict::Bad),
-            }
-        }
     }
 
     /// What a reader of `bytes` with the verifier `verifier` and the flags

@@ -2,6 +2,7 @@
 //! Writing a manifest to a [`Write`]: a [`Writer`] writes out what an
 //! [`Encoder`] puts together.
 
+use std::fmt;
 use std::io::{self, Write};
 
 use crate::encoder::Encoder;
@@ -9,6 +10,7 @@ use crate::error::{Error, ErrorKind};
 use crate::manifest::FinishUnsignedError;
 use crate::object::{FileObject, RootObject, SignatureObject};
 use crate::record_decoder::ROOT_RECORD;
+use crate::verify::{NoVerifier, SignatureVerifier, Untaken, WriterVerifier};
 
 /// A write of a [`Writer`] that failed, or the handing over of what it
 /// wrote to its tee: the number of its record, where the writer knows it,
@@ -28,6 +30,20 @@ impl FailedWrite {
     fn new(record_number: Option<u64>, name: Option<&str>, error: &io::Error) -> FailedWrite {
         let message = format!("an earlier write failed: {}", error);
         FailedWrite::of(record_number, name, message)
+    }
+
+    /// The signature object of the record with the number `record_number`,
+    /// which the verifier failed to judge with `error`. It was not written.
+    fn verifier(record_number: Option<u64>, error: &Error) -> FailedWrite {
+        let message = format!("an earlier write failed: {}", error.said());
+        FailedWrite::of(record_number, None, message)
+    }
+
+    /// The verifier that the writer could not take, see
+    /// [`Writer::with_verifier`], which `error` says why of.
+    fn refused(error: &Error) -> FailedWrite {
+        let message = format!("an earlier call failed: {}", error.said());
+        FailedWrite::of(None, None, message)
     }
 
     /// The record with the number `record_number` of the file object
@@ -104,7 +120,8 @@ impl FailedWrite {
 /// refuses is not written, and the writer goes on as if it had not been
 /// given it. A write that fails ends the writer: every later call fails
 /// with an [`ErrorKind::Ended`] error that names the write that failed. So
-/// does a tee that fails, see [`Writer::open_with_tee`].
+/// does a tee that fails, see [`Writer::open_with_tee`], and a panic of the
+/// output, the tee or the verifier that the caller catches.
 ///
 /// A new root file object, [`RootObject::default`], records the default
 /// features and declares the code point order. One without an order makes
@@ -189,8 +206,7 @@ impl FailedWrite {
 /// [`MAX_CONTENTS`]: crate::MAX_CONTENTS
 /// [`MAX_RECORD_SIZE`]: crate::MAX_RECORD_SIZE
 /// [`Reader`]: crate::Reader
-#[derive(Debug)]
-pub struct Writer<W, T = io::Sink> {
+pub struct Writer<W, T = io::Sink, V = NoVerifier> {
     out: W,
     /// What puts the records together, once the writer began its manifest,
     /// see [`Writer::begin`] and [`Writer::begin_signatures`].
@@ -206,6 +222,35 @@ pub struct Writer<W, T = io::Sink> {
     for_signer: bool,
     /// What the signed part goes to, see [`Writer::open_with_tee`].
     tee: T,
+    /// What judges the signature objects before they are written, see
+    /// [`Writer::with_verifier`], and [`NoVerifier`] for a writer that has
+    /// none.
+    verifier: V,
+    /// How the writer judges with it, once it took it.
+    judging: Option<WriterVerifier<V>>,
+    /// The error of a verifier that the writer can't take, which its next
+    /// call returns.
+    refused: Option<Error>,
+    /// Whether a call was left by a panic of what the writer calls out to,
+    /// see [`Writer::calling_out`], which ends the writer.
+    panicked: bool,
+}
+
+impl<W: fmt::Debug, T: fmt::Debug, V> fmt::Debug for Writer<W, T, V> {
+    /// What the writer writes to, its tee and how far it got, but not its
+    /// verifier, as the manifest writers show none: a verifier of a caller
+    /// need not be Debug.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Writer")
+            .field("out", &self.out)
+            .field("encoder", &self.encoder)
+            .field("failed", &self.failed)
+            .field("signatures", &self.signatures)
+            .field("max_signatures", &self.max_signatures)
+            .field("for_signer", &self.for_signer)
+            .field("tee", &self.tee)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The encoder of a writer that began its manifest, see [`Writer::begin`].
@@ -224,7 +269,7 @@ impl<W: Write> Writer<W> {
     /// that write fail with an error of the kind
     /// [`ErrorKind::InvalidArgument`].
     pub fn open(out: W) -> Writer<W> {
-        Writer::of(out, io::sink(), false)
+        Writer::of(out, io::sink(), false, NoVerifier)
     }
 
     /// Starts the writer behind a signed part that the caller wrote to its
@@ -327,16 +372,66 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn open_with_tee(out: W, tee: T) -> Writer<W, T> {
-        Writer::of(out, tee, true)
+        Writer::of(out, tee, true, NoVerifier)
     }
 
+    /// The writer, with `verifier` to judge every signature object that
+    /// [`Writer::write_signature`] is given from now on, before it is
+    /// written: one of its mechanisms that it doesn't judge
+    /// [`Verdict::Verified`] is refused with an error of the kind
+    /// [`ErrorKind::NotVerified`], and so is one of another mechanism. A
+    /// refused one is not written and doesn't count, and the writer goes on
+    /// as if it had not been given it. A writer judges each signature object
+    /// on its own: the verifier says [`Verdict::Verified`] for every one that
+    /// holds with a key it trusts, unlike a verifier of a reader that needs
+    /// several, see [`SignatureVerifier`]. A verifier that fails ends the
+    /// writer, as a tee that fails does. [`Writer::verifier`] reaches it,
+    /// such as to ask it why it refused one.
+    ///
+    /// A verifier that comes before [`Writer::begin`] takes the signed part
+    /// from its first byte, as the tee does, after the tee. One that comes
+    /// after takes none of it, and judges against what the tee took, which
+    /// the caller hands it. A writer behind a signed part writes none, so
+    /// [`Writer::begin_signatures`] is one of a writer without a verifier,
+    /// whose verifier comes after it. A writer takes one verifier.
+    ///
+    /// A verifier of no mechanism, or of one that no signature object can
+    /// have, verifies nothing: the next call of the writer fails with an
+    /// error of the kind [`ErrorKind::InvalidArgument`], which ends the
+    /// writer, as the first read of a reader with such a verifier does.
+    ///
+    /// [`SignatureVerifier`]: crate::SignatureVerifier
+    /// [`Verdict::Verified`]: crate::Verdict::Verified
+    pub fn with_verifier<V: Write + SignatureVerifier>(self, verifier: V) -> Writer<W, T, V> {
+        // The writer asks the verifier for its mechanisms once, here.
+        let (judging, refused) = match WriterVerifier::of(&verifier, self.encoder.is_none()) {
+            Ok(judging) => (Some(judging), None),
+            Err(e) => (None, Some(e)),
+        };
+        Writer {
+            out: self.out,
+            encoder: self.encoder,
+            failed: self.failed,
+            signatures: self.signatures,
+            max_signatures: self.max_signatures,
+            for_signer: self.for_signer,
+            tee: self.tee,
+            verifier,
+            judging,
+            refused,
+            panicked: self.panicked,
+        }
+    }
+}
+
+impl<W: Write, T: Write, V> Writer<W, T, V> {
     /// What [`Writer::open_with_tee`] makes, for a signer where
     /// `for_signer` says so, see [`Writer::finish`]. The C API has its
     /// writer of records take its callback as the tee, whether it has one
     /// or not, and it writes for a signer only where it has one.
     #[cfg(feature = "capi")]
-    pub(crate) fn open_with_tee_for(out: W, tee: T, for_signer: bool) -> Writer<W, T> {
-        Writer::of(out, tee, for_signer)
+    pub(crate) fn open_with_tee_for(out: W, tee: T, for_signer: bool, verifier: V) -> Writer<W, T, V> {
+        Writer::of(out, tee, for_signer, verifier)
     }
 
     /// Takes `tee` as the tee of a writer of the C API, which writes for a
@@ -349,8 +444,9 @@ impl<W: Write, T: Write> Writer<W, T> {
     }
 
     /// A writer to `out`, which hands the signed part to `tee`, for a signer
-    /// where `for_signer` says so. It writes nothing yet.
-    fn of(out: W, tee: T, for_signer: bool) -> Writer<W, T> {
+    /// where `for_signer` says so, with `verifier`, which it takes for none
+    /// yet. It writes nothing yet.
+    fn of(out: W, tee: T, for_signer: bool, verifier: V) -> Writer<W, T, V> {
         Writer {
             out,
             encoder: None,
@@ -359,6 +455,10 @@ impl<W: Write, T: Write> Writer<W, T> {
             max_signatures: crate::DEFAULT_MAX_SIGNATURES,
             for_signer,
             tee,
+            verifier,
+            judging: None,
+            refused: None,
+            panicked: false,
         }
     }
 
@@ -371,8 +471,11 @@ impl<W: Write, T: Write> Writer<W, T> {
     pub fn begin(&mut self, root: &RootObject) -> Result<(), Error> {
         self.check_ended()?;
         self.check_new()?;
-        self.encoder = Some(Encoder::encode_root(root)?);
-        self.write_out(Some(ROOT_RECORD), true, None)
+        let mut encoder = Encoder::encode_root(root)?;
+        let written = self.calling_out(|writer| writer.write_out(&encoder.record, Some(ROOT_RECORD), true, None));
+        encoder.clear_record();
+        self.encoder = Some(encoder);
+        written
     }
 
     /// What [`Writer::begin_signatures`] does, also for the writer of the C
@@ -381,6 +484,10 @@ impl<W: Write, T: Write> Writer<W, T> {
     pub(crate) fn begin_behind_signed_part(&mut self) -> Result<(), Error> {
         self.check_ended()?;
         self.check_new()?;
+        if self.judging.as_ref().is_some_and(WriterVerifier::takes_signed_part) {
+            let message = "the verifier of the writer takes the signed part, which a writer behind one does not write";
+            return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()));
+        }
         self.encoder = Some(Encoder::behind_signed_part());
         self.for_signer = true;
         Ok(())
@@ -414,18 +521,100 @@ impl<W: Write, T: Write> Writer<W, T> {
     ///
     /// [`DEFAULT_MAX_SIGNATURES`]: crate::DEFAULT_MAX_SIGNATURES
     pub fn write_signature(&mut self, signature: &SignatureObject) -> Result<(), Error> {
+        self.write_signature_by(signature, WriterVerifier::judge)
+    }
+
+    /// What [`Writer::write_signature`] does, where `judge` judges the
+    /// signature object for the verifier, which it is handed, for the
+    /// writer of the C API, whose ops->verify judges the object of its
+    /// caller, which it has in hand.
+    #[cfg(feature = "capi")]
+    pub(crate) fn write_signature_judged(
+        &mut self,
+        signature: &SignatureObject,
+        judge: impl FnOnce(&mut V, &SignatureObject) -> Result<crate::Verdict, Error>,
+    ) -> Result<(), Error> {
+        self.write_signature_by(signature, |judging, verifier, signature, record| {
+            judging.judge_with(verifier, signature, record, judge)
+        })
+    }
+
+    /// What [`Writer::write_signature`] does, where `judge` judges the
+    /// signature object as the verifier, if the writer has one, see
+    /// [`WriterVerifier::judge`].
+    fn write_signature_by(
+        &mut self,
+        signature: &SignatureObject,
+        judge: impl FnOnce(&WriterVerifier<V>, &mut V, &SignatureObject, Option<u64>) -> Result<(), Untaken>,
+    ) -> Result<(), Error> {
         self.check_ended()?;
-        let encoder = begun(&mut self.encoder)?;
+        // The encoder is out of the writer while it puts the record
+        // together, so that the writer can write it out, and goes back
+        // whatever comes of that.
+        let mut encoder = self.encoder.take().ok_or_else(Error::not_begun)?;
+        let written = self.calling_out(|writer| writer.write_signature_with(&mut encoder, signature, judge));
+        self.encoder = Some(encoder);
+        written
+    }
+
+    /// What [`Writer::write_signature_by`] does with the encoder `encoder`.
+    fn write_signature_with(
+        &mut self,
+        encoder: &mut Encoder,
+        signature: &SignatureObject,
+        judge: impl FnOnce(&WriterVerifier<V>, &mut V, &SignatureObject, Option<u64>) -> Result<(), Untaken>,
+    ) -> Result<(), Error> {
         let record_number = encoder.next_record_number;
         encoder.put_signature_together(signature)?;
         if self.signatures >= self.max_signatures {
             encoder.clear_record();
             return Err(Error::too_many_written(self.max_signatures).in_record(record_number));
         }
-        self.write_out(record_number, false, None)?;
-        begun(&mut self.encoder)?.commit_signature();
+        if let Some(judging) = &self.judging {
+            let judged = judge(judging, &mut self.verifier, signature, record_number);
+            if judged.is_err() {
+                encoder.clear_record();
+            }
+            match judged {
+                Ok(()) => {}
+                Err(Untaken::Refused(e)) => return Err(e),
+                Err(Untaken::Failed(e)) => {
+                    self.failed = Some(FailedWrite::verifier(record_number, &e));
+                    return Err(e);
+                }
+            }
+        }
+        let written = self.write_out(&encoder.record, record_number, false, None);
+        encoder.clear_record();
+        written?;
+        encoder.commit_signature();
         self.signatures += 1;
         Ok(())
+    }
+
+    /// Takes `verifier`, a verifier of the C API, which judges as `judging`
+    /// says, in place of the one that the writer was made with, which judged
+    /// nothing, see [`Writer::open_with_tee_for`]. What the call is given
+    /// comes before the state of the writer, as in C: `judging` has the
+    /// mechanisms checked already. A writer takes one verifier, and none
+    /// once it ended.
+    #[cfg(feature = "capi")]
+    pub(crate) fn set_verifier_of(&mut self, verifier: V, judging: WriterVerifier<V>) -> Result<(), Error> {
+        self.check_ended()?;
+        if self.judging.is_some() {
+            let message = "the writer has a verifier, and takes one";
+            return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()));
+        }
+        self.verifier = verifier;
+        self.judging = Some(judging);
+        Ok(())
+    }
+
+    /// Whether the writer began its manifest, after which a verifier takes
+    /// none of the signed part.
+    #[cfg(feature = "capi")]
+    pub(crate) fn has_begun(&self) -> bool {
+        self.encoder.is_some()
     }
 
     /// Sets how many signature objects the writer writes at most,
@@ -482,7 +671,7 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// of the kind [`ErrorKind::InvalidArgument`] as well.
     ///
     /// [`FinishUnsignedError`]: crate::FinishUnsignedError
-    pub fn finish_unsigned(self) -> Result<W, FinishUnsignedError<Writer<W, T>>> {
+    pub fn finish_unsigned(mut self) -> Result<W, FinishUnsignedError<Writer<W, T, V>>> {
         if let Err(error) = self.check_ended() {
             return Err(FinishUnsignedError::new(error, None));
         }
@@ -522,14 +711,52 @@ impl<W: Write, T: Write> Writer<W, T> {
         &mut self.tee
     }
 
+    /// The verifier of the writer, see [`Writer::with_verifier`], such as
+    /// to ask it why it refused a signature object.
+    pub fn verifier(&self) -> &V {
+        &self.verifier
+    }
+
+    /// The verifier of the writer, to change it, see
+    /// [`Writer::with_verifier`].
+    pub fn verifier_mut(&mut self) -> &mut V {
+        &mut self.verifier
+    }
+
     /// Fails where a write that failed ended the writer, or the tee that
-    /// failed to take what it wrote, with the error every call fails with
-    /// then. The C API asks it before it looks at the object of a call.
-    pub(crate) fn check_ended(&self) -> Result<(), Error> {
+    /// failed to take what it wrote, or a panic, see
+    /// [`Writer::calling_out`], with the error every call fails with then,
+    /// and with the error of a verifier that the writer can't take, see
+    /// [`Writer::with_verifier`], the first time, after which the writer is
+    /// ended as well. A writer that ended before keeps saying what ended
+    /// it. The C API asks it before it looks at the object of a call.
+    pub(crate) fn check_ended(&mut self) -> Result<(), Error> {
+        if let Some(error) = self.refused.take() {
+            if self.failed.is_none() {
+                self.failed = Some(FailedWrite::refused(&error));
+            }
+            return Err(error);
+        }
+        if self.panicked {
+            let message = "an earlier call panicked, and the writer takes nothing more";
+            return Err(Error::new(ErrorKind::Ended, message.to_string()));
+        }
         match &self.failed {
             Some(failed) => Err(failed.error()),
             None => Ok(()),
         }
+    }
+
+    /// Runs `call`, which calls out to what the writer writes to, to its
+    /// tee or to its verifier, any of which may panic. A panic that the
+    /// caller catches leaves the writer ended, as std's BufWriter notes one
+    /// in its `panicked`: the encoder may be out of the writer then, and
+    /// what the writer wrote and what its tee took may not agree.
+    fn calling_out<R>(&mut self, call: impl FnOnce(&mut Self) -> R) -> R {
+        self.panicked = true;
+        let returned = call(self);
+        self.panicked = false;
+        returned
     }
 
     /// The number of the record that is written next, counting from 0 for
@@ -577,20 +804,35 @@ impl<W: Write, T: Write> Writer<W, T> {
         name: Option<&str>,
     ) -> Result<(), Error> {
         self.check_ended()?;
-        let encoder = begun(&mut self.encoder)?;
+        // As in write_signature(), the encoder is out of the writer
+        // meanwhile.
+        let mut encoder = self.encoder.take().ok_or_else(Error::not_begun)?;
         let record_number = encoder.next_record_number;
-        encode(encoder)?;
-        self.write_out(record_number, signed, name)
+        let sent = self.calling_out(|writer| {
+            encode(&mut encoder).and_then(|()| {
+                let written = writer.write_out(&encoder.record, record_number, signed, name);
+                encoder.clear_record();
+                written
+            })
+        });
+        self.encoder = Some(encoder);
+        sent
     }
 
-    /// Writes out the record the encoder put together, the one with the
-    /// number `record_number`, where the writer knows it, in one write, and
-    /// hands it to the tee where `signed` says that it is one of the signed
-    /// part. A write that fails is the last one: the encoder has taken the
-    /// record by then, and a part of it may be written. So is one that the
-    /// tee fails to take. Their errors name the record, and its file object
-    /// `name` where it is the record of one.
-    fn write_out(&mut self, record_number: Option<u64>, signed: bool, name: Option<&str>) -> Result<(), Error> {
+    /// Writes out the record `record` that the encoder put together, the
+    /// one with the number `record_number`, where the writer knows it, in
+    /// one write, and hands it to the tee where `signed` says that it is one
+    /// of the signed part. A write that fails is the last one: the encoder
+    /// has taken the record by then, and a part of it may be written. So is
+    /// one that the tee fails to take. Their errors name the record, and its
+    /// file object `name` where it is the record of one.
+    fn write_out(
+        &mut self,
+        record: &[u8],
+        record_number: Option<u64>,
+        signed: bool,
+        name: Option<&str>,
+    ) -> Result<(), Error> {
         let about = |error: Error| {
             let error = error.in_record(record_number);
             match name {
@@ -598,20 +840,26 @@ impl<W: Write, T: Write> Writer<W, T> {
                 None => error,
             }
         };
-        let encoder = begun(&mut self.encoder)?;
-        let written = self.out.write_all(&encoder.record).map_err(|e| {
+        let written = self.out.write_all(record).map_err(|e| {
             self.failed = Some(FailedWrite::new(record_number, name, &e));
             about(Error::from(e))
         });
         let teed = match written {
-            Ok(()) if signed => self.tee.write_all(&encoder.record).map_err(|e| {
+            Ok(()) if signed => self.tee.write_all(record).map_err(|e| {
                 self.failed = Some(FailedWrite::tee(record_number, name, &e));
                 about(Error::callback(e))
             }),
             written => written,
         };
-        encoder.clear_record();
-        teed
+        // A verifier that came before the signed part takes it as well,
+        // after the tee.
+        match (teed, &self.judging) {
+            (Ok(()), Some(judging)) if signed => judging.take(&mut self.verifier, record).map_err(|e| {
+                self.failed = Some(FailedWrite::tee(record_number, name, &e));
+                about(Error::callback(e))
+            }),
+            (teed, _) => teed,
+        }
     }
 }
 
@@ -621,14 +869,269 @@ mod tests {
     use crate::encoder::RECORD_CAPACITY;
     use crate::error::ManifestProblem;
     use crate::testing::{
-        begun, begun_with_tee, behind, directory, everything, manifest, name, read_whole, record, recording_all,
-        sequence, unordered_root, with_root, write_whole, FullTee, EMPTY, ROOT, SIGNATURE, TRAILER,
+        begun, begun_with_tee, behind, directory, everything, in_pairs, manifest, name, read_whole, record,
+        recording_all, sequence, unordered_root, with_root, write_whole, FullTee, Log, Logging, Script, EMPTY, ROOT,
+        SIGNATURE, TRAILER,
     };
     use crate::{ExtensionValue, InodeType, Object, Reader, Sha256, Sha256Context, MAX_RECORD_SIZE};
+    use crate::{SignatureVerified, Verdict};
     use rustix::pipe::PipeFlags;
     use std::collections::BTreeMap;
     use std::fs::File;
     use std::io::Read;
+
+    /// The signature object of `mechanism` with the data `data`, which a
+    /// [`Script`] judges by.
+    fn judged_by(mechanism: &str, data: &str) -> SignatureObject {
+        let mut signature = SignatureObject::new(mechanism);
+        signature.set_data(Some(data.as_bytes().to_vec()));
+        signature
+    }
+
+    /// A verifier that needs two keys to sign, as a verifier of a reader
+    /// may: the data "k1" and "k2" are good signatures by them. It says
+    /// declined for the first, and verified for the one that completes
+    /// them.
+    #[derive(Debug, Default)]
+    struct TwoKeys {
+        signed: [bool; 2],
+    }
+
+    impl Write for TwoKeys {
+        fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
+            Ok(piece.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl SignatureVerifier for TwoKeys {
+        fn mechanisms(&self) -> Vec<String> {
+            vec!["pkcs7".to_string()]
+        }
+
+        fn verify(&mut self, signature: &SignatureObject) -> io::Result<Verdict> {
+            match signature.data() {
+                Some(b"k1") => self.signed[0] = true,
+                Some(b"k2") => self.signed[1] = true,
+                _ => return Ok(Verdict::Bad),
+            }
+            Ok(match self.signed == [true; 2] {
+                true => Verdict::Verified(SignatureVerified::assertion()),
+                false => Verdict::Declined,
+            })
+        }
+    }
+
+    /// A writer with a verifier writes a signature object only where the
+    /// verifier judged it verified: one it judged bad or declined, and one
+    /// of another mechanism, which it never sees, are refused, not written
+    /// and not counted, and the writer goes on as if it had not been given
+    /// them. A verifier that comes later judges what comes later. One that
+    /// came before the writer began takes the signed part from its first
+    /// byte, after the tee, and one that came after takes none. A verifier
+    /// that the writer can't take is refused at its next call, which ends
+    /// the writer, and one that fails ends it as well.
+    #[test]
+    fn writers_check_what_they_are_given_to_sign() {
+        let not_verified = |e: Error| assert_eq!(e.kind(), ErrorKind::NotVerified, "{}", e);
+        let invalid = |e: Error| assert_eq!(e.kind(), ErrorKind::InvalidArgument, "{}", e);
+        let mut writer = Writer::open_with_tee(Vec::new(), Vec::new()).with_verifier(Script::of(&["pkcs7"]));
+        writer.begin(&unordered_root()).unwrap();
+        writer.write_file(&FileObject::new(name("a"))).unwrap();
+        let teed = writer.tee_mut().clone();
+        assert_eq!(writer.verifier().signed, teed);
+        let written = writer.get_ref().len();
+        for (mechanism, data) in [("pkcs7", "bad"), ("pkcs7", "declined"), ("openpgp", "good")] {
+            let e = writer.write_signature(&judged_by(mechanism, data)).unwrap_err();
+            assert_eq!(
+                (e.kind(), e.record_number()),
+                (ErrorKind::NotVerified, Some(2)),
+                "{}",
+                e
+            );
+            // The error names the mechanisms of the verifier, and none of
+            // the object.
+            assert!(!e.to_string().contains("openpgp"), "{}", e);
+        }
+        assert_eq!(writer.get_ref().len(), written);
+        writer.write_file(&FileObject::new(name("b"))).unwrap();
+        let teed = writer.tee_mut().clone();
+        assert_eq!(writer.verifier().signed, teed);
+        writer.write_signature(&judged_by("pkcs7", "good")).unwrap();
+        assert_eq!(writer.verifier().judged, ["pkcs7:bad", "pkcs7:declined", "pkcs7:good"]);
+        let whole = read_whole(&writer.finish().unwrap()).unwrap();
+        assert_eq!((whole.objects.len(), whole.signatures.len()), (2, 1));
+
+        // A verifier that comes once the writer began takes none of the
+        // signed part, and judges the signature objects that come after it,
+        // as a second signer does. So does one behind a signed part, which
+        // comes after begin_signatures().
+        let mut writer = begun(Vec::new(), &unordered_root()).unwrap();
+        writer.write_signature(&judged_by("pkcs7", "bad")).unwrap();
+        let mut writer = writer.with_verifier(Script::of(&["pkcs7"]));
+        not_verified(writer.write_signature(&judged_by("pkcs7", "bad")).unwrap_err());
+        writer.write_signature(&judged_by("pkcs7", "good")).unwrap();
+        assert!(writer.verifier().signed.is_empty());
+        assert_eq!(read_whole(&writer.finish().unwrap()).unwrap().signatures.len(), 2);
+        let mut writer = behind(Vec::new()).with_verifier(Script::of(&["pkcs7"]));
+        writer.write_signature(&judged_by("pkcs7", "good")).unwrap();
+        not_verified(writer.write_signature(&judged_by("pkcs7", "declined")).unwrap_err());
+
+        // What it refused doesn't count for the finish of a writer for a
+        // signer.
+        let mut writer = Writer::open_with_tee(Vec::new(), io::sink()).with_verifier(Script::of(&["pkcs7"]));
+        writer.begin(&unordered_root()).unwrap();
+        not_verified(writer.write_signature(&judged_by("pkcs7", "bad")).unwrap_err());
+        assert_eq!(writer.finish().unwrap_err().kind(), ErrorKind::Unsigned);
+
+        // A verifier of no mechanism, or of one that no signature object
+        // can have, takes nothing: the next call fails, and ends the writer.
+        for mechanisms in [&[][..], &["pkcs7\u{fffe}"][..]] {
+            let mut writer = Writer::open(Vec::new()).with_verifier(Script::of(mechanisms));
+            invalid(writer.begin(&unordered_root()).unwrap_err());
+            let e = writer.begin(&unordered_root()).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Ended, "{}", e);
+            assert!(e.to_string().contains("an earlier call failed"), "{}", e);
+            assert!(writer.get_ref().is_empty());
+        }
+        // That comes before the state of the writer: one that a tee ended
+        // fails for the verifier first.
+        let full = FullTee {
+            room: 0,
+            kind: io::ErrorKind::StorageFull,
+        };
+        let mut writer = Writer::open_with_tee(Vec::new(), full);
+        assert_eq!(writer.begin(&unordered_root()).unwrap_err().kind(), ErrorKind::Callback);
+        let mut writer = writer.with_verifier(Script::of(&[]));
+        let e = writer.write_file(&FileObject::new(name("a"))).unwrap_err();
+        assert!(e.to_string().contains("no mechanism"), "{}", e);
+        invalid(e);
+        assert_eq!(writer.finish().unwrap_err().kind(), ErrorKind::Ended);
+
+        // A verifier that fails ends the writer, as a tee that fails does.
+        let mut writer = begun(Vec::new(), &unordered_root())
+            .unwrap()
+            .with_verifier(Script::of(&["pkcs7"]));
+        let e = writer.write_signature(&judged_by("pkcs7", "fail")).unwrap_err();
+        assert_eq!((e.kind(), e.record_number()), (ErrorKind::Callback, Some(1)));
+        let e = writer.write_file(&FileObject::new(name("a"))).unwrap_err();
+        assert_eq!((e.kind(), e.record_number()), (ErrorKind::Ended, Some(1)));
+        assert!(e.to_string().contains("judging a signature object failed"), "{}", e);
+
+        // A writer judges each signature object on its own: a verifier
+        // that needs several, as one of a reader may, has the writer refuse
+        // the good ones before the last.
+        let mut writer = begun(Vec::new(), &unordered_root())
+            .unwrap()
+            .with_verifier(TwoKeys::default());
+        not_verified(writer.write_signature(&judged_by("pkcs7", "k1")).unwrap_err());
+        writer.write_signature(&judged_by("pkcs7", "k2")).unwrap();
+        assert_eq!(writer.verifier().signed, [true; 2]);
+        assert_eq!(read_whole(&writer.finish().unwrap()).unwrap().signatures.len(), 1);
+    }
+
+    /// A writer hands each piece of the signed part to its tee first, and
+    /// then the same piece to its verifier.
+    #[test]
+    fn writer_tee_before_verifier() {
+        let log = Log::default();
+        let mut writer = Writer::open_with_tee(Vec::new(), Logging("tee", log.clone()))
+            .with_verifier(Logging("verifier", log.clone()));
+        writer.begin(&RootObject::default()).unwrap();
+        in_pairs(&log);
+    }
+
+    /// A verifier that the writer can't take, given to a writer that a
+    /// write ended before, is what the next call fails with, and every call
+    /// after it fails with what ended the writer first, as in C, where the
+    /// verifier is refused at once.
+    #[test]
+    fn a_refused_verifier_keeps_what_ended_the_writer() {
+        let mut full = Full {
+            room: 0,
+            taken: Vec::new(),
+        };
+        let mut writer = Writer::open(&mut full);
+        assert_eq!(writer.begin(&unordered_root()).unwrap_err().kind(), ErrorKind::Io);
+        let mut writer = writer.with_verifier(Script::of(&[]));
+        let e = writer.write_file(&FileObject::new(name("a"))).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidArgument, "{}", e);
+        let enospc = io::Error::from_raw_os_error(libc::ENOSPC);
+        for _ in 0..2 {
+            let e = writer.write_file(&FileObject::new(name("a"))).unwrap_err();
+            let said = format!("manifest record 0: an earlier write failed: {}", enospc);
+            assert_eq!(facts(&e), (ErrorKind::Ended, None, Some(0), said));
+        }
+    }
+
+    /// A verifier whose verify panics.
+    struct Panics;
+
+    impl Write for Panics {
+        fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
+            Ok(piece.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl SignatureVerifier for Panics {
+        fn mechanisms(&self) -> Vec<String> {
+            vec!["pkcs7".to_string()]
+        }
+
+        fn verify(&mut self, _: &SignatureObject) -> io::Result<Verdict> {
+            panic!("the verifier panics");
+        }
+    }
+
+    /// A tee that panics.
+    struct PanickingTee;
+
+    impl Write for PanickingTee {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            panic!("the tee panics");
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A verifier or a tee that panics leaves the writer ended where the
+    /// caller catches the panic: every later call fails with an error of
+    /// the kind [`ErrorKind::Ended`], and the writer writes nothing more,
+    /// no second root either.
+    #[test]
+    fn a_panic_ends_the_writer() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let ended = |e: Error| assert_eq!(e.kind(), ErrorKind::Ended, "{}", e);
+        let mut writer = Writer::open(Vec::new()).with_verifier(Panics);
+        writer.begin(&unordered_root()).unwrap();
+        let written = writer.get_ref().clone();
+        let signature = SignatureObject::new("pkcs7");
+        assert!(catch_unwind(AssertUnwindSafe(|| writer.write_signature(&signature))).is_err());
+        ended(writer.write_signature(&signature).unwrap_err());
+        ended(writer.write_file(&FileObject::new(name("a"))).unwrap_err());
+        ended(writer.begin(&unordered_root()).unwrap_err());
+        ended(writer.set_max_signatures(1).unwrap_err());
+        assert_eq!(*writer.get_ref(), written);
+        ended(writer.finish().unwrap_err());
+
+        // The root went out before the tee panicked, and goes out once.
+        let root = begun(Vec::new(), &unordered_root()).unwrap().get_ref().clone();
+        let mut writer = Writer::open_with_tee(Vec::new(), PanickingTee);
+        assert!(catch_unwind(AssertUnwindSafe(|| writer.begin(&unordered_root()))).is_err());
+        ended(writer.begin(&unordered_root()).unwrap_err());
+        assert_eq!(*writer.get_ref(), root);
+        ended(Error::from(writer.finish_unsigned().unwrap_err()));
+    }
 
     /// A writer writes nothing until it began: the calls that write fail
     /// before that, and change nothing, but for a finish, which is the end

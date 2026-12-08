@@ -283,7 +283,9 @@ pub(super) enum uapi16_error_kind_t {
     /// uapi16_writer_finish(). ENOKEY.
     UAPI16_ERROR_UNSIGNED = 23,
     /// No signature object got the verdict UAPI16_VERDICT_VERIFIED that the
-    /// reader needs, see uapi16_reader_set_verifier(). EKEYREJECTED.
+    /// reader needs, see uapi16_reader_set_verifier(), or the verifier of a
+    /// writer didn't judge a signature object so, see
+    /// uapi16_writer_set_verifier(). EKEYREJECTED.
     UAPI16_ERROR_NOT_VERIFIED = 24,
     /// A manifest has more signature objects than a reader takes, or a
     /// writer was given more than it writes, see
@@ -853,11 +855,11 @@ pub(super) type uapi16_signed_part_fn_t =
 /// in `ret_verdict`, which holds UAPI16_VERDICT_BAD when the call starts, see
 /// uapi16_verifier_ops_t. Returns 0, or any other number that is not
 /// negative, where it judged. A negative errno fails the call that runs it
-/// with UAPI16_ERROR_CALLBACK, and ends the reader. `signature` is there
-/// during the call only: the callback reads it with the getters of
-/// uapi16_signature_object, and neither changes nor frees it. Its strings
-/// are as the manifest has them, see the top of this file, so a callback
-/// that prints one escapes it.
+/// with UAPI16_ERROR_CALLBACK, and ends the reader or the writer.
+/// `signature` is there during the call only: the callback reads it with
+/// the getters of uapi16_signature_object, and neither changes nor frees
+/// it. Its strings are as the manifest has them, see the top of this file,
+/// so a callback that prints one escapes it.
 pub(super) type uapi16_verify_fn_t = Option<
     unsafe extern "C-unwind" fn(
         signature: *const uapi16_signature_object,
@@ -866,11 +868,12 @@ pub(super) type uapi16_verify_fn_t = Option<
     ) -> c_int,
 >;
 
-/// The callbacks of a verifier, see uapi16_reader_set_verifier(). They get
-/// the `userdata` of the call that set the verifier, which the struct
-/// doesn't hold: so one static const table of them serves every reader,
-/// each with a verifier of its own, as one file_operations serves every
-/// open file. The call copies the struct.
+/// The callbacks of a verifier, see uapi16_reader_set_verifier(),
+/// uapi16_writer_set_verifier() and uapi16_manifest_writer_set_verifier().
+/// They get the `userdata` of the call that set the verifier, which the
+/// struct doesn't hold: so one static const table of them serves every
+/// reader and writer, each with a verifier of its own, as one
+/// file_operations serves every open file. The call copies the struct.
 ///
 /// The struct only grows, at its end, and each field it gets later is a
 /// callback that NULL leaves unused. A call takes its size, and reads it as
@@ -883,9 +886,11 @@ pub(super) type uapi16_verify_fn_t = Option<
 pub(super) struct uapi16_verifier_ops_t {
     /// Takes the signed part of the manifest, piece by piece, as
     /// uapi16_signed_part_fn_t says, such as to hash it. A reader needs it.
+    /// A writer calls it only where the verifier was set before the writer
+    /// wrote its signed part.
     pub(super) signed_part: uapi16_signed_part_fn_t,
-    /// Judges a signature object, as uapi16_verify_fn_t says. A reader
-    /// needs it.
+    /// Judges a signature object, as uapi16_verify_fn_t says. A reader and
+    /// a writer need it.
     pub(super) verify: uapi16_verify_fn_t,
 }
 

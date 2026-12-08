@@ -27,9 +27,9 @@ use super::*;
 pub(super) struct uapi16_writer {
     /// The writer, of the descriptor the caller lent to
     /// uapi16_writer_open(), with the callback of the caller as its tee,
-    /// until uapi16_writer_finish() takes it, and what that came to after
-    /// that.
-    pub(super) writer: Finishing<Writer<Lent<File>, SignedPartFn>, ()>,
+    /// see uapi16_writer_set_signed_part_fn(), until uapi16_writer_finish()
+    /// takes it, and what that came to after that.
+    pub(super) writer: Finishing<Writer<Lent<File>, SignedPartFn, WriterOps>, ()>,
     pub(super) process: Process,
 }
 
@@ -47,7 +47,7 @@ impl uapi16_writer {
         // SAFETY: the writer keeps the `Lent` until it is dropped, and the
         // descriptor stays open for that long, as the caller says.
         let out = unsafe { fd.lend::<File>() }?;
-        let writer = Writer::open_with_tee_for(out, SignedPartFn::none(), false);
+        let writer = Writer::open_with_tee_for(out, SignedPartFn::none(), false, WriterOps::none());
         Ok(uapi16_writer {
             writer: Finishing::Open(writer),
             process: Process::current(),
@@ -108,7 +108,7 @@ impl uapi16_writer {
     }
 
     /// The writer, unless it is finished: one that is takes nothing more.
-    fn writer(&mut self) -> Result<&mut Writer<Lent<File>, SignedPartFn>, uapi16_error> {
+    fn writer(&mut self) -> Result<&mut Writer<Lent<File>, SignedPartFn, WriterOps>, uapi16_error> {
         self.writer.working()
     }
 
@@ -127,11 +127,48 @@ impl uapi16_writer {
         Ok(writer.write_file(file)?)
     }
 
-    /// What uapi16_writer_write_signature() does.
+    /// What uapi16_writer_write_signature() does. The verifier judges the
+    /// object of the caller, which the call holds for it.
     pub(super) fn write_signature(&mut self, signature: &uapi16_signature_object) -> Result<(), uapi16_error> {
         self.process.check()?;
         signature.process.check()?;
-        Ok(self.writer()?.write_signature(&signature.signature)?)
+        let writer = self.writer.working()?;
+        // A writer without a verifier judges nothing, and calls nothing.
+        let written = writer.write_signature_judged(&signature.signature, |ops, _| ops.verdict_of(signature));
+        Ok(written?)
+    }
+
+    /// What uapi16_writer_set_verifier() does, with the copies of what it
+    /// is given: the mechanisms `mechanisms`, and the callbacks
+    /// `signed_part` and `verify` of its ops, which take their `userdata`,
+    /// of a struct that sets a field this library doesn't know where
+    /// `later` says so. The checks come in the order of the header: what
+    /// the call is given, -E2BIG, the process, and then the writer. A
+    /// verifier takes the signed part from its first byte where it comes
+    /// before the writer began and has a callback for it, and none after.
+    pub(super) fn set_verifier(
+        &mut self,
+        mechanisms: Vec<String>,
+        signed_part: SignedPartFn,
+        verify: VerifyFn,
+        later: bool,
+    ) -> Result<(), uapi16_error> {
+        let mechanisms = Gate::checked_mechanisms(mechanisms)?;
+        // A writer's verifier judges.
+        if verify.is_none() {
+            return Err(uapi16_error::misuse());
+        }
+        if later {
+            return Err(uapi16_error::later_struct());
+        }
+        self.process.check()?;
+        let writer = self.writer.working()?;
+        writer.check_ended()?;
+        if writer.has_begun() && !signed_part.is_none() {
+            return Err(uapi16_error::misuse());
+        }
+        let judging = WriterVerifier::of_caller(mechanisms, !signed_part.is_none())?;
+        Ok(writer.set_verifier_of(WriterOps::new(signed_part, verify), judging)?)
     }
 
     /// What uapi16_writer_set_max_signatures() does. A writer that is
@@ -185,7 +222,7 @@ impl uapi16_writer {
 /// is freed: the caller keeps it open until then, and closes it itself.
 ///
 /// A writer hands what it writes of the signed part to a callback of the
-/// caller, see uapi16_writer_set_signed_part_fn().
+/// caller, see uapi16_writer_set_signed_part_fn(), and to its verifier.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_writer_open(
@@ -305,8 +342,10 @@ pub(super) unsafe extern "C" fn uapi16_writer_begin(
 /// needs a signature object as well, as for a writer with an `fn`.
 ///
 /// A writer begins once: fails with UAPI16_ERROR_INVALID_ARGUMENT and EINVAL
-/// for one that began, and for one with an `fn`, see uapi16_writer_open(),
-/// which would get nothing.
+/// for one that began, and for one with a callback, see
+/// uapi16_writer_set_signed_part_fn(), or a verifier with an
+/// ops->signed_part, see uapi16_writer_set_verifier(), which would get
+/// nothing.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_writer_begin_signatures(
@@ -361,7 +400,11 @@ pub(super) unsafe extern "C" fn uapi16_writer_write_file(
 /// manifest sign the manifest up to the first of them, which is all that the
 /// writer wrote to its descriptor before the first call of this.
 ///
-/// The writer writes UAPI16_SIGNATURES_MAX_DEFAULT of them at most, see
+/// Where the writer has a verifier, see uapi16_writer_set_verifier(), the
+/// verifier judges it first: one that it doesn't judge
+/// UAPI16_VERDICT_VERIFIED is refused with UAPI16_ERROR_NOT_VERIFIED, and so
+/// is one of a mechanism that is none of the verifier's. The writer writes
+/// UAPI16_SIGNATURES_MAX_DEFAULT of them at most, see
 /// uapi16_writer_set_max_signatures(), and refuses one more with
 /// UAPI16_ERROR_TOO_MANY_SIGNATURES. A refused object is not written and
 /// doesn't count, and the writer goes on as if it had not been given it: a
@@ -386,6 +429,83 @@ pub(super) unsafe extern "C" fn uapi16_writer_write_signature(
         _ => Err(uapi16_error::misuse()),
     };
     reterr_error.returned(written)
+}
+
+/// Has a verifier judge every signature object that
+/// uapi16_writer_write_signature() is given from now on, before it is
+/// written: the callbacks of `ops`, with `userdata`, for the `n_mechanisms`
+/// mechanisms at `mechanisms`. One of them that ops->verify doesn't judge
+/// UAPI16_VERDICT_VERIFIED is refused with UAPI16_ERROR_NOT_VERIFIED, and so
+/// is one of another mechanism: it is not written and doesn't count, and the
+/// writer goes on as if it had not been given it. A writer judges each
+/// signature object on its own: its verifier says UAPI16_VERDICT_VERIFIED
+/// for every one that holds with a key it trusts, unlike a verifier of a
+/// reader that needs several. A callback that fails ends the writer, as the
+/// callback of uapi16_writer_set_signed_part_fn() does.
+///
+/// A verifier that comes before uapi16_writer_begin() gets the signed part
+/// from its first byte through ops->signed_part, after the callback of
+/// uapi16_writer_set_signed_part_fn(), or, with an ops->signed_part that is
+/// NULL, judges against what that callback took. One that comes after it,
+/// or that comes before uapi16_writer_begin_signatures(), which writes no
+/// signed part, gets none of it, and its ops->signed_part is NULL.
+/// ops->verify is needed: it reads the signature object of the call, which
+/// the call holds, with the getters of uapi16_signature_object, and neither
+/// changes nor frees it. The callbacks return and fail as
+/// uapi16_signed_part_fn_t and uapi16_verify_fn_t say, and get `userdata`,
+/// which lives until the writer is freed or ended. The call copies `*ops`
+/// and the mechanisms, as uapi16_reader_set_verifier() does.
+///
+/// A writer takes one verifier, at any time before it takes nothing more.
+/// Fails with -EINVAL for a `writer`, a list, a mechanism or `ops` that is
+/// NULL, for no mechanism, a mechanism that is not UTF-8 or that no
+/// signature object can have, an ops->verify that is NULL, and a `size`
+/// below that of the first uapi16_verifier_ops_t; with -E2BIG for a larger
+/// uapi16_verifier_ops_t that sets a field this library doesn't know; with
+/// -ECHILD in a child after fork(); with -ESTALE for a writer that takes
+/// nothing more; and with -EINVAL for a writer that has a verifier, and for
+/// an ops->signed_part that is not NULL on a writer that began.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_writer_set_verifier(
+    writer: *mut uapi16_writer,
+    mechanisms: *const *const c_char,
+    n_mechanisms: usize,
+    ops: *const uapi16_verifier_ops_t,
+    size: usize,
+    userdata: *mut c_void,
+) -> c_int {
+    // SAFETY: by the rules of the caller `mechanisms` is NULL or valid for
+    // the read of `n_mechanisms` strings, which are copied here, before the
+    // call borrows the writer, and `ops` is NULL or valid for the read of
+    // `size` bytes, which are copied here as well.
+    let (mechanisms, ops) = unsafe {
+        (
+            TextList::new(mechanisms, n_mechanisms).copy(),
+            OpsPlace::new(ops, size).read(),
+        )
+    };
+    let verifier = ops.map(|(ops, later)| {
+        // SAFETY: by the rules of the caller the callbacks of `ops` are NULL
+        // or as uapi16_verifier_ops_t says, which take `userdata` until the
+        // writer is freed or ended, and a writer that ended calls them no
+        // more.
+        let callbacks = unsafe {
+            (
+                SignedPartFn::new(ops.signed_part, userdata),
+                VerifyFn::new(ops.verify, userdata),
+            )
+        };
+        (callbacks, later)
+    });
+    // SAFETY: by the rules of the caller `writer` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe {
+        uapi16_writer::change(writer, |writer| {
+            let ((signed_part, verify), later) = verifier?;
+            writer.set_verifier(mechanisms?, signed_part, verify, later)
+        })
+    }
 }
 
 /// Sets how many signature objects the writer writes at most to `max`,

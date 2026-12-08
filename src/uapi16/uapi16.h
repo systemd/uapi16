@@ -118,9 +118,11 @@
  *   fails ends the reader or the writer that ran it.
  *
  * - No call makes or verifies a signature. A reader counts the verdicts of
- *   the caller's verifier, see uapi16_reader_set_verifier(). Who verifies
- *   is set by the caller before a reader reads, and nothing in a manifest
- *   changes it.
+ *   the caller's verifier, see uapi16_reader_set_verifier(), and a writer
+ *   refuses what the caller's verifier did not take, see
+ *   uapi16_writer_set_verifier(). A verifier judges in its verify, which it
+ *   needs. Who verifies is set by the caller before a reader reads, and
+ *   nothing in a manifest changes it.
  *
  * - After fork(), the child can't use the objects of its parent: a
  *   function that can fail fails with -ECHILD there. Reports and errors
@@ -236,26 +238,28 @@
  *   uapi16_reader_set_verifier() and uapi16_writer_set_max_signatures(),
  *   store no error either and fail as such a setter does, with -E2BIG for
  *   a struct of a later header besides, and also for the state of their
- *   object: a reader with -EINVAL once it read and for a second verifier,
- *   and a writer with -ESTALE once it takes nothing more and with -EINVAL
- *   once it wrote a signature object.
+ *   object: a reader with -EINVAL once it read, a writer with -ESTALE once
+ *   it takes nothing more and with -EINVAL once it wrote a signature object
+ *   for how many it writes, and either with -EINVAL for a second verifier.
  *
  * - A setter that is called again with the same arguments changes nothing
  *   more, and returns what it returned before. The exceptions are
  *   uapi16_file_object_set_contents(), which takes the contents objects it
  *   is given and leaves NULL in their places, so a second call with them
- *   fails with -EINVAL, and uapi16_reader_set_verifier(), which takes one
- *   verifier, so a second call fails with -EINVAL whatever its arguments.
+ *   fails with -EINVAL, and uapi16_reader_set_verifier(),
+ *   uapi16_writer_set_verifier() and uapi16_manifest_writer_set_verifier(),
+ *   as an object takes one verifier, so a second call fails with -EINVAL
+ *   whatever its arguments.
  *
  * - A file object that no thread changes can be read from any thread, and
  *   so can the contents objects it lends.
  *
  * - A reader that failed to read an object or whose callback failed, a
  *   writer that failed to write a record or whose callback failed, a
- *   manifest writer whose walk failed, and a writer and a computation that
- *   are finished take nothing more: a later call that gives them more fails
- *   with -ESTALE. A finish that comes again returns what the first one
- *   returned, and writes nothing.
+ *   manifest writer whose walk or whose verifier failed, and a writer and a
+ *   computation that are finished take nothing more: a later call that
+ *   gives them more fails with -ESTALE. A finish that comes again returns
+ *   what the first one returned, and writes nothing.
  */
 
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || \
@@ -813,7 +817,9 @@ enum uapi16_error_kind_t
         UAPI16_ERROR_UNSIGNED = 23,
         /**
          * No signature object got the verdict UAPI16_VERDICT_VERIFIED that the
-         * reader needs, see uapi16_reader_set_verifier(). EKEYREJECTED.
+         * reader needs, see uapi16_reader_set_verifier(), or the verifier of a
+         * writer didn't judge a signature object so, see
+         * uapi16_writer_set_verifier(). EKEYREJECTED.
          */
         UAPI16_ERROR_NOT_VERIFIED = 24,
         /**
@@ -1813,22 +1819,23 @@ typedef int (*uapi16_signed_part_fn_t)(const void *data, size_t size, void *user
  * in `ret_verdict`, which holds UAPI16_VERDICT_BAD when the call starts, see
  * uapi16_verifier_ops_t. Returns 0, or any other number that is not
  * negative, where it judged. A negative errno fails the call that runs it
- * with UAPI16_ERROR_CALLBACK, and ends the reader. `signature` is there
- * during the call only: the callback reads it with the getters of
- * uapi16_signature_object, and neither changes nor frees it. Its strings
- * are as the manifest has them, see the top of this file, so a callback
- * that prints one escapes it.
+ * with UAPI16_ERROR_CALLBACK, and ends the reader or the writer.
+ * `signature` is there during the call only: the callback reads it with
+ * the getters of uapi16_signature_object, and neither changes nor frees
+ * it. Its strings are as the manifest has them, see the top of this file,
+ * so a callback that prints one escapes it.
  */
 typedef int (*uapi16_verify_fn_t)(const uapi16_signature_object *signature,
                                   void *userdata,
                                   uapi16_verdict_t *ret_verdict);
 
 /**
- * The callbacks of a verifier, see uapi16_reader_set_verifier(). They get
- * the `userdata` of the call that set the verifier, which the struct
- * doesn't hold: so one static const table of them serves every reader,
- * each with a verifier of its own, as one file_operations serves every
- * open file. The call copies the struct.
+ * The callbacks of a verifier, see uapi16_reader_set_verifier(),
+ * uapi16_writer_set_verifier() and uapi16_manifest_writer_set_verifier().
+ * They get the `userdata` of the call that set the verifier, which the
+ * struct doesn't hold: so one static const table of them serves every
+ * reader and writer, each with a verifier of its own, as one
+ * file_operations serves every open file. The call copies the struct.
  *
  * The struct only grows, at its end, and each field it gets later is a
  * callback that NULL leaves unused. A call takes its size, and reads it as
@@ -1841,11 +1848,13 @@ typedef struct {
         /**
          * Takes the signed part of the manifest, piece by piece, as
          * uapi16_signed_part_fn_t says, such as to hash it. A reader needs it.
+         * A writer calls it only where the verifier was set before the writer
+         * wrote its signed part.
          */
         uapi16_signed_part_fn_t signed_part;
         /**
-         * Judges a signature object, as uapi16_verify_fn_t says. A reader
-         * needs it.
+         * Judges a signature object, as uapi16_verify_fn_t says. A reader and
+         * a writer need it.
          */
         uapi16_verify_fn_t verify;
 } uapi16_verifier_ops_t;
@@ -2484,9 +2493,9 @@ int uapi16_manifest_writer_set_signed_part_fn(uapi16_manifest_writer *writer,
  * uapi16_manifest_writer_finish() gives.
  *
  * The writer hands the signed part to the callback of the caller, see
- * uapi16_manifest_writer_set_signed_part_fn(), as it writes it. A signer
- * takes it there, makes its signatures over it, and adds their signature
- * objects with uapi16_manifest_writer_add_signature().
+ * uapi16_manifest_writer_set_signed_part_fn(), as it writes it, and to its
+ * verifier. A signer takes it there, makes its signatures over it, and
+ * adds their signature objects with uapi16_manifest_writer_add_signature().
  * uapi16_manifest_writer_finish() writes them and the trailer.
  *
  * Adds fail with -EINVAL after this. A second call does nothing, never calls
@@ -2538,6 +2547,40 @@ UAPI16_NODISCARD
 int uapi16_manifest_writer_add_signature(uapi16_manifest_writer *writer,
                                          const uapi16_signature_object *signature,
                                          uapi16_error **reterr_error);
+
+/**
+ * Has a verifier judge every signature object that
+ * uapi16_manifest_writer_add_signature() is given from now on, before it is
+ * added, as uapi16_writer_set_verifier() says for a writer of records: one
+ * that ops->verify doesn't judge UAPI16_VERDICT_VERIFIED is refused with
+ * UAPI16_ERROR_NOT_VERIFIED, and so is one of another mechanism. A
+ * signature object that the writer doesn't add again, as it added it
+ * before, reaches no verifier. A callback that fails ends the writer: every
+ * later call fails with UAPI16_ERROR_ENDED, which says what the callback
+ * failed with, about the record of the signature object, and the new file
+ * of uapi16_manifest_writer_create_at() goes.
+ *
+ * A verifier that comes before uapi16_manifest_writer_finish_signed_part()
+ * gets the signed part there, through ops->signed_part, after the callback
+ * of uapi16_manifest_writer_set_signed_part_fn(), or, with an
+ * ops->signed_part that is NULL, judges against what that callback took.
+ * One that comes after it gets none of it, and its ops->signed_part is
+ * NULL. Where the writer finishes without that call,
+ * uapi16_manifest_writer_finish() or uapi16_manifest_writer_finish_unsigned()
+ * writes the signed part, and the verifier gets it there: a callback that
+ * fails then fails that finish with UAPI16_ERROR_CALLBACK.
+ *
+ * A writer takes one verifier, at any time before it takes nothing more.
+ * Fails as uapi16_writer_set_verifier() does, with -EINVAL for an
+ * ops->signed_part that is not NULL once the signed part is written.
+ */
+UAPI16_NODISCARD
+int uapi16_manifest_writer_set_verifier(uapi16_manifest_writer *writer,
+                                        const char *const *mechanisms,
+                                        size_t n_mechanisms,
+                                        const uapi16_verifier_ops_t *ops,
+                                        size_t size,
+                                        void *userdata);
 
 /**
  * Sets how many signature objects the writer adds at most to `max`, as
@@ -3025,7 +3068,7 @@ uapi16_reader *uapi16_reader_free(uapi16_reader *reader);
  * is freed: the caller keeps it open until then, and closes it itself.
  *
  * A writer hands what it writes of the signed part to a callback of the
- * caller, see uapi16_writer_set_signed_part_fn().
+ * caller, see uapi16_writer_set_signed_part_fn(), and to its verifier.
  */
 UAPI16_NODISCARD
 int uapi16_writer_open(int fd,
@@ -3104,8 +3147,10 @@ int uapi16_writer_begin(uapi16_writer *writer,
  * needs a signature object as well, as for a writer with an `fn`.
  *
  * A writer begins once: fails with UAPI16_ERROR_INVALID_ARGUMENT and EINVAL
- * for one that began, and for one with an `fn`, see uapi16_writer_open(),
- * which would get nothing.
+ * for one that began, and for one with a callback, see
+ * uapi16_writer_set_signed_part_fn(), or a verifier with an
+ * ops->signed_part, see uapi16_writer_set_verifier(), which would get
+ * nothing.
  */
 UAPI16_NODISCARD
 int uapi16_writer_begin_signatures(uapi16_writer *writer,
@@ -3133,7 +3178,11 @@ int uapi16_writer_write_file(uapi16_writer *writer,
  * manifest sign the manifest up to the first of them, which is all that the
  * writer wrote to its descriptor before the first call of this.
  *
- * The writer writes UAPI16_SIGNATURES_MAX_DEFAULT of them at most, see
+ * Where the writer has a verifier, see uapi16_writer_set_verifier(), the
+ * verifier judges it first: one that it doesn't judge
+ * UAPI16_VERDICT_VERIFIED is refused with UAPI16_ERROR_NOT_VERIFIED, and so
+ * is one of a mechanism that is none of the verifier's. The writer writes
+ * UAPI16_SIGNATURES_MAX_DEFAULT of them at most, see
  * uapi16_writer_set_max_signatures(), and refuses one more with
  * UAPI16_ERROR_TOO_MANY_SIGNATURES. A refused object is not written and
  * doesn't count, and the writer goes on as if it had not been given it: a
@@ -3144,6 +3193,50 @@ UAPI16_NODISCARD
 int uapi16_writer_write_signature(uapi16_writer *writer,
                                   const uapi16_signature_object *signature,
                                   uapi16_error **reterr_error);
+
+/**
+ * Has a verifier judge every signature object that
+ * uapi16_writer_write_signature() is given from now on, before it is
+ * written: the callbacks of `ops`, with `userdata`, for the `n_mechanisms`
+ * mechanisms at `mechanisms`. One of them that ops->verify doesn't judge
+ * UAPI16_VERDICT_VERIFIED is refused with UAPI16_ERROR_NOT_VERIFIED, and so
+ * is one of another mechanism: it is not written and doesn't count, and the
+ * writer goes on as if it had not been given it. A writer judges each
+ * signature object on its own: its verifier says UAPI16_VERDICT_VERIFIED
+ * for every one that holds with a key it trusts, unlike a verifier of a
+ * reader that needs several. A callback that fails ends the writer, as the
+ * callback of uapi16_writer_set_signed_part_fn() does.
+ *
+ * A verifier that comes before uapi16_writer_begin() gets the signed part
+ * from its first byte through ops->signed_part, after the callback of
+ * uapi16_writer_set_signed_part_fn(), or, with an ops->signed_part that is
+ * NULL, judges against what that callback took. One that comes after it,
+ * or that comes before uapi16_writer_begin_signatures(), which writes no
+ * signed part, gets none of it, and its ops->signed_part is NULL.
+ * ops->verify is needed: it reads the signature object of the call, which
+ * the call holds, with the getters of uapi16_signature_object, and neither
+ * changes nor frees it. The callbacks return and fail as
+ * uapi16_signed_part_fn_t and uapi16_verify_fn_t say, and get `userdata`,
+ * which lives until the writer is freed or ended. The call copies `*ops`
+ * and the mechanisms, as uapi16_reader_set_verifier() does.
+ *
+ * A writer takes one verifier, at any time before it takes nothing more.
+ * Fails with -EINVAL for a `writer`, a list, a mechanism or `ops` that is
+ * NULL, for no mechanism, a mechanism that is not UTF-8 or that no
+ * signature object can have, an ops->verify that is NULL, and a `size`
+ * below that of the first uapi16_verifier_ops_t; with -E2BIG for a larger
+ * uapi16_verifier_ops_t that sets a field this library doesn't know; with
+ * -ECHILD in a child after fork(); with -ESTALE for a writer that takes
+ * nothing more; and with -EINVAL for a writer that has a verifier, and for
+ * an ops->signed_part that is not NULL on a writer that began.
+ */
+UAPI16_NODISCARD
+int uapi16_writer_set_verifier(uapi16_writer *writer,
+                               const char *const *mechanisms,
+                               size_t n_mechanisms,
+                               const uapi16_verifier_ops_t *ops,
+                               size_t size,
+                               void *userdata);
 
 /**
  * Sets how many signature objects the writer writes at most to `max`,

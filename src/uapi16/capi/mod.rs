@@ -114,7 +114,7 @@ use crate::ioctl::DosAttributes;
 use crate::name::NamePair;
 use crate::record_decoder::{Subject, Vacant, ROOT_RECORD};
 use crate::sys::NewFile;
-use crate::verify::Gate;
+use crate::verify::{Gate, WriterVerifier};
 use crate::wipe::{WipedCString, WipedString};
 use crate::Object as ReadObject;
 use crate::{

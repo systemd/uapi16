@@ -229,4 +229,6 @@ global:
         uapi16_reader_set_verify_flags;
         uapi16_writer_open;
         uapi16_writer_set_signed_part_fn;
+        uapi16_writer_set_verifier;
+        uapi16_manifest_writer_set_verifier;
 } LIBUAPI16_0.1.0;

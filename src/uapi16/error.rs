@@ -273,7 +273,9 @@ pub enum ErrorKind {
     Unsigned,
     /// No signature object got the verdict
     /// [`Verdict::Verified`](crate::Verdict::Verified) that the reader
-    /// needs, see [`Reader::open_with_verifier`](crate::Reader::open_with_verifier).
+    /// needs, see [`Reader::open_with_verifier`](crate::Reader::open_with_verifier),
+    /// or the verifier of a writer didn't judge a signature object so, see
+    /// [`Writer::with_verifier`](crate::Writer::with_verifier).
     NotVerified,
     /// A manifest has more signature objects than a reader takes, or a
     /// writer was given more than it writes, see

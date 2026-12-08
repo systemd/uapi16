@@ -13843,6 +13843,512 @@ static void test_reader_orders(void) {
         }
 }
 
+/* A signature object of `mechanism` with the data `data`, which a struct
+ * judge judges by. */
+static uapi16_signature_object *make_signature(const char *mechanism, const char *data) {
+        uapi16_signature_object *s = NULL;
+
+        check_eq(uapi16_signature_object_new(mechanism, &s), 0);
+        check_eq(uapi16_signature_object_set_data(s, data, strlen(data)), 0);
+        return s;
+}
+
+/* A writer with a verifier writes or adds a signature object only where the
+ * verifier judged it UAPI16_VERDICT_VERIFIED, and refuses the others with
+ * UAPI16_ERROR_NOT_VERIFIED, also one of another mechanism, which the
+ * verifier never sees: they are not written and don't count, and the writer
+ * goes on as if it had not been given them. A verifier that came before the
+ * signed part takes it through ops->signed_part, after the callback of the
+ * writer, and one that comes after takes none of it, and has no
+ * ops->signed_part. A writer takes one verifier, and one that fails ends
+ * it. */
+static void test_writer_verifiers(void) {
+        static const char *const pkcs7[] = { "pkcs7" };
+        _cleanup_(closep) int fd = scratch_file(), behind_fd = scratch_file(), dir = make_dir(tmp_fd, "verifiers");
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+        _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *m = NULL;
+        _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *good = make_signature("pkcs7", "good"),
+                                                                        *bad = make_signature("pkcs7", "bad"),
+                                                                        *declined = make_signature("pkcs7", "declined"),
+                                                                        *other = make_signature("openpgp", "good"),
+                                                                        *failing = make_signature("pkcs7", "EPERM"),
+                                                                        *two = make_signature("pkcs7", "two");
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *a = make_object("a"), *b = make_object("b");
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        struct {
+                uapi16_verifier_ops_t ops;
+                const void *later;
+        } later = { .ops = judge_ops, .later = &later };
+        uapi16_verifier_ops_t without_verify = judge_ops, without_part = judge_ops;
+        struct pieces taken = { .size = 0 };
+        struct judge j = { 0 };
+        size_t count = 0, size;
+        int r;
+
+        without_verify.verify = NULL;
+        without_part.signed_part = NULL;
+
+        /* What the call is given. */
+        check_eq(uapi16_writer_set_verifier(NULL, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_writer_open(fd, &w, NULL), 0);
+        check_eq(uapi16_writer_set_signed_part_fn(w, keep_piece, &taken), 0);
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &without_verify, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 0, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &later.ops, sizeof(later), &j), -E2BIG);
+        /* Before the writer began, the verifier takes the signed part from
+         * its first byte, after the callback of the writer. */
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), 0);
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &without_part, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_writer_begin(w, NULL, &e), 0);
+        check_eq(uapi16_writer_write_file(w, a, &e), 0);
+        check_eq(j.signed_size, taken.size);
+        check(memcmp(j.signed_part, taken.bytes, taken.size) == 0);
+        size = size_of(fd);
+        r = uapi16_writer_write_signature(w, bad, &e);
+        check_error(r, e, UAPI16_ERROR_NOT_VERIFIED, EKEYREJECTED, NULL, CHECK_RECORD);
+        check_record(e, 2);
+        check_str(uapi16_error_message(e),
+                  "manifest record 2: the verifier of the writer, of pkcs7, did not verify the signature object: bad");
+        e = uapi16_error_free(e);
+        check_eq(uapi16_writer_write_signature(w, declined, NULL), -EKEYREJECTED);
+        r = uapi16_writer_write_signature(w, other, &e);
+        check_error(r, e, UAPI16_ERROR_NOT_VERIFIED, EKEYREJECTED, NULL, CHECK_RECORD);
+        check(!strstr(uapi16_error_message(e), "openpgp"));
+        e = uapi16_error_free(e);
+        check_eq(size_of(fd), size);
+        /* What was refused was not written: a file object still comes. */
+        check_eq(uapi16_writer_write_file(w, b, &e), 0);
+        check_eq(uapi16_writer_write_signature(w, good, &e), 0);
+        check_str(j.judged, " pkcs7:bad pkcs7:declined pkcs7:good");
+        check_eq(uapi16_writer_finish(w, &e), 0);
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &without_part, sizeof(judge_ops), &j), -ESTALE);
+        w = uapi16_writer_free(w);
+        check_eq(read_signatures(fd, false, 0, &count, &e), UAPI16_READ_END);
+        check_eq(count, 1);
+
+        /* Once the writer began, the verifier takes none of the signed part,
+         * and judges what comes after it. What it refused doesn't count for
+         * the finish of a writer for a signer. */
+        empty(fd);
+        j = (struct judge) { 0 };
+        check_eq(uapi16_writer_open(fd, &w, NULL), 0);
+        check_eq(uapi16_writer_set_signed_part_fn(w, keep_piece, &taken), 0);
+        check_eq(uapi16_writer_begin(w, NULL, &e), 0);
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &without_part, sizeof(judge_ops), &j), 0);
+        check_eq(uapi16_writer_write_signature(w, bad, NULL), -EKEYREJECTED);
+        check_eq(j.signed_size, 0);
+        check_eq(uapi16_writer_finish(w, NULL), -ENOKEY);
+        w = uapi16_writer_free(w);
+
+        /* A writer behind a signed part writes none, and takes no verifier
+         * that would take it. */
+        check_eq(uapi16_writer_open(behind_fd, &w, NULL), 0);
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), 0);
+        check_misuse(uapi16_writer_begin_signatures(w, &e), &e, EINVAL);
+        w = uapi16_writer_free(w);
+        check_eq(uapi16_writer_open(behind_fd, &w, NULL), 0);
+        check_eq(uapi16_writer_begin_signatures(w, NULL), 0);
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &without_part, sizeof(judge_ops), &j), 0);
+        check_eq(uapi16_writer_write_signature(w, good, NULL), 0);
+        check_eq(uapi16_writer_write_signature(w, declined, NULL), -EKEYREJECTED);
+        w = uapi16_writer_free(w);
+
+        /* A verifier that fails, or gives a verdict this library doesn't
+         * have, ends the writer. */
+        for (int i = 0; i < 2; i++) {
+                empty(fd);
+                check_eq(uapi16_writer_open(fd, &w, NULL), 0);
+                check_eq(uapi16_writer_begin(w, NULL, NULL), 0);
+                check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &without_part, sizeof(judge_ops), &j), 0);
+                r = uapi16_writer_write_signature(w, i ? two : failing, &e);
+                check_error(r, e, UAPI16_ERROR_CALLBACK, i ? EOPNOTSUPP : EPERM, NULL, CHECK_RECORD);
+                check(strstr(uapi16_error_message(e), "judging a signature object failed"));
+                e = uapi16_error_free(e);
+                r = uapi16_writer_write_signature(w, good, &e);
+                check_error(r, e, UAPI16_ERROR_ENDED, ESTALE, NULL, CHECK_RECORD);
+                e = uapi16_error_free(e);
+                check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &without_part, sizeof(judge_ops), &j), -ESTALE);
+                check_eq(uapi16_writer_finish(w, NULL), -ESTALE);
+                w = uapi16_writer_free(w);
+        }
+
+        /* A manifest writer takes the signed part in its verifier where it
+         * came before, after the callback of
+         * uapi16_manifest_writer_finish_signed_part(), and judges what comes
+         * after. One that it doesn't add again reaches no verifier. */
+        j = (struct judge) { 0 };
+        taken = (struct pieces) { .size = 0 };
+        check_eq(uapi16_manifest_writer_set_verifier(NULL, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        m = open_writer(o);
+        check_eq(uapi16_manifest_writer_set_verifier(m, pkcs7, 1, &without_verify, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_manifest_writer_set_verifier(m, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), 0);
+        check_eq(uapi16_manifest_writer_set_verifier(m, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_manifest_writer_add_object(m, a, NULL), 0);
+        check_eq(uapi16_manifest_writer_set_signed_part_fn(m, keep_piece, &taken), 0);
+        check_eq(uapi16_manifest_writer_finish_signed_part(m, NULL, NULL), 0);
+        check(taken.size > 0);
+        check_eq(j.signed_size, taken.size);
+        check(memcmp(j.signed_part, taken.bytes, taken.size) == 0);
+        check_eq(uapi16_manifest_writer_add_signature(m, bad, NULL), -EKEYREJECTED);
+        check_eq(uapi16_manifest_writer_add_signature(m, other, NULL), -EKEYREJECTED);
+        check_eq(uapi16_manifest_writer_add_signature(m, good, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_signature(m, good, NULL), 0);
+        check_str(j.judged, " pkcs7:bad pkcs7:good");
+        check_eq(uapi16_manifest_writer_finish(m, &report, NULL), 0);
+        m = uapi16_manifest_writer_free(m);
+
+        /* Once the signed part is written, a verifier takes none of it. */
+        m = open_writer(o);
+        check_eq(uapi16_manifest_writer_finish_signed_part(m, NULL, NULL), 0);
+        check_eq(uapi16_manifest_writer_set_verifier(m, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_manifest_writer_set_verifier(m, pkcs7, 1, &without_part, sizeof(judge_ops), &j), 0);
+        check_eq(uapi16_manifest_writer_add_signature(m, declined, NULL), -EKEYREJECTED);
+        check_eq(uapi16_manifest_writer_finish(m, NULL, NULL), -ENOKEY);
+        m = uapi16_manifest_writer_free(m);
+
+        /* A verifier that fails ends the writer, and its new file goes. */
+        check_eq(uapi16_manifest_writer_create_at(o, dir, "manifest", &m, NULL), 0);
+        check_eq(uapi16_manifest_writer_finish_signed_part(m, NULL, NULL), 0);
+        check_eq(uapi16_manifest_writer_set_verifier(m, pkcs7, 1, &without_part, sizeof(judge_ops), &j), 0);
+        r = uapi16_manifest_writer_add_signature(m, failing, &e);
+        check_error(r, e, UAPI16_ERROR_CALLBACK, EPERM, NULL, CHECK_RECORD);
+        e = uapi16_error_free(e);
+        /* Every call after it says what the verifier failed with, about
+         * the record of the signature object, as for a writer of records. */
+        r = uapi16_manifest_writer_add_signature(m, good, &e);
+        check_write_ended(r, &e, 1, NULL, "judging a signature object failed");
+        check_eq(uapi16_manifest_writer_set_max_signatures(m, 1), -ESTALE);
+        check_eq(uapi16_manifest_writer_set_verifier(m, pkcs7, 1, &without_part, sizeof(judge_ops), &j), -ESTALE);
+        r = uapi16_manifest_writer_finish(m, NULL, &e);
+        check_write_ended(r, &e, 1, NULL, "judging a signature object failed");
+        check_eq(uapi16_manifest_writer_finish_signed_part(m, NULL, NULL), -ESTALE);
+        m = uapi16_manifest_writer_free(m);
+        check_eq(count_entries(tmp_fd, "verifiers"), 0);
+}
+
+/* The calls and the states of test_writer_orders() and
+ * test_manifest_writer_orders(). */
+enum {
+        W_BEGIN,
+        W_BEGIN_SIGNATURES,
+        W_WRITE_FILE,
+        W_WRITE_SIGNATURE,
+        W_FINISH,
+        W_FINISH_UNSIGNED,
+        W_SET_VERIFIER,
+        W_SET_MAX_SIGNATURES,
+        N_WRITER_CALLS,
+};
+enum {
+        W_NEW,
+        W_OPEN,
+        W_SIGNED,
+        W_ENDED,
+        W_FINISHED,
+        N_WRITER_STATES,
+};
+enum {
+        M_ADD_OBJECT,
+        M_FINISH_SIGNED_PART,
+        M_ADD_SIGNATURE,
+        M_FINISH,
+        M_FINISH_UNSIGNED,
+        M_SET_VERIFIER,
+        M_SET_MAX_SIGNATURES,
+        N_MANIFEST_CALLS,
+};
+enum {
+        M_ADDING,
+        M_SIGNED_NONE,
+        M_SIGNED_SOME,
+        M_ENDED,
+        M_FINISHED,
+        N_MANIFEST_STATES,
+};
+
+/* What the calls of the orders tests are given. */
+static struct {
+        uapi16_file_object *a, *b;
+        uapi16_signature_object *good, *failing;
+        uapi16_verifier_ops_t without_part;
+        struct judge j;
+} orders;
+
+/* Makes the call `call` of test_writer_orders() on `w`. */
+static int writer_call(uapi16_writer *w, int call) {
+        static const char *const pkcs7[] = { "pkcs7" };
+
+        switch (call) {
+        case W_BEGIN:
+                return uapi16_writer_begin(w, NULL, NULL);
+        case W_BEGIN_SIGNATURES:
+                return uapi16_writer_begin_signatures(w, NULL);
+        case W_WRITE_FILE:
+                return uapi16_writer_write_file(w, orders.b, NULL);
+        case W_WRITE_SIGNATURE:
+                return uapi16_writer_write_signature(w, orders.good, NULL);
+        case W_FINISH:
+                return uapi16_writer_finish(w, NULL);
+        case W_FINISH_UNSIGNED:
+                return uapi16_writer_finish_unsigned(w, NULL);
+        case W_SET_VERIFIER:
+                return uapi16_writer_set_verifier(w, pkcs7, 1, &orders.without_part, sizeof(orders.without_part),
+                                                  &orders.j);
+        default:
+                return uapi16_writer_set_max_signatures(w, UAPI16_SIGNATURES_MAX_DEFAULT);
+        }
+}
+
+/* A writer of records in the state `state`, which writes nowhere a test
+ * looks. */
+static uapi16_writer *writer_in(int state) {
+        static const char *const pkcs7[] = { "pkcs7" };
+        uapi16_writer *w = NULL;
+
+        orders.j = (struct judge) { 0 };
+        check_eq(uapi16_writer_open(null_fd, &w, NULL), 0);
+        if (state == W_NEW)
+                return w;
+        check_eq(uapi16_writer_begin(w, NULL, NULL), 0);
+        check_eq(uapi16_writer_write_file(w, orders.a, NULL), 0);
+        switch (state) {
+        case W_SIGNED:
+                check_eq(uapi16_writer_write_signature(w, orders.good, NULL), 0);
+                break;
+        case W_ENDED:
+                check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &orders.without_part, sizeof(orders.without_part),
+                                                    &orders.j),
+                         0);
+                check_eq(uapi16_writer_write_signature(w, orders.failing, NULL), -EPERM);
+                break;
+        case W_FINISHED:
+                check_eq(uapi16_writer_finish(w, NULL), 0);
+                break;
+        default:
+                break;
+        }
+        return w;
+}
+
+/* Makes the call `call` of test_manifest_writer_orders() on `m`. */
+static int manifest_writer_call(uapi16_manifest_writer *m, int call) {
+        static const char *const pkcs7[] = { "pkcs7" };
+
+        switch (call) {
+        case M_ADD_OBJECT:
+                return uapi16_manifest_writer_add_object(m, orders.b, NULL);
+        case M_FINISH_SIGNED_PART:
+                return uapi16_manifest_writer_finish_signed_part(m, NULL, NULL);
+        case M_ADD_SIGNATURE:
+                return uapi16_manifest_writer_add_signature(m, orders.good, NULL);
+        case M_FINISH:
+                return uapi16_manifest_writer_finish(m, NULL, NULL);
+        case M_FINISH_UNSIGNED:
+                return uapi16_manifest_writer_finish_unsigned(m, NULL, NULL);
+        case M_SET_VERIFIER:
+                return uapi16_manifest_writer_set_verifier(m, pkcs7, 1, &orders.without_part,
+                                                           sizeof(orders.without_part), &orders.j);
+        default:
+                return uapi16_manifest_writer_set_max_signatures(m, UAPI16_SIGNATURES_MAX_DEFAULT);
+        }
+}
+
+/* A manifest writer of the options `o` in the state `state`. */
+static uapi16_manifest_writer *manifest_writer_in(const uapi16_manifest_options *o, int state) {
+        static const char *const pkcs7[] = { "pkcs7" };
+        uapi16_manifest_writer *m = open_writer(o);
+
+        orders.j = (struct judge) { 0 };
+        check_eq(uapi16_manifest_writer_add_object(m, orders.a, NULL), 0);
+        if (state == M_ADDING)
+                return m;
+        check_eq(uapi16_manifest_writer_finish_signed_part(m, NULL, NULL), 0);
+        switch (state) {
+        case M_SIGNED_SOME:
+                check_eq(uapi16_manifest_writer_add_signature(m, orders.good, NULL), 0);
+                break;
+        case M_ENDED:
+                check_eq(uapi16_manifest_writer_set_verifier(m, pkcs7, 1, &orders.without_part,
+                                                             sizeof(orders.without_part), &orders.j),
+                         0);
+                check_eq(uapi16_manifest_writer_add_signature(m, orders.failing, NULL), -EPERM);
+                break;
+        case M_FINISHED:
+                check_eq(uapi16_manifest_writer_finish(m, NULL, NULL), -ENOKEY);
+                break;
+        default:
+                break;
+        }
+        return m;
+}
+
+struct writer_orders {
+        uapi16_writer *w;
+        uapi16_manifest_writer *m;
+};
+
+/* Every call fails with -ECHILD first in a child, for each writer. */
+static int every_writer_call_in_a_child(void *argument) {
+        struct writer_orders *o = argument;
+
+        for (int call = 0; call < N_WRITER_CALLS; call++)
+                check_eq(writer_call(o->w, call), -ECHILD);
+        for (int call = 0; call < N_MANIFEST_CALLS; call++)
+                check_eq(manifest_writer_call(o->m, call), -ECHILD);
+        return EXIT_SUCCESS;
+}
+
+/* The calls of a writer of records in each of its states, with what each
+ * returns and the state it leaves, which the call after it shows: a new
+ * writer takes its configuration and writes nothing until it began, once,
+ * a writer that wrote a signature object takes no file object after it,
+ * and one that ended or is finished takes nothing more. In a child after
+ * fork() every call fails with -ECHILD first. */
+static void test_writer_orders(void) {
+        static const int table[N_WRITER_STATES][N_WRITER_CALLS][3] = {
+                [W_NEW] = {
+                        { 0, W_WRITE_FILE, 0 },
+                        { 0, W_WRITE_FILE, -EBADMSG },
+                        { -EINVAL, W_BEGIN, 0 },
+                        { -EINVAL, W_BEGIN, 0 },
+                        { -EINVAL, W_BEGIN, -ESTALE },
+                        { -EINVAL, W_BEGIN, -ESTALE },
+                        { 0, W_SET_VERIFIER, -EINVAL },
+                        { 0, W_BEGIN, 0 },
+                },
+                [W_OPEN] = {
+                        { -EINVAL, W_WRITE_SIGNATURE, 0 },
+                        { -EINVAL, W_WRITE_SIGNATURE, 0 },
+                        { 0, W_WRITE_SIGNATURE, 0 },
+                        { 0, W_WRITE_FILE, -EBADMSG },
+                        { 0, W_FINISH, 0 },
+                        { 0, W_WRITE_FILE, -ESTALE },
+                        { 0, W_SET_VERIFIER, -EINVAL },
+                        { 0, W_WRITE_SIGNATURE, 0 },
+                },
+                [W_SIGNED] = {
+                        { -EINVAL, W_FINISH, 0 },
+                        { -EINVAL, W_FINISH, 0 },
+                        { -EBADMSG, W_FINISH, 0 },
+                        { 0, W_FINISH, 0 },
+                        { 0, W_FINISH, 0 },
+                        { -EINVAL, W_FINISH, 0 },
+                        { 0, W_SET_VERIFIER, -EINVAL },
+                        { -EINVAL, W_FINISH, 0 },
+                },
+                [W_ENDED] = {
+                        { -ESTALE, W_FINISH, -ESTALE },
+                        { -ESTALE, W_FINISH, -ESTALE },
+                        { -ESTALE, W_FINISH, -ESTALE },
+                        { -ESTALE, W_FINISH, -ESTALE },
+                        { -ESTALE, W_FINISH, -ESTALE },
+                        { -ESTALE, W_FINISH, -ESTALE },
+                        { -ESTALE, W_FINISH, -ESTALE },
+                        { -ESTALE, W_FINISH, -ESTALE },
+                },
+                [W_FINISHED] = {
+                        { -ESTALE, W_FINISH, 0 },
+                        { -ESTALE, W_FINISH, 0 },
+                        { -ESTALE, W_FINISH, 0 },
+                        { -ESTALE, W_FINISH, 0 },
+                        { 0, W_FINISH_UNSIGNED, 0 },
+                        { 0, W_FINISH, 0 },
+                        { -ESTALE, W_FINISH, 0 },
+                        { -ESTALE, W_FINISH, 0 },
+                },
+        };
+        static const int manifest_table[N_MANIFEST_STATES][N_MANIFEST_CALLS][3] = {
+                [M_ADDING] = {
+                        { 0, M_FINISH_SIGNED_PART, 0 },
+                        { 0, M_ADD_OBJECT, -EINVAL },
+                        { -EINVAL, M_ADD_OBJECT, 0 },
+                        { 0, M_FINISH, 0 },
+                        { 0, M_ADD_OBJECT, -ESTALE },
+                        { 0, M_SET_VERIFIER, -EINVAL },
+                        { 0, M_ADD_OBJECT, 0 },
+                },
+                [M_SIGNED_NONE] = {
+                        { -EINVAL, M_ADD_SIGNATURE, 0 },
+                        { 0, M_ADD_SIGNATURE, 0 },
+                        { 0, M_FINISH_UNSIGNED, -EINVAL },
+                        { -ENOKEY, M_FINISH, -ENOKEY },
+                        { 0, M_ADD_SIGNATURE, -ESTALE },
+                        { 0, M_SET_VERIFIER, -EINVAL },
+                        { 0, M_ADD_SIGNATURE, 0 },
+                },
+                [M_SIGNED_SOME] = {
+                        { -EINVAL, M_FINISH, 0 },
+                        { 0, M_FINISH, 0 },
+                        { 0, M_FINISH, 0 },
+                        { 0, M_FINISH, 0 },
+                        { -EINVAL, M_FINISH, 0 },
+                        { 0, M_SET_VERIFIER, -EINVAL },
+                        { -EINVAL, M_FINISH, 0 },
+                },
+                [M_ENDED] = {
+                        { -ESTALE, M_FINISH, -ESTALE },
+                        { -ESTALE, M_FINISH, -ESTALE },
+                        { -ESTALE, M_FINISH, -ESTALE },
+                        { -ESTALE, M_FINISH, -ESTALE },
+                        { -ESTALE, M_FINISH, -ESTALE },
+                        { -ESTALE, M_FINISH, -ESTALE },
+                        { -ESTALE, M_FINISH, -ESTALE },
+                },
+                [M_FINISHED] = {
+                        { -ESTALE, M_FINISH, -ENOKEY },
+                        { 0, M_FINISH, -ENOKEY },
+                        { -ESTALE, M_FINISH, -ENOKEY },
+                        { -ENOKEY, M_FINISH_UNSIGNED, -ENOKEY },
+                        { -ENOKEY, M_FINISH, -ENOKEY },
+                        { -ESTALE, M_FINISH, -ENOKEY },
+                        { -ESTALE, M_FINISH, -ENOKEY },
+                },
+        };
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        bool forks = wipes_on_fork();
+
+        orders.a = make_object("a");
+        orders.b = make_object("b");
+        orders.good = make_signature("pkcs7", "good");
+        orders.failing = make_signature("pkcs7", "EPERM");
+        orders.without_part = judge_ops;
+        orders.without_part.signed_part = NULL;
+        for (int state = 0; state < N_WRITER_STATES; state++) {
+                for (int call = 0; call < N_WRITER_CALLS; call++) {
+                        _cleanup_(uapi16_writer_freep) uapi16_writer *w = writer_in(state);
+
+                        check_eq(writer_call(w, call), table[state][call][0]);
+                        check_eq(writer_call(w, table[state][call][1]), table[state][call][2]);
+                }
+        }
+        for (int state = 0; state < N_MANIFEST_STATES; state++) {
+                for (int call = 0; call < N_MANIFEST_CALLS; call++) {
+                        _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *m = manifest_writer_in(o, state);
+
+                        check_eq(manifest_writer_call(m, call), manifest_table[state][call][0]);
+                        check_eq(manifest_writer_call(m, manifest_table[state][call][1]), manifest_table[state][call][2]);
+                }
+        }
+        /* In a child each call fails for that first, and the writers of the
+         * parent are as they were. */
+        if (forks) {
+                _cleanup_(uapi16_writer_freep) uapi16_writer *w = writer_in(W_OPEN);
+                _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *m = manifest_writer_in(o, M_SIGNED_NONE);
+                struct writer_orders child = { .w = w, .m = m };
+
+                check_eq(in_child(every_writer_call_in_a_child, &child), EXIT_SUCCESS);
+                check_eq(writer_call(w, W_WRITE_SIGNATURE), 0);
+                check_eq(manifest_writer_call(m, M_ADD_SIGNATURE), 0);
+        }
+        orders.a = uapi16_file_object_free(orders.a);
+        orders.b = uapi16_file_object_free(orders.b);
+        orders.good = uapi16_signature_object_free(orders.good);
+        orders.failing = uapi16_signature_object_free(orders.failing);
+}
+
 /* A contents object that says that the data of a file object is a part of
  * all of the data in the file blobs/1, which is stored in gzip, from the
  * byte at offset 1 on. */
@@ -17325,6 +17831,8 @@ int main(int argc, char *argv[]) {
                 { "too many signatures", test_too_many_signatures },
                 { "verifiers", test_verifiers },
                 { "reader orders", test_reader_orders },
+                { "writer verifiers", test_writer_verifiers },
+                { "writer orders", test_writer_orders },
                 { "contents objects", test_contents_objects },
                 { "own strings", test_own_strings },
                 { "wiped values", test_wiped_values },
