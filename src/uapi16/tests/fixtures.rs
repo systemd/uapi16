@@ -28,8 +28,9 @@ impl Manifest {
         };
         for object in Reader::open(bytes) {
             match object? {
-                Object::Root(root) => manifest.root = *root,
-                Object::File(file) => manifest.objects.push(*file),
+                // The fixtures are read as they are: nothing verifies them.
+                Object::Root(root) => manifest.root = RootObject::clone(root.unverified()),
+                Object::File(file) => manifest.objects.push(FileObject::clone(file.unverified())),
                 Object::Signature(signature) => manifest.signatures.push(signature),
                 other => panic!("{:?} is neither a file object nor a signature", other),
             }

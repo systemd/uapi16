@@ -128,7 +128,9 @@
 //! of a reader of [`Reader::open_with_verifier`], and judges its signature
 //! objects. The reader counts the [`Verdict`]s, and ends the manifest only
 //! where they allow it: the caller verifies, the library refuses what
-//! nobody verified.
+//! nobody verified. Until the end, the reader hands out the root file
+//! object and the file objects as [`Unverified`], and the
+//! [`ManifestVerified`] of [`Reader::verified`] takes them out.
 //!
 //! The reader takes every field the specification has. It keeps the
 //! extension fields of the objects it hands out, the fields a vendor adds,
@@ -209,7 +211,6 @@ mod walk;
 mod wipe;
 mod writer;
 
-pub use decoder::Object;
 pub use digest::{Sha256, Sha256Context};
 pub use error::{Error, ErrorKind, Field, InvalidValue, ManifestProblem};
 pub use extension::{ExtensionName, ExtensionNameError, ExtensionValue, ExtensionValueError};
@@ -222,9 +223,11 @@ pub use object::{
     ContentsLocation, ContentsObject, FatSerial, FileObject, FileSystemIdentity, FilledIn, GptPartition,
     InodeAttributes, InodeType, Mode, RootObject, SignatureObject, Uuid, Validity, ValidityWindow,
 };
-pub use reader::{Fed, Reader};
+pub use reader::{Fed, Object, Reader};
 pub use source::{Accept, Refused, Source, SourceLocation, SourcePlan};
-pub use verify::{SignatureVerified, SignatureVerifier, Verdict, VerifyFlags};
+pub use verify::{
+    IntoVerifiedError, ManifestVerified, SignatureVerified, SignatureVerifier, Unverified, Verdict, VerifyFlags,
+};
 pub use walk::AddFlags;
 pub use writer::Writer;
 
@@ -607,13 +610,16 @@ pub(crate) mod testing {
     pub(crate) fn read_whole_from(input: impl std::io::Read) -> Result<Whole, Error> {
         let mut reader = with_root(input)?;
         let mut whole = Whole {
-            root: reader.root().cloned().unwrap_or_default(),
+            root: reader
+                .root()
+                .map(|root| RootObject::clone(root.unverified()))
+                .unwrap_or_default(),
             objects: Vec::new(),
             signatures: Vec::new(),
         };
         for object in &mut reader {
             match object? {
-                Object::File(object) => whole.objects.push(*object),
+                Object::File(object) => whole.objects.push(*object.into_value()),
                 Object::Signature(signature) => whole.signatures.push(signature),
                 Object::Root(_) => panic!("the reader returned the root twice"),
             }

@@ -2314,7 +2314,7 @@ fn root_adds() {
     (&into).rewind().unwrap();
     // SAFETY: the reader is dropped before `into`.
     let reader = unsafe { reader_of(&into) };
-    let read = reader.reader.root().unwrap();
+    let read = reader.reader.root().unwrap().unverified();
     assert_eq!(read.inode().mode().map(Mode::bits), Some(0o750));
     assert_eq!(read.file_system().label(), Some("label"));
     assert_eq!(read.file_system().uuid(), Some(Uuid::new([3; Uuid::SIZE])));
@@ -2361,7 +2361,7 @@ fn extension_fields_written_and_read() {
     (&into).rewind().unwrap();
     // SAFETY: the reader is dropped before `into`.
     let reader = unsafe { reader_of(&into) };
-    let handed_out = reader.reader.root().unwrap();
+    let handed_out = reader.reader.root().unwrap().unverified();
     assert_eq!(
         handed_out.extension_value("xRoot").map(ExtensionValue::as_str),
         Some("[1.0]")
@@ -3300,6 +3300,7 @@ fn the_functions() {
         uapi16_reader_free(reader);
         drop(Box::from_raw(judge));
     }
+
     drop(tmp);
 }
 
@@ -5910,11 +5911,11 @@ fn verifier_ops() {
             signed_part: None,
             ..JUDGE_OPS
         };
+        assert_eq!(set(reader, &pkcs7, &without_part, ops), -libc::EINVAL);
         let without_verify = uapi16_verifier_ops_t {
             verify: None,
             ..JUDGE_OPS
         };
-        assert_eq!(set(reader, &pkcs7, &without_part, ops), -libc::EINVAL);
         assert_eq!(set(reader, &pkcs7, &without_verify, ops), -libc::EINVAL);
         // A mechanism that comes twice counts once, also where every
         // mechanism needs a signature object of its own. The list and its

@@ -171,6 +171,11 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   nothing, and its end says nothing about signatures.
 - Every error a reader makes itself ends it, as an error of its input
   does: the cap, the gate, a verifier. None is -EAGAIN.
+- The Rust reader hands out the root and the file objects as Unverified,
+  and only a reader makes the ManifestVerified that takes them out. Only
+  the C layer, whose objects carry no type and whose proof is
+  UAPI16_READ_END, and the tests take an object out without one, with
+  into_value().
 - A reader and a writer take the same number of signature objects.
 - A writer that handed its signed part to a signer finishes only with a
   signature object, or with finish_unsigned(). A signature object it

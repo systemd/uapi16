@@ -4159,7 +4159,11 @@ mod tests {
         let Object::File(read) = &objects[1] else {
             panic!("{:?}", objects[1]);
         };
-        let texts: Vec<&str> = read.extensions().map(|(_, value)| value.as_str()).collect();
+        let texts: Vec<&str> = read
+            .unverified()
+            .extensions()
+            .map(|(_, value)| value.as_str())
+            .collect();
         assert_eq!(texts, QUARRY);
     }
 

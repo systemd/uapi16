@@ -200,7 +200,7 @@ manifest can't be read.
         }
         // A reader returns the root file object first, and ends without an
         // error only after the trailer object.
-        let valid = root.map_or(Ok(()), |root| root.check_validity(Check::now_usec()));
+        let valid = root.map_or(Ok(()), |root| root.unverified().check_validity(Check::now_usec()));
         valid.map_err(Problem::Manifest)
     }
 

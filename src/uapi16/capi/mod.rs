@@ -108,7 +108,6 @@ use std::sync::Arc;
 
 use rustix::fs::IFlags;
 
-use crate::decoder::Object as ReadObject;
 use crate::error::{Error, ErrorKind, Field, ManifestProblem};
 use crate::extension::Extensions;
 use crate::ioctl::DosAttributes;
@@ -117,6 +116,7 @@ use crate::record_decoder::{Subject, Vacant, ROOT_RECORD};
 use crate::sys::NewFile;
 use crate::verify::Gate;
 use crate::wipe::{WipedCString, WipedString};
+use crate::Object as ReadObject;
 use crate::{
     Accept, AddFlags, ContentsLocation, ContentsObject, ExtensionName, ExtensionValue, ExtensionValueError, FatSerial,
     Features, Fed, FileObject, FilePath, FilePathBuf, FileSystemIdentity, FinishUnsignedError, GptPartition,

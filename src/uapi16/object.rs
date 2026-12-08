@@ -2872,11 +2872,12 @@ impl FileObject {
     ///     panic!("no file object");
     /// };
     /// // The reader filled in the hash of no data for the size 0.
+    /// let read = read.unverified();
     /// let mut set = FileObject::new(NameBuf::new("e")?);
     /// set.set_size(Some(0));
     /// set.set_sha256(Some(Sha256::EMPTY));
     /// assert!(read.eq_ignore_filled_in(&set));
-    /// assert_ne!(*read, set);
+    /// assert_ne!(**read, set);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn eq_ignore_filled_in(&self, other: &FileObject) -> bool {

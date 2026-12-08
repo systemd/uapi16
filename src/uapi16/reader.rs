@@ -4,13 +4,28 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::iter::FusedIterator;
 
-use crate::decoder::{Decoder, Object, Step};
+use crate::decoder::{Decoder, Step};
 use crate::error::{Error, ErrorKind};
-use crate::object::{RootObject, SignatureObject};
-use crate::verify::{Gate, SignatureVerifier, Verdict, VerifyFlags};
+use crate::object::{FileObject, RootObject, SignatureObject};
+use crate::verify::{self, Gate, ManifestVerified, SignatureVerifier, Unverified, Verdict, VerifyFlags};
 
 /// How much is read from the input at a time.
 pub(crate) const READ_SIZE: usize = 64 * 1024;
+
+/// An object of a manifest, as a [`Reader`] hands it out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Object {
+    /// The root file object. It comes first, once. Nothing checked it
+    /// against a signature: see [`Unverified`].
+    Root(Unverified<Box<RootObject>>),
+    /// A file object, as unverified as the root.
+    File(Unverified<Box<FileObject>>),
+    /// A signature object. It comes after the last file object. No
+    /// signature covers it, and none ever will: its fields are hints, see
+    /// [`SignatureObject`].
+    Signature(SignatureObject),
+}
 
 /// Reads a manifest record by record.
 ///
@@ -99,10 +114,12 @@ pub(crate) const READ_SIZE: usize = 64 * 1024;
 ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
 /// );
 /// let mut names = Vec::new();
+/// // Nothing verifies this manifest, so its objects say what they say
+/// // unverified.
 /// for object in Reader::open(manifest.as_bytes()) {
 ///     match object? {
-///         Object::Root(root) => assert_eq!(root.order(), None),
-///         Object::File(object) => names.push(object.into_name()),
+///         Object::Root(root) => assert_eq!(root.unverified().order(), None),
+///         Object::File(object) => names.push(object.unverified().name().to_owned()),
 ///         _ => {}
 ///     }
 /// }
@@ -116,8 +133,11 @@ pub(crate) const READ_SIZE: usize = 64 * 1024;
 pub struct Reader<R, T = io::Sink> {
     input: BufReader<R>,
     decoder: Decoder,
+    /// The number of the reader, which the objects it hands out and its
+    /// proof carry, see [`Unverified`].
+    number: u64,
     /// The root file object, once the reader read it.
-    root: Option<RootObject>,
+    root: Option<Unverified<Box<RootObject>>>,
     /// The read whose error ended the reading, if one did: every error but
     /// one of the kind WouldBlock of the input, which ends nothing.
     failed: Option<FailedRead>,
@@ -244,7 +264,7 @@ impl Reader<Fed> {
     ///         // Read what was fed, up to the next record that needs more.
     ///         for object in &mut reader {
     ///             match object {
-    ///                 Ok(Object::File(file)) => names.push(file.into_name()),
+    ///                 Ok(Object::File(file)) => names.push(file.unverified().name().to_owned()),
     ///                 Ok(_) => {}
     ///                 Err(e) if e.io_error().map(io::Error::kind) == Some(ErrorKind::WouldBlock) => break,
     ///                 Err(e) => return Err(e),
@@ -351,10 +371,12 @@ impl<R: Read, T: Write + SignatureVerifier> Reader<R, T> {
     /// reading.
     ///
     /// Nothing the reader hands out is checked against a signature until it
-    /// returned None after the trailer object: a caller that acts on the
-    /// objects before that keeps what it did undone until then, and drops
-    /// it where the reading ends in an error. Here the verifier is the
-    /// stand-in of the examples, which vouches for nothing:
+    /// returned None after the trailer object: the root file object and the
+    /// file objects come as [`Unverified`], which [`Reader::verified`] takes
+    /// them out of then. A caller stages them until then, or acts on them
+    /// through [`Unverified::unverified`] and undoes what it did where the
+    /// reading ends in an error. Here the verifier is the stand-in of the
+    /// examples, which vouches for nothing:
     ///
     /// ```
     /// use std::io::{self, Write};
@@ -400,12 +422,17 @@ impl<R: Read, T: Write + SignatureVerifier> Reader<R, T> {
     /// let mut staged = Vec::new();
     /// for object in &mut reader {
     ///     if let Object::File(file) = object? {
-    ///         staged.push(file.into_name());
+    ///         staged.push(file);
     ///     }
     /// }
-    /// // None came after the trailer, and the stand-in took a signature.
-    /// assert!(reader.is_complete());
-    /// assert_eq!(staged, ["a"]);
+    /// // None came after the trailer, and the stand-in took a signature: the
+    /// // reader gives the proof, which takes the objects out.
+    /// let proof = reader.verified()?;
+    /// let mut names = Vec::new();
+    /// for file in staged {
+    ///     names.push(file.into_verified(&proof)?.into_name());
+    /// }
+    /// assert_eq!(names, ["a"]);
     /// # Ok::<(), uapi16::Error>(())
     /// ```
     pub fn open_with_verifier(input: R, verifier: T) -> Reader<R, T> {
@@ -513,6 +540,7 @@ impl<R: Read, T: Write> Reader<R, T> {
         Reader {
             input: BufReader::with_capacity(capacity, input),
             decoder: Decoder::new(),
+            number: verify::reader_number(),
             root: None,
             failed: None,
             complete: false,
@@ -530,9 +558,36 @@ impl<R: Read, T: Write> Reader<R, T> {
     }
 
     /// The root file object of the manifest, once [`Reader::next`]
-    /// returned it as [`Object::Root`].
-    pub fn root(&self) -> Option<&RootObject> {
+    /// returned it as [`Object::Root`], as unverified as that.
+    pub fn root(&self) -> Option<&Unverified<Box<RootObject>>> {
         self.root.as_ref()
+    }
+
+    /// The proof that the manifest is verified, once [`Reader::next`]
+    /// returned None after the trailer object and the verdicts of the
+    /// verifier held, see [`Reader::open_with_verifier`]. It takes the
+    /// objects the reader handed out from their [`Unverified`]. As
+    /// [`Reader::is_complete`], it asks: it works after a loop that read to
+    /// the end, also on a reader that its caller feeds, and leaves the
+    /// verifier in the reader.
+    ///
+    /// Fails with the error of the kind [`ErrorKind::Ended`] that every
+    /// call fails with after an error ended the reading, with one of the
+    /// kind [`ErrorKind::NotVerified`] for a reader without a verifier,
+    /// which verifies nothing, also where it read the whole manifest, and
+    /// with one of the kind [`ErrorKind::InvalidArgument`] for a reader
+    /// that didn't read to the end yet.
+    pub fn verified(&self) -> Result<ManifestVerified, Error> {
+        self.check_ended()?;
+        if !self.gate.is_gated() {
+            let message = "the reader has no verifier, and verified nothing".to_string();
+            return Err(Error::new(ErrorKind::NotVerified, message));
+        }
+        if !self.complete {
+            let message = "the reader did not read the manifest to its end yet".to_string();
+            return Err(Error::new(ErrorKind::InvalidArgument, message));
+        }
+        Ok(ManifestVerified::of(self.number))
     }
 
     /// What the manifest is read from. The reader reads ahead of the
@@ -596,7 +651,7 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// let mut names = Vec::new();
     /// while let Some(Ok(object)) = reader.next() {
     ///     if let Object::File(object) = object {
-    ///         names.push(object.into_name());
+    ///         names.push(object.unverified().name().to_owned());
     ///     }
     /// }
     /// assert_eq!(names, ["a"]);
@@ -782,14 +837,14 @@ impl<R: Read, T: Write> Iterator for Reader<R, T> {
         }
         match self.pull() {
             Ok(Step::Root(root)) => {
-                self.root = Some(RootObject::clone(&root));
-                Some(Ok(Object::Root(root)))
+                self.root = Some(Unverified::new(root.clone(), self.number));
+                Some(Ok(Object::Root(Unverified::new(root, self.number))))
             }
-            Ok(Step::Object(Object::Signature(signature))) => match self.judged(&signature) {
+            Ok(Step::File(object)) => Some(Ok(Object::File(Unverified::new(object, self.number)))),
+            Ok(Step::Signature(signature)) => match self.judged(&signature) {
                 Ok(()) => Some(Ok(Object::Signature(signature))),
                 Err(e) => Some(Err(self.fail(e))),
             },
-            Ok(Step::Object(object)) => Some(Ok(object)),
             // The verdicts are in: every signature object was handed out.
             Ok(Step::End) => match self.gate.end(self.decoder.trailer_record_number()) {
                 Ok(()) => {
@@ -851,15 +906,15 @@ mod tests {
         // Nothing is read before the first call, which returns the root.
         assert_eq!(reader.root(), None);
         assert!(reader.tee_mut().is_empty());
-        assert!(matches!(reader.next(), Some(Ok(Object::Root(root))) if *root == unordered_root()));
-        assert_eq!(reader.root(), Some(&unordered_root()));
+        assert!(matches!(reader.next(), Some(Ok(Object::Root(root))) if **root.unverified() == unordered_root()));
+        assert_eq!(reader.root().map(|root| &**root.unverified()), Some(&unordered_root()));
         assert_eq!(reader.record_number(), 0);
         assert_eq!(*reader.tee_mut(), sequence(&[ROOT]));
         // Records of whitespace do not count, objects that are passed over
         // do.
-        assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.name() == "a"));
+        assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.unverified().name() == "a"));
         assert_eq!(reader.record_number(), 1);
-        assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.name() == "b"));
+        assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.unverified().name() == "b"));
         assert_eq!(reader.record_number(), 3);
         assert!(matches!(reader.next(), Some(Ok(Object::Signature(signature))) if signature.mechanism == "pkcs7"));
         assert_eq!(reader.record_number(), 4);
@@ -911,7 +966,7 @@ mod tests {
             let mut names = Vec::new();
             while let Some(Ok(object)) = reader.next() {
                 if let Object::File(object) = object {
-                    names.push(object.name().to_string());
+                    names.push(object.unverified().name().to_string());
                 }
                 assert!(!reader.is_complete());
             }
@@ -1066,7 +1121,7 @@ mod tests {
             let mut reader = Reader::open_with_tee(trickle, Vec::new());
             assert!(matches!(reader.next(), Some(Ok(Object::Root(_)))));
             for name in ["a", "long", "b"] {
-                assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.name() == name));
+                assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.unverified().name() == name));
             }
             for _ in 0..2 {
                 assert!(matches!(reader.next(), Some(Ok(Object::Signature(_)))));
@@ -1178,8 +1233,8 @@ mod tests {
             while let Some(object) = reader.next() {
                 let now = (reader.record_number(), reader.tee_mut().len());
                 match object {
-                    Ok(Object::Root(root)) => read.root = *root,
-                    Ok(Object::File(object)) => read.objects.push(*object),
+                    Ok(Object::Root(root)) => read.root = *root.into_value(),
+                    Ok(Object::File(object)) => read.objects.push(*object.into_value()),
                     Ok(Object::Signature(signature)) => read.signatures.push(signature),
                     // The error is about the record being read, and the
                     // reader says what it said before it.
@@ -1273,7 +1328,7 @@ mod tests {
             let mut reader = Reader::new_with_tee(Vec::new());
             let (objects, e) = feed_in_pieces(&mut reader, &bytes, size);
             assert!(e.is_none(), "{} at a time: {:?}", size, e);
-            assert!(matches!(&objects[0], Object::Root(root) if **root == whole.root));
+            assert!(matches!(&objects[0], Object::Root(root) if **root.unverified() == whole.root));
             assert_eq!(objects.len(), 1 + whole.objects.len() + whole.signatures.len());
             assert_eq!(*reader.tee_mut(), signed, "{} at a time", size);
             // It takes nothing more.

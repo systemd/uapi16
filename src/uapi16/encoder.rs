@@ -2967,7 +2967,7 @@ mod tests {
             root: reader
                 .next()
                 .and_then(|root| match root {
-                    Ok(crate::Object::Root(root)) => Some(*root),
+                    Ok(crate::Object::Root(root)) => Some(*root.into_value()),
                     _ => None,
                 })
                 .unwrap(),
@@ -2976,7 +2976,7 @@ mod tests {
         };
         for object in &mut reader {
             match object.unwrap() {
-                crate::Object::File(object) => read.objects.push(*object),
+                crate::Object::File(object) => read.objects.push(*object.into_value()),
                 crate::Object::Signature(signature) => read.signatures.push(signature),
                 crate::Object::Root(_) => unreachable!(),
             }

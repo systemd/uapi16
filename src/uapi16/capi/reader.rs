@@ -329,8 +329,10 @@ impl uapi16_reader {
                 Stage::Failed => return Err(self.ended().into()),
                 Stage::End => return Ok(uapi16_read_t::UAPI16_READ_END),
                 Stage::Root => match self.pull()? {
+                    // C objects carry no type: what the reader hands out
+                    // counts once it returned UAPI16_READ_END.
                     Some(ReadObject::Root(root)) => {
-                        self.root = uapi16_file_object::of_root(&root);
+                        self.root = uapi16_file_object::of_root(root.unverified());
                         self.has_root = true;
                         self.stage = Stage::Files;
                         return Ok(uapi16_read_t::UAPI16_READ_ROOT);
@@ -339,7 +341,7 @@ impl uapi16_reader {
                 },
                 Stage::Files => match self.pull()? {
                     Some(ReadObject::File(object)) => {
-                        kept.store(uapi16_file_object::of_file(*object));
+                        kept.store(uapi16_file_object::of_file(*object.into_value()));
                         return Ok(uapi16_read_t::UAPI16_READ_FILE);
                     }
                     Some(ReadObject::Signature(signature)) => {

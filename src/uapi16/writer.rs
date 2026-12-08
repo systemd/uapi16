@@ -145,14 +145,15 @@ impl FailedWrite {
 ///     )
 /// );
 /// let mut reader = Reader::open(&bytes[..]);
-/// assert!(matches!(reader.next(), Some(Ok(Object::Root(read))) if read.order() == root.order()));
-/// assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if *object == file));
+/// assert!(matches!(reader.next(), Some(Ok(Object::Root(read))) if read.unverified().order() == root.order()));
+/// assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if **object.unverified() == file));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
 /// A copy of a manifest writes back what a reader returns, one object at
-/// a time. The writer starts with the root file object, which the reader
-/// returns first:
+/// a time, as it is, which a copy may do before anything verified it. The
+/// writer starts with the root file object, which the reader returns
+/// first:
 ///
 /// ```
 /// use uapi16::{Object, Reader, Writer};
@@ -166,10 +167,10 @@ impl FailedWrite {
 /// let Some(Object::Root(root)) = reader.next().transpose()? else {
 ///     unreachable!("a reader returns the root file object first");
 /// };
-/// let mut writer = Writer::begin(Vec::new(), &root)?;
+/// let mut writer = Writer::begin(Vec::new(), root.unverified())?;
 /// for object in &mut reader {
 ///     match object? {
-///         Object::File(file) => writer.write_file(&file)?,
+///         Object::File(file) => writer.write_file(file.unverified())?,
 ///         Object::Signature(signature) => writer.write_signature(&signature)?,
 ///         _ => {}
 ///     }
@@ -1116,7 +1117,10 @@ mod tests {
         assert_eq!(pipe.drain(), 0);
         let mut reader = with_root(&pipe.read[..]).unwrap();
         for number in 1..failed {
-            assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.name() == small(number).name()));
+            assert!(matches!(
+                reader.next(),
+                Some(Ok(Object::File(object))) if object.unverified().name() == small(number).name()
+            ));
         }
         let e = reader.next().unwrap().unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::NoTrailer));

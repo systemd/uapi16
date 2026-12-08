@@ -197,16 +197,17 @@ struct Manifest {
 }
 
 impl Manifest {
-    /// Reads the manifest `bytes`, which has no signature objects.
+    /// Reads the manifest `bytes`, which has no signature objects, so its
+    /// objects say what they say unverified.
     #[track_caller]
     fn read(bytes: &[u8]) -> Manifest {
         let mut reader = Reader::open(bytes);
         let root = match reader.next().map(Result::unwrap) {
-            Some(Object::Root(root)) => *root,
+            Some(Object::Root(root)) => RootObject::clone(root.unverified()),
             other => panic!("{:?}", other),
         };
         let files = reader.by_ref().map(|object| match object.unwrap() {
-            Object::File(file) => *file,
+            Object::File(file) => FileObject::clone(file.unverified()),
             other => panic!("{:?}", other),
         });
         Manifest {

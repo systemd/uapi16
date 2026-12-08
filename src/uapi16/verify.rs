@@ -6,9 +6,16 @@
 //! its verdicts allow it.
 
 use std::collections::HashSet;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
+use std::hash::{Hash, Hasher};
 use std::io;
 use std::ops::{BitAnd, BitOr, BitOrAssign};
+use std::process;
+#[cfg(target_has_atomic = "64")]
+use std::sync::atomic::AtomicU64;
+#[cfg(not(target_has_atomic = "64"))]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
 use crate::error::{Error, ErrorKind};
 use crate::object::SignatureObject;
@@ -158,6 +165,214 @@ impl<V: SignatureVerifier + ?Sized> SignatureVerifier for Box<V> {
 
     fn verify(&mut self, signature: &SignatureObject) -> io::Result<Verdict> {
         (**self).verify(signature)
+    }
+}
+
+/// The proof that a reader verified its manifest: it read the trailer, and
+/// the verdicts of its verifier held, see [`Reader::open_with_verifier`].
+/// Only [`Reader::verified`] makes one: it has no constructor, no
+/// [`Default`], no [`Clone`], and nothing deserializes one. It belongs to
+/// the reader that made it, see [`Unverified::into_verified`]. The crate
+/// took the verifier's word for it, see [`SignatureVerified::assertion`].
+///
+/// ```compile_fail
+/// let proof = uapi16::ManifestVerified { reader: 0 };
+/// ```
+///
+/// ```compile_fail
+/// let proof = uapi16::ManifestVerified::default();
+/// ```
+///
+/// [`Reader::open_with_verifier`]: crate::Reader::open_with_verifier
+/// [`Reader::verified`]: crate::Reader::verified
+#[derive(Debug)]
+pub struct ManifestVerified {
+    /// The reader that made it, see [`Unverified`].
+    reader: u64,
+}
+
+impl ManifestVerified {
+    /// The proof of the reader number `reader`, which only the reader
+    /// makes.
+    pub(crate) fn of(reader: u64) -> ManifestVerified {
+        ManifestVerified { reader }
+    }
+}
+
+/// An object that a [`Reader`](crate::Reader) handed out before anything
+/// checked it against a signature: the root file object and each file
+/// object, as [`Object`](crate::Object) has them. [`Unverified::unverified`]
+/// reads it, and says so where it is used, as Go's UnverifiedBody does.
+/// [`Unverified::into_verified`] takes it out with the proof that the
+/// manifest is verified.
+///
+/// It has no [`Deref`](std::ops::Deref), and no other way to the object:
+///
+/// ```compile_fail
+/// # use uapi16::{FileObject, Unverified};
+/// fn name(object: &Unverified<Box<FileObject>>) -> String {
+///     object.name().to_string()
+/// }
+/// ```
+///
+/// ```compile_fail
+/// # use uapi16::{FileObject, Unverified};
+/// fn object(object: Unverified<Box<FileObject>>) -> Box<FileObject> {
+///     object.into_value()
+/// }
+/// ```
+///
+/// Two compare equal where their objects do.
+#[derive(Clone)]
+pub struct Unverified<T> {
+    value: T,
+    /// The reader that handed it out.
+    reader: u64,
+}
+
+impl<T> Unverified<T> {
+    /// The object `value`, which the reader number `reader` hands out.
+    pub(crate) fn new(value: T, reader: u64) -> Unverified<T> {
+        Unverified { value, reader }
+    }
+
+    /// The object, before the manifest is verified, or of a manifest that
+    /// is not to be. Nothing it says counts until a signature over it held.
+    pub fn unverified(&self) -> &T {
+        &self.value
+    }
+
+    /// The object, now that `proof` says that the manifest it is of is
+    /// verified. Fails with an error of the kind
+    /// [`ErrorKind::InvalidArgument`] where `proof` is of another reader,
+    /// which says nothing about this object, and hands it back, as
+    /// unverified as it was, see [`IntoVerifiedError`].
+    pub fn into_verified(self, proof: &ManifestVerified) -> Result<T, IntoVerifiedError<T>> {
+        if proof.reader != self.reader {
+            let message = "the proof is of another reader, and says nothing about the object";
+            return Err(IntoVerifiedError {
+                error: Error::new(ErrorKind::InvalidArgument, message.to_string()),
+                unverified: self,
+            });
+        }
+        Ok(self.value)
+    }
+
+    /// The object, without a proof: for the C API, whose objects carry no
+    /// type and whose proof is UAPI16_READ_END, and for the tests.
+    #[cfg(any(feature = "capi", test))]
+    pub(crate) fn into_value(self) -> T {
+        self.value
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for Unverified<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Unverified").field(&self.value).finish()
+    }
+}
+
+impl<T: PartialEq> PartialEq for Unverified<T> {
+    fn eq(&self, other: &Unverified<T>) -> bool {
+        self.value == other.value
+    }
+}
+
+impl<T: Eq> Eq for Unverified<T> {}
+
+impl<T: Hash> Hash for Unverified<T> {
+    /// The hash of the object, as two compare equal where their objects do.
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.value.hash(state);
+    }
+}
+
+/// The error of [`Unverified::into_verified`] with the proof of another
+/// reader, which says nothing about the object: it hands the object back,
+/// as unverified as it was, as [`AddTreeError`](crate::AddTreeError) hands
+/// back a writer that walked nothing. It converts into the [`Error`] it
+/// holds, so `?` takes it where the object is not needed.
+pub struct IntoVerifiedError<T> {
+    error: Error,
+    unverified: Unverified<T>,
+}
+
+impl<T> IntoVerifiedError<T> {
+    /// What the call failed with.
+    pub fn error(&self) -> &Error {
+        &self.error
+    }
+
+    /// The object the call took, as unverified as it was.
+    pub fn into_inner(self) -> Unverified<T> {
+        self.unverified
+    }
+
+    /// What the call failed with, without the object.
+    pub fn into_error(self) -> Error {
+        self.error
+    }
+
+    /// What the call failed with, and the object, as
+    /// [`IntoVerifiedError::into_inner`] has it.
+    pub fn into_parts(self) -> (Error, Unverified<T>) {
+        (self.error, self.unverified)
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for IntoVerifiedError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IntoVerifiedError")
+            .field("error", &self.error)
+            .field("unverified", &self.unverified)
+            .finish()
+    }
+}
+
+impl<T> fmt::Display for IntoVerifiedError<T> {
+    /// What the error the call failed with says.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl<T: fmt::Debug> std::error::Error for IntoVerifiedError<T> {
+    /// The source of the error the call failed with, as [`Error`] has it.
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        std::error::Error::source(&self.error)
+    }
+}
+
+impl<T> From<IntoVerifiedError<T>> for Error {
+    /// What the call failed with. The object goes.
+    fn from(error: IntoVerifiedError<T>) -> Error {
+        error.error
+    }
+}
+
+/// The number of a new reader, which its [`Unverified`] objects and its
+/// [`ManifestVerified`] carry, so that the proof of one reader takes no
+/// object of another out. Every reader of the process gets one of its own.
+#[cfg_attr(target_has_atomic = "64", allow(clippy::unnecessary_cast))]
+pub(crate) fn reader_number() -> u64 {
+    #[cfg(target_has_atomic = "64")]
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    #[cfg(not(target_has_atomic = "64"))]
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let mut number = NEXT.load(Ordering::Relaxed);
+    loop {
+        // A number that came twice would let the proof of one reader take
+        // the objects of another out, so the count aborts where it would
+        // run out, as that of an Arc does. That is out of reach with 64
+        // bits, but comes after 2^32 readers of one process on a target
+        // without 64-bit atomics.
+        let Some(next) = number.checked_add(1) else {
+            process::abort();
+        };
+        match NEXT.compare_exchange_weak(number, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return number as u64,
+            Err(now) => number = now,
+        }
     }
 }
 
@@ -610,6 +825,8 @@ mod tests {
         };
         assert!(reader.next().is_none());
         assert_eq!(reader.is_complete(), read.is_ok());
+        // A reader with a verifier is complete where its verdict held.
+        assert_eq!(reader.verified().is_ok(), read.is_ok());
         (read, reader.into_parts().1)
     }
 
@@ -1019,5 +1236,82 @@ mod tests {
                 assert_eq!(script.signed, signed_part_of(&bytes), "{}", size);
             }
         }
+    }
+
+    /// What a reader hands out before the end of its manifest is
+    /// unverified: the root file object and the file objects, which the
+    /// proof of the reader takes out, once it verified the manifest, and no
+    /// proof of another reader does. The proof comes once the reader read
+    /// to the end, where its verdicts held, and never from a reader
+    /// without a verifier, also where it read the whole manifest. An error
+    /// that ended the reading is what it fails with afterwards.
+    #[test]
+    fn unverified_objects() {
+        let pkcs7 = &["pkcs7"][..];
+        let bytes = signed(&[("pkcs7", "good")]);
+        let mut reader = Reader::open_with_verifier(&bytes[..], Script::of(pkcs7));
+        let invalid = ErrorKind::InvalidArgument;
+        assert_eq!(reader.verified().unwrap_err().kind(), invalid);
+        let Some(Ok(Object::Root(root))) = reader.next() else {
+            panic!("no root file object");
+        };
+        assert_eq!(**root.unverified(), unordered_root());
+        assert_eq!(reader.root(), Some(&root));
+        let Some(Ok(Object::File(file))) = reader.next() else {
+            panic!("no file object");
+        };
+        assert_eq!(file.unverified().name(), "a");
+        // Two compare by their objects, whoever handed them out.
+        let other = Reader::open(&bytes[..]).nth(1).unwrap().unwrap();
+        assert_eq!(other, Object::File(file.clone()));
+        assert_eq!(reader.verified().unwrap_err().kind(), invalid);
+        assert!(matches!(reader.next(), Some(Ok(Object::Signature(_)))));
+        assert_eq!(reader.verified().unwrap_err().kind(), invalid);
+        assert!(reader.next().is_none());
+        let proof = reader.verified().unwrap();
+        assert_eq!(file.clone().into_verified(&proof).unwrap().name(), "a");
+        assert_eq!(*root.clone().into_verified(&proof).unwrap(), unordered_root());
+        assert_eq!(
+            *reader.root().unwrap().clone().into_verified(&proof).unwrap(),
+            unordered_root()
+        );
+        // The proof of another reader of the same bytes says nothing about
+        // them.
+        let mut another = Reader::open_with_verifier(&bytes[..], Script::of(pkcs7));
+        another.by_ref().for_each(drop);
+        let elsewhere = another.verified().unwrap();
+        let e = file.into_verified(&elsewhere).unwrap_err();
+        assert_eq!(e.error().kind(), invalid);
+        // The object comes back, as unverified as it was.
+        let file = e.into_inner();
+        assert_eq!(file.clone().into_verified(&proof).unwrap().name(), "a");
+        assert_eq!(Error::from(file.into_verified(&elsewhere).unwrap_err()).kind(), invalid);
+        assert_eq!(root.into_verified(&elsewhere).unwrap_err().into_error().kind(), invalid);
+        // They hash as their objects do, as they compare, whoever handed
+        // them out.
+        let hash = |object: &Unverified<&str>| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            object.hash(&mut hasher);
+            hasher.finish()
+        };
+        let (one, two) = (Unverified::new("a", 1), Unverified::new("a", 2));
+        assert!(one == two && hash(&one) == hash(&two));
+
+        // A reader without a verifier verifies nothing, also where it read
+        // the whole manifest.
+        let mut reader = Reader::open(&bytes[..]);
+        reader.by_ref().for_each(drop);
+        assert!(reader.is_complete());
+        assert_eq!(reader.verified().unwrap_err().kind(), ErrorKind::NotVerified);
+        // A fed reader whose input can still come didn't read to the end.
+        let mut reader = Reader::new_with_verifier(Script::of(pkcs7));
+        assert!(reader.feed(&bytes).unwrap() > 0);
+        while let Some(Ok(_)) = reader.next() {}
+        assert_eq!(reader.verified().unwrap_err().kind(), invalid);
+        // An error ends it.
+        let refused = signed(&[("pkcs7", "bad")]);
+        let mut reader = Reader::open_with_verifier(&refused[..], Script::of(pkcs7));
+        reader.by_ref().for_each(drop);
+        assert_eq!(reader.verified().unwrap_err().kind(), ErrorKind::Ended);
     }
 }
