@@ -366,6 +366,15 @@ impl Gate {
         Ok(at)
     }
 
+    /// Where the mechanism of `signature` is among those of the verifier,
+    /// if it is one of them.
+    #[cfg(feature = "capi")]
+    pub(crate) fn mechanism(&self, signature: &SignatureObject) -> Option<usize> {
+        self.mechanisms
+            .iter()
+            .position(|mechanism| mechanism.name == signature.mechanism())
+    }
+
     /// Whether the verdict on a signature object of the mechanism `at` of
     /// the verifier can change the end: not once one of that mechanism got
     /// [`Verdict::Verified`], and without [`VerifyFlags::EVERY_MECHANISM`]

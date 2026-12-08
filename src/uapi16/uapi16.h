@@ -92,7 +92,8 @@
  *
  * - The numbers of an enum never change and new ones are only added, so a
  *   switch over one needs a default case. A set of flags has a type of its
- *   own: uapi16_add_flags_t and uapi16_accept_flags_t.
+ *   own: uapi16_add_flags_t, uapi16_accept_flags_t and
+ *   uapi16_verify_flags_t.
  *   uapi16_name_order_t is the one signed enum: it is 64 bits wide like
  *   the others, and its numbers are -1, 0 and 1.
  *
@@ -101,16 +102,25 @@
  *   the library runs once a call returned, so a caller can fork() between
  *   calls.
  *
- * - A callback of the caller, a uapi16_signed_part_fn_t, runs inside a
- *   call of the library, on the thread that makes it. It may use the
- *   library on other objects, such as uapi16_sha256_context_update() on a
- *   computation. It uses neither the object of that call, a reader or a
- *   writer, its free function included, nor anything that object owns,
- *   such as the root of a reader. It changes nothing the call was given,
- *   such as the file object of uapi16_writer_write_file(), and touches no
- *   place the call stores something in, such as `*ret_object`. The call
- *   holds all of them while the callback runs, and such a use is
- *   undefined, as using an object from two threads at once is.
+ * - A callback of the caller, a uapi16_signed_part_fn_t or a
+ *   uapi16_verify_fn_t, also as a field of uapi16_verifier_ops_t, runs
+ *   inside a call of the library, on the thread that makes it. It may use
+ *   the library on other objects, such as uapi16_sha256_context_update() on
+ *   a computation. It uses neither the object of that call, a reader or a
+ *   writer, its free function included, nor anything that object owns, such
+ *   as the root of a reader. It changes nothing the call was given, such as
+ *   the file object of uapi16_writer_write_file(), and touches no place the
+ *   call stores something in, such as `*ret_object`. The call holds all of
+ *   them while the callback runs, and such a use is undefined, as using an
+ *   object from two threads at once is. The signature object a
+ *   uapi16_verify_fn_t is given is the exception: it reads it with the
+ *   getters of uapi16_signature_object during the call. A callback that
+ *   fails ends the reader or the writer that ran it.
+ *
+ * - No call makes or verifies a signature. A reader counts the verdicts of
+ *   the caller's verifier, see uapi16_reader_set_verifier(). Who verifies
+ *   is set by the caller before a reader reads, and nothing in a manifest
+ *   changes it.
  *
  * - After fork(), the child can't use the objects of its parent: a
  *   function that can fail fails with -ECHILD there. Reports and errors
@@ -148,8 +158,8 @@
  *   it.
  *
  * - A call is checked in this order: what it is given first, which fails
- *   with -EINVAL or -EBADF, and after those with -EOPNOTSUPP, then the
- *   process it is made in, which fails with -ECHILD, and then its
+ *   with -EINVAL or -EBADF, and after those with -EOPNOTSUPP or -E2BIG,
+ *   then the process it is made in, which fails with -ECHILD, and then its
  *   options, its reader or its writer. Options with a feature of
  *   partitions fail with -EINVAL in the calls that make a manifest
  *   writer, and a writer fails with -ESTALE once it takes nothing more.
@@ -170,11 +180,19 @@
  *   take theirs, and the call fills it as copy_struct_to_user() does: what
  *   fits, with the bit of each field it filled in, and the rest cleared.
  *
- * - Such a struct ends at its last field on every ABI, with no padding
- *   after it, so the bytes past the struct of the library are those past
- *   its last field, and where each of its fields is never changes. Its
- *   pointers and sizes have their own types, as the caller and the
- *   library share an ABI, and it has no bools: a flag is a bit.
+ * - A struct that only the library reads, uapi16_verifier_ops_t, carries no
+ *   size either. The caller passes sizeof() of it to the call, and the call
+ *   reads it as copy_struct_from_user() does: the fields that a smaller
+ *   struct of an earlier header lacks are NULL, and a larger struct of a
+ *   later header fails with -E2BIG where a field this library doesn't know
+ *   is set. Such a struct grows only at its end, by fields that NULL or 0
+ *   leaves unused.
+ *
+ * - Both end at their last field on every ABI, with no padding after it,
+ *   so the bytes past the struct of the library are those past its last
+ *   field, and where each of its fields is never changes. Their pointers
+ *   and sizes have their own types, as the caller and the library share an
+ *   ABI, and they have no bools: a flag is a bit.
  *
  * - A getter of a field that an object does not have fails with -ENODATA
  *   and stores nothing. A few store the value of an object without the
@@ -215,25 +233,29 @@
  *   with -EOPNOTSUPP for a value that only a later library knows, see
  *   above, and with -ECHILD in a child after fork(), and in no other way.
  *   The calls that configure a reader or a writer, such as
- *   uapi16_reader_set_max_signatures(), store no error either and fail as
- *   such a setter does, and also for the state of their object: a reader
- *   with -EINVAL once it read, and a writer with -ESTALE once it takes
- *   nothing more and with -EINVAL once it wrote a signature object.
+ *   uapi16_reader_set_verifier() and uapi16_writer_set_max_signatures(),
+ *   store no error either and fail as such a setter does, with -E2BIG for
+ *   a struct of a later header besides, and also for the state of their
+ *   object: a reader with -EINVAL once it read and for a second verifier,
+ *   and a writer with -ESTALE once it takes nothing more and with -EINVAL
+ *   once it wrote a signature object.
  *
  * - A setter that is called again with the same arguments changes nothing
- *   more, and returns what it returned before. The exception is
+ *   more, and returns what it returned before. The exceptions are
  *   uapi16_file_object_set_contents(), which takes the contents objects it
  *   is given and leaves NULL in their places, so a second call with them
- *   fails with -EINVAL.
+ *   fails with -EINVAL, and uapi16_reader_set_verifier(), which takes one
+ *   verifier, so a second call fails with -EINVAL whatever its arguments.
  *
  * - A file object that no thread changes can be read from any thread, and
  *   so can the contents objects it lends.
  *
- * - A reader that failed to read an object, a writer that failed to write
- *   a record or whose callback failed, a manifest writer whose walk failed,
- *   and a writer and a computation that are finished take nothing more: a
- *   later call that gives them more fails with -ESTALE. A finish that comes
- *   again returns what the first one returned, and writes nothing.
+ * - A reader that failed to read an object or whose callback failed, a
+ *   writer that failed to write a record or whose callback failed, a
+ *   manifest writer whose walk failed, and a writer and a computation that
+ *   are finished take nothing more: a later call that gives them more fails
+ *   with -ESTALE. A finish that comes again returns what the first one
+ *   returned, and writes nothing.
  */
 
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || \
@@ -773,21 +795,25 @@ enum uapi16_error_kind_t
          */
         UAPI16_ERROR_EXPIRED = 21,
         /**
-         * The callback of the caller failed, which took the signed part of a
-         * manifest, see uapi16_reader_open(). The errno is the one it returned,
-         * or EIO for one that says that nothing was lost and for a number that
-         * is no errno.
+         * A callback of the caller failed: one that took the signed part, see
+         * uapi16_reader_set_signed_part_fn() and uapi16_verifier_ops_t, or one
+         * that judged a signature object, see uapi16_verify_fn_t. The errno is
+         * the one it returned, EIO for one that says that nothing was lost and
+         * for a number that is no errno, or EOPNOTSUPP for a verdict that this
+         * library doesn't have.
          */
         UAPI16_ERROR_CALLBACK = 22,
         /**
-         * A writer that handed out its signed part to be signed was to finish
-         * without a signature object, see uapi16_manifest_writer_finish() and
+         * The manifest has no signature object that the verifier of the
+         * reader needs, see uapi16_reader_set_verifier(). Or a writer that
+         * handed out its signed part to be signed was to finish without a
+         * signature object, see uapi16_manifest_writer_finish() and
          * uapi16_writer_finish(). ENOKEY.
          */
         UAPI16_ERROR_UNSIGNED = 23,
         /**
-         * No signature object of a manifest got the verdict that the verifier
-         * of its reader needs. EKEYREJECTED.
+         * No signature object got the verdict UAPI16_VERDICT_VERIFIED that the
+         * reader needs, see uapi16_reader_set_verifier(). EKEYREJECTED.
          */
         UAPI16_ERROR_NOT_VERIFIED = 24,
         /**
@@ -1085,8 +1111,10 @@ enum uapi16_read_t
  {
         /**
          * The trailer was read and checked, and the input ended. The manifest
-         * is complete, and the callback of the reader has had all of its
-         * signed part, see uapi16_reader_open().
+         * is complete, and the callbacks of the reader have had all of its
+         * signed part, see uapi16_reader_set_signed_part_fn(). Where the reader
+         * has a verifier, its verdict holds as well, see
+         * uapi16_reader_set_verifier().
          */
         UAPI16_READ_END = 0,
         /**
@@ -1465,6 +1493,76 @@ typedef uint64_t uapi16_validity_t;
 #endif // __cplusplus
 
 /**
+ * The verdict of a verifier on one signature object, see
+ * uapi16_verify_fn_t. Only UAPI16_VERDICT_VERIFIED counts. Its number is
+ * none of 0, 1 and true, so that no verifier says it by accident.
+ */
+enum uapi16_verdict_t
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint64_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+        /**
+         * The verifier checked the signature against the signed part, and it
+         * does not hold.
+         */
+        UAPI16_VERDICT_BAD = 0,
+        /**
+         * The signature decides nothing: it is not the verifier's to judge, as
+         * it has no key that the signature names or doesn't take its
+         * algorithm, or it holds but doesn't complete what the verifier needs
+         * yet, such as several keys that all have to sign. It counts no more
+         * than UAPI16_VERDICT_BAD does, and an error says which came.
+         */
+        UAPI16_VERDICT_DECLINED = 1,
+        /**
+         * The verifier checked the signature against the signed part with a
+         * key it trusts, it holds, and the verifier needs no other: where it
+         * needs several signatures, this is the one that completes them.
+         * "VERI" in ASCII.
+         */
+        UAPI16_VERDICT_VERIFIED = 1447383625,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum uapi16_verdict_t uapi16_verdict_t;
+#else
+typedef uint64_t uapi16_verdict_t;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * A flag of uapi16_reader_set_verify_flags(). A set of them is a
+ * uapi16_verify_flags_t.
+ */
+enum uapi16_verify_flag_t
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint64_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+        /**
+         * No flag: one signature object that the verifier judged
+         * UAPI16_VERDICT_VERIFIED is enough.
+         */
+        UAPI16_VERIFY_NONE = 0,
+        /**
+         * Each mechanism of the verifier needs a signature object of its own
+         * that the verifier judged UAPI16_VERDICT_VERIFIED, such as for a
+         * manifest that has to be signed with pkcs7 and with openpgp. Which
+         * keys and how many of them is up to the verifier, see
+         * uapi16_reader_set_verifier().
+         */
+        UAPI16_VERIFY_EVERY_MECHANISM = (1 << 0),
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum uapi16_verify_flag_t uapi16_verify_flag_t;
+#else
+typedef uint64_t uapi16_verify_flag_t;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * A contents object: one place the data of a file object can be taken
  * from, and how the data is stored there. Made by
  * uapi16_contents_object_new(), and freed by uapi16_contents_object_free().
@@ -1606,8 +1704,13 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  * signature objects follow the file objects, it returns
  * UAPI16_READ_SIGNATURES_BEGIN first. A caller that wants them reads them
  * with uapi16_reader_next_signature() then. A caller that does not goes on
- * with uapi16_reader_next(), which passes over them. The signature objects
- * are checked and not verified.
+ * with uapi16_reader_next(), which passes over them.
+ *
+ * The signature objects are checked and not verified: the library verifies
+ * nothing. A caller that needs a signature sets a verifier before the first
+ * read, see uapi16_reader_set_verifier(), and the reader returns
+ * UAPI16_READ_END only once the verifier judged a signature object
+ * UAPI16_VERDICT_VERIFIED. Until then, nothing the reader handed out counts.
  *
  * The reader doesn't compare the file objects that share an inode token,
  * see uapi16_file_object_inode_token(): each says what it says. A caller
@@ -1618,7 +1721,8 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  * itself.
  *
  * The reader hands the signed part of the manifest to the callback of its
- * caller as it reads it, see uapi16_reader_open().
+ * caller as it reads it, see uapi16_reader_open(), and to its verifier,
+ * see uapi16_reader_set_verifier().
  *
  * Once one of the two failed to read an object, every later call of them
  * fails with UAPI16_ERROR_ENDED, and so does uapi16_reader_feed() before
@@ -1699,6 +1803,54 @@ typedef uint64_t uapi16_add_flags_t;
  * uapi16_reader_set_signed_part_fn().
  */
 typedef int (*uapi16_signed_part_fn_t)(const void *data, size_t size, void *userdata);
+
+/**
+ * Judges the signature object `signature` against the signed part of a
+ * manifest, which the verifier had in full before, and stores its verdict
+ * in `ret_verdict`, which holds UAPI16_VERDICT_BAD when the call starts, see
+ * uapi16_verifier_ops_t. Returns 0, or any other number that is not
+ * negative, where it judged. A negative errno fails the call that runs it
+ * with UAPI16_ERROR_CALLBACK, and ends the reader. `signature` is there
+ * during the call only: the callback reads it with the getters of
+ * uapi16_signature_object, and neither changes nor frees it. Its strings
+ * are as the manifest has them, see the top of this file, so a callback
+ * that prints one escapes it.
+ */
+typedef int (*uapi16_verify_fn_t)(const uapi16_signature_object *signature,
+                                  void *userdata,
+                                  uapi16_verdict_t *ret_verdict);
+
+/**
+ * The callbacks of a verifier, see uapi16_reader_set_verifier(). They get
+ * the `userdata` of the call that set the verifier, which the struct
+ * doesn't hold: so one static const table of them serves every reader,
+ * each with a verifier of its own, as one file_operations serves every
+ * open file. The call copies the struct.
+ *
+ * The struct only grows, at its end, and each field it gets later is a
+ * callback that NULL leaves unused. A call takes its size, and reads it as
+ * copy_struct_from_user() does: a smaller struct, of an earlier header,
+ * has the fields it lacks NULL, and a larger one, of a later header, fails
+ * with -E2BIG where a field this library doesn't know is set, rather than
+ * have that callback go unused.
+ */
+typedef struct {
+        /**
+         * Takes the signed part of the manifest, piece by piece, as
+         * uapi16_signed_part_fn_t says, such as to hash it. A reader needs it.
+         */
+        uapi16_signed_part_fn_t signed_part;
+        /**
+         * Judges a signature object, as uapi16_verify_fn_t says. A reader
+         * needs it.
+         */
+        uapi16_verify_fn_t verify;
+} uapi16_verifier_ops_t;
+
+/**
+ * A set of uapi16_verify_flag_t: their bitwise OR.
+ */
+typedef uint64_t uapi16_verify_flags_t;
 
 /**
  * An extension field of an object: a name of the form x<Vendor>Foobar,
@@ -2542,14 +2694,19 @@ uapi16_manifest_report *uapi16_manifest_report_free(uapi16_manifest_report *repo
  * uapi16_reader_next() returns -EAGAIN, and reads on with the next call.
  *
  * The reader hands the signed part of the manifest to a callback of the
- * caller, see uapi16_reader_set_signed_part_fn().
+ * caller, see uapi16_reader_set_signed_part_fn(), and to its verifier.
  *
  * Nothing the reader hands out is checked against a signature, and what
  * the objects say counts only once a signature checked out over the
- * signed part and the reader returned UAPI16_READ_END. A manifest that
- * comes to UAPI16_READ_END without UAPI16_READ_SIGNATURES_BEGIN is not
- * signed. The reader takes UAPI16_SIGNATURES_MAX_DEFAULT signature
- * objects at most, see uapi16_reader_set_max_signatures().
+ * signed part and the reader returned UAPI16_READ_END. A caller that
+ * verifies sets a verifier, see uapi16_reader_set_verifier(): then
+ * UAPI16_READ_END comes only for a manifest whose signature checked out,
+ * from uapi16_reader_next() or uapi16_reader_next_signature(), whichever
+ * read the trailer, and the caller needs no callback of its own, as the
+ * verifier gets the signed part. Without one, a manifest that comes to
+ * UAPI16_READ_END without UAPI16_READ_SIGNATURES_BEGIN is not signed.
+ * The reader takes UAPI16_SIGNATURES_MAX_DEFAULT signature objects at
+ * most, see uapi16_reader_set_max_signatures().
  */
 UAPI16_NODISCARD
 int uapi16_reader_open(int fd,
@@ -2631,9 +2788,11 @@ UAPI16_NODISCARD int uapi16_reader_new(uapi16_reader **ret_reader);
  * It returns as functions do: no longjmp() out of it, and no C++
  * exception through it, which ends the process.
  *
- * A reader takes one, before its first read. Fails with -EINVAL for a
- * `reader` or an `fn` that is NULL, with -ECHILD in a child after fork(),
- * and with -EINVAL for a reader that has one, and once the reader read.
+ * A reader takes one, before its first read, as it takes its verifier,
+ * whose ops->signed_part gets each piece after `fn`. Fails with -EINVAL
+ * for a `reader` or an `fn` that is NULL, with -ECHILD in a child after
+ * fork(), and with -EINVAL for a reader that has one, and once the reader
+ * read.
  */
 UAPI16_NODISCARD
 int uapi16_reader_set_signed_part_fn(uapi16_reader *reader,
@@ -2677,6 +2836,68 @@ int uapi16_reader_feed(uapi16_reader *reader,
 UAPI16_NODISCARD int uapi16_reader_feed_end(uapi16_reader *reader);
 
 /**
+ * Makes the end of the manifest depend on the verdicts of a verifier: the
+ * callbacks of `ops`, with `userdata`, for the signature objects of the
+ * `n_mechanisms` mechanisms at `mechanisms`, such as "pkcs7". The read that
+ * reaches the trailer returns UAPI16_READ_END only where a signature object
+ * of one of them got UAPI16_VERDICT_VERIFIED. It fails with
+ * UAPI16_ERROR_UNSIGNED where no signature object of them came, and with
+ * UAPI16_ERROR_NOT_VERIFIED where none got that verdict, and either ends
+ * the reader. With UAPI16_VERIFY_EVERY_MECHANISM, see
+ * uapi16_reader_set_verify_flags(), each of the mechanisms needs such a
+ * signature object of its own. Signature objects of other mechanisms reach
+ * no verifier, and never count.
+ *
+ * ops->signed_part gets the signed part, in the pieces the callback of the
+ * reader gets it, see uapi16_reader_open(), after that callback where the
+ * reader has one. ops->verify judges each signature object of the
+ * mechanisms inside the call that consumes it:
+ * uapi16_reader_next_signature(), which hands it out after, or
+ * uapi16_reader_next(), which passes over it. By then ops->signed_part had
+ * all of the signed part, so the verifier judges against what it took. A
+ * signature object whose verdict can't change the end any more reaches no
+ * verifier: one of a mechanism that has a signature object that got
+ * UAPI16_VERDICT_VERIFIED, and without UAPI16_VERIFY_EVERY_MECHANISM any
+ * once one did.
+ *
+ * The callbacks run only inside the calls of the reader, return and fail as
+ * uapi16_signed_part_fn_t and uapi16_verify_fn_t say, and get `userdata`,
+ * which lives until the reader is freed or ended. The call copies `*ops`
+ * and the mechanisms, so one static const uapi16_verifier_ops_t serves
+ * every reader, each with a `userdata` of its own. `size` is sizeof(*ops)
+ * as the caller has it, see uapi16_verifier_ops_t.
+ *
+ * A reader takes one verifier, before its first read. Fails with -EINVAL
+ * for a `reader`, a list, a mechanism or `ops` that is NULL, for no
+ * mechanism, a mechanism that is not UTF-8 or that no signature object can
+ * have, one with a noncharacter, an ops->signed_part or an ops->verify that
+ * is NULL, and a `size` below that of the first uapi16_verifier_ops_t;
+ * with -E2BIG for a larger uapi16_verifier_ops_t that sets a field this
+ * library doesn't know; with -ECHILD in a child after fork(); and with
+ * -EINVAL for a reader that has a verifier, and once the reader read. A
+ * mechanism that comes twice counts once.
+ */
+UAPI16_NODISCARD
+int uapi16_reader_set_verifier(uapi16_reader *reader,
+                               const char *const *mechanisms,
+                               size_t n_mechanisms,
+                               const uapi16_verifier_ops_t *ops,
+                               size_t size,
+                               void *userdata);
+
+/**
+ * Sets how the verdicts of the verifier count, as the set of
+ * uapi16_verify_flag_t `flags`: without UAPI16_VERIFY_EVERY_MECHANISM, one
+ * signature object judged UAPI16_VERDICT_VERIFIED is enough. A bit that is no
+ * flag of this library fails with -EOPNOTSUPP, as a flag of a later one.
+ * Fails with -EINVAL for NULL, with -ECHILD in a child after fork(), and
+ * with -EINVAL once the reader read, see uapi16_reader_set_max_signatures().
+ */
+UAPI16_NODISCARD
+int uapi16_reader_set_verify_flags(uapi16_reader *reader,
+                                   uapi16_verify_flags_t flags);
+
+/**
  * Sets how many signature objects the reader takes at most, of any
  * mechanism, to `max`, UAPI16_SIGNATURES_MAX_DEFAULT unless set: the read of
  * one more fails with UAPI16_ERROR_TOO_MANY_SIGNATURES, and ends the reader.
@@ -2705,15 +2926,17 @@ int uapi16_reader_root(const uapi16_reader *reader,
  * Reads on, and returns what it read as a uapi16_read_t, or a negative
  * errno. The first call that gets past the checks of what it is given and
  * of its process ends the time in which the reader can be configured, see
- * uapi16_reader_set_max_signatures(), whatever it returns:
+ * uapi16_reader_set_verifier(), whatever it returns:
  *
  * - UAPI16_READ_ROOT: the root was read and checked. This comes first,
  *   once, and uapi16_reader_root() has the root from now on.
  * - UAPI16_READ_FILE: one file object, which is in `*ret_object`.
  * - UAPI16_READ_SIGNATURES_BEGIN: the file objects have ended, and signature
- *   objects follow. The next call passes over them, and checks them.
+ *   objects follow. The next call passes over them, and checks them, and
+ *   the verifier judges them, see uapi16_reader_set_verifier().
  * - UAPI16_READ_END: the trailer was read and checked, and the manifest is
- *   complete. Every later call returns this again.
+ *   complete, and so is the verdict where the reader has a verifier. Every
+ *   later call returns this again.
  * - -EAGAIN: the descriptor does not block and has nothing right now, or
  *   a fed reader needs to be fed, see uapi16_reader_feed(). The reader
  *   lost nothing, and reads on with the next call. This is the one failure
@@ -2721,9 +2944,12 @@ int uapi16_reader_root(const uapi16_reader *reader,
  *   descriptor or the bytes gets it once a record, and passes the same
  *   pointer to NULL again.
  *
- * The read of a signature object past uapi16_reader_set_max_signatures()
- * fails with UAPI16_ERROR_TOO_MANY_SIGNATURES. It ends the reader, and is
- * never -EAGAIN.
+ * The read that reaches the trailer fails with UAPI16_ERROR_UNSIGNED or
+ * UAPI16_ERROR_NOT_VERIFIED where a signature the verifier needs did not
+ * come or did not check out, see uapi16_reader_set_verifier(), and the read
+ * of a signature object past uapi16_reader_set_max_signatures() with
+ * UAPI16_ERROR_TOO_MANY_SIGNATURES. Each ends the reader, and none is ever
+ * -EAGAIN.
  *
  * `ret_object` points to NULL or to a file object of the caller. Where it
  * points to NULL, a file object that is read is stored there as a new object.
@@ -2757,19 +2983,22 @@ int uapi16_reader_next(uapi16_reader *reader,
  * uapi16_read_t, or a negative errno:
  *
  * - UAPI16_READ_SIGNATURE: one signature object, which is in
- *   `*ret_signature`.
+ *   `*ret_signature`. Where its mechanism is one of the verifier's, the
+ *   verifier judged it before, see uapi16_reader_set_verifier().
  * - UAPI16_READ_END: the trailer was read and checked, and the manifest is
- *   complete. Every later call returns this again.
+ *   complete, and so is the verdict where the reader has a verifier. Every
+ *   later call returns this again.
  * - -EAGAIN, without an error in `reterr_error`, as of
  *   uapi16_reader_next().
  *
- * It fails past the most signature objects as uapi16_reader_next() does.
- * The signature objects come after the file objects: a call before
- * uapi16_reader_next() returned UAPI16_READ_SIGNATURES_BEGIN or
- * UAPI16_READ_END fails with -EINVAL. `ret_signature` points to NULL or to a
- * signature object of the caller, and is used as uapi16_reader_next() uses
- * its `ret_object`. The object is freed with
- * uapi16_signature_object_free().
+ * It fails at the trailer and past the most signature objects as
+ * uapi16_reader_next() does. The signature objects come after the file
+ * objects: a call before uapi16_reader_next() returned
+ * UAPI16_READ_SIGNATURES_BEGIN or UAPI16_READ_END fails with -EINVAL.
+ * `ret_signature` points to NULL or to a signature object of the caller,
+ * and is used as uapi16_reader_next() uses its `ret_object`. The object is
+ * freed with uapi16_signature_object_free(). No signature covers it: its
+ * key and its other fields are hints, see uapi16_signature_object.
  */
 UAPI16_NODISCARD
 int uapi16_reader_next_signature(uapi16_reader *reader,

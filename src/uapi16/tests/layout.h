@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 /*
- * The layout of the structs that a call fills with their size, which
- * never changes: the size of each and where each of its fields is, on
+ * The layout of the structs that a call fills or reads with their size,
+ * which never changes: the size of each and where each of its fields is, on
  * x86-64 and on i386, which CI builds for. Each ends at its last field,
  * with no padding after it, so the bytes past the struct of a library are
  * those past its last field, see HACKING.md. capi/types.rs holds Rust to the
@@ -52,6 +52,10 @@ LAYOUT_FIELD(uapi16_source_t, decoded_sha256, LAYOUT_AT(232, 204));
 LAYOUT_FIELD(uapi16_source_t, cut_offset, LAYOUT_AT(264, 236));
 LAYOUT_FIELD(uapi16_source_t, data_size, LAYOUT_AT(272, 244));
 LAYOUT_FIELD(uapi16_source_t, data_sha256, LAYOUT_AT(280, 252));
+
+LAYOUT_SIZE(uapi16_verifier_ops_t, LAYOUT_AT(16, 8));
+LAYOUT_FIELD(uapi16_verifier_ops_t, signed_part, 0);
+LAYOUT_FIELD(uapi16_verifier_ops_t, verify, LAYOUT_AT(8, 4));
 
 #undef LAYOUT_FIELD
 #undef LAYOUT_SIZE

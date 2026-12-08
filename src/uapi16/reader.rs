@@ -650,9 +650,36 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// those it takes. None of them is one of the kind
     /// [`WouldBlock`](io::ErrorKind::WouldBlock), after which the reader
     /// reads on, and an error that ends nothing would be taken for one.
-    fn fail(&mut self, error: Error) -> Error {
+    pub(crate) fn fail(&mut self, error: Error) -> Error {
         self.failed = Some(FailedRead::new(&error));
         error
+    }
+
+    /// Takes a verifier of the mechanisms `mechanisms` for the C API, which
+    /// judges each signature object of them itself, as it consumes it, see
+    /// [`Reader::wanted`]: the reader counts the verdicts, and ends the
+    /// manifest only where they allow it, as for a verifier of
+    /// [`Reader::open_with_verifier`]. A reader takes one verifier, before
+    /// its first read.
+    #[cfg(feature = "capi")]
+    pub(crate) fn set_verifier_of_caller(&mut self, mechanisms: Vec<String>) -> Result<(), Error> {
+        self.gate.set_verifier(mechanisms)
+    }
+
+    /// Where the mechanism of `signature`, which the reader handed out, is
+    /// among those of its verifier, where the verdict on it can still
+    /// change the end. None for one of another mechanism, and for one that
+    /// is to reach no verifier any more.
+    #[cfg(feature = "capi")]
+    pub(crate) fn wanted(&self, signature: &SignatureObject) -> Option<usize> {
+        self.gate.mechanism(signature).filter(|&at| self.gate.wants(at))
+    }
+
+    /// Notes the verdict `verdict` on a signature object of the mechanism
+    /// `at` of the verifier, see [`Reader::wanted`].
+    #[cfg(feature = "capi")]
+    pub(crate) fn record(&mut self, at: usize, verdict: &Verdict) {
+        self.gate.record(at, verdict);
     }
 
     /// Whether an error ended the reading, after which [`Reader::next`]

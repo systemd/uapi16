@@ -1143,6 +1143,208 @@ static uapi16_writer *begin_records(const uapi16_file_object *root, int fd) {
         return w;
 }
 
+/* Where the two callbacks of a reader with a verifier note the pieces of the
+ * signed part they take: 'o' in `order` for the callback of
+ * uapi16_reader_set_signed_part_fn(), whose bytes go to `own`, and 'v' for
+ * the one of the verifier. The own one fails its piece `fail_at`, which
+ * counts from 1, with -EPERM. */
+struct piece_log {
+        char order[256], own[4096];
+        size_t n, own_size, own_pieces, fail_at;
+};
+
+/* The callback of uapi16_reader_set_signed_part_fn() of the test of the
+ * pair. */
+static int log_own(const void *data, size_t size, void *userdata) {
+        struct piece_log *log = userdata;
+
+        if (++log->own_pieces == log->fail_at)
+                return -EPERM;
+        check(log->n < sizeof(log->order) && log->own_size + size <= sizeof(log->own));
+        log->order[log->n++] = 'o';
+        memcpy(log->own + log->own_size, data, size);
+        log->own_size += size;
+        return 0;
+}
+
+/* What the verifier of a test keeps, which its callbacks get as userdata:
+ * the signed part it took, and each signature object it judged, as
+ * " MECHANISM:DATA" in `judged`. Its signed_part fails its piece `fail_at`,
+ * which counts from 1, with -EPERM, and notes each piece in `log` as well,
+ * where the test has one. Its verify judges as judge_verify() says. */
+struct judge {
+        char signed_part[4096], judged[1024];
+        size_t signed_size, pieces, fail_at, judged_size;
+        struct piece_log *log;
+        bool four;
+        unsigned signed_by;
+};
+
+/* The signed_part of a struct judge, which holds each piece to what a piece
+ * is: not empty, and no larger than a record. */
+static int judge_signed_part(const void *data, size_t size, void *userdata) {
+        struct judge *j = userdata;
+
+        check(size > 0 && size <= UAPI16_RECORD_SIZE_MAX);
+        if (++j->pieces == j->fail_at)
+                return -EPERM;
+        check(j->signed_size + size <= sizeof(j->signed_part));
+        memcpy(j->signed_part + j->signed_size, data, size);
+        j->signed_size += size;
+        if (j->log) {
+                check(j->log->n < sizeof(j->log->order));
+                j->log->order[j->log->n++] = 'v';
+        }
+        return 0;
+}
+
+/* The verify of a struct judge. It reads the signature object with the
+ * getters and judges it by its data: "good" is UAPI16_VERDICT_VERIFIED and
+ * "declined" UAPI16_VERDICT_DECLINED, "one" and "true" store 1, "nothing"
+ * stores nothing, "positive" is UAPI16_VERDICT_VERIFIED with a return of 7,
+ * "two" stores 2, which is no verdict, "EPERM" and "EINTR" fail with those,
+ * and anything else is UAPI16_VERDICT_BAD. A verifier of four keys that all
+ * have to sign, as the docs of uapi16_reader_set_verifier() have it, takes
+ * "good" as a signature that holds by the key it names, of the one byte 1 to
+ * 4, and says UAPI16_VERDICT_DECLINED for it until all four signed, and
+ * UAPI16_VERDICT_VERIFIED for the one that completes them. */
+static int judge_verify(const uapi16_signature_object *signature, void *userdata, uapi16_verdict_t *ret_verdict) {
+        struct judge *j = userdata;
+        const char *mechanism = NULL;
+        const void *data = NULL, *key = NULL;
+        size_t size = 0, key_size = 0;
+        char said[32] = "";
+        int n;
+
+        check_eq(*ret_verdict, UAPI16_VERDICT_BAD);
+        check_eq(uapi16_signature_object_mechanism(signature, &mechanism), 0);
+        if (uapi16_signature_object_data(signature, &data, &size) == 0) {
+                check(size < sizeof(said));
+                memcpy(said, data, size);
+        }
+        n = snprintf(j->judged + j->judged_size, sizeof(j->judged) - j->judged_size, " %s:%s", mechanism, said);
+        check(n > 0 && (size_t) n < sizeof(j->judged) - j->judged_size);
+        j->judged_size += (size_t) n;
+        if (j->four) {
+                uint8_t by;
+
+                if (strcmp(said, "good") != 0)
+                        return 0;
+                check_eq(uapi16_signature_object_key(signature, &key, &key_size), 0);
+                check_eq(key_size, 1);
+                by = *(const uint8_t *) key;
+                if (by < 1 || by > 4) {
+                        /* A signature by another key decides nothing. */
+                        *ret_verdict = UAPI16_VERDICT_DECLINED;
+                        return 0;
+                }
+                j->signed_by |= 1u << (by - 1);
+                /* Good, but only the signature that completes the four
+                 * decides. */
+                *ret_verdict = j->signed_by == 0xf ? UAPI16_VERDICT_VERIFIED : UAPI16_VERDICT_DECLINED;
+                return 0;
+        }
+        if (strcmp(said, "good") == 0)
+                *ret_verdict = UAPI16_VERDICT_VERIFIED;
+        else if (strcmp(said, "declined") == 0)
+                *ret_verdict = UAPI16_VERDICT_DECLINED;
+        else if (strcmp(said, "one") == 0)
+                *ret_verdict = 1;
+        else if (strcmp(said, "true") == 0)
+                *ret_verdict = true;
+        else if (strcmp(said, "positive") == 0) {
+                *ret_verdict = UAPI16_VERDICT_VERIFIED;
+                return 7;
+        } else if (strcmp(said, "two") == 0)
+                *ret_verdict = 2;
+        else if (strcmp(said, "EPERM") == 0)
+                return -EPERM;
+        else if (strcmp(said, "EINTR") == 0)
+                return -EINTR;
+        else if (strcmp(said, "nothing") != 0)
+                *ret_verdict = UAPI16_VERDICT_BAD;
+        return 0;
+}
+
+/* The callbacks of a struct judge as one table, which every reader of the
+ * tests shares, each with a struct judge of its own. */
+static const uapi16_verifier_ops_t judge_ops = {
+        .signed_part = judge_signed_part,
+        .verify = judge_verify,
+};
+
+/* A file without a name that holds the manifest of a file object "a" and
+ * the signature objects `signatures` behind it, up to NULL: each
+ * "MECHANISM:DATA", or "MECHANISM:DATA:KEY" for one with the key of the one
+ * byte KEY, a digit. */
+static int signed_by(const char *const *signatures) {
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *a = make_object("a");
+        _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+        int fd = scratch_file();
+
+        w = begin_records(NULL, fd);
+        check_eq(uapi16_writer_set_max_signatures(w, UINT64_MAX), 0);
+        check_eq(uapi16_writer_write_file(w, a, NULL), 0);
+        for (; *signatures; signatures++) {
+                _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s = NULL;
+                _cleanup_(freep) char *mechanism = strdup(*signatures);
+                char *data, *key;
+                uint8_t by;
+
+                check(mechanism);
+                data = strchr(mechanism, ':');
+                check(data);
+                *data++ = 0;
+                key = strchr(data, ':');
+                if (key)
+                        *key++ = 0;
+                check_eq(uapi16_signature_object_new(mechanism, &s), 0);
+                check_eq(uapi16_signature_object_set_data(s, data, strlen(data)), 0);
+                if (key) {
+                        by = (uint8_t) (*key - '0');
+                        check_eq(uapi16_signature_object_set_key(s, &by, 1), 0);
+                }
+                check_eq(uapi16_writer_write_signature(w, s, NULL), 0);
+        }
+        check_eq(uapi16_writer_finish(w, NULL), 0);
+        check_eq(lseek(fd, 0, SEEK_SET), 0);
+        return fd;
+}
+
+/* Reads the manifest in `fd` with a reader whose verifier is `j` of the `n`
+ * mechanisms `mechanisms`, with the verify flags `flags`, which passes over
+ * the signature objects with uapi16_reader_next(), or reads them with
+ * uapi16_reader_next_signature() where `handing_out` says so. Returns what
+ * the read that ended it returned, with its error in `e`. A reader that
+ * failed is ended, and never says -EAGAIN. */
+static int judged(int fd, const char *const *mechanisms, size_t n, uapi16_verify_flags_t flags, bool handing_out,
+                  struct judge *j, uapi16_error **e) {
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
+        int r;
+
+        check_eq(lseek(fd, 0, SEEK_SET), 0);
+        check_eq(uapi16_reader_open(fd, &reader, NULL), 0);
+        check_eq(uapi16_reader_set_verifier(reader, mechanisms, n, &judge_ops, sizeof(judge_ops), j), 0);
+        check_eq(uapi16_reader_set_verify_flags(reader, flags), 0);
+        while ((r = uapi16_reader_next(reader, &o, e)) == UAPI16_READ_ROOT || r == UAPI16_READ_FILE)
+                ;
+        if (r == UAPI16_READ_SIGNATURES_BEGIN) {
+                if (handing_out)
+                        while ((r = uapi16_reader_next_signature(reader, &s, e)) == UAPI16_READ_SIGNATURE)
+                                ;
+                else
+                        r = uapi16_reader_next(reader, &o, e);
+        }
+        if (r < 0) {
+                check(r != -EAGAIN);
+                check_eq(uapi16_reader_next(reader, &o, NULL), -ESTALE);
+                check_eq(uapi16_reader_next_signature(reader, &s, NULL), -ESTALE);
+        }
+        return r;
+}
+
 /* The example of the description of the API: the manifest of a directory
  * in a new file. */
 static int example(int out_dir_fd, int esp_fd, uint64_t *ret_files) {
@@ -3937,6 +4139,7 @@ struct forked {
 /* What a child can do with the objects of its parent: nothing but read
  * what can't fail, and free. */
 static void check_child(const struct forked *p) {
+        static const char *const pkcs7[] = { "pkcs7" };
         static const uapi16_uuid_t uuid = { .bytes = { 1 } };
         static const uapi16_http_header_t accept = { .name = "Accept", .value = "*/*" };
         static const uapi16_http_header_t no_name = { .name = NULL, .value = "*/*" };
@@ -3967,6 +4170,12 @@ static void check_child(const struct forked *p) {
         const uapi16_contents_object *lent = NULL;
         const char *name = NULL, *text = NULL;
         const uapi16_file_object *root = NULL;
+        /* The verifier ops of a later header, which set a field this
+         * library doesn't know. */
+        struct {
+                uapi16_verifier_ops_t ops;
+                const void *later;
+        } later = { .ops = judge_ops, .later = &later };
         uapi16_read_only_t read_only = 77;
         uapi16_order_t order = 77;
         uapi16_validity_t validity = 77;
@@ -4365,6 +4574,13 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_reader_set_max_signatures(p->reader, 1), -ECHILD);
         check_eq(uapi16_reader_set_max_signatures(p->fed, 1), -ECHILD);
         check_eq(uapi16_reader_set_signed_part_fn(p->fed, keep_piece, NULL), -ECHILD);
+        check_eq(uapi16_reader_set_verify_flags(p->reader, UAPI16_VERIFY_NONE), -ECHILD);
+        check_eq(uapi16_reader_set_verifier(p->fed, pkcs7, 1, &judge_ops, sizeof(judge_ops), NULL), -ECHILD);
+        /* What they are given is checked first: -EINVAL, then -EOPNOTSUPP
+         * and -E2BIG. */
+        check_eq(uapi16_reader_set_verify_flags(p->fed, UINT64_C(1) << 1), -EOPNOTSUPP);
+        check_eq(uapi16_reader_set_verifier(p->fed, NULL, 1, &later.ops, sizeof(later), NULL), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(p->fed, pkcs7, 1, &later.ops, sizeof(later), NULL), -E2BIG);
         check_eq(uapi16_writer_set_max_signatures(p->records, 1), -ECHILD);
         check_eq(uapi16_writer_set_max_signatures(p->finished_records, 1), -ECHILD);
         check_eq(uapi16_manifest_writer_set_max_signatures(p->created, 1), -ECHILD);
@@ -12987,6 +13203,527 @@ static void test_too_many_signatures(void) {
         }
 }
 
+/* The verifier of a caller in C: its callbacks with its mechanisms and its
+ * userdata, set once, before the first read, whose ops are read by their
+ * size, as copy_struct_from_user() reads a struct, and whose mechanisms are
+ * copied. The read that reaches the trailer returns UAPI16_READ_END only
+ * where a signature object of its mechanisms got UAPI16_VERDICT_VERIFIED,
+ * which no return 0, 1 or true says by accident, also where the signature
+ * objects are passed over, and fails with UAPI16_ERROR_UNSIGNED, before
+ * UAPI16_ERROR_NOT_VERIFIED, otherwise, which ends the reader. The verifier
+ * judges each signature object of its mechanisms as the call that consumes
+ * it runs, in the order of the manifest, until the end is decided. One
+ * that fails fails that call, and ends the reader. */
+static void test_verifiers(void) {
+        static const char *const pkcs7[] = { "pkcs7" }, *const both[] = { "pkcs7", "openpgp" };
+        static const char *const twice[] = { "pkcs7", "pkcs7" }, *const null_one[] = { NULL };
+        static const char *const noncharacter[] = { "pkcs7\xef\xbf\xbe" }, *const not_utf8[] = { "pkcs\xff" };
+        _cleanup_(closep) int verified = signed_by((const char *const[]) {
+                "pkcs7:bad", "x-other:good", "pkcs7:declined", "pkcs7:good", "pkcs7:good", NULL });
+        _cleanup_(closep) int refused = signed_by((const char *const[]) {
+                "pkcs7:bad", "pkcs7:declined", "openpgp:bad", NULL });
+        _cleanup_(closep) int others = signed_by((const char *const[]) { "x-other:good", NULL });
+        _cleanup_(closep) int each = signed_by((const char *const[]) {
+                "openpgp:good", "pkcs7:bad", "pkcs7:good", "openpgp:good", NULL });
+        _cleanup_(closep) int one_good = signed_by((const char *const[]) { "pkcs7:good", NULL });
+        _cleanup_(closep) int one_bad = signed_by((const char *const[]) { "pkcs7:good", "openpgp:bad", NULL });
+        _cleanup_(closep) int stored = signed_by((const char *const[]) {
+                "pkcs7:nothing", "pkcs7:one", "pkcs7:true", NULL });
+        _cleanup_(closep) int positive = signed_by((const char *const[]) { "pkcs7:nothing", "pkcs7:positive", NULL });
+        _cleanup_(closep) int four = signed_by((const char *const[]) {
+                "pkcs7:good:3", "pkcs7:bad:1", "pkcs7:good:9", "pkcs7:good:1", "pkcs7:good:3", "pkcs7:good:4",
+                "pkcs7:good:2", "pkcs7:good:2", NULL });
+        _cleanup_(closep) int three = signed_by((const char *const[]) {
+                "pkcs7:good:1", "pkcs7:bad:2", "pkcs7:good:2", "pkcs7:good:4", NULL });
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL, *second = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s = NULL, *mine = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        _cleanup_(freep) char *manifest = NULL;
+        const uapi16_signature_object *kept;
+        struct {
+                uapi16_verifier_ops_t ops;
+                void *later;
+        } later = { .ops = judge_ops };
+        uapi16_verifier_ops_t without_part = judge_ops, without_verify = judge_ops;
+        struct judge j = { 0 }, k = { 0 };
+        struct piece_log log = { 0 };
+        char **copies;
+        size_t size = 0, fed = 0;
+        int r;
+
+        without_part.signed_part = NULL;
+        without_verify.verify = NULL;
+
+        /* Its ops: below the size of the first struct, and NULL, fail. A
+         * larger struct of a later header is fine where it sets no field
+         * this library doesn't know, and fails with -E2BIG otherwise, after
+         * a list that is NULL, and sets nothing. */
+        check_eq(uapi16_reader_set_verifier(NULL, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_reader_open(one_good, &reader, NULL), 0);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops, 0, &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops, sizeof(void *), &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops, sizeof(judge_ops) - 1, &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, NULL, sizeof(judge_ops), &j), -EINVAL);
+        later.later = &later;
+        check_eq(uapi16_reader_set_verifier(reader, NULL, 1, &later.ops, sizeof(later), &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &later.ops, sizeof(later), &j), -E2BIG);
+        later.later = NULL;
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &later.ops, sizeof(later), &j), 0);
+        /* One verifier, also with the same arguments. */
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &later.ops, sizeof(later), &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_ROOT);
+        reader = uapi16_reader_free(reader);
+
+        /* Its mechanisms, and the callbacks a reader needs. */
+        j = (struct judge) { 0 };
+        check_eq(lseek(one_good, 0, SEEK_SET), 0);
+        check_eq(uapi16_reader_open(one_good, &reader, NULL), 0);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 0, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, null_one, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, not_utf8, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, noncharacter, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &without_part, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &without_verify, sizeof(judge_ops), &j), -EINVAL);
+        /* The call copies the list and its strings, which the caller can
+         * free once it returned. */
+        copies = calloc(2, sizeof(*copies));
+        check(copies);
+        copies[0] = strdup("pkcs7");
+        copies[1] = strdup("pkcs7");
+        check(copies[0] && copies[1]);
+        check_eq(uapi16_reader_set_verifier(reader, (const char *const *) copies, 2, &judge_ops, sizeof(judge_ops),
+                                            &j),
+                 0);
+        free(copies[0]);
+        free(copies[1]);
+        free(copies);
+        /* The flags, of which a later library may have more. */
+        check_eq(uapi16_reader_set_verify_flags(NULL, 0), -EINVAL);
+        check_eq(uapi16_reader_set_verify_flags(reader, UINT64_C(1) << 1), -EOPNOTSUPP);
+        check_eq(uapi16_reader_set_verify_flags(reader, UAPI16_VERIFY_EVERY_MECHANISM), 0);
+        check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_ROOT);
+        check_eq(uapi16_reader_set_verify_flags(reader, UAPI16_VERIFY_NONE), -EINVAL);
+        check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_FILE);
+        check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_SIGNATURES_BEGIN);
+        /* A mechanism that came twice counts once, also where each needs a
+         * signature object of its own. */
+        check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_END);
+        check_str(j.judged, " pkcs7:good");
+        reader = uapi16_reader_free(reader);
+        /* Before the first read, also where that found nothing yet. */
+        check_eq(uapi16_reader_new(&reader), 0);
+        check_eq(uapi16_reader_next(reader, &o, NULL), -EAGAIN);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_reader_set_verify_flags(reader, 0), -EINVAL);
+        reader = uapi16_reader_free(reader);
+
+        /* One signature object that verified is enough, also where the
+         * signature objects are passed over. The verifier judges each one
+         * of its mechanisms once, in order, until one verified. */
+        for (int handing_out = 0; handing_out < 2; handing_out++) {
+                j = (struct judge) { 0 };
+                check_eq(judged(verified, pkcs7, 1, 0, handing_out, &j, &e), UAPI16_READ_END);
+                check(!e);
+                check_str(j.judged, " pkcs7:bad pkcs7:declined pkcs7:good");
+                manifest = read_all(verified, &size);
+                check(j.signed_size > 0 && j.signed_size < size);
+                check(memcmp(j.signed_part, manifest, j.signed_size) == 0);
+                free(manifest);
+                manifest = NULL;
+                /* Without one, the read of the trailer fails, and says what
+                 * came. */
+                j = (struct judge) { 0 };
+                r = judged(refused, pkcs7, 1, 0, handing_out, &j, &e);
+                check_error(r, e, UAPI16_ERROR_NOT_VERIFIED, EKEYREJECTED, NULL, CHECK_RECORD);
+                check_record(e, 5);
+                check_str(uapi16_error_message(e),
+                          "manifest record 5: no signature object of pkcs7 verified: 2 came, 1 bad, 1 declined "
+                          "(another key or algorithm, or good but not enough)");
+                e = uapi16_error_free(e);
+                j = (struct judge) { 0 };
+                r = judged(others, pkcs7, 1, 0, handing_out, &j, &e);
+                check_error(r, e, UAPI16_ERROR_UNSIGNED, ENOKEY, NULL, CHECK_RECORD);
+                check_str(uapi16_error_message(e),
+                          "manifest record 3: no signature object of pkcs7 came, and 1 of another mechanism did");
+                e = uapi16_error_free(e);
+                check_str(j.judged, "");
+                /* Each mechanism needs one of its own with
+                 * UAPI16_VERIFY_EVERY_MECHANISM, and unsigned comes first. */
+                j = (struct judge) { 0 };
+                check_eq(judged(each, both, 2, UAPI16_VERIFY_EVERY_MECHANISM, handing_out, &j, &e),
+                         UAPI16_READ_END);
+                check_str(j.judged, " openpgp:good pkcs7:bad pkcs7:good");
+                j = (struct judge) { 0 };
+                r = judged(one_good, both, 2, UAPI16_VERIFY_EVERY_MECHANISM, handing_out, &j, &e);
+                check_error(r, e, UAPI16_ERROR_UNSIGNED, ENOKEY, NULL, CHECK_RECORD);
+                check_str(uapi16_error_message(e), "manifest record 3: no signature object of openpgp came");
+                e = uapi16_error_free(e);
+                j = (struct judge) { 0 };
+                r = judged(one_bad, both, 2, UAPI16_VERIFY_EVERY_MECHANISM, handing_out, &j, &e);
+                check_error(r, e, UAPI16_ERROR_NOT_VERIFIED, EKEYREJECTED, NULL, CHECK_RECORD);
+                check_str(uapi16_error_message(e),
+                          "manifest record 4: no signature object of openpgp verified: 1 came, 1 bad");
+                e = uapi16_error_free(e);
+                j = (struct judge) { 0 };
+                r = judged(refused, both, 2, UAPI16_VERIFY_EVERY_MECHANISM, handing_out, &j, &e);
+                check_error(r, e, UAPI16_ERROR_NOT_VERIFIED, EKEYREJECTED, NULL, CHECK_RECORD);
+                e = uapi16_error_free(e);
+                j = (struct judge) { 0 };
+                check_eq(judged(one_good, twice, 2, UAPI16_VERIFY_EVERY_MECHANISM, handing_out, &j, &e),
+                         UAPI16_READ_END);
+
+                /* What counts is UAPI16_VERDICT_VERIFIED, whatever the
+                 * callback returns where it judged. */
+                j = (struct judge) { 0 };
+                r = judged(stored, pkcs7, 1, 0, handing_out, &j, &e);
+                check_error(r, e, UAPI16_ERROR_NOT_VERIFIED, EKEYREJECTED, NULL, CHECK_RECORD);
+                check(strstr(uapi16_error_message(e), "3 came, 1 bad, 2 declined"));
+                e = uapi16_error_free(e);
+                j = (struct judge) { 0 };
+                check_eq(judged(positive, pkcs7, 1, 0, handing_out, &j, &e), UAPI16_READ_END);
+
+                /* Four keys that all have to sign, in any order, with
+                 * signatures by other keys and bad ones between them, and a
+                 * key that signed twice. Three are not enough, and their
+                 * good signatures count among the declined. */
+                j = (struct judge) { .four = true };
+                check_eq(judged(four, pkcs7, 1, 0, handing_out, &j, &e), UAPI16_READ_END);
+                check_eq(j.signed_by, 0xf);
+                check_str(j.judged, " pkcs7:good pkcs7:bad pkcs7:good pkcs7:good pkcs7:good pkcs7:good pkcs7:good");
+                j = (struct judge) { .four = true };
+                r = judged(three, pkcs7, 1, 0, handing_out, &j, &e);
+                check_error(r, e, UAPI16_ERROR_NOT_VERIFIED, EKEYREJECTED, NULL, CHECK_RECORD);
+                check(strstr(uapi16_error_message(e), "4 came, 1 bad, 3 declined"));
+                e = uapi16_error_free(e);
+        }
+
+        /* A verdict this library doesn't have, and a callback that fails,
+         * fail the call that consumes the signature object, about its
+         * record, and end the reader. The first signature object waited
+         * since the read that returned UAPI16_READ_SIGNATURES_BEGIN, and the
+         * caller's object stays as it was. */
+        {
+                static const struct {
+                        const char *signature;
+                        int errno_;
+                } failing[] = {
+                        { "pkcs7:two", EOPNOTSUPP },
+                        { "pkcs7:EPERM", EPERM },
+                        { "pkcs7:EINTR", EIO },
+                };
+
+                for (size_t i = 0; i < ELEMENTSOF(failing); i++)
+                        for (int handing_out = 0; handing_out < 2; handing_out++) {
+                                _cleanup_(closep) int fd = signed_by((const char *const[]) {
+                                        failing[i].signature, "pkcs7:good", NULL });
+
+                                j = (struct judge) { 0 };
+                                check_eq(uapi16_reader_open(fd, &reader, NULL), 0);
+                                check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops,
+                                                                    sizeof(judge_ops), &j),
+                                         0);
+                                check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_ROOT);
+                                check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_FILE);
+                                check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_SIGNATURES_BEGIN);
+                                check_eq(j.judged_size, 0);
+                                check_eq(uapi16_signature_object_new("mine", &mine), 0);
+                                kept = mine;
+                                if (handing_out)
+                                        r = uapi16_reader_next_signature(reader, &mine, &e);
+                                else
+                                        r = uapi16_reader_next(reader, &o, &e);
+                                check_error(r, e, UAPI16_ERROR_CALLBACK, failing[i].errno_, NULL, CHECK_RECORD);
+                                check_record(e, 2);
+                                check(strstr(uapi16_error_message(e), "judging a signature object failed"));
+                                e = uapi16_error_free(e);
+                                check(mine == kept);
+                                check_str(mechanism_of(mine), "mine");
+                                mine = uapi16_signature_object_free(mine);
+                                check_eq(uapi16_reader_next_signature(reader, &mine, NULL), -ESTALE);
+                                check_eq(uapi16_reader_next(reader, &o, NULL), -ESTALE);
+                                reader = uapi16_reader_free(reader);
+                        }
+        }
+
+        /* A fed reader whose verifier failed takes nothing more. */
+        {
+                _cleanup_(closep) int fd = signed_by((const char *const[]) { "pkcs7:EPERM", NULL });
+                _cleanup_(freep) char *bytes = read_all(fd, &size);
+                size_t at = 0;
+
+                j = (struct judge) { 0 };
+                check_eq(uapi16_reader_new(&reader), 0);
+                check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), 0);
+                while ((r = uapi16_reader_next(reader, &o, NULL)) > 0 || r == -EAGAIN)
+                        if (r == -EAGAIN) {
+                                check(at < size);
+                                check_eq(uapi16_reader_feed(reader, bytes + at, size - at, &fed, NULL), 0);
+                                at += fed;
+                        }
+                check_eq(r, -EPERM);
+                check(at < size);
+                r = uapi16_reader_feed(reader, bytes + at, size - at, &fed, &e);
+                check_read_ended(r, &e, 2, NULL,
+                                 "judging a signature object failed: Operation not permitted (os error 1)");
+                reader = uapi16_reader_free(reader);
+        }
+
+        /* The two callbacks of a reader get the same pieces, its own first.
+         * One that fails ends the reader before the other got the piece
+         * where the own one failed. */
+        for (int failing = 0; failing < 3; failing++) {
+                log = (struct piece_log) { .fail_at = failing == 1 ? 2 : 0 };
+                j = (struct judge) { .log = &log, .fail_at = failing == 2 ? 2 : 0 };
+                check_eq(lseek(one_good, 0, SEEK_SET), 0);
+                check_eq(uapi16_reader_open(one_good, &reader, NULL), 0);
+                check_eq(uapi16_reader_set_signed_part_fn(reader, log_own, &log), 0);
+                check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), 0);
+                while ((r = uapi16_reader_next(reader, &o, NULL)) > 0 && r != UAPI16_READ_SIGNATURES_BEGIN)
+                        ;
+                switch (failing) {
+                case 0:
+                        check_eq(r, UAPI16_READ_SIGNATURES_BEGIN);
+                        check_eq(log.own_size, j.signed_size);
+                        check(memcmp(log.own, j.signed_part, j.signed_size) == 0);
+                        check(log.n > 0 && log.n % 2 == 0);
+                        for (size_t i = 0; i < log.n; i++)
+                                check_eq(log.order[i], i % 2 ? 'v' : 'o');
+                        break;
+                case 1:
+                        check_eq(r, -EPERM);
+                        check_eq(log.n, 2);
+                        check(memcmp(log.order, "ov", 2) == 0);
+                        break;
+                default:
+                        check_eq(r, -EPERM);
+                        check_eq(log.n, 3);
+                        check(memcmp(log.order, "ovo", 3) == 0);
+                        break;
+                }
+                reader = uapi16_reader_free(reader);
+        }
+
+        /* One table, two readers read side by side, each with its own
+         * state, and each verdict of its own manifest. */
+        j = (struct judge) { 0 };
+        k = (struct judge) { 0 };
+        check_eq(lseek(verified, 0, SEEK_SET), 0);
+        check_eq(lseek(refused, 0, SEEK_SET), 0);
+        check_eq(uapi16_reader_open(verified, &reader, NULL), 0);
+        check_eq(uapi16_reader_open(refused, &second, NULL), 0);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), 0);
+        check_eq(uapi16_reader_set_verifier(second, pkcs7, 1, &judge_ops, sizeof(judge_ops), &k), 0);
+        for (int i = 0; i < 3; i++) {
+                check(uapi16_reader_next(reader, &o, NULL) > 0);
+                check(uapi16_reader_next(second, &o, NULL) > 0);
+        }
+        for (int i = 0; i < 3; i++) {
+                check_eq(uapi16_reader_next_signature(reader, &s, NULL), UAPI16_READ_SIGNATURE);
+                check_eq(uapi16_reader_next_signature(second, &s, NULL), UAPI16_READ_SIGNATURE);
+        }
+        check_str(j.judged, " pkcs7:bad pkcs7:declined");
+        check_str(k.judged, " pkcs7:bad pkcs7:declined");
+        check_eq(uapi16_reader_next_signature(second, &s, NULL), -EKEYREJECTED);
+        check_eq(uapi16_reader_next_signature(reader, &s, NULL), UAPI16_READ_SIGNATURE);
+        check_eq(uapi16_reader_next_signature(reader, &s, NULL), UAPI16_READ_SIGNATURE);
+        check_eq(uapi16_reader_next_signature(reader, &s, NULL), UAPI16_READ_END);
+        check_str(j.judged, " pkcs7:bad pkcs7:declined pkcs7:good");
+        check_str(k.judged, " pkcs7:bad pkcs7:declined");
+        reader = uapi16_reader_free(reader);
+        second = uapi16_reader_free(second);
+}
+
+/* The calls of test_reader_orders(), and the states of a reader. */
+enum {
+        CALL_SET_VERIFIER,
+        CALL_SET_VERIFY_FLAGS,
+        CALL_SET_MAX_SIGNATURES,
+        CALL_NEXT,
+        CALL_NEXT_SIGNATURE,
+        CALL_ROOT,
+        N_CALLS,
+};
+enum {
+        STATE_MADE,
+        STATE_STARTED,
+        STATE_FILES,
+        STATE_WAITING,
+        STATE_SIGNATURES,
+        STATE_END,
+        STATE_FAILED,
+        N_STATES,
+};
+
+/* Makes the call `call` of test_reader_orders() on `reader`, whose verifier
+ * is `j` where the call sets one, and returns what it returned. */
+static int reader_call(uapi16_reader *reader, int call, struct judge *j) {
+        static const char *const pkcs7[] = { "pkcs7" };
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
+        const uapi16_file_object *root = NULL;
+
+        switch (call) {
+        case CALL_SET_VERIFIER:
+                return uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops, sizeof(judge_ops), j);
+        case CALL_SET_VERIFY_FLAGS:
+                return uapi16_reader_set_verify_flags(reader, UAPI16_VERIFY_NONE);
+        case CALL_SET_MAX_SIGNATURES:
+                return uapi16_reader_set_max_signatures(reader, UAPI16_SIGNATURES_MAX_DEFAULT);
+        case CALL_NEXT:
+                return uapi16_reader_next(reader, &o, NULL);
+        case CALL_NEXT_SIGNATURE:
+                return uapi16_reader_next_signature(reader, &s, NULL);
+        default:
+                return uapi16_reader_root(reader, &root);
+        }
+}
+
+/* A reader of test_reader_orders() in the state `state`: of `fd` with the
+ * verifier `j`, but in STATE_MADE, where it has none, and in STATE_STARTED
+ * a fed one that has nothing yet. */
+static uapi16_reader *reader_in(int state, int fd, struct judge *j) {
+        /* How many of the reads below take the reader to each state. */
+        static const size_t reads[N_STATES] = {
+                [STATE_FILES] = 1, [STATE_WAITING] = 3, [STATE_SIGNATURES] = 4, [STATE_END] = 4, [STATE_FAILED] = 4,
+        };
+        const int last = state == STATE_SIGNATURES ? UAPI16_READ_SIGNATURE :
+                         state == STATE_END        ? UAPI16_READ_END :
+                                                     -EKEYREJECTED;
+        const int steps[][2] = {
+                { CALL_NEXT, UAPI16_READ_ROOT },
+                { CALL_NEXT, UAPI16_READ_FILE },
+                { CALL_NEXT, UAPI16_READ_SIGNATURES_BEGIN },
+                { state == STATE_SIGNATURES ? CALL_NEXT_SIGNATURE : CALL_NEXT, last },
+        };
+        uapi16_reader *reader = NULL;
+
+        if (state == STATE_STARTED)
+                check_eq(uapi16_reader_new(&reader), 0);
+        else {
+                check_eq(lseek(fd, 0, SEEK_SET), 0);
+                check_eq(uapi16_reader_open(fd, &reader, NULL), 0);
+        }
+        if (state != STATE_MADE)
+                check_eq(reader_call(reader, CALL_SET_VERIFIER, j), 0);
+        if (state == STATE_STARTED)
+                check_eq(reader_call(reader, CALL_NEXT, j), -EAGAIN);
+        for (size_t i = 0; i < reads[state]; i++)
+                check_eq(reader_call(reader, steps[i][0], j), steps[i][1]);
+        return reader;
+}
+
+/* The calls of a reader in each of its states, with what each returns and
+ * the state it leaves, which the call after it shows: a reader takes its
+ * configuration until its first read, also one that found nothing to read
+ * yet, reads the signature objects once the file objects are done, and
+ * says how it ended to every call after the end. In a child after fork()
+ * every call fails with -ECHILD first, and changes nothing. */
+struct orders {
+        uapi16_reader *reader;
+        struct judge *j;
+};
+
+static int every_call_in_a_child(void *argument) {
+        struct orders *o = argument;
+
+        for (int call = 0; call < N_CALLS; call++)
+                check_eq(reader_call(o->reader, call, o->j), -ECHILD);
+        return EXIT_SUCCESS;
+}
+
+static void test_reader_orders(void) {
+        enum { ROOT_READ = UAPI16_READ_ROOT, FILE_READ = UAPI16_READ_FILE, BEGIN = UAPI16_READ_SIGNATURES_BEGIN };
+        enum { SIGNATURE = UAPI16_READ_SIGNATURE, END = UAPI16_READ_END };
+        /* Each call in each state: what it returns, and a call after it
+         * with what that returns in the state the first one left. The
+         * calls that configure the reader come first. */
+        static const int table[N_STATES][N_CALLS][3] = {
+                [STATE_MADE] = {
+                        { 0, CALL_SET_VERIFIER, -EINVAL },
+                        { 0, CALL_NEXT, ROOT_READ },
+                        { 0, CALL_NEXT, ROOT_READ },
+                        { ROOT_READ, CALL_NEXT, FILE_READ },
+                        { -EINVAL, CALL_NEXT, ROOT_READ },
+                        { -ENODATA, CALL_NEXT, ROOT_READ },
+                },
+                [STATE_STARTED] = {
+                        { -EINVAL, CALL_NEXT, -EAGAIN },
+                        { -EINVAL, CALL_NEXT, -EAGAIN },
+                        { -EINVAL, CALL_NEXT, -EAGAIN },
+                        { -EAGAIN, CALL_ROOT, -ENODATA },
+                        { -EINVAL, CALL_NEXT, -EAGAIN },
+                        { -ENODATA, CALL_NEXT, -EAGAIN },
+                },
+                [STATE_FILES] = {
+                        { -EINVAL, CALL_NEXT, FILE_READ },
+                        { -EINVAL, CALL_NEXT, FILE_READ },
+                        { -EINVAL, CALL_NEXT, FILE_READ },
+                        { FILE_READ, CALL_NEXT, BEGIN },
+                        { -EINVAL, CALL_NEXT, FILE_READ },
+                        { 0, CALL_NEXT, FILE_READ },
+                },
+                [STATE_WAITING] = {
+                        { -EINVAL, CALL_NEXT_SIGNATURE, SIGNATURE },
+                        { -EINVAL, CALL_NEXT_SIGNATURE, SIGNATURE },
+                        { -EINVAL, CALL_NEXT_SIGNATURE, SIGNATURE },
+                        { END, CALL_NEXT, END },
+                        { SIGNATURE, CALL_NEXT_SIGNATURE, SIGNATURE },
+                        { 0, CALL_NEXT_SIGNATURE, SIGNATURE },
+                },
+                [STATE_SIGNATURES] = {
+                        { -EINVAL, CALL_NEXT_SIGNATURE, SIGNATURE },
+                        { -EINVAL, CALL_NEXT_SIGNATURE, SIGNATURE },
+                        { -EINVAL, CALL_NEXT_SIGNATURE, SIGNATURE },
+                        { END, CALL_NEXT_SIGNATURE, END },
+                        { SIGNATURE, CALL_NEXT_SIGNATURE, END },
+                        { 0, CALL_NEXT_SIGNATURE, SIGNATURE },
+                },
+                [STATE_END] = {
+                        { -EINVAL, CALL_NEXT, END },
+                        { -EINVAL, CALL_NEXT, END },
+                        { -EINVAL, CALL_NEXT, END },
+                        { END, CALL_NEXT_SIGNATURE, END },
+                        { END, CALL_NEXT, END },
+                        { 0, CALL_NEXT, END },
+                },
+                [STATE_FAILED] = {
+                        { -EINVAL, CALL_NEXT, -ESTALE },
+                        { -EINVAL, CALL_NEXT, -ESTALE },
+                        { -EINVAL, CALL_NEXT, -ESTALE },
+                        { -ESTALE, CALL_NEXT_SIGNATURE, -ESTALE },
+                        { -ESTALE, CALL_NEXT, -ESTALE },
+                        { 0, CALL_NEXT, -ESTALE },
+                },
+        };
+        _cleanup_(closep) int verified = signed_by((const char *const[]) { "pkcs7:bad", "pkcs7:good", NULL });
+        _cleanup_(closep) int refused = signed_by((const char *const[]) { "pkcs7:bad", NULL });
+        bool forks = wipes_on_fork();
+
+        for (int state = 0; state < N_STATES; state++) {
+                int fd = state == STATE_FAILED ? refused : verified;
+
+                for (int call = 0; call < N_CALLS; call++) {
+                        struct judge j = { 0 };
+                        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = reader_in(state, fd, &j);
+
+                        check_eq(reader_call(reader, call, &j), table[state][call][0]);
+                        check_eq(reader_call(reader, table[state][call][1], &j), table[state][call][2]);
+                }
+                /* In a child each call fails for that first, and the
+                 * reader of the parent is as it was. */
+                if (forks) {
+                        struct judge j = { 0 };
+                        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = reader_in(state, fd, &j);
+                        struct orders o = { .reader = reader, .j = &j };
+
+                        check_eq(in_child(every_call_in_a_child, &o), EXIT_SUCCESS);
+                        check_eq(reader_call(reader, table[state][CALL_ROOT][1], &j), table[state][CALL_ROOT][2]);
+                }
+        }
+}
+
 /* A contents object that says that the data of a file object is a part of
  * all of the data in the file blobs/1, which is stored in gzip, from the
  * byte at offset 1 on. */
@@ -16420,6 +17157,8 @@ int main(int argc, char *argv[]) {
                 { "validity", test_validity },
                 { "signatures", test_signatures },
                 { "too many signatures", test_too_many_signatures },
+                { "verifiers", test_verifiers },
+                { "reader orders", test_reader_orders },
                 { "contents objects", test_contents_objects },
                 { "own strings", test_own_strings },
                 { "wiped values", test_wiped_values },

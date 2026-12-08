@@ -225,4 +225,6 @@ global:
         uapi16_manifest_writer_set_max_signatures;
         uapi16_writer_finish_unsigned;
         uapi16_manifest_writer_finish_unsigned;
+        uapi16_reader_set_verifier;
+        uapi16_reader_set_verify_flags;
 } LIBUAPI16_0.1.0;

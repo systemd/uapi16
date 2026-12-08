@@ -97,6 +97,98 @@ impl Write for SignedPartFn {
     }
 }
 
+/// The callbacks of a reader of the C API that take the signed part of its
+/// manifest, as the tee of its reader of the crate: that of
+/// uapi16_reader_set_signed_part_fn() and that of its verifier, in that
+/// order, each with every piece. One that fails fails the piece, which the
+/// other one does not get where it did not have it yet.
+#[derive(Debug)]
+pub(super) struct SignedPartFns {
+    pub(super) own: SignedPartFn,
+    pub(super) verifier: SignedPartFn,
+}
+
+impl Write for SignedPartFns {
+    fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
+        self.own.write_all(piece)?;
+        self.verifier.write_all(piece)?;
+        Ok(piece.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The callback of a caller that judges a signature object, the verify of
+/// a uapi16_verifier_ops_t, with the pointer the caller passed with it. It
+/// is declared "C-unwind", as [`SignedPartFn`] is.
+#[derive(Debug)]
+pub(super) struct VerifyFn {
+    callback: uapi16_verify_fn_t,
+    userdata: *mut c_void,
+}
+
+// SAFETY: as for SignedPartFn, the callback runs on the thread that uses the
+// object that has it, which is one thread at a time, and that thread may
+// call it with the pointer, as the caller arranges where it passes the
+// object to another one.
+unsafe impl Send for VerifyFn {}
+
+impl VerifyFn {
+    /// The callback `callback` of a caller with its `userdata`, which may
+    /// be NULL, for none.
+    ///
+    /// # Safety
+    ///
+    /// Unless `callback` is NULL, it judges a signature object with
+    /// `userdata` and stores its verdict as uapi16_verify_fn_t says, returns
+    /// as a function does, and while it runs uses neither the object this
+    /// goes to nor anything that object owns, nor what the call that runs
+    /// it holds, but for reading the signature object it is given, as the
+    /// rules at the top of uapi16.h say. `userdata` is what it takes for as
+    /// long as it is called, which a reader that ended no longer does.
+    pub(super) unsafe fn new(callback: uapi16_verify_fn_t, userdata: *mut c_void) -> VerifyFn {
+        VerifyFn { callback, userdata }
+    }
+
+    /// Whether there is no callback, which a caller gave as NULL.
+    pub(super) fn is_none(&self) -> bool {
+        self.callback.is_none()
+    }
+
+    /// The verdict of the callback on `signature`, where there is one. Its
+    /// error, of the kind Callback, has the errno the callback returned, EIO
+    /// for one that says that nothing was lost and for a number that is no
+    /// errno, as [`SignedPartFn`] has it, and EOPNOTSUPP for a verdict that
+    /// this library doesn't have, which a later one may.
+    pub(super) fn judge(&self, signature: &uapi16_signature_object) -> Result<Option<Verdict>, Error> {
+        let Some(callback) = self.callback else {
+            return Ok(None);
+        };
+        let mut verdict = uapi16_verdict_t::UAPI16_VERDICT_BAD as VerdictNumber;
+        // SAFETY: the callback reads the signature object during the call,
+        // which is there and which nothing changes meanwhile, stores a
+        // verdict in the local, returns, and uses nothing else the library
+        // holds now, as whoever made this said.
+        let returned = unsafe { callback(signature, self.userdata, &mut verdict) };
+        if returned < 0 {
+            return Err(Error::verifier(SignedPartFn::failure(returned)));
+        }
+        match uapi16_verdict_t::rust_of(verdict) {
+            Some(verdict) => Ok(Some(verdict)),
+            None => {
+                let message = format!(
+                    "judging a signature object failed: the verifier gave the verdict {:#x}, which this library doesn't have",
+                    verdict
+                );
+                let cause = io::Error::from_raw_os_error(libc::EOPNOTSUPP);
+                Err(Error::new(ErrorKind::Callback, message).caused_by(cause))
+            }
+        }
+    }
+}
+
 /// A string as a caller passes it: NULL, or NUL-terminated.
 ///
 /// It stays the caller's pointer until a call reads it. A caller can pass a
@@ -878,6 +970,121 @@ impl<'a, T> Place<'a, T> {
             // a `T`, as whoever made it said.
             unsafe { self.0.write(value) };
         }
+    }
+}
+
+/// Strings as a caller passes a list of them: a pointer to the first and
+/// how many there are, as uapi16_reader_set_verifier() takes the
+/// mechanisms of a verifier. They stay the caller's pointers until a call
+/// reads them, as a string does, see [`Text`].
+#[derive(Debug)]
+pub(super) struct TextList<'a>(*const *const c_char, usize, PhantomData<&'a [*const c_char]>);
+
+impl<'a> TextList<'a> {
+    /// The `count` strings at `texts` of a caller.
+    ///
+    /// # Safety
+    ///
+    /// `texts` is NULL, or aligned and valid for the read of `count`
+    /// pointers unless `count` is 0 or more than anything in memory holds.
+    /// Each is as [`Text::new`] takes it. None of it changes for `'a`, but
+    /// for the call itself, which can free the strings once it copied them.
+    pub(super) unsafe fn new(texts: *const *const c_char, count: usize) -> TextList<'a> {
+        TextList(texts, count, PhantomData)
+    }
+
+    /// Copies of the strings, in their order, each UTF-8. NULL is none, and
+    /// fails, whatever the count, as do a string that is NULL or not UTF-8
+    /// and a count that nothing in memory has. A count of 0 is no string.
+    pub(super) fn copy(self) -> Result<Vec<String>, uapi16_error> {
+        let TextList(first, count, _) = self;
+        if first.is_null() {
+            return Err(uapi16_error::misuse());
+        }
+        let size = count.checked_mul(size_of::<*const c_char>());
+        if size.is_none_or(|size| isize::try_from(size).is_err()) {
+            return Err(uapi16_error::misuse());
+        }
+        let mut texts = Vec::new();
+        for index in 0..count {
+            // SAFETY: the pointer is not NULL and the count fits in memory,
+            // so the pointer is aligned and valid for the read of `count`
+            // pointers, as whoever made this said, and `index` is below
+            // that.
+            let text = unsafe { first.add(index).read() };
+            // SAFETY: the string is as Text::new() takes it, as whoever made
+            // this said, and it is read before the call changes anything.
+            texts.push(text_in(unsafe { Text::new(text) })?);
+        }
+        Ok(texts)
+    }
+}
+
+/// The verifier ops of a caller, as uapi16_reader_set_verifier() takes them:
+/// a pointer, and the size the caller says its struct has, which can be
+/// smaller or larger than that of the library. So no reference to one is
+/// ever made: a call copies what the library knows of it into a struct of
+/// its own, as copy_struct_from_user() does.
+#[derive(Debug)]
+pub(super) struct OpsPlace<'a> {
+    from: *const u8,
+    size: usize,
+    place: PhantomData<&'a [u8]>,
+}
+
+impl<'a> OpsPlace<'a> {
+    /// The size of the first uapi16_verifier_ops_t, which every library
+    /// takes: up to the end of its last field. A field that is added later
+    /// goes after that one, and this stays what it is.
+    pub(super) const SIZE_VER0: usize =
+        mem::offset_of!(uapi16_verifier_ops_t, verify) + size_of::<uapi16_verify_fn_t>();
+
+    /// The ops `from` of a caller, which are `size` bytes long.
+    ///
+    /// # Safety
+    ///
+    /// Unless `from` is NULL, or `size` is below
+    /// [`OpsPlace::SIZE_VER0`] or above isize::MAX, which nothing in memory
+    /// has, `from` is valid for the read of `size` bytes, which do not
+    /// change for `'a`. Those of the struct of the library are its two
+    /// callbacks, each NULL or a function.
+    pub(super) unsafe fn new(from: *const uapi16_verifier_ops_t, size: usize) -> OpsPlace<'a> {
+        OpsPlace {
+            from: from.cast(),
+            size,
+            place: PhantomData,
+        }
+    }
+
+    /// A copy of the ops, and whether the struct of the caller is larger
+    /// than that of the library and sets a field this library doesn't
+    /// know: a byte past the struct of the library that is not 0. A call
+    /// refuses that with -E2BIG, after what it refuses with -EINVAL. Fails
+    /// with -EINVAL for NULL, and for a size below that of the first
+    /// struct or one that nothing in memory has. A smaller struct of an
+    /// earlier header has the fields it lacks NULL.
+    pub(super) fn read(self) -> Result<(uapi16_verifier_ops_t, bool), uapi16_error> {
+        if self.from.is_null() || self.size < OpsPlace::SIZE_VER0 || isize::try_from(self.size).is_err() {
+            return Err(uapi16_error::misuse());
+        }
+        let known = self.size.min(size_of::<uapi16_verifier_ops_t>());
+        let mut ops = uapi16_verifier_ops_t::default();
+        // SAFETY: the place is valid for the read of its size, as whoever
+        // made it said, and `known` is no more than that, and no more than
+        // the struct of the library, which is a local. The bytes are those
+        // of the callbacks of the struct of the caller, which has the
+        // layout of the library's up to its size, each NULL or a function,
+        // and those of a struct that is cut short are past `known`, where
+        // the local is NULL.
+        unsafe { ptr::copy_nonoverlapping(self.from, (&raw mut ops).cast::<u8>(), known) };
+        let later = (known..self.size).any(|offset| {
+            // SAFETY: the offset is below the size of the place, which is
+            // valid for the read of that many bytes, as whoever made it
+            // said.
+            let byte = unsafe { self.from.add(offset).read() };
+            byte != 0
+        });
+        Ok((ops, later))
     }
 }
 
