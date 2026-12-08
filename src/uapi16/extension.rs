@@ -18,7 +18,7 @@ use serde_json::value::RawValue;
 
 use crate::error::ManifestProblem;
 use crate::strict::{self, is_whitespace, ParseError, ParseErrorKind};
-use crate::{NameProblem, STRING_RULES};
+use crate::{NameProblem, MAX_RECORD_SIZE, STRING_RULES};
 
 /// The most arrays and objects inside each other that the value of an
 /// extension field has. serde_json reads 127 in a record, the object of the
@@ -169,11 +169,16 @@ impl ExtensionValue {
     /// more than 124 arrays and objects inside each other,
     /// [`ManifestProblem::DuplicateKey`] for an object with a key twice, and
     /// [`ManifestProblem::InvalidString`] for a NUL or a noncharacter in a
-    /// string or a key, raw or escaped. Null is refused as well, and breaks
-    /// no rule: a field that is null is not there. The value keeps every
-    /// token as it is written, and drops the whitespace around and between
-    /// them, which only a string keeps.
+    /// string or a key, raw or escaped. Text of more than
+    /// [`MAX_RECORD_SIZE`] bytes, which no record holds, is refused before
+    /// it is read, with [`ManifestProblem::RecordTooLarge`]. Null is refused
+    /// as well, and breaks no rule: a field that is null is not there. The
+    /// value keeps every token as it is written, and drops the whitespace
+    /// around and between them, which only a string keeps.
     pub fn parse(text: &str) -> Result<ExtensionValue, ExtensionValueError> {
+        // Before the compact text and the key are made, which take up to
+        // three times as much.
+        ExtensionValue::check_size(text.len())?;
         // serde_json reads the text up to what is wrong with it, and the
         // bytes show how deep the text is and where a number is beyond the
         // range of a double, see scan(). What comes first is what the text
@@ -183,8 +188,18 @@ impl ExtensionValue {
             (Err(e), _) => Err(e),
             (Ok(()), compact) => compact,
         };
-        let compact = compact.map_err(|e| ExtensionValueError(Some(e)))?;
-        ExtensionValue::of_compact(compact).ok_or(ExtensionValueError(None))
+        let compact = compact.map_err(|e| ExtensionValueError(Reason::Rule(e)))?;
+        ExtensionValue::of_compact(compact).ok_or(ExtensionValueError(Reason::Null))
+    }
+
+    /// Refuses text of `size` bytes where that is more than
+    /// [`MAX_RECORD_SIZE`], as a reader refuses a record that is too large
+    /// before it reads what it holds.
+    pub(crate) fn check_size(size: usize) -> Result<(), ExtensionValueError> {
+        if size > MAX_RECORD_SIZE {
+            return Err(ExtensionValueError(Reason::TooLarge));
+        }
+        Ok(())
     }
 
     /// The value of the JSON text `text`, which a reader takes, see
@@ -331,33 +346,55 @@ impl std::error::Error for ExtensionNameError {}
 /// [`Error`]: crate::Error
 /// [`ErrorKind::InvalidArgument`]: crate::ErrorKind::InvalidArgument
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExtensionValueError(Option<ParseError>);
+pub struct ExtensionValueError(Reason);
+
+/// Why an [`ExtensionValueError`] refuses the text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Reason {
+    /// It breaks a rule of a manifest, at the byte the error names.
+    Rule(ParseError),
+    /// It has more than [`MAX_RECORD_SIZE`] bytes.
+    TooLarge,
+    /// It is null, which breaks no rule.
+    Null,
+}
 
 impl ExtensionValueError {
     /// The rule of a manifest the text breaks:
-    /// [`ManifestProblem::NotJson`], [`ManifestProblem::DuplicateKey`] or
-    /// [`ManifestProblem::InvalidString`], see [`ExtensionValue::parse`].
+    /// [`ManifestProblem::NotJson`], [`ManifestProblem::DuplicateKey`],
+    /// [`ManifestProblem::InvalidString`] or
+    /// [`ManifestProblem::RecordTooLarge`], see [`ExtensionValue::parse`].
     /// None for null.
     pub fn manifest_problem(&self) -> Option<ManifestProblem> {
-        self.0.as_ref().map(|error| match error.kind {
-            ParseErrorKind::Syntax => ManifestProblem::NotJson,
-            ParseErrorKind::DuplicateKey => ManifestProblem::DuplicateKey,
-            ParseErrorKind::StringRule => ManifestProblem::InvalidString,
-        })
+        match &self.0 {
+            Reason::Rule(error) => Some(match error.kind {
+                ParseErrorKind::Syntax => ManifestProblem::NotJson,
+                ParseErrorKind::DuplicateKey => ManifestProblem::DuplicateKey,
+                ParseErrorKind::StringRule => ManifestProblem::InvalidString,
+            }),
+            Reason::TooLarge => Some(ManifestProblem::RecordTooLarge),
+            Reason::Null => None,
+        }
     }
 
-    /// The byte of the text where it breaks the rule, counting from 0. None
-    /// for null.
+    /// The byte of the text where it breaks the rule, counting from 0, which
+    /// is [`MAX_RECORD_SIZE`] for text that is too large. None for null.
     pub fn offset(&self) -> Option<usize> {
-        self.0.as_ref().map(|error| error.offset)
+        match &self.0 {
+            Reason::Rule(error) => Some(error.offset),
+            Reason::TooLarge => Some(MAX_RECORD_SIZE),
+            Reason::Null => None,
+        }
     }
 }
 
 impl fmt::Display for ExtensionValueError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // What a reader says of a record, said of the value.
-        let Some(error) = &self.0 else {
-            return f.write_str("the value is null, which no extension field has");
+        let error = match &self.0 {
+            Reason::Rule(error) => error,
+            Reason::TooLarge => return write!(f, "the value exceeds {} bytes", MAX_RECORD_SIZE),
+            Reason::Null => return f.write_str("the value is null, which no extension field has"),
         };
         match error.kind {
             ParseErrorKind::Syntax => write!(f, "the value is not valid JSON: {}", error),
@@ -1021,17 +1058,27 @@ mod tests {
     }
 
     /// What a reader refuses is no value, for the first rule of a manifest
-    /// the text breaks, at its byte. Null is no value either, and breaks no
-    /// rule.
+    /// the text breaks, at its byte. Text that no record holds is refused
+    /// before it is read, whatever it is. Null is no value either, and
+    /// breaks no rule.
     #[test]
     fn refused_values() {
         let deep = |depth: usize| format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
         let long = "9".repeat(400);
         let (too_deep, nested, deepest) = (deep(MAX_DEPTH + 1), deep(MAX_NESTING), deep(10_000));
-        let (json, twice, string) = (
+        // A string one byte too large, a value that whitespace makes too
+        // large, and text that is no JSON from its first byte.
+        let quoted = |size: usize| format!("\"{}\"", "a".repeat(size - 2));
+        let (large, spaced, broken) = (
+            quoted(MAX_RECORD_SIZE + 1),
+            format!("{}1", " ".repeat(MAX_RECORD_SIZE)),
+            format!("x{}", " ".repeat(MAX_RECORD_SIZE)),
+        );
+        let (json, twice, string, record) = (
             ManifestProblem::NotJson,
             ManifestProblem::DuplicateKey,
             ManifestProblem::InvalidString,
+            ManifestProblem::RecordTooLarge,
         );
         for (text, problem, at) in [
             ("", json, 0),
@@ -1066,6 +1113,9 @@ mod tests {
             (&too_deep, json, MAX_DEPTH),
             (&nested, json, MAX_DEPTH),
             (&deepest, json, MAX_DEPTH),
+            (&large, record, MAX_RECORD_SIZE),
+            (&spaced, record, MAX_RECORD_SIZE),
+            (&broken, record, MAX_RECORD_SIZE),
         ] {
             let e = ExtensionValue::parse(text).unwrap_err();
             assert_eq!(
@@ -1076,6 +1126,9 @@ mod tests {
                 e
             );
         }
+        // MAX_RECORD_SIZE bytes are taken, and a writer refuses the record
+        // they would make.
+        assert_eq!(value(&quoted(MAX_RECORD_SIZE)).as_str().len(), MAX_RECORD_SIZE);
         for text in ["null", " null "] {
             let e = ExtensionValue::parse(text).unwrap_err();
             assert_eq!((e.manifest_problem(), e.offset()), (None, None));
@@ -1097,6 +1150,7 @@ mod tests {
                 &too_deep,
                 "the value is not valid JSON: recursion limit exceeded at byte 124",
             ),
+            (&large, "the value exceeds 4194304 bytes"),
         ] {
             assert_eq!(ExtensionValue::parse(text).unwrap_err().to_string(), said);
         }

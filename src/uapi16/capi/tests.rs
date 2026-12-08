@@ -394,12 +394,20 @@ impl<O> ExtensionCalls<O> {
     unsafe fn check_errors(&self, object: *mut O) {
         use uapi16_manifest_problem_t::*;
         let deep = CString::new(format!("{}{}", "[".repeat(125), "]".repeat(125))).unwrap();
+        // A string one byte longer than a record, with `first` behind its
+        // quote.
+        let too_large = |first: u8| {
+            let mut text = vec![b'a'; UAPI16_RECORD_SIZE_MAX + 1];
+            (text[0], text[1], text[UAPI16_RECORD_SIZE_MAX]) = (b'"', first, b'"');
+            CString::new(text).unwrap()
+        };
         let not_utf8 = uapi16_name_problem_t::UAPI16_NAME_PROBLEM_NOT_UTF8 as u64;
         let noncharacter = uapi16_name_problem_t::UAPI16_NAME_PROBLEM_NONCHARACTER as u64;
-        let (json, twice, string) = (
+        let (json, twice, string, record) = (
             UAPI16_MANIFEST_PROBLEM_NOT_JSON as u64,
             UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY as u64,
             UAPI16_MANIFEST_PROBLEM_INVALID_STRING as u64,
+            UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE as u64,
         );
         // Each name and value, the field a list names in its error, the name
         // problem and the manifest problem of the error, and what it says.
@@ -500,6 +508,29 @@ impl<O> ExtensionCalls<O> {
                 json,
                 "the value is not valid JSON: recursion limit exceeded at byte 124",
             );
+
+            // A string that no record holds is refused before it is read,
+            // also where it is not UTF-8. Miri would take minutes to copy
+            // it, and the copy is the one of every value above.
+            let said = "the value exceeds 4194304 bytes";
+            let firsts: &[u8] = if cfg!(miri) { &[] } else { &[b'a', 0xff] };
+            for &first in firsts {
+                let large = too_large(first);
+                assert_eq!(
+                    (self.add)(object, c"xA".as_ptr(), large.as_ptr(), &mut e),
+                    -libc::EINVAL
+                );
+                check_refused(&mut e, 0, record, said);
+                let list = [
+                    extension(c"xE", c"1"),
+                    uapi16_extension_t {
+                        name: c"xA".as_ptr(),
+                        value: large.as_ptr(),
+                    },
+                ];
+                assert_eq!((self.set)(object, list.as_ptr(), list.len(), &mut e), -libc::EINVAL);
+                check_refused(&mut e, 0, record, &format!("extension field xA: {}", said));
+            }
 
             // A name that comes twice, and a field with a name or a value
             // of NULL, which is refused as any NULL is, behind the field.

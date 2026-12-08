@@ -862,7 +862,8 @@ enum uapi16_manifest_problem_t
         UAPI16_MANIFEST_PROBLEM_NO_RECORD_SEPARATOR = 7,
         /**
          * A record is larger than UAPI16_RECORD_SIZE_MAX, the rule of
-         * UAPI16_ERROR_TOO_LARGE.
+         * UAPI16_ERROR_TOO_LARGE, and of a value that a setter refuses for its
+         * size, as UAPI16_ERROR_INVALID_ARGUMENT.
          */
         UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE = 8,
         /**
@@ -3118,10 +3119,12 @@ int uapi16_file_object_set_extensions(uapi16_file_object *object,
  * UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY for an object with a key twice, and
  * UAPI16_MANIFEST_PROBLEM_INVALID_STRING for a NUL or a noncharacter in a
  * string or a key, raw or escaped. A reader names the same byte for a value
- * that is valid JSON, and can name another for one that is not. Null fails
- * as well, and breaks none of them. A name or a value of NULL fails with
- * -EINVAL too: an add takes nothing away, uapi16_file_object_set_extensions()
- * does.
+ * that is valid JSON, and can name another for one that is not. A value
+ * longer than UAPI16_RECORD_SIZE_MAX, which no record holds, is refused
+ * before it is read, with UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE. Null
+ * fails as well, and breaks none of them. A name or a value of NULL fails
+ * with -EINVAL too: an add takes nothing away,
+ * uapi16_file_object_set_extensions() does.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_add_extension(uapi16_file_object *object,

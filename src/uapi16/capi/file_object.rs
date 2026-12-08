@@ -1836,10 +1836,12 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_extensions(
 /// UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY for an object with a key twice, and
 /// UAPI16_MANIFEST_PROBLEM_INVALID_STRING for a NUL or a noncharacter in a
 /// string or a key, raw or escaped. A reader names the same byte for a value
-/// that is valid JSON, and can name another for one that is not. Null fails
-/// as well, and breaks none of them. A name or a value of NULL fails with
-/// -EINVAL too: an add takes nothing away, uapi16_file_object_set_extensions()
-/// does.
+/// that is valid JSON, and can name another for one that is not. A value
+/// longer than UAPI16_RECORD_SIZE_MAX, which no record holds, is refused
+/// before it is read, with UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE. Null
+/// fails as well, and breaks none of them. A name or a value of NULL fails
+/// with -EINVAL too: an add takes nothing away,
+/// uapi16_file_object_set_extensions() does.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_file_object_add_extension(

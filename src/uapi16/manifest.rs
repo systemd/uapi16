@@ -3622,8 +3622,9 @@ mod tests {
         assert_eq!(text_of(whole.objects[2].extensions(), "xA"), Some(different[0].1));
         assert_eq!(whole.objects[1].inode_token(), whole.objects[2].inode_token());
         // Extension fields count toward the size of the record, which an
-        // add refuses where it is too large.
-        let large = format!(r#""{}""#, "a".repeat(MAX_RECORD_SIZE));
+        // add refuses where it is too large, as it is with the largest
+        // value there is, of MAX_RECORD_SIZE bytes.
+        let large = format!(r#""{}""#, "a".repeat(MAX_RECORD_SIZE - 2));
         let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
         let e = writer.add_object(&file_with(&[("xA", &large)])).unwrap_err();
         assert_eq!((e.kind(), e.name()), (ErrorKind::TooLarge, Some("f")));

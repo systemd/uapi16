@@ -2896,18 +2896,21 @@ mod tests {
         let mut writer = Writer::begin(Vec::new(), &root).unwrap();
         let e = writer.write_file(&object).unwrap_err();
         assert_eq!((e.kind(), e.name()), (ErrorKind::TooLarge, Some("a")));
+        // The largest value there is, a string of MAX_RECORD_SIZE bytes
+        // with its quotes, makes any record too large.
+        let largest = MAX_RECORD_SIZE - 2;
         let mut contents = ContentsObject::default();
-        contents.set_extensions(named(MAX_RECORD_SIZE));
+        contents.set_extensions(named(largest));
         let mut object = FileObject::new(name("a"));
         object.add_contents_object(contents);
         let e = writer.write_file(&object).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::TooLarge);
         let mut signature = SignatureObject::new("pkcs7");
-        signature.set_extensions(named(MAX_RECORD_SIZE));
+        signature.set_extensions(named(largest));
         let e = writer.write_signature(&signature).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::TooLarge);
         let mut large = root.clone();
-        large.set_extensions(named(MAX_RECORD_SIZE));
+        large.set_extensions(named(largest));
         let e = Writer::begin(Vec::new(), &large).unwrap_err();
         assert_eq!((e.kind(), e.name()), (ErrorKind::TooLarge, Some("")));
     }

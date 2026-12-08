@@ -326,7 +326,8 @@ pub(super) enum uapi16_manifest_problem_t {
     /// A record does not start with the record separator.
     UAPI16_MANIFEST_PROBLEM_NO_RECORD_SEPARATOR = 7,
     /// A record is larger than UAPI16_RECORD_SIZE_MAX, the rule of
-    /// UAPI16_ERROR_TOO_LARGE.
+    /// UAPI16_ERROR_TOO_LARGE, and of a value that a setter refuses for its
+    /// size, as UAPI16_ERROR_INVALID_ARGUMENT.
     UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE = 8,
     /// The manifest holds no object at all.
     UAPI16_MANIFEST_PROBLEM_NO_OBJECTS = 9,
@@ -641,7 +642,7 @@ pub(super) fn text_in(text: Text<'_>) -> Result<String, uapi16_error> {
 /// ExtensionValue::parse() takes it. NULL is none of either.
 pub(super) fn extension_in(name: Text<'_>, value: Text<'_>) -> Result<(ExtensionName, ExtensionValue), uapi16_error> {
     let name = extension_name_in(name.get()?)?;
-    let value = extension_value_in(value.get()?)?;
+    let value = extension_value_in(value)?;
     Ok((name, value))
 }
 
@@ -658,16 +659,26 @@ pub(super) fn extension_name_in(name: CString) -> Result<ExtensionName, uapi16_e
 }
 
 /// The string `value` as the value of an extension field, which is JSON
-/// text as ExtensionValue::parse() takes it. The error has the rule of a
-/// manifest that the text breaks first, and says at which byte, as
-/// ExtensionValue::parse() does. A value that is not UTF-8 breaks
-/// ManifestProblem::NotUtf8, at its first byte that is not.
-pub(super) fn extension_value_in(value: CString) -> Result<ExtensionValue, uapi16_error> {
+/// text as ExtensionValue::parse() takes it, where NULL is none. The error
+/// has the rule of a manifest that the text breaks first, and says at which
+/// byte, as ExtensionValue::parse() does. A value that is not UTF-8 breaks
+/// ManifestProblem::NotUtf8, at its first byte that is not. One that is
+/// too large is refused before that, as a reader refuses a record, and
+/// where it is, so that it leaves no copy behind.
+pub(super) fn extension_value_in(value: Text<'_>) -> Result<ExtensionValue, uapi16_error> {
+    let value = value.get_checked(|size| ExtensionValue::check_size(size).map_err(refused_value))?;
     let value = value.into_string().map_err(|e| {
         let message = format!("the value is not UTF-8 at byte {}", e.utf8_error().valid_up_to());
         uapi16_error::bad_extension_value(Some(ManifestProblem::NotUtf8), message)
     })?;
-    ExtensionValue::parse(&value).map_err(|e| uapi16_error::bad_extension_value(e.manifest_problem(), e.to_string()))
+    ExtensionValue::parse(&value).map_err(refused_value)
+}
+
+/// What a setter fails with for the value of an extension field that
+/// ExtensionValue::parse() refuses: the rule of a manifest it breaks, and
+/// what it says.
+fn refused_value(e: ExtensionValueError) -> uapi16_error {
+    uapi16_error::bad_extension_value(e.manifest_problem(), e.to_string())
 }
 
 /// A size as a setter takes it, where UAPI16_SIZE_NONE is none.
