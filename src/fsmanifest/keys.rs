@@ -44,7 +44,7 @@ pub(crate) fn read(path: &Path) -> Result<Vec<u8>, Failure> {
 /// takes effect once the terminal shows what is typed again, see the
 /// module signals for which ones. After a stop it asks again.
 pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
-    let mut tty = OpenOptions::new()
+    let tty = OpenOptions::new()
         .read(true)
         .write(true)
         .open("/dev/tty")
@@ -82,11 +82,11 @@ pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
             .and_then(|()| {
                 let asked = termios::tcflush(&tty, QueueSelector::IFlush)
                     .map_err(io::Error::from)
-                    .and_then(|()| write!(tty, "Passphrase of {}: ", path.display()))
+                    .and_then(|()| write_once(&tty, format!("Passphrase of {}: ", path.display()).as_bytes()))
                     .and_then(|()| read_line(&input, &catch));
                 restored = restore(&tty, &shown);
                 // The newline that ended the passphrase wasn't shown either.
-                let _ = writeln!(tty);
+                let _ = (&tty).write(b"\n");
                 asked
             });
         // A signal that came while the line was read takes effect below,
@@ -130,6 +130,18 @@ fn read_line(mut tty: &File, catch: &Catch) -> io::Result<WipedBytes> {
             Err(error) => return Err(error),
         }
     }
+}
+
+/// Writes `bytes` to the terminal `tty`, and fails with EINTR where a
+/// signal interrupts it, where write_all() would try again.
+fn write_once(mut tty: &File, mut bytes: &[u8]) -> io::Result<()> {
+    while !bytes.is_empty() {
+        match tty.write(bytes)? {
+            0 => return Err(io::ErrorKind::WriteZero.into()),
+            written => bytes = &bytes[written..],
+        }
+    }
+    Ok(())
 }
 
 /// Gives the terminal `tty` its modes `shown` back, and drops what was typed
