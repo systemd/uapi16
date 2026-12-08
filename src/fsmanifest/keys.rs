@@ -4,6 +4,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use rustix::termios::{self, LocalModes, OptionalActions, QueueSelector, SpecialCodeIndex, Termios};
@@ -54,6 +55,13 @@ pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
             )
         })?;
     let failed = |error: io::Error| format!("can't ask for the passphrase on the terminal: {}", error);
+    // What is typed is read without blocking, so that only Catch::wait()
+    // waits, and from an open of its own, so that writes still block.
+    let input = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open("/dev/tty")
+        .map_err(failed)?;
     loop {
         let shown = termios::tcgetattr(&tty).map_err(|error| failed(error.into()))?;
         let mut hidden = shown.clone();
@@ -74,7 +82,7 @@ pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
                 let asked = termios::tcflush(&tty, QueueSelector::IFlush)
                     .map_err(io::Error::from)
                     .and_then(|()| write!(tty, "Passphrase of {}: ", path.display()))
-                    .and_then(|()| read_line(&tty, &catch));
+                    .and_then(|()| read_line(&input, &catch));
                 let restored = restore(&tty, &shown);
                 // The newline that ended the passphrase wasn't shown either.
                 let _ = writeln!(tty);
@@ -82,6 +90,12 @@ pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
                 restored?;
                 Ok(passphrase)
             });
+        // A signal that came while the line was read takes effect below,
+        // without the line.
+        let asked = asked.and_then(|line| match catch.came() {
+            true => Err(io::Error::from(io::ErrorKind::Interrupted)),
+            false => Ok(line),
+        });
         // Stopped, and on again: the terminal may have changed meanwhile,
         // so ask again from the start.
         if catch.end() {
@@ -91,14 +105,13 @@ pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
     }
 }
 
-/// The line that is typed on the terminal `tty`, without the newline at
-/// its end. Fails with EINTR once one of the signals that `catch` catches
-/// came.
+/// The line that is typed on the terminal `tty`, which doesn't block,
+/// without the newline at its end. Fails with EINTR where it would wait
+/// for what is typed, once one of the signals that `catch` catches came.
 fn read_line(mut tty: &File, catch: &Catch) -> io::Result<WipedBytes> {
     let mut line = WipedBytes::with_capacity(MAX_PASSPHRASE);
     let mut byte = [0];
     loop {
-        catch.wait(tty)?;
         match tty.read(&mut byte) {
             Ok(0) => return Ok(line),
             Ok(_) if byte[0] == b'\n' => return Ok(line),
@@ -106,7 +119,9 @@ fn read_line(mut tty: &File, catch: &Catch) -> io::Result<WipedBytes> {
                 return Err(io::Error::other(format!("longer than {} bytes", MAX_PASSPHRASE)));
             }
             Ok(_) => line.push(byte[0]),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {
+                catch.wait(tty)?;
+            }
             Err(error) => return Err(error),
         }
     }
