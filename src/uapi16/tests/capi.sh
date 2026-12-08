@@ -340,22 +340,37 @@ check_sorted() {
 	lists "$work/sorted.manifest" a a/x a-b empty hole one sub sub/deeper sub/two
 }
 
-# signed writes a manifest with a signature object of its stand-in, and
-# reads it back with what the signature signs. It says what it makes of
-# the signature first, and the names of the file objects after that.
+# signed writes a manifest with a signature object of its stand-in, which
+# its verifier takes before the writer writes it, and reads it back with a
+# verifier of the stand-in. It says what the verifier makes of the
+# signature first, and the names of the file objects once the manifest
+# ended with it.
 check_signed() {
 	"$@" "$work/signed" "$work/signed.manifest" > "$work/signed.out" || fail "signed exited with $?"
 	has_lines "$work/signed.out" "a signature by x-example: good" hello.txt
 }
 
 # epoll reads the manifest of signed in an event loop, from a pipe that a
-# child fills a byte at a time, and checks its signature. A manifest that
-# fails in its first record, with more behind it than a pipe holds, fails
-# with the error of the reader, and epoll does not wait for its child,
-# which has more to write.
+# child fills a byte at a time, and judges the signature in its verify
+# callback. One whose signature doesn't check out and one without a
+# signature of the stand-in fail at their trailer, and print no name. A
+# manifest that fails in its first record, with more behind it than a pipe
+# holds, fails with the error of the reader, and epoll does not wait for
+# its child, which has more to write.
 check_epoll() {
 	"$@" "$work/epoll" "$work/signed.manifest" > "$work/epoll.out" || fail "epoll exited with $?"
 	has_lines "$work/epoll.out" "the signature checked out" hello.txt
+	sed 's/"data":"[^"]*"/"data":"AA=="/' "$work/signed.manifest" > "$work/forged.manifest"
+	for manifest in forged sorted; do
+		rc=0
+		"$@" "$work/epoll" "$work/$manifest.manifest" > "$work/epoll.out" 2> "$work/epoll.err" || rc=$?
+		[ "$rc" = 1 ] || fail "epoll exited with $rc for $manifest.manifest"
+		[ ! -s "$work/epoll.out" ] || fail "epoll printed for $manifest.manifest:" "$(cat "$work/epoll.out")"
+		case $manifest in
+		forged) has_lines "$work/epoll.err" "$work/forged.manifest: Key was rejected by service" ;;
+		sorted) has_lines "$work/epoll.err" "$work/sorted.manifest: Required key not available" ;;
+		esac
+	done
 	{ printf '\036nothing\n\036'; head -c 200000 /dev/zero; } > "$work/broken.manifest"
 	rc=0
 	timeout 120 "$@" "$work/epoll" "$work/broken.manifest" > "$work/epoll.out" 2> "$work/epoll.err" || rc=$?
@@ -364,12 +379,22 @@ check_epoll() {
 }
 
 # fed feeds the manifest of signed to a reader in pieces of every size, as
-# the write callback of a download would, and checks its signature each
-# time.
+# the write callback of a download would, and its verifier checks the
+# signature each time. A manifest without a signature of the stand-in
+# fails at its trailer, and so does one whose signature doesn't check out.
 check_fed() {
 	"$@" "$work/fed" "$work/signed.manifest" > "$work/fed.out" || fail "fed exited with $?"
 	size=$(($(wc -c < "$work/signed.manifest")))
 	has_lines "$work/fed.out" "fed in pieces of 1 to $size bytes: the signature checked out" "file objects: 1"
+	for manifest in sorted forged; do
+		rc=0
+		"$@" "$work/fed" "$work/$manifest.manifest" > "$work/fed.out" 2> "$work/fed.err" || rc=$?
+		[ "$rc" = 1 ] || fail "fed exited with $rc for $manifest.manifest"
+		[ ! -s "$work/fed.out" ] || fail "fed printed for $manifest.manifest:" "$(cat "$work/fed.out")"
+	done
+	has_lines "$work/fed.err" "$work/forged.manifest: Key was rejected by service"
+	"$@" "$work/fed" "$work/sorted.manifest" 2> "$work/fed.err" || :
+	has_lines "$work/fed.err" "$work/sorted.manifest: Required key not available"
 	# An empty file is no manifest.
 	: > "$work/empty.manifest"
 	rc=0

@@ -2,13 +2,16 @@
 
 /*
  * Writes a manifest with a signature object over what the writer handed to
- * its callback, then reads it back and checks the signature against what
- * the reader handed to its callback: signed MANIFEST
+ * its callback, then reads it back with a verifier that checks the
+ * signature against the signed part: signed MANIFEST
  *
  * The library reads and writes signature objects, and hands over the bytes
  * they sign, the signed part. It neither makes nor verifies a signature:
  * a stand-in does both here, under the mechanism "x-example", and is no
- * signature at all, see stand_in().
+ * signature at all, see stand_in(). But it takes the verdicts of the
+ * verifier of its caller: the writer writes no signature that the verifier
+ * doesn't take, and the reader ends the manifest only where one checked
+ * out.
  */
 #define _GNU_SOURCE
 /* Inode numbers and sizes of 64 bits, also where long has 32. */
@@ -38,12 +41,21 @@ static void closep(int *fd) {
                 close(*fd);
 }
 
+/* What the stand-in keeps of the signed part of a manifest: how many bytes
+ * it has. Its verifier says what it judged where `say` is set. */
+struct stand_in {
+        uint64_t count;
+        bool say;
+};
+
 /* Counts the bytes of a piece of the signed part of the manifest into the
- * count that `userdata` is. A signer or a verifier takes the bytes
- * themselves here. */
+ * struct stand_in that `userdata` is. A signer or a verifier takes the
+ * bytes themselves here. */
 static int count_piece(const void *data, size_t size, void *userdata) {
+        struct stand_in *s = userdata;
+
         (void) data;
-        *(uint64_t *) userdata += size;
+        s->count += size;
         return 0;
 }
 
@@ -55,6 +67,59 @@ static void stand_in(uint64_t count, char ret[32]) {
         snprintf(ret, 32, "%" PRIu64 " bytes", count);
 }
 
+/* Judges a signature of the stand-in: its data has to be the length of the
+ * signed part that count_piece() counted, as text. That vouches for
+ * nothing. A real verifier checks a real signature, as fsmanifest check
+ * does a CMS signature, and with keys it trusts. *ret_verdict holds
+ * UAPI16_VERDICT_BAD when this starts, and only UAPI16_VERDICT_VERIFIED
+ * counts. */
+static int judge(const uapi16_signature_object *signature, void *userdata,
+                 uapi16_verdict_t *ret_verdict) {
+        const struct stand_in *s = userdata;
+        const char *mechanism;
+        const void *data;
+        char expected[32];
+        size_t size;
+        int r;
+
+        stand_in(s->count, expected);
+        r = uapi16_signature_object_data(signature, &data, &size);
+        /* -ENODATA says that the object carries no signature, which is a
+         * bad one. */
+        if (r < 0 && r != -ENODATA)
+                return r;
+        if (r >= 0 && size == strlen(expected) && !memcmp(data, expected, size))
+                *ret_verdict = UAPI16_VERDICT_VERIFIED;
+        if (s->say) {
+                r = uapi16_signature_object_mechanism(signature, &mechanism);
+                if (r < 0)
+                        return r;
+                /* The mechanism is the manifest's, as anything in the
+                 * signature object is. */
+                fputs("a signature by ", stdout);
+                fputs_escaped(mechanism, stdout);
+                printf(": %s\n", *ret_verdict == UAPI16_VERDICT_VERIFIED ? "good" : "bad");
+        }
+        return 0;
+}
+
+/* The mechanisms the verifiers judge. A signature object of another one
+ * reaches neither, and never counts. */
+static const char *const mechanisms[] = { MECHANISM };
+
+/* The verifier of the reader: count_piece() takes the signed part, and
+ * judge() judges against what it counted. */
+static const uapi16_verifier_ops_t reader_ops = {
+        .signed_part = count_piece,
+        .verify = judge,
+};
+
+/* The verifier of the writer judges what the signer made against what the
+ * callback of the writer counted, so it needs no signed_part of its own. */
+static const uapi16_verifier_ops_t writer_ops = {
+        .verify = judge,
+};
+
 static int write_signed(const char *path, uapi16_error **reterr_error) {
         static const uapi16_sha256_digest_t hello = { .bytes = {
                 0x2c, 0xf2, 0x4d, 0xba, 0x5f, 0xb0, 0xa3, 0x0e,
@@ -63,10 +128,10 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
                 0x73, 0x04, 0x33, 0x62, 0x93, 0x8b, 0x98, 0x24
         } };
         /* The writer borrows the descriptor until it is freed, and its
-         * callback takes the count until then. So both are declared first,
-         * and go last. */
+         * callbacks take the stand-in until then. So both are declared
+         * first, and go last. */
         _cleanup_(closep) int fd = -1;
-        uint64_t count = 0;
+        struct stand_in signer = { .count = 0 };
         _cleanup_(uapi16_writer_freep) uapi16_writer *writer = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
         _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
@@ -78,14 +143,20 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
                 return -errno;
 
         /* Making the writer writes nothing. It hands the bytes the signature
-         * objects sign to count_piece() as it writes them. The root NULL is a
-         * new one: the manifest records the default features, which record
-         * sizes and hashes, and declares the code point order. Beginning the
-         * manifest writes it, and hands it to count_piece(). */
+         * objects sign to count_piece() as it writes them. The verifier comes
+         * next: the writer writes a signature object only where judge() takes
+         * it. The root NULL is a new one: the manifest records the default
+         * features, which record sizes and hashes, and declares the code point
+         * order. Beginning the manifest writes it, and hands it to
+         * count_piece(). */
         r = uapi16_writer_open(fd, &writer, reterr_error);
         if (r < 0)
                 return r;
-        r = uapi16_writer_set_signed_part_fn(writer, count_piece, &count);
+        r = uapi16_writer_set_signed_part_fn(writer, count_piece, &signer);
+        if (r < 0)
+                return r;
+        r = uapi16_writer_set_verifier(writer, mechanisms, 1, &writer_ops,
+                                       sizeof(writer_ops), &signer);
         if (r < 0)
                 return r;
         r = uapi16_writer_begin(writer, NULL, reterr_error);
@@ -106,14 +177,16 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
         /* The callback had every record up to here, which is what the
          * signature objects sign: no signature object and no trailer is
          * any part of it. */
-        stand_in(count, data);
+        stand_in(signer.count, data);
         r = uapi16_signature_object_new(MECHANISM, &signature);
         if (r >= 0)
                 r = uapi16_signature_object_set_key(signature, "an example key",
                                                     strlen("an example key"));
         if (r >= 0)
                 r = uapi16_signature_object_set_data(signature, data, strlen(data));
-        /* No file object can follow a signature object. */
+        /* No file object can follow a signature object. judge() takes it
+         * first: one it doesn't take fails with -EKEYREJECTED, and is not
+         * written. */
         if (r >= 0)
                 r = uapi16_writer_write_signature(writer, signature, reterr_error);
         /* The trailer ends the manifest. */
@@ -151,27 +224,27 @@ static int keep(struct names *n, const char *name) {
 
 static int read_signed(const char *path, uapi16_error **reterr_error) {
         /* The reader borrows the descriptor until it is freed, and its
-         * callback takes the count until then. So both are declared first,
-         * and go last. */
+         * verifier takes the stand-in until then. So both are declared
+         * first, and go last. */
         _cleanup_(closep) int fd = -1;
-        uint64_t count = 0;
+        struct stand_in verifier = { .say = true };
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
-        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s = NULL;
         _cleanup_(free_names) struct names names = { .n_names = 0 };
-        char expected[32];
-        bool verified = false;
         int r;
 
         fd = open(path, O_RDONLY | O_CLOEXEC);
         if (fd < 0)
                 return -errno;
-        /* The reader hands the bytes the signature objects sign to
-         * count_piece() as it reads them. Making it reads nothing. */
+        /* Making the reader reads nothing. Its verifier takes the bytes the
+         * signature objects sign, so it needs no callback of its own. */
         r = uapi16_reader_open(fd, &reader, reterr_error);
         if (r < 0)
                 return r;
-        r = uapi16_reader_set_signed_part_fn(reader, count_piece, &count);
+        /* The end of the manifest depends on a signature of the stand-in
+         * now. */
+        r = uapi16_reader_set_verifier(reader, mechanisms, 1, &reader_ops,
+                                       sizeof(reader_ops), &verifier);
         if (r < 0)
                 return r;
 
@@ -179,91 +252,31 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
          * the whole loop: each call clears it and fills it again, and the
          * root leaves it as it is. Nothing the reader hands out is checked
          * against a signature yet, so the names are kept and not used. */
-        r = uapi16_reader_next(reader, &o, reterr_error);
-        if (r < 0)
-                return r;
-        if (r != UAPI16_READ_ROOT) {
-                fprintf(stderr, "uapi16_reader_next() returned %d first\n", r);
-                return -EBADMSG;
-        }
-        while ((r = uapi16_reader_next(reader, &o, reterr_error)) ==
-               UAPI16_READ_FILE) {
-                const char *name;
-
-                r = uapi16_file_object_name(o, &name);
-                if (r >= 0)
-                        r = keep(&names, name);
+        for (;;) {
+                r = uapi16_reader_next(reader, &o, reterr_error);
+                /* -ENOKEY: no signature of the stand-in came, and
+                 * -EKEYREJECTED: none checked out. Either ends the reader. */
                 if (r < 0)
                         return r;
-        }
-        if (r < 0)
-                return r;
-        if (r == UAPI16_READ_END) {
-                /* The trailer was read: the manifest is complete, and not
-                 * signed, which a caller that verifies refuses. */
-                fprintf(stderr, "no signature object: the manifest is not signed\n");
-                return -EBADMSG;
-        }
-        /* A later library can return a number that this program does not
-         * know, which is an error here. */
-        if (r != UAPI16_READ_SIGNATURES_BEGIN) {
-                fprintf(stderr,
-                        "uapi16_reader_next() returned %d, which this program "
-                        "does not know\n",
-                        r);
-                return -EOPNOTSUPP;
-        }
+                if (r == UAPI16_READ_END)
+                        break;
+                if (r == UAPI16_READ_FILE) {
+                        const char *name;
 
-        /* UAPI16_READ_SIGNATURES_BEGIN: signature objects follow, and the
-         * callback had all that they sign. That is the start of the
-         * manifest, up to the first of them. */
-        stand_in(count, expected);
-
-        while ((r = uapi16_reader_next_signature(reader, &s, reterr_error)) ==
-               UAPI16_READ_SIGNATURE) {
-                const char *mechanism;
-                const void *data;
-                size_t size;
-                bool good;
-
-                r = uapi16_signature_object_mechanism(s, &mechanism);
-                if (r < 0)
-                        return r;
-                /* -ENODATA says that the object carries no signature, which
-                 * is a bad one, and so is one of a mechanism this program
-                 * does not check. */
-                r = uapi16_signature_object_data(s, &data, &size);
-                if (r < 0 && r != -ENODATA)
-                        return r;
-                good = r >= 0 && !strcmp(mechanism, MECHANISM) &&
-                       size == strlen(expected) && !memcmp(data, expected, size);
-                /* The mechanism is the manifest's, as anything in the
-                 * signature object is. */
-                fputs("a signature by ", stdout);
-                fputs_escaped(mechanism, stdout);
-                printf(": %s\n", good ? "good" : "bad");
-                verified = verified || good;
+                        r = uapi16_file_object_name(o, &name);
+                        if (r >= 0)
+                                r = keep(&names, name);
+                        if (r < 0)
+                                return r;
+                }
+                /* UAPI16_READ_ROOT, and UAPI16_READ_SIGNATURES_BEGIN, after
+                 * which the next call passes over the signature objects, and
+                 * judge() judges them. A later library can return a number
+                 * that this program does not know, which goes the same
+                 * way. */
         }
-        if (r < 0)
-                return r;
-        /* UAPI16_READ_END: the trailer was read and checked, and the
-         * manifest is complete. Any other number is one that this program
-         * does not know. */
-        if (r != UAPI16_READ_END) {
-                fprintf(stderr,
-                        "uapi16_reader_next_signature() returned %d, which "
-                        "this program does not know\n",
-                        r);
-                return -EOPNOTSUPP;
-        }
-        /* A manifest whose signatures are all bad is refused as one that
-         * is not signed is. */
-        if (!verified) {
-                fprintf(stderr, "no signature checked out\n");
-                return -EBADMSG;
-        }
-        /* Only now do the file objects count: the reader can refuse a
-         * manifest after its first signature object still. */
+        /* The trailer was read, and a signature checked out: only now do the
+         * file objects count. */
         for (size_t i = 0; i < names.n_names; i++) {
                 fputs_escaped(names.names[i], stdout);
                 putchar('\n');
