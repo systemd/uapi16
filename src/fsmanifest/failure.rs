@@ -93,6 +93,17 @@ impl Failure {
         }
     }
 
+    /// Whether a write to standard output failed with EPIPE, as its reader
+    /// went away, which main() dies of SIGPIPE for.
+    pub(crate) fn is_broken_pipe(&self) -> bool {
+        let error = match self {
+            Failure::Stdout(error) => Some(error),
+            Failure::Generate(error) => error.io_error(),
+            _ => None,
+        };
+        error.is_some_and(|error| error.kind() == io::ErrorKind::BrokenPipe)
+    }
+
     /// Says the failure on standard error, behind the name of the tool.
     /// Where that can't be written either, the exit status says it alone.
     pub(crate) fn report(&self) {

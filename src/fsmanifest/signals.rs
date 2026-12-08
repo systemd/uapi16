@@ -17,14 +17,21 @@
 //! signal interrupts fails with EINTR. fsmanifest has one thread, which
 //! waits in that poll(), so a signal of the process is handled on it.
 //!
-//! The calls of sigaction(), raise() and write(), errno in the handler, and
-//! a sigaction of zeroes, are the unsafe code of the module.
+//! SIGPIPE is the other signal of the module. Rust's runtime ignores it
+//! before main(), so a write to a pipe whose reader went away fails with
+//! EPIPE, and fsmanifest dies of SIGPIPE for that at its end, see
+//! [`die_of_sigpipe`].
+//!
+//! The calls of sigaction(), raise(), write() and pthread_sigmask() and
+//! those that fill a sigset_t, errno in the handler, and a sigaction and a
+//! sigset_t of zeroes, are the unsafe code of the module.
 
 #![allow(unsafe_code)]
 
 use std::io;
 use std::mem;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::process;
 use std::ptr;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
@@ -205,6 +212,31 @@ impl Drop for Catch {
     fn drop(&mut self) {
         self.give_back();
     }
+}
+
+/// Ends fsmanifest by SIGPIPE, as a write to a pipe whose reader went away
+/// ends a program that leaves SIGPIPE at its default, such as cat and the
+/// tools of systemd: without a word, and with 141 in a shell. Rust's runtime
+/// ignores SIGPIPE, so fsmanifest gets EPIPE instead, and comes here once
+/// it cleaned up. Should the signal not end it, it exits with 141 itself, as
+/// git's check_pipe() does.
+pub(crate) fn die_of_sigpipe() -> ! {
+    let action = default_action();
+    // SAFETY: action is SIG_DFL, without flags and with an empty mask,
+    // which sigaction() takes for any signal.
+    unsafe { libc::sigaction(libc::SIGPIPE, &raw const action, ptr::null_mut()) };
+    // SAFETY: A sigset_t is plain data, and all zeroes is a valid one.
+    let mut pipe: libc::sigset_t = unsafe { mem::zeroed() };
+    // SAFETY: pipe is a sigset_t that sigemptyset() and sigaddset() fill,
+    // and that pthread_sigmask() only reads.
+    unsafe {
+        libc::sigemptyset(&raw mut pipe);
+        libc::sigaddset(&raw mut pipe, libc::SIGPIPE);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const pipe, ptr::null_mut());
+    }
+    // SAFETY: raise() takes any signal.
+    unsafe { libc::raise(libc::SIGPIPE) };
+    process::exit(128 + libc::SIGPIPE)
 }
 
 #[cfg(test)]

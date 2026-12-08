@@ -7,7 +7,7 @@
 //!
 //! Unsafe code is denied, but in the module libcrypto, which calls
 //! libcrypto of OpenSSL, and in the module signals, which catches signals
-//! while a passphrase is asked for.
+//! while a passphrase is asked for, and raises SIGPIPE.
 //!
 //! [UAPI.16 file manifests]: https://uapi-group.org/specifications/specs/file_manifest/
 
@@ -44,6 +44,11 @@ fn main() -> ExitCode {
         .and_then(Command::run);
     match done {
         Ok(()) => Status::Success.into(),
+        // A write to a pipe whose reader went away, which ends a program
+        // that leaves SIGPIPE at its default without a word. Only here,
+        // once everything that cleans up ran: the terminal has its modes
+        // back, and a scratch file in TMPDIR is gone.
+        Err(failure) if failure.is_broken_pipe() => signals::die_of_sigpipe(),
         Err(failure) => {
             failure.report();
             Status::Trouble.into()

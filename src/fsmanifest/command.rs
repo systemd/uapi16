@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! The command line of the tool.
 
-use std::io::{self, Write};
+use std::io::Write;
 
 use lexopt::prelude::*;
 
@@ -97,16 +97,10 @@ Exit status: 0 on success, 2 on failure.
         }
     }
 
-    /// Prints `text` on standard output. Where its reader went away, the
-    /// write fails with EPIPE, and that is no failure: the reader took as
-    /// much of the text as it wanted. A manifest that is cut short that way
-    /// is one, see generate and sign.
+    /// Prints `text` on standard output.
     fn print(text: &str) -> Result<(), Failure> {
         let printed = StandardOutput::open().and_then(|mut out| out.write_all(text.as_bytes()));
-        match printed {
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-            printed => printed.map_err(Failure::Stdout),
-        }
+        printed.map_err(Failure::Stdout)
     }
 }
 
