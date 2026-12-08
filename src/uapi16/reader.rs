@@ -70,6 +70,13 @@ pub(crate) const READ_SIZE: usize = 64 * 1024;
 /// reads an input that does not block, such as a pipe of an event loop,
 /// as far as it has come.
 ///
+/// So the reader returns None after the trailer object, and also after an
+/// error. A loop that stops at the first error, such as `while let
+/// Some(Ok(object)) = reader.next()`, or that passes over errors, as
+/// `.flatten()` does, ends the same way for a manifest that is complete and
+/// for one that is cut short or broken. [`Reader::is_complete`] tells them
+/// apart.
+///
 /// A manifest comes from outside and may be anything. No record is larger
 /// than [`MAX_RECORD_SIZE`] with its record separator, and reading takes
 /// time in proportion to the size of the input.
@@ -105,6 +112,9 @@ pub struct Reader<R, T = io::Sink> {
     /// The read whose error ended the reading, if one did: every error but
     /// one of the kind WouldBlock of the input, which ends nothing.
     failed: Option<FailedRead>,
+    /// Whether the reader read the trailer object, see
+    /// [`Reader::is_complete`].
+    complete: bool,
     /// What the signed part of the manifest goes to, see
     /// [`Reader::open_with_tee`].
     tee: T,
@@ -351,6 +361,7 @@ impl<R: Read, T: Write> Reader<R, T> {
             decoder: Decoder::new(),
             root: None,
             failed: None,
+            complete: false,
             tee,
         }
     }
@@ -364,6 +375,7 @@ impl<R: Read, T: Write> Reader<R, T> {
             decoder: Decoder::new(),
             root: None,
             failed: None,
+            complete: false,
             tee,
         }
     }
@@ -415,6 +427,37 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// do not count.
     pub fn record_number(&self) -> u64 {
         self.decoder.record_number()
+    }
+
+    /// Whether the reader read the whole manifest: true once
+    /// [`Reader::next`] returned None after the trailer object, and false
+    /// before that and after an error, which ended the reading. A manifest
+    /// that is cut short, as by a download that stopped, has no trailer, so
+    /// a reader of it is never complete.
+    ///
+    /// [`Reader::next`] returns None in both cases, so a loop that stops at
+    /// the first error, or passes over errors, asks this once it is done:
+    ///
+    /// ```
+    /// use uapi16::{Object, Reader};
+    ///
+    /// // Cut short: the trailer object is missing.
+    /// let manifest = concat!(
+    ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
+    ///     "\x1e{\"name\":\"a\",\"size\":3}\n",
+    /// );
+    /// let mut reader = Reader::open(manifest.as_bytes());
+    /// let mut names = Vec::new();
+    /// while let Some(Ok(object)) = reader.next() {
+    ///     if let Object::File(object) = object {
+    ///         names.push(object.into_name());
+    ///     }
+    /// }
+    /// assert_eq!(names, ["a"]);
+    /// assert!(!reader.is_complete());
+    /// ```
+    pub fn is_complete(&self) -> bool {
+        self.complete
     }
 
     /// Whether an error ended the reading, after which [`Reader::next`]
@@ -503,6 +546,11 @@ impl<R: Read, T: Write> Reader<R, T> {
 impl<R: Read, T: Write> Iterator for Reader<R, T> {
     type Item = Result<Object, Error>;
 
+    /// Reads the next object of the manifest. Returns None after the trailer
+    /// object, and also once an error ended the reading, after which it
+    /// returns nothing more. A loop that stops at the first error can't
+    /// tell a manifest that is complete from one that is cut short or
+    /// broken by what this returns: [`Reader::is_complete`] says it.
     fn next(&mut self) -> Option<Result<Object, Error>> {
         if self.failed.is_some() {
             return None;
@@ -513,7 +561,10 @@ impl<R: Read, T: Write> Iterator for Reader<R, T> {
                 Some(Ok(Object::Root(root)))
             }
             Ok(Step::Object(object)) => Some(Ok(object)),
-            Ok(Step::End) => None,
+            Ok(Step::End) => {
+                self.complete = true;
+                None
+            }
             Ok(Step::Input) => unreachable!("pull() feeds the decoder what it asks for"),
             Err(e) => Some(Err(e)),
         }
@@ -588,6 +639,67 @@ mod tests {
         assert_eq!((e.record_number(), e.name()), (Some(2), Some("b")));
         assert!(reader.next().is_none());
         assert!(reader.next().is_none());
+    }
+
+    /// A reader is complete once it returned None after the trailer, and
+    /// only then. It returns None after an error as well, so a loop that
+    /// stops at the first error, or passes over errors, ends the same way
+    /// for a manifest that is complete, one that is cut short and one that
+    /// is broken: is_complete() tells them apart. A fed reader is complete
+    /// once its input ended right behind the trailer.
+    #[test]
+    fn complete_manifests() {
+        let complete = manifest(&[r#"{"name":"a"}"#, r#"{"name":"b"}"#, r#"{"name":"c"}"#]);
+        // Cut inside the record of c: the trailer is missing.
+        let at = complete.windows(3).position(|window| window == br#""c""#).unwrap();
+        let cut = &complete[..at];
+        let broken = manifest(&[r#"{"name":"a"}"#, r#"{"name":"b"}"#, r#"{"name":"c","size":"x"}"#]);
+        // The names of the file objects that come before the first error.
+        let names = |reader: &mut Reader<&[u8]>| -> Vec<String> {
+            let mut names = Vec::new();
+            while let Some(Ok(object)) = reader.next() {
+                if let Object::File(object) = object {
+                    names.push(object.name().to_string());
+                }
+                assert!(!reader.is_complete());
+            }
+            names
+        };
+        for (bytes, read, whole) in [
+            (&complete[..], vec!["a", "b", "c"], true),
+            (cut, vec!["a", "b"], false),
+            (&broken[..], vec!["a", "b"], false),
+        ] {
+            let mut reader = Reader::open(bytes);
+            assert!(!reader.is_complete());
+            assert_eq!(names(&mut reader), read);
+            assert_eq!(reader.is_complete(), whole);
+            assert!(reader.next().is_none());
+            assert_eq!(reader.is_complete(), whole);
+            // The same where the loop passes over errors.
+            let mut reader = Reader::open(bytes);
+            assert_eq!(reader.by_ref().flatten().count(), read.len() + 1);
+            assert_eq!(reader.is_complete(), whole);
+            // A fed reader of the same bytes.
+            let mut reader = Reader::new();
+            let mut rest = bytes;
+            loop {
+                match reader.next() {
+                    Some(Ok(_)) => {}
+                    Some(Err(e)) if e.io_error().map(io::Error::kind) == Some(io::ErrorKind::WouldBlock) => {
+                        assert!(!reader.is_complete());
+                        if rest.is_empty() {
+                            reader.feed_end();
+                        } else {
+                            let taken = reader.feed(rest).unwrap();
+                            rest = &rest[taken..];
+                        }
+                    }
+                    Some(Err(_)) | None => break,
+                }
+            }
+            assert_eq!(reader.is_complete(), whole);
+        }
     }
 
     /// Hands out the bytes of a manifest a few at a time, and says now
