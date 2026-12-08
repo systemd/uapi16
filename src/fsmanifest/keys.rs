@@ -6,7 +6,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-use rustix::termios::{self, LocalModes, OptionalActions, QueueSelector, Termios};
+use rustix::termios::{self, LocalModes, OptionalActions, QueueSelector, SpecialCodeIndex, Termios};
 
 use crate::failure::Failure;
 use crate::libcrypto::WipedBytes;
@@ -58,6 +58,12 @@ pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
         let shown = termios::tcgetattr(&tty).map_err(|error| failed(error.into()))?;
         let mut hidden = shown.clone();
         hidden.local_modes.remove(LocalModes::ECHO);
+        // Each byte as it comes where ICANON is off. With ICANON, VMIN and
+        // VTIME are VEOF and VEOL on SPARC.
+        if !hidden.local_modes.contains(LocalModes::ICANON) {
+            hidden.special_codes[SpecialCodeIndex::VMIN] = 1;
+            hidden.special_codes[SpecialCodeIndex::VTIME] = 0;
+        }
         // Before the echo goes off, so that no signal comes in between. In
         // the background, the tcsetattr() below fails with EINTR then, and
         // the SIGTTOU stops fsmanifest in catch.end().
