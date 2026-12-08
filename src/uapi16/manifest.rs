@@ -796,7 +796,6 @@ impl<W: Write> ManifestWriter<W> {
             new_file,
             encoder: encoder.expect("the signed part ends behind the root"),
             report,
-            signatures: Vec::new(),
             records: Vec::new(),
             added: HashSet::new(),
         };
@@ -902,23 +901,22 @@ pub struct SignedManifestWriter<W> {
     /// them on from the last file object.
     encoder: Encoder,
     report: ManifestReport,
-    /// The signature objects that were added, and their records, in the
-    /// order they were added in, which [`SignedManifestWriter::finish`]
-    /// writes.
-    signatures: Vec<SignatureObject>,
+    /// The records of the signature objects that were added, in the order
+    /// they were added in, which [`SignedManifestWriter::finish`] writes.
     records: Vec<u8>,
-    /// The same signature objects, to find one that is added again.
+    /// The signature objects that were added, to find one that is added
+    /// again.
     added: HashSet<SignatureObject>,
 }
 
 impl<W: fmt::Debug> fmt::Debug for SignedManifestWriter<W> {
-    /// The writer the manifest goes to, what the manifest lists and the
-    /// signature objects that were added.
+    /// The writer the manifest goes to, what the manifest lists and how
+    /// many signature objects were added.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SignedManifestWriter")
             .field("out", &self.out)
             .field("report", &self.report)
-            .field("signatures", &self.signatures)
+            .field("signatures", &self.added.len())
             .finish_non_exhaustive()
     }
 }
@@ -944,7 +942,6 @@ impl<W: Write> SignedManifestWriter<W> {
         self.encoder.encode_signature(signature)?;
         self.records.extend_from_slice(&self.encoder.record);
         self.encoder.clear_record();
-        self.signatures.push(signature.clone());
         self.added.insert(signature.clone());
         Ok(())
     }
