@@ -182,9 +182,9 @@ impl Verifiers {
         files.join(", ")
     }
 
-    /// Why the signatures they tried may not have verified even where they
-    /// are good, as a message says it, if there is such a reason.
-    pub(crate) fn why_unverified(&self) -> Option<&'static str> {
+    /// Why the signatures they tried did not verify, as a message says it,
+    /// where they know, see [`Pkcs7Verifier::why_unverified`].
+    pub(crate) fn why_unverified(&self) -> Option<String> {
         self.pkcs7.as_ref().and_then(Pkcs7Verifier::why_unverified)
     }
 
