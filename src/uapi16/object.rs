@@ -3443,6 +3443,15 @@ impl RootObject {
 /// A manifest can carry several. This crate reads them and does not
 /// verify them.
 ///
+/// No signature covers a signature object itself. Its mechanism, its key
+/// and its extension fields are outside of the signed part, and anyone can
+/// add, change or remove them without breaking a signature. The key is
+/// only for picking the certificate a signature is verified with, and the
+/// extension fields are for nothing a signature is to vouch for. Metadata
+/// that a signature is to vouch for, such as what a manifest is for, goes
+/// into the root object, which is signed, see
+/// [`RootObject::set_extensions`].
+///
 /// `==` and Hash compare the values of extension fields by the equivalence
 /// of the specification, see [`ExtensionValue`]. The fields this crate knows
 /// compare by what they hold instead: a key written in either case is one
@@ -3502,13 +3511,16 @@ impl SignatureObject {
 
     /// The extension fields: the fields a vendor adds, with their values,
     /// in the order of their names, see [`ExtensionName`]. A signature
-    /// object has the extension fields it has, maybe none.
+    /// object has the extension fields it has, maybe none. No signature
+    /// covers them: anyone can add, change or remove them without breaking
+    /// one, see [`SignatureObject`].
     pub fn extensions(&self) -> impl ExactSizeIterator<Item = (&ExtensionName, &ExtensionValue)> {
         self.extensions.iter()
     }
 
     /// The value of the extension field `name`, if the object has one. A
-    /// name that is no extension name has none.
+    /// name that is no extension name has none. No signature covers it, see
+    /// [`SignatureObject`].
     pub fn extension_value(&self, name: &str) -> Option<&ExtensionValue> {
         self.extensions.get(name)
     }

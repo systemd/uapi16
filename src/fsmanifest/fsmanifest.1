@@ -215,8 +215,13 @@ A new signature vouches for all of the signed part, also for what
 .B sign
 passes over and doesn't show, such as objects of other media types.
 The signature objects the manifest has are written again with their
-mechanism, key and data, and any other member of them is left out, as
-are objects of other media types behind the first signature object.
+mechanism, key, data and extension fields, and any other member of them
+is left out, as are objects of other media types behind the first
+signature object.
+No signature covers a signature object, so its key and its extension
+fields are what
+.I IN
+has, whoever changed them.
 .PP
 .B sign
 refuses a manifest that

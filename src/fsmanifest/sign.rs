@@ -92,8 +92,9 @@ A signature is over everything in front of the first signature object,
 which goes to OUT byte for byte. So the signatures the manifest has stay
 valid, and the new ones come behind them. A new signature vouches for
 all of the signed part, also for what sign passes over and doesn't show.
-Objects of other media types behind the first signature object are left
-out.
+The signature objects of IN are kept with their extension fields, which
+no signature covers. Objects of other media types behind the first
+signature object are left out.
 
 sign refuses a manifest that check refuses for what it holds, but not
 one that may not be used now. It doesn't verify the signatures the
