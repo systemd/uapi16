@@ -257,7 +257,9 @@ check_build() {
 # pack that has a hash only as a whole, and from the manifest itself, and
 # passes over the sources it can't take. It refuses a file without a
 # source it can take, a pack with another hash, and a file it would reach
-# through a symbolic link.
+# through a symbolic link. It refuses a later name of a file that says
+# something else about the file than the first name of its token, which
+# it would make a link to the first one.
 check_assemble() {
 	"$@" "$work/assemble" "$work/build-image" "$work/assemble-image" < "$work/build.manifest" ||
 		fail "assemble exited with $?"
@@ -300,6 +302,24 @@ check_assemble() {
 		[ "$rc" = 1 ] || fail "assemble exited with $rc for ${refused%%|*}"
 		has_lines "$work/assemble.err" "'a': ${refused#*|}"
 	done
+
+	# A regular file with the hash of hello that shares its token with a
+	# symbolic link, which it would become a link to.
+	hello=$(printf 'hello\n' | sha256sum | cut -d ' ' -f 1)
+	target=$(printf /etc/shadow | base64)
+	manifest "$work/token.manifest" \
+		"{\"name\":\"aaa\",\"type\":\"lnk\",\"inodeToken\":1,\"contents\":[{\"literal\":\"$target\"}]}" \
+		'{"name":"bin","type":"dir"}' \
+		"{\"name\":\"bin/tool\",\"inodeToken\":1,\"size\":6,\"sha256\":\"$hello\"}"
+	rc=0
+	"$@" "$work/assemble" "$work/packed" "$work/token-image" < "$work/token.manifest" \
+		2> "$work/assemble.err" || rc=$?
+	[ "$rc" = 1 ] || fail "assemble exited with $rc for names of one token that differ"
+	has_lines "$work/assemble.err" "'aaa' and 'bin/tool' share an inode token but not their type" \
+		"'bin/tool': Bad message"
+	if [ -e "$work/token-image/bin/tool" ] || [ -L "$work/token-image/bin/tool" ]; then
+		fail "assemble made token-image/bin/tool"
+	fi
 }
 
 # sorted writes the records of the directories and the regular files of a

@@ -1682,7 +1682,8 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_inode_token(
 }
 
 /// Stores the token of the file in `ret_inode_token`. -ENODATA where the
-/// object has none: a file of no other name.
+/// object has none: a file of no other name. A reader doesn't compare the
+/// objects that share a token, see uapi16_reader.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_file_object_inode_token(

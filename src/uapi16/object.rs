@@ -2670,7 +2670,8 @@ impl FileObject {
     }
 
     /// `inodeToken`: the objects that carry the same token are hard links
-    /// to one file. None is a file of its own.
+    /// to one file. None is a file of its own. A [`Reader`](crate::Reader)
+    /// doesn't compare the objects that share a token, see there.
     pub fn inode_token(&self) -> Option<NonZeroU64> {
         self.inode_token
     }

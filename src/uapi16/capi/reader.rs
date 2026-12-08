@@ -31,6 +31,14 @@ use super::*;
 /// with uapi16_reader_next(), which passes over them. The signature objects
 /// are checked and not verified.
 ///
+/// The reader doesn't compare the file objects that share an inode token,
+/// see uapi16_file_object_inode_token(): each says what it says. A caller
+/// that makes their names hard links of one file compares each later one
+/// with the first one of its token, and refuses one that says something
+/// else about the file, such as its type, mode, owner, size or hash.
+/// Otherwise a later name gets what the first one says, whatever it says
+/// itself.
+///
 /// The reader hands the signed part of the manifest to the callback of its
 /// caller as it reads it, see uapi16_reader_open().
 ///

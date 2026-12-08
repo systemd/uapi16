@@ -35,10 +35,35 @@
  * nothing, and it takes no data that no hash covers. */
 #define ACCEPT (UAPI16_ACCEPT_FILE | UAPI16_ACCEPT_LITERAL | UAPI16_ACCEPT_RANGE | UAPI16_ACCEPT_CUT)
 
-/* The first name of a file with several, by its token in the manifest. */
+/* What every name of a file has to say the same about it, as the file
+ * object of one of its names says it: its type, mode, owner, modification
+ * time, size, hash and the target of a symbolic link. `has` says which of
+ * the fields the object has, a bit each. */
+struct shared {
+        uint32_t type, mode, uid, gid;
+        uint64_t mtime, size;
+        uapi16_sha256_digest_t sha256;
+        void *target;
+        size_t target_size;
+        unsigned has;
+};
+
+enum {
+        HAS_MODE = 1u << 0,
+        HAS_UID = 1u << 1,
+        HAS_GID = 1u << 2,
+        HAS_MTIME = 1u << 3,
+        HAS_SIZE = 1u << 4,
+        HAS_SHA256 = 1u << 5,
+        HAS_TARGET = 1u << 6,
+};
+
+/* The first name of a file with several, by its token in the manifest,
+ * and what its file object says about the file. */
 struct link {
         uapi16_inode_token_t token;
         char *name;
+        struct shared shared;
 };
 
 /* A file below SOURCE-DIR that holds the data of several files, a pack,
@@ -78,7 +103,68 @@ static void free_link(void *node) {
         struct link *link = node;
 
         free(link->name);
+        free(link->shared.target);
         free(link);
+}
+
+/* Reads what the names of the file of `object` share into `s`. A getter of
+ * a field the object does not have fails with -ENODATA. */
+static int read_shared(const uapi16_file_object *object, struct shared *s) {
+        const void *target;
+        int r;
+
+        *s = (struct shared) { .has = 0 };
+        r = uapi16_file_object_type(object, &s->type);
+        if (r < 0)
+                return r;
+        if (uapi16_file_object_mode(object, &s->mode) >= 0)
+                s->has |= HAS_MODE;
+        if (uapi16_file_object_uid(object, &s->uid) >= 0)
+                s->has |= HAS_UID;
+        if (uapi16_file_object_gid(object, &s->gid) >= 0)
+                s->has |= HAS_GID;
+        if (uapi16_file_object_mtime_nsec(object, &s->mtime) >= 0)
+                s->has |= HAS_MTIME;
+        if (uapi16_file_object_size(object, &s->size) >= 0)
+                s->has |= HAS_SIZE;
+        if (uapi16_file_object_sha256(object, &s->sha256) >= 0)
+                s->has |= HAS_SHA256;
+        if (uapi16_file_object_symlink_target(object, &target, &s->target_size) >= 0) {
+                /* malloc(0) may return NULL, and an empty target is one. */
+                s->target = malloc(s->target_size + 1);
+                if (!s->target)
+                        return -ENOMEM;
+                memcpy(s->target, target, s->target_size);
+                s->has |= HAS_TARGET;
+        }
+        return 0;
+}
+
+/* The name of the first field that `x` and `y` say something else of, or
+ * NULL where they agree on all of them. */
+static const char *shared_differs(const struct shared *x, const struct shared *y) {
+        unsigned both = x->has & y->has;
+
+        if (x->type != y->type)
+                return "type";
+        if ((x->has ^ y->has) & HAS_MODE || (both & HAS_MODE && x->mode != y->mode))
+                return "mode";
+        if ((x->has ^ y->has) & HAS_UID || (both & HAS_UID && x->uid != y->uid))
+                return "uid";
+        if ((x->has ^ y->has) & HAS_GID || (both & HAS_GID && x->gid != y->gid))
+                return "gid";
+        if ((x->has ^ y->has) & HAS_MTIME || (both & HAS_MTIME && x->mtime != y->mtime))
+                return "mTimeNSec";
+        if ((x->has ^ y->has) & HAS_SIZE || (both & HAS_SIZE && x->size != y->size))
+                return "size";
+        if ((x->has ^ y->has) & HAS_SHA256 ||
+            (both & HAS_SHA256 && memcmp(&x->sha256, &y->sha256, sizeof(x->sha256)) != 0))
+                return "sha256";
+        if ((x->has ^ y->has) & HAS_TARGET ||
+            (both & HAS_TARGET &&
+             (x->target_size != y->target_size || memcmp(x->target, y->target, x->target_size) != 0)))
+                return "target";
+        return NULL;
 }
 
 static int compare_packs(const void *pack, const void *other) {
@@ -354,17 +440,40 @@ static int place(struct assembly *a, const uapi16_file_object *object) {
         if (uapi16_file_object_inode_token(object, &token) >= 0) {
                 struct link key = { .token = token }, *link;
                 void *found = tfind(&key, &a->links, compare_links);
+                struct shared shared;
+                const char *differs;
 
+                /* The reader does not compare the objects that share a
+                 * token. A later name becomes a link to the first one, and
+                 * its sources are not read, so it has to say the same
+                 * about the file as the first name, which was checked:
+                 * else a name declared as a regular file with a hash could
+                 * become a link to a symbolic link, or to other data. */
+                r = read_shared(object, &shared);
+                if (r < 0) {
+                        free(shared.target);
+                        return r;
+                }
                 if (found) {
                         /* A later name of a file that is there already. */
                         link = *(struct link **) found;
+                        differs = shared_differs(&link->shared, &shared);
+                        free(shared.target);
+                        if (differs) {
+                                fprintf(stderr, "'%s' and '%s' share an inode token but not their %s\n",
+                                        link->name, name, differs);
+                                return -EBADMSG;
+                        }
                         return linkat(a->image_fd, link->name,
                                       a->image_fd, name, 0) < 0 ? -errno : 0;
                 }
                 link = malloc(sizeof(*link));
-                if (!link)
+                if (!link) {
+                        free(shared.target);
                         return -ENOMEM;
+                }
                 link->token = token;
+                link->shared = shared;
                 link->name = strdup(name);
                 if (!link->name || !tsearch(link, &a->links, compare_links)) {
                         free_link(link);

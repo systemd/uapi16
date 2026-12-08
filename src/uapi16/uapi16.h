@@ -1568,6 +1568,14 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  * with uapi16_reader_next(), which passes over them. The signature objects
  * are checked and not verified.
  *
+ * The reader doesn't compare the file objects that share an inode token,
+ * see uapi16_file_object_inode_token(): each says what it says. A caller
+ * that makes their names hard links of one file compares each later one
+ * with the first one of its token, and refuses one that says something
+ * else about the file, such as its type, mode, owner, size or hash.
+ * Otherwise a later name gets what the first one says, whatever it says
+ * itself.
+ *
  * The reader hands the signed part of the manifest to the callback of its
  * caller as it reads it, see uapi16_reader_open().
  *
@@ -3053,7 +3061,8 @@ int uapi16_file_object_set_inode_token(uapi16_file_object *object,
 
 /**
  * Stores the token of the file in `ret_inode_token`. -ENODATA where the
- * object has none: a file of no other name.
+ * object has none: a file of no other name. A reader doesn't compare the
+ * objects that share a token, see uapi16_reader.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_inode_token(const uapi16_file_object *object,

@@ -53,6 +53,14 @@ pub(crate) const READ_SIZE: usize = 64 * 1024;
 /// requires an order. Where a directory comes again so, its later record
 /// gives the window of validity that the entries that follow it inherit.
 ///
+/// The reader doesn't compare the file objects that share an inode token,
+/// see [`FileObject::inode_token`](crate::FileObject::inode_token): each
+/// says what it says. A consumer that makes their names hard links of one
+/// file compares each later one with the first one of its token, and
+/// refuses one that says something else about the file, such as its type,
+/// mode, owner, size or hash. Otherwise a later name gets what the first
+/// one says, whatever it says itself.
+///
 /// Once the reader returned an error it returns nothing more, and
 /// [`Reader::feed`] fails with an error of the kind [`ErrorKind::Ended`]
 /// that says what that error said, about its record and its file. An error
