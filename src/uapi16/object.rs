@@ -3453,6 +3453,12 @@ impl RootObject {
 /// into the root object, which is signed, see
 /// [`RootObject::set_extensions`].
 ///
+/// A key that signs manifests should sign nothing else. Nothing in a
+/// signature of the mechanism `pkcs7` marks it as the signature of a
+/// manifest: a detached signature of CMS that the key makes for another
+/// purpose over the same bytes, as for a kernel module, would verify as
+/// one.
+///
 /// `==` and Hash compare the values of extension fields by the equivalence
 /// of the specification, see [`ExtensionValue`]. The fields this crate knows
 /// compare by what they hold instead: a key written in either case is one

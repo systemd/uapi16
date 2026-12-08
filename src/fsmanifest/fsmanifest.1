@@ -302,6 +302,10 @@ SHAKE256 mandatory to implement for SLH-DSA of SHAKE, which
 doesn't take.
 An encrypted key asks for its passphrase on the terminal, and fails
 without one.
+A key that signs manifests should sign nothing else.
+Nothing in a pkcs7 signature marks it as the signature of a manifest: a
+detached signature of CMS that the key makes for another purpose over
+the same bytes, as for a kernel module, would verify as one.
 .TP
 .BI \-\-certificate= PATH
 The certificate in the PEM file

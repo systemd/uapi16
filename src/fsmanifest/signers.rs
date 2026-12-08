@@ -19,7 +19,9 @@ Signing:
                    Sign with the private key in the PEM file PATH: a
                    pkcs7 signature, as systemd makes them, which needs
                    libcrypto.so.3 of OpenSSL 3. An encrypted key asks
-                   for its passphrase on the terminal.
+                   for its passphrase on the terminal. The key should
+                   sign nothing but manifests: nothing in a pkcs7
+                   signature marks it as one of a manifest.
   --certificate=PATH
                    The certificate in the PEM file PATH of the key of
                    the --private-key in the same place.

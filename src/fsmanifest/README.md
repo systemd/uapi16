@@ -76,7 +76,8 @@ sign` adds more. `fsmanifest check --verify` takes certificates in PEM
 for pkcs7 signatures, and trusts each on its own, as systemd and
 erofs-utils do: no chain of certificates, and no time of validity of a
 certificate. fsmanifest.1 has the rules a signature and a certificate
-are held to.
+are held to. A key that signs manifests should sign nothing else, since
+nothing in a pkcs7 signature marks it as the signature of a manifest.
 
 fsmanifest exits with 0 on success and with 2 on failure. Each command
 describes its options with `--help`.

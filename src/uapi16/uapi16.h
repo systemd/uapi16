@@ -1618,6 +1618,11 @@ typedef struct uapi16_sha256_context uapi16_sha256_context;
  * fields are for nothing a signature is to vouch for. Metadata that a
  * signature is to vouch for, such as what a manifest is for, goes into the
  * root object, which is signed, see uapi16_file_object_add_extension().
+ *
+ * A key that signs manifests should sign nothing else. Nothing in a
+ * signature of the mechanism "pkcs7" marks it as the signature of a
+ * manifest: a detached signature of CMS that the key makes for another
+ * purpose over the same bytes, as for a kernel module, would verify as one.
  */
 typedef struct uapi16_signature_object uapi16_signature_object;
 
