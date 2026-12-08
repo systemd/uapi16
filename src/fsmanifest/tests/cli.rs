@@ -1219,6 +1219,26 @@ fn generate_signs_with_pkcs7() {
             keyless, ed_crt
         )
     );
+    // A key field that names none of the keys is another key's, and the
+    // signature decides nothing for check, so none verifies. An empty one
+    // names no key, and check tries the signature with every key.
+    for (key, verifies) in [(b"theirs".to_vec(), false), (Vec::new(), true)] {
+        let (signed, mut objects) = signatures(&fs::read(&out).unwrap());
+        objects[0].set_key(Some(key));
+        let mut writer = Writer::open(signed);
+        writer.begin_signatures().unwrap();
+        writer.write_signature(&objects[0]).unwrap();
+        let keyed = tmp.path("keyed");
+        fs::write(&keyed, writer.finish().unwrap()).unwrap();
+        let run = Run::of(&["check", "--verify", &ec_crt, &keyed]);
+        match verifies {
+            true => run.silent(),
+            false => assert_eq!(
+                run.failure(),
+                format!("{}: no pkcs7 signature verifies against the keys of {}", keyed, ec_crt)
+            ),
+        }
+    }
 }
 
 /// The signature object of the pkcs7 signature in PEM in the file `name`
@@ -1416,6 +1436,16 @@ fn check_verifies_against_the_keys_it_is_given() {
             format!("{}: {}", path, said)
         );
     }
+    // A manifest with more signature objects than a reader takes is refused
+    // before any of them is judged.
+    fs::write(&path, sequence(&with_signatures(17))).unwrap();
+    assert_eq!(
+        Run::of(&["check", &verify, &path]).failure(),
+        format!(
+            "{}: manifest record 17: the reader takes no more signature objects than 16",
+            path
+        )
+    );
     // What is wrong with the manifest itself is found first.
     let said = Run::fed(&["check", &verify, "-"], &sequence(&[ROOT, r#"{"name":7}"#, TRAILER])).failure();
     assert_eq!(said, "standard input: manifest record 1: 'name' is not a string");

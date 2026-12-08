@@ -9,11 +9,12 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lexopt::prelude::*;
-use uapi16::{Object, Reader};
+use uapi16::{ErrorKind, Object, Reader, RootObject, SignatureObject};
 
 use crate::command::Command;
 use crate::failure::Failure;
-use crate::verify::{Tally, Verifiers};
+use crate::pkcs7;
+use crate::verify::{self, Verifiers};
 
 /// Where a manifest is read from.
 #[derive(Clone, Debug)]
@@ -58,6 +59,50 @@ pub(crate) struct Check {
     /// The files of the keys that a signature has to verify against, of
     /// `--verify`.
     verify: Vec<PathBuf>,
+}
+
+/// What check saw of the signature objects of a manifest, for what it
+/// says where none verified: how many came, and the first mechanism of one
+/// that it doesn't verify, where that can go into a message as it is.
+#[derive(Debug, Default)]
+struct Seen {
+    signatures: u64,
+    other: Option<String>,
+}
+
+impl Seen {
+    /// Notes the signature object `signature`, of the mechanism `wanted` or
+    /// of another one.
+    fn note(&mut self, signature: &SignatureObject, wanted: &str) {
+        self.signatures += 1;
+        let mechanism = signature.mechanism();
+        if self.other.is_none() && mechanism != wanted && verify::is_printable(mechanism) {
+            self.other = Some(mechanism.to_string());
+        }
+    }
+
+    /// What check says where the reader refused the manifest with an error
+    /// of the kind `kind` for its signatures, with the mechanism `wanted`,
+    /// the keys `against` and the reason `why` where it knows one: none of
+    /// the mechanism came, or none of them verified. None for an error of
+    /// another kind, which says itself what is wrong.
+    fn said(&self, kind: ErrorKind, wanted: &str, against: &str, why: Option<&str>) -> Option<String> {
+        match kind {
+            ErrorKind::Unsigned if self.signatures == 0 => Some("not signed".to_string()),
+            ErrorKind::Unsigned => {
+                let other = self.other.as_deref().unwrap_or("signatures of other mechanisms");
+                Some(format!("no {} signature, only {}", wanted, other))
+            }
+            ErrorKind::NotVerified => {
+                let why = why.map_or_else(String::new, |why| format!(" ({})", why));
+                Some(format!(
+                    "no {} signature verifies against the keys of {}{}",
+                    wanted, against, why
+                ))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Why a manifest is refused.
@@ -163,45 +208,57 @@ manifest can't be read.
     }
 
     /// Reads the manifest `input` holds to its end, once, which checks
-    /// every object of it. Then, where `verifiers` verify anything, one of
-    /// its signatures has to verify, and last it has to be one that may be
-    /// used now. Nothing a manifest says counts before one of its
-    /// signatures verified, its validity included.
+    /// every object of it. Where `verifiers` verify anything, the reader
+    /// has them judge its signatures, and ends the manifest only where one
+    /// of them verified. Last it has to be one that may be used now.
+    /// Nothing a manifest says counts before one of its signatures
+    /// verified, its validity included.
     fn read(input: impl Read, verifiers: Verifiers) -> Result<(), Problem> {
         let verify = verifiers.verify_any();
-        let mut reader = Reader::open_with_tee(input, verifiers);
-        let mut tally = Tally::default();
+        // Without keys to verify with there is no verifier, and the reader
+        // verifies nothing.
+        let mut reader = match verify {
+            true => Reader::open_with_verifier(input, verifiers),
+            false => Reader::open_with_tee(input, verifiers),
+        };
         let mut root = None;
+        let mut seen = Seen::default();
         while let Some(object) = reader.next() {
-            // A verifier that failed to take what the tee handed over says
-            // why, and the manifest is not to blame.
-            let object = object.map_err(|error| match reader.tee_mut().take_failure() {
-                Some(failure) => Problem::Failed(failure),
-                None => Problem::Manifest(error),
-            })?;
+            let object = object.map_err(|error| Check::problem(reader.tee_mut(), &seen, error))?;
             match object {
                 Object::Root(read) => root = Some(read),
-                // The tee had all that the signatures are over once the
-                // first of them came.
-                Object::Signature(signature) if verify => {
-                    tally.count(reader.tee_mut(), &signature).map_err(Problem::Failed)?;
-                }
+                Object::Signature(signature) => seen.note(&signature, pkcs7::MECHANISM),
                 _ => {}
             }
         }
-        if verify {
-            let verifiers = reader.tee_mut();
-            let verdict = tally.verdict(
-                verifiers.wanted(),
-                &verifiers.against(),
-                verifiers.why_unverified().as_deref(),
-            );
-            verdict.map_err(Problem::Unverified)?;
+        // A reader returns the root file object first, and None only after
+        // the trailer object.
+        let root = root.expect("a reader returns the root file object first");
+        let root = match verify {
+            true => {
+                let proof = reader.verified().map_err(Problem::Manifest)?;
+                *root
+                    .into_verified(&proof)
+                    .map_err(|e| Problem::Manifest(e.into_error()))?
+            }
+            false => RootObject::clone(root.unverified()),
+        };
+        root.check_validity(Check::now_usec()).map_err(Problem::Manifest)
+    }
+
+    /// Why the reader refused the manifest with `error`: what failed in
+    /// `verifiers`, where something did, which says it better, what check
+    /// says of its signatures, where the error was for them, see
+    /// [`Seen::said`], and what the library says otherwise.
+    fn problem(verifiers: &mut Verifiers, seen: &Seen, error: uapi16::Error) -> Problem {
+        if let Some(failure) = verifiers.take_failure() {
+            return Problem::Failed(failure);
         }
-        // A reader returns the root file object first, and ends without an
-        // error only after the trailer object.
-        let valid = root.map_or(Ok(()), |root| root.unverified().check_validity(Check::now_usec()));
-        valid.map_err(Problem::Manifest)
+        let why = verifiers.why_unverified();
+        match seen.said(error.kind(), verifiers.wanted(), &verifiers.against(), why.as_deref()) {
+            Some(said) => Problem::Unverified(said),
+            None => Problem::Manifest(error),
+        }
     }
 
     /// The time now in microseconds since the epoch, as the validity of a
@@ -240,6 +297,57 @@ mod tests {
     /// What the tool says of the arguments `args`, which it refuses.
     fn refusal(args: &[&str]) -> String {
         parse(args).unwrap_err().to_string()
+    }
+
+    /// What check says of the signature objects `signatures`, as their
+    /// mechanisms, where the reader refused the manifest with an error of
+    /// the kind `kind`.
+    fn said(kind: ErrorKind, signatures: &[&str], why: Option<&str>) -> Option<String> {
+        let mut seen = Seen::default();
+        for mechanism in signatures {
+            seen.note(&SignatureObject::new(*mechanism), "pkcs7");
+        }
+        seen.said(kind, "pkcs7", "a.pem", why)
+    }
+
+    /// Where none of the signatures verified, check says whether the
+    /// manifest has none, none of the mechanism it verifies, which names
+    /// the first of another one that can go into a message as it is, or
+    /// none that verified against the keys, with why where it knows. The
+    /// other errors say for themselves what is wrong.
+    #[test]
+    fn what_is_said_of_the_signatures() {
+        let unsigned = |signatures: &[&str]| said(ErrorKind::Unsigned, signatures, None);
+        assert_eq!(unsigned(&[]).unwrap(), "not signed");
+        assert_eq!(unsigned(&["openpgp"]).unwrap(), "no pkcs7 signature, only openpgp");
+        // The name is exact.
+        assert_eq!(unsigned(&["PKCS7"]).unwrap(), "no pkcs7 signature, only PKCS7");
+        // A name that can't go into a message as it is, and the first that
+        // can.
+        for name in ["\x1b]0;owned\x07\x1b[2J", "\u{e9}", &"a".repeat(32)] {
+            assert_eq!(
+                unsigned(&[name]).unwrap(),
+                "no pkcs7 signature, only signatures of other mechanisms",
+                "{:?}",
+                name
+            );
+            assert_eq!(
+                unsigned(&[name, "x509 v2"]).unwrap(),
+                "no pkcs7 signature, only x509 v2"
+            );
+        }
+        let against = "no pkcs7 signature verifies against the keys of a.pem";
+        assert_eq!(said(ErrorKind::NotVerified, &["pkcs7"], None).unwrap(), against);
+        assert_eq!(
+            said(ErrorKind::NotVerified, &["pkcs7", "openpgp"], Some("a reason")).unwrap(),
+            format!("{} (a reason)", against)
+        );
+        for kind in [
+            ErrorKind::TooManySignatures,
+            ErrorKind::Manifest(uapi16::ManifestProblem::NotJson),
+        ] {
+            assert_eq!(said(kind, &["pkcs7"], Some("a reason")), None);
+        }
     }
 
     #[test]
