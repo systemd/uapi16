@@ -365,9 +365,11 @@ impl From<uapi16_error> for Unread {
 ///
 /// Nothing the reader hands out is checked against a signature. What the
 /// objects say counts once a signature checked out over what `fn` got and
-/// uapi16_reader_next() returned UAPI16_READ_END: the reader can still
-/// refuse the manifest after UAPI16_READ_SIGNATURES_BEGIN, such as for a
-/// trailer that is none. A manifest that comes to UAPI16_READ_END without
+/// the reader returned UAPI16_READ_END: uapi16_reader_next(), or
+/// uapi16_reader_next_signature() for a caller that reads the signature
+/// objects. The reader can still refuse the manifest after
+/// UAPI16_READ_SIGNATURES_BEGIN, such as for a trailer that is none. A
+/// manifest that comes to UAPI16_READ_END without
 /// UAPI16_READ_SIGNATURES_BEGIN is not signed.
 #[no_mangle]
 #[must_use]
