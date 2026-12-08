@@ -15,6 +15,7 @@ use crate::generate::Output;
 use crate::new_file::NewFile;
 use crate::signers::{signing_help, Signers, Signing};
 use crate::stdout::StandardOutput;
+use crate::verify::{self, Verifiers};
 
 /// `sign`: adds signatures to a manifest.
 #[derive(Debug)]
@@ -28,10 +29,12 @@ pub(crate) struct Sign {
 }
 
 /// What the signed part of a manifest goes to as it is read: the signed
-/// manifest, until the signed part ends, and the signers.
+/// manifest, until the signed part ends, the signers, and the checks of
+/// their signatures.
 struct Tee<W> {
     out: Option<W>,
     signers: Signers,
+    checks: Verifiers,
     /// Why it failed, where it did.
     failed: Option<Failed>,
 }
@@ -58,6 +61,10 @@ impl<W: Write> Write for Tee<W> {
         }
         if let Err(error) = self.signers.write_all(bytes) {
             self.failed = self.signers.take_failure().map(Failed::Signer);
+            return Err(error);
+        }
+        if let Err(error) = self.checks.write_all(bytes) {
+            self.failed = self.checks.take_failure().map(Failed::Signer);
             return Err(error);
         }
         Ok(bytes.len())
@@ -185,7 +192,8 @@ Exit status: 0 on success, 2 on failure.
                     Some(io::ErrorKind::BrokenPipe) => Failure::Stdout(io::Error::from(error)),
                     _ => Failure::Message(error.to_string()),
                 };
-                let out = self.sign(input, BufWriter::new(out), Failure::Stdout, failed)?;
+                let start = || self.signing.start();
+                let out = self.sign(input, BufWriter::new(out), start, Failure::Stdout, failed)?;
                 return out
                     .into_inner()
                     .map(drop)
@@ -203,25 +211,30 @@ Exit status: 0 on success, 2 on failure.
         // Each record goes out in one write, so OUT gets a BufWriter, as
         // standard output does. It is flushed before the file gets its
         // name. What fails before drops the new file, which leaves nothing.
-        let out = self.sign(input, BufWriter::new(new_file.file()), io_failed, failed)?;
+        let start = || self.signing.start();
+        let out = self.sign(input, BufWriter::new(new_file.file()), start, io_failed, failed)?;
         out.into_inner().map_err(|error| io_failed(error.into_error()))?;
         new_file.finish().map_err(io_failed)
     }
 
     /// Writes the manifest `input` holds to `out`, signed, and returns
-    /// `out`. `io_failed` and `failed` make failures of the errors of
-    /// `out`, as the OS and as the library says them.
+    /// `out`. `start` starts the signers, and makes what checks the new
+    /// signatures, see [`Signing::start`]. `io_failed` and `failed` make
+    /// failures of the errors of `out`, as the OS and as the library says
+    /// them.
     fn sign<W: Write>(
         &self,
         input: impl Read,
         out: W,
+        start: impl FnOnce() -> Result<(Signers, Verifiers), Failure>,
         io_failed: impl Fn(io::Error) -> Failure,
         failed: impl Fn(uapi16::Error) -> Failure,
     ) -> Result<W, Failure> {
-        let signers = self.signing.start()?;
+        let (signers, checks) = start()?;
         let tee = Tee {
             out: Some(out),
             signers,
+            checks,
             failed: None,
         };
         let mut reader = Reader::open_with_tee(input, tee);
@@ -250,12 +263,18 @@ Exit status: 0 on success, 2 on failure.
         // The reader read the trailer: the manifest is whole, and only now
         // is it signed.
         let (_, mut tee) = reader.into_parts();
-        let mut writer = match writer {
+        let writer = match writer {
             Some(writer) => writer,
             None => behind(tee.take_out()).map_err(&failed)?,
         };
+        // The signatures the manifest has went out as they are. The new
+        // ones are checked against their certificates before they go out,
+        // with what the checks took of the signed part.
+        let mut writer = writer.with_verifier(tee.checks);
         for signature in tee.signers.finish()? {
-            writer.write_signature(&signature).map_err(&failed)?;
+            writer
+                .write_signature(&signature)
+                .map_err(|error| verify::refused(error, writer.verifier(), &failed))?;
         }
         writer.finish().map_err(failed)
     }
@@ -264,6 +283,7 @@ Exit status: 0 on success, 2 on failure.
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::signers::test_key;
 
     /// What `sign` makes of the arguments `args` behind its name.
     fn parse(args: &[&str]) -> Result<Command, lexopt::Error> {
@@ -273,6 +293,49 @@ mod tests {
     /// What the tool says of the arguments `args`, which it refuses.
     fn refusal(args: &[&str]) -> String {
         parse(args).unwrap_err().to_string()
+    }
+
+    /// sign checks each new signature against the certificates of its
+    /// checks before the signature goes out: with those of another
+    /// certificate than the signer's, it fails with NotVerified, and with
+    /// the signer's own, it signs.
+    #[test]
+    fn new_signatures_are_checked() {
+        let manifest = concat!(
+            "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
+            "\x1e{\"name\":\"a\"}\n",
+            "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
+        );
+        let (key, certificate) = (test_key("ec.key"), test_key("ec.crt"));
+        let args = [
+            "--private-key",
+            key.to_str().unwrap(),
+            "--certificate",
+            certificate.to_str().unwrap(),
+            "-",
+        ];
+        let Ok(Command::Sign(sign)) = parse(&args) else {
+            panic!("{:?}", parse(&args));
+        };
+        let kind = |error: uapi16::Error| Failure::Message(format!("{:?}", error.kind()));
+        for (checked_against, verifies) in [("ec-p384.crt", false), ("ec.crt", true)] {
+            let path = test_key(checked_against);
+            let start = || Ok((sign.signing.start()?.0, Verifiers::load(&[path])?));
+            match sign.sign(manifest.as_bytes(), Vec::new(), start, Failure::Stdout, kind) {
+                Err(Failure::Libcrypto(problem)) => {
+                    eprintln!("skipping new_signatures_are_checked: {}", problem);
+                    return;
+                }
+                Err(Failure::Message(said)) => assert!(!verifies && said == "NotVerified", "{}", said),
+                Ok(signed) => {
+                    assert!(verifies);
+                    let objects = Reader::open(&signed[..]).collect::<Result<Vec<_>, _>>().unwrap();
+                    let signatures = objects.iter().filter(|object| matches!(object, Object::Signature(_)));
+                    assert_eq!(signatures.count(), 1);
+                }
+                Err(other) => panic!("{}", other),
+            }
+        }
     }
 
     #[test]

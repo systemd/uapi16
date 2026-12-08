@@ -366,6 +366,8 @@ SHA-384 or SHA-512 for P-384, and SHA-512 for P-521.
 .PP
 Each key of these options can be given more than once, and makes a
 signature of its own, in the order given.
+Each signature is verified against its certificate before it goes into
+the manifest, and one that doesn't verify fails the command.
 A manifest has 16 signature objects at most, as
 .B check
 takes no more.

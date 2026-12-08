@@ -8,16 +8,35 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use uapi16::{SignatureObject, SignatureVerified, SignatureVerifier, Verdict};
+use uapi16::{ErrorKind, SignatureObject, SignatureVerified, SignatureVerifier, Verdict};
 
 use crate::failure::Failure;
 use crate::keys;
-use crate::pkcs7::{self, Pkcs7Verifier};
+use crate::pkcs7::{self, Pkcs7Verifier, Trusted};
 
 /// Whether the mechanism `mechanism` of a signature, which the manifest
 /// says, can go into a message as it is: short, and printable ASCII.
 pub(crate) fn is_printable(mechanism: &str) -> bool {
     mechanism.len() < 32 && mechanism.bytes().all(|byte| byte.is_ascii_graphic() || byte == b' ')
+}
+
+/// What a writer whose verifier is `checks` failed with, `error`, as
+/// `failed` makes a failure of it: for a new signature that the checks did
+/// not verify, with why, where they know, as check says it.
+pub(crate) fn refused(
+    error: uapi16::Error,
+    checks: &Verifiers,
+    failed: impl FnOnce(uapi16::Error) -> Failure,
+) -> Failure {
+    let why = match error.kind() {
+        ErrorKind::NotVerified => checks.why_unverified(),
+        _ => None,
+    };
+    let failure = failed(error);
+    match why {
+        Some(why) => Failure::Message(format!("{} ({})", failure, why)),
+        None => failure,
+    }
 }
 
 /// The verifiers of the keys that --verify names. What is written to them
@@ -50,6 +69,12 @@ impl Verifiers {
             let content = keys::read(path)?;
             certificates.extend(pkcs7::certificates(path, &content)?);
         }
+        Verifiers::of(certificates, files)
+    }
+
+    /// The verifiers of the certificates `certificates`, for pkcs7, which
+    /// the files `files` held.
+    pub(crate) fn of(certificates: Vec<Trusted>, files: &[PathBuf]) -> Result<Verifiers, Failure> {
         let pkcs7 = match certificates.is_empty() {
             true => None,
             false => Some(Pkcs7Verifier::new(certificates)?),

@@ -1648,6 +1648,43 @@ fn without_terminal(args: &[&str], input: &[u8]) -> Option<Run> {
     Some(run.wait_with_output().unwrap().into())
 }
 
+/// A certificate is read once, so one that comes through a pipe signs as
+/// one in a file does: the signer and the check of its signatures have
+/// what was read, for generate and for sign.
+#[test]
+fn signs_with_a_certificate_through_a_pipe() {
+    if !has_libcrypto("signs_with_a_certificate_through_a_pipe") {
+        return;
+    }
+    let tmp = TempDir::new("pipe");
+    let tree = tmp.tree();
+    let (ec_key, ec_crt) = (key("ec.key"), key("ec.crt"));
+    let certificate = fs::read(&ec_crt).unwrap();
+    let piped = |args: &[&str]| Run::fed(args, &certificate).silent();
+    let generated = tmp.path("generated");
+    piped(&[
+        "generate",
+        "--private-key",
+        &ec_key,
+        "--certificate=/dev/stdin",
+        &tree,
+        &generated,
+    ]);
+    Run::of(&["check", "--verify", &ec_crt, &generated]).silent();
+    let unsigned = tmp.path("unsigned");
+    Run::of(&["generate", &tree, &unsigned]).silent();
+    let signed = tmp.path("signed");
+    piped(&[
+        "sign",
+        "--private-key",
+        &ec_key,
+        "--certificate=/dev/stdin",
+        &unsigned,
+        &signed,
+    ]);
+    Run::of(&["check", "--verify", &ec_crt, &signed]).silent();
+}
+
 #[test]
 fn sign_adds_signatures() {
     if !has_libcrypto("sign_adds_signatures") {
