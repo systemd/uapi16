@@ -1488,3 +1488,58 @@ fn sign_adds_signatures() {
     assert!(said.starts_with(&format!("{}: ", truncated)), "{}", said);
     assert!(!tmp.entries().contains(&"out".to_string()));
 }
+
+/// Nothing has the name of OUT before sign wrote the whole manifest and
+/// signed it. Here sign waits for its input, a FIFO, which it reads once
+/// it made OUT and read its key, and looking for OUT meanwhile finds
+/// nothing. Where something takes the name in between, sign fails at the
+/// end, and leaves what has the name as it is. Nothing else is left in
+/// the directory either way.
+#[test]
+fn sign_names_out_once_it_is_signed() {
+    if !has_libcrypto("sign_names_out_once_it_is_signed") {
+        return;
+    }
+    let tmp = TempDir::new("sign-name");
+    let tree = tmp.tree();
+    let unsigned = tmp.path("unsigned");
+    Run::of(&["generate", &tree, &unsigned]).silent();
+    let fifo = tmp.path("fifo");
+    if !Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .is_ok_and(|status| status.success())
+    {
+        eprintln!("skipping sign_names_out_once_it_is_signed: mkfifo fails here");
+        return;
+    }
+    let (ec_key, ec_crt) = (key("ec.key"), key("ec.crt"));
+    let out = tmp.path("out");
+    for taken in [false, true] {
+        let mut sign = Run::tool(&["sign", "--private-key", &ec_key, "--certificate", &ec_crt, &fifo, &out]);
+        sign.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let sign = sign.spawn().unwrap();
+        // The open waits for sign to open the FIFO as well, and sign does
+        // the rest while it waits for the manifest.
+        let mut input = fs::OpenOptions::new().write(true).open(&fifo).unwrap();
+        for _ in 0..100 {
+            assert!(fs::symlink_metadata(&out).is_err(), "{} has a name already", out);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if taken {
+            fs::write(&out, b"theirs").unwrap();
+        }
+        input.write_all(&fs::read(&unsigned).unwrap()).unwrap();
+        drop(input);
+        let run = Run::from(sign.wait_with_output().unwrap());
+        if taken {
+            assert_eq!(run.failure(), format!("{}: exists already", out));
+            assert_eq!(fs::read(&out).unwrap(), b"theirs");
+        } else {
+            run.silent();
+            Run::of(&["check", "--verify", &ec_crt, &out]).silent();
+        }
+        assert_eq!(tmp.entries(), ["fifo", "out", "tree", "unsigned"]);
+        fs::remove_file(&out).unwrap();
+    }
+}

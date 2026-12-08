@@ -2,9 +2,8 @@
 //! `fsmanifest sign`: signatures for a manifest that exists.
 
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
-use std::path::Path;
 
 use lexopt::prelude::*;
 use uapi16::{Object, Reader, Writer};
@@ -13,6 +12,7 @@ use crate::check::Input;
 use crate::command::Command;
 use crate::failure::Failure;
 use crate::generate::Output;
+use crate::new_file::NewFile;
 use crate::signers::{signing_help, Signers, Signing};
 use crate::stdout::StandardOutput;
 
@@ -100,9 +100,11 @@ sign refuses a manifest that check refuses for what it holds, but not
 one that may not be used now. It doesn't verify the signatures the
 manifest has, which check --verify does.
 
-An OUT that exists already is an error. Where anything fails, OUT is
-removed. A run that is killed can leave part of OUT behind, which ends
-without a trailer, so no reader takes it.
+OUT appears once the manifest is complete and signed. An OUT that exists
+already is an error. Where anything fails before then, nothing is left
+under OUT's name. A run that is killed leaves nothing either, where the
+file system of OUT has O_TMPFILE, and a file named .#uapi16- and a
+random number next to OUT where it has none, as FAT has none.
 
 Options:
   -h, --help       Show this help.
@@ -158,11 +160,11 @@ Exit status: 0 on success, 2 on failure.
     }
 
     /// Writes the manifest `input` holds, signed, to where it goes. A new
-    /// file is made only if nothing has its name, and it is removed where
-    /// anything fails. It is synced, as generate syncs one. The signers
-    /// start once the manifest has a place, so that an OUT that exists
-    /// fails before a passphrase is asked for, and before anything is
-    /// read.
+    /// file has no name until the manifest in it is complete and signed,
+    /// and it gets it only if nothing has it then, see [`NewFile`]. It is
+    /// synced, as generate syncs one. The signers start once the new file
+    /// is made, so that an OUT that exists fails before a passphrase is
+    /// asked for, and before anything is read.
     fn write(&self, input: impl Read) -> Result<(), Failure> {
         let path = match &self.output {
             Output::Stdout => {
@@ -176,30 +178,19 @@ Exit status: 0 on success, 2 on failure.
             }
             Output::File(path) => path,
         };
-        let (dir, _) = Output::place(path)?;
-        let file = OpenOptions::new().write(true).create_new(true).open(path);
-        let file = file.map_err(|error| match error.kind() {
+        let (dir, name) = Output::place(path)?;
+        let io_failed = |error: io::Error| match error.kind() {
             io::ErrorKind::AlreadyExists => Failure::Exists(path.clone()),
             _ => Failure::open(path, error),
-        })?;
-        let io_failed = |error: io::Error| Failure::open(path, error);
+        };
+        let new_file = NewFile::create(dir, name).map_err(io_failed)?;
         let failed = |error: uapi16::Error| Failure::Message(format!("{}: {}", path.display(), error));
         // Each record goes out in one write, so OUT gets a BufWriter, as
-        // standard output does. It is flushed before the file is synced.
-        let written = self
-            .sign(input, BufWriter::new(file), io_failed, failed)
-            .and_then(|out| out.into_inner().map_err(|error| io_failed(error.into_error())))
-            .and_then(|file| Sign::sync(dir, file).map_err(io_failed));
-        if written.is_err() {
-            let _ = fs::remove_file(path);
-        }
-        written
-    }
-
-    /// Syncs the file `file`, and the directory `dir` it is in.
-    fn sync(dir: &Path, file: File) -> io::Result<()> {
-        file.sync_all()?;
-        File::open(dir)?.sync_all()
+        // standard output does. It is flushed before the file gets its
+        // name. What fails before drops the new file, which leaves nothing.
+        let out = self.sign(input, BufWriter::new(new_file.file()), io_failed, failed)?;
+        out.into_inner().map_err(|error| io_failed(error.into_error()))?;
+        new_file.finish().map_err(io_failed)
     }
 
     /// Writes the manifest `input` holds to `out`, signed, and returns

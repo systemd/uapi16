@@ -242,15 +242,20 @@ It doesn't verify the signatures the manifest has, which
 .B check \-\-verify
 does.
 .PP
+.I OUT
+appears once the manifest is complete and signed.
 An
 .I OUT
 that exists already is an error.
-Where anything fails,
+Where anything fails before then, nothing is left under the name of
+.IR OUT .
+A run that is killed leaves nothing either where the file system of
 .I OUT
-is removed.
-A run that is killed can leave part of
+has O_TMPFILE, and a file named
+.B .#uapi16\-
+and a random number next to
 .I OUT
-behind, which ends without a trailer, so no reader takes it.
+where it has none, as FAT has none.
 .PP
 Options:
 .TP
