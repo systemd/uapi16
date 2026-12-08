@@ -786,6 +786,11 @@ enum uapi16_error_kind_t
          */
         UAPI16_ERROR_UNSIGNED = 23,
         /**
+         * No signature object of a manifest got the verdict that the verifier
+         * of its reader needs. EKEYREJECTED.
+         */
+        UAPI16_ERROR_NOT_VERIFIED = 24,
+        /**
          * A manifest has more signature objects than a reader takes, or a
          * writer was given more than it writes, see
          * uapi16_reader_set_max_signatures(). E2BIG.

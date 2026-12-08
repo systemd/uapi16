@@ -34,12 +34,14 @@ used at a given time (check_validity).
 
 Signature objects are read and written, but not verified or made: the
 library hands the bytes they sign to the caller, as it reads or writes
-them, and the caller verifies or signs them. A reader takes 16 signature
-objects at most, and a writer writes no more. A writer refuses to finish
-without a signature what it handed to a signer. The data of the files is
-read by the caller: uapi16 opens no file a manifest points to, fetches
-no URL and decodes nothing. A reader checks the literals a manifest
-carries as far as that takes no decoding.
+them, and the caller verifies or signs them. A reader counts the
+verdicts of the caller's verifier, so that it ends a manifest only where
+a signature checked out, and takes 16 signature objects at most. A
+writer writes no more, and refuses to finish without a signature what it
+handed to a signer. The data of the files is read by the caller: uapi16
+opens no file a manifest points to, fetches no URL and decodes nothing.
+A reader checks the literals a manifest carries as far as that takes no
+decoding.
 
 uapi16 reads JSON with serde_json. If another crate in the same build
 turns on serde_json's arbitrary_precision feature, numbers are read

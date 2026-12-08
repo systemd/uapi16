@@ -6,7 +6,8 @@ use std::iter::FusedIterator;
 
 use crate::decoder::{Decoder, Object, Step};
 use crate::error::{Error, ErrorKind};
-use crate::object::RootObject;
+use crate::object::{RootObject, SignatureObject};
+use crate::verify::{Gate, SignatureVerifier, Verdict, VerifyFlags};
 
 /// How much is read from the input at a time.
 pub(crate) const READ_SIZE: usize = 64 * 1024;
@@ -83,6 +84,11 @@ pub(crate) const READ_SIZE: usize = 64 * 1024;
 /// [`DEFAULT_MAX_SIGNATURES`] signature objects at most, unless
 /// [`Reader::set_max_signatures`] says otherwise before the first read.
 ///
+/// The reader verifies no signature itself. A caller that needs one gives
+/// it a verifier, see [`Reader::open_with_verifier`]: then it ends the
+/// manifest only where the verdicts of the verifier allow it. Until then,
+/// nothing it handed out counts.
+///
 /// ```
 /// use uapi16::{Object, Reader};
 ///
@@ -118,13 +124,17 @@ pub struct Reader<R, T = io::Sink> {
     /// Whether the reader read the trailer object, see
     /// [`Reader::is_complete`].
     complete: bool,
-    /// Whether [`Reader::next`] was called, after which the reader takes
-    /// no configuration, see [`Reader::set_max_signatures`].
-    reading: bool,
-    /// How many signature objects the reader read so far.
-    signatures: u64,
-    /// How many it takes at most, see [`Reader::set_max_signatures`].
-    max_signatures: u64,
+    /// What the reader counts of the signature objects, and the verdicts
+    /// of its verifier, see [`Reader::open_with_verifier`].
+    gate: Gate,
+    /// How the tee judges a signature object, where it is the verifier of
+    /// the reader: its [`SignatureVerifier::verify`], which
+    /// [`Reader::open_with_verifier`] takes where it knows that it has one,
+    /// so that the iterator needs no more of the tee than [`Write`].
+    judge: Option<fn(&mut T, &SignatureObject) -> io::Result<Verdict>>,
+    /// The error of a verifier that the reader can't take, which its first
+    /// read returns.
+    refused: Option<Error>,
     /// What the signed part of the manifest goes to, see
     /// [`Reader::open_with_tee`].
     tee: T,
@@ -306,6 +316,115 @@ impl<T: Write> Reader<Fed, T> {
     }
 }
 
+impl<T: Write + SignatureVerifier> Reader<Fed, T> {
+    /// A reader that its caller feeds, as [`Reader::new`] makes one, with a
+    /// verifier as [`Reader::open_with_verifier`] has it.
+    pub fn new_with_verifier(verifier: T) -> Reader<Fed, T> {
+        let mut reader = Reader::new_with_tee(verifier);
+        reader.take_verifier();
+        reader
+    }
+}
+
+impl<R: Read, T: Write + SignatureVerifier> Reader<R, T> {
+    /// A reader of the manifest that `input` holds, as
+    /// [`Reader::open_with_tee`] makes one, whose tee `verifier` judges the
+    /// signature objects of its mechanisms, see [`SignatureVerifier`]. The
+    /// reader returns None after the trailer object only where a signature
+    /// object got [`Verdict::Verified`]: otherwise its last item is an error
+    /// of the kind [`ErrorKind::NotVerified`], or [`ErrorKind::Unsigned`]
+    /// where none of the verifier's mechanisms came, which ends the reading.
+    /// So a reader with a verifier is complete, see [`Reader::is_complete`],
+    /// only where its verdict held as well.
+    ///
+    /// The verifier gets each signature object of its mechanisms before the
+    /// reader returns it, once, and not once its verdict can't change the
+    /// outcome any more: after one got [`Verdict::Verified`], or after one
+    /// of its own mechanism did with [`VerifyFlags::EVERY_MECHANISM`], see
+    /// [`Reader::set_verify_flags`]. By then the verifier had all of the
+    /// signed part, as the tee of the reader. Signature objects of other
+    /// mechanisms never reach it, and never count.
+    ///
+    /// A verifier of no mechanism, or of one that no signature object can
+    /// have, verifies nothing: the first call of [`Reader::next`] fails with
+    /// an error of the kind [`ErrorKind::InvalidArgument`], which ends the
+    /// reading.
+    ///
+    /// Nothing the reader hands out is checked against a signature until it
+    /// returned None after the trailer object: a caller that acts on the
+    /// objects before that keeps what it did undone until then, and drops
+    /// it where the reading ends in an error. Here the verifier is the
+    /// stand-in of the examples, which vouches for nothing:
+    ///
+    /// ```
+    /// use std::io::{self, Write};
+    /// use uapi16::{Object, Reader, SignatureObject, SignatureVerified, SignatureVerifier, Verdict};
+    ///
+    /// /// The stand-in of the examples: it counts the signed part, and takes a
+    /// /// signature whose data is that count as text. That vouches for nothing.
+    /// #[derive(Default)]
+    /// struct StandIn(u64);
+    ///
+    /// impl Write for StandIn {
+    ///     fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
+    ///         self.0 += piece.len() as u64;
+    ///         Ok(piece.len())
+    ///     }
+    ///
+    ///     fn flush(&mut self) -> io::Result<()> {
+    ///         Ok(())
+    ///     }
+    /// }
+    ///
+    /// impl SignatureVerifier for StandIn {
+    ///     fn mechanisms(&self) -> Vec<String> {
+    ///         vec!["x-example".to_string()]
+    ///     }
+    ///
+    ///     fn verify(&mut self, signature: &SignatureObject) -> io::Result<Verdict> {
+    ///         Ok(match signature.data() == Some(format!("{} bytes", self.0).as_bytes()) {
+    ///             true => Verdict::Verified(SignatureVerified::assertion()),
+    ///             false => Verdict::Bad,
+    ///         })
+    ///     }
+    /// }
+    ///
+    /// // The data is "73 bytes" in Base64, the length of the signed part.
+    /// let manifest = concat!(
+    ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
+    ///     "\x1e{\"name\":\"a\",\"size\":3}\n",
+    ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.signature\",\"mechanism\":\"x-example\",\"data\":\"NzMgYnl0ZXM=\"}\n",
+    ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
+    /// );
+    /// let mut reader = Reader::open_with_verifier(manifest.as_bytes(), StandIn::default());
+    /// let mut staged = Vec::new();
+    /// for object in &mut reader {
+    ///     if let Object::File(file) = object? {
+    ///         staged.push(file.into_name());
+    ///     }
+    /// }
+    /// // None came after the trailer, and the stand-in took a signature.
+    /// assert!(reader.is_complete());
+    /// assert_eq!(staged, ["a"]);
+    /// # Ok::<(), uapi16::Error>(())
+    /// ```
+    pub fn open_with_verifier(input: R, verifier: T) -> Reader<R, T> {
+        let mut reader = Reader::open_with_tee(input, verifier);
+        reader.take_verifier();
+        reader
+    }
+
+    /// Takes the tee as the verifier of the reader: its mechanisms, which
+    /// the reader asks it for once, and how it judges. A verifier that the
+    /// reader can't take is refused at its first read.
+    fn take_verifier(&mut self) {
+        match self.gate.set_verifier(self.tee.mechanisms()) {
+            Ok(()) => self.judge = Some(T::verify),
+            Err(e) => self.refused = Some(e),
+        }
+    }
+}
+
 impl<R: Read, T: Write> Reader<R, T> {
     /// A reader of the manifest that `input` holds, as [`Reader::open`]
     /// makes one, that hands the signed part of the manifest to `tee` as it
@@ -323,12 +442,13 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// signed part. Once [`Reader::next`] returned the first signature
     /// object, or None in a manifest without one, the tee has had all of
     /// it. So a caller that verifies a signature has its verifier take what
-    /// its tee gets, and checks the signature objects with it. What the
-    /// objects say counts only once a signature checked out and the reader
-    /// returned None after the trailer, see [`Reader::is_complete`]: the
-    /// reader can still refuse the manifest after the first signature
-    /// object, such as for a trailer that is none. A manifest that ends
-    /// without a signature object is not signed.
+    /// its tee gets, and checks the signature objects with it, as
+    /// [`Reader::open_with_verifier`] does, which counts the verdicts as
+    /// well. What the objects say counts only once a signature checked out
+    /// and the reader returned None after the trailer, see
+    /// [`Reader::is_complete`]: the reader can still refuse the manifest
+    /// after the first signature object, such as for a trailer that is none.
+    /// A manifest that ends without a signature object is not signed.
     ///
     /// The crate verifies no signature: that, and which keys to trust, is
     /// up to the caller. A real signature is over the signed part itself,
@@ -396,9 +516,9 @@ impl<R: Read, T: Write> Reader<R, T> {
             root: None,
             failed: None,
             complete: false,
-            reading: false,
-            signatures: 0,
-            max_signatures: crate::DEFAULT_MAX_SIGNATURES,
+            gate: Gate::new(),
+            judge: None,
+            refused: None,
             tee,
         }
     }
@@ -458,6 +578,9 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// that is cut short, as by a download that stopped, has no trailer, so
     /// a reader of it is never complete.
     ///
+    /// A reader with a verifier returns None only once its verdict held, see
+    /// [`Reader::open_with_verifier`], so for it this says that as well.
+    ///
     /// [`Reader::next`] returns None in both cases, so a loop that stops at
     /// the first error, or passes over errors, asks this once it is done:
     ///
@@ -498,19 +621,17 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// [`DEFAULT_MAX_SIGNATURES`]: crate::DEFAULT_MAX_SIGNATURES
     /// [`Writer::set_max_signatures`]: crate::Writer::set_max_signatures
     pub fn set_max_signatures(&mut self, max: u64) -> Result<(), Error> {
-        self.check_configurable()?;
-        self.max_signatures = max;
-        Ok(())
+        self.gate.set_max(max)
     }
 
-    /// Fails once [`Reader::next`] was called: the reader is configured
-    /// before its first read.
-    fn check_configurable(&self) -> Result<(), Error> {
-        if self.reading {
-            let message = "the reader read, and is configured before its first read";
-            return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()));
-        }
-        Ok(())
+    /// Sets how the verdicts of the verifier of the reader count, see
+    /// [`Reader::open_with_verifier`]: without
+    /// [`VerifyFlags::EVERY_MECHANISM`], one signature object that the
+    /// verifier judged [`Verdict::Verified`] is enough. Fails with an error
+    /// of the kind [`ErrorKind::InvalidArgument`] once [`Reader::next`] was
+    /// called, as [`Reader::set_max_signatures`] does.
+    pub fn set_verify_flags(&mut self, flags: VerifyFlags) -> Result<(), Error> {
+        self.gate.set_flags(flags)
     }
 
     /// Ends the reading with `error`, and returns it: every later call
@@ -615,33 +736,55 @@ impl<R: Read, T: Write> Iterator for Reader<R, T> {
     /// tell a manifest that is complete from one that is cut short or
     /// broken by what this returns: [`Reader::is_complete`] says it.
     fn next(&mut self) -> Option<Result<Object, Error>> {
-        self.reading = true;
+        self.gate.close();
         if self.failed.is_some() {
             return None;
+        }
+        // A verifier the reader can't take ends the reading, as C refuses
+        // it when it is set.
+        if let Some(refused) = self.refused.take() {
+            return Some(Err(self.fail(refused)));
         }
         match self.pull() {
             Ok(Step::Root(root)) => {
                 self.root = Some(RootObject::clone(&root));
                 Some(Ok(Object::Root(root)))
             }
-            // One past those the reader takes ends the reading, whatever
-            // its mechanism.
-            Ok(Step::Object(Object::Signature(signature))) => {
-                self.signatures = self.signatures.saturating_add(1);
-                if self.signatures > self.max_signatures {
-                    let error = Error::too_many_read(self.max_signatures).in_record(self.decoder.record_number());
-                    return Some(Err(self.fail(error)));
-                }
-                Some(Ok(Object::Signature(signature)))
-            }
+            Ok(Step::Object(Object::Signature(signature))) => match self.judged(&signature) {
+                Ok(()) => Some(Ok(Object::Signature(signature))),
+                Err(e) => Some(Err(self.fail(e))),
+            },
             Ok(Step::Object(object)) => Some(Ok(object)),
-            Ok(Step::End) => {
-                self.complete = true;
-                None
-            }
+            // The verdicts are in: every signature object was handed out.
+            Ok(Step::End) => match self.gate.end(self.decoder.trailer_record_number()) {
+                Ok(()) => {
+                    self.complete = true;
+                    None
+                }
+                Err(e) => Some(Err(self.fail(e))),
+            },
             Ok(Step::Input) => unreachable!("pull() feeds the decoder what it asks for"),
             Err(e) => Some(Err(e)),
         }
+    }
+}
+
+impl<R: Read, T: Write> Reader<R, T> {
+    /// Counts the signature object `signature`, which the reader is to hand
+    /// out, before anything else sees it, and has the verifier judge it
+    /// where it is of one of its mechanisms and its verdict can still
+    /// change the end. Fails for one past the most the reader takes, and
+    /// where the verifier fails, which ends the reading.
+    fn judged(&mut self, signature: &SignatureObject) -> Result<(), Error> {
+        let record = self.decoder.record_number();
+        let Some(at) = self.gate.count(signature, record)? else {
+            return Ok(());
+        };
+        if let Some(judge) = self.judge.filter(|_| self.gate.wants(at)) {
+            let verdict = judge(&mut self.tee, signature).map_err(|e| Error::verifier(e).in_record(record))?;
+            self.gate.record(at, &verdict);
+        }
+        Ok(())
     }
 }
 

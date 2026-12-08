@@ -795,6 +795,7 @@ fn numbers() {
         (UAPI16_ERROR_EXPIRED, 21),
         (UAPI16_ERROR_CALLBACK, 22),
         (UAPI16_ERROR_UNSIGNED, 23),
+        (UAPI16_ERROR_NOT_VERIFIED, 24),
         (UAPI16_ERROR_TOO_MANY_SIGNATURES, 25),
     ];
     for (kind, number) in kinds {
@@ -932,6 +933,7 @@ fn kinds_and_errnos() {
         (ErrorKind::Expired, UAPI16_ERROR_EXPIRED, libc::EKEYEXPIRED),
         (ErrorKind::Callback, UAPI16_ERROR_CALLBACK, libc::EIO),
         (ErrorKind::Unsigned, UAPI16_ERROR_UNSIGNED, libc::ENOKEY),
+        (ErrorKind::NotVerified, UAPI16_ERROR_NOT_VERIFIED, libc::EKEYREJECTED),
         (
             ErrorKind::TooManySignatures,
             UAPI16_ERROR_TOO_MANY_SIGNATURES,
@@ -943,11 +945,16 @@ fn kinds_and_errnos() {
     }
     // Each number of uapi16_error_kind_t once.
     let numbers: BTreeSet<u64> = kinds.iter().map(|&(_, c, _)| c as u64).collect();
-    assert_eq!(numbers, (1..=14).chain(19..=23).chain([25]).collect());
-    // A manifest without a signature and one with too many signature
-    // objects break no rule of the specification, which lets a tool pick a
-    // signature and says nothing of how many there may be.
-    for kind in [ErrorKind::Unsigned, ErrorKind::TooManySignatures] {
+    assert_eq!(numbers, (1..=14).chain(19..=25).collect());
+    // A manifest without a signature, one whose signatures don't verify
+    // and one with too many signature objects break no rule of the
+    // specification, which lets a tool pick a signature and says nothing
+    // of how many there may be.
+    for kind in [
+        ErrorKind::Unsigned,
+        ErrorKind::NotVerified,
+        ErrorKind::TooManySignatures,
+    ] {
         assert_eq!(uapi16_error::from(of(kind)).problem, None, "{:?}", kind);
     }
     // Every rule of the specification is the one kind, with the name of

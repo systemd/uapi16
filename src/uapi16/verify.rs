@@ -1,0 +1,1014 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//! The verdicts of a verifier of the caller on the signature objects of a
+//! manifest, and the gate of a reader, which counts them. The library
+//! verifies nothing itself: it hands the signed part and the signature
+//! objects to the verifier, takes its word, and ends a manifest only where
+//! its verdicts allow it.
+
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::io;
+use std::ops::{BitAnd, BitOr, BitOrAssign};
+
+use crate::error::{Error, ErrorKind};
+use crate::object::SignatureObject;
+use crate::STRING_RULES;
+
+/// What a verifier says of a signature object. Only [`Verdict::Verified`]
+/// counts, and it carries a [`SignatureVerified`], which only
+/// [`SignatureVerified::assertion`] makes: every place that claims a
+/// verification says so in its code, and can be found by that word. A
+/// later version may have more verdicts, as C keeps the numbers of a later
+/// header, so a caller that matches on one says what it makes of the
+/// others.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+#[non_exhaustive]
+pub enum Verdict {
+    /// The verifier checked the signature against the signed part with a key
+    /// it trusts, it holds, and the verifier needs no other: where it needs
+    /// several signatures, this is the one that completes them, see
+    /// [`SignatureVerifier`].
+    Verified(SignatureVerified),
+    /// The signature decides nothing: it is not the verifier's to judge, as
+    /// it has no key that the signature names or doesn't take its algorithm,
+    /// or it holds but doesn't complete what the verifier needs yet. It counts
+    /// no more than [`Verdict::Bad`] does, and an error says which came.
+    Declined,
+    /// The verifier checked the signature against the signed part, and it
+    /// does not hold.
+    Bad,
+}
+
+/// That a verifier checked a signature object and that it holds, as
+/// [`Verdict::Verified`] carries it. Nothing but
+/// [`SignatureVerified::assertion`] makes one: no [`Default`], no
+/// [`Clone`], no field to set.
+///
+/// ```compile_fail
+/// let verified = uapi16::SignatureVerified(());
+/// ```
+///
+/// ```compile_fail
+/// let verified: uapi16::SignatureVerified = Default::default();
+/// ```
+///
+/// ```compile_fail
+/// let verified = uapi16::SignatureVerified::assertion();
+/// let again = verified.clone();
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub struct SignatureVerified(());
+
+impl SignatureVerified {
+    /// The assertion of a verifier that it checked a signature object
+    /// against the signed part with a key it trusts, that the signature
+    /// holds, and that it needs no other. The library takes the verifier's
+    /// word for it: it verifies nothing itself.
+    pub fn assertion() -> SignatureVerified {
+        SignatureVerified(())
+    }
+}
+
+/// Judges the signature objects of the mechanisms it names, against the
+/// signed part of a manifest. A [`Reader`](crate::Reader) writes the
+/// signed part to it as its tee, and gives it each signature object of its
+/// mechanisms once the signed part is complete, see
+/// [`Reader::open_with_verifier`](crate::Reader::open_with_verifier): one
+/// object is both the tee and the judge, so the digest the verifier checks
+/// against is the one it took, next to its keys, as sequoia's
+/// VerificationHelper has it.
+///
+/// [`Verdict::Verified`] says that the verifier needs no other signature:
+/// once a signature object of a mechanism got it, no later one of that
+/// mechanism reaches the verifier, and without
+/// [`VerifyFlags::EVERY_MECHANISM`] no later one at all. So a verifier that
+/// needs several signatures counts them itself, by the keys of its own they
+/// held with, and says [`Verdict::Verified`] for the signature that
+/// completes them and [`Verdict::Declined`] for a good signature before that
+/// one. With four keys that all have to sign:
+///
+/// ```
+/// # use std::io;
+/// # use uapi16::{SignatureObject, SignatureVerified, SignatureVerifier, Verdict};
+/// # struct Key;
+/// # impl Key {
+/// #     fn verifies(&self, _digest: &[u8], _signature: &SignatureObject) -> bool {
+/// #         false
+/// #     }
+/// # }
+/// struct AllFour {
+///     keys: [Key; 4],
+///     /// The digest of the signed part, which its Write impl takes.
+///     digest: Vec<u8>,
+///     signed: [bool; 4],
+/// }
+///
+/// impl SignatureVerifier for AllFour {
+///     fn mechanisms(&self) -> Vec<String> {
+///         vec!["pkcs7".to_string()]
+///     }
+///
+///     fn verify(&mut self, signature: &SignatureObject) -> io::Result<Verdict> {
+///         let Some(key) = self.keys.iter().position(|key| key.verifies(&self.digest, signature)) else {
+///             return Ok(Verdict::Bad);
+///         };
+///         self.signed[key] = true;
+///         // Good, but only the signature that completes the four decides.
+///         Ok(match self.signed == [true; 4] {
+///             true => Verdict::Verified(SignatureVerified::assertion()),
+///             false => Verdict::Declined,
+///         })
+///     }
+/// }
+/// ```
+pub trait SignatureVerifier {
+    /// The mechanisms whose signature objects this verifier judges, such as
+    /// `vec!["pkcs7".to_string()]`, compared by their bytes. A reader asks
+    /// once, when it gets the verifier, and never gives it a signature
+    /// object of another mechanism.
+    fn mechanisms(&self) -> Vec<String>;
+
+    /// Judges `signature`. An error fails the call of the reader that
+    /// asked, with an error of the kind [`ErrorKind::Callback`] whose
+    /// [`Error::io_error`](crate::Error::io_error) is this one, and ends the
+    /// reader, as an error of a tee does: one of the kind
+    /// [`WouldBlock`](io::ErrorKind::WouldBlock) as well, which it has as
+    /// the source of one of the kind Other then. The strings of `signature`
+    /// are as the manifest has them, and can have control characters, which
+    /// a verifier that prints them escapes.
+    fn verify(&mut self, signature: &SignatureObject) -> io::Result<Verdict>;
+}
+
+impl<V: SignatureVerifier + ?Sized> SignatureVerifier for &mut V {
+    fn mechanisms(&self) -> Vec<String> {
+        (**self).mechanisms()
+    }
+
+    fn verify(&mut self, signature: &SignatureObject) -> io::Result<Verdict> {
+        (**self).verify(signature)
+    }
+}
+
+impl<V: SignatureVerifier + ?Sized> SignatureVerifier for Box<V> {
+    fn mechanisms(&self) -> Vec<String> {
+        (**self).mechanisms()
+    }
+
+    fn verify(&mut self, signature: &SignatureObject) -> io::Result<Verdict> {
+        (**self).verify(signature)
+    }
+}
+
+/// How the verdicts of the verifier of a reader count, see
+/// [`Reader::set_verify_flags`](crate::Reader::set_verify_flags). Without a
+/// flag, one signature object that the verifier judged [`Verdict::Verified`]
+/// is enough. The flags combine with `|`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct VerifyFlags(u8);
+
+impl VerifyFlags {
+    /// No flags: one signature object judged [`Verdict::Verified`] is enough.
+    pub const NONE: VerifyFlags = VerifyFlags(0);
+    /// Each mechanism of the verifier needs a signature object of its own
+    /// that the verifier judged [`Verdict::Verified`], such as for a manifest
+    /// that has to be signed with pkcs7 and with openpgp. Which keys and how
+    /// many of them is up to the verifier, see [`SignatureVerifier`].
+    pub const EVERY_MECHANISM: VerifyFlags = VerifyFlags(1 << 0);
+
+    /// Whether every flag of `flags` is among these.
+    pub const fn contains(self, flags: VerifyFlags) -> bool {
+        self.0 & flags.0 == flags.0
+    }
+}
+
+impl BitOr for VerifyFlags {
+    type Output = VerifyFlags;
+
+    fn bitor(self, other: VerifyFlags) -> VerifyFlags {
+        VerifyFlags(self.0 | other.0)
+    }
+}
+
+impl BitOrAssign for VerifyFlags {
+    fn bitor_assign(&mut self, other: VerifyFlags) {
+        self.0 |= other.0;
+    }
+}
+
+impl BitAnd for VerifyFlags {
+    type Output = VerifyFlags;
+
+    fn bitand(self, other: VerifyFlags) -> VerifyFlags {
+        VerifyFlags(self.0 & other.0)
+    }
+}
+
+/// A mechanism of the verifier of a reader, and what came of it: how many
+/// signature objects, and how many of them got each verdict.
+#[derive(Debug)]
+struct Mechanism {
+    name: String,
+    came: u64,
+    verified: u64,
+    declined: u64,
+    bad: u64,
+}
+
+impl Mechanism {
+    /// How many signature objects of it got no verdict.
+    fn unjudged(&self) -> u64 {
+        self.came
+            .saturating_sub(self.verified)
+            .saturating_sub(self.declined)
+            .saturating_sub(self.bad)
+    }
+}
+
+/// What a reader checks of the signature objects of its manifest: that it
+/// has no more of them than the reader takes, and, where the reader has a
+/// verifier, that the verdicts of the verifier allow the end of the
+/// manifest. The reader of the crate counts each signature object as it
+/// hands it out, and the C API with it, so the verdicts of both count the
+/// same, and both end a manifest the same way.
+///
+/// It keeps the configuration of the reader, which closes at its first
+/// read, and what came of each mechanism of the verifier: no count grows
+/// with what the manifest names.
+#[derive(Debug)]
+pub(crate) struct Gate {
+    /// The mechanisms of the verifier, in the order of its list, each once.
+    /// None for a reader without a verifier.
+    mechanisms: Vec<Mechanism>,
+    flags: VerifyFlags,
+    /// How many signature objects of other mechanisms came.
+    others: u64,
+    /// How many signature objects came, of any mechanism, and how many the
+    /// reader takes.
+    signatures: u64,
+    max: u64,
+    /// Whether the reader read, after which it takes no configuration.
+    closed: bool,
+}
+
+impl Gate {
+    /// The gate of a reader without a verifier, which takes
+    /// [`DEFAULT_MAX_SIGNATURES`](crate::DEFAULT_MAX_SIGNATURES) signature
+    /// objects.
+    pub(crate) fn new() -> Gate {
+        Gate {
+            mechanisms: Vec::new(),
+            flags: VerifyFlags::NONE,
+            others: 0,
+            signatures: 0,
+            max: crate::DEFAULT_MAX_SIGNATURES,
+            closed: false,
+        }
+    }
+
+    /// Fails once the reader read: it is configured before its first read,
+    /// so that nothing it reads chooses or relaxes what it checks.
+    pub(crate) fn check_configurable(&self) -> Result<(), Error> {
+        if self.closed {
+            let message = "the reader read, and is configured before its first read";
+            return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Notes the first read of the reader.
+    pub(crate) fn close(&mut self) {
+        self.closed = true;
+    }
+
+    /// Sets how many signature objects the reader takes at most.
+    pub(crate) fn set_max(&mut self, max: u64) -> Result<(), Error> {
+        self.check_configurable()?;
+        self.max = max;
+        Ok(())
+    }
+
+    /// Sets how the verdicts count.
+    pub(crate) fn set_flags(&mut self, flags: VerifyFlags) -> Result<(), Error> {
+        self.check_configurable()?;
+        self.flags = flags;
+        Ok(())
+    }
+
+    /// Takes a verifier of the mechanisms `mechanisms`, see
+    /// [`Gate::checked_mechanisms`]. A reader takes one verifier, before its
+    /// first read.
+    pub(crate) fn set_verifier(&mut self, mechanisms: Vec<String>) -> Result<(), Error> {
+        self.check_configurable()?;
+        if self.is_gated() {
+            let message = "the reader has a verifier, and takes one";
+            return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()));
+        }
+        let mechanisms = Gate::checked_mechanisms(mechanisms)?;
+        self.mechanisms = mechanisms
+            .into_iter()
+            .map(|name| Mechanism {
+                name,
+                came: 0,
+                verified: 0,
+                declined: 0,
+                bad: 0,
+            })
+            .collect();
+        Ok(())
+    }
+
+    /// The mechanisms `mechanisms` of a verifier, each once, in the order
+    /// they first come in. A verifier of no mechanism would verify nothing,
+    /// and one of a mechanism with a NUL or a noncharacter, which no
+    /// signature object has, would wait for what can't come: both are
+    /// refused. The empty string is a mechanism a signature object can
+    /// have.
+    pub(crate) fn checked_mechanisms(mechanisms: Vec<String>) -> Result<Vec<String>, Error> {
+        if mechanisms.is_empty() {
+            let message = "the verifier has no mechanism, and would verify nothing";
+            return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()));
+        }
+        if mechanisms.iter().any(|mechanism| !STRING_RULES.admits(mechanism)) {
+            let message = "a mechanism of the verifier has a NUL or a noncharacter, which no signature object has";
+            return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()));
+        }
+        let mut seen = HashSet::new();
+        Ok(mechanisms
+            .into_iter()
+            .filter(|mechanism| seen.insert(mechanism.clone()))
+            .collect())
+    }
+
+    /// Whether the reader has a verifier, which its end depends on.
+    pub(crate) fn is_gated(&self) -> bool {
+        !self.mechanisms.is_empty()
+    }
+
+    /// Counts the signature object `signature` of the record `record`,
+    /// before anything else sees it: fails for one past the most the
+    /// reader takes, whatever its mechanism. Returns where its mechanism is
+    /// among those of the verifier, if it is one of them.
+    pub(crate) fn count(&mut self, signature: &SignatureObject, record: u64) -> Result<Option<usize>, Error> {
+        self.signatures = self.signatures.saturating_add(1);
+        if self.signatures > self.max {
+            return Err(Error::too_many_read(self.max).in_record(record));
+        }
+        let at = self
+            .mechanisms
+            .iter()
+            .position(|mechanism| mechanism.name == signature.mechanism());
+        match at {
+            Some(at) => self.mechanisms[at].came += 1,
+            None => self.others += 1,
+        }
+        Ok(at)
+    }
+
+    /// Whether the verdict on a signature object of the mechanism `at` of
+    /// the verifier can change the end: not once one of that mechanism got
+    /// [`Verdict::Verified`], and without [`VerifyFlags::EVERY_MECHANISM`]
+    /// not once any did.
+    pub(crate) fn wants(&self, at: usize) -> bool {
+        match self.flags.contains(VerifyFlags::EVERY_MECHANISM) {
+            true => self.mechanisms[at].verified == 0,
+            false => self.mechanisms.iter().all(|mechanism| mechanism.verified == 0),
+        }
+    }
+
+    /// Notes the verdict `verdict` on a signature object of the mechanism
+    /// `at` of the verifier, where it can still change the end.
+    pub(crate) fn record(&mut self, at: usize, verdict: &Verdict) {
+        if !self.wants(at) {
+            return;
+        }
+        let mechanism = &mut self.mechanisms[at];
+        match verdict {
+            Verdict::Verified(_) => mechanism.verified += 1,
+            Verdict::Declined => mechanism.declined += 1,
+            Verdict::Bad => mechanism.bad += 1,
+        }
+    }
+
+    /// The end of the manifest, at the trailer of the record `record`: fine
+    /// for a reader without a verifier, and for one whose verdicts allow
+    /// it. Otherwise an error of the kind [`ErrorKind::Unsigned`] where the
+    /// verifier lacks signature objects of its mechanisms, and of the kind
+    /// [`ErrorKind::NotVerified`] where it has some, but not one judged
+    /// [`Verdict::Verified`] that it needs: any one, or one of each
+    /// mechanism with [`VerifyFlags::EVERY_MECHANISM`]. The errors name the
+    /// mechanisms of the verifier, which came from the caller, and never
+    /// one of the manifest.
+    pub(crate) fn end(&self, record: Option<u64>) -> Result<(), Error> {
+        if !self.is_gated() {
+            return Ok(());
+        }
+        let every = self.flags.contains(VerifyFlags::EVERY_MECHANISM);
+        let missing: Vec<&Mechanism> = self.mechanisms.iter().filter(|mechanism| mechanism.came == 0).collect();
+        let unsigned = match every {
+            true => !missing.is_empty(),
+            false => missing.len() == self.mechanisms.len(),
+        };
+        if unsigned {
+            return Err(Error::new(ErrorKind::Unsigned, self.unsigned_message(&missing)).in_record(record));
+        }
+        let unverified: Vec<&Mechanism> = self
+            .mechanisms
+            .iter()
+            .filter(|mechanism| mechanism.verified == 0)
+            .collect();
+        let verified = match every {
+            true => unverified.is_empty(),
+            false => unverified.len() < self.mechanisms.len(),
+        };
+        if !verified {
+            let message = Gate::not_verified_message(&unverified);
+            return Err(Error::new(ErrorKind::NotVerified, message).in_record(record));
+        }
+        Ok(())
+    }
+
+    /// What an error says where no signature object of the mechanisms
+    /// `missing` came, with how many of other mechanisms did.
+    fn unsigned_message(&self, missing: &[&Mechanism]) -> String {
+        let mut message = format!("no signature object of {} came", Gate::named(missing));
+        match self.others {
+            0 => {}
+            1 => message.push_str(", and 1 of another mechanism did"),
+            others => {
+                let _ = write!(message, ", and {} of other mechanisms did", others);
+            }
+        }
+        message
+    }
+
+    /// What an error says where none of the signature objects of the
+    /// mechanisms `unverified` got the verdict they need: how many came of
+    /// each, and how many got which verdict.
+    fn not_verified_message(unverified: &[&Mechanism]) -> String {
+        let mut message = format!("no signature object of {} verified: ", Gate::named(unverified));
+        let came: Vec<&&Mechanism> = unverified.iter().filter(|mechanism| mechanism.came > 0).collect();
+        for (i, mechanism) in came.iter().enumerate() {
+            if i > 0 {
+                message.push_str("; ");
+            }
+            match unverified.len() {
+                1 => {
+                    let _ = write!(message, "{} came", mechanism.came);
+                }
+                _ => {
+                    let _ = write!(message, "{} of {} came", mechanism.came, mechanism.name.escape_debug());
+                }
+            }
+            if mechanism.bad > 0 {
+                let _ = write!(message, ", {} bad", mechanism.bad);
+            }
+            if mechanism.declined > 0 {
+                let _ = write!(
+                    message,
+                    ", {} declined (another key or algorithm, or good but not enough)",
+                    mechanism.declined
+                );
+            }
+            if mechanism.unjudged() > 0 {
+                let _ = write!(message, ", {} without a verdict", mechanism.unjudged());
+            }
+        }
+        message
+    }
+
+    /// The mechanisms `mechanisms`, which came from the caller, as a
+    /// message names them: escaped, as a string of a manifest would be, and
+    /// with "or" in front of the last.
+    fn named(mechanisms: &[&Mechanism]) -> String {
+        let names: Vec<String> = mechanisms
+            .iter()
+            .map(|mechanism| mechanism.name.escape_debug().to_string())
+            .collect();
+        match names.split_last() {
+            Some((last, [])) => last.clone(),
+            Some((last, rest)) => format!("{} or {}", rest.join(", "), last),
+            None => String::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{name, unordered_root, PIECES};
+    use crate::{FileObject, Object, Reader, Writer};
+    use std::io::{Read, Write};
+
+    /// A manifest with a file object and the signature objects
+    /// `signatures` behind it, each a mechanism and its data.
+    fn signed(signatures: &[(&str, &str)]) -> Vec<u8> {
+        let mut writer = Writer::begin(Vec::new(), &unordered_root()).unwrap();
+        writer.set_max_signatures(u64::MAX).unwrap();
+        writer.write_file(&FileObject::new(name("a"))).unwrap();
+        for &(mechanism, data) in signatures {
+            let mut signature = SignatureObject::new(mechanism);
+            signature.set_data(Some(data.as_bytes().to_vec()));
+            writer.write_signature(&signature).unwrap();
+        }
+        writer.finish().unwrap()
+    }
+
+    /// The signed part of `bytes`, as the tee of a reader gets it.
+    fn signed_part_of(bytes: &[u8]) -> Vec<u8> {
+        let mut reader = Reader::open_with_tee(bytes, Vec::new());
+        reader.by_ref().for_each(drop);
+        reader.into_parts().1
+    }
+
+    /// The record of the trailer of a manifest from [`signed`] with
+    /// `signatures` signature objects: the root is record 0, and the file
+    /// object record 1.
+    fn trailer_of(signatures: usize) -> u64 {
+        2 + signatures as u64
+    }
+
+    /// A verifier of `mechanisms` that judges a signature object by its
+    /// data alone: "good" is verified, "declined" declined, "fail" an error
+    /// of EPERM, "block" one that would block, and anything else bad. It
+    /// notes each signature object it judges, as its mechanism and its data,
+    /// and the signed part it takes.
+    #[derive(Debug, Default)]
+    struct Script {
+        mechanisms: Vec<String>,
+        judged: Vec<String>,
+        signed: Vec<u8>,
+    }
+
+    impl Script {
+        fn of(mechanisms: &[&str]) -> Script {
+            Script {
+                mechanisms: mechanisms.iter().map(|mechanism| mechanism.to_string()).collect(),
+                ..Script::default()
+            }
+        }
+    }
+
+    impl Write for Script {
+        fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
+            self.signed.extend_from_slice(piece);
+            Ok(piece.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl SignatureVerifier for Script {
+        fn mechanisms(&self) -> Vec<String> {
+            self.mechanisms.clone()
+        }
+
+        fn verify(&mut self, signature: &SignatureObject) -> io::Result<Verdict> {
+            let data = String::from_utf8_lossy(signature.data().unwrap_or_default()).into_owned();
+            self.judged.push(format!("{}:{}", signature.mechanism(), data));
+            match data.as_str() {
+                "good" => Ok(Verdict::Verified(SignatureVerified::assertion())),
+                "declined" => Ok(Verdict::Declined),
+                "fail" => Err(io::Error::from_raw_os_error(libc::EPERM)),
+                "block" => Err(io::ErrorKind::WouldBlock.into()),
+                _ => Ok(Verdict::Bad),
+            }
+        }
+    }
+
+    /// What a reader of `bytes` with the verifier `verifier` and the flags
+    /// `flags` comes to: the number of objects it handed out where it read
+    /// the manifest to its end, or the error that ended it, and the
+    /// verifier. Either way it hands out nothing more after that, and is
+    /// complete only where it read to the end.
+    fn verdict<T: Write + SignatureVerifier>(
+        bytes: &[u8],
+        verifier: T,
+        flags: VerifyFlags,
+    ) -> (Result<usize, Error>, T) {
+        let mut reader = Reader::open_with_verifier(bytes, verifier);
+        reader.set_verify_flags(flags).unwrap();
+        let mut objects = 0;
+        let read = loop {
+            match reader.next() {
+                Some(Ok(_)) => objects += 1,
+                Some(Err(e)) => break Err(e),
+                None => break Ok(objects),
+            }
+        };
+        assert!(reader.next().is_none());
+        assert_eq!(reader.is_complete(), read.is_ok());
+        (read, reader.into_parts().1)
+    }
+
+    /// What a reader with a [`Script`] of `mechanisms` comes to for the
+    /// signature objects `signatures`: the error, where the read failed,
+    /// and the signature objects the verifier judged.
+    fn scripted(
+        signatures: &[(&str, &str)],
+        mechanisms: &[&str],
+        flags: VerifyFlags,
+    ) -> (Result<usize, Error>, Vec<String>) {
+        let (read, script) = verdict(&signed(signatures), Script::of(mechanisms), flags);
+        (read, script.judged)
+    }
+
+    /// The kind of the error of `read`, its record and what it says.
+    fn failure(read: Result<usize, Error>) -> (ErrorKind, Option<u64>, String) {
+        let e = read.unwrap_err();
+        (e.kind(), e.record_number(), e.to_string())
+    }
+
+    /// One signature object that the verifier judged verified ends the
+    /// manifest, whatever came before it. The verifier judges each one of
+    /// its mechanisms once, in the order of the manifest, up to the one it
+    /// verified, and none of other mechanisms. Without one, the read of the
+    /// trailer fails: unsigned where none of its mechanisms came, and not
+    /// verified where they did, and the error counts their verdicts and the
+    /// signature objects of other mechanisms.
+    #[test]
+    fn any_signature_verifies() {
+        let pkcs7 = &["pkcs7"][..];
+        let signatures = [
+            ("pkcs7", "bad"),
+            ("x-other", "good"),
+            ("pkcs7", "declined"),
+            ("pkcs7", "good"),
+        ];
+        let (read, judged) = scripted(
+            &[&signatures[..], &[("pkcs7", "good"), ("pkcs7", "bad")][..]].concat(),
+            pkcs7,
+            VerifyFlags::NONE,
+        );
+        assert_eq!(read.unwrap(), 8);
+        assert_eq!(judged, ["pkcs7:bad", "pkcs7:declined", "pkcs7:good"]);
+
+        let (read, judged) = scripted(&[("pkcs7", "bad"), ("pkcs7", "bad")], pkcs7, VerifyFlags::NONE);
+        assert_eq!(judged.len(), 2);
+        assert_eq!(
+            failure(read),
+            (
+                ErrorKind::NotVerified,
+                Some(trailer_of(2)),
+                "manifest record 4: no signature object of pkcs7 verified: 2 came, 2 bad".to_string()
+            )
+        );
+        let (read, _) = scripted(
+            &[("pkcs7", "declined"), ("pkcs7", "bad"), ("pkcs7", "declined")],
+            pkcs7,
+            VerifyFlags::NONE,
+        );
+        assert_eq!(
+            failure(read).2,
+            concat!(
+                "manifest record 5: no signature object of pkcs7 verified: 3 came, 1 bad, 2 declined ",
+                "(another key or algorithm, or good but not enough)"
+            )
+        );
+        let (read, judged) = scripted(&[], pkcs7, VerifyFlags::NONE);
+        assert!(judged.is_empty());
+        assert_eq!(
+            failure(read),
+            (
+                ErrorKind::Unsigned,
+                Some(trailer_of(0)),
+                "manifest record 2: no signature object of pkcs7 came".to_string()
+            )
+        );
+        let others = [("openpgp", "good"), ("x-other", "bad")];
+        let (read, judged) = scripted(&others, pkcs7, VerifyFlags::NONE);
+        assert!(judged.is_empty());
+        assert_eq!(
+            failure(read).2,
+            "manifest record 4: no signature object of pkcs7 came, and 2 of other mechanisms did"
+        );
+        let (read, _) = scripted(&others[..1], pkcs7, VerifyFlags::NONE);
+        assert_eq!(
+            failure(read).2,
+            "manifest record 3: no signature object of pkcs7 came, and 1 of another mechanism did"
+        );
+
+        // A verifier of two mechanisms takes either, and counts each.
+        let both = &["pkcs7", "openpgp"][..];
+        assert_eq!(scripted(&[("openpgp", "good")], both, VerifyFlags::NONE).0.unwrap(), 3);
+        let (read, judged) = scripted(
+            &[("pkcs7", "bad"), ("x-other", "good"), ("openpgp", "declined")],
+            both,
+            VerifyFlags::NONE,
+        );
+        assert_eq!(judged, ["pkcs7:bad", "openpgp:declined"]);
+        assert_eq!(
+            failure(read).2,
+            concat!(
+                "manifest record 5: no signature object of pkcs7 or openpgp verified: 1 of pkcs7 came, 1 bad; ",
+                "1 of openpgp came, 1 declined (another key or algorithm, or good but not enough)"
+            )
+        );
+        let (read, _) = scripted(&[("x-other", "good")], both, VerifyFlags::NONE);
+        assert_eq!(
+            failure(read).2,
+            "manifest record 3: no signature object of pkcs7 or openpgp came, and 1 of another mechanism did"
+        );
+    }
+
+    /// With EVERY_MECHANISM each mechanism of the verifier needs a
+    /// signature object of its own that the verifier judged verified. One
+    /// that has it gets no later one judged, the others do. A mechanism
+    /// that no signature object came of makes the manifest unsigned, which
+    /// comes before one that got no verdict that counts.
+    #[test]
+    fn every_mechanism_verifies() {
+        let both = &["pkcs7", "openpgp"][..];
+        let every = VerifyFlags::EVERY_MECHANISM;
+        let signatures = [
+            ("pkcs7", "good"),
+            ("openpgp", "bad"),
+            ("pkcs7", "good"),
+            ("openpgp", "good"),
+            ("openpgp", "good"),
+        ];
+        let (read, judged) = scripted(&signatures, both, every);
+        assert_eq!(read.unwrap(), 7);
+        assert_eq!(judged, ["pkcs7:good", "openpgp:bad", "openpgp:good"]);
+        let (read, _) = scripted(&[("pkcs7", "good")], both, every);
+        assert_eq!(
+            failure(read),
+            (
+                ErrorKind::Unsigned,
+                Some(trailer_of(1)),
+                "manifest record 3: no signature object of openpgp came".to_string()
+            )
+        );
+        let (read, _) = scripted(&[("pkcs7", "good"), ("openpgp", "bad")], both, every);
+        assert_eq!(
+            failure(read),
+            (
+                ErrorKind::NotVerified,
+                Some(trailer_of(2)),
+                "manifest record 4: no signature object of openpgp verified: 1 came, 1 bad".to_string()
+            )
+        );
+        // Unsigned before not verified, and both named where both lack.
+        let (read, _) = scripted(&[("openpgp", "bad")], both, every);
+        assert_eq!(failure(read).2, "manifest record 3: no signature object of pkcs7 came");
+        let (read, _) = scripted(&[("x-other", "good")], both, every);
+        assert_eq!(
+            failure(read).2,
+            "manifest record 3: no signature object of pkcs7 or openpgp came, and 1 of another mechanism did"
+        );
+        let (read, _) = scripted(&[("pkcs7", "bad"), ("openpgp", "declined")], both, every);
+        assert_eq!(
+            failure(read).2,
+            concat!(
+                "manifest record 4: no signature object of pkcs7 or openpgp verified: 1 of pkcs7 came, 1 bad; ",
+                "1 of openpgp came, 1 declined (another key or algorithm, or good but not enough)"
+            )
+        );
+        // One mechanism alone is the same as without the flag.
+        assert_eq!(scripted(&[("pkcs7", "good")], &["pkcs7"], every).0.unwrap(), 3);
+        assert_eq!(VerifyFlags::NONE | VerifyFlags::EVERY_MECHANISM, every);
+        assert!(every.contains(VerifyFlags::NONE) && !VerifyFlags::NONE.contains(every));
+        let mut flags = VerifyFlags::NONE;
+        flags |= every;
+        assert_eq!((flags & every, VerifyFlags::default()), (every, VerifyFlags::NONE));
+    }
+
+    /// Four keys that all have to sign, which a verifier counts by the key
+    /// a good signature held with: "good:2" held with key 2.
+    #[derive(Debug, Default)]
+    struct AllFour {
+        signed: [bool; 4],
+        judged: usize,
+    }
+
+    impl Write for AllFour {
+        fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
+            Ok(piece.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl SignatureVerifier for AllFour {
+        fn mechanisms(&self) -> Vec<String> {
+            vec!["pkcs7".to_string()]
+        }
+
+        fn verify(&mut self, signature: &SignatureObject) -> io::Result<Verdict> {
+            self.judged += 1;
+            let data = std::str::from_utf8(signature.data().unwrap_or_default()).unwrap();
+            let Some(key) = data.strip_prefix("good:").and_then(|key| key.parse::<usize>().ok()) else {
+                return Ok(Verdict::Bad);
+            };
+            self.signed[key] = true;
+            Ok(match self.signed == [true; 4] {
+                true => Verdict::Verified(SignatureVerified::assertion()),
+                false => Verdict::Declined,
+            })
+        }
+    }
+
+    /// A threshold is the verifier's: it says verified for the signature
+    /// that completes what it needs, and declined for a good one before.
+    /// With all four keys that sign, in any order and with other
+    /// signatures between them, the manifest ends, and a key that signed
+    /// twice counts once. With three it is not verified, and the error
+    /// counts their good signatures among the declined ones. A verifier that
+    /// says verified for every good signature is asked once, for the first
+    /// of them.
+    #[test]
+    fn thresholds() {
+        let signatures = [
+            ("pkcs7", "good:2"),
+            ("pkcs7", "bad"),
+            ("openpgp", "good:1"),
+            ("pkcs7", "good:0"),
+            ("pkcs7", "good:2"),
+            ("pkcs7", "good:3"),
+            ("pkcs7", "good:1"),
+            ("pkcs7", "good:0"),
+        ];
+        let (read, four) = verdict(&signed(&signatures), AllFour::default(), VerifyFlags::NONE);
+        assert_eq!(read.unwrap(), 10);
+        assert_eq!(four.judged, 6);
+        let (read, four) = verdict(&signed(&signatures[..6]), AllFour::default(), VerifyFlags::NONE);
+        assert_eq!(four.judged, 5);
+        assert_eq!(
+            failure(read).2,
+            concat!(
+                "manifest record 8: no signature object of pkcs7 verified: 5 came, 1 bad, 4 declined ",
+                "(another key or algorithm, or good but not enough)"
+            )
+        );
+        let goods = [("pkcs7", "good"), ("pkcs7", "good"), ("pkcs7", "good")];
+        let (read, judged) = scripted(&goods, &["pkcs7"], VerifyFlags::NONE);
+        assert_eq!((read.unwrap(), judged.len()), (5, 1));
+    }
+
+    /// A verifier that fails ends the reading where it failed, also one
+    /// that would block, whose error is the source of one of the kind Other
+    /// then: what it missed is gone. A reader whose verifier the reader
+    /// can't take, of no mechanism or of one no signature object has, ends
+    /// at its first read. So do the end of a manifest whose verdicts don't
+    /// allow it and a signature object past the most, before the verifier
+    /// sees it. Each ends the reading, and no reader is complete after it.
+    #[test]
+    fn errors_end_the_reading() {
+        let pkcs7 = &["pkcs7"][..];
+        let (read, judged) = scripted(&[("pkcs7", "fail"), ("pkcs7", "good")], pkcs7, VerifyFlags::NONE);
+        assert_eq!(judged, ["pkcs7:fail"]);
+        let e = read.unwrap_err();
+        assert_eq!((e.kind(), e.record_number()), (ErrorKind::Callback, Some(2)));
+        assert_eq!(e.io_error().and_then(io::Error::raw_os_error), Some(libc::EPERM));
+        let (read, _) = scripted(&[("pkcs7", "block")], pkcs7, VerifyFlags::NONE);
+        let e = read.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Callback);
+        assert_eq!(e.io_error().map(io::Error::kind), Some(io::ErrorKind::Other));
+
+        for mechanisms in [&[][..], &["a\u{fffe}"], &["pkcs7", "a\0"]] {
+            let (read, judged) = scripted(&[("pkcs7", "good")], mechanisms, VerifyFlags::NONE);
+            let e = read.unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::InvalidArgument, "{:?}", mechanisms);
+            assert!(judged.is_empty());
+        }
+        // A mechanism that comes twice counts once, and the empty one is a
+        // mechanism a signature object can have.
+        let (read, _) = scripted(&[("pkcs7", "bad")], &["pkcs7", "pkcs7"], VerifyFlags::NONE);
+        assert_eq!(
+            failure(read).2,
+            "manifest record 3: no signature object of pkcs7 verified: 1 came, 1 bad"
+        );
+        assert_eq!(scripted(&[("", "good")], &[""], VerifyFlags::NONE).0.unwrap(), 3);
+
+        // The 17th signature object, before the verifier sees it.
+        let bad = vec![("pkcs7", "bad"); 17];
+        let (read, judged) = scripted(&bad, pkcs7, VerifyFlags::NONE);
+        assert_eq!(judged.len(), 16);
+        assert_eq!(failure(read).0, ErrorKind::TooManySignatures);
+
+        // The configuration closes at the first read.
+        let bytes = signed(&[("pkcs7", "good")]);
+        let mut reader = Reader::open_with_verifier(&bytes[..], Script::of(pkcs7));
+        assert!(matches!(reader.next(), Some(Ok(Object::Root(_)))));
+        let e = reader.set_verify_flags(VerifyFlags::EVERY_MECHANISM).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidArgument);
+    }
+
+    /// The messages of the errors name the mechanisms of the verifier,
+    /// which came from the caller, escaped, and never one of the manifest,
+    /// which can be anything but a NUL: one whose escape a reader decodes to
+    /// ESC as well.
+    #[test]
+    fn messages_quote_no_manifest() {
+        let terminal = "\u{1b}]0;owned\u{7}\u{1b}[2J";
+        let (read, _) = scripted(&[(terminal, "good"), ("pkcs7", "bad")], &["pkcs7"], VerifyFlags::NONE);
+        let said = failure(read).2;
+        assert_eq!(
+            said,
+            "manifest record 4: no signature object of pkcs7 verified: 1 came, 1 bad"
+        );
+        let (read, _) = scripted(&[(terminal, "good")], &["pkcs7"], VerifyFlags::NONE);
+        let said = failure(read).2;
+        assert!(!said.contains('\u{1b}') && !said.contains("owned"), "{}", said);
+        let (read, _) = scripted(&[(terminal, "bad")], &[terminal], VerifyFlags::NONE);
+        let said = failure(read).2;
+        assert_eq!(
+            said,
+            r"manifest record 3: no signature object of \u{1b}]0;owned\u{7}\u{1b}[2J verified: 1 came, 1 bad"
+        );
+    }
+
+    /// Hands out the bytes of a manifest `step` at a time, and says before
+    /// every piece that it has nothing yet, as a pipe that does not block
+    /// does while its writer is slow.
+    struct Hiccups<'a> {
+        bytes: &'a [u8],
+        step: usize,
+        said: bool,
+    }
+
+    impl Read for Hiccups<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.said = !self.said;
+            if self.said {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let n = self.step.min(buf.len()).min(self.bytes.len());
+            buf[..n].copy_from_slice(&self.bytes[..n]);
+            self.bytes = &self.bytes[n..];
+            Ok(n)
+        }
+    }
+
+    /// A reader of an input that would block now and then, and a reader that
+    /// is fed in pieces, have their verifier judge the same signature objects
+    /// in the same order, and end the manifest the same way, as a reader of
+    /// all of it: the gate runs when the trailer is read, which comes only
+    /// once the input ended.
+    #[test]
+    fn verdicts_in_pieces() {
+        let would_block = |e: &Error| e.io_error().map(io::Error::kind) == Some(io::ErrorKind::WouldBlock);
+        let pkcs7 = &["pkcs7"][..];
+        for signatures in [
+            &[
+                ("pkcs7", "bad"),
+                ("x-other", "good"),
+                ("pkcs7", "good"),
+                ("pkcs7", "bad"),
+            ][..],
+            &[("pkcs7", "declined"), ("pkcs7", "bad")],
+            &[("x-other", "good")],
+        ] {
+            let bytes = signed(signatures);
+            let (whole, judged) = scripted(signatures, pkcs7, VerifyFlags::NONE);
+            let whole = whole.map_err(|e| e.kind());
+            for step in [1, 7, 4096] {
+                let hiccups = Hiccups {
+                    bytes: &bytes,
+                    step,
+                    said: false,
+                };
+                let mut reader = Reader::open_with_verifier(hiccups, Script::of(pkcs7));
+                let mut objects = 0;
+                let read = loop {
+                    match reader.next() {
+                        Some(Ok(_)) => objects += 1,
+                        Some(Err(e)) if would_block(&e) => {}
+                        Some(Err(e)) => break Err(e.kind()),
+                        None => break Ok(objects),
+                    }
+                };
+                assert_eq!((read, &reader.tee_mut().judged), (whole, &judged), "{}", step);
+            }
+            for size in PIECES.into_iter().chain([bytes.len()]) {
+                let mut reader = Reader::new_with_verifier(Script::of(pkcs7));
+                let mut rest = &bytes[..];
+                let mut objects = 0;
+                let read = loop {
+                    match reader.next() {
+                        Some(Ok(_)) => objects += 1,
+                        Some(Err(e)) if would_block(&e) => {
+                            if rest.is_empty() {
+                                reader.feed_end();
+                            } else {
+                                let taken = reader.feed(&rest[..size.min(rest.len())]).unwrap();
+                                rest = &rest[taken..];
+                            }
+                        }
+                        Some(Err(e)) => break Err(e.kind()),
+                        None => break Ok(objects),
+                    }
+                };
+                let script = reader.into_parts().1;
+                assert_eq!((read, &script.judged), (whole, &judged), "{} at a time", size);
+                // The verifier had the signed part, as a tee has it.
+                assert_eq!(script.signed, signed_part_of(&bytes), "{}", size);
+            }
+        }
+    }
+}

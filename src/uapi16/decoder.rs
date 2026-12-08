@@ -324,6 +324,8 @@ pub(crate) struct Decoder {
     next_record_number: u64,
     /// The number of the record the object handed out last came from.
     last_record_number: u64,
+    /// The number of the record of the trailer object, once it was read.
+    trailer_record_number: Option<u64>,
     stage: Stage,
     /// Whether the signed part goes on: no signature object and no trailer
     /// object was read yet.
@@ -391,6 +393,7 @@ impl Decoder {
             splitter: RecordSplitter::default(),
             next_record_number: ROOT_RECORD,
             last_record_number: ROOT_RECORD,
+            trailer_record_number: None,
             stage: Stage::Root,
             in_signed_part: true,
             windows: ValidityStack::default(),
@@ -433,6 +436,13 @@ impl Decoder {
     /// do not count.
     pub(crate) fn record_number(&self) -> u64 {
         self.last_record_number
+    }
+
+    /// The number of the record of the trailer object, once
+    /// [`Decoder::process`] read it and returned [`Step::End`]: the record
+    /// an error about the end of the manifest is about.
+    pub(crate) fn trailer_record_number(&self) -> Option<u64> {
+        self.trailer_record_number
     }
 
     /// An error `error` of the input the manifest is read from, as an error
@@ -490,6 +500,7 @@ impl Decoder {
                 // record or whitespace.
                 DecodedObject::Trailer if self.splitter.ends_with_trailer() => {
                     self.in_signed_part = false;
+                    self.trailer_record_number = Some(record_number);
                     return Ok(Step::End);
                 }
                 DecodedObject::Trailer => return Err(Error::data_after_trailer(self.next_record_number)),

@@ -278,7 +278,9 @@ pub(super) enum uapi16_error_kind_t {
     /// without a signature object, see uapi16_manifest_writer_finish() and
     /// uapi16_writer_finish(). ENOKEY.
     UAPI16_ERROR_UNSIGNED = 23,
-    // 24 goes to the kind of a manifest whose signatures don't verify.
+    /// No signature object of a manifest got the verdict that the verifier
+    /// of its reader needs. EKEYREJECTED.
+    UAPI16_ERROR_NOT_VERIFIED = 24,
     /// A manifest has more signature objects than a reader takes, or a
     /// writer was given more than it writes, see
     /// uapi16_reader_set_max_signatures(). E2BIG.

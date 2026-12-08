@@ -145,10 +145,21 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 ## Signatures
 
 - The library makes and verifies no signature, and hashes nothing for
-  one. It hands the signed part to the caller.
+  one. It hands the signed part to the caller, takes the caller's
+  verdicts, counts them, and refuses what they don't allow.
+- A verdict that counts is said on purpose: Verdict::Verified with a
+  SignatureVerified from SignatureVerified::assertion() in Rust. An error
+  of a verifier is apart from its verdict.
+- One gate, in verify.rs, counts the verdicts.
+- Who verifies, and how verdicts count, is set by the caller before a
+  reader's first read. Nothing in a manifest selects or relaxes it.
+- A verifier is one unit, set once: in Rust an object that is Write and
+  SignatureVerifier. A reader's verifier always gets the signed part.
+- Nothing passes without a verdict: a verifier of no mechanism is
+  refused, and a reader without a verifier verifies nothing, and its end
+  says nothing about signatures.
 - Every error a reader makes itself ends it, as an error of its input
-  does, such as the one of a signature object past those it takes. None
-  is -EAGAIN.
+  does: the cap, the gate, a verifier. None is -EAGAIN.
 - A reader and a writer take the same number of signature objects.
 - A writer that handed its signed part to a signer finishes only with a
   signature object, or with finish_unsigned(). A signature object it

@@ -124,6 +124,12 @@
 //! finishes only with a signature object, or with `finish_unsigned()`,
 //! which says that it signs nothing after all.
 //!
+//! A [`SignatureVerifier`] of the caller takes the signed part as the tee
+//! of a reader of [`Reader::open_with_verifier`], and judges its signature
+//! objects. The reader counts the [`Verdict`]s, and ends the manifest only
+//! where they allow it: the caller verifies, the library refuses what
+//! nobody verified.
+//!
 //! The reader takes every field the specification has. It keeps the
 //! extension fields of the objects it hands out, the fields a vendor adds,
 //! see [`ExtensionName`]. Any other field it does not know is passed over,
@@ -197,6 +203,7 @@ mod source;
 mod strict;
 mod sys;
 mod tree;
+mod verify;
 mod walk;
 #[allow(unsafe_code)]
 mod wipe;
@@ -217,6 +224,7 @@ pub use object::{
 };
 pub use reader::{Fed, Reader};
 pub use source::{Accept, Refused, Source, SourceLocation, SourcePlan};
+pub use verify::{SignatureVerified, SignatureVerifier, Verdict, VerifyFlags};
 pub use walk::AddFlags;
 pub use writer::Writer;
 
