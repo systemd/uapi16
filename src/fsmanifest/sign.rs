@@ -98,7 +98,8 @@ signature object are left out.
 
 sign refuses a manifest that check refuses for what it holds, but not
 one that may not be used now. It doesn't verify the signatures the
-manifest has, which check --verify does.
+manifest has, which check --verify does. It fails for a manifest that
+has too many signature objects for the new ones.
 
 OUT appears once the manifest is complete and signed. An OUT that exists
 already is an error. Where anything fails before then, nothing is left

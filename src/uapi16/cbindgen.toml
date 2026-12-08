@@ -180,12 +180,13 @@ after_includes = '''
  *
  * - A call is checked in this order: what it is given first, which fails
  *   with -EINVAL or -EBADF, and after those with -EOPNOTSUPP, then the
- *   process it is made in, which fails with -ECHILD, and then its options
- *   or its writer. Options with a feature of partitions fail with
- *   -EINVAL in the calls that make a manifest writer, and a writer fails
- *   with -ESTALE once it takes nothing more. So a call that is not valid
- *   fails for that in a child and on such a writer as well, and a child
- *   gets -ECHILD for options with a feature of partitions.
+ *   process it is made in, which fails with -ECHILD, and then its
+ *   options, its reader or its writer. Options with a feature of
+ *   partitions fail with -EINVAL in the calls that make a manifest
+ *   writer, and a writer fails with -ESTALE once it takes nothing more.
+ *   So a call that is not valid fails for that in a child and on such a
+ *   writer as well, and a child gets -ECHILD for options with a feature
+ *   of partitions.
  *
  * - Bytes go in as a pointer and a size, and are copied during the call,
  *   but for those uapi16_reader_open_memory() borrows, see above. The
@@ -241,9 +242,14 @@ after_includes = '''
  *   UAPI16_MANIFEST_PROBLEM_FIELD_OUT_OF_RANGE. inodeToken 0 reads as no
  *   token, as the specification has it.
  *
- * - A setter fails with -EINVAL for an argument it can't take, with
- *   -EOPNOTSUPP for a value that only a later library knows, see above,
- *   and with -ECHILD in a child after fork(), and in no other way.
+ * - A setter of a field fails with -EINVAL for an argument it can't take,
+ *   with -EOPNOTSUPP for a value that only a later library knows, see
+ *   above, and with -ECHILD in a child after fork(), and in no other way.
+ *   The calls that configure a reader or a writer, such as
+ *   uapi16_reader_set_max_signatures(), store no error either and fail as
+ *   such a setter does, and also for the state of their object: a reader
+ *   with -EINVAL once it read, and a writer with -ESTALE once it takes
+ *   nothing more and with -EINVAL once it wrote a signature object.
  *
  * - A setter that is called again with the same arguments changes nothing
  *   more, and returns what it returned before. The exception is

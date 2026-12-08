@@ -965,6 +965,30 @@ fn check_refuses_a_hostile_manifest() {
     assert!(said.starts_with("standard input: manifest record 0: "), "{}", said);
 }
 
+/// The records of a manifest with `signatures` signature objects of pkcs7
+/// and of openpgp in turn, as many of each, behind the root.
+fn with_signatures(signatures: usize) -> Vec<&'static str> {
+    let openpgp = r#"{"mediaType":"application/vnd.uapi.16.signature","mechanism":"openpgp","data":"AAAA"}"#;
+    let mut records = vec![ROOT];
+    records.extend((0..signatures).map(|i| if i % 2 == 0 { SIGNATURE } else { openpgp }));
+    records.push(TRAILER);
+    records
+}
+
+/// check takes 16 signature objects, of any mechanism, and refuses a
+/// manifest with more, also without --verify, about the record of the one
+/// past them.
+#[test]
+fn check_refuses_too_many_signature_objects() {
+    let sixteen = sequence(&with_signatures(16));
+    Run::fed(&["check", "-"], &sixteen).silent();
+    let seventeen = sequence(&with_signatures(17));
+    assert_eq!(
+        Run::fed(&["check", "-"], &seventeen).failure(),
+        "standard input: manifest record 17: the reader takes no more signature objects than 16"
+    );
+}
+
 #[test]
 fn check_fails_cleanly_for_a_manifest_changed_anywhere() {
     let valid = sequence(&[
@@ -1657,6 +1681,30 @@ fn sign_adds_signatures() {
     let said = sign(&truncated, &out).failure();
     assert!(said.starts_with(&format!("{}: ", truncated)), "{}", said);
     assert!(!tmp.entries().contains(&"out".to_string()));
+}
+
+/// sign takes a manifest with 16 signature objects, as check does, and
+/// fails to add one more, as check would refuse it then. Nothing is left
+/// of OUT.
+#[test]
+fn sign_refuses_too_many_signature_objects() {
+    if !has_libcrypto("sign_refuses_too_many_signature_objects") {
+        return;
+    }
+    let tmp = TempDir::new("sign-too-many");
+    let (input, out) = (tmp.path("in"), tmp.path("out"));
+    let (ec_key, ec_crt) = (key("ec.key"), key("ec.crt"));
+    let sign = || Run::of(&["sign", "--private-key", &ec_key, "--certificate", &ec_crt, &input, &out]);
+    fs::write(&input, sequence(&with_signatures(15))).unwrap();
+    sign().silent();
+    assert_eq!(signatures(&fs::read(&out).unwrap()).1.len(), 16);
+    Run::of(&["check", "--verify", &ec_crt, &out]).silent();
+    fs::rename(&out, &input).unwrap();
+    assert_eq!(
+        sign().failure(),
+        format!("{}: the writer writes no more signature objects than 16", out)
+    );
+    assert_eq!(tmp.entries(), ["in"]);
 }
 
 /// A record of nothing but whitespace, or of nothing at all, at the end of

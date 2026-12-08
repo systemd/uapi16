@@ -149,12 +149,13 @@
  *
  * - A call is checked in this order: what it is given first, which fails
  *   with -EINVAL or -EBADF, and after those with -EOPNOTSUPP, then the
- *   process it is made in, which fails with -ECHILD, and then its options
- *   or its writer. Options with a feature of partitions fail with
- *   -EINVAL in the calls that make a manifest writer, and a writer fails
- *   with -ESTALE once it takes nothing more. So a call that is not valid
- *   fails for that in a child and on such a writer as well, and a child
- *   gets -ECHILD for options with a feature of partitions.
+ *   process it is made in, which fails with -ECHILD, and then its
+ *   options, its reader or its writer. Options with a feature of
+ *   partitions fail with -EINVAL in the calls that make a manifest
+ *   writer, and a writer fails with -ESTALE once it takes nothing more.
+ *   So a call that is not valid fails for that in a child and on such a
+ *   writer as well, and a child gets -ECHILD for options with a feature
+ *   of partitions.
  *
  * - Bytes go in as a pointer and a size, and are copied during the call,
  *   but for those uapi16_reader_open_memory() borrows, see above. The
@@ -210,9 +211,14 @@
  *   UAPI16_MANIFEST_PROBLEM_FIELD_OUT_OF_RANGE. inodeToken 0 reads as no
  *   token, as the specification has it.
  *
- * - A setter fails with -EINVAL for an argument it can't take, with
- *   -EOPNOTSUPP for a value that only a later library knows, see above,
- *   and with -ECHILD in a child after fork(), and in no other way.
+ * - A setter of a field fails with -EINVAL for an argument it can't take,
+ *   with -EOPNOTSUPP for a value that only a later library knows, see
+ *   above, and with -ECHILD in a child after fork(), and in no other way.
+ *   The calls that configure a reader or a writer, such as
+ *   uapi16_reader_set_max_signatures(), store no error either and fail as
+ *   such a setter does, and also for the state of their object: a reader
+ *   with -EINVAL once it read, and a writer with -ESTALE once it takes
+ *   nothing more and with -EINVAL once it wrote a signature object.
  *
  * - A setter that is called again with the same arguments changes nothing
  *   more, and returns what it returned before. The exception is
@@ -304,6 +310,14 @@
  * uapi16_file_object_add_contents_object().
  */
 #define UAPI16_CONTENTS_MAX 256
+
+/**
+ * The most signature objects a reader takes and a writer writes, unless
+ * uapi16_reader_set_max_signatures(), uapi16_writer_set_max_signatures() or
+ * uapi16_manifest_writer_set_max_signatures() says otherwise: 16, the most
+ * that systemd, erofs-utils and fsmanifest try.
+ */
+#define UAPI16_SIGNATURES_MAX_DEFAULT 16
 
 /**
  * The largest record a reader takes and a writer writes, from its record
@@ -765,6 +779,12 @@ enum uapi16_error_kind_t
          * is no errno.
          */
         UAPI16_ERROR_CALLBACK = 22,
+        /**
+         * A manifest has more signature objects than a reader takes, or a
+         * writer was given more than it writes, see
+         * uapi16_reader_set_max_signatures(). E2BIG.
+         */
+        UAPI16_ERROR_TOO_MANY_SIGNATURES = 25,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -1527,7 +1547,8 @@ typedef struct uapi16_manifest_report uapi16_manifest_report;
  * uapi16_manifest_writer_finish_signed_part() where the manifest is signed,
  * and uapi16_manifest_writer_add_signature() any number of times, then
  * uapi16_manifest_writer_finish(). A call out of that order fails with
- * -EINVAL, and changes nothing.
+ * -EINVAL, and changes nothing. uapi16_manifest_writer_set_max_signatures()
+ * comes before the finish.
  *
  * The manifest lists its file objects in the code point order, and
  * declares it, whatever order the adds came in. Two equal file objects
@@ -2308,11 +2329,27 @@ int uapi16_manifest_writer_finish_signed_part(uapi16_manifest_writer *writer,
  * data by their bytes. The writer keeps a copy: the caller can change the
  * signature object, or free it. Fails with -EINVAL before
  * uapi16_manifest_writer_finish_signed_part().
+ *
+ * The writer adds UAPI16_SIGNATURES_MAX_DEFAULT of them at most, see
+ * uapi16_manifest_writer_set_max_signatures(), and refuses one more with
+ * UAPI16_ERROR_TOO_MANY_SIGNATURES. A refused object is not added and
+ * doesn't count, and neither does one that is not added again.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_add_signature(uapi16_manifest_writer *writer,
                                          const uapi16_signature_object *signature,
                                          uapi16_error **reterr_error);
+
+/**
+ * Sets how many signature objects the writer adds at most to `max`, as
+ * uapi16_writer_set_max_signatures() says for a writer of records. Fails
+ * with -EINVAL for NULL, with -ECHILD in a child after fork(), with -ESTALE
+ * for a writer that takes nothing more, and with -EINVAL once a signature
+ * object was added.
+ */
+UAPI16_NODISCARD
+int uapi16_manifest_writer_set_max_signatures(uapi16_manifest_writer *writer,
+                                              uint64_t max);
 
 /**
  * Writes the manifest, and stores a report of what it lists in `ret_report`,
@@ -2483,7 +2520,9 @@ uapi16_manifest_report *uapi16_manifest_report_free(uapi16_manifest_report *repo
  * objects. The reader can still refuse the manifest after
  * UAPI16_READ_SIGNATURES_BEGIN, such as for a trailer that is none. A
  * manifest that comes to UAPI16_READ_END without
- * UAPI16_READ_SIGNATURES_BEGIN is not signed.
+ * UAPI16_READ_SIGNATURES_BEGIN is not signed. The reader takes
+ * UAPI16_SIGNATURES_MAX_DEFAULT signature objects at most, see
+ * uapi16_reader_set_max_signatures().
  */
 UAPI16_NODISCARD
 int uapi16_reader_open(int fd,
@@ -2570,6 +2609,22 @@ int uapi16_reader_feed(uapi16_reader *reader,
 UAPI16_NODISCARD int uapi16_reader_feed_end(uapi16_reader *reader);
 
 /**
+ * Sets how many signature objects the reader takes at most, of any
+ * mechanism, to `max`, UAPI16_SIGNATURES_MAX_DEFAULT unless set: the read of
+ * one more fails with UAPI16_ERROR_TOO_MANY_SIGNATURES, and ends the reader.
+ * UINT64_MAX takes any number, and 0 none. A writer writes as many, see
+ * uapi16_writer_set_max_signatures().
+ *
+ * A reader is configured before its first read, so that nothing it reads
+ * chooses or relaxes what it checks. Fails with -EINVAL for NULL, with
+ * -ECHILD in a child after fork(), and with -EINVAL once the reader read:
+ * once a uapi16_reader_next() got past the checks of what it is given and
+ * of its process, whatever it returned, -EAGAIN included.
+ * uapi16_reader_feed() reads nothing.
+ */
+UAPI16_NODISCARD int uapi16_reader_set_max_signatures(uapi16_reader *reader, uint64_t max);
+
+/**
  * Stores the root of the manifest in `ret_root`: an object with the empty
  * name. It belongs to the reader and lives until the reader is freed.
  * -ENODATA before uapi16_reader_next() returned UAPI16_READ_ROOT.
@@ -2580,7 +2635,9 @@ int uapi16_reader_root(const uapi16_reader *reader,
 
 /**
  * Reads on, and returns what it read as a uapi16_read_t, or a negative
- * errno:
+ * errno. The first call that gets past the checks of what it is given and
+ * of its process ends the time in which the reader can be configured, see
+ * uapi16_reader_set_max_signatures(), whatever it returns:
  *
  * - UAPI16_READ_ROOT: the root was read and checked. This comes first,
  *   once, and uapi16_reader_root() has the root from now on.
@@ -2595,6 +2652,10 @@ int uapi16_reader_root(const uapi16_reader *reader,
  *   that stores no error in `reterr_error`: a loop that waits for the
  *   descriptor or the bytes gets it once a record, and passes the same
  *   pointer to NULL again.
+ *
+ * The read of a signature object past uapi16_reader_set_max_signatures()
+ * fails with UAPI16_ERROR_TOO_MANY_SIGNATURES. It ends the reader, and is
+ * never -EAGAIN.
  *
  * `ret_object` points to NULL or to a file object of the caller. Where it
  * points to NULL, a file object that is read is stored there as a new object.
@@ -2634,6 +2695,7 @@ int uapi16_reader_next(uapi16_reader *reader,
  * - -EAGAIN, without an error in `reterr_error`, as of
  *   uapi16_reader_next().
  *
+ * It fails past the most signature objects as uapi16_reader_next() does.
  * The signature objects come after the file objects: a call before
  * uapi16_reader_next() returned UAPI16_READ_SIGNATURES_BEGIN or
  * UAPI16_READ_END fails with -EINVAL. `ret_signature` points to NULL or to a
@@ -2730,11 +2792,27 @@ int uapi16_writer_write_file(uapi16_writer *writer,
  * would be one the signature does not cover. The signature objects of a
  * manifest sign the manifest up to the first of them, which is all that the
  * writer wrote to its descriptor before the first call of this.
+ *
+ * The writer writes UAPI16_SIGNATURES_MAX_DEFAULT of them at most, see
+ * uapi16_writer_set_max_signatures(), and refuses one more with
+ * UAPI16_ERROR_TOO_MANY_SIGNATURES. A refused object is not written and
+ * doesn't count, and the writer goes on as if it had not been given it: a
+ * file object can still follow, and the next record has the number this
+ * one would have had.
  */
 UAPI16_NODISCARD
 int uapi16_writer_write_signature(uapi16_writer *writer,
                                   const uapi16_signature_object *signature,
                                   uapi16_error **reterr_error);
+
+/**
+ * Sets how many signature objects the writer writes at most to `max`,
+ * UAPI16_SIGNATURES_MAX_DEFAULT unless set, as a reader takes that many, see
+ * uapi16_reader_set_max_signatures(). Fails with -EINVAL for NULL, with
+ * -ECHILD in a child after fork(), with -ESTALE for a writer that takes
+ * nothing more, and with -EINVAL once a signature object was written.
+ */
+UAPI16_NODISCARD int uapi16_writer_set_max_signatures(uapi16_writer *writer, uint64_t max);
 
 /**
  * Ends the manifest with its trailer. The writer is finished after this,

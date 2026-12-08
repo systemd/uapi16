@@ -79,7 +79,9 @@ pub(crate) const READ_SIZE: usize = 64 * 1024;
 ///
 /// A manifest comes from outside and may be anything. No record is larger
 /// than [`MAX_RECORD_SIZE`] with its record separator, and reading takes
-/// time in proportion to the size of the input.
+/// time in proportion to the size of the input. The reader takes
+/// [`DEFAULT_MAX_SIGNATURES`] signature objects at most, unless
+/// [`Reader::set_max_signatures`] says otherwise before the first read.
 ///
 /// ```
 /// use uapi16::{Object, Reader};
@@ -102,6 +104,7 @@ pub(crate) const READ_SIZE: usize = 64 * 1024;
 /// # Ok::<(), uapi16::Error>(())
 /// ```
 ///
+/// [`DEFAULT_MAX_SIGNATURES`]: crate::DEFAULT_MAX_SIGNATURES
 /// [`MAX_RECORD_SIZE`]: crate::MAX_RECORD_SIZE
 #[derive(Debug)]
 pub struct Reader<R, T = io::Sink> {
@@ -115,6 +118,13 @@ pub struct Reader<R, T = io::Sink> {
     /// Whether the reader read the trailer object, see
     /// [`Reader::is_complete`].
     complete: bool,
+    /// Whether [`Reader::next`] was called, after which the reader takes
+    /// no configuration, see [`Reader::set_max_signatures`].
+    reading: bool,
+    /// How many signature objects the reader read so far.
+    signatures: u64,
+    /// How many it takes at most, see [`Reader::set_max_signatures`].
+    max_signatures: u64,
     /// What the signed part of the manifest goes to, see
     /// [`Reader::open_with_tee`].
     tee: T,
@@ -367,26 +377,28 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// [`Error::io_error`]: crate::Error::io_error
     /// [`MAX_RECORD_SIZE`]: crate::MAX_RECORD_SIZE
     pub fn open_with_tee(input: R, tee: T) -> Reader<R, T> {
-        Reader {
-            input: BufReader::with_capacity(READ_SIZE, input),
-            decoder: Decoder::new(),
-            root: None,
-            failed: None,
-            complete: false,
-            tee,
-        }
+        Reader::with_capacity(READ_SIZE, input, tee)
     }
 
     /// A reader of `input` without a buffer, for an input that is fed:
     /// [`Fed`], and the input of the C API, which is fed for its fed
     /// reader, as [`Reader::new`] has it.
     pub(crate) fn unbuffered(input: R, tee: T) -> Reader<R, T> {
+        Reader::with_capacity(0, input, tee)
+    }
+
+    /// A reader of `input` through a buffer of `capacity` bytes, which
+    /// hands the signed part to `tee`.
+    fn with_capacity(capacity: usize, input: R, tee: T) -> Reader<R, T> {
         Reader {
-            input: BufReader::with_capacity(0, input),
+            input: BufReader::with_capacity(capacity, input),
             decoder: Decoder::new(),
             root: None,
             failed: None,
             complete: false,
+            reading: false,
+            signatures: 0,
+            max_signatures: crate::DEFAULT_MAX_SIGNATURES,
             tee,
         }
     }
@@ -471,6 +483,49 @@ impl<R: Read, T: Write> Reader<R, T> {
         self.complete
     }
 
+    /// Sets how many signature objects the reader takes at most,
+    /// [`DEFAULT_MAX_SIGNATURES`] unless set: the reading of one more ends
+    /// with an error of the kind [`ErrorKind::TooManySignatures`], whatever
+    /// the mechanism of the signature objects. `u64::MAX` takes any number,
+    /// and 0 none. A writer writes as many, see
+    /// [`Writer::set_max_signatures`].
+    ///
+    /// Fails with an error of the kind [`ErrorKind::InvalidArgument`] once
+    /// [`Reader::next`] was called, also where that read nothing: a reader
+    /// is configured before its first read, so that nothing it reads
+    /// chooses or relaxes what it checks.
+    ///
+    /// [`DEFAULT_MAX_SIGNATURES`]: crate::DEFAULT_MAX_SIGNATURES
+    /// [`Writer::set_max_signatures`]: crate::Writer::set_max_signatures
+    pub fn set_max_signatures(&mut self, max: u64) -> Result<(), Error> {
+        self.check_configurable()?;
+        self.max_signatures = max;
+        Ok(())
+    }
+
+    /// Fails once [`Reader::next`] was called: the reader is configured
+    /// before its first read.
+    fn check_configurable(&self) -> Result<(), Error> {
+        if self.reading {
+            let message = "the reader read, and is configured before its first read";
+            return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Ends the reading with `error`, and returns it: every later call
+    /// fails with an error that says what it said, see
+    /// [`Reader::check_ended`]. This is the one way the reading ends, for
+    /// an error of the input, of the decoder or of the tee, and for one
+    /// that the reader makes itself, such as a signature object past
+    /// those it takes. None of them is one of the kind
+    /// [`WouldBlock`](io::ErrorKind::WouldBlock), after which the reader
+    /// reads on, and an error that ends nothing would be taken for one.
+    fn fail(&mut self, error: Error) -> Error {
+        self.failed = Some(FailedRead::new(&error));
+        error
+    }
+
     /// Whether an error ended the reading, after which [`Reader::next`]
     /// returns nothing more.
     #[cfg(feature = "capi")]
@@ -513,10 +568,7 @@ impl<R: Read, T: Write> Reader<R, T> {
             match self.decoder.process(&mut self.tee) {
                 Ok(Step::Input) => self.fill()?,
                 Ok(step) => return Ok(step),
-                Err(e) => {
-                    self.failed = Some(FailedRead::new(&e));
-                    return Err(e);
-                }
+                Err(e) => return Err(self.fail(e)),
             }
         }
     }
@@ -538,10 +590,10 @@ impl<R: Read, T: Write> Reader<R, T> {
             Err(e) => {
                 let would_block = e.kind() == io::ErrorKind::WouldBlock;
                 let e = self.decoder.input_error(e);
-                if !would_block {
-                    self.failed = Some(FailedRead::new(&e));
-                }
-                return Err(e);
+                return Err(match would_block {
+                    true => e,
+                    false => self.fail(e),
+                });
             }
         };
         if input.is_empty() {
@@ -563,6 +615,7 @@ impl<R: Read, T: Write> Iterator for Reader<R, T> {
     /// tell a manifest that is complete from one that is cut short or
     /// broken by what this returns: [`Reader::is_complete`] says it.
     fn next(&mut self) -> Option<Result<Object, Error>> {
+        self.reading = true;
         if self.failed.is_some() {
             return None;
         }
@@ -570,6 +623,16 @@ impl<R: Read, T: Write> Iterator for Reader<R, T> {
             Ok(Step::Root(root)) => {
                 self.root = Some(RootObject::clone(&root));
                 Some(Ok(Object::Root(root)))
+            }
+            // One past those the reader takes ends the reading, whatever
+            // its mechanism.
+            Ok(Step::Object(Object::Signature(signature))) => {
+                self.signatures = self.signatures.saturating_add(1);
+                if self.signatures > self.max_signatures {
+                    let error = Error::too_many_read(self.max_signatures).in_record(self.decoder.record_number());
+                    return Some(Err(self.fail(error)));
+                }
+                Some(Ok(Object::Signature(signature)))
             }
             Ok(Step::Object(object)) => Some(Ok(object)),
             Ok(Step::End) => {
@@ -1106,6 +1169,125 @@ mod tests {
             );
         }
         assert!(reader.next().is_none());
+    }
+
+    /// A manifest with `signatures` signature objects of the mechanisms
+    /// `mechanisms`, in turn, behind a file object.
+    fn signed_many(signatures: usize, mechanisms: &[&str]) -> Vec<u8> {
+        let records: Vec<String> = (0..signatures)
+            .map(|i| {
+                let mechanism = mechanisms[i % mechanisms.len()];
+                format!(
+                    r#"{{"mediaType":"application/vnd.uapi.16.signature","mechanism":"{}"}}"#,
+                    mechanism
+                )
+            })
+            .collect();
+        let mut all = vec![ROOT, r#"{"name":"a"}"#];
+        all.extend(records.iter().map(String::as_str));
+        all.push(TRAILER);
+        sequence(&all)
+    }
+
+    /// What a reader with the most signature objects `max` makes of
+    /// `bytes`: how many signature objects it returned, and the error that
+    /// ended the reading, if one did.
+    fn signatures_read(bytes: &[u8], max: Option<u64>) -> (usize, Option<Error>) {
+        let mut reader = Reader::open(bytes);
+        if let Some(max) = max {
+            reader.set_max_signatures(max).unwrap();
+        }
+        let mut read = 0;
+        for object in &mut reader {
+            match object {
+                Ok(Object::Signature(_)) => read += 1,
+                Ok(_) => {}
+                Err(e) => {
+                    assert!(reader.next().is_none() && !reader.is_complete());
+                    return (read, Some(e));
+                }
+            }
+        }
+        assert!(reader.is_complete());
+        (read, None)
+    }
+
+    /// A reader takes 16 signature objects unless it is told otherwise, of
+    /// any mechanism, also of one that the specification doesn't have. The
+    /// read of one more ends the reading, with an error about its record,
+    /// and the reader is not complete. 0 takes none, and u64::MAX any
+    /// number.
+    #[test]
+    fn signature_objects_past_the_most() {
+        let mechanisms = ["pkcs7", "openpgp", "x-other"];
+        let (read, e) = signatures_read(&signed_many(16, &mechanisms), None);
+        assert!(read == 16 && e.is_none(), "{:?}", e);
+        let (read, e) = signatures_read(&signed_many(17, &mechanisms), None);
+        let e = e.unwrap();
+        assert_eq!(read, 16);
+        // The root is record 0 and the file object record 1.
+        assert_eq!((e.kind(), e.record_number()), (ErrorKind::TooManySignatures, Some(18)));
+        assert_eq!(
+            e.to_string(),
+            "manifest record 18: the reader takes no more signature objects than 16"
+        );
+        for (max, signatures, read) in [(1, 1, 1), (1, 2, 1), (0, 1, 0), (0, 0, 0), (u64::MAX, 40, 40)] {
+            let (got, e) = signatures_read(&signed_many(signatures, &mechanisms), Some(max));
+            assert_eq!(got, read, "{} {}", max, signatures);
+            assert_eq!(
+                e.map(|e| e.kind()),
+                (signatures > read).then_some(ErrorKind::TooManySignatures),
+                "{} {}",
+                max,
+                signatures
+            );
+        }
+        // A fed reader that read one more takes nothing more, and says why.
+        let bytes = signed_many(2, &mechanisms);
+        let mut reader = Reader::new();
+        reader.set_max_signatures(1).unwrap();
+        let (objects, e) = feed_in_pieces(&mut reader, &bytes, 7);
+        assert_eq!((objects.len(), e.unwrap().kind()), (3, ErrorKind::TooManySignatures));
+        let e = reader.feed(b"x").unwrap_err();
+        assert_eq!((e.kind(), e.record_number()), (ErrorKind::Ended, Some(3)));
+    }
+
+    /// A reader is configured before its first read: once Reader::next was
+    /// called, whatever it returned, the most signature objects stays as it
+    /// was. Feeding a reader reads nothing.
+    #[test]
+    fn configured_before_the_first_read() {
+        let bytes = signed_many(2, &["pkcs7"]);
+        let mut reader = Reader::open(&bytes[..]);
+        reader.set_max_signatures(3).unwrap();
+        reader.set_max_signatures(1).unwrap();
+        assert!(matches!(reader.next(), Some(Ok(Object::Root(_)))));
+        let e = reader.set_max_signatures(2).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(
+            e.to_string(),
+            "the reader read, and is configured before its first read"
+        );
+        let e = reader.find_map(Result::err).unwrap();
+        assert_eq!(e.kind(), ErrorKind::TooManySignatures);
+        // A fed reader's first read finds nothing to read, and the reader
+        // is configured all the same.
+        let mut reader = Reader::new();
+        assert_eq!(reader.feed(&bytes[..1]).unwrap(), 1);
+        reader.set_max_signatures(1).unwrap();
+        let e = reader.next().unwrap().unwrap_err();
+        assert_eq!(e.io_error().map(io::Error::kind), Some(io::ErrorKind::WouldBlock));
+        assert_eq!(
+            reader.set_max_signatures(2).unwrap_err().kind(),
+            ErrorKind::InvalidArgument
+        );
+        // So is one that failed in its first read.
+        let mut reader = Reader::open(&b"x"[..]);
+        assert!(reader.next().unwrap().is_err());
+        assert_eq!(
+            reader.set_max_signatures(2).unwrap_err().kind(),
+            ErrorKind::InvalidArgument
+        );
     }
 
     /// A tee that fails ends the reader where it failed: at the root, at a

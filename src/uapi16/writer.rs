@@ -94,8 +94,10 @@ impl FailedWrite {
 /// refused for the one a reader finds first. The one fault a reader does
 /// not find is an encoding that is not in lower case: a reader lowers its
 /// case, and the writer refuses it. No record is larger than
-/// [`MAX_RECORD_SIZE`], its record separator included, and no file object
-/// has more than [`MAX_CONTENTS`] contents objects. An object the writer
+/// [`MAX_RECORD_SIZE`], its record separator included, no file object
+/// has more than [`MAX_CONTENTS`] contents objects, and the writer writes
+/// [`DEFAULT_MAX_SIGNATURES`] signature objects at most, unless
+/// [`Writer::set_max_signatures`] says otherwise. An object the writer
 /// refuses is not written, and the writer goes on as if it had not been
 /// given it. A write that fails ends the writer: every later call fails
 /// with an [`ErrorKind::Ended`] error that names the write that failed. So
@@ -175,6 +177,7 @@ impl FailedWrite {
 /// # Ok::<(), uapi16::Error>(())
 /// ```
 ///
+/// [`DEFAULT_MAX_SIGNATURES`]: crate::DEFAULT_MAX_SIGNATURES
 /// [`ExtensionValue`]: crate::ExtensionValue
 /// [`FilledIn`]: crate::FilledIn
 /// [`MAX_CONTENTS`]: crate::MAX_CONTENTS
@@ -186,6 +189,10 @@ pub struct Writer<W, T = io::Sink> {
     encoder: Encoder,
     /// The write that failed, which ended the writer.
     failed: Option<FailedWrite>,
+    /// How many signature objects the writer wrote.
+    signatures: u64,
+    /// How many it writes at most, see [`Writer::set_max_signatures`].
+    max_signatures: u64,
     /// What the signed part goes to, see [`Writer::begin_with_tee`].
     tee: T,
 }
@@ -283,12 +290,7 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// ```
     pub fn begin_with_tee(out: W, root: &RootObject, tee: T) -> Result<Writer<W, T>, Error> {
         let encoder = Encoder::encode_root(root)?;
-        let mut writer = Writer {
-            out,
-            encoder,
-            failed: None,
-            tee,
-        };
+        let mut writer = Writer::of(out, encoder, tee);
         writer.write_out(Some(ROOT_RECORD), true, None)?;
         Ok(writer)
     }
@@ -297,10 +299,18 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// gets nothing: the writer writes nothing of the signed part. The C
     /// API has the type of its writer of records take its callback.
     pub(crate) fn behind_signed_part(out: W, tee: T) -> Writer<W, T> {
+        Writer::of(out, Encoder::behind_signed_part(), tee)
+    }
+
+    /// A writer to `out` of the records `encoder` puts together, which
+    /// hands the signed part to `tee`.
+    fn of(out: W, encoder: Encoder, tee: T) -> Writer<W, T> {
         Writer {
             out,
-            encoder: Encoder::behind_signed_part(),
+            encoder,
             failed: None,
+            signatures: 0,
+            max_signatures: crate::DEFAULT_MAX_SIGNATURES,
             tee,
         }
     }
@@ -313,8 +323,46 @@ impl<W: Write, T: Write> Writer<W, T> {
 
     /// Writes a signature object. No file object can follow it: it would
     /// be one the signature does not cover.
+    ///
+    /// The writer writes [`DEFAULT_MAX_SIGNATURES`] of them at most, as a
+    /// reader takes no more, see [`Writer::set_max_signatures`], and refuses
+    /// one more with an error of the kind [`ErrorKind::TooManySignatures`].
+    /// A refused object is not written and doesn't count, and the writer
+    /// goes on as if it had not been given it: a file object can still
+    /// follow, and the next record has the number this one would have had.
+    ///
+    /// [`DEFAULT_MAX_SIGNATURES`]: crate::DEFAULT_MAX_SIGNATURES
     pub fn write_signature(&mut self, signature: &SignatureObject) -> Result<(), Error> {
-        self.send_record(|encoder| encoder.encode_signature(signature), false, None)
+        self.check_ended()?;
+        let record_number = self.encoder.next_record_number;
+        self.encoder.put_signature_together(signature)?;
+        if self.signatures >= self.max_signatures {
+            self.encoder.clear_record();
+            return Err(Error::too_many_written(self.max_signatures).in_record(record_number));
+        }
+        self.write_out(record_number, false, None)?;
+        self.encoder.commit_signature();
+        self.signatures += 1;
+        Ok(())
+    }
+
+    /// Sets how many signature objects the writer writes at most,
+    /// [`DEFAULT_MAX_SIGNATURES`] unless set, as a reader takes that many,
+    /// see [`Reader::set_max_signatures`]. Fails with an error of the kind
+    /// [`ErrorKind::InvalidArgument`] once a signature object was written,
+    /// and with the error of the kind [`ErrorKind::Ended`] that every call
+    /// fails with once a write ended the writer.
+    ///
+    /// [`DEFAULT_MAX_SIGNATURES`]: crate::DEFAULT_MAX_SIGNATURES
+    /// [`Reader::set_max_signatures`]: crate::Reader::set_max_signatures
+    pub fn set_max_signatures(&mut self, max: u64) -> Result<(), Error> {
+        self.check_ended()?;
+        if self.signatures > 0 {
+            let message = "the writer wrote a signature object, and how many it writes is set before the first";
+            return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()));
+        }
+        self.max_signatures = max;
+        Ok(())
     }
 
     /// Ends the manifest with the trailer object, flushes what it was
@@ -421,7 +469,7 @@ mod tests {
     use crate::encoder::RECORD_CAPACITY;
     use crate::error::ManifestProblem;
     use crate::testing::{
-        directory, everything, name, read_whole, record, recording_all, sequence, unordered_root, with_root,
+        directory, everything, manifest, name, read_whole, record, recording_all, sequence, unordered_root, with_root,
         write_whole, FullTee, EMPTY, ROOT, SIGNATURE, TRAILER,
     };
     use crate::{ExtensionValue, InodeType, Object, Reader, Sha256, Sha256Context, MAX_RECORD_SIZE};
@@ -491,6 +539,75 @@ mod tests {
             .set_user_xattrs(padded("a", MAX_RECORD_SIZE).inode().user_xattr_map().cloned());
         let e = Writer::begin(Vec::new(), &root).unwrap_err();
         assert_eq!((e.kind(), e.record_number()), (ErrorKind::TooLarge, Some(0)));
+    }
+
+    /// A writer writes 16 signature objects unless it is told otherwise,
+    /// and refuses one more about the record it would have been, which is
+    /// not written. It goes on as if it had not been given it: the next
+    /// record has that number. How many it writes is set before the first
+    /// one, and not on a writer that a write ended.
+    #[test]
+    fn signature_objects_past_the_most() {
+        let mut writer = Writer::begin(Vec::new(), &unordered_root()).unwrap();
+        writer.write_file(&FileObject::new(name("a"))).unwrap();
+        for i in 0..16 {
+            writer
+                .write_signature(&SignatureObject::new(format!("x{}", i)))
+                .unwrap();
+        }
+        let written = writer.get_ref().len();
+        let e = writer.write_signature(&SignatureObject::new("pkcs7")).unwrap_err();
+        assert_eq!((e.kind(), e.record_number()), (ErrorKind::TooManySignatures, Some(18)));
+        assert_eq!(
+            e.to_string(),
+            "manifest record 18: the writer writes no more signature objects than 16"
+        );
+        assert_eq!(writer.get_ref().len(), written);
+        let e = writer.set_max_signatures(17).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidArgument);
+        let bytes = writer.finish().unwrap();
+        // What it wrote a reader takes: 16 signature objects.
+        assert_eq!(read_whole(&bytes).unwrap().signatures.len(), 16);
+        assert!(bytes.ends_with(&sequence(&[TRAILER])));
+
+        // One refused for the most, as one refused for being too large,
+        // moves neither the stage nor the numbers of the records: a file
+        // object still follows it, and the record of the next one has the
+        // number it would have had.
+        let mut writer = Writer::begin(Vec::new(), &unordered_root()).unwrap();
+        writer.set_max_signatures(0).unwrap();
+        writer.set_max_signatures(1).unwrap();
+        writer.set_max_signatures(0).unwrap();
+        let e = writer.write_signature(&SignatureObject::new("pkcs7")).unwrap_err();
+        assert_eq!((e.kind(), e.record_number()), (ErrorKind::TooManySignatures, Some(1)));
+        writer.write_file(&FileObject::new(name("a"))).unwrap();
+        let mut large = SignatureObject::new("pkcs7");
+        large.data = Some(vec![0; MAX_RECORD_SIZE]);
+        assert_eq!(writer.write_signature(&large).unwrap_err().record_number(), Some(2));
+        assert_eq!(writer.finish().unwrap(), manifest(&[r#"{"name":"a"}"#]));
+
+        // A writer behind a signed part names no record, and takes as many.
+        let mut writer = Writer::begin_signatures(Vec::new());
+        writer.set_max_signatures(1).unwrap();
+        writer.write_signature(&SignatureObject::new("pkcs7")).unwrap();
+        let e = writer.write_signature(&SignatureObject::new("openpgp")).unwrap_err();
+        assert_eq!((e.kind(), e.record_number()), (ErrorKind::TooManySignatures, None));
+        assert_eq!(e.to_string(), "the writer writes no more signature objects than 1");
+
+        // A writer that a write ended takes no setting either.
+        let out = FullTee {
+            room: 0,
+            kind: io::ErrorKind::Other,
+        };
+        let mut writer = Writer::begin_signatures(out);
+        assert_eq!(
+            writer
+                .write_signature(&SignatureObject::new("pkcs7"))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Io
+        );
+        assert_eq!(writer.set_max_signatures(1).unwrap_err().kind(), ErrorKind::Ended);
     }
 
     /// What was written so far is there to be signed: the signature

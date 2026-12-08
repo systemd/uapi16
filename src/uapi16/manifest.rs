@@ -227,6 +227,7 @@ impl ManifestOptions {
             out,
             new_file: None,
             walked: false,
+            max_signatures: crate::DEFAULT_MAX_SIGNATURES,
         })
     }
 
@@ -300,6 +301,7 @@ impl ManifestOptions {
             out,
             new_file: Some(new_file),
             walked: false,
+            max_signatures: crate::DEFAULT_MAX_SIGNATURES,
         })
     }
 }
@@ -373,6 +375,9 @@ pub struct ManifestWriter<W> {
     /// Whether [`ManifestWriter::add_tree`] walked a tree into the writer,
     /// which takes no other walk then.
     walked: bool,
+    /// How many signature objects the [`SignedManifestWriter`] adds at
+    /// most, see [`ManifestWriter::set_max_signatures`].
+    max_signatures: u64,
 }
 
 /// The error of [`ManifestWriter::add_tree`], which took the writer: what
@@ -477,12 +482,14 @@ impl<W> ManifestWriter<W> {
             out,
             new_file,
             walked,
+            max_signatures,
         } = self;
         ManifestWriter {
             walker,
             out: wrap(out),
             new_file,
             walked,
+            max_signatures,
         }
     }
 }
@@ -686,6 +693,15 @@ impl<W: Write> ManifestWriter<W> {
         self.run(Add::Object(object))
     }
 
+    /// Sets how many signature objects the [`SignedManifestWriter`] of
+    /// [`ManifestWriter::finish_signed_part`] adds at most, as
+    /// [`SignedManifestWriter::set_max_signatures`] does:
+    /// [`DEFAULT_MAX_SIGNATURES`](crate::DEFAULT_MAX_SIGNATURES) unless
+    /// set, as a reader takes that many.
+    pub fn set_max_signatures(&mut self, max: u64) {
+        self.max_signatures = max;
+    }
+
     /// Does the add `add` from its beginning to its end, a step at a time.
     /// The add borrows what it was given for that long, and duplicates
     /// none of it: it takes no descriptor but for what it opens of the
@@ -774,6 +790,7 @@ impl<W: Write> ManifestWriter<W> {
             walker,
             mut out,
             new_file,
+            max_signatures,
             ..
         } = self;
         // No add comes any more. The walker goes here, and nothing is
@@ -806,6 +823,7 @@ impl<W: Write> ManifestWriter<W> {
             report,
             records: Vec::new(),
             added: HashSet::new(),
+            max_signatures,
         };
         Ok((signed, report))
     }
@@ -915,6 +933,9 @@ pub struct SignedManifestWriter<W> {
     /// The signature objects that were added, to find one that is added
     /// again.
     added: HashSet<SignatureObject>,
+    /// How many it adds at most, see
+    /// [`SignedManifestWriter::set_max_signatures`].
+    max_signatures: u64,
 }
 
 impl<W: fmt::Debug> fmt::Debug for SignedManifestWriter<W> {
@@ -943,14 +964,41 @@ impl<W: Write> SignedManifestWriter<W> {
     /// it: the values of extension fields by the equivalence of the
     /// specification, and the key and the data by their bytes, whichever case
     /// and alphabet a reader read them in.
+    ///
+    /// The writer adds [`DEFAULT_MAX_SIGNATURES`] of them at most, as a
+    /// reader takes no more, see [`SignedManifestWriter::set_max_signatures`],
+    /// and refuses one more with an error of the kind
+    /// [`ErrorKind::TooManySignatures`], which is not added and doesn't
+    /// count. One that is not added again doesn't count either.
+    ///
+    /// [`DEFAULT_MAX_SIGNATURES`]: crate::DEFAULT_MAX_SIGNATURES
     pub fn add_signature(&mut self, signature: &SignatureObject) -> Result<(), Error> {
         if self.added.contains(signature) {
             return Ok(());
         }
-        self.encoder.encode_signature(signature)?;
+        let record_number = self.encoder.next_record_number;
+        self.encoder.put_signature_together(signature)?;
+        if self.added.len() as u64 >= self.max_signatures {
+            self.encoder.clear_record();
+            return Err(Error::too_many_written(self.max_signatures).in_record(record_number));
+        }
         self.records.extend_from_slice(&self.encoder.record);
         self.encoder.clear_record();
+        self.encoder.commit_signature();
         self.added.insert(signature.clone());
+        Ok(())
+    }
+
+    /// Sets how many signature objects the writer adds at most, as
+    /// [`Writer::set_max_signatures`](crate::Writer::set_max_signatures)
+    /// says for a writer of records. Fails with an error of the kind
+    /// [`ErrorKind::InvalidArgument`] once a signature object was added.
+    pub fn set_max_signatures(&mut self, max: u64) -> Result<(), Error> {
+        if !self.added.is_empty() {
+            let message = "the writer added a signature object, and how many it adds is set before the first";
+            return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()));
+        }
+        self.max_signatures = max;
         Ok(())
     }
 
@@ -1760,20 +1808,75 @@ mod tests {
         distinct.push(signature("pkcs7", None, None));
         distinct.push(signature("pkcs7", Some(&[]), None));
         distinct.push(signature("pkcs7", None, Some(&[])));
-        let writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        writer.set_max_signatures(u64::MAX);
         let (mut signed, _) = writer.finish_signed_part(io::sink()).unwrap();
         for signature in distinct.iter().chain(distinct.iter().rev()) {
             signed.add_signature(signature).unwrap();
             signed.add_signature(signature).unwrap();
         }
         let (out, _) = signed.finish().unwrap();
-        let written: Vec<SignatureObject> = Reader::open(&out[..])
+        let mut reader = Reader::open(&out[..]);
+        reader.set_max_signatures(u64::MAX).unwrap();
+        let written: Vec<SignatureObject> = reader
             .filter_map(|object| match object.unwrap() {
                 Object::Signature(signature) => Some(signature),
                 _ => None,
             })
             .collect();
         assert_eq!(written, distinct);
+    }
+
+    /// A manifest writer adds 16 signature objects unless it is told
+    /// otherwise, before its signed part or after it, and refuses one more
+    /// about the record it would have been. That is not added and doesn't
+    /// count, and neither does one that was added before. How many it adds
+    /// is set before the first one.
+    #[test]
+    fn signature_objects_past_the_most() {
+        let numbered = |i: u32| {
+            let mut signature = SignatureObject::new("pkcs7");
+            signature.set_data(Some(i.to_be_bytes().to_vec()));
+            signature
+        };
+        let writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        let (mut signed, _) = writer.finish_signed_part(io::sink()).unwrap();
+        for i in 0..16 {
+            signed.add_signature(&numbered(i)).unwrap();
+            signed.add_signature(&numbered(i)).unwrap();
+        }
+        // The root is record 0, and the 16 come behind it.
+        let e = signed.add_signature(&numbered(16)).unwrap_err();
+        assert_eq!((e.kind(), e.record_number()), (ErrorKind::TooManySignatures, Some(17)));
+        assert_eq!(
+            e.to_string(),
+            "manifest record 17: the writer writes no more signature objects than 16"
+        );
+        signed.add_signature(&numbered(15)).unwrap();
+        assert_eq!(
+            signed.set_max_signatures(17).unwrap_err().kind(),
+            ErrorKind::InvalidArgument
+        );
+        let (out, _) = signed.finish().unwrap();
+        assert_eq!(read_whole(&out).unwrap().signatures.len(), 16);
+
+        // How many it adds is set before the signed part or after it, and
+        // a refused one moves the number of no record.
+        let mut writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        writer.set_max_signatures(1);
+        let (mut signed, _) = writer.finish_signed_part(io::sink()).unwrap();
+        signed.add_signature(&numbered(0)).unwrap();
+        let e = signed.add_signature(&numbered(1)).unwrap_err();
+        assert_eq!((e.kind(), e.record_number()), (ErrorKind::TooManySignatures, Some(2)));
+        let writer = ManifestOptions::new().open(Vec::new()).unwrap();
+        let (mut signed, _) = writer.finish_signed_part(io::sink()).unwrap();
+        signed.set_max_signatures(0).unwrap();
+        let e = signed.add_signature(&numbered(0)).unwrap_err();
+        assert_eq!((e.kind(), e.record_number()), (ErrorKind::TooManySignatures, Some(1)));
+        signed.set_max_signatures(1).unwrap();
+        signed.add_signature(&numbered(1)).unwrap();
+        let (out, _) = signed.finish().unwrap();
+        assert_eq!(read_whole(&out).unwrap().signatures, [numbered(1)]);
     }
 
     /// A step of the signed part that is larger than a record goes to the

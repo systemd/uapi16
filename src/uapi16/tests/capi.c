@@ -4356,6 +4356,14 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_contents_object_file(p->contents, &text), -ECHILD);
         check_eq(uapi16_contents_object_literal(p->contents, &value, &size), -ECHILD);
         check_eq(uapi16_reader_root(p->reader, &root), -ECHILD);
+        /* So do the calls that configure a reader or a writer, also on one
+         * that takes nothing more. */
+        check_eq(uapi16_reader_set_max_signatures(p->reader, 1), -ECHILD);
+        check_eq(uapi16_reader_set_max_signatures(p->fed, 1), -ECHILD);
+        check_eq(uapi16_writer_set_max_signatures(p->records, 1), -ECHILD);
+        check_eq(uapi16_writer_set_max_signatures(p->finished_records, 1), -ECHILD);
+        check_eq(uapi16_manifest_writer_set_max_signatures(p->created, 1), -ECHILD);
+        check_eq(uapi16_manifest_writer_set_max_signatures(p->finished, 1), -ECHILD);
         check_eq(uapi16_file_object_order(p->root, &order), -ECHILD);
         check_eq(uapi16_file_object_order(p->reader_root, &order), -ECHILD);
         check(!text && small == 77 && read_only == 77);
@@ -12806,6 +12814,172 @@ static void test_signatures(void) {
         check(!uapi16_signature_object_free(NULL));
 }
 
+/* A file without a name that holds the manifest of a root with `n`
+ * signature objects, of the mechanisms pkcs7, openpgp and x-other in
+ * turn. */
+static int with_signatures(size_t n) {
+        static const char *const mechanisms[] = { "pkcs7", "openpgp", "x-other" };
+        _cleanup_(freep) char *text = NULL;
+        size_t size = 0;
+        FILE *f = open_memstream(&text, &size);
+
+        check(f);
+        check(fputs(ROOT_WITHOUT_ORDER, f) >= 0);
+        for (size_t i = 0; i < n; i++)
+                check(fprintf(f, RS "{\"mechanism\":\"%s\",\"mediaType\":\"" UAPI16_SIGNATURE_MEDIA_TYPE "\"}\n",
+                              mechanisms[i % ELEMENTSOF(mechanisms)]) > 0);
+        check(fputs(TRAILER, f) >= 0);
+        check_eq(fclose(f), 0);
+        return manifest_file(text);
+}
+
+/* Reads the manifest in `fd` with a reader that takes `max` signature
+ * objects at most, or the default number where `set` is false, and
+ * returns what the read after its signature objects returned, with its
+ * error in `e`. How many signature objects the reader handed out goes to
+ * `ret_count`. */
+static int read_signatures(int fd, bool set, uint64_t max, size_t *ret_count, uapi16_error **e) {
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
+        int r;
+
+        check_eq(lseek(fd, 0, SEEK_SET), 0);
+        check_eq(uapi16_reader_open(fd, NULL, NULL, &reader, NULL), 0);
+        if (set)
+                check_eq(uapi16_reader_set_max_signatures(reader, max), 0);
+        *ret_count = 0;
+        check_eq(uapi16_reader_next(reader, &o, e), UAPI16_READ_ROOT);
+        while ((r = uapi16_reader_next(reader, &o, e)) == UAPI16_READ_FILE)
+                ;
+        if (r == UAPI16_READ_SIGNATURES_BEGIN)
+                while ((r = uapi16_reader_next_signature(reader, &s, e)) == UAPI16_READ_SIGNATURE)
+                        ++*ret_count;
+        if (r < 0) {
+                /* The reader is ended, and never says -EAGAIN. */
+                check_eq(uapi16_reader_next(reader, &o, NULL), -ESTALE);
+                check_eq(uapi16_reader_next_signature(reader, &s, NULL), -ESTALE);
+        }
+        return r;
+}
+
+/* A reader takes 16 signature objects unless it is told otherwise, before
+ * its first read, of any mechanism, and the read of one more fails with
+ * UAPI16_ERROR_TOO_MANY_SIGNATURES about its record, which ends the reader.
+ * The writers write as many, refuse one more about the record it would
+ * have been, and go on as if they had not been given it. */
+static void test_too_many_signatures(void) {
+        _cleanup_(closep) int none = with_signatures(0), one = with_signatures(1), sixteen = with_signatures(16),
+                              seventeen = with_signatures(17), forty = with_signatures(40), written = scratch_file();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *sorting = NULL;
+        _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *pkcs7 = NULL, *openpgp = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *a = make_object("a"), *nothing = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        size_t count = 77, fed = 0;
+        int r;
+
+        check_eq(read_signatures(sixteen, false, 0, &count, &e), UAPI16_READ_END);
+        check(count == 16 && !e);
+        r = read_signatures(seventeen, false, 0, &count, &e);
+        check_error(r, e, UAPI16_ERROR_TOO_MANY_SIGNATURES, E2BIG, NULL, CHECK_RECORD);
+        check_record(e, 17);
+        check_str(uapi16_error_message(e), "manifest record 17: the reader takes no more signature objects than 16");
+        check_eq(count, 16);
+        e = uapi16_error_free(e);
+        /* 1, 0 and UINT64_MAX. */
+        check_eq(read_signatures(one, true, 1, &count, &e), UAPI16_READ_END);
+        check(count == 1 && !e);
+        r = read_signatures(one, true, 0, &count, &e);
+        check_error(r, e, UAPI16_ERROR_TOO_MANY_SIGNATURES, E2BIG, NULL, CHECK_RECORD);
+        check_record(e, 1);
+        check_eq(count, 0);
+        e = uapi16_error_free(e);
+        check_eq(read_signatures(none, true, 0, &count, &e), UAPI16_READ_END);
+        check_eq(read_signatures(forty, true, UINT64_MAX, &count, &e), UAPI16_READ_END);
+        check(count == 40 && !e);
+        r = read_signatures(forty, true, 39, &count, &e);
+        check_error(r, e, UAPI16_ERROR_TOO_MANY_SIGNATURES, E2BIG, NULL, CHECK_RECORD);
+        check_record(e, 40);
+        e = uapi16_error_free(e);
+
+        /* A reader is configured before its first read, whatever that
+         * returned, -EAGAIN as well. A read that is not valid reads
+         * nothing, and neither does a feed. */
+        check_eq(uapi16_reader_set_max_signatures(NULL, 1), -EINVAL);
+        check_eq(lseek(sixteen, 0, SEEK_SET), 0);
+        check_eq(uapi16_reader_open(sixteen, NULL, NULL, &reader, NULL), 0);
+        check_eq(uapi16_reader_set_max_signatures(reader, 1), 0);
+        check_eq(uapi16_reader_set_max_signatures(reader, 1), 0);
+        check_misuse(uapi16_reader_next(reader, NULL, &e), &e, EINVAL);
+        check_eq(uapi16_reader_set_max_signatures(reader, 2), 0);
+        check_eq(uapi16_reader_next(reader, &nothing, NULL), UAPI16_READ_ROOT);
+        check_eq(uapi16_reader_set_max_signatures(reader, 16), -EINVAL);
+        check_eq(uapi16_reader_next(reader, &nothing, NULL), UAPI16_READ_SIGNATURES_BEGIN);
+        check_eq(uapi16_reader_next(reader, &nothing, NULL), -E2BIG);
+        check_eq(uapi16_reader_set_max_signatures(reader, 16), -EINVAL);
+        reader = uapi16_reader_free(reader);
+        check_eq(uapi16_reader_new(NULL, NULL, &reader), 0);
+        check_eq(uapi16_reader_feed(reader, RS, 1, &fed, NULL), 0);
+        check_eq(fed, 1);
+        check_eq(uapi16_reader_set_max_signatures(reader, 1), 0);
+        check_eq(uapi16_reader_next(reader, &nothing, NULL), -EAGAIN);
+        check_eq(uapi16_reader_set_max_signatures(reader, 2), -EINVAL);
+        check(!nothing);
+
+        /* A writer of records refuses the one past the most about the
+         * record it would have been, and goes on: a file object can still
+         * follow it. */
+        check_eq(uapi16_signature_object_new("pkcs7", &pkcs7), 0);
+        check_eq(uapi16_signature_object_new("openpgp", &openpgp), 0);
+        check_eq(uapi16_writer_set_max_signatures(NULL, 1), -EINVAL);
+        w = begin_records(NULL, written);
+        check_eq(uapi16_writer_set_max_signatures(w, 0), 0);
+        r = uapi16_writer_write_signature(w, pkcs7, &e);
+        check_error(r, e, UAPI16_ERROR_TOO_MANY_SIGNATURES, E2BIG, NULL, CHECK_RECORD);
+        check_record(e, 1);
+        check_str(uapi16_error_message(e), "manifest record 1: the writer writes no more signature objects than 0");
+        e = uapi16_error_free(e);
+        check_eq(uapi16_writer_write_file(w, a, NULL), 0);
+        check_eq(uapi16_writer_set_max_signatures(w, 1), 0);
+        check_eq(uapi16_writer_write_signature(w, pkcs7, NULL), 0);
+        r = uapi16_writer_write_signature(w, openpgp, &e);
+        check_error(r, e, UAPI16_ERROR_TOO_MANY_SIGNATURES, E2BIG, NULL, CHECK_RECORD);
+        check_record(e, 3);
+        e = uapi16_error_free(e);
+        check_eq(uapi16_writer_set_max_signatures(w, 2), -EINVAL);
+        check_eq(uapi16_writer_finish(w, NULL), 0);
+        check_eq(uapi16_writer_set_max_signatures(w, 2), -ESTALE);
+        w = uapi16_writer_free(w);
+        check_eq(read_signatures(written, false, 0, &count, &e), UAPI16_READ_END);
+        check_eq(count, 1);
+
+        /* A manifest writer takes how many before its signed part and
+         * after it. The same signature object again is not added and
+         * doesn't count. */
+        check_eq(uapi16_manifest_writer_set_max_signatures(NULL, 1), -EINVAL);
+        for (int before = 0; before < 2; before++) {
+                sorting = open_writer(o);
+                if (before)
+                        check_eq(uapi16_manifest_writer_set_max_signatures(sorting, 1), 0);
+                check_eq(uapi16_manifest_writer_finish_signed_part(sorting, NULL, NULL, NULL, NULL), 0);
+                if (!before)
+                        check_eq(uapi16_manifest_writer_set_max_signatures(sorting, 1), 0);
+                check_eq(uapi16_manifest_writer_add_signature(sorting, pkcs7, NULL), 0);
+                check_eq(uapi16_manifest_writer_add_signature(sorting, pkcs7, NULL), 0);
+                r = uapi16_manifest_writer_add_signature(sorting, openpgp, &e);
+                check_error(r, e, UAPI16_ERROR_TOO_MANY_SIGNATURES, E2BIG, NULL, CHECK_RECORD);
+                check_record(e, 2);
+                e = uapi16_error_free(e);
+                check_eq(uapi16_manifest_writer_set_max_signatures(sorting, 2), -EINVAL);
+                check_eq(uapi16_manifest_writer_finish(sorting, NULL, NULL), 0);
+                check_eq(uapi16_manifest_writer_set_max_signatures(sorting, 2), -ESTALE);
+                sorting = uapi16_manifest_writer_free(sorting);
+        }
+}
+
 /* A contents object that says that the data of a file object is a part of
  * all of the data in the file blobs/1, which is stored in gzip, from the
  * byte at offset 1 on. */
@@ -15962,6 +16136,7 @@ int main(int argc, char *argv[]) {
                 { "error records", test_error_records },
                 { "validity", test_validity },
                 { "signatures", test_signatures },
+                { "too many signatures", test_too_many_signatures },
                 { "contents objects", test_contents_objects },
                 { "own strings", test_own_strings },
                 { "wiped values", test_wiped_values },

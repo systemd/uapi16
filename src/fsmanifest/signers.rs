@@ -30,7 +30,8 @@ Signing:
                    the --private-key in the same place.
 
 Each key of these options can be given more than once, and makes a
-signature of its own, in the order given. A signature is over everything
+signature of its own, in the order given. A manifest has 16 signature
+objects at most, as check takes no more. A signature is over everything
 in front of the first signature object. Where a signer fails, no new
 file is left. Standard output has what went out before then, which ends
 without a trailer, so no reader takes it.

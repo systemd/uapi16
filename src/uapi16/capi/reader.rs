@@ -155,6 +155,12 @@ impl uapi16_reader {
         Ok(self.reader.feed_input(bytes))
     }
 
+    /// What uapi16_reader_set_max_signatures() does.
+    pub(super) fn set_max_signatures(&mut self, max: u64) -> Result<(), uapi16_error> {
+        self.process.check()?;
+        Ok(self.reader.set_max_signatures(max)?)
+    }
+
     /// What uapi16_reader_feed_end() does.
     fn feed_end(&mut self) -> Result<(), uapi16_error> {
         self.process.check()?;
@@ -370,7 +376,9 @@ impl From<uapi16_error> for Unread {
 /// objects. The reader can still refuse the manifest after
 /// UAPI16_READ_SIGNATURES_BEGIN, such as for a trailer that is none. A
 /// manifest that comes to UAPI16_READ_END without
-/// UAPI16_READ_SIGNATURES_BEGIN is not signed.
+/// UAPI16_READ_SIGNATURES_BEGIN is not signed. The reader takes
+/// UAPI16_SIGNATURES_MAX_DEFAULT signature objects at most, see
+/// uapi16_reader_set_max_signatures().
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_reader_open(
@@ -550,6 +558,26 @@ pub(super) unsafe extern "C" fn uapi16_reader_feed_end(reader: *mut uapi16_reade
     unsafe { uapi16_reader::change(reader, uapi16_reader::feed_end) }
 }
 
+/// Sets how many signature objects the reader takes at most, of any
+/// mechanism, to `max`, UAPI16_SIGNATURES_MAX_DEFAULT unless set: the read of
+/// one more fails with UAPI16_ERROR_TOO_MANY_SIGNATURES, and ends the reader.
+/// UINT64_MAX takes any number, and 0 none. A writer writes as many, see
+/// uapi16_writer_set_max_signatures().
+///
+/// A reader is configured before its first read, so that nothing it reads
+/// chooses or relaxes what it checks. Fails with -EINVAL for NULL, with
+/// -ECHILD in a child after fork(), and with -EINVAL once the reader read:
+/// once a uapi16_reader_next() got past the checks of what it is given and
+/// of its process, whatever it returned, -EAGAIN included.
+/// uapi16_reader_feed() reads nothing.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_reader_set_max_signatures(reader: *mut uapi16_reader, max: u64) -> c_int {
+    // SAFETY: by the rules of the caller `reader` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_reader::change(reader, |reader| reader.set_max_signatures(max)) }
+}
+
 /// Stores the root of the manifest in `ret_root`: an object with the empty
 /// name. It belongs to the reader and lives until the reader is freed.
 /// -ENODATA before uapi16_reader_next() returned UAPI16_READ_ROOT.
@@ -579,7 +607,9 @@ pub(super) unsafe extern "C" fn uapi16_reader_root(
 }
 
 /// Reads on, and returns what it read as a uapi16_read_t, or a negative
-/// errno:
+/// errno. The first call that gets past the checks of what it is given and
+/// of its process ends the time in which the reader can be configured, see
+/// uapi16_reader_set_max_signatures(), whatever it returns:
 ///
 /// - UAPI16_READ_ROOT: the root was read and checked. This comes first,
 ///   once, and uapi16_reader_root() has the root from now on.
@@ -594,6 +624,10 @@ pub(super) unsafe extern "C" fn uapi16_reader_root(
 ///   that stores no error in `reterr_error`: a loop that waits for the
 ///   descriptor or the bytes gets it once a record, and passes the same
 ///   pointer to NULL again.
+///
+/// The read of a signature object past uapi16_reader_set_max_signatures()
+/// fails with UAPI16_ERROR_TOO_MANY_SIGNATURES. It ends the reader, and is
+/// never -EAGAIN.
 ///
 /// `ret_object` points to NULL or to a file object of the caller. Where it
 /// points to NULL, a file object that is read is stored there as a new object.
@@ -650,6 +684,7 @@ pub(super) unsafe extern "C" fn uapi16_reader_next(
 /// - -EAGAIN, without an error in `reterr_error`, as of
 ///   uapi16_reader_next().
 ///
+/// It fails past the most signature objects as uapi16_reader_next() does.
 /// The signature objects come after the file objects: a call before
 /// uapi16_reader_next() returned UAPI16_READ_SIGNATURES_BEGIN or
 /// UAPI16_READ_END fails with -EINVAL. `ret_signature` points to NULL or to a

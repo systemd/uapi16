@@ -241,6 +241,10 @@ pub const MAX_RECORD_SIZE: usize = 4 * 1024 * 1024;
 /// The most contents objects a file object can have, the same as for
 /// systemd.
 pub const MAX_CONTENTS: usize = 256;
+/// The most signature objects a reader takes and a writer writes unless
+/// told otherwise, see [`Reader::set_max_signatures`]: 16, the most that
+/// systemd, erofs-utils and fsmanifest try.
+pub const DEFAULT_MAX_SIGNATURES: u64 = 16;
 
 /// What the strings of a manifest may not hold beyond what JSON forbids:
 /// noncharacters and the NUL character, escaped or not.

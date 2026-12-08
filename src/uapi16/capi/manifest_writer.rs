@@ -14,7 +14,8 @@ use super::*;
 /// uapi16_manifest_writer_finish_signed_part() where the manifest is signed,
 /// and uapi16_manifest_writer_add_signature() any number of times, then
 /// uapi16_manifest_writer_finish(). A call out of that order fails with
-/// -EINVAL, and changes nothing.
+/// -EINVAL, and changes nothing. uapi16_manifest_writer_set_max_signatures()
+/// comes before the finish.
 ///
 /// The manifest lists its file objects in the code point order, and
 /// declares it, whatever order the adds came in. Two equal file objects
@@ -251,6 +252,20 @@ impl uapi16_manifest_writer {
         self.process.check()?;
         signature.process.check()?;
         self.writer()?.add_signature(&signature.signature)
+    }
+
+    /// What uapi16_manifest_writer_set_max_signatures() does: for the
+    /// writer of the signature objects that
+    /// uapi16_manifest_writer_finish_signed_part() makes, or for that
+    /// writer. A writer that is finished, or that a walk ended, takes it no
+    /// more.
+    pub(super) fn set_max_signatures(&mut self, max: u64) -> Result<(), uapi16_error> {
+        self.process.check()?;
+        match self.writer()? {
+            WriterStage::Adding(writer) => writer.set_max_signatures(max),
+            WriterStage::Signed(writer) => writer.set_max_signatures(max)?,
+        }
+        Ok(())
     }
 
     /// What uapi16_manifest_writer_finish() does. The writer is finished
@@ -631,6 +646,11 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_finish_signed_part(
 /// data by their bytes. The writer keeps a copy: the caller can change the
 /// signature object, or free it. Fails with -EINVAL before
 /// uapi16_manifest_writer_finish_signed_part().
+///
+/// The writer adds UAPI16_SIGNATURES_MAX_DEFAULT of them at most, see
+/// uapi16_manifest_writer_set_max_signatures(), and refuses one more with
+/// UAPI16_ERROR_TOO_MANY_SIGNATURES. A refused object is not added and
+/// doesn't count, and neither does one that is not added again.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_manifest_writer_add_signature(
@@ -650,6 +670,22 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_add_signature(
         _ => Err(uapi16_error::misuse()),
     };
     reterr_error.returned(added)
+}
+
+/// Sets how many signature objects the writer adds at most to `max`, as
+/// uapi16_writer_set_max_signatures() says for a writer of records. Fails
+/// with -EINVAL for NULL, with -ECHILD in a child after fork(), with -ESTALE
+/// for a writer that takes nothing more, and with -EINVAL once a signature
+/// object was added.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_manifest_writer_set_max_signatures(
+    writer: *mut uapi16_manifest_writer,
+    max: u64,
+) -> c_int {
+    // SAFETY: by the rules of the caller `writer` is NULL or a writer that
+    // nothing else uses during the call.
+    unsafe { uapi16_manifest_writer::change(writer, |writer| writer.set_max_signatures(max)) }
 }
 
 /// Writes the manifest, and stores a report of what it lists in `ret_report`,

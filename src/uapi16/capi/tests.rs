@@ -794,6 +794,7 @@ fn numbers() {
         (UAPI16_ERROR_NOT_YET_VALID, 20),
         (UAPI16_ERROR_EXPIRED, 21),
         (UAPI16_ERROR_CALLBACK, 22),
+        (UAPI16_ERROR_TOO_MANY_SIGNATURES, 25),
     ];
     for (kind, number) in kinds {
         assert_eq!(kind as u64, number, "{:?}", kind);
@@ -929,13 +930,21 @@ fn kinds_and_errnos() {
         (ErrorKind::NotYetValid, UAPI16_ERROR_NOT_YET_VALID, libc::EKEYEXPIRED),
         (ErrorKind::Expired, UAPI16_ERROR_EXPIRED, libc::EKEYEXPIRED),
         (ErrorKind::Callback, UAPI16_ERROR_CALLBACK, libc::EIO),
+        (
+            ErrorKind::TooManySignatures,
+            UAPI16_ERROR_TOO_MANY_SIGNATURES,
+            libc::E2BIG,
+        ),
     ];
     for (kind, c, errno) in kinds {
         assert_eq!(kind_and_errno(of(kind)), (c, errno), "{:?}", kind);
     }
     // Each number of uapi16_error_kind_t once.
     let numbers: BTreeSet<u64> = kinds.iter().map(|&(_, c, _)| c as u64).collect();
-    assert_eq!(numbers, (1..=14).chain(19..=22).collect());
+    assert_eq!(numbers, (1..=14).chain(19..=22).chain([25]).collect());
+    // Too many signature objects are no rule of the specification, which
+    // says nothing of how many there may be.
+    assert_eq!(uapi16_error::from(of(ErrorKind::TooManySignatures)).problem, None);
     // Every rule of the specification is the one kind, with the name of
     // the rule. A record that is too large is a kind of its own, which
     // names the rule of the size of a record.
@@ -1305,6 +1314,17 @@ fn checks_what_a_caller_passes() {
         };
         misuse(huge.copy().unwrap_err());
         assert!(none.copy().unwrap().is_empty());
+    }
+
+    // The calls that configure a reader or a writer take no NULL.
+    // SAFETY: NULL is no object, and nothing is read through it.
+    unsafe {
+        assert_eq!(uapi16_reader_set_max_signatures(ptr::null_mut(), 1), -libc::EINVAL);
+        assert_eq!(uapi16_writer_set_max_signatures(ptr::null_mut(), 1), -libc::EINVAL);
+        assert_eq!(
+            uapi16_manifest_writer_set_max_signatures(ptr::null_mut(), 1),
+            -libc::EINVAL
+        );
     }
 }
 
@@ -2835,7 +2855,12 @@ fn another_process() {
     child(sha256.update(b"x").unwrap_err());
     child(sha256.finish().unwrap_err());
     child(records.write_file(&object(c"x")).unwrap_err());
+    child(records.set_max_signatures(1).unwrap_err());
     child(records.finish().unwrap_err());
+    // The calls that configure an object fail for the process first, also
+    // where the object takes no configuration any more.
+    child(reader.set_max_signatures(1).unwrap_err());
+    child(created.set_max_signatures(1).unwrap_err());
     // The root of a reader fails for the process where it is asked its
     // order. Whether the manifest records a feature can't fail, and is
     // answered as in its own process.
@@ -3098,6 +3123,7 @@ fn the_functions() {
     let into = tempfile(&out);
     // SAFETY: `into` is open until the writer was dropped.
     let mut writer = unsafe { options.open(descriptor(&into)) }.unwrap();
+    writer.set_max_signatures(0).unwrap();
     for object in &objects {
         writer.add_object(object).unwrap();
     }
@@ -3112,6 +3138,7 @@ fn the_functions() {
     assert_eq!((report.files(), report.directories(), report.bytes()), (2, 2, 8));
     assert_eq!(writer.finish().unwrap().report, report);
     assert_eq!(writer.add_object(&objects[0]).unwrap_err().errno, libc::ESTALE);
+    assert_eq!(writer.set_max_signatures(0).unwrap_err().errno, libc::ESTALE);
     drop(writer);
     let built = read(into);
 
@@ -3121,6 +3148,7 @@ fn the_functions() {
     // SAFETY: `records` is open until the writer was dropped.
     let record_writer = unsafe { uapi16_writer::begin(descriptor(&records), Some(&root), SignedPartFn::none()) };
     let mut record_writer = record_writer.unwrap();
+    record_writer.set_max_signatures(0).unwrap();
     // An object that is refused is not written, and the writer goes
     // on as if it had not been given it.
     let misplaced = record_writer.write_file(&objects[1]).unwrap_err();
@@ -3131,9 +3159,31 @@ fn the_functions() {
     record_writer.finish().unwrap();
     record_writer.finish().unwrap();
     assert_eq!(record_writer.write_file(&objects[0]).unwrap_err().errno, libc::ESTALE);
+    assert_eq!(record_writer.set_max_signatures(0).unwrap_err().errno, libc::ESTALE);
     drop(record_writer);
     let written = read(records);
     assert_eq!(String::from_utf8_lossy(&written), String::from_utf8_lossy(&built));
+
+    // A reader of it, which takes no signature object, as the writers
+    // wrote none.
+    // SAFETY: the reader is made once and freed once, and the bytes are
+    // there until then. The place is a local, whose object is freed once.
+    unsafe {
+        let mut reader = ptr::null_mut();
+        let (data, size) = (written.as_ptr().cast(), written.len());
+        let opened = uapi16_reader_open_memory(data, size, None, ptr::null_mut(), &mut reader, ptr::null_mut());
+        assert_eq!(opened, 0);
+        assert_eq!(uapi16_reader_set_max_signatures(reader, 0), 0);
+        let mut object = ptr::null_mut();
+        let end = uapi16_read_t::UAPI16_READ_END as c_int;
+        let mut read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
+        while read > 0 && read != end {
+            read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
+        }
+        assert_eq!(read, end);
+        uapi16_file_object_free(object);
+        uapi16_reader_free(reader);
+    }
     drop(tmp);
 }
 
@@ -4205,6 +4255,196 @@ fn writers_through_pointers() {
         written,
         format!("{}{}{}{}", whole, signature, trailer, whole).as_bytes()
     );
+}
+
+/// The manifest of the root with `signatures` signature objects, of the
+/// mechanisms pkcs7, openpgp and x-other in turn.
+fn with_signatures(signatures: usize) -> String {
+    let mut manifest = "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n".to_string();
+    for i in 0..signatures {
+        let mechanism = ["pkcs7", "openpgp", "x-other"][i % 3];
+        manifest += &format!(
+            "\x1e{{\"mediaType\":\"application/vnd.uapi.16.signature\",\"mechanism\":\"{}\"}}\n",
+            mechanism
+        );
+    }
+    manifest + "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n"
+}
+
+/// What a reader of C makes of `manifest`, with the most signature objects
+/// `max` where that is not None: how many signature objects
+/// uapi16_reader_next_signature() handed out, and what the read after them
+/// returned, with the kind and the record of its error.
+fn read_signatures(manifest: &str, max: Option<u64>) -> (usize, c_int, u64, Option<u64>) {
+    use uapi16_read_t::*;
+    // SAFETY: the places are locals, each object is made once, freed once,
+    // and not used after that, and the bytes are there and as they are
+    // until the reader that borrows them is freed.
+    unsafe {
+        let (data, size) = (manifest.as_ptr().cast(), manifest.len());
+        let mut reader = ptr::null_mut();
+        assert_eq!(
+            uapi16_reader_open_memory(data, size, None, ptr::null_mut(), &mut reader, ptr::null_mut()),
+            0
+        );
+        if let Some(max) = max {
+            assert_eq!(uapi16_reader_set_max_signatures(reader, max), 0);
+        }
+        let (mut object, mut signature, mut error) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        let mut read = uapi16_reader_next(reader, &mut object, &mut error);
+        assert_eq!(read, UAPI16_READ_ROOT as c_int);
+        read = uapi16_reader_next(reader, &mut object, &mut error);
+        let mut signatures = 0;
+        if read == UAPI16_READ_SIGNATURES_BEGIN as c_int {
+            loop {
+                read = uapi16_reader_next_signature(reader, &mut signature, &mut error);
+                if read != UAPI16_READ_SIGNATURE as c_int {
+                    break;
+                }
+                signatures += 1;
+            }
+        }
+        let kind = uapi16_error_kind(error);
+        let record = got(uapi16_error_record_number, error).ok();
+        if read < 0 {
+            // The reader is ended, and never says -EAGAIN.
+            assert_eq!(uapi16_reader_next(reader, &mut object, ptr::null_mut()), -libc::ESTALE);
+            let again = uapi16_reader_next_signature(reader, &mut signature, ptr::null_mut());
+            assert_eq!(again, -libc::ESTALE);
+        }
+        uapi16_error_free(error);
+        uapi16_signature_object_free(signature);
+        uapi16_file_object_free(object);
+        uapi16_reader_free(reader);
+        (signatures, read, kind, record)
+    }
+}
+
+/// The most signature objects as C has them: a reader takes 16 unless it
+/// is told otherwise before its first read, of any mechanism, and fails
+/// the read of one more with UAPI16_ERROR_TOO_MANY_SIGNATURES about its
+/// record, which ends the reader. The writers write as many, refuse one
+/// more and go on, and take how many before the first one. This test
+/// needs no file system, so it runs under Miri as well.
+#[test]
+fn signature_objects_past_the_most() {
+    let too_many = uapi16_error_kind_t::UAPI16_ERROR_TOO_MANY_SIGNATURES as u64;
+    let end = uapi16_read_t::UAPI16_READ_END as c_int;
+    assert_eq!(read_signatures(&with_signatures(16), None), (16, end, 0, None));
+    let past = (16, -libc::E2BIG, too_many, Some(17));
+    assert_eq!(read_signatures(&with_signatures(17), None), past);
+    assert_eq!(read_signatures(&with_signatures(1), Some(1)), (1, end, 0, None));
+    assert_eq!(read_signatures(&with_signatures(2), Some(1)).1, -libc::E2BIG);
+    assert_eq!(read_signatures(&with_signatures(40), Some(u64::MAX)).0, 40);
+    assert_eq!(read_signatures(&with_signatures(0), Some(0)), (0, end, 0, None));
+    let (_, read, kind, record) = read_signatures(&with_signatures(1), Some(0));
+    assert_eq!((read, kind, record), (-libc::E2BIG, too_many, Some(1)));
+
+    let manifest = with_signatures(2);
+    let mut ends = [0; 2];
+    // SAFETY: `ends` has room for the two descriptors pipe2() makes.
+    assert_eq!(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+    // SAFETY: the descriptors are new, and nothing else owns them.
+    let (from, into) = unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) };
+    let fd = into.as_raw_fd();
+    // SAFETY: each object is made once, freed once, and not used after
+    // that, and the places are locals. The bytes of a reader are there
+    // until it is freed, and the pipe until the writers are.
+    unsafe {
+        // A reader is configured before its first read, whatever that
+        // returned: -EAGAIN of a fed reader as well. Feeding it reads
+        // nothing, and neither does a call that is not valid.
+        let (mut reader, mut object) = (ptr::null_mut(), ptr::null_mut());
+        let (data, size) = (manifest.as_ptr().cast(), manifest.len());
+        let opened = uapi16_reader_open_memory(data, size, None, ptr::null_mut(), &mut reader, ptr::null_mut());
+        assert_eq!(opened, 0);
+        assert_eq!(uapi16_reader_set_max_signatures(reader, 1), 0);
+        assert_eq!(uapi16_reader_set_max_signatures(reader, 1), 0);
+        assert!(uapi16_reader_next(reader, &mut object, ptr::null_mut()) > 0);
+        assert_eq!(uapi16_reader_set_max_signatures(reader, 2), -libc::EINVAL);
+        uapi16_reader_free(reader);
+        assert_eq!(uapi16_reader_new(None, ptr::null_mut(), &mut reader), 0);
+        let mut fed = 0;
+        assert_eq!(uapi16_reader_feed(reader, data, 1, &mut fed, ptr::null_mut()), 0);
+        assert_eq!(
+            uapi16_reader_next(reader, ptr::null_mut(), ptr::null_mut()),
+            -libc::EINVAL
+        );
+        assert_eq!(uapi16_reader_set_max_signatures(reader, 1), 0);
+        assert_eq!(uapi16_reader_next(reader, &mut object, ptr::null_mut()), -libc::EAGAIN);
+        assert_eq!(uapi16_reader_set_max_signatures(reader, 2), -libc::EINVAL);
+        uapi16_reader_free(reader);
+        assert!(object.is_null());
+
+        // A writer of records refuses the one past the most, about the
+        // record it would have been, and goes on: a file object can
+        // follow it.
+        let (mut pkcs7, mut openpgp, mut a) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        assert_eq!(uapi16_signature_object_new(c"pkcs7".as_ptr(), &mut pkcs7), 0);
+        assert_eq!(uapi16_signature_object_new(c"openpgp".as_ptr(), &mut openpgp), 0);
+        assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut a, ptr::null_mut()), 0);
+        let mut writer = ptr::null_mut();
+        let begun = uapi16_writer_begin(fd, ptr::null(), None, ptr::null_mut(), &mut writer, ptr::null_mut());
+        assert_eq!(begun, 0);
+        assert_eq!(uapi16_writer_set_max_signatures(writer, 0), 0);
+        let mut error = ptr::null_mut();
+        assert_eq!(uapi16_writer_write_signature(writer, pkcs7, &mut error), -libc::E2BIG);
+        assert_eq!(uapi16_error_kind(error), too_many);
+        assert_eq!(got(uapi16_error_record_number, error), Ok(1));
+        error = uapi16_error_free(error);
+        assert_eq!(uapi16_writer_write_file(writer, a, ptr::null_mut()), 0);
+        assert_eq!(uapi16_writer_set_max_signatures(writer, 1), 0);
+        assert_eq!(uapi16_writer_write_signature(writer, pkcs7, ptr::null_mut()), 0);
+        assert_eq!(uapi16_writer_write_signature(writer, openpgp, &mut error), -libc::E2BIG);
+        assert_eq!(got(uapi16_error_record_number, error), Ok(3));
+        uapi16_error_free(error);
+        assert_eq!(uapi16_writer_set_max_signatures(writer, 2), -libc::EINVAL);
+        assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
+        assert_eq!(uapi16_writer_set_max_signatures(writer, 2), -libc::ESTALE);
+        uapi16_writer_free(writer);
+
+        // A manifest writer takes how many before its signed part and
+        // after it, and none once it added one or finished. The same
+        // signature object again is not added, and doesn't count.
+        let mut options = ptr::null_mut();
+        assert_eq!(uapi16_manifest_options_new(&mut options), 0);
+        for before in [true, false] {
+            let mut sorting = ptr::null_mut();
+            assert_eq!(
+                uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
+                0
+            );
+            if before {
+                assert_eq!(uapi16_manifest_writer_set_max_signatures(sorting, 1), 0);
+            }
+            let (no_report, no_error) = (ptr::null_mut(), ptr::null_mut());
+            let ended = uapi16_manifest_writer_finish_signed_part(sorting, None, ptr::null_mut(), no_report, no_error);
+            assert_eq!(ended, 0);
+            if !before {
+                assert_eq!(uapi16_manifest_writer_set_max_signatures(sorting, 1), 0);
+            }
+            for _ in 0..2 {
+                assert_eq!(uapi16_manifest_writer_add_signature(sorting, pkcs7, ptr::null_mut()), 0);
+            }
+            let mut error = ptr::null_mut();
+            assert_eq!(
+                uapi16_manifest_writer_add_signature(sorting, openpgp, &mut error),
+                -libc::E2BIG
+            );
+            assert_eq!(got(uapi16_error_record_number, error), Ok(2));
+            uapi16_error_free(error);
+            assert_eq!(uapi16_manifest_writer_set_max_signatures(sorting, 2), -libc::EINVAL);
+            let finished = uapi16_manifest_writer_finish(sorting, ptr::null_mut(), ptr::null_mut());
+            assert_eq!(finished, 0);
+            assert_eq!(uapi16_manifest_writer_set_max_signatures(sorting, 2), -libc::ESTALE);
+            uapi16_manifest_writer_free(sorting);
+        }
+        uapi16_manifest_options_free(options);
+        uapi16_file_object_free(a);
+        uapi16_signature_object_free(openpgp);
+        uapi16_signature_object_free(pkcs7);
+    }
+    drop((from, into));
 }
 
 /// A fed reader keeps no buffer of what it is fed: it takes it up to the

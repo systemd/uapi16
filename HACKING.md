@@ -71,7 +71,9 @@ capi::tests::threads_read_lent_contents_objects,
 capi::tests::lists_after_adds,
 capi::tests::lists_after_set,
 capi::tests::extensions_through_pointers,
-capi::tests::extension_errors_through_pointers and
+capi::tests::extension_errors_through_pointers,
+capi::tests::through_a_pipe, capi::tests::generations,
+capi::runs::tests, capi::tests::signature_objects_past_the_most and
 capi::tests::checks_what_a_caller_passes.
 A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
@@ -136,6 +138,15 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   borrows them is freed. The library never closes a descriptor of the
   caller.
 
+## Signatures
+
+- The library makes and verifies no signature, and hashes nothing for
+  one. It hands the signed part to the caller.
+- Every error a reader makes itself ends it, as an error of its input
+  does, such as the one of a signature object past those it takes. None
+  is -EAGAIN.
+- A reader and a writer take the same number of signature objects.
+
 ## Getters and setters
 
 - A getter returns an int, and stores what it gets in its last
@@ -190,8 +201,15 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   such as uapi16_file_object_set_fs_label() or
   uapi16_file_object_set_order(), stores it on any object, and a writer
   refuses it on any other.
-- A setter fails with -EINVAL for an argument it can't take, and with
-  -ECHILD in a child after fork(), and in no other way.
+- A setter of a field fails with -EINVAL for an argument it can't take,
+  and with -ECHILD in a child after fork(), and in no other way. The
+  calls that configure a reader or a writer, such as
+  uapi16_reader_set_max_signatures(), store no error either and fail as
+  such a setter does, and also for the state of their object, after the
+  checks of what they are given and of their process, as "Calls" has
+  them: a reader with -EINVAL once it read, and a writer with -ESTALE
+  once it takes nothing more and with -EINVAL once it wrote a signature
+  object.
 - A value that a later header can name and this library doesn't know is
   the exception: a feature, an order, a state of validity, a flag or a
   bit of flags of a later library fails with -EOPNOTSUPP instead, so that

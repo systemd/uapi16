@@ -191,6 +191,7 @@ impl uapi16_error {
                 uapi16_error_kind_t::UAPI16_ERROR_CALLBACK,
                 uapi16_error::io_kind_of(error).1,
             ),
+            ErrorKind::TooManySignatures => (uapi16_error_kind_t::UAPI16_ERROR_TOO_MANY_SIGNATURES, libc::E2BIG),
         }
     }
 

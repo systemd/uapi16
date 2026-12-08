@@ -91,7 +91,9 @@ used now: its root file object is not revoked, and the time is inside
 its validity window.
 
 check does not look at the validity of the other file objects. It
-verifies signatures only with --verify.
+verifies signatures only with --verify. A manifest with more than 16
+signature objects is refused, whatever their mechanisms, also without
+--verify.
 
 Options:
   --verify=FILE  Verify the signatures of the manifest against the keys

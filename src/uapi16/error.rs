@@ -263,6 +263,10 @@ pub enum ErrorKind {
     /// [`Error::io_error`] is its error. The C API has it as the error of
     /// a callback.
     Callback,
+    /// A manifest has more signature objects than a reader takes, or a
+    /// writer was given more than it writes, see
+    /// [`Reader::set_max_signatures`](crate::Reader::set_max_signatures).
+    TooManySignatures,
 }
 
 impl ErrorKind {
@@ -290,6 +294,7 @@ impl ErrorKind {
             ErrorKind::NotYetValid => "notYetValid",
             ErrorKind::Expired => "expired",
             ErrorKind::Callback => "callback",
+            ErrorKind::TooManySignatures => "tooManySignatures",
         }
     }
 }
@@ -679,6 +684,20 @@ impl Error {
         };
         let message = format!("handing over the signed part failed: {}", error);
         Error::new(ErrorKind::Callback, message).caused_by(error)
+    }
+
+    /// A signature object past the `max` that a reader takes, see
+    /// [`Reader::set_max_signatures`](crate::Reader::set_max_signatures).
+    pub(crate) fn too_many_read(max: u64) -> Error {
+        let message = format!("the reader takes no more signature objects than {}", max);
+        Error::new(ErrorKind::TooManySignatures, message)
+    }
+
+    /// A signature object past the `max` that a writer writes, see
+    /// [`Writer::set_max_signatures`](crate::Writer::set_max_signatures).
+    pub(crate) fn too_many_written(max: u64) -> Error {
+        let message = format!("the writer writes no more signature objects than {}", max);
+        Error::new(ErrorKind::TooManySignatures, message)
     }
 
     /// A record that is not JSON, that has a key twice in an object, or
@@ -1319,6 +1338,7 @@ mod tests {
             (ErrorKind::NotYetValid, "notYetValid"),
             (ErrorKind::Expired, "expired"),
             (ErrorKind::Callback, "callback"),
+            (ErrorKind::TooManySignatures, "tooManySignatures"),
         ];
         let mut names = std::collections::HashSet::new();
         for (kind, name) in kinds {

@@ -108,6 +108,13 @@ impl uapi16_writer {
         Ok(self.writer()?.write_signature(&signature.signature)?)
     }
 
+    /// What uapi16_writer_set_max_signatures() does. A writer that is
+    /// finished, or that a write ended, takes it no more.
+    pub(super) fn set_max_signatures(&mut self, max: u64) -> Result<(), uapi16_error> {
+        self.process.check()?;
+        Ok(self.writer()?.set_max_signatures(max)?)
+    }
+
     /// What uapi16_writer_finish() does. The writer is finished after
     /// that, also where the finish failed, and the descriptor of the caller
     /// is done with here, and is left open. A finish that comes again
@@ -260,6 +267,13 @@ pub(super) unsafe extern "C" fn uapi16_writer_write_file(
 /// would be one the signature does not cover. The signature objects of a
 /// manifest sign the manifest up to the first of them, which is all that the
 /// writer wrote to its descriptor before the first call of this.
+///
+/// The writer writes UAPI16_SIGNATURES_MAX_DEFAULT of them at most, see
+/// uapi16_writer_set_max_signatures(), and refuses one more with
+/// UAPI16_ERROR_TOO_MANY_SIGNATURES. A refused object is not written and
+/// doesn't count, and the writer goes on as if it had not been given it: a
+/// file object can still follow, and the next record has the number this
+/// one would have had.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_writer_write_signature(
@@ -279,6 +293,19 @@ pub(super) unsafe extern "C" fn uapi16_writer_write_signature(
         _ => Err(uapi16_error::misuse()),
     };
     reterr_error.returned(written)
+}
+
+/// Sets how many signature objects the writer writes at most to `max`,
+/// UAPI16_SIGNATURES_MAX_DEFAULT unless set, as a reader takes that many, see
+/// uapi16_reader_set_max_signatures(). Fails with -EINVAL for NULL, with
+/// -ECHILD in a child after fork(), with -ESTALE for a writer that takes
+/// nothing more, and with -EINVAL once a signature object was written.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_writer_set_max_signatures(writer: *mut uapi16_writer, max: u64) -> c_int {
+    // SAFETY: by the rules of the caller `writer` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_writer::change(writer, |writer| writer.set_max_signatures(max)) }
 }
 
 /// Ends the manifest with its trailer. The writer is finished after this,

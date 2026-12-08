@@ -274,6 +274,12 @@ pub(super) enum uapi16_error_kind_t {
     /// or EIO for one that says that nothing was lost and for a number that
     /// is no errno.
     UAPI16_ERROR_CALLBACK = 22,
+    // 23 and 24 go to the kinds of a manifest without a signature and of
+    // one whose signatures don't verify.
+    /// A manifest has more signature objects than a reader takes, or a
+    /// writer was given more than it writes, see
+    /// uapi16_reader_set_max_signatures(). E2BIG.
+    UAPI16_ERROR_TOO_MANY_SIGNATURES = 25,
 }
 
 /// Which rule of the names of a manifest a name breaks.
@@ -717,6 +723,17 @@ pub const UAPI16_DEVICE_NONE: u64 = u64::MAX;
 pub const UAPI16_CONTENTS_MAX: usize = 256;
 
 const _: () = assert!(UAPI16_CONTENTS_MAX == crate::MAX_CONTENTS);
+
+/// The most signature objects a reader takes and a writer writes, unless
+/// uapi16_reader_set_max_signatures(), uapi16_writer_set_max_signatures() or
+/// uapi16_manifest_writer_set_max_signatures() says otherwise: 16, the most
+/// that systemd, erofs-utils and fsmanifest try.
+// It is for C, and Rust has DEFAULT_MAX_SIGNATURES, which the assertion
+// below holds it to. rustc 1.85 doesn't count that as a use.
+#[allow(unreachable_pub, dead_code)]
+pub const UAPI16_SIGNATURES_MAX_DEFAULT: u64 = 16;
+
+const _: () = assert!(UAPI16_SIGNATURES_MAX_DEFAULT == crate::DEFAULT_MAX_SIGNATURES);
 
 /// The largest record a reader takes and a writer writes, from its record
 /// separator up to the next one, 4 MiB. No piece of the signed part that a

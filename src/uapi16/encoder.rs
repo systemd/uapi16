@@ -197,8 +197,13 @@ impl Encoder {
         Ok(())
     }
 
-    /// Puts together the record of the signature object `signature`.
-    pub(crate) fn encode_signature(&mut self, signature: &SignatureObject) -> Result<(), Error> {
+    /// Puts together the record of the signature object `signature`, and
+    /// checks it, but does not count it: [`Encoder::commit_signature`]
+    /// does that once the record went out. So a writer that refuses the
+    /// record after this, for the number of signature objects, leaves the
+    /// encoder as it was: a file object can still follow, and the next
+    /// record has the number this one would have had.
+    pub(crate) fn put_signature_together(&mut self, signature: &SignatureObject) -> Result<(), Error> {
         let record_number = self.next_record_number;
         if self.stage == Stage::Done {
             return Err(Error::data_after_trailer(record_number));
@@ -209,10 +214,15 @@ impl Encoder {
             .map_err(|e| {
                 self.clear_record();
                 e.in_record(record_number)
-            })?;
+            })
+    }
+
+    /// Counts the record of the signature object that
+    /// [`Encoder::put_signature_together`] put together, which went out: no
+    /// file object can follow it, and the next record has the next number.
+    pub(crate) fn commit_signature(&mut self) {
         self.stage = Stage::Signatures;
         self.advance();
-        Ok(())
     }
 
     /// Puts together the record of the trailer object.
