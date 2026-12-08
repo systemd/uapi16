@@ -1112,27 +1112,28 @@ mod tests {
 
     #[test]
     fn the_parameter_sets() {
-        let mut sha2 = Vec::new();
-        for (name, key_type) in PARAMETER_SETS {
-            let name = name.to_str().unwrap();
-            match key_type {
-                KeyType::MlDsa => assert!(name.starts_with("ML-DSA-"), "{}", name),
-                KeyType::SlhDsaShake => assert!(name.starts_with("SLH-DSA-SHAKE-"), "{}", name),
-                KeyType::SlhDsaSha2(digest) => sha2.push((name, digest)),
-                other => panic!("{}: {:?}", name, other),
-            }
-        }
         // RFC 9814 4 has SHA-256 for the sets of SHA-2 of 128 bits, and
         // SHA-512 for those of 192 and 256 bits.
+        let sha256 = KeyType::SlhDsaSha2(Digest::Sha256);
+        let sha512 = KeyType::SlhDsaSha2(Digest::Sha512);
         assert_eq!(
-            sha2,
+            PARAMETER_SETS.map(|(name, key_type)| (name.to_str().unwrap(), key_type)),
             [
-                ("SLH-DSA-SHA2-128s", Digest::Sha256),
-                ("SLH-DSA-SHA2-128f", Digest::Sha256),
-                ("SLH-DSA-SHA2-192s", Digest::Sha512),
-                ("SLH-DSA-SHA2-192f", Digest::Sha512),
-                ("SLH-DSA-SHA2-256s", Digest::Sha512),
-                ("SLH-DSA-SHA2-256f", Digest::Sha512),
+                ("ML-DSA-44", KeyType::MlDsa),
+                ("ML-DSA-65", KeyType::MlDsa),
+                ("ML-DSA-87", KeyType::MlDsa),
+                ("SLH-DSA-SHA2-128s", sha256),
+                ("SLH-DSA-SHA2-128f", sha256),
+                ("SLH-DSA-SHA2-192s", sha512),
+                ("SLH-DSA-SHA2-192f", sha512),
+                ("SLH-DSA-SHA2-256s", sha512),
+                ("SLH-DSA-SHA2-256f", sha512),
+                ("SLH-DSA-SHAKE-128s", KeyType::SlhDsaShake),
+                ("SLH-DSA-SHAKE-128f", KeyType::SlhDsaShake),
+                ("SLH-DSA-SHAKE-192s", KeyType::SlhDsaShake),
+                ("SLH-DSA-SHAKE-192f", KeyType::SlhDsaShake),
+                ("SLH-DSA-SHAKE-256s", KeyType::SlhDsaShake),
+                ("SLH-DSA-SHAKE-256f", KeyType::SlhDsaShake),
             ]
         );
     }
