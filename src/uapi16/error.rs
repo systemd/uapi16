@@ -263,6 +263,11 @@ pub enum ErrorKind {
     /// [`Error::io_error`] is its error. The C API has it as the error of
     /// a callback.
     Callback,
+    /// A writer that handed its signed part to a tee was to finish without
+    /// a signature object, see
+    /// [`SignedManifestWriter::finish_unsigned`](crate::SignedManifestWriter::finish_unsigned)
+    /// and [`Writer::finish_unsigned`](crate::Writer::finish_unsigned).
+    Unsigned,
     /// A manifest has more signature objects than a reader takes, or a
     /// writer was given more than it writes, see
     /// [`Reader::set_max_signatures`](crate::Reader::set_max_signatures).
@@ -294,6 +299,7 @@ impl ErrorKind {
             ErrorKind::NotYetValid => "notYetValid",
             ErrorKind::Expired => "expired",
             ErrorKind::Callback => "callback",
+            ErrorKind::Unsigned => "unsigned",
             ErrorKind::TooManySignatures => "tooManySignatures",
         }
     }
@@ -684,6 +690,17 @@ impl Error {
         };
         let message = format!("handing over the signed part failed: {}", error);
         Error::new(ErrorKind::Callback, message).caused_by(error)
+    }
+
+    /// The finish of a writer that handed its signed part to a signer and
+    /// that `took` no signature object: "wrote" for a writer of records, and
+    /// "added" for one of a manifest.
+    pub(crate) fn unsigned(took: &str) -> Error {
+        let message = format!(
+            "the signed part went to a signer, and the writer {} no signature object",
+            took
+        );
+        Error::new(ErrorKind::Unsigned, message)
     }
 
     /// A signature object past the `max` that a reader takes, see
@@ -1338,6 +1355,7 @@ mod tests {
             (ErrorKind::NotYetValid, "notYetValid"),
             (ErrorKind::Expired, "expired"),
             (ErrorKind::Callback, "callback"),
+            (ErrorKind::Unsigned, "unsigned"),
             (ErrorKind::TooManySignatures, "tooManySignatures"),
         ];
         let mut names = std::collections::HashSet::new();

@@ -4101,10 +4101,12 @@ static void check_child(const struct forked *p) {
          * one that takes nothing more fails for the process here. */
         check_misuse(uapi16_manifest_writer_add_object(p->created, p->hello, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_finish(p->created, &no_report, &e), &e, ECHILD);
+        check_misuse(uapi16_manifest_writer_finish_unsigned(p->created, &no_report, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_add_object(p->opened, p->hello, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_finish(p->opened, &no_report, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_add_object(p->finished, p->hello, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_finish(p->finished, &no_report, &e), &e, ECHILD);
+        check_misuse(uapi16_manifest_writer_finish_unsigned(p->finished, &no_report, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_add_tree(p->created, p->tree, UAPI16_ADD_NONE, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_add_tree(p->finished, p->tree, UAPI16_ADD_NONE, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_finish_signed_part(p->opened, keep_piece, NULL, &no_report, &e), &e,
@@ -4132,9 +4134,11 @@ static void check_child(const struct forked *p) {
         check_misuse(uapi16_writer_write_file(p->records, p->hello, &e), &e, ECHILD);
         check_misuse(uapi16_writer_write_signature(p->records, p->signature, &e), &e, ECHILD);
         check_misuse(uapi16_writer_finish(p->records, &e), &e, ECHILD);
+        check_misuse(uapi16_writer_finish_unsigned(p->records, &e), &e, ECHILD);
         check_misuse(uapi16_writer_write_file(p->finished_records, p->hello, &e), &e, ECHILD);
         check_misuse(uapi16_writer_write_signature(p->finished_records, p->signature, &e), &e, ECHILD);
         check_misuse(uapi16_writer_finish(p->finished_records, &e), &e, ECHILD);
+        check_misuse(uapi16_writer_finish_unsigned(p->finished_records, &e), &e, ECHILD);
 
         /* A signature object is not changed here, and its extension fields
          * are not read. A list that is not valid fails for that first. */
@@ -15094,7 +15098,7 @@ static void test_signing_writer(void) {
                 root = read_all(fd, &root_size);
                 check_same(root, root_size, ROOT, strlen(ROOT));
                 check_same(written.bytes, written.size, root, root_size);
-                check_eq(uapi16_manifest_writer_finish(w, NULL, &e), 0);
+                check_eq(uapi16_manifest_writer_finish_unsigned(w, NULL, &e), 0);
                 w = uapi16_manifest_writer_free(w);
                 check_eq(lseek(fd, 0, SEEK_SET), 0);
                 check_eq(uapi16_reader_open(fd, keep_piece, &root_read, &reader, NULL), 0);
@@ -15197,6 +15201,178 @@ static void test_signing_writer(void) {
         /* None of that changed the writer. */
         check_eq(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e), 0);
         check(!e);
+}
+
+/* Checks that the file `fd` holds `text` and nothing else. */
+static void check_holds(int fd, const char *text) {
+        _cleanup_(freep) char *data = NULL;
+        size_t size;
+
+        data = read_all(fd, &size);
+        check_same(data, size, text, strlen(text));
+}
+
+/*
+ * A writer that handed its signed part to a signer finishes only with a
+ * signature object: a sorting writer once it wrote its signed part, with a
+ * callback or without one, a writer of records with a callback and one
+ * behind a signed part. Their finish fails with UAPI16_ERROR_UNSIGNED and
+ * writes nothing more, and is the end of the writer. The finish without a
+ * signature object writes what the finish of a writer for nobody writes,
+ * and after one fails with -EINVAL and changes nothing. A refused one
+ * doesn't count, and a writer that a write ended says so first.
+ */
+static void test_unsigned_finishes(void) {
+        _cleanup_(closep) int out = make_dir(tmp_fd, "unsigned"), fd = scratch_file(), plain = scratch_file(),
+                              full = open("/dev/full", O_WRONLY | O_CLOEXEC);
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *sorting = NULL;
+        _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL, *unsigned_report = NULL;
+        _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *pkcs7 = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *a = make_object("a"), *read = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        _cleanup_(freep) char *expected = NULL;
+        struct pieces taken = { .size = 0 };
+        size_t expected_size;
+        int r;
+
+        check(full >= 0);
+        check_eq(uapi16_signature_object_new("pkcs7", &pkcs7), 0);
+
+        /* A sorting writer that wrote its signed part, with a callback and
+         * without one. Its new file goes, and a finish that comes again
+         * returns the same, also the one without a signature object. */
+        for (int with_callback = 0; with_callback < 2; with_callback++) {
+                check_eq(uapi16_manifest_writer_create_at(o, out, "m", &sorting, NULL), 0);
+                check_eq(uapi16_manifest_writer_add_object(sorting, a, NULL), 0);
+                r = uapi16_manifest_writer_finish_signed_part(sorting, with_callback ? keep_piece : NULL, &taken, NULL,
+                                                              NULL);
+                check_eq(r, 0);
+                r = uapi16_manifest_writer_finish(sorting, &report, &e);
+                check_error(r, e, UAPI16_ERROR_UNSIGNED, ENOKEY, NULL, 0);
+                check_str(uapi16_error_message(e),
+                          "the signed part went to a signer, and the writer added no signature object");
+                e = uapi16_error_free(e);
+                check(!report);
+                check_eq(uapi16_manifest_writer_finish(sorting, NULL, NULL), -ENOKEY);
+                check_eq(uapi16_manifest_writer_finish_unsigned(sorting, NULL, NULL), -ENOKEY);
+                check_ended(uapi16_manifest_writer_add_signature(sorting, pkcs7, &e), &e);
+                sorting = uapi16_manifest_writer_free(sorting);
+                check_eq(count_entries(tmp_fd, "unsigned"), 0);
+        }
+        /* One of a descriptor leaves its signed part there, without a
+         * trailer, which no reader takes. */
+        check_eq(uapi16_manifest_writer_open(o, fd, &sorting, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(sorting, a, NULL), 0);
+        check_eq(uapi16_manifest_writer_finish_signed_part(sorting, NULL, NULL, NULL, NULL), 0);
+        check_eq(uapi16_manifest_writer_finish(sorting, NULL, NULL), -ENOKEY);
+        sorting = uapi16_manifest_writer_free(sorting);
+        reader = open_reader(fd);
+        check_eq(uapi16_reader_next(reader, &read, NULL), UAPI16_READ_FILE);
+        check_refused(uapi16_reader_next(reader, &read, &e), &e, "noTrailer", NULL, NULL);
+        reader = uapi16_reader_free(reader);
+
+        /* Without a signature object it writes what a writer writes that
+         * wrote no signed part, before its signed part and after it. */
+        check_eq(uapi16_manifest_writer_open(o, plain, &sorting, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(sorting, a, NULL), 0);
+        check_eq(uapi16_manifest_writer_finish(sorting, &report, NULL), 0);
+        sorting = uapi16_manifest_writer_free(sorting);
+        expected = read_all(plain, &expected_size);
+        for (int signed_part = 0; signed_part < 2; signed_part++) {
+                empty(fd);
+                check_eq(uapi16_manifest_writer_open(o, fd, &sorting, NULL), 0);
+                check_eq(uapi16_manifest_writer_add_object(sorting, a, NULL), 0);
+                if (signed_part)
+                        check_eq(uapi16_manifest_writer_finish_signed_part(sorting, NULL, NULL, NULL, NULL), 0);
+                check_eq(uapi16_manifest_writer_finish_unsigned(sorting, &unsigned_report, NULL), 0);
+                check_same_report(unsigned_report, report);
+                unsigned_report = uapi16_manifest_report_free(unsigned_report);
+                check_eq(uapi16_manifest_writer_finish_unsigned(sorting, &unsigned_report, NULL), 0);
+                check_same_report(unsigned_report, report);
+                unsigned_report = uapi16_manifest_report_free(unsigned_report);
+                sorting = uapi16_manifest_writer_free(sorting);
+                check_holds(fd, expected);
+        }
+        /* After a signature object it changes nothing, and the finish
+         * writes the signature object. */
+        empty(fd);
+        check_eq(uapi16_manifest_writer_open(o, fd, &sorting, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(sorting, a, NULL), 0);
+        check_eq(uapi16_manifest_writer_finish_signed_part(sorting, NULL, NULL, NULL, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_signature(sorting, pkcs7, NULL), 0);
+        check_misuse(uapi16_manifest_writer_finish_unsigned(sorting, NULL, &e), &e, EINVAL);
+        check_eq(uapi16_manifest_writer_finish(sorting, NULL, NULL), 0);
+        sorting = uapi16_manifest_writer_free(sorting);
+        check_holds(fd, ROOT FILE_OBJECT("a") SIGNATURE_OBJECT("pkcs7") TRAILER);
+        /* A refused one doesn't count. */
+        check_eq(uapi16_manifest_writer_open(o, null_fd, &sorting, NULL), 0);
+        check_eq(uapi16_manifest_writer_set_max_signatures(sorting, 0), 0);
+        check_eq(uapi16_manifest_writer_finish_signed_part(sorting, NULL, NULL, NULL, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_signature(sorting, pkcs7, NULL), -E2BIG);
+        check_eq(uapi16_manifest_writer_finish(sorting, NULL, NULL), -ENOKEY);
+        sorting = uapi16_manifest_writer_free(sorting);
+        check_misuse(uapi16_manifest_writer_finish_unsigned(NULL, NULL, &e), &e, EINVAL);
+
+        /* A writer of records with a callback writes no trailer without a
+         * signature object, and once it wrote one changes nothing. */
+        empty(fd);
+        check_eq(uapi16_writer_begin(fd, NULL, keep_piece, &taken, &w, NULL), 0);
+        r = uapi16_writer_finish(w, &e);
+        check_error(r, e, UAPI16_ERROR_UNSIGNED, ENOKEY, NULL, 0);
+        check_str(uapi16_error_message(e), "the signed part went to a signer, and the writer wrote no signature object");
+        e = uapi16_error_free(e);
+        check_eq(uapi16_writer_finish(w, NULL), -ENOKEY);
+        check_eq(uapi16_writer_finish_unsigned(w, NULL), -ENOKEY);
+        w = uapi16_writer_free(w);
+        check_holds(fd, ROOT);
+        empty(fd);
+        check_eq(uapi16_writer_begin(fd, NULL, keep_piece, &taken, &w, NULL), 0);
+        check_eq(uapi16_writer_finish_unsigned(w, NULL), 0);
+        w = uapi16_writer_free(w);
+        check_holds(fd, ROOT TRAILER);
+        empty(fd);
+        check_eq(uapi16_writer_begin(fd, NULL, keep_piece, &taken, &w, NULL), 0);
+        check_eq(uapi16_writer_write_signature(w, pkcs7, NULL), 0);
+        check_misuse(uapi16_writer_finish_unsigned(w, &e), &e, EINVAL);
+        check_eq(uapi16_writer_finish(w, NULL), 0);
+        w = uapi16_writer_free(w);
+        check_holds(fd, ROOT SIGNATURE_OBJECT("pkcs7") TRAILER);
+        /* Without a callback it finishes as ever. */
+        empty(fd);
+        check_eq(uapi16_writer_begin(fd, NULL, NULL, NULL, &w, NULL), 0);
+        check_eq(uapi16_writer_finish(w, NULL), 0);
+        w = uapi16_writer_free(w);
+        check_holds(fd, ROOT TRAILER);
+        /* Behind a signed part it needs a signature object as well. */
+        empty(fd);
+        check_eq(uapi16_writer_begin_signatures(fd, &w, NULL), 0);
+        check_eq(uapi16_writer_finish(w, NULL), -ENOKEY);
+        w = uapi16_writer_free(w);
+        check_holds(fd, "");
+        check_eq(uapi16_writer_begin_signatures(fd, &w, NULL), 0);
+        check_eq(uapi16_writer_finish_unsigned(w, NULL), 0);
+        w = uapi16_writer_free(w);
+        check_holds(fd, TRAILER);
+        /* A refused one doesn't count. */
+        check_eq(uapi16_writer_begin_signatures(null_fd, &w, NULL), 0);
+        check_eq(uapi16_writer_set_max_signatures(w, 0), 0);
+        check_eq(uapi16_writer_write_signature(w, pkcs7, NULL), -E2BIG);
+        check_eq(uapi16_writer_finish(w, NULL), -ENOKEY);
+        w = uapi16_writer_free(w);
+        /* A writer that a write ended says so first. */
+        check_eq(uapi16_writer_begin_signatures(full, &w, NULL), 0);
+        check_eq(uapi16_writer_write_signature(w, pkcs7, NULL), -ENOSPC);
+        r = uapi16_writer_finish(w, &e);
+        check_error(r, e, UAPI16_ERROR_ENDED, ESTALE, NULL, 0);
+        e = uapi16_error_free(e);
+        r = uapi16_writer_finish_unsigned(w, &e);
+        check_error(r, e, UAPI16_ERROR_ENDED, ESTALE, NULL, 0);
+        e = uapi16_error_free(e);
+        w = uapi16_writer_free(w);
+        check_misuse(uapi16_writer_finish_unsigned(NULL, &e), &e, EINVAL);
 }
 
 /*
@@ -16147,6 +16323,7 @@ int main(int argc, char *argv[]) {
                 { "written signed part", test_written_signed_part },
                 { "second signer", test_second_signer },
                 { "signing writer", test_signing_writer },
+                { "unsigned finishes", test_unsigned_finishes },
                 { "scratch files of a signed part", test_scratch_files_of_a_signed_part },
                 { "openssl", test_openssl },
                 { "sha256", test_sha256 },

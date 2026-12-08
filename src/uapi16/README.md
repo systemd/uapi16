@@ -35,7 +35,8 @@ used at a given time (check_validity).
 Signature objects are read and written, but not verified or made: the
 library hands the bytes they sign to the caller, as it reads or writes
 them, and the caller verifies or signs them. A reader takes 16 signature
-objects at most, and a writer writes no more. The data of the files is
+objects at most, and a writer writes no more. A writer refuses to finish
+without a signature what it handed to a signer. The data of the files is
 read by the caller: uapi16 opens no file a manifest points to, fetches
 no URL and decodes nothing. A reader checks the literals a manifest
 carries as far as that takes no decoding.

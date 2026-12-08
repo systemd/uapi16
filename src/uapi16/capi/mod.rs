@@ -118,10 +118,10 @@ use crate::sys::NewFile;
 use crate::wipe::{WipedCString, WipedString};
 use crate::{
     Accept, AddFlags, ContentsLocation, ContentsObject, ExtensionName, ExtensionValue, ExtensionValueError, FatSerial,
-    Features, Fed, FileObject, FilePath, FilePathBuf, FileSystemIdentity, GptPartition, InodeAttributes, InodeType,
-    ManifestOptions, ManifestReport, ManifestWriter, Mode, Name, NameBuf, NameProblem, Order, Reader, Refused,
-    RootObject, Sha256, Sha256Context, SignatureObject, SignedManifestWriter, Source, SourceLocation, Uuid, Validity,
-    ValidityWindow, Writer,
+    Features, Fed, FileObject, FilePath, FilePathBuf, FileSystemIdentity, FinishUnsignedError, GptPartition,
+    InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter, Mode, Name, NameBuf, NameProblem,
+    Order, Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject, SignedManifestWriter, Source,
+    SourceLocation, Uuid, Validity, ValidityWindow, Writer,
 };
 
 mod finishing;

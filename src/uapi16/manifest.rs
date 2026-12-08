@@ -452,11 +452,113 @@ impl<W> fmt::Display for AddTreeError<W> {
     }
 }
 
-impl<W: fmt::Debug> std::error::Error for AddTreeError<W> {}
+impl<W: fmt::Debug> std::error::Error for AddTreeError<W> {
+    /// The source of the error the call failed with, as [`Error`] has it.
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        std::error::Error::source(&self.error)
+    }
+}
 
 impl<W> From<AddTreeError<W>> for Error {
     /// What the call failed with. The writer goes.
     fn from(error: AddTreeError<W>) -> Error {
+        error.error
+    }
+}
+
+/// The error of [`Writer::finish_unsigned`](crate::Writer::finish_unsigned)
+/// and [`SignedManifestWriter::finish_unsigned`]: what the call failed with,
+/// and the writer, where the call gives it back. As [`AddTreeError`] hands
+/// back a writer that walked nothing, this hands back a writer that wrote
+/// or added a signature object, as it was: that is no call to finish
+/// unsigned, and it changes nothing. A finish that failed otherwise, by a
+/// write or on a writer that ended, leaves no writer.
+///
+/// It converts into the [`Error`] it holds, so `?` takes it where the
+/// writer is not needed.
+///
+/// ```
+/// use uapi16::{ErrorKind, ManifestOptions, SignatureObject};
+///
+/// let writer = ManifestOptions::new().open(Vec::new())?;
+/// let mut signed = Vec::new();
+/// let (mut writer, _) = writer.finish_signed_part(&mut signed)?;
+/// let mut signature = SignatureObject::new("x-example");
+/// signature.set_data(Some(format!("{} bytes", signed.len()).into_bytes()));
+/// writer.add_signature(&signature)?;
+/// // A signature object was added, which an unsigned finish would drop.
+/// let e = writer.finish_unsigned().unwrap_err();
+/// assert_eq!(e.error().kind(), ErrorKind::InvalidArgument);
+/// let writer = e.into_inner().expect("a writer that added a signature object");
+/// let (manifest, _) = writer.finish()?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub struct FinishUnsignedError<X> {
+    error: Error,
+    /// The writer, in a box of its own, so that the error stays small.
+    writer: Option<Box<X>>,
+}
+
+impl<X> FinishUnsignedError<X> {
+    /// The error `error` of a finish, which gives back `writer`, where
+    /// there is one.
+    pub(crate) fn new(error: Error, writer: Option<X>) -> FinishUnsignedError<X> {
+        FinishUnsignedError {
+            error,
+            writer: writer.map(Box::new),
+        }
+    }
+
+    /// What the call failed with.
+    pub fn error(&self) -> &Error {
+        &self.error
+    }
+
+    /// The writer the call took, as it was, where it gives it back: for a
+    /// writer that wrote or added a signature object, and None for a
+    /// finish that failed otherwise.
+    pub fn into_inner(self) -> Option<X> {
+        self.writer.map(|writer| *writer)
+    }
+
+    /// What the call failed with, without the writer.
+    pub fn into_error(self) -> Error {
+        self.error
+    }
+
+    /// What the call failed with, and the writer of
+    /// [`FinishUnsignedError::into_inner`].
+    pub fn into_parts(self) -> (Error, Option<X>) {
+        (self.error, self.writer.map(|writer| *writer))
+    }
+}
+
+impl<X: fmt::Debug> fmt::Debug for FinishUnsignedError<X> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FinishUnsignedError")
+            .field("error", &self.error)
+            .field("writer", &self.writer)
+            .finish()
+    }
+}
+
+impl<X> fmt::Display for FinishUnsignedError<X> {
+    /// What the error the call failed with says.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl<X: fmt::Debug> std::error::Error for FinishUnsignedError<X> {
+    /// The source of the error the call failed with, as [`Error`] has it.
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        std::error::Error::source(&self.error)
+    }
+}
+
+impl<X> From<FinishUnsignedError<X>> for Error {
+    /// What the call failed with. The writer goes.
+    fn from(error: FinishUnsignedError<X>) -> Error {
         error.error
     }
 }
@@ -714,7 +816,7 @@ impl<W: Write> ManifestWriter<W> {
 
     /// Writes the manifest and returns what it was written to and what it
     /// lists: [`ManifestWriter::finish_signed_part`] without a tee, and
-    /// [`SignedManifestWriter::finish`] without signature objects. With
+    /// [`SignedManifestWriter::finish_unsigned`]. With
     /// [`ManifestOptions::create_at`] the file gets its name now, unless
     /// something else took it since, which is [`ErrorKind::Exists`]. Where
     /// something fails once the file has its name, such as the sync of its
@@ -730,7 +832,7 @@ impl<W: Write> ManifestWriter<W> {
     /// object of a caller where it comes.
     pub fn finish(self) -> Result<(W, ManifestReport), Error> {
         let (signed, _) = self.finish_signed_part(io::sink())?;
-        signed.finish()
+        Ok(signed.finish_unsigned()?)
     }
 
     /// Writes the signed part of the manifest, the root and the file
@@ -1009,7 +1111,53 @@ impl<W: Write> SignedManifestWriter<W> {
     /// [`ManifestOptions::create_at`] the file gets its name now, as
     /// [`ManifestWriter::finish`] says, and a write that fails gives the
     /// file up.
-    pub fn finish(mut self) -> Result<(W, ManifestReport), Error> {
+    ///
+    /// The signed part went to a signer, so the writer finishes only with a
+    /// signature object: without one this fails with an error of the kind
+    /// [`ErrorKind::Unsigned`], and writes nothing more. No reader takes
+    /// what [`ManifestWriter::finish_signed_part`] wrote, and the file of
+    /// [`ManifestOptions::create_at`] goes. A writer that signs nothing
+    /// after all says so with [`SignedManifestWriter::finish_unsigned`].
+    pub fn finish(self) -> Result<(W, ManifestReport), Error> {
+        if self.added.is_empty() {
+            if let Some(new_file) = &self.new_file {
+                new_file.give_up();
+            }
+            return Err(Error::unsigned("added"));
+        }
+        self.finished()
+    }
+
+    /// Writes the trailer object behind the signed part without a
+    /// signature object, as [`SignedManifestWriter::finish`] does with one,
+    /// whose call fails with an error of the kind [`ErrorKind::Unsigned`]
+    /// without a signature object: for a caller that wanted the report of
+    /// [`ManifestWriter::finish_signed_part`] first, and signs nothing after
+    /// all. Fails with an error of the kind [`ErrorKind::InvalidArgument`]
+    /// after [`SignedManifestWriter::add_signature`] added one, and hands
+    /// the writer back then, as it was, see [`FinishUnsignedError`]: that is
+    /// no call to finish unsigned, and a signature that was added is not
+    /// dropped.
+    pub fn finish_unsigned(self) -> Result<(W, ManifestReport), FinishUnsignedError<SignedManifestWriter<W>>> {
+        if let Err(error) = self.check_unsigned() {
+            return Err(FinishUnsignedError::new(error, Some(self)));
+        }
+        self.finished().map_err(|error| FinishUnsignedError::new(error, None))
+    }
+
+    /// Fails where a signature object was added, which no finish without
+    /// one drops.
+    pub(crate) fn check_unsigned(&self) -> Result<(), Error> {
+        if !self.added.is_empty() {
+            let message = "the writer added a signature object, and finishes with it";
+            return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()));
+        }
+        Ok(())
+    }
+
+    /// What the finishes do: writes the signature objects that were added
+    /// and the trailer object, and gives the file up where that failed.
+    fn finished(mut self) -> Result<(W, ManifestReport), Error> {
         let written = self.write_end();
         // A new file that is still here was never to get its name: the
         // manifest failed first. What was written of it goes as well.
@@ -1723,10 +1871,10 @@ mod tests {
     /// once, and refuses one whose record would be too large, naming the
     /// record it would have been. Its finish() writes them and the trailer
     /// behind the signed part, which a reader hands its tee the same bytes
-    /// of. Without signature objects the manifest is what finish() writes
-    /// alone. A tee that fails ends the writer, and one that would block is
-    /// no error that says to come again. One that is interrupted is asked
-    /// again, as write_all() does.
+    /// of. Without signature objects, the manifest of its finish_unsigned()
+    /// is what finish() writes alone. A tee that fails ends the writer, and
+    /// one that would block is no error that says to come again. One that
+    /// is interrupted is asked again, as write_all() does.
     #[test]
     fn signs_the_signed_part() {
         let objects: Vec<FileObject> = large_objects()
@@ -1775,7 +1923,7 @@ mod tests {
         assert!(reader.into_parts().1 == signed_part);
 
         let (signed, _) = writer().finish_signed_part(io::sink()).unwrap();
-        assert!(signed.finish().unwrap().0 == plain);
+        assert!(signed.finish_unsigned().unwrap().0 == plain);
 
         for kind in [io::ErrorKind::Other, io::ErrorKind::WouldBlock] {
             let e = writer().finish_signed_part(Refusing(kind)).unwrap_err();
@@ -1879,6 +2027,64 @@ mod tests {
         assert_eq!(read_whole(&out).unwrap().signatures, [numbered(1)]);
     }
 
+    /// A writer that wrote its signed part for a signer finishes only with
+    /// a signature object: without one finish() fails, writes nothing more,
+    /// and the new file of create_at() goes. finish_unsigned() writes the
+    /// manifest that ManifestWriter::finish() writes. After a signature
+    /// object it fails, changes nothing, and hands the writer back, whose
+    /// finish() writes it. A signature object that was refused doesn't
+    /// count.
+    #[test]
+    fn finishes_only_with_a_signature() {
+        let out = TempDir::new("manifest-unsigned");
+        let dir = File::open(&out.0).unwrap();
+        let writer = |name: &str| {
+            let mut writer = ManifestOptions::new().create_at(&dir, Path::new(name)).unwrap();
+            writer.add_object(&FileObject::new(testing::name("a"))).unwrap();
+            writer
+        };
+        let (signed, _) = writer("m").finish_signed_part(io::sink()).unwrap();
+        let e = signed.finish().unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Unsigned);
+        assert_eq!(
+            e.to_string(),
+            "the signed part went to a signer, and the writer added no signature object"
+        );
+        assert!(names_in(&out.0).is_empty());
+
+        let (_, report) = writer("plain").finish().unwrap();
+        let (signed, signed_report) = writer("m").finish_signed_part(io::sink()).unwrap();
+        let (_, unsigned_report) = signed.finish_unsigned().unwrap();
+        assert_eq!((signed_report, unsigned_report), (report, report));
+        assert_eq!(
+            fs::read(out.0.join("m")).unwrap(),
+            fs::read(out.0.join("plain")).unwrap()
+        );
+
+        let signature = SignatureObject::new("x-example");
+        let (mut signed, _) = writer("signed").finish_signed_part(io::sink()).unwrap();
+        signed.add_signature(&signature).unwrap();
+        let e = signed.finish_unsigned().unwrap_err();
+        assert_eq!(e.error().kind(), ErrorKind::InvalidArgument);
+        assert_eq!(
+            e.to_string(),
+            "the writer added a signature object, and finishes with it"
+        );
+        let signed = e.into_inner().unwrap();
+        signed.finish().unwrap();
+        let read = read_whole(&fs::read(out.0.join("signed")).unwrap()).unwrap();
+        assert_eq!(read.signatures, [signature]);
+
+        // One that was refused doesn't count.
+        let mut writer = writer("refused");
+        writer.set_max_signatures(0);
+        let (mut signed, _) = writer.finish_signed_part(io::sink()).unwrap();
+        let refused = signed.add_signature(&SignatureObject::new("x-example")).unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::TooManySignatures);
+        assert_eq!(signed.finish().unwrap_err().kind(), ErrorKind::Unsigned);
+        assert_eq!(names_in(&out.0), ["m", "plain", "signed"]);
+    }
+
     /// A step of the signed part that is larger than a record goes to the
     /// tee in pieces no larger than one: a record a few bytes short of
     /// MAX_RECORD_SIZE goes out in the same step as a small one, which the
@@ -1914,7 +2120,7 @@ mod tests {
         }
         let mut tee = Counted::default();
         let (signed, _) = writer.finish_signed_part(&mut tee).unwrap();
-        let (out, _) = signed.finish().unwrap();
+        let (out, _) = signed.finish_unsigned().map_err(Error::from).unwrap();
         assert!(out.largest > MAX_RECORD_SIZE, "{}", out.largest);
         assert!(tee.largest <= MAX_RECORD_SIZE, "{}", tee.largest);
         let trailer = sequence(&[TRAILER]);
@@ -3455,7 +3661,7 @@ mod tests {
         NameTaken,
         WalkFailed,
         Dropped,
-        /// finish_signed_part(), and then finish().
+        /// finish_signed_part(), and then finish_unsigned().
         Signed,
         /// finish_signed_part() with a tee that fails.
         TeeFailed,
@@ -3618,7 +3824,7 @@ mod tests {
                     assert!(sizes().iter().all(|&size| size == 0), "{:?}: {:?}", case, sizes());
                     // The new file has the signed part, and gets the rest.
                     assert!(manifest.as_ref().is_none_or(|manifest| size(manifest) > 0));
-                    drop(signed.finish().unwrap());
+                    drop(signed.finish_unsigned().unwrap());
                     assert!(manifest.as_ref().is_none_or(|manifest| size(manifest) > 0));
                 }
                 End::TeeFailed => {
@@ -3940,7 +4146,7 @@ mod tests {
         writer.add_object(&object).unwrap();
         let mut signed = Vec::new();
         let (writer, _) = writer.finish_signed_part(&mut signed).unwrap();
-        let (out, _) = writer.finish().unwrap();
+        let (out, _) = writer.finish_unsigned().unwrap();
         let expected = format!(
             r#"{{"name":"a","xAmutableQuarry":{},"xAmutableTufExt":{}}}"#,
             QUARRY[0], QUARRY[1]

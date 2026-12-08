@@ -13,7 +13,8 @@ use super::*;
 /// uapi16_manifest_writer_add_tree() comes once, then
 /// uapi16_manifest_writer_finish_signed_part() where the manifest is signed,
 /// and uapi16_manifest_writer_add_signature() any number of times, then
-/// uapi16_manifest_writer_finish(). A call out of that order fails with
+/// uapi16_manifest_writer_finish(), or uapi16_manifest_writer_finish_unsigned()
+/// where it is not signed after all. A call out of that order fails with
 /// -EINVAL, and changes nothing. uapi16_manifest_writer_set_max_signatures()
 /// comes before the finish.
 ///
@@ -148,6 +149,17 @@ impl WriterStage {
         Ok(finished?.1)
     }
 
+    /// [`WriterStage::finish`] without a signature object: the same before
+    /// the signed part is written, and
+    /// [`SignedManifestWriter::finish_unsigned`] after.
+    fn finish_unsigned(self) -> Result<ManifestReport, Error> {
+        let finished = match self {
+            WriterStage::Adding(writer) => writer.finish(),
+            WriterStage::Signed(writer) => writer.finish_unsigned().map_err(FinishUnsignedError::into_error),
+        };
+        Ok(finished?.1)
+    }
+
     /// [`ManifestWriter::abandon`] and [`SignedManifestWriter::abandon`].
     fn abandon(self) {
         match self {
@@ -275,6 +287,19 @@ impl uapi16_manifest_writer {
     pub(super) fn finish(&mut self) -> Result<uapi16_manifest_report, uapi16_error> {
         self.process.check()?;
         let report = self.writer.finish(|writer| Ok(writer.finish()?))?;
+        Ok(uapi16_manifest_report { report })
+    }
+
+    /// What uapi16_manifest_writer_finish_unsigned() does: what
+    /// uapi16_manifest_writer_finish() does, without a signature object. A
+    /// writer that added one is refused before the finish takes it, and
+    /// stays as it was.
+    pub(super) fn finish_unsigned(&mut self) -> Result<uapi16_manifest_report, uapi16_error> {
+        self.process.check()?;
+        if let Ok(WriterStage::Signed(writer)) = self.writer.working() {
+            writer.check_unsigned()?;
+        }
+        let report = self.writer.finish(|writer| Ok(writer.finish_unsigned()?))?;
         Ok(uapi16_manifest_report { report })
     }
 }
@@ -597,6 +622,12 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_add_tree(
 /// files, as a successful call does, and gives up the new file of
 /// uapi16_manifest_writer_create_at().
 ///
+/// After this, uapi16_manifest_writer_finish() needs a signature object, see
+/// there, and uapi16_manifest_writer_finish_unsigned() writes the manifest
+/// without one, for a caller that wanted the report first and signs nothing
+/// after all. That holds for a writer without a callback as well: this is
+/// the step for a signer.
+///
 /// The signed part is in the new file of uapi16_manifest_writer_create_at()
 /// now, which still has no name until uapi16_manifest_writer_finish():
 /// where the file system has O_TMPFILE, the file goes away if the process
@@ -703,6 +734,13 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_set_max_signatures(
 /// that is not a directory and that files were added below, and a record
 /// that is too large.
 ///
+/// After uapi16_manifest_writer_finish_signed_part(), a writer to which no
+/// signature object was added fails with UAPI16_ERROR_UNSIGNED and writes
+/// nothing more: no reader takes what that wrote, and the new file of
+/// uapi16_manifest_writer_create_at() goes.
+/// uapi16_manifest_writer_finish_unsigned() writes such a manifest without a
+/// signature object.
+///
 /// The writer is finished after this, whether it succeeded or failed. A
 /// later finish writes nothing and returns what this one returned, with a
 /// report of its own in `ret_report`. Every later add fails with
@@ -725,6 +763,40 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_finish(
     let writer = unsafe { writer.as_mut() };
     let finished = match writer {
         Some(writer) if reterr_error.is_clear() => writer.finish(),
+        _ => Err(uapi16_error::misuse()),
+    };
+    // SAFETY: by the rules of the caller `ret_report` is NULL or valid for the
+    // write of a pointer.
+    unsafe { uapi16_manifest_report::returned(finished, ret_report, reterr_error) }
+}
+
+/// Writes the manifest without a signature object, as
+/// uapi16_manifest_writer_finish() does, and stores a report of what it
+/// lists in `ret_report`, unless that is NULL. It is for a writer that wrote
+/// its signed part with uapi16_manifest_writer_finish_signed_part(), such as
+/// for its report, and signs nothing after all: then
+/// uapi16_manifest_writer_finish() fails without a signature object. Before
+/// uapi16_manifest_writer_finish_signed_part() it is
+/// uapi16_manifest_writer_finish(). Fails with -EINVAL after
+/// uapi16_manifest_writer_add_signature() added one, and changes nothing
+/// then. Otherwise the writer is finished after this, as after
+/// uapi16_manifest_writer_finish().
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_manifest_writer_finish_unsigned(
+    writer: *mut uapi16_manifest_writer,
+    ret_report: *mut *mut uapi16_manifest_report,
+    reterr_error: *mut *mut uapi16_error,
+) -> c_int {
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses during the
+    // call.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `writer` is NULL or a writer that
+    // nothing else uses during the call.
+    let writer = unsafe { writer.as_mut() };
+    let finished = match writer {
+        Some(writer) if reterr_error.is_clear() => writer.finish_unsigned(),
         _ => Err(uapi16_error::misuse()),
     };
     // SAFETY: by the rules of the caller `ret_report` is NULL or valid for the

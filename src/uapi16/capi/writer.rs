@@ -57,7 +57,9 @@ impl uapi16_writer {
         // A root that is refused here would have been the first record, as
         // one that the writer refuses.
         let root = root.map_or_else(|| Ok(RootObject::default()), |root| root.to_root(Some(ROOT_RECORD)))?;
-        let writer = Writer::begin_with_tee(out, &root, callback)?;
+        // A writer with a callback writes for a signer.
+        let for_signer = !callback.is_none();
+        let writer = Writer::begin_for(out, &root, callback, for_signer)?;
         Ok(uapi16_writer {
             writer: Finishing::Open(writer),
             process: Process::current(),
@@ -131,6 +133,22 @@ impl uapi16_writer {
             Ok(())
         })
     }
+
+    /// What uapi16_writer_finish_unsigned() does: what uapi16_writer_finish()
+    /// does, without a signature object, also for a writer for a signer. A
+    /// writer that wrote one is refused before the finish takes it, and
+    /// stays as it was.
+    pub(super) fn finish_unsigned(&mut self) -> Result<(), uapi16_error> {
+        self.process.check()?;
+        if let Ok(writer) = self.writer.working() {
+            writer.check_ended()?;
+            writer.check_unsigned()?;
+        }
+        self.writer.finish(|writer| {
+            writer.finish_unsigned().map_err(FinishUnsignedError::into_error)?;
+            Ok(())
+        })
+    }
 }
 
 /// Starts a manifest on the descriptor `fd` with the root `root`, and stores
@@ -161,6 +179,10 @@ impl uapi16_writer {
 /// every later call fails with UAPI16_ERROR_ENDED, uapi16_writer_finish()
 /// included. A callback that fails here fails this call, and the root stays on
 /// the descriptor.
+///
+/// A writer with an `fn` writes for a signer: uapi16_writer_finish() fails
+/// with UAPI16_ERROR_UNSIGNED where no signature object was written, see
+/// uapi16_writer_finish_unsigned().
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_writer_begin(
@@ -207,7 +229,9 @@ pub(super) unsafe extern "C" fn uapi16_writer_begin(
 /// and the trailer only: uapi16_writer_write_file() fails on it as after a
 /// signature object. This call writes nothing. The writer does not know
 /// how many records the signed part has, so its errors name no record. It
-/// borrows `fd` as uapi16_writer_begin() does.
+/// borrows `fd` as uapi16_writer_begin() does. Its uapi16_writer_finish()
+/// needs a signature object as well, as for uapi16_writer_begin() with an
+/// `fn`.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_writer_begin_signatures(
@@ -314,6 +338,11 @@ pub(super) unsafe extern "C" fn uapi16_writer_set_max_signatures(writer: *mut ua
 /// UAPI16_ERROR_ENDED, and uapi16_writer_free() frees it. A writer that a
 /// write ended takes no finish either: it fails with UAPI16_ERROR_ENDED as
 /// every other call does.
+///
+/// A writer for a signer, see uapi16_writer_begin(), that wrote no signature
+/// object fails with UAPI16_ERROR_UNSIGNED, and writes no trailer: no reader
+/// takes what it wrote. uapi16_writer_finish_unsigned() ends such a manifest
+/// without one.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_writer_finish(
@@ -328,6 +357,30 @@ pub(super) unsafe extern "C" fn uapi16_writer_finish(
     let writer = unsafe { writer.as_mut() };
     let finished = match writer {
         Some(writer) if reterr_error.is_clear() => writer.finish(),
+        _ => Err(uapi16_error::misuse()),
+    };
+    reterr_error.returned(finished)
+}
+
+/// Ends the manifest with its trailer and without a signature object, as
+/// uapi16_writer_finish() does, also for a writer for a signer, which says
+/// so this way that it signs nothing. Fails with -EINVAL where a signature
+/// object was written, and changes nothing then. Otherwise the writer is
+/// finished after this, as after uapi16_writer_finish().
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_writer_finish_unsigned(
+    writer: *mut uapi16_writer,
+    reterr_error: *mut *mut uapi16_error,
+) -> c_int {
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `writer` is NULL or an object that
+    // nothing else uses during the call.
+    let writer = unsafe { writer.as_mut() };
+    let finished = match writer {
+        Some(writer) if reterr_error.is_clear() => writer.finish_unsigned(),
         _ => Err(uapi16_error::misuse()),
     };
     reterr_error.returned(finished)

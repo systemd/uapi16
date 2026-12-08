@@ -780,6 +780,12 @@ enum uapi16_error_kind_t
          */
         UAPI16_ERROR_CALLBACK = 22,
         /**
+         * A writer that handed out its signed part to be signed was to finish
+         * without a signature object, see uapi16_manifest_writer_finish() and
+         * uapi16_writer_finish(). ENOKEY.
+         */
+        UAPI16_ERROR_UNSIGNED = 23,
+        /**
          * A manifest has more signature objects than a reader takes, or a
          * writer was given more than it writes, see
          * uapi16_reader_set_max_signatures(). E2BIG.
@@ -1546,7 +1552,8 @@ typedef struct uapi16_manifest_report uapi16_manifest_report;
  * uapi16_manifest_writer_add_tree() comes once, then
  * uapi16_manifest_writer_finish_signed_part() where the manifest is signed,
  * and uapi16_manifest_writer_add_signature() any number of times, then
- * uapi16_manifest_writer_finish(). A call out of that order fails with
+ * uapi16_manifest_writer_finish(), or uapi16_manifest_writer_finish_unsigned()
+ * where it is not signed after all. A call out of that order fails with
  * -EINVAL, and changes nothing. uapi16_manifest_writer_set_max_signatures()
  * comes before the finish.
  *
@@ -2302,6 +2309,12 @@ int uapi16_manifest_writer_add_tree(uapi16_manifest_writer *writer,
  * files, as a successful call does, and gives up the new file of
  * uapi16_manifest_writer_create_at().
  *
+ * After this, uapi16_manifest_writer_finish() needs a signature object, see
+ * there, and uapi16_manifest_writer_finish_unsigned() writes the manifest
+ * without one, for a caller that wanted the report first and signs nothing
+ * after all. That holds for a writer without a callback as well: this is
+ * the step for a signer.
+ *
  * The signed part is in the new file of uapi16_manifest_writer_create_at()
  * now, which still has no name until uapi16_manifest_writer_finish():
  * where the file system has O_TMPFILE, the file goes away if the process
@@ -2367,6 +2380,13 @@ int uapi16_manifest_writer_set_max_signatures(uapi16_manifest_writer *writer,
  * that is not a directory and that files were added below, and a record
  * that is too large.
  *
+ * After uapi16_manifest_writer_finish_signed_part(), a writer to which no
+ * signature object was added fails with UAPI16_ERROR_UNSIGNED and writes
+ * nothing more: no reader takes what that wrote, and the new file of
+ * uapi16_manifest_writer_create_at() goes.
+ * uapi16_manifest_writer_finish_unsigned() writes such a manifest without a
+ * signature object.
+ *
  * The writer is finished after this, whether it succeeded or failed. A
  * later finish writes nothing and returns what this one returned, with a
  * report of its own in `ret_report`. Every later add fails with
@@ -2378,6 +2398,24 @@ UAPI16_NODISCARD
 int uapi16_manifest_writer_finish(uapi16_manifest_writer *writer,
                                   uapi16_manifest_report **ret_report,
                                   uapi16_error **reterr_error);
+
+/**
+ * Writes the manifest without a signature object, as
+ * uapi16_manifest_writer_finish() does, and stores a report of what it
+ * lists in `ret_report`, unless that is NULL. It is for a writer that wrote
+ * its signed part with uapi16_manifest_writer_finish_signed_part(), such as
+ * for its report, and signs nothing after all: then
+ * uapi16_manifest_writer_finish() fails without a signature object. Before
+ * uapi16_manifest_writer_finish_signed_part() it is
+ * uapi16_manifest_writer_finish(). Fails with -EINVAL after
+ * uapi16_manifest_writer_add_signature() added one, and changes nothing
+ * then. Otherwise the writer is finished after this, as after
+ * uapi16_manifest_writer_finish().
+ */
+UAPI16_NODISCARD
+int uapi16_manifest_writer_finish_unsigned(uapi16_manifest_writer *writer,
+                                           uapi16_manifest_report **ret_report,
+                                           uapi16_error **reterr_error);
 
 /**
  * Frees a writer. One that was not finished writes nothing more and leaves
@@ -2743,6 +2781,10 @@ uapi16_reader *uapi16_reader_free(uapi16_reader *reader);
  * every later call fails with UAPI16_ERROR_ENDED, uapi16_writer_finish()
  * included. A callback that fails here fails this call, and the root stays on
  * the descriptor.
+ *
+ * A writer with an `fn` writes for a signer: uapi16_writer_finish() fails
+ * with UAPI16_ERROR_UNSIGNED where no signature object was written, see
+ * uapi16_writer_finish_unsigned().
  */
 UAPI16_NODISCARD
 int uapi16_writer_begin(int fd,
@@ -2764,7 +2806,9 @@ int uapi16_writer_begin(int fd,
  * and the trailer only: uapi16_writer_write_file() fails on it as after a
  * signature object. This call writes nothing. The writer does not know
  * how many records the signed part has, so its errors name no record. It
- * borrows `fd` as uapi16_writer_begin() does.
+ * borrows `fd` as uapi16_writer_begin() does. Its uapi16_writer_finish()
+ * needs a signature object as well, as for uapi16_writer_begin() with an
+ * `fn`.
  */
 UAPI16_NODISCARD
 int uapi16_writer_begin_signatures(int fd,
@@ -2821,8 +2865,24 @@ UAPI16_NODISCARD int uapi16_writer_set_max_signatures(uapi16_writer *writer, uin
  * UAPI16_ERROR_ENDED, and uapi16_writer_free() frees it. A writer that a
  * write ended takes no finish either: it fails with UAPI16_ERROR_ENDED as
  * every other call does.
+ *
+ * A writer for a signer, see uapi16_writer_begin(), that wrote no signature
+ * object fails with UAPI16_ERROR_UNSIGNED, and writes no trailer: no reader
+ * takes what it wrote. uapi16_writer_finish_unsigned() ends such a manifest
+ * without one.
  */
 UAPI16_NODISCARD int uapi16_writer_finish(uapi16_writer *writer, uapi16_error **reterr_error);
+
+/**
+ * Ends the manifest with its trailer and without a signature object, as
+ * uapi16_writer_finish() does, also for a writer for a signer, which says
+ * so this way that it signs nothing. Fails with -EINVAL where a signature
+ * object was written, and changes nothing then. Otherwise the writer is
+ * finished after this, as after uapi16_writer_finish().
+ */
+UAPI16_NODISCARD
+int uapi16_writer_finish_unsigned(uapi16_writer *writer,
+                                  uapi16_error **reterr_error);
 
 /**
  * Frees a writer of records. NULL is fine. Returns NULL. The descriptor of

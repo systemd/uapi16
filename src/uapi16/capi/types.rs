@@ -274,8 +274,11 @@ pub(super) enum uapi16_error_kind_t {
     /// or EIO for one that says that nothing was lost and for a number that
     /// is no errno.
     UAPI16_ERROR_CALLBACK = 22,
-    // 23 and 24 go to the kinds of a manifest without a signature and of
-    // one whose signatures don't verify.
+    /// A writer that handed out its signed part to be signed was to finish
+    /// without a signature object, see uapi16_manifest_writer_finish() and
+    /// uapi16_writer_finish(). ENOKEY.
+    UAPI16_ERROR_UNSIGNED = 23,
+    // 24 goes to the kind of a manifest whose signatures don't verify.
     /// A manifest has more signature objects than a reader takes, or a
     /// writer was given more than it writes, see
     /// uapi16_reader_set_max_signatures(). E2BIG.

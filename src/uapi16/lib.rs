@@ -120,7 +120,9 @@
 //! [`ManifestWriter::finish_signed_part`] for a manifest of a tree, whose
 //! [`SignedManifestWriter`] takes the signature objects behind them.
 //! [`Writer::begin_signatures`] adds a signature to a manifest that was
-//! signed before.
+//! signed before. A writer that handed the signed part to a signer
+//! finishes only with a signature object, or with `finish_unsigned()`,
+//! which says that it signs nothing after all.
 //!
 //! The reader takes every field the specification has. It keeps the
 //! extension fields of the objects it hands out, the fields a vendor adds,
@@ -205,7 +207,9 @@ pub use digest::{Sha256, Sha256Context};
 pub use error::{Error, ErrorKind, Field, InvalidValue, ManifestProblem};
 pub use extension::{ExtensionName, ExtensionNameError, ExtensionValue, ExtensionValueError};
 pub use features::{Features, Order};
-pub use manifest::{AddTreeError, ManifestOptions, ManifestReport, ManifestWriter, SignedManifestWriter};
+pub use manifest::{
+    AddTreeError, FinishUnsignedError, ManifestOptions, ManifestReport, ManifestWriter, SignedManifestWriter,
+};
 pub use name::{FilePath, FilePathBuf, Name, NameBuf, NameError, NameProblem};
 pub use object::{
     ContentsLocation, ContentsObject, FatSerial, FileObject, FileSystemIdentity, FilledIn, GptPartition,

@@ -794,6 +794,7 @@ fn numbers() {
         (UAPI16_ERROR_NOT_YET_VALID, 20),
         (UAPI16_ERROR_EXPIRED, 21),
         (UAPI16_ERROR_CALLBACK, 22),
+        (UAPI16_ERROR_UNSIGNED, 23),
         (UAPI16_ERROR_TOO_MANY_SIGNATURES, 25),
     ];
     for (kind, number) in kinds {
@@ -930,6 +931,7 @@ fn kinds_and_errnos() {
         (ErrorKind::NotYetValid, UAPI16_ERROR_NOT_YET_VALID, libc::EKEYEXPIRED),
         (ErrorKind::Expired, UAPI16_ERROR_EXPIRED, libc::EKEYEXPIRED),
         (ErrorKind::Callback, UAPI16_ERROR_CALLBACK, libc::EIO),
+        (ErrorKind::Unsigned, UAPI16_ERROR_UNSIGNED, libc::ENOKEY),
         (
             ErrorKind::TooManySignatures,
             UAPI16_ERROR_TOO_MANY_SIGNATURES,
@@ -941,10 +943,13 @@ fn kinds_and_errnos() {
     }
     // Each number of uapi16_error_kind_t once.
     let numbers: BTreeSet<u64> = kinds.iter().map(|&(_, c, _)| c as u64).collect();
-    assert_eq!(numbers, (1..=14).chain(19..=22).chain([25]).collect());
-    // Too many signature objects are no rule of the specification, which
-    // says nothing of how many there may be.
-    assert_eq!(uapi16_error::from(of(ErrorKind::TooManySignatures)).problem, None);
+    assert_eq!(numbers, (1..=14).chain(19..=23).chain([25]).collect());
+    // A manifest without a signature and one with too many signature
+    // objects break no rule of the specification, which lets a tool pick a
+    // signature and says nothing of how many there may be.
+    for kind in [ErrorKind::Unsigned, ErrorKind::TooManySignatures] {
+        assert_eq!(uapi16_error::from(of(kind)).problem, None, "{:?}", kind);
+    }
     // Every rule of the specification is the one kind, with the name of
     // the rule. A record that is too large is a kind of its own, which
     // names the rule of the size of a record.
@@ -2857,10 +2862,12 @@ fn another_process() {
     child(records.write_file(&object(c"x")).unwrap_err());
     child(records.set_max_signatures(1).unwrap_err());
     child(records.finish().unwrap_err());
+    child(records.finish_unsigned().unwrap_err());
     // The calls that configure an object fail for the process first, also
     // where the object takes no configuration any more.
     child(reader.set_max_signatures(1).unwrap_err());
     child(created.set_max_signatures(1).unwrap_err());
+    child(created.finish_unsigned().unwrap_err());
     // The root of a reader fails for the process where it is asked its
     // order. Whether the manifest records a feature can't fail, and is
     // answered as in its own process.
@@ -3137,6 +3144,7 @@ fn the_functions() {
     let report = writer.finish().unwrap().report;
     assert_eq!((report.files(), report.directories(), report.bytes()), (2, 2, 8));
     assert_eq!(writer.finish().unwrap().report, report);
+    assert_eq!(writer.finish_unsigned().unwrap().report, report);
     assert_eq!(writer.add_object(&objects[0]).unwrap_err().errno, libc::ESTALE);
     assert_eq!(writer.set_max_signatures(0).unwrap_err().errno, libc::ESTALE);
     drop(writer);
@@ -3158,6 +3166,7 @@ fn the_functions() {
     record_writer.write_file(&objects[0]).unwrap();
     record_writer.finish().unwrap();
     record_writer.finish().unwrap();
+    record_writer.finish_unsigned().unwrap();
     assert_eq!(record_writer.write_file(&objects[0]).unwrap_err().errno, libc::ESTALE);
     assert_eq!(record_writer.set_max_signatures(0).unwrap_err().errno, libc::ESTALE);
     drop(record_writer);
@@ -4142,7 +4151,7 @@ fn writer_callbacks() {
         writer.add_object(&file).unwrap();
         let callback = SignedPartFn::new(Some(take), taken.cast());
         let (signed, _) = writer.finish_signed_part(callback).unwrap();
-        let (manifest, _) = signed.finish().unwrap();
+        let (manifest, _) = signed.finish_unsigned().unwrap();
         assert_eq!((*taken).bytes, manifest[..manifest.len() - trailer.len()]);
         drop(Box::from_raw(taken));
     }
@@ -4184,7 +4193,16 @@ fn writers_through_pointers() {
         assert_eq!(begun, 0);
         assert_eq!(uapi16_writer_write_file(writer, object, ptr::null_mut()), 0);
         assert_eq!(uapi16_writer_write_signature(writer, pkcs7, ptr::null_mut()), 0);
+        // One that wrote a signature object finishes with it.
+        let mut error = ptr::null_mut();
+        assert_eq!(uapi16_writer_finish_unsigned(writer, &mut error), -libc::EINVAL);
+        assert_eq!(
+            uapi16_error_kind(error),
+            uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT as u64
+        );
+        uapi16_error_free(error);
         assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
+        assert_eq!(uapi16_writer_finish_unsigned(writer, ptr::null_mut()), 0);
         uapi16_writer_free(writer);
         assert_eq!(((*taken).bytes.as_slice(), (*taken).calls), (signed.as_bytes(), 2));
         drop(Box::from_raw(taken));
@@ -4255,6 +4273,172 @@ fn writers_through_pointers() {
         written,
         format!("{}{}{}{}", whole, signature, trailer, whole).as_bytes()
     );
+}
+
+/// Reads the end `from` of a pipe to its end, a read at a time, as
+/// read_to_end() asks the size of a file first, which Miri can't.
+fn drained(mut from: File) -> Vec<u8> {
+    let (mut drained, mut buffer) = (Vec::new(), [0; 4096]);
+    loop {
+        let n = from.read(&mut buffer).unwrap();
+        if n == 0 {
+            return drained;
+        }
+        drained.extend_from_slice(&buffer[..n]);
+    }
+}
+
+/// The writers of C that wrote their signed part for a signer finish only
+/// with a signature object: a writer of records with a callback, one behind
+/// a signed part and a sorting writer after its signed part, with a
+/// callback or without one. Their finish fails with UAPI16_ERROR_UNSIGNED
+/// and ENOKEY, writes no trailer, and is the end of the writer. The finish
+/// without one writes the trailer, and fails with -EINVAL and changes
+/// nothing after a signature object. This test needs no file system, so it
+/// runs under Miri as well.
+#[test]
+fn unsigned_finishes() {
+    let root = "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"order\":\"codepoint\"}\n";
+    let signature = "\x1e{\"mechanism\":\"pkcs7\",\"mediaType\":\"application/vnd.uapi.16.signature\"}\n";
+    let trailer = "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
+    let unsigned = uapi16_error_kind_t::UAPI16_ERROR_UNSIGNED as u64;
+    let mut ends = [0; 2];
+    // SAFETY: `ends` has room for the two descriptors pipe2() makes.
+    assert_eq!(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+    // SAFETY: the descriptors are new, and nothing else owns them.
+    let (from, into) = unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) };
+    let fd = into.as_raw_fd();
+    // SAFETY: each object is made once, freed once, and not used after
+    // that, and the places are locals. The Taken of a callback is there
+    // until its writer is freed, and only the callback uses it meanwhile.
+    // The pipe is open until the writers are freed.
+    unsafe {
+        let (mut options, mut pkcs7) = (ptr::null_mut(), ptr::null_mut());
+        assert_eq!(uapi16_manifest_options_new(&mut options), 0);
+        assert_eq!(uapi16_signature_object_new(c"pkcs7".as_ptr(), &mut pkcs7), 0);
+        let taken = Box::into_raw(Box::<Taken>::default());
+
+        // A writer of records with a callback: the root, and then no
+        // trailer. The finish is the end of the writer, and a finish that
+        // comes again, either one, returns what it returned.
+        let mut writer = ptr::null_mut();
+        let begun = uapi16_writer_begin(fd, ptr::null(), Some(take), taken.cast(), &mut writer, ptr::null_mut());
+        assert_eq!(begun, 0);
+        let mut error = ptr::null_mut();
+        assert_eq!(uapi16_writer_finish(writer, &mut error), -libc::ENOKEY);
+        assert_eq!(uapi16_error_kind(error), unsigned);
+        assert!(got(uapi16_error_record_number, error).is_err());
+        error = uapi16_error_free(error);
+        assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), -libc::ENOKEY);
+        assert_eq!(uapi16_writer_finish_unsigned(writer, ptr::null_mut()), -libc::ENOKEY);
+        assert_eq!(
+            uapi16_writer_write_signature(writer, pkcs7, ptr::null_mut()),
+            -libc::ESTALE
+        );
+        writer = uapi16_writer_free(writer);
+        // Without a signature object, and as without a callback.
+        let begun = uapi16_writer_begin(fd, ptr::null(), Some(take), taken.cast(), &mut writer, ptr::null_mut());
+        assert_eq!(begun, 0);
+        assert_eq!(uapi16_writer_finish_unsigned(writer, ptr::null_mut()), 0);
+        writer = uapi16_writer_free(writer);
+        let begun = uapi16_writer_begin(fd, ptr::null(), None, ptr::null_mut(), &mut writer, ptr::null_mut());
+        assert_eq!(begun, 0);
+        assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
+        writer = uapi16_writer_free(writer);
+        // Behind a signed part: the signature objects alone.
+        assert_eq!(uapi16_writer_begin_signatures(fd, &mut writer, ptr::null_mut()), 0);
+        assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), -libc::ENOKEY);
+        writer = uapi16_writer_free(writer);
+        assert_eq!(uapi16_writer_begin_signatures(fd, &mut writer, ptr::null_mut()), 0);
+        assert_eq!(uapi16_writer_write_signature(writer, pkcs7, ptr::null_mut()), 0);
+        assert_eq!(uapi16_writer_finish_unsigned(writer, &mut error), -libc::EINVAL);
+        error = uapi16_error_free(error);
+        assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
+        uapi16_writer_free(writer);
+        assert_eq!(
+            uapi16_writer_finish_unsigned(ptr::null_mut(), ptr::null_mut()),
+            -libc::EINVAL
+        );
+
+        // A sorting writer, after its signed part, with a callback and
+        // without one. Before it, the finish without a signature is the
+        // finish.
+        for with_callback in [true, false] {
+            let mut sorting = ptr::null_mut();
+            assert_eq!(
+                uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
+                0
+            );
+            let callback: uapi16_signed_part_fn_t = if with_callback { Some(take) } else { None };
+            let (no_report, no_error) = (ptr::null_mut(), ptr::null_mut());
+            let ended = uapi16_manifest_writer_finish_signed_part(sorting, callback, taken.cast(), no_report, no_error);
+            assert_eq!(ended, 0);
+            let finished = uapi16_manifest_writer_finish(sorting, ptr::null_mut(), &mut error);
+            assert_eq!(finished, -libc::ENOKEY);
+            assert_eq!(uapi16_error_kind(error), unsigned);
+            error = uapi16_error_free(error);
+            let again = uapi16_manifest_writer_finish_unsigned(sorting, ptr::null_mut(), ptr::null_mut());
+            assert_eq!(again, -libc::ENOKEY);
+            uapi16_manifest_writer_free(sorting);
+        }
+        let mut sorting = ptr::null_mut();
+        assert_eq!(
+            uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
+            0
+        );
+        let mut report = ptr::null_mut();
+        assert_eq!(
+            uapi16_manifest_writer_finish_unsigned(sorting, &mut report, ptr::null_mut()),
+            0
+        );
+        assert!(!report.is_null());
+        uapi16_manifest_report_free(report);
+        uapi16_manifest_writer_free(sorting);
+        assert_eq!(
+            uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
+            0
+        );
+        let ended =
+            uapi16_manifest_writer_finish_signed_part(sorting, None, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        assert_eq!(ended, 0);
+        assert_eq!(
+            uapi16_manifest_writer_finish_unsigned(sorting, ptr::null_mut(), ptr::null_mut()),
+            0
+        );
+        uapi16_manifest_writer_free(sorting);
+        assert_eq!(
+            uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
+            0
+        );
+        let ended =
+            uapi16_manifest_writer_finish_signed_part(sorting, None, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        assert_eq!(ended, 0);
+        assert_eq!(uapi16_manifest_writer_add_signature(sorting, pkcs7, ptr::null_mut()), 0);
+        let refused = uapi16_manifest_writer_finish_unsigned(sorting, ptr::null_mut(), &mut error);
+        assert_eq!(refused, -libc::EINVAL);
+        uapi16_error_free(error);
+        assert_eq!(
+            uapi16_manifest_writer_finish(sorting, ptr::null_mut(), ptr::null_mut()),
+            0
+        );
+        uapi16_manifest_writer_free(sorting);
+        assert_eq!(
+            uapi16_manifest_writer_finish_unsigned(ptr::null_mut(), ptr::null_mut(), ptr::null_mut()),
+            -libc::EINVAL
+        );
+
+        uapi16_signature_object_free(pkcs7);
+        uapi16_manifest_options_free(options);
+        drop(Box::from_raw(taken));
+    }
+    drop(into);
+    // The writers of records: the root without a trailer, the root with
+    // one twice, nothing, and a signature object with the trailer. The
+    // sorting writers: twice the root without a trailer, then twice with
+    // one, and the root with a signature object and the trailer.
+    let records = [root, root, trailer, root, trailer, signature, trailer].concat();
+    let sorting = [root, root, root, trailer, root, trailer, root, signature, trailer].concat();
+    assert_eq!(drained(from), format!("{}{}", records, sorting).as_bytes());
 }
 
 /// The manifest of the root with `signatures` signature objects, of the

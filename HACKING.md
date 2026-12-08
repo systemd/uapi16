@@ -73,7 +73,8 @@ capi::tests::lists_after_set,
 capi::tests::extensions_through_pointers,
 capi::tests::extension_errors_through_pointers,
 capi::tests::through_a_pipe, capi::tests::generations,
-capi::runs::tests, capi::tests::signature_objects_past_the_most and
+capi::runs::tests, capi::tests::signature_objects_past_the_most,
+capi::tests::unsigned_finishes and
 capi::tests::checks_what_a_caller_passes.
 A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
@@ -95,7 +96,10 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 - A call that fails changes nothing and stores nothing, but for one that
   can't be undone: a read or a write that failed, a callback that failed
   and a walk that failed end their object, and
-  uapi16_manifest_writer_finish_signed_part() that failed finishes it.
+  uapi16_manifest_writer_finish_signed_part() that failed finishes it. A
+  finish ends its writer whatever it returns. finish_unsigned() after a
+  signature object is the exception: it changes nothing, and its error
+  hands the writer back in Rust, as the one of add_tree() does.
 - A call that comes again with the same arguments is idempotent, but for
   one that takes an object over.
   uapi16_file_object_add_contents_object() leaves NULL where the
@@ -146,6 +150,9 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   does, such as the one of a signature object past those it takes. None
   is -EAGAIN.
 - A reader and a writer take the same number of signature objects.
+- A writer that handed its signed part to a signer finishes only with a
+  signature object, or with finish_unsigned(). A signature object it
+  refused doesn't count.
 
 ## Getters and setters
 

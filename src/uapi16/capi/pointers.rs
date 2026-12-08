@@ -53,6 +53,11 @@ impl SignedPartFn {
         }
     }
 
+    /// Whether there is no callback, which a caller gave as NULL.
+    pub(super) fn is_none(&self) -> bool {
+        self.callback.is_none()
+    }
+
     /// What the callback returned, `returned`, a negative number, as the
     /// error of the piece it failed to take. -EAGAIN, -EWOULDBLOCK and
     /// -EINTR say to a caller of the library that nothing was lost and the
