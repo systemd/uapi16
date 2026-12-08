@@ -1232,6 +1232,10 @@ fn check_verifies_against_the_keys_it_is_given() {
             key("unknown-key.crt"),
             "certificate 1 has a key that libcrypto can't read",
         ),
+        (
+            key("rsa-1024.crt"),
+            "certificate 1 has a key of less than 112 bits of security",
+        ),
         (empty, "no certificate in PEM"),
         (missing, "No such file or directory (os error 2)"),
     ] {
@@ -1262,23 +1266,25 @@ fn generate_refuses_keys_it_cannot_sign_with() {
     ])
     .failure();
     assert_eq!(said, format!("{}: the certificate is not for code signing", tls));
-    // A certificate of a key whose algorithm no libcrypto knows, which is
-    // refused before the key is read.
-    let unknown = key("unknown-key.crt");
-    let said = Run::of(&[
-        "generate",
-        "--private-key",
-        &key("ml-dsa-65.key"),
-        "--certificate",
-        &unknown,
-        &tree,
-        &out,
-    ])
-    .failure();
-    assert_eq!(
-        said,
-        format!("{}: the certificate has a key that libcrypto can't read", unknown)
-    );
+    // Certificates of keys that are refused before the key is read: one
+    // whose algorithm no libcrypto knows, and one of 80 bits of security.
+    for (name, problem) in [
+        ("unknown-key.crt", "has a key that libcrypto can't read"),
+        ("rsa-1024.crt", "has a key of less than 112 bits of security"),
+    ] {
+        let certificate = key(name);
+        let said = Run::of(&[
+            "generate",
+            "--private-key",
+            &key("ml-dsa-65.key"),
+            "--certificate",
+            &certificate,
+            &tree,
+            &out,
+        ])
+        .failure();
+        assert_eq!(said, format!("{}: the certificate {}", certificate, problem));
+    }
     // The key of another certificate, both of EC, which any OpenSSL 3 signs
     // with.
     let (tls_key, ec_crt) = (key("tls.key"), key("ec.crt"));
