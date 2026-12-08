@@ -208,14 +208,14 @@ impl Drop for Catch {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
     use super::*;
 
     /// Keeps the other tests that catch the signals waiting, as there is
-    /// one Catch at a time.
-    fn alone() -> MutexGuard<'static, ()> {
+    /// one Catch at a time, those of other modules too.
+    pub(crate) fn alone() -> MutexGuard<'static, ()> {
         static CATCHING: Mutex<()> = Mutex::new(());
         CATCHING.lock().unwrap_or_else(PoisonError::into_inner)
     }

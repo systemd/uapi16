@@ -302,6 +302,10 @@ SHAKE256 mandatory to implement for SLH-DSA of SHAKE, which
 doesn't take.
 An encrypted key asks for its passphrase on the terminal, and fails
 without one.
+The passphrase is one line of at most 1024 bytes.
+What was typed ahead of the prompt or behind the line is dropped.
+Without a terminal, the key can be decrypted into a pipe, see
+.BR EXAMPLES .
 A key that signs manifests should sign nothing else.
 Nothing in a pkcs7 signature marks it as the signature of a manifest: a
 detached signature of CMS that the key makes for another purpose over
@@ -433,6 +437,33 @@ certificate, and verify it:
 fsmanifest sign \-\-private\-key=key.pem \-\-certificate=cert.pem \e
     esp.manifest esp.signed
 fsmanifest check \-\-verify=cert.pem esp.signed
+.EE
+.RE
+.PP
+Sign the manifest of
+.I /efi
+without a terminal, with the key that
+.B openssl\ pkey
+decrypts into a pipe, and its passphrase in
+.IR pass.txt :
+.PP
+.RS
+.EX
+openssl pkey \-in key.pem \-passin file:pass.txt |
+    fsmanifest generate \-\-private\-key=/dev/stdin \e
+    \-\-certificate=cert.pem /efi esp.manifest
+.EE
+.RE
+.PP
+.B sign \-
+reads the manifest on standard input, so the key needs a pipe of its
+own there, such as one of the process substitution of bash or zsh:
+.PP
+.RS
+.EX
+fsmanifest sign \-\-certificate=cert.pem \e
+    \-\-private\-key=<(openssl pkey \-in key.pem \e
+    \-passin file:pass.txt) \- esp.signed < esp.manifest
 .EE
 .RE
 .SH "SEE ALSO"

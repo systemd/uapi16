@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use rustix::termios::{self, LocalModes, OptionalActions, QueueSelector, SpecialCodeIndex, Termios};
+use rustix::termios::{self, InputModes, LocalModes, OptionalActions, QueueSelector, SpecialCodeIndex, Termios};
 
 use crate::failure::Failure;
 use crate::libcrypto::WipedBytes;
@@ -37,8 +37,10 @@ pub(crate) fn read(path: &Path) -> Result<Vec<u8>, Failure> {
 
 /// Asks for the passphrase of the encrypted key in the file `path` on the
 /// terminal, which doesn't show what is typed, and returns it. Fails
-/// without a terminal, where OpenSSL would read standard input. What is
-/// typed is wiped once it goes away, whether it is returned or not.
+/// without a terminal, where OpenSSL would read standard input, and where
+/// the input ends without a line, as after a Ctrl-D at the start of one, or
+/// anywhere without ICANON. What is typed is wiped once it goes away,
+/// whether it is returned or not.
 ///
 /// A signal that ends or stops fsmanifest, such as a Ctrl-C or a SIGTERM,
 /// takes effect once the terminal shows what is typed again, see the
@@ -64,14 +66,8 @@ pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
         .map_err(failed)?;
     let mut shown = termios::tcgetattr(&tty).map_err(|error| failed(error.into()))?;
     loop {
-        let mut hidden = shown.clone();
-        hidden.local_modes.remove(LocalModes::ECHO);
-        // Each byte as it comes where ICANON is off. With ICANON, VMIN and
-        // VTIME are VEOF and VEOL on SPARC.
-        if !hidden.local_modes.contains(LocalModes::ICANON) {
-            hidden.special_codes[SpecialCodeIndex::VMIN] = 1;
-            hidden.special_codes[SpecialCodeIndex::VTIME] = 0;
-        }
+        let hidden = hidden(&shown);
+        let canonical = hidden.local_modes.contains(LocalModes::ICANON);
         // Before the echo goes off, so that no signal comes in between. In
         // the background, the tcsetattr() below fails with EINTR then, and
         // the SIGTTOU stops fsmanifest in catch.end().
@@ -83,7 +79,7 @@ pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
                 let asked = termios::tcflush(&tty, QueueSelector::IFlush)
                     .map_err(io::Error::from)
                     .and_then(|()| write_once(&tty, format!("Passphrase of {}: ", path.display()).as_bytes()))
-                    .and_then(|()| read_line(&input, &catch));
+                    .and_then(|()| read_line(&input, &catch, canonical));
                 restored = restore(&tty, &shown);
                 // The newline that ended the passphrase wasn't shown either.
                 let _ = (&tty).write(b"\n");
@@ -104,22 +100,57 @@ pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
             }
             continue;
         }
+        // No line is no passphrase. After a hangup, which ends the input as
+        // well, the restore fails, and that is said instead.
         return asked
-            .and_then(|passphrase| restored.map(|()| passphrase))
-            .map_err(failed);
+            .and_then(|line| restored.map(|()| line))
+            .map_err(failed)
+            .and_then(|line| line.ok_or_else(|| "no passphrase given".to_string()));
     }
 }
 
+/// The modes of the terminal while the passphrase is typed, made of those
+/// of the user, `shown`.
+fn hidden(shown: &Termios) -> Termios {
+    let mut hidden = shown.clone();
+    // Nothing that is typed shows, not even the newline, which ECHONL shows
+    // without ECHO. ask_passphrase() writes one of its own in its place.
+    hidden.local_modes.remove(LocalModes::ECHO | LocalModes::ECHONL);
+    // In canonical mode Enter ends the line only once its carriage return
+    // is a newline, so ICRNL goes on. IGNCR would drop it, and INLCR would
+    // make a newline a carriage return, which ends no line there.
+    hidden.input_modes.insert(InputModes::ICRNL);
+    hidden.input_modes.remove(InputModes::IGNCR | InputModes::INLCR);
+    // Each byte as it comes where ICANON is off. With ICANON, VMIN and
+    // VTIME are VEOF and VEOL on SPARC.
+    if !hidden.local_modes.contains(LocalModes::ICANON) {
+        hidden.special_codes[SpecialCodeIndex::VMIN] = 1;
+        hidden.special_codes[SpecialCodeIndex::VTIME] = 0;
+    }
+    hidden
+}
+
 /// The line that is typed on the terminal `tty`, which doesn't block,
-/// without the newline at its end. Fails with EINTR where it would wait
-/// for what is typed, once one of the signals that `catch` catches came.
-fn read_line(mut tty: &File, catch: &Catch) -> io::Result<WipedBytes> {
+/// without the newline or the carriage return that ends it, as
+/// readpassphrase(3) ends it. None where the input ends instead, which
+/// depends on `canonical`, whether the terminal has ICANON. Fails with
+/// EINTR where it would wait for what is typed, once one of the signals
+/// that `catch` catches came.
+fn read_line(mut tty: &File, catch: &Catch, canonical: bool) -> io::Result<Option<WipedBytes>> {
     let mut line = WipedBytes::with_capacity(MAX_PASSPHRASE);
     let mut byte = [0];
     loop {
         match tty.read(&mut byte) {
-            Ok(0) => return Ok(line),
-            Ok(_) if byte[0] == b'\n' => return Ok(line),
+            // The end of the input, before a newline: a hangup, or with
+            // ICANON a Ctrl-D at the start of a line, also right behind one
+            // that handed over what was typed before it. That is no line,
+            // and what was read of one is dropped.
+            Ok(0) => return Ok(None),
+            // Without ICANON a Ctrl-D comes as its byte, which ends the
+            // input wherever it comes, as in systemd's ask_password_tty().
+            // That byte and not VEOF, which is VMIN on SPARC without ICANON.
+            Ok(_) if !canonical && byte[0] == 0x04 => return Ok(None),
+            Ok(_) if matches!(byte[0], b'\n' | b'\r') => return Ok(Some(line)),
             Ok(_) if line.len() == MAX_PASSPHRASE => {
                 return Err(io::Error::other(format!("longer than {} bytes", MAX_PASSPHRASE)));
             }
@@ -149,4 +180,104 @@ fn write_once(mut tty: &File, mut bytes: &[u8]) -> io::Result<()> {
 fn restore(tty: &File, shown: &Termios) -> io::Result<()> {
     termios::tcflush(tty, QueueSelector::IFlush)?;
     Ok(termios::tcsetattr(tty, OptionalActions::Now, shown)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use rustix::pipe::{self, PipeFlags};
+
+    use super::*;
+    use crate::signals;
+
+    /// What read_line() makes of `typed`, which is all that comes before
+    /// the end of the input, as a terminal hands it over with ICANON where
+    /// `canonical` is true, and without it where it is false.
+    fn line_of(typed: &[u8], canonical: bool) -> io::Result<Option<Vec<u8>>> {
+        let (reader, writer) = pipe::pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
+        assert_eq!(rustix::io::write(&writer, typed).unwrap(), typed.len());
+        drop(writer);
+        let _alone = signals::tests::alone();
+        let catch = Catch::start().unwrap();
+        let line = read_line(&File::from(reader), &catch, canonical).map(|line| line.as_deref().map(<[u8]>::to_vec));
+        assert!(!catch.end());
+        line
+    }
+
+    /// What read_line() makes of `typed` with ICANON.
+    fn line(typed: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        line_of(typed, true)
+    }
+
+    #[test]
+    fn what_the_prompt_hides() {
+        // rustix makes no Termios of its own, so this starts from the modes
+        // of a pty, and sets those that hidden() changes.
+        let ptmx = match OpenOptions::new().read(true).write(true).open("/dev/ptmx") {
+            Ok(ptmx) => ptmx,
+            Err(error) => {
+                eprintln!("skipping what_the_prompt_hides: /dev/ptmx: {}", error);
+                return;
+            }
+        };
+        let mut shown = termios::tcgetattr(&ptmx).unwrap();
+        shown.local_modes.insert(LocalModes::ECHO | LocalModes::ECHONL);
+        shown.input_modes.insert(InputModes::IGNCR | InputModes::INLCR);
+        shown.input_modes.remove(InputModes::ICRNL);
+        shown.special_codes[SpecialCodeIndex::VMIN] = 0;
+        shown.special_codes[SpecialCodeIndex::VTIME] = 5;
+        for canonical in [true, false] {
+            shown.local_modes.set(LocalModes::ICANON, canonical);
+            let mut expected = shown.clone();
+            expected.local_modes.remove(LocalModes::ECHO | LocalModes::ECHONL);
+            expected.input_modes.insert(InputModes::ICRNL);
+            expected.input_modes.remove(InputModes::IGNCR | InputModes::INLCR);
+            if !canonical {
+                expected.special_codes[SpecialCodeIndex::VMIN] = 1;
+                expected.special_codes[SpecialCodeIndex::VTIME] = 0;
+            }
+            // A Termios can't be compared, but what it prints has every
+            // mode, every control character and the speeds.
+            assert_eq!(
+                format!("{:?}", hidden(&shown)),
+                format!("{:?}", expected),
+                "ICANON {}",
+                canonical
+            );
+        }
+    }
+
+    #[test]
+    fn the_end_of_the_line() {
+        // A newline or a carriage return ends the line, and isn't part of
+        // it. What comes behind it is left for restore() to drop.
+        for typed in [&b"secret\n"[..], b"secret\r", b"secret\r\n", b"secret\rmore\n"] {
+            assert_eq!(line(typed).unwrap().as_deref(), Some(&b"secret"[..]), "{:?}", typed);
+        }
+        // Enter alone is the empty passphrase.
+        assert_eq!(line(b"\n").unwrap().as_deref(), Some(&b""[..]));
+        assert_eq!(line(b"\r").unwrap().as_deref(), Some(&b""[..]));
+        // The longest line, and one that is longer.
+        let longest = [b'a'; MAX_PASSPHRASE];
+        assert_eq!(
+            line(&[&longest[..], b"\r"].concat()).unwrap().as_deref(),
+            Some(&longest[..])
+        );
+        let said = line(&[&longest[..], b"a\n"].concat()).unwrap_err().to_string();
+        assert_eq!(said, format!("longer than {} bytes", MAX_PASSPHRASE));
+    }
+
+    #[test]
+    fn the_end_of_the_input() {
+        // A Ctrl-D at the start of the line ends the input, which is no
+        // line. So does one behind what an earlier Ctrl-D handed over,
+        // which is dropped.
+        assert_eq!(line(b"").unwrap(), None);
+        assert_eq!(line(b"sec").unwrap(), None);
+        // Without ICANON a Ctrl-D comes as its byte, which ends the input
+        // wherever it comes. With ICANON the byte comes only behind a
+        // Ctrl-V, and is part of the line.
+        assert_eq!(line_of(b"\x04\r", false).unwrap(), None);
+        assert_eq!(line_of(b"secret\x04\r", false).unwrap(), None);
+        assert_eq!(line(b"sec\x04ret\n").unwrap().as_deref(), Some(&b"sec\x04ret"[..]));
+    }
 }

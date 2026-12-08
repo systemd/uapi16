@@ -238,11 +238,13 @@ impl Libcrypto {
     }
 
     /// `what`, followed by what libcrypto says went wrong on this thread
-    /// since its errors were taken last, the oldest first. Takes those
-    /// errors.
+    /// since its errors were taken last, the oldest first, and each error
+    /// once: libcrypto may try twice, as it reads a key in PEM, and says
+    /// the same twice then. Takes those errors.
     pub(crate) fn failed(&self, what: &str) -> String {
         let mut said = what.to_string();
         let mut separator = ": ";
+        let mut errors = Vec::new();
         loop {
             // SAFETY: ERR_get_error() takes nothing and works on the
             // errors of this thread.
@@ -250,6 +252,10 @@ impl Libcrypto {
             if error == 0 {
                 return said;
             }
+            if errors.contains(&error) {
+                continue;
+            }
+            errors.push(error);
             let mut text = [0u8; 256];
             // SAFETY: ERR_error_string_n() writes at most text.len()
             // bytes to text, the NUL at its end included.
@@ -795,7 +801,13 @@ impl PrivateKey {
                 lib.clear_errors();
                 Err(problem.clone())
             }
-            (None, _) => Err(lib.failed("no private key in PEM")),
+            // The key is there, and the passphrase it asked for doesn't
+            // decrypt it. Or the key is broken: an encrypted key in PEM has
+            // no checksum, only the padding of its cipher, so a broken one
+            // fails the same way. The errors of libcrypto say the rest, such
+            // as that it doesn't have the cipher of the key.
+            (None, Some(Ok(_))) => Err(lib.failed("a wrong passphrase, or a broken key")),
+            (None, None) => Err(lib.failed("no private key in PEM")),
         }
     }
 
@@ -1252,5 +1264,57 @@ mod tests {
                 ("SLH-DSA-SHAKE-256f", KeyType::SlhDsaShake),
             ]
         );
+    }
+
+    /// The passphrase `bytes`, as ask_passphrase() hands one over.
+    fn passphrase(bytes: &[u8]) -> WipedBytes {
+        let mut passphrase = WipedBytes::with_capacity(bytes.len());
+        for &byte in bytes {
+            passphrase.push(byte);
+        }
+        passphrase
+    }
+
+    #[test]
+    fn what_reading_a_key_says() {
+        let lib = match Libcrypto::get() {
+            Ok(lib) => lib,
+            Err(problem) => {
+                eprintln!("skipping what_reading_a_key_says: {}", problem);
+                return;
+            }
+        };
+        let keys = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/keys");
+        let pem = |name: &str| std::fs::read(keys.join(name)).unwrap();
+        // What reading `pem` says, where asking for the passphrase gets
+        // `answer`.
+        let said = |pem: &[u8], answer: Result<&[u8], &str>| {
+            let ask = || answer.map(passphrase).map_err(str::to_string);
+            match PrivateKey::read(lib, pem, ask) {
+                Ok(_) => "read".to_string(),
+                Err(problem) => problem,
+            }
+        };
+        let encrypted = pem("ec-encrypted.key");
+        assert_eq!(said(&encrypted, Ok(b"fsmanifest")), "read");
+        // A wrong passphrase, and the empty one of Enter alone. libcrypto
+        // tries to read the key twice, and each of its errors is said once.
+        for wrong in [&b"wrong"[..], b""] {
+            let problem = said(&encrypted, Ok(wrong));
+            let Some(errors) = problem.strip_prefix("a wrong passphrase, or a broken key: ") else {
+                panic!("{}", problem);
+            };
+            let errors: Vec<&str> = errors.split(", ").collect();
+            for (number, error) in errors.iter().enumerate() {
+                assert!(!errors[..number].contains(error), "{}", problem);
+            }
+        }
+        // Where asking got no passphrase, it says why.
+        assert_eq!(said(&encrypted, Err("no terminal")), "no terminal");
+        // A key that isn't encrypted asks for none, and neither does a file
+        // without a key.
+        assert_eq!(said(&pem("ec.key"), Err("asked")), "read");
+        let problem = said(&pem("ec.crt"), Err("asked"));
+        assert!(problem.starts_with("no private key in PEM: "), "{}", problem);
     }
 }
