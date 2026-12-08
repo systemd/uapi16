@@ -56,6 +56,21 @@ or later, and the signature ml-dsa-65.cms:
         openssl cms -sign -binary -md sha512 -signer ml-dsa-65.crt \
         -inkey ml-dsa-65.key -outform PEM -out ml-dsa-65.cms
 
+It made the EC key of P-384, which signs SHA-384, and signatures over
+SHA-256 of that key and of the ML-DSA key, which fsmanifest doesn't take
+for either key. -md sha256 is on purpose here:
+
+    openssl req -x509 -new -newkey ec -pkeyopt ec_paramgen_curve:P-384 \
+        -nodes -keyout ec-p384.key -out ec-p384.crt \
+        -subj "/CN=fsmanifest test ec-p384" \
+        -days 36500 -addext keyUsage=critical,digitalSignature \
+        -addext extendedKeyUsage=codeSigning
+    for key in ec-p384 ml-dsa-65; do
+        printf '\036{"mediaType":"application/vnd.uapi.16.manifest"}\n' |
+            openssl cms -sign -binary -md sha256 -signer $key.crt \
+            -inkey $key.key -outform PEM -out $key-sha256.cms
+    done
+
 It made the signature ed25519.cms too, which OpenSSL 3.5 or later
 verifies:
 
@@ -83,4 +98,7 @@ slh-dsa-shake-128s.key is an SLH-DSA key of SHAKE, which pkcs7 doesn't
 sign with either.
 ml-dsa-65.cms and ed25519.cms are pkcs7 signatures that openssl cms made
 with the attributes it adds of its own, over the signed part of a
-manifest of nothing but its root.
+manifest of nothing but its root. So are ec-p384-sha256.cms and
+ml-dsa-65-sha256.cms, which are over SHA-256, which fsmanifest doesn't
+take for either key: it takes SHA-384 and SHA-512 for P-384, and SHA-512
+alone for ML-DSA.

@@ -2670,7 +2670,8 @@ impl FileObject {
     }
 
     /// `inodeToken`: the objects that carry the same token are hard links
-    /// to one file. None is a file of its own.
+    /// to one file. None is a file of its own. A [`Reader`](crate::Reader)
+    /// doesn't compare the objects that share a token, see there.
     pub fn inode_token(&self) -> Option<NonZeroU64> {
         self.inode_token
     }
@@ -3443,6 +3444,21 @@ impl RootObject {
 /// A manifest can carry several. This crate reads them and does not
 /// verify them.
 ///
+/// No signature covers a signature object itself. Its mechanism, its key
+/// and its extension fields are outside of the signed part, and anyone can
+/// add, change or remove them without breaking a signature. The key is
+/// only for picking the certificate a signature is verified with, and the
+/// extension fields are for nothing a signature is to vouch for. Metadata
+/// that a signature is to vouch for, such as what a manifest is for, goes
+/// into the root object, which is signed, see
+/// [`RootObject::set_extensions`].
+///
+/// A key that signs manifests should sign nothing else. Nothing in a
+/// signature of the mechanism `pkcs7` marks it as the signature of a
+/// manifest: a detached signature of CMS that the key makes for another
+/// purpose over the same bytes, as for a kernel module, would verify as
+/// one.
+///
 /// `==` and Hash compare the values of extension fields by the equivalence
 /// of the specification, see [`ExtensionValue`]. The fields this crate knows
 /// compare by what they hold instead: a key written in either case is one
@@ -3502,13 +3518,16 @@ impl SignatureObject {
 
     /// The extension fields: the fields a vendor adds, with their values,
     /// in the order of their names, see [`ExtensionName`]. A signature
-    /// object has the extension fields it has, maybe none.
+    /// object has the extension fields it has, maybe none. No signature
+    /// covers them: anyone can add, change or remove them without breaking
+    /// one, see [`SignatureObject`].
     pub fn extensions(&self) -> impl ExactSizeIterator<Item = (&ExtensionName, &ExtensionValue)> {
         self.extensions.iter()
     }
 
     /// The value of the extension field `name`, if the object has one. A
-    /// name that is no extension name has none.
+    /// name that is no extension name has none. No signature covers it, see
+    /// [`SignatureObject`].
     pub fn extension_value(&self, name: &str) -> Option<&ExtensionValue> {
         self.extensions.get(name)
     }

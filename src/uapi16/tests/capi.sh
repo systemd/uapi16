@@ -257,7 +257,9 @@ check_build() {
 # pack that has a hash only as a whole, and from the manifest itself, and
 # passes over the sources it can't take. It refuses a file without a
 # source it can take, a pack with another hash, and a file it would reach
-# through a symbolic link.
+# through a symbolic link. It refuses a later name of a file that says
+# something else about the file than the first name of its token, which
+# it would make a link to the first one.
 check_assemble() {
 	"$@" "$work/assemble" "$work/build-image" "$work/assemble-image" < "$work/build.manifest" ||
 		fail "assemble exited with $?"
@@ -300,6 +302,35 @@ check_assemble() {
 		[ "$rc" = 1 ] || fail "assemble exited with $rc for ${refused%%|*}"
 		has_lines "$work/assemble.err" "'a': ${refused#*|}"
 	done
+
+	# A regular file with the hash of hello that shares its token with a
+	# symbolic link, which it would become a link to.
+	hello=$(printf 'hello\n' | sha256sum | cut -d ' ' -f 1)
+	target=$(printf /etc/shadow | base64)
+	manifest "$work/token.manifest" \
+		"{\"name\":\"aaa\",\"type\":\"lnk\",\"inodeToken\":1,\"contents\":[{\"literal\":\"$target\"}]}" \
+		'{"name":"bin","type":"dir"}' \
+		"{\"name\":\"bin/tool\",\"inodeToken\":1,\"size\":6,\"sha256\":\"$hello\"}"
+	rc=0
+	"$@" "$work/assemble" "$work/packed" "$work/token-image" < "$work/token.manifest" \
+		2> "$work/assemble.err" || rc=$?
+	[ "$rc" = 1 ] || fail "assemble exited with $rc for names of one token that differ"
+	has_lines "$work/assemble.err" "'aaa' and 'bin/tool' share an inode token but not their type" \
+		"'bin/tool': Bad message"
+	if [ -e "$work/token-image/bin/tool" ] || [ -L "$work/token-image/bin/tool" ]; then
+		fail "assemble made token-image/bin/tool"
+	fi
+
+	# A name with control characters of C1, which a name can have, the
+	# ones that start a command to the terminal and end it and the one
+	# that starts a control sequence, is printed with them escaped.
+	manifest "$work/c1.manifest" \
+		"{\"name\":\"a\\u009d0;T\\u009c\\u009b2J\",\"size\":5,\"contents\":[{\"file\":\"pack\",\"originalSize\":10,\"originalSha256\":\"$llo\"}]}"
+	rc=0
+	"$@" "$work/assemble" "$work/packed" "$work/c1-image" < "$work/c1.manifest" \
+		2> "$work/assemble.err" || rc=$?
+	[ "$rc" = 1 ] || fail "assemble exited with $rc for a name with control characters"
+	has_lines "$work/assemble.err" "'a\\u{9d}0;T\\u{9c}\\u{9b}2J': Bad message"
 }
 
 # sorted writes the records of the directories and the regular files of a
@@ -309,11 +340,12 @@ check_sorted() {
 	lists "$work/sorted.manifest" a a/x a-b empty hole one sub sub/deeper sub/two
 }
 
-# signed writes a manifest with a signature object, and reads it back with
-# what the signature signs.
+# signed writes a manifest with a signature object of its stand-in, and
+# reads it back with what the signature signs. It says what it makes of
+# the signature first, and the names of the file objects after that.
 check_signed() {
 	"$@" "$work/signed" "$work/signed.manifest" > "$work/signed.out" || fail "signed exited with $?"
-	has_lines "$work/signed.out" hello.txt "a signature by openpgp: good"
+	has_lines "$work/signed.out" "a signature by x-example: good" hello.txt
 }
 
 # epoll reads the manifest of signed in an event loop, from a pipe that a

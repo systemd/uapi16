@@ -1128,9 +1128,10 @@ fn before_openssl_3_5(run: &Run) -> bool {
     run.status == TROUBLE && run.stderr.contains("a key that libcrypto can't read")
 }
 
-/// The OIDs of SHA-256 and of SHA-512 in DER, and the one of the
-/// messageDigest attribute, which signed attributes have.
+/// The OIDs of SHA-256, of SHA-384 and of SHA-512 in DER, and the one of
+/// the messageDigest attribute, which signed attributes have.
 const SHA256_OID: &[u8] = &[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
+const SHA384_OID: &[u8] = &[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02];
 const SHA512_OID: &[u8] = &[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
 const MESSAGE_DIGEST_OID: &[u8] = &[0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x04];
 
@@ -1190,6 +1191,89 @@ fn generate_signs_with_ml_dsa_and_slh_dsa() {
     } else {
         run.silent();
     }
+}
+
+/// A signature counts only over a digest that fsmanifest takes for its
+/// key. An EC key of P-384 signs SHA-384, which check verifies, and a
+/// signature of that key over SHA-256, which openssl cms made, doesn't
+/// verify, and check says why. The same for ML-DSA over SHA-256. A
+/// certificate of a key that fsmanifest takes no digest for, as one of
+/// RSA-PSS, is taken next to one it takes digests for, and the signature
+/// of the other one verifies. A signature that is tried with it doesn't
+/// verify, and check says why.
+#[test]
+fn signatures_count_over_the_digests_of_their_keys() {
+    if !has_libcrypto("signatures_count_over_the_digests_of_their_keys") {
+        return;
+    }
+    let tmp = TempDir::new("digests");
+    let tree = tmp.tree();
+    let (p384_key, p384_crt) = (key("ec-p384.key"), key("ec-p384.crt"));
+    let p384 = tmp.path("p384");
+    Run::of(&[
+        "generate",
+        "--private-key",
+        &p384_key,
+        "--certificate",
+        &p384_crt,
+        &tree,
+        &p384,
+    ])
+    .silent();
+    let (_, objects) = signatures(&fs::read(&p384).unwrap());
+    let der = objects[0].data().unwrap();
+    assert!(has(der, SHA384_OID) && !has(der, SHA256_OID) && !has(der, SHA512_OID));
+    Run::of(&["check", "--verify", &p384_crt, &p384]).silent();
+    for (name, certificate) in [
+        ("ec-p384-sha256.cms", p384_crt.clone()),
+        ("ml-dsa-65-sha256.cms", key("ml-dsa-65.crt")),
+    ] {
+        let path = tmp.path(name);
+        fs::write(&path, sequence(&[ROOT, &signature_of(name), TRAILER])).unwrap();
+        let run = Run::of(&["check", "--verify", &certificate, &path]);
+        if before_openssl_3_5(&run) {
+            eprintln!("skipping {}: {}", name, run.stderr);
+            continue;
+        }
+        assert_eq!(
+            run.failure(),
+            format!(
+                "{}: no pkcs7 signature verifies against the keys of {} (a signature is over SHA-256, which its key doesn't take)",
+                path, certificate
+            )
+        );
+    }
+    let (ec_key, ec_crt, pss) = (key("ec.key"), key("ec.crt"), key("rsa-pss.crt"));
+    let both = tmp.path("both.crt");
+    fs::write(&both, [fs::read(&pss).unwrap(), fs::read(&ec_crt).unwrap()].concat()).unwrap();
+    let signed = tmp.path("signed");
+    Run::of(&[
+        "generate",
+        "--private-key",
+        &ec_key,
+        "--certificate",
+        &ec_crt,
+        &tree,
+        &signed,
+    ])
+    .silent();
+    Run::of(&["check", "--verify", &both, &signed]).silent();
+    // Without its key field the signature names no key, and is tried with
+    // the certificate of RSA-PSS as well.
+    let (part, mut objects) = signatures(&fs::read(&signed).unwrap());
+    objects[0].set_key(None);
+    let mut writer = Writer::begin_signatures(part);
+    writer.write_signature(&objects[0]).unwrap();
+    let keyless = tmp.path("keyless");
+    fs::write(&keyless, writer.finish().unwrap()).unwrap();
+    Run::of(&["check", "--verify", &both, &keyless]).silent();
+    assert_eq!(
+        Run::of(&["check", "--verify", &pss, &keyless]).failure(),
+        format!(
+            "{}: no pkcs7 signature verifies against the keys of {} (a key of the type RSA-PSS takes no digest that pkcs7 verifies)",
+            keyless, pss
+        )
+    );
 }
 
 #[test]
@@ -1338,8 +1422,8 @@ fn generate_refuses_keys_it_cannot_sign_with() {
             pss
         )
     );
-    // An SLH-DSA key of SHAKE, as RFC 9814 has a digest of SHAKE for it,
-    // which check doesn't take.
+    // An SLH-DSA key of SHAKE, for which RFC 9814 makes a digest of SHAKE
+    // mandatory to implement, which check doesn't take.
     let shake = key("slh-dsa-shake-128s.key");
     let run = Run::of(&[
         "generate",
@@ -1487,4 +1571,166 @@ fn sign_adds_signatures() {
     let said = sign(&truncated, &out).failure();
     assert!(said.starts_with(&format!("{}: ", truncated)), "{}", said);
     assert!(!tmp.entries().contains(&"out".to_string()));
+}
+
+/// A record of nothing but whitespace, or of nothing at all, at the end of
+/// the signed part of IN is a part of what sign signs, as the
+/// specification has it, and goes to OUT byte for byte, right in front of
+/// the new signature object, which check verifies. That is a record
+/// separator followed by a newline or by blanks, and a record separator
+/// right in front of another one. The same holds for IN with a signature
+/// object behind such a record, which sign keeps in front of the new one.
+#[test]
+fn sign_keeps_blank_records_in_front_of_the_signatures() {
+    if !has_libcrypto("sign_keeps_blank_records_in_front_of_the_signatures") {
+        return;
+    }
+    let tmp = TempDir::new("sign-blank");
+    let (ec_key, ec_crt) = (key("ec.key"), key("ec.crt"));
+    let (input, out) = (tmp.path("in"), tmp.path("out"));
+    let sign = || Run::of(&["sign", "--private-key", &ec_key, "--certificate", &ec_crt, &input, &out]);
+    for blank in [&b"\x1e\n"[..], b"\x1e \n", b"\x1e \t\r\n", b"\x1e"] {
+        let signed = [&sequence(&[ORDERED_ROOT, r#"{"name":"a","size":0}"#])[..], blank].concat();
+        fs::write(&input, [&signed[..], &sequence(&[TRAILER])].concat()).unwrap();
+        sign().silent();
+        let bytes = fs::read(&out).unwrap();
+        assert!(bytes.starts_with(&signed), "{:?}", blank);
+        let (part, objects) = signatures(&bytes);
+        assert_eq!((part, objects.len()), (signed.clone(), 1), "{:?}", blank);
+        Run::of(&["check", "--verify", &ec_crt, &out]).silent();
+        // OUT has the record in front of its first signature object now,
+        // and keeps it when it is signed once more.
+        fs::rename(&out, &input).unwrap();
+        sign().silent();
+        let (part, objects) = signatures(&fs::read(&out).unwrap());
+        assert_eq!((part, objects.len()), (signed, 2), "{:?}", blank);
+        Run::of(&["check", "--verify", &ec_crt, &out]).silent();
+        fs::remove_file(&out).unwrap();
+    }
+}
+
+/// Nothing has the name of OUT before sign wrote the whole manifest and
+/// signed it. Here sign waits for its input, a FIFO, which it reads once
+/// it made OUT and read its key, and looking for OUT meanwhile finds
+/// nothing. Where something takes the name in between, sign fails at the
+/// end, and leaves what has the name as it is. Nothing else is left in
+/// the directory either way.
+#[test]
+fn sign_names_out_once_it_is_signed() {
+    if !has_libcrypto("sign_names_out_once_it_is_signed") {
+        return;
+    }
+    let tmp = TempDir::new("sign-name");
+    let tree = tmp.tree();
+    let unsigned = tmp.path("unsigned");
+    Run::of(&["generate", &tree, &unsigned]).silent();
+    let fifo = tmp.path("fifo");
+    if !Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .is_ok_and(|status| status.success())
+    {
+        eprintln!("skipping sign_names_out_once_it_is_signed: mkfifo fails here");
+        return;
+    }
+    let (ec_key, ec_crt) = (key("ec.key"), key("ec.crt"));
+    let out = tmp.path("out");
+    for taken in [false, true] {
+        let mut sign = Run::tool(&["sign", "--private-key", &ec_key, "--certificate", &ec_crt, &fifo, &out]);
+        sign.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let sign = sign.spawn().unwrap();
+        // The open waits for sign to open the FIFO as well, and sign does
+        // the rest while it waits for the manifest.
+        let mut input = fs::OpenOptions::new().write(true).open(&fifo).unwrap();
+        for _ in 0..100 {
+            assert!(fs::symlink_metadata(&out).is_err(), "{} has a name already", out);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if taken {
+            fs::write(&out, b"theirs").unwrap();
+        }
+        input.write_all(&fs::read(&unsigned).unwrap()).unwrap();
+        drop(input);
+        let run = Run::from(sign.wait_with_output().unwrap());
+        if taken {
+            assert_eq!(run.failure(), format!("{}: exists already", out));
+            assert_eq!(fs::read(&out).unwrap(), b"theirs");
+        } else {
+            run.silent();
+            Run::of(&["check", "--verify", &ec_crt, &out]).silent();
+        }
+        assert_eq!(tmp.entries(), ["fifo", "out", "tree", "unsigned"]);
+        fs::remove_file(&out).unwrap();
+    }
+}
+
+/// The control characters a terminal takes for commands, but the record
+/// separators and the newlines of a manifest, in `bytes`.
+fn controls(bytes: &[u8]) -> Vec<char> {
+    let text = String::from_utf8_lossy(bytes);
+    text.chars()
+        .filter(|&c| c.is_control() && c != '\x1e' && c != '\n')
+        .collect()
+}
+
+/// What fsmanifest prints of a manifest has no control characters, which
+/// a terminal takes as commands. check refuses a name with ESC, and quotes
+/// it escaped. check --verify says nothing of a mechanism with ESC or with
+/// the control characters of C1, and sign writes them as the escapes of
+/// JSON. generate writes the name of a file with those of C1, which a name
+/// can have, as escapes.
+#[test]
+fn prints_no_control_characters() {
+    // ESC ] 0 ; ... BEL sets the title of a terminal and ESC [ 2 J clears
+    // it, as the one of systemd-14's review does. OSC, ST and CSI of C1 do
+    // the same.
+    let (esc, c1) = (r"\u001b]0;PWNED\u0007\u001b[2Jx", r"\u009d0;PWNED\u009c\u009b2Jx");
+    let tmp = TempDir::new("controls");
+    let named = tmp.path("named");
+    let name = format!(r#"{{"name":"{}"}}"#, esc);
+    fs::write(&named, sequence(&[ORDERED_ROOT, &name, TRAILER])).unwrap();
+    assert_eq!(
+        Run::of(&["check", &named]).failure(),
+        format!(
+            r"{}: manifest record 1 (\u{{1b}}]0;PWNED\u{{7}}\u{{1b}}[2Jx): name contains a control character",
+            named
+        )
+    );
+    let tree = tmp.path("tree");
+    fs::create_dir(&tree).unwrap();
+    fs::write(Path::new(&tree).join("a\u{9d}0;PWNED\u{9c}\u{9b}2Jx"), "hello\n").unwrap();
+    let run = Run::of(&["generate", &tree]);
+    let none: Vec<char> = Vec::new();
+    assert_eq!((run.status, controls(run.stderr.as_bytes())), (SUCCESS, none.clone()));
+    assert_eq!(controls(&run.stdout), none);
+    let written = String::from_utf8(run.stdout).unwrap();
+    assert!(written.contains(&format!(r#""name":"a{}""#, c1)), "{}", written);
+    if !has_libcrypto("prints_no_control_characters") {
+        return;
+    }
+    let (ec_key, ec_crt) = (key("ec.key"), key("ec.crt"));
+    let input = tmp.path("in");
+    for mechanism in [esc, c1] {
+        let signature = format!(
+            r#"{{"mediaType":"application/vnd.uapi.16.signature","mechanism":"{}","data":"AAAA"}}"#,
+            mechanism
+        );
+        fs::write(
+            &input,
+            sequence(&[ORDERED_ROOT, r#"{"name":"a"}"#, &signature, TRAILER]),
+        )
+        .unwrap();
+        assert_eq!(
+            Run::of(&["check", "--verify", &ec_crt, &input]).failure(),
+            format!("{}: no pkcs7 signature, only signatures of other mechanisms", input)
+        );
+        let signed = Run::of(&["sign", "--private-key", &ec_key, "--certificate", &ec_crt, &input]).output();
+        assert_eq!(controls(&signed), none);
+        let signed = String::from_utf8(signed).unwrap();
+        assert!(
+            signed.contains(&format!(r#""mechanism":"{}""#, mechanism)),
+            "{}",
+            signed
+        );
+    }
 }

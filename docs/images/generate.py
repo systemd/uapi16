@@ -1037,7 +1037,7 @@ def scratch_files():
     title(anim, "Scratch files: one file without a name, handed out in blocks")
     anim.under(rect_svg(24, 52, 250, 250, "panel", rx=6))
     anim.under(text_svg(36, 74, "the directory it is made in", "muted", 12))
-    anim.under(text_svg(36, 96, "where the manifest is made, or", "muted", 11))
+    beside = anim.text(36, 96, "where the manifest is made, or", "muted", 11)
     anim.under(text_svg(36, 112, "$TMPDIR, or /var/tmp", "muted", 11))
     for i, entry in enumerate(["cache/", "spool/", "notes.txt"]):
         anim.under(text_svg(48, 146 + 22 * i, entry, "ink", 13, mono=True))
@@ -1089,8 +1089,10 @@ def scratch_files():
     note.show(at=anim.t + 0.6)
     anim.wait(3.6)
     note.hide()
-    anim.caption("Where the file system can't do that, as FAT, the file gets a name nobody can guess,\n"
-                 "and loses it at once.")
+    anim.caption("Where the file system can't do that, as FAT, the file goes to $TMPDIR, and where that\n"
+                 "can't either, it gets a name nobody can guess there, and loses it at once.")
+    # A name only ever in $TMPDIR or /var/tmp, never next to the manifest.
+    beside.hide(at=anim.t)
     fat = anim.text(48, 212, ".uapi16-Xq3f8k", "ink", 13, mono=True, opacity=0.0)
     strike = anim.add('<line class="line" x1="44" y1="208" x2="168" y2="208" style="stroke-width:2"/>',
                       opacity=0.0, layer=2)
@@ -1099,6 +1101,7 @@ def scratch_files():
     fat.hide(at=anim.t + 2.6)
     strike.hide(at=anim.t + 2.6)
     anim.wait(3.6)
+    beside.show(at=anim.t)
     anim.caption("The table of the hard links outgrows memory: its pages and its first names take\n"
                  "blocks of the same file, and so does the next run of the sort.")
     take("pages", "pages", at=anim.t)

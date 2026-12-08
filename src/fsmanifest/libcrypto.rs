@@ -116,6 +116,7 @@ functions! {
     EVP_PKEY_get0_type_name(*const sys::EvpPkey) -> *const c_char;
     EVP_PKEY_is_a(*const sys::EvpPkey, *const c_char) -> c_int;
     EVP_PKEY_get_security_bits(*const sys::EvpPkey) -> c_int;
+    EVP_PKEY_get_bits(*const sys::EvpPkey) -> c_int;
     EVP_PKEY_free(*mut sys::EvpPkey);
     PEM_read_bio_PrivateKey(*mut sys::Bio, *mut *mut sys::EvpPkey, sys::PasswordCallback, *mut c_void) -> *mut sys::EvpPkey;
     PEM_read_bio_X509(*mut sys::Bio, *mut *mut sys::X509, sys::PasswordCallback, *mut c_void) -> *mut sys::X509;
@@ -152,6 +153,12 @@ const NID_PKCS7_DATA: c_int = 21;
 const NID_PKCS7_SIGNED: c_int = 22;
 const NID_PKCS9_CONTENT_TYPE: c_int = 50;
 const NID_X9_62_ID_EC_PUBLIC_KEY: c_int = 408;
+const NID_SHA256_WITH_RSA_ENCRYPTION: c_int = 668;
+const NID_SHA384_WITH_RSA_ENCRYPTION: c_int = 669;
+const NID_SHA512_WITH_RSA_ENCRYPTION: c_int = 670;
+const NID_SHA256: c_int = 672;
+const NID_SHA384: c_int = 673;
+const NID_SHA512: c_int = 674;
 const NID_ED25519: c_int = 1087;
 const NID_ED448: c_int = 1088;
 const V_ASN1_OBJECT: c_int = 6;
@@ -306,8 +313,41 @@ pub(crate) enum Digest {
 
 impl Digest {
     /// The digests a pkcs7 signature can use, as for systemd and
-    /// erofs-utils.
-    const ALL: [Digest; 3] = [Digest::Sha256, Digest::Sha384, Digest::Sha512];
+    /// erofs-utils, the weakest first.
+    pub(crate) const ALL: [Digest; 3] = [Digest::Sha256, Digest::Sha384, Digest::Sha512];
+
+    /// The security strength of the digest in a signature, in bits: that of
+    /// its collision resistance, half its size, as NIST SP 800-57 Part 1
+    /// has it.
+    pub(crate) fn strength(self) -> u32 {
+        match self {
+            Digest::Sha256 => 128,
+            Digest::Sha384 => 192,
+            Digest::Sha512 => 256,
+        }
+    }
+
+    /// The name of the digest, as a message says it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Digest::Sha256 => "SHA-256",
+            Digest::Sha384 => "SHA-384",
+            Digest::Sha512 => "SHA-512",
+        }
+    }
+
+    /// The digest that libcrypto takes for the digestAlgorithm `nid` of a
+    /// SignerInfo: the digest of that number, or the one of the RSA
+    /// signature algorithm of that number, which libcrypto takes in its
+    /// place for signers that put one there. None for any other.
+    fn of_nid(nid: c_int) -> Option<Digest> {
+        match nid {
+            NID_SHA256 | NID_SHA256_WITH_RSA_ENCRYPTION => Some(Digest::Sha256),
+            NID_SHA384 | NID_SHA384_WITH_RSA_ENCRYPTION => Some(Digest::Sha384),
+            NID_SHA512 | NID_SHA512_WITH_RSA_ENCRYPTION => Some(Digest::Sha512),
+            _ => None,
+        }
+    }
 }
 
 /// What a BIO that [`Bio::new()`] makes does.
@@ -470,6 +510,34 @@ impl Certificate {
         }
     }
 
+    /// The type of the key of the certificate, None for a key of another
+    /// type and for one that libcrypto can't read.
+    pub(crate) fn key_type(&self) -> Option<KeyType> {
+        // SAFETY: X509_get0_pubkey() returns the key of the certificate,
+        // which the certificate keeps, or NULL where libcrypto can't read
+        // it.
+        let key = unsafe { (self.lib.0.X509_get0_pubkey)(self.ptr.as_ptr()) };
+        // SAFETY: key is a key of libcrypto where it is not NULL, which the
+        // certificate keeps during the call.
+        (!key.is_null())
+            .then(|| unsafe { key_type_of(self.lib, key) })
+            .flatten()
+    }
+
+    /// The name libcrypto has for the type of the key of the certificate,
+    /// such as RSA-PSS, if it has one and can read the key.
+    pub(crate) fn key_type_name(&self) -> Option<String> {
+        // SAFETY: X509_get0_pubkey() returns the key of the certificate,
+        // which the certificate keeps, or NULL where libcrypto can't read
+        // it.
+        let key = unsafe { (self.lib.0.X509_get0_pubkey)(self.ptr.as_ptr()) };
+        // SAFETY: key is a key of libcrypto where it is not NULL, which the
+        // certificate keeps during the call.
+        (!key.is_null())
+            .then(|| unsafe { type_name_of(self.lib, key) })
+            .flatten()
+    }
+
     /// Whether the key of the certificate is one of Ed25519.
     pub(crate) fn has_ed25519_key(&self) -> bool {
         // SAFETY: X509_get0_pubkey() returns the key of the certificate,
@@ -510,21 +578,26 @@ impl Drop for Certificate {
     }
 }
 
-/// The type of a private key that pkcs7 knows, as far as signing with it
-/// differs.
+/// The type of a key that pkcs7 knows, as far as signing with it and the
+/// digests it takes differ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KeyType {
-    /// An RSA key of rsaEncryption, which signs a digest.
-    Rsa,
-    /// An EC key, which signs a digest.
-    Ec,
+    /// An RSA key of rsaEncryption, which signs a digest, with the size of
+    /// its modulus in bits.
+    Rsa(u32),
+    /// An EC key, which signs a digest, with its security strength in bits
+    /// as libcrypto rates it, in the steps of NIST SP 800-57 Part 1 by the
+    /// size of the order of its group: 112 for P-224, 128 for P-256 and the
+    /// other curves of 256 bits, 192 for P-384 and 256 for P-521.
+    Ec(u32),
     Ed25519,
     Ed448,
     /// An ML-DSA key of FIPS 204, of any of its parameter sets.
     MlDsa,
     /// An SLH-DSA key of FIPS 205 of a parameter set that hashes with SHA-2,
-    /// with the digest RFC 9814 has for the set in CMS: SHA-256 for the sets
-    /// of 128 bits, and SHA-512 for those of 192 and 256 bits.
+    /// with the digest that RFC 9814 makes mandatory to implement for the
+    /// set in CMS, the one fsmanifest takes: SHA-256 for the sets of 128
+    /// bits, and SHA-512 for those of 192 and 256 bits.
     SlhDsaSha2(Digest),
     /// An SLH-DSA key of a parameter set that hashes with SHAKE.
     SlhDsaShake,
@@ -551,6 +624,50 @@ const PARAMETER_SETS: [(&CStr, KeyType); 15] = [
     (c"SLH-DSA-SHAKE-256s", KeyType::SlhDsaShake),
     (c"SLH-DSA-SHAKE-256f", KeyType::SlhDsaShake),
 ];
+
+/// The name libcrypto has for the type of the key `key`, such as RSA-PSS,
+/// if it has one.
+///
+/// # Safety
+///
+/// `key` is a key of libcrypto that lives during the call.
+unsafe fn type_name_of(lib: &'static Libcrypto, key: *const sys::EvpPkey) -> Option<String> {
+    // SAFETY: EVP_PKEY_get0_type_name() returns the name of the type of the
+    // key the caller passes, a string with a NUL at its end that libcrypto
+    // keeps at least as long as the key, or NULL.
+    let name = unsafe { (lib.0.EVP_PKEY_get0_type_name)(key) };
+    // SAFETY: See above.
+    (!name.is_null()).then(|| unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned())
+}
+
+/// The type of the key `key`, None for a key of another type, such as one
+/// of RSA-PSS, SM2 or DSA.
+///
+/// # Safety
+///
+/// `key` is a key of libcrypto that lives during the call.
+unsafe fn key_type_of(lib: &'static Libcrypto, key: *const sys::EvpPkey) -> Option<KeyType> {
+    // SAFETY: The caller passes a key of libcrypto. EVP_PKEY_get_bits()
+    // gives the size of the modulus of an RSA key, or 0 where it can't
+    // tell.
+    let bits = || u32::try_from(unsafe { (lib.0.EVP_PKEY_get_bits)(key) }).unwrap_or(0);
+    // SAFETY: As above. EVP_PKEY_get_security_bits() gives the security
+    // strength of an EC key, or 0 where it can't tell.
+    let security = || u32::try_from(unsafe { (lib.0.EVP_PKEY_get_security_bits)(key) }).unwrap_or(0);
+    // SAFETY: As above.
+    match unsafe { (lib.0.EVP_PKEY_get_base_id)(key) } {
+        NID_RSA_ENCRYPTION => Some(KeyType::Rsa(bits())),
+        NID_X9_62_ID_EC_PUBLIC_KEY => Some(KeyType::Ec(security())),
+        NID_ED25519 => Some(KeyType::Ed25519),
+        NID_ED448 => Some(KeyType::Ed448),
+        _ => PARAMETER_SETS
+            .iter()
+            // SAFETY: As above, and name is a string with a NUL at its
+            // end, which EVP_PKEY_is_a() only reads.
+            .find(|(name, _)| unsafe { (lib.0.EVP_PKEY_is_a)(key, name.as_ptr()) } == 1)
+            .map(|&(_, key_type)| key_type),
+    }
+}
 
 /// Bytes that are overwritten with zeroes when they go away, such as a
 /// passphrase. Their buffer has room for as many as they are made for, and
@@ -685,36 +802,15 @@ impl PrivateKey {
     /// The type of the key, None for a key of another type, such as one of
     /// RSA-PSS, SM2 or DSA.
     pub(crate) fn key_type(&self) -> Option<KeyType> {
-        // SAFETY: The key is one of libcrypto.
-        match unsafe { (self.lib.0.EVP_PKEY_get_base_id)(self.ptr.as_ptr()) } {
-            NID_RSA_ENCRYPTION => Some(KeyType::Rsa),
-            NID_X9_62_ID_EC_PUBLIC_KEY => Some(KeyType::Ec),
-            NID_ED25519 => Some(KeyType::Ed25519),
-            NID_ED448 => Some(KeyType::Ed448),
-            _ => PARAMETER_SETS
-                .iter()
-                .find(|(name, _)| self.is_a(name))
-                .map(|&(_, key_type)| key_type),
-        }
-    }
-
-    /// Whether the key is of the type `name`, by any name libcrypto has
-    /// for the type.
-    fn is_a(&self, name: &CStr) -> bool {
-        // SAFETY: The key is one of libcrypto, and name a string with a NUL
-        // at its end, which EVP_PKEY_is_a() only reads.
-        unsafe { (self.lib.0.EVP_PKEY_is_a)(self.ptr.as_ptr(), name.as_ptr()) == 1 }
+        // SAFETY: The key is one of libcrypto, which this keeps.
+        unsafe { key_type_of(self.lib, self.ptr.as_ptr()) }
     }
 
     /// The name libcrypto has for the type of the key, such as RSA-PSS, if
     /// it has one.
     pub(crate) fn type_name(&self) -> Option<String> {
-        // SAFETY: EVP_PKEY_get0_type_name() returns the name of the type
-        // of the key, a string with a NUL at its end that libcrypto keeps
-        // at least as long as the key, or NULL.
-        let name = unsafe { (self.lib.0.EVP_PKEY_get0_type_name)(self.ptr.as_ptr()) };
-        // SAFETY: See above.
-        (!name.is_null()).then(|| unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned())
+        // SAFETY: The key is one of libcrypto, which this keeps.
+        unsafe { type_name_of(self.lib, self.ptr.as_ptr()) }
     }
 }
 
@@ -872,20 +968,35 @@ impl SignerInfo<'_> {
 
     /// Whether the algorithm of the signature is Ed25519.
     pub(crate) fn signature_is_ed25519(&self) -> bool {
-        let mut algorithm = ptr::null_mut();
-        // SAFETY: CMS_SignerInfo_get0_algs() stores the algorithm of the
-        // signature, which the SignerInfo keeps, and nothing for the NULLs.
+        self.algorithm(false) == NID_ED25519
+    }
+
+    /// The digest the signer signed, as its digestAlgorithm names it, if it
+    /// is one of those a pkcs7 signature can use.
+    pub(crate) fn digest(&self) -> Option<Digest> {
+        Digest::of_nid(self.algorithm(true))
+    }
+
+    /// The number of the algorithm of the digest where `digest` says so,
+    /// and of the signature otherwise, or 0, NID_undef, where there is
+    /// none.
+    fn algorithm(&self, digest: bool) -> c_int {
+        let (mut of_digest, mut of_signature) = (ptr::null_mut(), ptr::null_mut());
+        // SAFETY: CMS_SignerInfo_get0_algs() stores the algorithms of the
+        // digest and of the signature, which the SignerInfo keeps, and
+        // nothing for the NULLs.
         unsafe {
             (self.lib.0.CMS_SignerInfo_get0_algs)(
                 self.ptr.as_ptr(),
                 ptr::null_mut(),
                 ptr::null_mut(),
-                ptr::null_mut(),
-                &raw mut algorithm,
+                &raw mut of_digest,
+                &raw mut of_signature,
             );
         }
+        let algorithm = if digest { of_digest } else { of_signature };
         if algorithm.is_null() {
-            return false;
+            return 0;
         }
         let mut object = ptr::null();
         // SAFETY: X509_ALGOR_get0() stores the object of the algorithm,
@@ -893,7 +1004,7 @@ impl SignerInfo<'_> {
         // type.
         unsafe { (self.lib.0.X509_ALGOR_get0)(&raw mut object, ptr::null_mut(), ptr::null_mut(), algorithm) };
         // SAFETY: object is the object the SignerInfo keeps, or NULL.
-        unsafe { self.lib.nid(object) == NID_ED25519 }
+        unsafe { self.lib.nid(object) }
     }
 
     /// Whether the signer signed what went through `digests` with the key
@@ -929,14 +1040,13 @@ pub(crate) struct CmsSigner {
 impl CmsSigner {
     /// A signature by the key `key` of `certificate`, which goes into the
     /// signature as well. It is made over the digest `digest` of the
-    /// content, or the default one of the key where that is None. It has
-    /// signed attributes where `attributes` says so, and the signature is
-    /// over them then.
+    /// content. It has signed attributes where `attributes` says so, and
+    /// the signature is over them then.
     pub(crate) fn new(
         lib: &'static Libcrypto,
         certificate: &Certificate,
         key: &PrivateKey,
-        digest: Option<Digest>,
+        digest: Digest,
         attributes: bool,
     ) -> Result<CmsSigner, String> {
         let mut flags = CMS_DETACHED | CMS_BINARY | CMS_PARTIAL | CMS_NOATTR | CMS_NOSMIMECAP;
@@ -959,13 +1069,19 @@ impl CmsSigner {
             lib,
             ptr: NonNull::new(ptr).ok_or_else(|| lib.failed("can't make a pkcs7 signature"))?,
         };
-        let md = digest.map_or(ptr::null(), |digest| lib.md(digest));
         // SAFETY: CMS_add1_signer() makes the ContentInfo take the
         // certificate and the key, which libcrypto counts, and returns the
-        // SignerInfo, which the ContentInfo keeps, or NULL. NULL in place
-        // of md is the default digest of the key.
-        let signer =
-            unsafe { (lib.0.CMS_add1_signer)(cms.ptr.as_ptr(), certificate.ptr.as_ptr(), key.ptr.as_ptr(), md, flags) };
+        // SignerInfo, which the ContentInfo keeps, or NULL. The digest is
+        // one that libcrypto keeps.
+        let signer = unsafe {
+            (lib.0.CMS_add1_signer)(
+                cms.ptr.as_ptr(),
+                certificate.ptr.as_ptr(),
+                key.ptr.as_ptr(),
+                lib.md(digest),
+                flags,
+            )
+        };
         if signer.is_null() {
             return Err(lib.failed("can't sign with the key and the certificate"));
         }
@@ -1112,8 +1228,8 @@ mod tests {
 
     #[test]
     fn the_parameter_sets() {
-        // RFC 9814 4 has SHA-256 for the sets of SHA-2 of 128 bits, and
-        // SHA-512 for those of 192 and 256 bits.
+        // RFC 9814 4 makes SHA-256 mandatory to implement for the sets of
+        // SHA-2 of 128 bits, and SHA-512 for those of 192 and 256 bits.
         let sha256 = KeyType::SlhDsaSha2(Digest::Sha256);
         let sha512 = KeyType::SlhDsaSha2(Digest::Sha512);
         assert_eq!(

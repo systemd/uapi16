@@ -102,8 +102,9 @@ Options:
 
 Each certificate is trusted on its own: no chain of certificates, and no
 time of validity. A certificate has to be one for signing, with a key
-of at least 112 bits of security, or its file is refused. pkcs7 needs
-libcrypto.so.3 of OpenSSL 3.
+of at least 112 bits of security, or its file is refused. A signature
+counts only over a digest that fsmanifest takes for its key, see SIGNING
+in fsmanifest(1). pkcs7 needs libcrypto.so.3 of OpenSSL 3.
 
 check prints nothing for a valid manifest. For any other it says on
 standard error what is wrong. Where a record is wrong, it names the
@@ -188,7 +189,11 @@ manifest can't be read.
         }
         if verify {
             let verifiers = reader.tee_mut();
-            let verdict = tally.verdict(verifiers.wanted(), &verifiers.against(), verifiers.why_unverified());
+            let verdict = tally.verdict(
+                verifiers.wanted(),
+                &verifiers.against(),
+                verifiers.why_unverified().as_deref(),
+            );
             verdict.map_err(Problem::Unverified)?;
         }
         // A reader returns the root file object first, and ends without an

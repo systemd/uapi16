@@ -14,10 +14,12 @@ goes to standard output. A new file inside the directory is not listed
 in the manifest. A file there that standard output is redirected to is
 listed, so give the file instead of redirecting.
 
-A manifest of a large tree takes room on disk while it is built: next to
-the new file, and for standard output in the directory `TMPDIR` names
-or, without `TMPDIR`, in /var/tmp. `TMPDIR` has to be a trusted
-directory, since whoever controls it can change the manifest.
+A manifest of a large tree takes room on disk while it is built, in a
+file without a name next to the new file. Where its file system can't
+make one, as FAT, exFAT and NFS can't, and for standard output, it is in
+the directory `TMPDIR` names or, without `TMPDIR`, in /var/tmp. `TMPDIR`
+has to be a trusted directory, since whoever controls it can change the
+manifest.
 
 The manifest records the default features of the specification.
 `--features` takes a list of the features to record instead, in which
@@ -74,7 +76,8 @@ sign` adds more. `fsmanifest check --verify` takes certificates in PEM
 for pkcs7 signatures, and trusts each on its own, as systemd and
 erofs-utils do: no chain of certificates, and no time of validity of a
 certificate. fsmanifest.1 has the rules a signature and a certificate
-are held to.
+are held to. A key that signs manifests should sign nothing else, since
+nothing in a pkcs7 signature marks it as the signature of a manifest.
 
 fsmanifest exits with 0 on success and with 2 on failure. Each command
 describes its options with `--help`.

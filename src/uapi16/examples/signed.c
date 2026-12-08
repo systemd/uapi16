@@ -6,40 +6,53 @@
  * the reader handed to its callback: signed MANIFEST
  *
  * The library reads and writes signature objects, and hands over the bytes
- * they sign. It neither makes nor verifies a signature: sign() stands in
- * for an OpenPGP or an X.509 implementation here.
+ * they sign, the signed part. It neither makes nor verifies a signature:
+ * a stand-in does both here, under the mechanism "x-example", and is no
+ * signature at all, see stand_in().
  */
 #define _GNU_SOURCE
 /* Inode numbers and sizes of 64 bits, also where long has 32. */
 #define _FILE_OFFSET_BITS 64
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #include <uapi16.h>
 
+#include "escape.h"
+
 #define _cleanup_(f) __attribute__((cleanup(f)))
+
+/* The mechanism of the stand-in, which no signature has. The library takes
+ * any. */
+#define MECHANISM "x-example"
 
 static void closep(int *fd) {
         if (*fd >= 0)
                 close(*fd);
 }
 
-/* Stands in for a signer: what it stores is no signature. */
-static void sign(const uapi16_sha256_digest_t *digest,
-                 uint8_t ret[UAPI16_SHA256_SIZE]) {
-        for (size_t i = 0; i < UAPI16_SHA256_SIZE; i++)
-                ret[i] = digest->bytes[UAPI16_SHA256_SIZE - 1 - i];
+/* Counts the bytes of a piece of the signed part of the manifest into the
+ * count that `userdata` is. A signer or a verifier takes the bytes
+ * themselves here. */
+static int count_piece(const void *data, size_t size, void *userdata) {
+        (void) data;
+        *(uint64_t *) userdata += size;
+        return 0;
 }
 
-/* Takes a piece of the signed part of the manifest into the hash that
- * `userdata` is. */
-static int hash_piece(const void *data, size_t size, void *userdata) {
-        return uapi16_sha256_context_update(userdata, data, size);
+/* What the stand-in makes of a signed part of `count` bytes: its length,
+ * as text. That vouches for nothing. A real signer signs the signed part
+ * itself, as fsmanifest does with CMS, see SIGNING in fsmanifest(1).
+ * Verifying a signature, and which keys to trust, is up to the caller. */
+static void stand_in(uint64_t count, char ret[32]) {
+        snprintf(ret, 32, "%" PRIu64 " bytes", count);
 }
 
 static int write_signed(const char *path, uapi16_error **reterr_error) {
@@ -50,35 +63,32 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
                 0x73, 0x04, 0x33, 0x62, 0x93, 0x8b, 0x98, 0x24
         } };
         /* The writer borrows the descriptor until it is freed, and its
-         * callback takes the hash until then. So both are declared first,
+         * callback takes the count until then. So both are declared first,
          * and go last. */
         _cleanup_(closep) int fd = -1;
-        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *sha = NULL;
+        uint64_t count = 0;
         _cleanup_(uapi16_writer_freep) uapi16_writer *writer = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
         _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
-        uapi16_sha256_digest_t digest;
-        uint8_t signed_digest[UAPI16_SHA256_SIZE];
+        char data[32];
         int r;
 
         fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
         if (fd < 0)
                 return -errno;
 
-        r = uapi16_sha256_context_new(&sha);
-        if (r < 0)
-                return r;
         /* The root NULL is a new one: the manifest records the default
          * features, which record sizes and hashes, and declares the code
          * point order. The writer hands the bytes the signature objects sign
-         * to hash_piece() as it writes them, the root here. */
-        r = uapi16_writer_begin(fd, NULL, hash_piece, sha, &writer,
+         * to count_piece() as it writes them, the root here. */
+        r = uapi16_writer_begin(fd, NULL, count_piece, &count, &writer,
                                 reterr_error);
         if (r < 0)
                 return r;
         r = uapi16_file_object_new("hello.txt", &file, reterr_error);
         if (r < 0)
                 return r;
+        /* The size and the hash of the data of the file, "hello". */
         r = uapi16_file_object_set_size(file, 5);
         if (r >= 0)
                 r = uapi16_file_object_set_sha256(file, &hello);
@@ -90,18 +100,13 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
         /* The callback had every record up to here, which is what the
          * signature objects sign: no signature object and no trailer is
          * any part of it. */
-        r = uapi16_sha256_context_finish(sha, &digest);
-        if (r < 0)
-                return r;
-        sign(&digest, signed_digest);
-
-        r = uapi16_signature_object_new("openpgp", &signature);
+        stand_in(count, data);
+        r = uapi16_signature_object_new(MECHANISM, &signature);
         if (r >= 0)
                 r = uapi16_signature_object_set_key(signature, "an example key",
                                                     strlen("an example key"));
         if (r >= 0)
-                r = uapi16_signature_object_set_data(signature, signed_digest,
-                                                     sizeof(signed_digest));
+                r = uapi16_signature_object_set_data(signature, data, strlen(data));
         /* No file object can follow a signature object. */
         if (r >= 0)
                 r = uapi16_writer_write_signature(writer, signature, reterr_error);
@@ -111,35 +116,60 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
         return r;
 }
 
+/* The names of the file objects the reader read, which count only once
+ * the manifest is complete and a signature checked out. */
+struct names {
+        char **names;
+        size_t n_names;
+};
+
+static void free_names(struct names *n) {
+        for (size_t i = 0; i < n->n_names; i++)
+                free(n->names[i]);
+        free(n->names);
+}
+
+/* Keeps the name `name`. */
+static int keep(struct names *n, const char *name) {
+        char **names = realloc(n->names, (n->n_names + 1) * sizeof(*names));
+
+        if (!names)
+                return -ENOMEM;
+        n->names = names;
+        n->names[n->n_names] = strdup(name);
+        if (!n->names[n->n_names])
+                return -ENOMEM;
+        n->n_names++;
+        return 0;
+}
+
 static int read_signed(const char *path, uapi16_error **reterr_error) {
         /* The reader borrows the descriptor until it is freed, and its
-         * callback takes the hash until then. So both are declared first,
+         * callback takes the count until then. So both are declared first,
          * and go last. */
         _cleanup_(closep) int fd = -1;
-        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *sha = NULL;
+        uint64_t count = 0;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
         _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s = NULL;
-        uapi16_sha256_digest_t digest;
-        uint8_t expected[UAPI16_SHA256_SIZE];
+        _cleanup_(free_names) struct names names = { .n_names = 0 };
+        char expected[32];
         bool verified = false;
         int r;
 
         fd = open(path, O_RDONLY | O_CLOEXEC);
         if (fd < 0)
                 return -errno;
-        r = uapi16_sha256_context_new(&sha);
-        if (r < 0)
-                return r;
         /* The reader hands the bytes the signature objects sign to
-         * hash_piece() as it reads them. Making it reads nothing. */
-        r = uapi16_reader_open(fd, hash_piece, sha, &reader, reterr_error);
+         * count_piece() as it reads them. Making it reads nothing. */
+        r = uapi16_reader_open(fd, count_piece, &count, &reader, reterr_error);
         if (r < 0)
                 return r;
 
         /* The root comes first, then the file objects. One object serves
          * the whole loop: each call clears it and fills it again, and the
-         * root leaves it as it is. */
+         * root leaves it as it is. Nothing the reader hands out is checked
+         * against a signature yet, so the names are kept and not used. */
         r = uapi16_reader_next(reader, &o, reterr_error);
         if (r < 0)
                 return r;
@@ -152,9 +182,10 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
                 const char *name;
 
                 r = uapi16_file_object_name(o, &name);
+                if (r >= 0)
+                        r = keep(&names, name);
                 if (r < 0)
                         return r;
-                printf("%s\n", name);
         }
         if (r < 0)
                 return r;
@@ -177,10 +208,7 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
         /* UAPI16_READ_SIGNATURES_BEGIN: signature objects follow, and the
          * callback had all that they sign. That is the start of the
          * manifest, up to the first of them. */
-        r = uapi16_sha256_context_finish(sha, &digest);
-        if (r < 0)
-                return r;
-        sign(&digest, expected);
+        stand_in(count, expected);
 
         while ((r = uapi16_reader_next_signature(reader, &s, reterr_error)) ==
                UAPI16_READ_SIGNATURE) {
@@ -193,22 +221,25 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
                 if (r < 0)
                         return r;
                 /* -ENODATA says that the object carries no signature, which
-                 * is a bad one. */
+                 * is a bad one, and so is one of a mechanism this program
+                 * does not check. */
                 r = uapi16_signature_object_data(s, &data, &size);
                 if (r < 0 && r != -ENODATA)
                         return r;
-                good = r >= 0 && size == sizeof(expected) &&
-                       !memcmp(data, expected, size);
-                printf("a signature by %s: %s\n", mechanism, good ? "good" : "bad");
+                good = r >= 0 && !strcmp(mechanism, MECHANISM) &&
+                       size == strlen(expected) && !memcmp(data, expected, size);
+                /* The mechanism is the manifest's, as anything in the
+                 * signature object is. */
+                fputs("a signature by ", stdout);
+                fputs_escaped(mechanism, stdout);
+                printf(": %s\n", good ? "good" : "bad");
                 verified = verified || good;
         }
         if (r < 0)
                 return r;
         /* UAPI16_READ_END: the trailer was read and checked, and the
-         * manifest is complete. Only now do the file objects count, where a
-         * signature was good: the reader can refuse a manifest after its
-         * first signature object still. Any other number is one that this
-         * program does not know. */
+         * manifest is complete. Any other number is one that this program
+         * does not know. */
         if (r != UAPI16_READ_END) {
                 fprintf(stderr,
                         "uapi16_reader_next_signature() returned %d, which "
@@ -221,6 +252,12 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
         if (!verified) {
                 fprintf(stderr, "no signature checked out\n");
                 return -EBADMSG;
+        }
+        /* Only now do the file objects count: the reader can refuse a
+         * manifest after its first signature object still. */
+        for (size_t i = 0; i < names.n_names; i++) {
+                fputs_escaped(names.names[i], stdout);
+                putchar('\n');
         }
         return 0;
 }

@@ -104,6 +104,14 @@
 //! reader notes in each object it hands out what the object inherits, and
 //! [`FileObject::check_validity`] holds the object against it.
 //!
+//! Strings of a manifest can have control characters, which a terminal
+//! takes as commands: a name those of C1, U+0080 to U+009F, and a string
+//! such as a mechanism any but NUL. A caller escapes them before it prints
+//! them, with `escape_debug()` or `{:?}`: the Display of [`Name`],
+//! [`NameBuf`] and [`ExtensionValue`] prints them as they are. The messages
+//! of an [`Error`] have them escaped, and a [`Writer`] writes them as
+//! escapes.
+//!
 //! Signature objects are read and not verified, and written and not made:
 //! that takes an OpenPGP or an X.509 implementation. The library hands
 //! the bytes they sign to the caller, who verifies or signs them:

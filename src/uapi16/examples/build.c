@@ -26,6 +26,8 @@
 
 #include <uapi16.h>
 
+#include "escape.h"
+
 #define _cleanup_(f) __attribute__((cleanup(f)))
 
 /* A file with more than one name: its inode in the source, and its file
@@ -438,8 +440,11 @@ int main(int argc, char *argv[]) {
                                 uapi16_manifest_problem_name(uapi16_error_manifest_problem(error));
                         const char *field = uapi16_error_field(error);
 
-                        if (path)
-                                fprintf(stderr, ", file '%s'", path);
+                        if (path) {
+                                fputs(", file '", stderr);
+                                fputs_escaped(path, stderr);
+                                fputc('\'', stderr);
+                        }
                         if (problem)
                                 fprintf(stderr, ", %s", problem);
                         if (field)

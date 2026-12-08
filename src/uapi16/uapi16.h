@@ -73,6 +73,14 @@
  *   type, and does not change it, free it or hand it to a call that takes
  *   an object.
  *
+ * - Strings that come out of a manifest are as the manifest has them, and
+ *   can have control characters, which a terminal takes as commands: a
+ *   name those of C1, U+0080 to U+009F, and a string such as a mechanism
+ *   any but NUL. A caller escapes them before it prints them, as the
+ *   programs of examples/ do with examples/escape.h.
+ *   uapi16_error_message() has them escaped, and a writer writes delete
+ *   and those of C1 as the escapes of JSON, besides those of C0.
+ *
  * - uapi16_feature_t is 32 bits wide and unsigned: a feature is a number.
  *   In C++ and from C23 on it is an enum whose underlying type is
  *   uint32_t, and before C23 it is a uint32_t, so it holds a feature of a
@@ -1568,6 +1576,14 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  * with uapi16_reader_next(), which passes over them. The signature objects
  * are checked and not verified.
  *
+ * The reader doesn't compare the file objects that share an inode token,
+ * see uapi16_file_object_inode_token(): each says what it says. A caller
+ * that makes their names hard links of one file compares each later one
+ * with the first one of its token, and refuses one that says something
+ * else about the file, such as its type, mode, owner, size or hash.
+ * Otherwise a later name gets what the first one says, whatever it says
+ * itself.
+ *
  * The reader hands the signed part of the manifest to the callback of its
  * caller as it reads it, see uapi16_reader_open().
  *
@@ -1585,6 +1601,11 @@ typedef struct uapi16_reader uapi16_reader;
  * Computes the SHA-256 hash of data that comes in pieces, such as the data
  * of a file while it is copied into an image. Made by
  * uapi16_sha256_context_new(), and freed by uapi16_sha256_context_free().
+ *
+ * It is for the hashes a manifest records, of the data of files, and for
+ * what a caller checks against them. It is no digest to sign or to verify
+ * a signature with: a signer signs the signed part itself, see
+ * uapi16_reader_open().
  */
 typedef struct uapi16_sha256_context uapi16_sha256_context;
 
@@ -1597,6 +1618,19 @@ typedef struct uapi16_sha256_context uapi16_sha256_context;
  * A manifest can carry several. The library reads and writes them, and
  * neither makes nor verifies a signature: that takes an OpenPGP or an X.509
  * implementation.
+ *
+ * No signature covers a signature object itself. Its mechanism, its key and
+ * its extension fields are outside of the signed part, and anyone can add,
+ * change or remove them without breaking a signature. The key is only for
+ * picking the certificate a signature is verified with, and the extension
+ * fields are for nothing a signature is to vouch for. Metadata that a
+ * signature is to vouch for, such as what a manifest is for, goes into the
+ * root object, which is signed, see uapi16_file_object_add_extension().
+ *
+ * A key that signs manifests should sign nothing else. Nothing in a
+ * signature of the mechanism "pkcs7" marks it as the signature of a
+ * manifest: a detached signature of CMS that the key makes for another
+ * purpose over the same bytes, as for a kernel module, would verify as one.
  */
 typedef struct uapi16_signature_object uapi16_signature_object;
 
@@ -2056,16 +2090,18 @@ uapi16_manifest_options *uapi16_manifest_options_free(uapi16_manifest_options *o
  * On FAT the new file gets the mode the mount gives every file, and it
  * can't be larger than 4 GiB, so a manifest there holds about 2e7 file
  * objects at most: uapi16_manifest_writer_finish() fails with EFBIG for
- * more. What the manifest keeps on disk while it is built is in one file
- * next to it, which holds about 3e7 file objects there, and fewer where
- * files have several names, which take room of their own: about 5e6 files
- * with two names each fill it. An add that finds no room in it fails with
- * EFBIG.
+ * more.
  *
  * The manifest of a large tree takes room on disk while it is built, in
- * the directory the file goes to. On a file system without O_TMPFILE, such
- * as FAT, the new file is in that directory under a temporary name until
- * uapi16_manifest_writer_finish().
+ * one file without a name. That file is in the directory the new file goes
+ * to where the file system there makes it with O_TMPFILE, and it never has
+ * a name there. Where the file system can't make it without a name, as FAT,
+ * exFAT and NFS can't, it is in the directory TMPDIR names, or in /var/tmp
+ * where it names none, as for uapi16_manifest_writer_open(). That directory
+ * needs the room then, and it has to be one the caller trusts, since
+ * whoever controls it can change the manifest. On a file system without
+ * O_TMPFILE the new file itself is in its directory under a temporary name
+ * until uapi16_manifest_writer_finish().
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_create_at(const uapi16_manifest_options *options,
@@ -2092,6 +2128,13 @@ int uapi16_manifest_writer_create_at(const uapi16_manifest_options *options,
  * fill it. An add that finds no room fails with EFBIG. A TMPDIR that is
  * set is used as it is. It has to be a directory the caller trusts, since
  * whoever controls it can change the manifest.
+ *
+ * Where the file system of that directory has no O_TMPFILE, as FAT has
+ * none, the file has a name there for a moment, and gets it only where the
+ * file system keeps it to its owner: the file has to be the caller's, and
+ * its mode may give nobody else anything. On one that doesn't, such as FAT
+ * mounted with a mask that lets others in, the add that needs the file
+ * fails with UAPI16_ERROR_IO and EIO.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_open(const uapi16_manifest_options *options,
@@ -2160,7 +2203,12 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
  * caller, or an automount unit that is started at that moment.
  *
  * A file that changes while it is read fails with UAPI16_ERROR_CHANGED,
- * where its size, its times or its number of links show the change.
+ * where its size, its times or its number of links show the change. Not
+ * every change shows in those. A write through a shared writable mapping
+ * to a page that is already dirty, as a database or a log can make, moves
+ * no time at all, and changes neither the size nor the number of links.
+ * Such a change goes unnoticed: a file can be recorded with the hash of
+ * data it never held as a whole.
  *
  * Where the features record UAPI16_FEATURE_FLAG_HIDDEN,
  * UAPI16_FEATURE_FLAG_SYSTEM or UAPI16_FEATURE_FLAG_ARCHIVE, a tree on a
@@ -2180,12 +2228,13 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
  * name, the walk fails at such a file with UAPI16_ERROR_IO and EFBIG,
  * before anything is read of it.
  *
- * A walk of the directory the new file of uapi16_manifest_writer_create_at()
- * is in passes over what the manifest keeps there, and over the new file
- * under its temporary name. On a file system without O_TMPFILE, such as
- * FAT, a manifest that is created inside the tree it describes can make the
- * walk of a large tree fail with UAPI16_ERROR_CHANGED, since the room it
- * takes changes its own directory while the walk reads it.
+ * A walk passes over what the manifest keeps on disk, and over the new file
+ * of uapi16_manifest_writer_create_at() under its temporary name, wherever
+ * it comes to them in the tree. Where the directory for temporary files is
+ * in the tree, on a file system without O_TMPFILE, such as FAT, the file
+ * the manifest keeps there has a name for a moment, which changes that
+ * directory, and the walk of a large tree can fail with
+ * UAPI16_ERROR_CHANGED.
  *
  * A `top_fd` that is not a directory fails with UAPI16_ERROR_NOT_DIRECTORY
  * before the walk, and one whose status can't be read with UAPI16_ERROR_IO.
@@ -2216,8 +2265,8 @@ int uapi16_manifest_writer_add_tree(uapi16_manifest_writer *writer,
  * Unless `fn` is NULL, the writer hands the signed part to `fn` with
  * `userdata` as it writes it: in order, each byte once, in pieces that are
  * never empty and never larger than UAPI16_RECORD_SIZE_MAX. A signer takes
- * the digest of the signed part in `fn`, makes its signatures over it, and
- * adds their signature objects with uapi16_manifest_writer_add_signature().
+ * the signed part in `fn`, makes its signatures over it, and adds their
+ * signature objects with uapi16_manifest_writer_add_signature().
  * uapi16_manifest_writer_finish() writes them and the trailer. `fn` runs
  * inside this call only, and returns and fails as uapi16_reader_open()
  * says: a negative errno fails this call with UAPI16_ERROR_CALLBACK. It
@@ -2393,10 +2442,14 @@ uapi16_manifest_report *uapi16_manifest_report_free(uapi16_manifest_report *repo
  * the record separator of the trailer. Those are the bytes as they are,
  * from the first one on: the record separators, empty records and
  * whitespace, and the objects of other media types that the reader passes
- * over. A caller verifies a signature with a hash of what `fn` gets. A
- * tool that derives the UUID or the volume serial number of a file system
- * from the manifest, as mkfs.erofs does, takes the SHA-256 hash of the same
- * bytes, so that the identifier stays when the manifest is signed.
+ * over. A caller verifies a signature over what `fn` gets, with a
+ * verifier of its own: the library verifies nothing, and which keys to
+ * trust is up to the caller. A real signature is over the signed part
+ * itself, as the signature of CMS that fsmanifest makes, see SIGNING in
+ * fsmanifest(1). A tool that derives the UUID or the volume serial number
+ * of a file system from the manifest, as mkfs.erofs does, takes the
+ * SHA-256 hash of the same bytes, so that the identifier stays when the
+ * manifest is signed.
  *
  * `fn` gets them in order, each byte once, in pieces that are never empty
  * and never larger than UAPI16_RECORD_SIZE_MAX, so that an int holds the
@@ -2425,9 +2478,11 @@ uapi16_manifest_report *uapi16_manifest_report_free(uapi16_manifest_report *repo
  *
  * Nothing the reader hands out is checked against a signature. What the
  * objects say counts once a signature checked out over what `fn` got and
- * uapi16_reader_next() returned UAPI16_READ_END: the reader can still
- * refuse the manifest after UAPI16_READ_SIGNATURES_BEGIN, such as for a
- * trailer that is none. A manifest that comes to UAPI16_READ_END without
+ * the reader returned UAPI16_READ_END: uapi16_reader_next(), or
+ * uapi16_reader_next_signature() for a caller that reads the signature
+ * objects. The reader can still refuse the manifest after
+ * UAPI16_READ_SIGNATURES_BEGIN, such as for a trailer that is none. A
+ * manifest that comes to UAPI16_READ_END without
  * UAPI16_READ_SIGNATURES_BEGIN is not signed.
  */
 UAPI16_NODISCARD
@@ -2615,8 +2670,8 @@ uapi16_reader *uapi16_reader_free(uapi16_reader *reader);
  * writes. `fn` gets each record once it went out, whole, and no signature
  * object and no trailer, which are no part of the signed part. So `fn` has
  * all of the signed part before the first uapi16_writer_write_signature(): a
- * signer finishes its digest then, and passes the signature it made to that
- * call. `fn` returns and has `userdata` live as uapi16_reader_open()
+ * signer makes its signature over it then, and passes the signature object
+ * to that call. `fn` returns and has `userdata` live as uapi16_reader_open()
  * says, here until the writer is freed or ended. It may use the library
  * on other objects, but not on the writer, its free function included,
  * and it does not change the root or the file object of the call that
@@ -2786,7 +2841,8 @@ int uapi16_signature_object_add_extension(uapi16_signature_object *signature,
 
 /**
  * Stores in `ret_count` how many extension fields the signature object
- * has, 0 for none.
+ * has, 0 for none. No signature covers them: anyone can add, change or
+ * remove them without breaking one, see uapi16_signature_object.
  */
 UAPI16_NODISCARD
 int uapi16_signature_object_extensions(const uapi16_signature_object *signature,
@@ -2797,7 +2853,8 @@ int uapi16_signature_object_extensions(const uapi16_signature_object *signature,
  * signature object, counting from 0 in the order of the names. An `index`
  * that is not below the count of uapi16_signature_object_extensions() fails
  * with -EINVAL. The name and the value belong to the object and live until
- * it is changed or freed.
+ * it is changed or freed. No signature covers the field, see
+ * uapi16_signature_object.
  */
 UAPI16_NODISCARD
 int uapi16_signature_object_extension(const uapi16_signature_object *signature,
@@ -2809,7 +2866,8 @@ int uapi16_signature_object_extension(const uapi16_signature_object *signature,
  * signature object. -ENODATA where it has no field of that name, which is
  * so for every name that is not of the form x<Vendor>Foobar, and -EINVAL
  * for a name that is not UTF-8. The value belongs to the object and lives
- * until it is changed or freed.
+ * until it is changed or freed. No signature covers the field, see
+ * uapi16_signature_object.
  */
 UAPI16_NODISCARD
 int uapi16_signature_object_extension_value(const uapi16_signature_object *signature,
@@ -3032,7 +3090,8 @@ int uapi16_file_object_set_inode_token(uapi16_file_object *object,
 
 /**
  * Stores the token of the file in `ret_inode_token`. -ENODATA where the
- * object has none: a file of no other name.
+ * object has none: a file of no other name. A reader doesn't compare the
+ * objects that share a token, see uapi16_reader.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_inode_token(const uapi16_file_object *object,

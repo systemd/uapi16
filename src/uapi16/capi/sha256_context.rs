@@ -7,6 +7,11 @@ use super::*;
 /// Computes the SHA-256 hash of data that comes in pieces, such as the data
 /// of a file while it is copied into an image. Made by
 /// uapi16_sha256_context_new(), and freed by uapi16_sha256_context_free().
+///
+/// It is for the hashes a manifest records, of the data of files, and for
+/// what a caller checks against them. It is no digest to sign or to verify
+/// a signature with: a signer signs the signed part itself, see
+/// uapi16_reader_open().
 #[derive(Debug)]
 pub(super) struct uapi16_sha256_context {
     /// The computation, until uapi16_sha256_context_finish() takes it, and the

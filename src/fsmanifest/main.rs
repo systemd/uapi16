@@ -19,6 +19,7 @@ mod failure;
 mod generate;
 mod keys;
 mod libcrypto;
+mod new_file;
 mod pkcs7;
 mod sign;
 mod signals;

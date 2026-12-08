@@ -51,8 +51,9 @@ sha2.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 # The manifest builder, and the device numbers of
 # FileObject::from_metadata(). open_tree(), which takes the handle of a
-# file of a tree, is in the mount module.
-rustix = { workspace = true, features = ["fs", "mount"] }
+# file of a tree, is in the mount module, and geteuid(), which a scratch
+# file with a name is checked against, in the process module.
+rustix = { workspace = true, features = ["fs", "mount", "process"] }
 
 [dev-dependencies]
 # The tests look at the order of the keys the writer writes.

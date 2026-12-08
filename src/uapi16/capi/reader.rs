@@ -31,6 +31,14 @@ use super::*;
 /// with uapi16_reader_next(), which passes over them. The signature objects
 /// are checked and not verified.
 ///
+/// The reader doesn't compare the file objects that share an inode token,
+/// see uapi16_file_object_inode_token(): each says what it says. A caller
+/// that makes their names hard links of one file compares each later one
+/// with the first one of its token, and refuses one that says something
+/// else about the file, such as its type, mode, owner, size or hash.
+/// Otherwise a later name gets what the first one says, whatever it says
+/// itself.
+///
 /// The reader hands the signed part of the manifest to the callback of its
 /// caller as it reads it, see uapi16_reader_open().
 ///
@@ -321,10 +329,14 @@ impl From<uapi16_error> for Unread {
 /// the record separator of the trailer. Those are the bytes as they are,
 /// from the first one on: the record separators, empty records and
 /// whitespace, and the objects of other media types that the reader passes
-/// over. A caller verifies a signature with a hash of what `fn` gets. A
-/// tool that derives the UUID or the volume serial number of a file system
-/// from the manifest, as mkfs.erofs does, takes the SHA-256 hash of the same
-/// bytes, so that the identifier stays when the manifest is signed.
+/// over. A caller verifies a signature over what `fn` gets, with a
+/// verifier of its own: the library verifies nothing, and which keys to
+/// trust is up to the caller. A real signature is over the signed part
+/// itself, as the signature of CMS that fsmanifest makes, see SIGNING in
+/// fsmanifest(1). A tool that derives the UUID or the volume serial number
+/// of a file system from the manifest, as mkfs.erofs does, takes the
+/// SHA-256 hash of the same bytes, so that the identifier stays when the
+/// manifest is signed.
 ///
 /// `fn` gets them in order, each byte once, in pieces that are never empty
 /// and never larger than UAPI16_RECORD_SIZE_MAX, so that an int holds the
@@ -353,9 +365,11 @@ impl From<uapi16_error> for Unread {
 ///
 /// Nothing the reader hands out is checked against a signature. What the
 /// objects say counts once a signature checked out over what `fn` got and
-/// uapi16_reader_next() returned UAPI16_READ_END: the reader can still
-/// refuse the manifest after UAPI16_READ_SIGNATURES_BEGIN, such as for a
-/// trailer that is none. A manifest that comes to UAPI16_READ_END without
+/// the reader returned UAPI16_READ_END: uapi16_reader_next(), or
+/// uapi16_reader_next_signature() for a caller that reads the signature
+/// objects. The reader can still refuse the manifest after
+/// UAPI16_READ_SIGNATURES_BEGIN, such as for a trailer that is none. A
+/// manifest that comes to UAPI16_READ_END without
 /// UAPI16_READ_SIGNATURES_BEGIN is not signed.
 #[no_mangle]
 #[must_use]

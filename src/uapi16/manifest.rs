@@ -179,16 +179,19 @@ impl ManifestOptions {
     /// On FAT the new file gets the mode the mount gives every file, and
     /// it can't be larger than 4 GiB, so a manifest there holds about 2e7
     /// file objects at most: [`ManifestWriter::finish`] fails with EFBIG
-    /// for more. What the manifest keeps on disk while it is built is in one
-    /// file next to it, which holds about 3e7 file objects there, and fewer
-    /// where files have several names, which take room of their own: about
-    /// 5e6 files with two names each fill it. An add that finds no room in
-    /// it fails with EFBIG.
+    /// for more.
     ///
     /// A manifest of a large tree takes room on disk while it is built, in
-    /// the directory the file is in. On a file system without O_TMPFILE,
-    /// such as FAT, the new file is in that directory under a temporary
-    /// name until [`ManifestWriter::finish`].
+    /// one file without a name. That file is in the directory the new file
+    /// goes to where the file system there makes it with O_TMPFILE, and it
+    /// never has a name there. Where the file system can't make it without a
+    /// name, as FAT, exFAT and NFS can't, it is in the directory `TMPDIR`
+    /// names, or in /var/tmp where it names none, as for
+    /// [`ManifestOptions::open`]. That directory needs the room then, and it
+    /// has to be one the caller trusts, since whoever controls it can change
+    /// the manifest. On a file system without O_TMPFILE the new file itself
+    /// is in its directory under a temporary name until
+    /// [`ManifestWriter::finish`].
     pub fn create_at(&self, dir: impl AsFd, name: &Path) -> Result<ManifestWriter<File>, Error> {
         self.create_at_dir(dir.as_fd(), name)
     }
@@ -209,6 +212,13 @@ impl ManifestOptions {
     /// two names each fill it. An add that finds no room fails with EFBIG. A
     /// `TMPDIR` that is set is used as it is. It has to be a directory the
     /// caller trusts, since whoever controls it can change the manifest.
+    ///
+    /// Where the file system of that directory has no O_TMPFILE, as FAT
+    /// has none, the file has a name there for a moment, and gets it only
+    /// where the file system keeps it to its owner: the file has to be the
+    /// caller's, and its mode may give nobody else anything. On one that
+    /// doesn't, such as FAT mounted with a mask that lets others in, the add
+    /// that needs the file fails.
     pub fn open<W: Write>(&self, out: W) -> Result<ManifestWriter<W>, Error> {
         self.check()?;
         let walker = self.walker(Scratch::temporary());
@@ -575,24 +585,19 @@ impl<W: Write> ManifestWriter<W> {
     /// walked can also fail the walk with another error, such as an
     /// [`Io`](ErrorKind::Io) error of ENOENT or ESTALE.
     ///
-    /// Not every change shows in these fields. FAT keeps its times in steps
-    /// of two seconds and never updates the times of its root directory.
-    /// FAT also has no change time of its own, so a change that keeps the
-    /// size of a file and sets its modification time back doesn't show
-    /// there. On a file system without fine-grained timestamps, such as
-    /// ramfs, and on every file system before Linux 6.13, two changes
-    /// within one tick of the clock can leave the same times. A write
-    /// through a shared mapping to a page that is already dirty moves no
-    /// time at all. Such a change goes unnoticed: a file can be recorded
-    /// with the hash of data it never held as a whole, and a directory can
-    /// list a renamed file twice or not at all.
+    /// Not every change shows in these fields. A write through a shared
+    /// writable mapping to a page that is already dirty, as a database or a
+    /// log can make, moves no time at all, and changes neither the size nor
+    /// the number of links. Such a change goes unnoticed: a file can be
+    /// recorded with the hash of data it never held as a whole.
     ///
-    /// A walk of the directory the new file of [`ManifestOptions::create_at`]
-    /// is in passes over what the manifest keeps there, and over the new
-    /// file under its temporary name. A manifest that is created inside the
-    /// tree it describes can make a large walk fail with
-    /// [`ErrorKind::Changed`] there, since the room it takes changes its
-    /// own directory while the walk reads it.
+    /// A walk passes over what the manifest keeps on disk, and over the new
+    /// file of [`ManifestOptions::create_at`] under its temporary name,
+    /// wherever it comes to them in the tree. Where the directory for
+    /// temporary files is in the tree, on a file system without O_TMPFILE,
+    /// the file the manifest keeps there has a name for a moment, which
+    /// changes that directory, and a large walk can fail with
+    /// [`ErrorKind::Changed`] there.
     ///
     /// A `top` that no walk can start at fails before anything is walked:
     /// one whose status can't be read, and one that is not a directory,
@@ -724,10 +729,15 @@ impl<W: Write> ManifestWriter<W> {
     /// that [`ManifestReport::entries_omitted`] says a graceful walk left
     /// something out of.
     ///
-    /// A signer takes the digest of the signed part in `tee`, makes its
-    /// signatures over it, and adds their signature objects with
+    /// A signer takes the signed part in `tee`, makes its signatures over
+    /// it, and adds their signature objects with
     /// [`SignedManifestWriter::add_signature`].
-    /// [`SignedManifestWriter::finish`] writes them and the trailer.
+    /// [`SignedManifestWriter::finish`] writes them and the trailer. A real
+    /// signer signs the signed part itself, as fsmanifest does with CMS, see
+    /// SIGNING in fsmanifest(1). In the example the tee keeps the signed
+    /// part, and a stand-in under the mechanism `x-example` puts its length
+    /// where a signature would be, which vouches for nothing. Verifying a
+    /// signature, and which keys to trust, is up to the caller.
     ///
     /// What fails here is what [`ManifestWriter::finish`] fails with but for
     /// the name of a new file, and a tee that fails, with an error of the
@@ -746,17 +756,15 @@ impl<W: Write> ManifestWriter<W> {
     /// now as well, and stays there whatever comes after.
     ///
     /// ```
-    /// use uapi16::{FileObject, ManifestOptions, NameBuf, Sha256Context, SignatureObject};
+    /// use uapi16::{FileObject, ManifestOptions, NameBuf, SignatureObject};
     ///
     /// let mut writer = ManifestOptions::new().open(Vec::new())?;
     /// writer.add_object(&FileObject::new(NameBuf::new("a")?))?;
-    /// let mut digest = Sha256Context::new();
-    /// let (mut writer, report) = writer.finish_signed_part(&mut digest)?;
+    /// let mut signed = Vec::new();
+    /// let (mut writer, report) = writer.finish_signed_part(&mut signed)?;
     /// assert_eq!(report.files(), 1);
-    /// let digest = digest.finish();
-    /// let mut signature = SignatureObject::new("pkcs7");
-    /// // A signer makes the data of the signature from the digest.
-    /// signature.set_data(Some(digest.as_bytes().to_vec()));
+    /// let mut signature = SignatureObject::new("x-example");
+    /// signature.set_data(Some(format!("{} bytes", signed.len()).into_bytes()));
     /// writer.add_signature(&signature)?;
     /// let (manifest, _) = writer.finish()?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -2976,11 +2984,13 @@ mod tests {
 
     /// On FAT, which has no O_TMPFILE, a new manifest file has a name of
     /// its own until it is complete and gets its own with RENAME_NOREPLACE,
-    /// and the scratch file gets a name that it loses right away. File
-    /// objects that take more room than the sort keeps in memory make it
-    /// write runs to it. The manifest is the one written to a stream, and
-    /// nothing else is left behind. FAT has a volume serial number and no
-    /// UUID, which the walk of a tree there leaves out and counts.
+    /// and the scratch file goes to the directory for temporary files.
+    /// Where that is on FAT as well, as the tests on FAT have it, it gets a
+    /// name there that it loses right away. File objects that take more
+    /// room than the sort keeps in memory make it write runs to it. The
+    /// manifest is the one written to a stream, and nothing else is left
+    /// behind. FAT has a volume serial number and no UUID, which the walk of
+    /// a tree there leaves out and counts.
     #[test]
     fn on_fat() {
         let Some(dir) = std::env::var_os(FAT_DIR) else {
@@ -3065,6 +3075,66 @@ mod tests {
         fs::remove_dir_all(&fat).unwrap();
     }
 
+    /// A manifest that is created on a file system without O_TMPFILE makes
+    /// no scratch file with a name next to it. Whoever may open files there
+    /// could open it while it has the name, and write into the runs of the
+    /// sort, which become the signed part of the manifest. The scratch file
+    /// goes to the directory for temporary files instead. File objects that
+    /// take more room than the sort keeps in memory make it write runs. The
+    /// test takes O_TMPFILE away from the directory of the manifest, and
+    /// then from every directory, which gives the scratch file a name in the
+    /// directory for temporary files, which it loses at once. The new file
+    /// itself has no name until it is complete either way, and the two
+    /// manifests are one. It is skipped where the directory for temporary
+    /// files can't be opened.
+    #[test]
+    fn no_scratch_file_with_a_name_beside_a_manifest() {
+        use crate::sys::faults::{inode_of, Call, Faults};
+        let temporary = Scratch::directory_for_temporary_files();
+        if let Err(e) = crate::sys::ScratchFile::open_directory(&temporary) {
+            eprintln!(
+                "skipping: the directory for temporary files, '{}': {}",
+                temporary.display(),
+                e
+            );
+            return;
+        }
+        let tmp = TempDir::new("manifest-scratch-without-a-name");
+        let dir = &tmp.0;
+        let large = large_objects();
+        let mut written = Vec::new();
+        for everywhere in [false, true] {
+            let faults = Faults::new();
+            faults.without_tmpfile((!everywhere).then_some(dir.as_path()));
+            let mut writer = ManifestOptions::new()
+                .create_at(File::open(dir).unwrap(), Path::new("m"))
+                .unwrap();
+            // The new file, which is all the writer has open in the
+            // directory before the first add.
+            let new_file = OpenFile::made_in(dir);
+            for object in &large {
+                writer.add_object(object).unwrap();
+            }
+            // The scratch file was made once O_TMPFILE failed next to the
+            // manifest, and not there: the new file is still all the writer
+            // has open in the directory.
+            assert_eq!(faults.calls(Call::Create), 2, "{}", everywhere);
+            assert!(open_but(dir, &new_file).is_empty(), "{}", everywhere);
+            let named = faults.named();
+            assert!(named.iter().all(|(inode, _)| *inode != inode_of(dir)), "{:?}", named);
+            if everywhere {
+                assert_eq!(named.len(), 1, "{:?}", named);
+                assert_eq!(named[0].0, inode_of(&temporary));
+            }
+            let (_, report) = writer.finish().unwrap();
+            assert_eq!(report.files(), large.len() as u64);
+            assert_eq!(names_in(dir), ["m"]);
+            written.push(fs::read(dir.join("m")).unwrap());
+            fs::remove_file(dir.join("m")).unwrap();
+        }
+        assert!(written[0] == written[1]);
+    }
+
     /// The variable that names a directory of a file system that keeps a
     /// file that is unlinked while it is open in its directory, under a
     /// name of its own, until the file is closed: NFS does, and so does
@@ -3087,14 +3157,22 @@ mod tests {
         })
     }
 
+    /// The variable that tells the test binary, run again by
+    /// [`scratch_files_in_the_tree`], that its directory for temporary
+    /// files is the one that test creates its manifest in.
+    const SILLY_RENAME_RERUN: &str = "UAPI16_TEST_SILLY_RENAME_RERUN";
+
     /// A manifest lists none of the files it made itself. On a file system
     /// that keeps a file that was unlinked while it is open, the scratch
-    /// files of a manifest that is created in the tree it lists are in a
-    /// directory of that tree, under the names the file system gave them.
+    /// files of a manifest whose directory for temporary files is in the
+    /// tree it lists are in a directory of that tree, under the names the
+    /// file system gave them, where it has no O_TMPFILE, as NFS has none.
     /// The walk passes over them, and over the manifest, which has a name
     /// of its own there until it is complete. Nothing but the manifest is
-    /// left behind. It is skipped unless the variable names a directory of
-    /// such a file system.
+    /// left behind. The test binary runs this test again with that
+    /// directory as its directory for temporary files, where the manifest
+    /// is created as well. It is skipped unless the variable names a
+    /// directory of such a file system.
     #[test]
     fn scratch_files_in_the_tree() {
         let Some(dir) = std::env::var_os(SILLY_RENAME_DIR) else {
@@ -3106,6 +3184,9 @@ mod tests {
         };
         let top = Path::new(&dir).join("manifest-scratch-in-the-tree");
         let out = top.join("out");
+        if std::env::var_os(SILLY_RENAME_RERUN).is_some() {
+            return check_scratch_files_in_the_tree(&top, &out);
+        }
         // What an earlier run left behind: its directories, where the file
         // system removes none, see below.
         let _ = fs::remove_file(out.join("m"));
@@ -3119,17 +3200,49 @@ mod tests {
         assert_eq!(names_in(&out).len(), 1, "{:?} keeps no file that was unlinked", out);
         drop(unlinked);
         assert!(comes_to_hold(&out, &[]));
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "manifest::tests::scratch_files_in_the_tree", "--nocapture"])
+            .env(SILLY_RENAME_RERUN, "1")
+            .env("TMPDIR", &out)
+            .output()
+            .unwrap();
+        // A test binary that runs no test succeeds as well.
+        let ran = String::from_utf8_lossy(&output.stdout).contains("1 passed");
+        assert!(output.status.success() && ran, "{:?}", output);
+        // A FUSE file system need not be able to remove a directory, which
+        // is ENOSYS then. The files go, and the directories are left behind.
+        fs::remove_file(out.join("m")).unwrap();
+        fs::remove_file(top.join("a/file")).unwrap();
+        if let Err(e) = fs::remove_dir_all(&top) {
+            assert_eq!(e.raw_os_error(), Some(libc::ENOSYS), "{}", e);
+        }
+    }
+
+    /// The checks of [`scratch_files_in_the_tree`], with the manifest and
+    /// the directory for temporary files in `out`, in the tree `top`.
+    fn check_scratch_files_in_the_tree(top: &Path, out: &Path) {
         let mut writer = ManifestOptions::new()
-            .create_at(File::open(&out).unwrap(), Path::new("m"))
+            .create_at(File::open(out).unwrap(), Path::new("m"))
             .unwrap();
         for object in &large_objects() {
             writer.add_object(object).unwrap();
         }
-        // The scratch file of the sort is in the directory now, next to
-        // the manifest where that has a name of its own.
-        let kept = names_in(&out);
-        assert!(kept.iter().any(|name| !name.starts_with(".#uapi16-")), "{:?}", kept);
-        let writer = writer.add_tree(open_path(&top), AddFlags::NONE).unwrap();
+        // The scratch file of the sort is in the directory now, under the
+        // name the file system gave it, next to the manifest where that has
+        // a name of its own, where the file system has no O_TMPFILE.
+        let flags = OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC;
+        match rustix::fs::open(out, flags, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR) {
+            Err(rustix::io::Errno::OPNOTSUPP) => {
+                let kept = names_in(out);
+                assert!(kept.iter().any(|name| !name.starts_with(".#uapi16-")), "{:?}", kept);
+            }
+            other => eprintln!(
+                "skipping the scratch file in the tree: O_TMPFILE in {:?} gives {:?}",
+                out,
+                other.map(drop)
+            ),
+        }
+        let writer = writer.add_tree(open_path(top), AddFlags::NONE).unwrap();
         let (_, report) = writer.finish().unwrap();
         let whole = read_whole(&fs::read(out.join("m")).unwrap()).unwrap();
         let listed: Vec<&str> = whole
@@ -3140,14 +3253,7 @@ mod tests {
             .collect();
         assert_eq!(listed, ["a", "a/file", "out"]);
         assert_eq!((report.files(), report.directories()), (41, 4));
-        assert!(comes_to_hold(&out, &["m"]));
-        // A FUSE file system need not be able to remove a directory, which
-        // is ENOSYS then. The files go, and the directories are left behind.
-        fs::remove_file(out.join("m")).unwrap();
-        fs::remove_file(top.join("a/file")).unwrap();
-        if let Err(e) = fs::remove_dir_all(&top) {
-            assert_eq!(e.raw_os_error(), Some(libc::ENOSYS), "{}", e);
-        }
+        assert!(comes_to_hold(out, &["m"]));
     }
 
     /// Two file objects of a caller that are hard links of each other, by

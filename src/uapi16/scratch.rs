@@ -5,12 +5,20 @@
 //! opened for it.
 //!
 //! A manifest that is created as a file keeps it in the directory it is
-//! created in, which has the room for the manifest as well, through the
-//! descriptor the file has of that directory. Any other keeps it in the
-//! directory `TMPDIR` names, and in /var/tmp where that names none: /tmp is
-//! often memory, and what goes here is what did not fit into memory. A
-//! `TMPDIR` that is set is used as it is, also where it is in memory, which
-//! is its user's choice.
+//! created in, through the descriptor the file has of that directory, where
+//! the file system there makes files without a name, with O_TMPFILE. Any
+//! other keeps it in the directory `TMPDIR` names, and in /var/tmp where
+//! that names none: /tmp is often memory, and what goes here is what did
+//! not fit into memory. So does one that is created on a file system
+//! without O_TMPFILE, such as FAT, exFAT or NFS. A file with a name, if
+//! only for a moment, can be opened by whoever may open files in its
+//! directory, and kept open, and what the merge reads back of it becomes
+//! the signed part of the manifest. On a file system that keeps no file to
+//! its owner, as FAT doesn't, that is anybody. The directory for temporary
+//! files is one the caller trusts instead, and a file there gets a name
+//! only where its file system keeps it to its owner, see
+//! [`ScratchFile::create_in`]. A `TMPDIR` that is set is used as it is,
+//! also where it is in memory, which is its user's choice.
 //!
 //! Either directory can be in a tree the manifest lists, and a file
 //! system can show a file without a name in its directory all the same. So
@@ -82,7 +90,9 @@ struct Blocks {
 #[derive(Debug)]
 pub(crate) struct Scratch {
     /// The directory, if it was given or if a file was made already. One
-    /// that was given is shared with whoever gave it.
+    /// that was given is shared with whoever gave it. Where the file goes
+    /// to the directory for temporary files instead, see
+    /// [`Scratch::make_file`], that one takes its place.
     directory: Option<Arc<OwnedFd>>,
     /// The files the manifest made itself and has open. The file made here
     /// is one of them, and they keep it open.
@@ -100,7 +110,9 @@ impl Scratch {
     const VAR_TMP: &'static str = "/var/tmp";
 
     /// Scratch space in `directory`, the directory a manifest is created
-    /// in, which the new file keeps open as well.
+    /// in, which the new file keeps open as well, or in the directory for
+    /// temporary files where the file system of `directory` can't make a
+    /// file without a name, see [`Scratch::make_file`].
     pub(crate) fn beside(directory: Arc<OwnedFd>) -> Scratch {
         Scratch {
             directory: Some(directory),
@@ -145,13 +157,19 @@ impl Scratch {
     }
 
     /// Makes the file that is handed out in blocks, which is one of the
-    /// files of the manifest's own. Where no directory was given, this opens
-    /// the directory for temporary files first, and where that can't be
-    /// opened or the file can't be made in it, the error says which
-    /// directory it is.
+    /// files of the manifest's own. In a directory that was given, the one
+    /// a manifest is created in, it is made without a name, with O_TMPFILE,
+    /// or not at all: where the file system there can't make such a file,
+    /// it goes to the directory for temporary files, as where no directory
+    /// was given, see the documentation of this module. That one is opened
+    /// first, and where it can't be opened or the file can't be made in it,
+    /// the error says which directory it is.
     fn make_file(&mut self) -> io::Result<ScratchFile> {
+        // Only a directory that was given is there before the file is made.
         if let Some(directory) = &self.directory {
-            return ScratchFile::create_in(directory.as_fd(), &mut self.own);
+            if let Some(file) = ScratchFile::create_unnamed_in(directory.as_fd(), &mut self.own)? {
+                return Ok(file);
+            }
         }
         let tmpdir = env::var_os(Scratch::TMPDIR);
         let named = tmpdir.as_ref().is_some_and(|tmpdir| !tmpdir.is_empty());
@@ -336,6 +354,13 @@ impl Scratch {
         self
     }
 
+    /// The directory for temporary files that the environment of the
+    /// process names, the one scratch space without a directory makes its
+    /// file in.
+    pub(crate) fn directory_for_temporary_files() -> PathBuf {
+        Scratch::temporary_directory(env::var_os(Scratch::TMPDIR))
+    }
+
     /// The file that blocks are handed out of, once one was taken.
     pub(crate) fn blocks_file(&self) -> Option<&ScratchFile> {
         self.blocks.as_ref().map(|blocks| &blocks.file)
@@ -381,12 +406,14 @@ impl Block {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sys::faults::{Call, Faults};
+    use crate::sys::faults::{inode_of, Call, Faults};
     use crate::testing::{OpenFile, TempDir};
     use rustix::io::Errno;
     use std::collections::HashMap;
+    use std::ffi::OsStr;
     use std::fs;
     use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
     use std::process::Command;
@@ -441,6 +468,88 @@ mod tests {
         assert_eq!(&read, b"first");
         assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 0);
         assert_eq!(directory_of(&scratch), identity(&tmp.0));
+    }
+
+    /// What the error of scratch space for temporary files says of the
+    /// directory that the environment names, which can't be used.
+    fn unusable_here() -> String {
+        match env::var_os(Scratch::TMPDIR).filter(|tmpdir| !tmpdir.is_empty()) {
+            Some(tmpdir) => format!(
+                "the directory TMPDIR names, '{}', cannot be used",
+                Path::new(&tmpdir).display()
+            ),
+            None => "TMPDIR names no directory, and '/var/tmp' cannot be used".to_string(),
+        }
+    }
+
+    /// Scratch space beside a manifest on a file system without O_TMPFILE
+    /// makes no file with a name there, which others could open, and the
+    /// signed part of the manifest would be what they write into it. Its
+    /// file goes to the directory for temporary files, as for scratch
+    /// space that was given no directory. There it is made without a name
+    /// where that directory has O_TMPFILE, and with a name it loses at once
+    /// where it has none. Where the file system there doesn't keep that
+    /// file to its owner, the file is refused, with an error that names the
+    /// directory. The test takes O_TMPFILE away from the directories and
+    /// fakes what the check of a file with a name sees, and it is skipped
+    /// where the directory for temporary files can't be opened.
+    #[test]
+    fn beside_a_manifest_without_o_tmpfile() {
+        let temporary = Scratch::directory_for_temporary_files();
+        if let Err(e) = ScratchFile::open_directory(&temporary) {
+            eprintln!(
+                "skipping: the directory for temporary files, '{}': {}",
+                temporary.display(),
+                e
+            );
+            return;
+        }
+        let tmp = TempDir::new("scratch-beside-without");
+        let beside = || Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
+        // What the directory for temporary files has under the name `name`
+        // of a scratch file, which the file lost at once: nothing.
+        let lost = |name: &std::ffi::CString| fs::symlink_metadata(temporary.join(OsStr::from_bytes(name.as_bytes())));
+        // Without O_TMPFILE beside the manifest.
+        let faults = Faults::new();
+        faults.without_tmpfile(Some(&tmp.0));
+        let mut scratch = beside();
+        let block = scratch.take_block().unwrap();
+        scratch.write_block(&block, 0, b"data").unwrap();
+        assert_eq!(directory_of(&scratch), identity(&temporary));
+        assert!(OpenFile::made_in(&tmp.0).is_empty());
+        assert!(faults.named().iter().all(|(inode, _)| *inode != inode_of(&tmp.0)));
+        assert_eq!(faults.calls(Call::Create), 2);
+        drop((block, scratch, faults));
+        // Without O_TMPFILE anywhere.
+        let faults = Faults::new();
+        faults.without_tmpfile(None);
+        let mut scratch = beside();
+        let block = scratch.take_block().unwrap();
+        scratch.write_block(&block, 0, b"data").unwrap();
+        let mut read = [0; 4];
+        scratch.read_block(&block, 0, &mut read).unwrap();
+        assert_eq!(&read, b"data");
+        assert_eq!(directory_of(&scratch), identity(&temporary));
+        let named = faults.named();
+        assert_eq!(named.len(), 1, "{:?}", named);
+        assert_eq!(named[0].0, inode_of(&temporary));
+        assert!(lost(&named[0].1).is_err());
+        assert!(OpenFile::made_in(&tmp.0).is_empty());
+        drop((block, scratch, faults));
+        // Where the file system there doesn't keep the file to its owner.
+        let faults = Faults::new();
+        faults.without_tmpfile(None);
+        faults.seen_as(None, Some(libc::S_IFREG | 0o755));
+        let mut scratch = beside();
+        let e = Error::from(scratch.take_block().unwrap_err());
+        let said = "the file system there does not keep a file to its owner";
+        assert_eq!(e.to_string(), format!("{}: {}", unusable_here(), said));
+        assert_eq!(e.io_error().and_then(io::Error::raw_os_error), None);
+        assert!(scratch.blocks_file().is_none());
+        let named = faults.named();
+        assert_eq!(named.len(), 1, "{:?}", named);
+        assert!(named[0].0 == inode_of(&temporary) && lost(&named[0].1).is_err());
+        assert!(fs::read_dir(&tmp.0).unwrap().next().is_none());
     }
 
     /// The file of the scratch space is one of the files of its manifest,

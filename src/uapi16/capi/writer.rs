@@ -143,8 +143,8 @@ impl uapi16_writer {
 /// writes. `fn` gets each record once it went out, whole, and no signature
 /// object and no trailer, which are no part of the signed part. So `fn` has
 /// all of the signed part before the first uapi16_writer_write_signature(): a
-/// signer finishes its digest then, and passes the signature it made to that
-/// call. `fn` returns and has `userdata` live as uapi16_reader_open()
+/// signer makes its signature over it then, and passes the signature object
+/// to that call. `fn` returns and has `userdata` live as uapi16_reader_open()
 /// says, here until the writer is freed or ended. It may use the library
 /// on other objects, but not on the writer, its free function included,
 /// and it does not change the root or the file object of the call that

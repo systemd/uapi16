@@ -5,17 +5,18 @@
  * download hands it over: a reader of uapi16_reader_new() is fed MANIFEST
  * in pieces of every size, from one byte to the whole manifest, and reads
  * as far as each piece takes it. Each time it checks the signature of the
- * manifest against the hash of what the reader handed to its callback, as
- * signed.c does: fed MANIFEST
+ * manifest against what the reader handed to its callback, as signed.c
+ * does: fed MANIFEST
  *
- * sign() stands in for an OpenPGP or an X.509 implementation, which checks
- * a signature over the hash.
+ * The signature is the one of the stand-in of signed.c, under the
+ * mechanism "x-example", which is no signature at all, see stand_in().
  */
 #define _GNU_SOURCE
 /* Inode numbers and sizes of 64 bits, also where long has 32. */
 #define _FILE_OFFSET_BITS 64
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -37,26 +38,33 @@ static void freep(void *p) {
         free(*(void **) p);
 }
 
-/* Stands in for a signer: what it stores is no signature. */
-static void sign(const uapi16_sha256_digest_t *digest,
-                 uint8_t ret[UAPI16_SHA256_SIZE]) {
-        for (size_t i = 0; i < UAPI16_SHA256_SIZE; i++)
-                ret[i] = digest->bytes[UAPI16_SHA256_SIZE - 1 - i];
+/* The mechanism of the stand-in, which no signature has. */
+#define MECHANISM "x-example"
+
+/* Counts the bytes of a piece of the signed part of the manifest into the
+ * count that `userdata` is. A verifier takes the bytes themselves here. */
+static int count_piece(const void *data, size_t size, void *userdata) {
+        (void) data;
+        *(uint64_t *) userdata += size;
+        return 0;
 }
 
-/* Takes a piece of the signed part of the manifest into the hash that
- * `userdata` is. */
-static int hash_piece(const void *data, size_t size, void *userdata) {
-        return uapi16_sha256_context_update(userdata, data, size);
+/* What the stand-in makes of a signed part of `count` bytes: its length,
+ * as text. That vouches for nothing. A real signature is over the signed
+ * part itself, as the CMS signature that fsmanifest makes, see SIGNING in
+ * fsmanifest(1). Verifying a signature, and which keys to trust, is up to
+ * the caller. */
+static void stand_in(uint64_t count, char ret[32]) {
+        snprintf(ret, 32, "%" PRIu64 " bytes", count);
 }
 
 /* What the callbacks keep from one call of drive() to the next. */
 struct verify {
         uapi16_reader *reader;
-        uapi16_sha256_context *sha;
+        uint64_t count;
         uapi16_file_object *object;
         uapi16_signature_object *signature;
-        uint8_t expected[UAPI16_SHA256_SIZE];
+        char expected[32];
         bool in_signatures;
         bool verified;
         /* How many file objects came, which count only once the manifest
@@ -71,7 +79,7 @@ struct verify {
  * complete, or a negative errno.
  */
 static int drive(struct verify *v, uapi16_error **reterr_error) {
-        uapi16_sha256_digest_t digest;
+        const char *mechanism;
         const void *data;
         size_t size;
         int r;
@@ -92,10 +100,7 @@ static int drive(struct verify *v, uapi16_error **reterr_error) {
                 case UAPI16_READ_SIGNATURES_BEGIN:
                         /* The callback had all that the signature objects
                          * sign. */
-                        r = uapi16_sha256_context_finish(v->sha, &digest);
-                        if (r < 0)
-                                return r;
-                        sign(&digest, v->expected);
+                        stand_in(v->count, v->expected);
                         v->in_signatures = true;
                         break;
                 case UAPI16_READ_END:
@@ -119,13 +124,17 @@ static int drive(struct verify *v, uapi16_error **reterr_error) {
                         return 1;
                 if (r != UAPI16_READ_SIGNATURE)
                         return -EOPNOTSUPP;
+                r = uapi16_signature_object_mechanism(v->signature, &mechanism);
+                if (r < 0)
+                        return r;
                 /* -ENODATA says that the object carries no signature, which
-                 * is a bad one. */
+                 * is a bad one, and so is one of a mechanism this program
+                 * does not check. */
                 r = uapi16_signature_object_data(v->signature, &data, &size);
                 if (r < 0 && r != -ENODATA)
                         return r;
-                if (r >= 0 && size == sizeof(v->expected) &&
-                    !memcmp(data, v->expected, size))
+                if (r >= 0 && !strcmp(mechanism, MECHANISM) &&
+                    size == strlen(v->expected) && !memcmp(data, v->expected, size))
                         v->verified = true;
         }
 }
@@ -163,23 +172,18 @@ static int on_data(struct verify *v, const char *data, size_t size,
  * negative errno, and how many file objects it has in `ret_files`. */
 static int read_fed(const char *text, size_t size, size_t piece,
                     size_t *ret_files, uapi16_error **reterr_error) {
-        /* The callback of the reader takes the hash until the reader is
-         * freed. */
-        _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *sha = NULL;
+        /* The callback of the reader takes the count in `v` until the
+         * reader is freed. */
+        struct verify v = { .reader = NULL };
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *object = NULL;
         _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
-        struct verify v = { .reader = NULL };
         int r;
 
-        r = uapi16_sha256_context_new(&sha);
-        if (r < 0)
-                return r;
-        r = uapi16_reader_new(hash_piece, sha, &reader);
+        r = uapi16_reader_new(count_piece, &v.count, &reader);
         if (r < 0)
                 return r;
         v.reader = reader;
-        v.sha = sha;
         for (size_t at = 0; r >= 0 && at < size; at += piece)
                 r = on_data(&v, text + at, size - at < piece ? size - at : piece,
                             reterr_error);

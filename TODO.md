@@ -82,13 +82,6 @@ yet.
   comes from the writer, so that it hashes only what the manifest
   records.
 
-## Signatures
-
-- Verify the signatures of a manifest. Today the library reads the
-  signature objects, and hands the bytes they sign to the tee or the
-  callback of the caller, but it verifies none of them. A caller has to
-  do that itself.
-
 ## C API
 
 - Options for the install script to leave out the static or the shared

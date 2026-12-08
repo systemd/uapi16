@@ -134,7 +134,9 @@ impl Status {
     /// a file changes no time of the file there, only how many names it
     /// has, and an unlink sets its modification time and its change time in
     /// steps of two seconds, so one in the same two seconds changes none.
-    /// How many names it has shows both.
+    /// How many names it has shows both. A write through a shared writable
+    /// mapping to a page that is already dirty changes none of these, and
+    /// nothing here sees it.
     pub(crate) fn changed_since(&self, before: &Status) -> bool {
         (self.identity, self.size, self.mtime, self.ctime, self.nlink)
             != (before.identity, before.size, before.mtime, before.ctime, before.nlink)

@@ -53,6 +53,14 @@ pub(crate) const READ_SIZE: usize = 64 * 1024;
 /// requires an order. Where a directory comes again so, its later record
 /// gives the window of validity that the entries that follow it inherit.
 ///
+/// The reader doesn't compare the file objects that share an inode token,
+/// see [`FileObject::inode_token`](crate::FileObject::inode_token): each
+/// says what it says. A consumer that makes their names hard links of one
+/// file compares each later one with the first one of its token, and
+/// refuses one that says something else about the file, such as its type,
+/// mode, owner, size or hash. Otherwise a later name gets what the first
+/// one says, whatever it says itself.
+///
 /// Once the reader returned an error it returns nothing more, and
 /// [`Reader::feed`] fails with an error of the kind [`ErrorKind::Ended`]
 /// that says what that error said, about its record and its file. An error
@@ -61,6 +69,13 @@ pub(crate) const READ_SIZE: usize = 64 * 1024;
 /// again. That holds from the first byte of the manifest on, so a reader
 /// reads an input that does not block, such as a pipe of an event loop,
 /// as far as it has come.
+///
+/// So the reader returns None after the trailer object, and also after an
+/// error. A loop that stops at the first error, such as `while let
+/// Some(Ok(object)) = reader.next()`, or that passes over errors, as
+/// `.flatten()` does, ends the same way for a manifest that is complete and
+/// for one that is cut short or broken. [`Reader::is_complete`] tells them
+/// apart.
 ///
 /// A manifest comes from outside and may be anything. No record is larger
 /// than [`MAX_RECORD_SIZE`] with its record separator, and reading takes
@@ -97,6 +112,9 @@ pub struct Reader<R, T = io::Sink> {
     /// The read whose error ended the reading, if one did: every error but
     /// one of the kind WouldBlock of the input, which ends nothing.
     failed: Option<FailedRead>,
+    /// Whether the reader read the trailer object, see
+    /// [`Reader::is_complete`].
+    complete: bool,
     /// What the signed part of the manifest goes to, see
     /// [`Reader::open_with_tee`].
     tee: T,
@@ -294,12 +312,20 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// records, from the reader's own buffer, and never more than the
     /// signed part. Once [`Reader::next`] returned the first signature
     /// object, or None in a manifest without one, the tee has had all of
-    /// it. So a caller that verifies a signature hashes what its tee gets,
-    /// and checks the signature objects against that hash. What the objects
-    /// say counts only once the signature checked out and the reader
-    /// returned None: the reader can still refuse the manifest after the
-    /// first signature object, such as for a trailer that is none. A
-    /// manifest that ends without a signature object is not signed.
+    /// it. So a caller that verifies a signature has its verifier take what
+    /// its tee gets, and checks the signature objects with it. What the
+    /// objects say counts only once a signature checked out and the reader
+    /// returned None after the trailer, see [`Reader::is_complete`]: the
+    /// reader can still refuse the manifest after the first signature
+    /// object, such as for a trailer that is none. A manifest that ends
+    /// without a signature object is not signed.
+    ///
+    /// The crate verifies no signature: that, and which keys to trust, is
+    /// up to the caller. A real signature is over the signed part itself,
+    /// as the signature of CMS that fsmanifest makes, see SIGNING in
+    /// fsmanifest(1). In the example the tee keeps the signed part, and the
+    /// signature is a stand-in under the mechanism `x-example`, its length,
+    /// which vouches for nothing.
     ///
     /// A tee that fails fails the call of [`Reader::next`] that handed it
     /// the piece, with an error of the kind [`ErrorKind::Callback`], and
@@ -308,30 +334,33 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// the kind Other then, which has the error of the tee as its source.
     ///
     /// ```
-    /// use uapi16::{Object, Reader, Sha256, Sha256Context};
+    /// use uapi16::{Object, Reader};
     ///
     /// let signed = concat!(
     ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
     ///     "\x1e{\"name\":\"a\",\"size\":3}\n",
     /// );
+    /// // The data is "73 bytes" in Base64.
     /// let manifest = format!(
     ///     "{}{}{}",
     ///     signed,
-    ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.signature\",\"mechanism\":\"pkcs7\",\"data\":\"AAAA\"}\n",
+    ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.signature\",\"mechanism\":\"x-example\",\"data\":\"NzMgYnl0ZXM=\"}\n",
     ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
     /// );
-    /// let mut reader = Reader::open_with_tee(manifest.as_bytes(), Sha256Context::new());
+    /// let mut reader = Reader::open_with_tee(manifest.as_bytes(), Vec::new());
     /// let mut signatures = Vec::new();
     /// for object in &mut reader {
     ///     if let Object::Signature(signature) = object? {
     ///         signatures.push(signature);
     ///     }
     /// }
-    /// // The reader returned None: the manifest is complete, and the tee
-    /// // had all that the signatures sign.
-    /// let (_, hash) = reader.into_parts();
-    /// assert_eq!(hash.finish(), Sha256::digest(signed.as_bytes()));
-    /// assert_eq!(signatures.len(), 1);
+    /// // The reader returned None after the trailer: the manifest is
+    /// // complete, and the tee had all that the signatures sign.
+    /// assert!(reader.is_complete());
+    /// let (_, teed) = reader.into_parts();
+    /// assert_eq!(teed, signed.as_bytes());
+    /// let stand_in = format!("{} bytes", teed.len());
+    /// assert_eq!(signatures[0].data(), Some(stand_in.as_bytes()));
     /// # Ok::<(), uapi16::Error>(())
     /// ```
     ///
@@ -343,6 +372,7 @@ impl<R: Read, T: Write> Reader<R, T> {
             decoder: Decoder::new(),
             root: None,
             failed: None,
+            complete: false,
             tee,
         }
     }
@@ -356,6 +386,7 @@ impl<R: Read, T: Write> Reader<R, T> {
             decoder: Decoder::new(),
             root: None,
             failed: None,
+            complete: false,
             tee,
         }
     }
@@ -388,8 +419,8 @@ impl<R: Read, T: Write> Reader<R, T> {
     }
 
     /// The tee of the reader, see [`Reader::open_with_tee`], such as to
-    /// finish a hash of the signed part once the reader returned the first
-    /// signature object.
+    /// finish a verifier of the signed part once the reader returned the
+    /// first signature object.
     pub fn tee_mut(&mut self) -> &mut T {
         &mut self.tee
     }
@@ -407,6 +438,37 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// do not count.
     pub fn record_number(&self) -> u64 {
         self.decoder.record_number()
+    }
+
+    /// Whether the reader read the whole manifest: true once
+    /// [`Reader::next`] returned None after the trailer object, and false
+    /// before that and after an error, which ended the reading. A manifest
+    /// that is cut short, as by a download that stopped, has no trailer, so
+    /// a reader of it is never complete.
+    ///
+    /// [`Reader::next`] returns None in both cases, so a loop that stops at
+    /// the first error, or passes over errors, asks this once it is done:
+    ///
+    /// ```
+    /// use uapi16::{Object, Reader};
+    ///
+    /// // Cut short: the trailer object is missing.
+    /// let manifest = concat!(
+    ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
+    ///     "\x1e{\"name\":\"a\",\"size\":3}\n",
+    /// );
+    /// let mut reader = Reader::open(manifest.as_bytes());
+    /// let mut names = Vec::new();
+    /// while let Some(Ok(object)) = reader.next() {
+    ///     if let Object::File(object) = object {
+    ///         names.push(object.into_name());
+    ///     }
+    /// }
+    /// assert_eq!(names, ["a"]);
+    /// assert!(!reader.is_complete());
+    /// ```
+    pub fn is_complete(&self) -> bool {
+        self.complete
     }
 
     /// Whether an error ended the reading, after which [`Reader::next`]
@@ -495,6 +557,11 @@ impl<R: Read, T: Write> Reader<R, T> {
 impl<R: Read, T: Write> Iterator for Reader<R, T> {
     type Item = Result<Object, Error>;
 
+    /// Reads the next object of the manifest. Returns None after the trailer
+    /// object, and also once an error ended the reading, after which it
+    /// returns nothing more. A loop that stops at the first error can't
+    /// tell a manifest that is complete from one that is cut short or
+    /// broken by what this returns: [`Reader::is_complete`] says it.
     fn next(&mut self) -> Option<Result<Object, Error>> {
         if self.failed.is_some() {
             return None;
@@ -505,7 +572,10 @@ impl<R: Read, T: Write> Iterator for Reader<R, T> {
                 Some(Ok(Object::Root(root)))
             }
             Ok(Step::Object(object)) => Some(Ok(object)),
-            Ok(Step::End) => None,
+            Ok(Step::End) => {
+                self.complete = true;
+                None
+            }
             Ok(Step::Input) => unreachable!("pull() feeds the decoder what it asks for"),
             Err(e) => Some(Err(e)),
         }
@@ -580,6 +650,124 @@ mod tests {
         assert_eq!((e.record_number(), e.name()), (Some(2), Some("b")));
         assert!(reader.next().is_none());
         assert!(reader.next().is_none());
+    }
+
+    /// A reader is complete once it returned None after the trailer, and
+    /// only then. It returns None after an error as well, so a loop that
+    /// stops at the first error, or passes over errors, ends the same way
+    /// for a manifest that is complete, one that is cut short and one that
+    /// is broken: is_complete() tells them apart. A fed reader is complete
+    /// once its input ended right behind the trailer.
+    #[test]
+    fn complete_manifests() {
+        let complete = manifest(&[r#"{"name":"a"}"#, r#"{"name":"b"}"#, r#"{"name":"c"}"#]);
+        // Cut inside the record of c: the trailer is missing.
+        let at = complete.windows(3).position(|window| window == br#""c""#).unwrap();
+        let cut = &complete[..at];
+        let broken = manifest(&[r#"{"name":"a"}"#, r#"{"name":"b"}"#, r#"{"name":"c","size":"x"}"#]);
+        // The names of the file objects that come before the first error.
+        let names = |reader: &mut Reader<&[u8]>| -> Vec<String> {
+            let mut names = Vec::new();
+            while let Some(Ok(object)) = reader.next() {
+                if let Object::File(object) = object {
+                    names.push(object.name().to_string());
+                }
+                assert!(!reader.is_complete());
+            }
+            names
+        };
+        for (bytes, read, whole) in [
+            (&complete[..], vec!["a", "b", "c"], true),
+            (cut, vec!["a", "b"], false),
+            (&broken[..], vec!["a", "b"], false),
+        ] {
+            let mut reader = Reader::open(bytes);
+            assert!(!reader.is_complete());
+            assert_eq!(names(&mut reader), read);
+            assert_eq!(reader.is_complete(), whole);
+            assert!(reader.next().is_none());
+            assert_eq!(reader.is_complete(), whole);
+            // The same where the loop passes over errors.
+            let mut reader = Reader::open(bytes);
+            assert_eq!(reader.by_ref().flatten().count(), read.len() + 1);
+            assert_eq!(reader.is_complete(), whole);
+            // A fed reader of the same bytes.
+            let mut reader = Reader::new();
+            let mut rest = bytes;
+            loop {
+                match reader.next() {
+                    Some(Ok(_)) => {}
+                    Some(Err(e)) if e.io_error().map(io::Error::kind) == Some(io::ErrorKind::WouldBlock) => {
+                        assert!(!reader.is_complete());
+                        if rest.is_empty() {
+                            reader.feed_end();
+                        } else {
+                            let taken = reader.feed(rest).unwrap();
+                            rest = &rest[taken..];
+                        }
+                    }
+                    Some(Err(_)) | None => break,
+                }
+            }
+            assert_eq!(reader.is_complete(), whole);
+        }
+    }
+
+    /// What a reader fed `bytes` in pieces of `piece` bytes hands its tee,
+    /// and whether it read the manifest to its end without an error.
+    fn fed_in_pieces(bytes: &[u8], piece: usize) -> (Vec<u8>, bool) {
+        let mut reader = Reader::new_with_tee(Vec::new());
+        let mut rest = bytes;
+        loop {
+            match reader.next() {
+                Some(Ok(_)) => {}
+                Some(Err(e)) if e.io_error().map(io::Error::kind) == Some(io::ErrorKind::WouldBlock) => {
+                    if rest.is_empty() {
+                        reader.feed_end();
+                    } else {
+                        let taken = reader.feed(&rest[..piece.min(rest.len())]).unwrap();
+                        rest = &rest[taken..];
+                    }
+                }
+                Some(Err(_)) | None => break,
+            }
+        }
+        let complete = reader.is_complete();
+        (reader.into_parts().1, complete)
+    }
+
+    /// A record of nothing but whitespace, or of nothing at all, right in
+    /// front of the first signature object is in the signed part, as the
+    /// specification has it: all the bytes up to the record separator of
+    /// that object. So the tee has it, from a reader of all of the
+    /// manifest and from one that is fed it in pieces of any size, as it
+    /// has such a record in front of the trailer of a manifest that is not
+    /// signed. That is a record separator followed by a newline or by other
+    /// whitespace, and a record separator right in front of another one.
+    /// systemd leaves such a record in front of the first signature object
+    /// out of what it verifies.
+    #[test]
+    fn blank_records_in_front_of_the_first_signature() {
+        let head = sequence(&[ROOT, r#"{"name":"a"}"#]);
+        for blank in [&b"\x1e\n"[..], b"\x1e \n", b"\x1e \t\r\n", b"\x1e"] {
+            let signed = [&head[..], blank].concat();
+            for (behind, objects) in [(sequence(&[SIGNATURE, TRAILER]), 3), (sequence(&[TRAILER]), 2)] {
+                let bytes = [&signed[..], &behind].concat();
+                let mut reader = Reader::open_with_tee(&bytes[..], Vec::new());
+                let read = reader.by_ref().collect::<Result<Vec<Object>, Error>>().unwrap();
+                assert!(read.len() == objects && reader.is_complete(), "{:?}", blank);
+                assert_eq!(reader.into_parts().1, signed, "{:?}", blank);
+                for piece in 1..=bytes.len() {
+                    assert_eq!(
+                        fed_in_pieces(&bytes, piece),
+                        (signed.clone(), true),
+                        "{:?} {}",
+                        blank,
+                        piece
+                    );
+                }
+            }
+        }
     }
 
     /// Hands out the bytes of a manifest a few at a time, and says now

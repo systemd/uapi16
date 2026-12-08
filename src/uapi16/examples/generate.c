@@ -15,6 +15,8 @@
 
 #include <uapi16.h>
 
+#include "escape.h"
+
 #define _cleanup_(f) __attribute__((cleanup(f)))
 
 static void closep(int *fd) {
@@ -93,13 +95,15 @@ int main(int argc, char *argv[]) {
                                 argv[3]);
                         break;
                 case UAPI16_ERROR_CHANGED:
-                        fprintf(stderr, "%s/%s: changed while it was read\n",
-                                argv[1], path ? path : "");
+                        fprintf(stderr, "%s/", argv[1]);
+                        fputs_escaped(path ? path : "", stderr);
+                        fputs(": changed while it was read\n", stderr);
                         break;
                 default:
                         /* An enum grows, so a switch has a default. */
-                        fprintf(stderr, "%s/%s: %s\n", argv[1],
-                                path ? path : "", strerror(-r));
+                        fprintf(stderr, "%s/", argv[1]);
+                        fputs_escaped(path ? path : "", stderr);
+                        fprintf(stderr, ": %s\n", strerror(-r));
                         break;
                 }
                 return 1;

@@ -11,6 +11,19 @@ use super::*;
 /// A manifest can carry several. The library reads and writes them, and
 /// neither makes nor verifies a signature: that takes an OpenPGP or an X.509
 /// implementation.
+///
+/// No signature covers a signature object itself. Its mechanism, its key and
+/// its extension fields are outside of the signed part, and anyone can add,
+/// change or remove them without breaking a signature. The key is only for
+/// picking the certificate a signature is verified with, and the extension
+/// fields are for nothing a signature is to vouch for. Metadata that a
+/// signature is to vouch for, such as what a manifest is for, goes into the
+/// root object, which is signed, see uapi16_file_object_add_extension().
+///
+/// A key that signs manifests should sign nothing else. Nothing in a
+/// signature of the mechanism "pkcs7" marks it as the signature of a
+/// manifest: a detached signature of CMS that the key makes for another
+/// purpose over the same bytes, as for a kernel module, would verify as one.
 #[derive(Debug)]
 pub(super) struct uapi16_signature_object {
     pub(super) signature: SignatureObject,
@@ -312,7 +325,8 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_add_extension(
 }
 
 /// Stores in `ret_count` how many extension fields the signature object
-/// has, 0 for none.
+/// has, 0 for none. No signature covers them: anyone can add, change or
+/// remove them without breaking one, see uapi16_signature_object.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_signature_object_extensions(
@@ -329,7 +343,8 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_extensions(
 /// signature object, counting from 0 in the order of the names. An `index`
 /// that is not below the count of uapi16_signature_object_extensions() fails
 /// with -EINVAL. The name and the value belong to the object and live until
-/// it is changed or freed.
+/// it is changed or freed. No signature covers the field, see
+/// uapi16_signature_object.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_signature_object_extension(
@@ -347,7 +362,8 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_extension(
 /// signature object. -ENODATA where it has no field of that name, which is
 /// so for every name that is not of the form x<Vendor>Foobar, and -EINVAL
 /// for a name that is not UTF-8. The value belongs to the object and lives
-/// until it is changed or freed.
+/// until it is changed or freed. No signature covers the field, see
+/// uapi16_signature_object.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_signature_object_extension_value(
