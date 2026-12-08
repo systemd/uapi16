@@ -25,6 +25,8 @@
 
 #include <uapi16.h>
 
+#include "escape.h"
+
 #define _cleanup_(f) __attribute__((cleanup(f)))
 
 /* The mechanism of the stand-in, which no signature has. The library takes
@@ -226,7 +228,11 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
                         return r;
                 good = r >= 0 && !strcmp(mechanism, MECHANISM) &&
                        size == strlen(expected) && !memcmp(data, expected, size);
-                printf("a signature by %s: %s\n", mechanism, good ? "good" : "bad");
+                /* The mechanism is the manifest's, as anything in the
+                 * signature object is. */
+                fputs("a signature by ", stdout);
+                fputs_escaped(mechanism, stdout);
+                printf(": %s\n", good ? "good" : "bad");
                 verified = verified || good;
         }
         if (r < 0)
@@ -249,8 +255,10 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
         }
         /* Only now do the file objects count: the reader can refuse a
          * manifest after its first signature object still. */
-        for (size_t i = 0; i < names.n_names; i++)
-                printf("%s\n", names.names[i]);
+        for (size_t i = 0; i < names.n_names; i++) {
+                fputs_escaped(names.names[i], stdout);
+                putchar('\n');
+        }
         return 0;
 }
 

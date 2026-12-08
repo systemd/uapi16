@@ -28,6 +28,8 @@
 
 #include <uapi16.h>
 
+#include "escape.h"
+
 #define _cleanup_(f) __attribute__((cleanup(f)))
 
 /* What the tool takes: files below SOURCE-DIR, a part of one or all of it,
@@ -460,8 +462,11 @@ static int place(struct assembly *a, const uapi16_file_object *object) {
                         differs = shared_differs(&link->shared, &shared);
                         free(shared.target);
                         if (differs) {
-                                fprintf(stderr, "'%s' and '%s' share an inode token but not their %s\n",
-                                        link->name, name, differs);
+                                fputc('\'', stderr);
+                                fputs_escaped(link->name, stderr);
+                                fputs("' and '", stderr);
+                                fputs_escaped(name, stderr);
+                                fprintf(stderr, "' share an inode token but not their %s\n", differs);
                                 return -EBADMSG;
                         }
                         return linkat(a->image_fd, link->name,
@@ -578,8 +583,11 @@ int main(int argc, char *argv[]) {
                 if (r < 0 && !error) {
                         const char *name;
 
-                        if (uapi16_file_object_name(o, &name) >= 0)
-                                fprintf(stderr, "'%s': ", name);
+                        if (uapi16_file_object_name(o, &name) >= 0) {
+                                fputc('\'', stderr);
+                                fputs_escaped(name, stderr);
+                                fputs("': ", stderr);
+                        }
                 }
         }
         tdestroy(a.links, free_link);
@@ -607,8 +615,11 @@ int main(int argc, char *argv[]) {
                         if (uapi16_error_record_number(error, &record) >= 0)
                                 fprintf(stderr, ", record %llu",
                                         (unsigned long long) record);
-                        if (path)
-                                fprintf(stderr, ", file '%s'", path);
+                        if (path) {
+                                fputs(", file '", stderr);
+                                fputs_escaped(path, stderr);
+                                fputc('\'', stderr);
+                        }
                         if (problem)
                                 fprintf(stderr, ", %s", problem);
                         if (field)

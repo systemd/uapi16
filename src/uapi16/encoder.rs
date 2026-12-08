@@ -257,7 +257,10 @@ impl Encoder {
             record: &mut *record,
             limit: MAX_RECORD_SIZE - 1,
         };
-        serde_json::to_writer(json, &Json(object)).map_err(|_| Error::record_too_large(subject))?;
+        let mut json = serde_json::Serializer::with_formatter(json, NoRawControls);
+        Json(object)
+            .serialize(&mut json)
+            .map_err(|_| Error::record_too_large(subject))?;
         record.push(RECORD_END);
         Ok(())
     }
@@ -290,6 +293,47 @@ impl Write for Limited<'_> {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// How the JSON of a record is written: compact, as serde_json writes it,
+/// which escapes the quote, the backslash and the control characters of C0
+/// in a string, as JSON needs it, and with delete and the control
+/// characters of C1, U+0080 to U+009F, escaped as well, as `\u007f` and
+/// `\u0080` to `\u009f`. JSON takes them as they are, but a terminal takes
+/// them as commands, and a manifest ends up on one, such as one that goes to
+/// standard output. A name can have those of C1, and a string such as a
+/// mechanism any but NUL. The text of an extension value, which is written
+/// as it is otherwise, gets them escaped too: JSON text has them only in its
+/// strings, where the escape stands for the same character.
+struct NoRawControls;
+
+impl serde_json::ser::Formatter for NoRawControls {
+    fn write_string_fragment<W: ?Sized + Write>(&mut self, writer: &mut W, fragment: &str) -> io::Result<()> {
+        write_without_raw_controls(writer, fragment)
+    }
+
+    fn write_raw_fragment<W: ?Sized + Write>(&mut self, writer: &mut W, fragment: &str) -> io::Result<()> {
+        write_without_raw_controls(writer, fragment)
+    }
+}
+
+/// Writes `text`, of a string of JSON or of JSON text, with delete and the
+/// control characters of C1 as escapes, see [`NoRawControls`].
+fn write_without_raw_controls<W: ?Sized + Write>(writer: &mut W, text: &str) -> io::Result<()> {
+    // Delete is the byte 0x7f, and in UTF-8 the characters of C1 are the
+    // byte 0xc2 and a second one.
+    if !text.bytes().any(|byte| byte == 0x7f || byte == 0xc2) {
+        return writer.write_all(text.as_bytes());
+    }
+    let mut written = 0;
+    for (at, c) in text.char_indices() {
+        if c == '\u{7f}' || ('\u{80}'..='\u{9f}').contains(&c) {
+            writer.write_all(&text.as_bytes()[written..at])?;
+            write!(writer, "\\u{:04x}", u32::from(c))?;
+            written = at + c.len_utf8();
+        }
+    }
+    writer.write_all(&text.as_bytes()[written..])
 }
 
 /// An object of a manifest: what writes its fields.
@@ -1904,6 +1948,90 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::TooLarge);
         assert!(record.len() < MAX_RECORD_SIZE, "{}", record.len());
         assert!(record.starts_with(b"\x1e{\"extendedAttributes\":{\"user\":{\"p\":{\"text\":\"\\u0001"));
+    }
+
+    /// Strings go out with delete and the control characters of C1, U+0080
+    /// to U+009F, escaped, besides those of C0, which JSON escapes, in every
+    /// kind of string that can have them: a name and the name of a user, of
+    /// a group and of an extended attribute, which can have those of C1, the
+    /// text of an extended attribute, a URL, the value of an HTTP header and
+    /// a mechanism, which can have any but NUL, and an extension value,
+    /// whose text goes out as it is otherwise. A label can have none. So
+    /// nothing of the manifest is a control character to a terminal but the
+    /// record separators and the newlines, and a reader takes back what was
+    /// written.
+    #[test]
+    fn escapes_control_characters() {
+        // What sets the title of a terminal and clears it, with ESC and BEL
+        // of C0, and with OSC, ST and CSI of C1. The space without a break
+        // and the e with an acute come after C1, and are no controls.
+        let (c0, c1, after) = (
+            "\u{1b}]0;x\u{7}\u{1b}[2J\u{7f}",
+            "\u{9d}0;x\u{9c}\u{9b}2J\u{80}\u{9f}",
+            "\u{a0}\u{e9}",
+        );
+        let all = format!("{}{}{}", c0, c1, after);
+        let root = RootObject {
+            features: Features::from_names(["group-name", "user-name", "user-xattr"]).unwrap(),
+            ..RootObject::default()
+        };
+        let mut object = FileObject::new(name(&format!("a{}{}", c1, after)));
+        object
+            .inode_mut()
+            .add_user_xattr(format!("b{}{}", c1, after), all.as_bytes());
+        object.inode_mut().set_user_name(Some(format!("u{}{}", c1, after)));
+        object.inode_mut().set_group_name(Some(format!("g{}{}", c1, after)));
+        let mut url = ContentsObject::new(ContentsLocation::Url(format!("https://x/{}", all)));
+        url.add_http_header("X-A".into(), all.clone());
+        object.set_contents(vec![url]);
+        let text = serde_json::to_string(&all).unwrap();
+        // serde_json escapes those of C0 alone.
+        assert!(text.contains(c1));
+        object.set_extensions(extensions(&[("xA", text.as_str())]));
+        let signature = SignatureObject::new(all.as_str());
+        let whole = Whole {
+            root,
+            objects: vec![object],
+            signatures: vec![signature],
+        };
+        let bytes = write_whole(&whole).unwrap();
+        let written = String::from_utf8(bytes.clone()).unwrap();
+        let raw: Vec<char> = written
+            .chars()
+            .filter(|&c| c.is_control() && c != '\x1e' && c != '\n')
+            .collect();
+        assert!(raw.is_empty(), "{:?}", written);
+        let (escaped_c0, escaped_c1) = (
+            r"\u001b]0;x\u0007\u001b[2J\u007f",
+            r"\u009d0;x\u009c\u009b2J\u0080\u009f",
+        );
+        // The name, the names of the user and the group, the name and the
+        // text of the extended attribute, the URL, the value of the header,
+        // the extension value and the mechanism.
+        assert_eq!(written.matches(escaped_c1).count(), 9, "{}", written);
+        assert_eq!(written.matches(escaped_c0).count(), 5, "{}", written);
+        assert_eq!(written.matches(after).count(), 9, "{}", written);
+        let read = read_whole(&bytes).unwrap();
+        assert_eq!(read.objects[0].name(), whole.objects[0].name());
+        fn xattrs(object: &FileObject) -> Option<Vec<(&str, &[u8])>> {
+            object.inode().user_xattrs().map(Iterator::collect)
+        }
+        assert_eq!(xattrs(&read.objects[0]), xattrs(&whole.objects[0]));
+        let (inode, given) = (read.objects[0].inode(), whole.objects[0].inode());
+        assert_eq!(
+            (inode.user_name(), inode.group_name()),
+            (given.user_name(), given.group_name())
+        );
+        let (contents, given) = (&read.objects[0].contents()[0], &whole.objects[0].contents()[0]);
+        assert_eq!(
+            (contents.url(), &contents.http_headers),
+            (given.url(), &given.http_headers)
+        );
+        assert_eq!(
+            read.objects[0].extension_value("xA"),
+            whole.objects[0].extension_value("xA")
+        );
+        assert_eq!(read.signatures, whole.signatures);
     }
 
     /// An object with two faults is refused for the one a reader finds

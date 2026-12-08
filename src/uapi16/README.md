@@ -120,6 +120,10 @@ examples/ has eight programs that use it:
 - fed.c feeds a reader a manifest in pieces, as the write callback of a
   download hands it over.
 
+They print names and mechanisms with fputs_escaped() of escape.h, which
+escapes control characters: a name can have those of C1, and a mechanism
+any but NUL, and a terminal takes them as commands.
+
 tests/capi.sh builds and runs them.
 
 build.sh builds the static library with cargo and links the shared one

@@ -78,6 +78,11 @@ impl FailedWrite {
 /// its text is, see [`ExtensionValue`]. Each record goes out in one write,
 /// so a file wants a `BufWriter` around it.
 ///
+/// Strings have their control characters escaped: those of C0 as JSON
+/// needs it, and delete and those of C1, U+0080 to U+009F, as `\u007f` and
+/// `\u0080` to `\u009f`, also in the text of an extension value. A terminal
+/// takes them as commands, and a manifest can end up on one.
+///
 /// The root file object says what the manifest records in `features` and
 /// which order it lists its file objects in in `order`. The writer checks
 /// every object against them as a [`Reader`] does: an object
@@ -115,8 +120,9 @@ impl FailedWrite {
 /// returns can be written back with the root file object it read. A record
 /// close to [`MAX_RECORD_SIZE`] can grow past it on the way back, as the
 /// writer writes some values in another form than a manifest may have them
-/// in: a UUID with its hyphens, and the value of an extended attribute as
-/// text where it can. The writer refuses such a record.
+/// in: a UUID with its hyphens, the value of an extended attribute as text
+/// where it can, and delete and the control characters of C1 as escapes.
+/// The writer refuses such a record.
 ///
 /// ```
 /// use uapi16::{FileObject, NameBuf, Object, Reader, RootObject, Writer};

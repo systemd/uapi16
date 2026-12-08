@@ -24,6 +24,8 @@
 
 #include <uapi16.h>
 
+#include "escape.h"
+
 #define _cleanup_(f) __attribute__((cleanup(f)))
 
 struct names {
@@ -213,9 +215,11 @@ int main(int argc, char *argv[]) {
                 r = uapi16_writer_finish(writer, &error);
         if (r < 0) {
                 fprintf(stderr, "%s: %s", argv[0], strerror(-r));
-                if (error && uapi16_error_path(error))
-                        fprintf(stderr, ", file '%s'",
-                                uapi16_error_path(error));
+                if (error && uapi16_error_path(error)) {
+                        fputs(", file '", stderr);
+                        fputs_escaped(uapi16_error_path(error), stderr);
+                        fputc('\'', stderr);
+                }
                 if (error && uapi16_error_manifest_problem(error))
                         fprintf(stderr, ", %s",
                                 uapi16_manifest_problem_name(uapi16_error_manifest_problem(error)));

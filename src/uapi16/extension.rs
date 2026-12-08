@@ -120,7 +120,9 @@ impl Borrow<str> for ExtensionName {
 }
 
 /// The value of an extension field: one JSON value but null, as text,
-/// every token as it was written, without the whitespace between them.
+/// every token as it was written, without the whitespace between them. A
+/// [`Writer`](crate::Writer) writes it with delete and the control
+/// characters of C1 in its strings escaped.
 ///
 /// Two values are equal where the specification calls them equivalent.
 /// Strings compare once their escapes are decoded, by their code points,

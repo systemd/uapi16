@@ -73,6 +73,14 @@
  *   type, and does not change it, free it or hand it to a call that takes
  *   an object.
  *
+ * - Strings that come out of a manifest are as the manifest has them, and
+ *   can have control characters, which a terminal takes as commands: a
+ *   name those of C1, U+0080 to U+009F, and a string such as a mechanism
+ *   any but NUL. A caller escapes them before it prints them, as the
+ *   programs of examples/ do with examples/escape.h.
+ *   uapi16_error_message() has them escaped, and a writer writes delete
+ *   and those of C1 as the escapes of JSON, besides those of C0.
+ *
  * - uapi16_feature_t is 32 bits wide and unsigned: a feature is a number.
  *   In C++ and from C23 on it is an enum whose underlying type is
  *   uint32_t, and before C23 it is a uint32_t, so it holds a feature of a

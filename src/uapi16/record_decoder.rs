@@ -4145,6 +4145,20 @@ mod tests {
                 message
             );
         }
+        // A mechanism can have any of them but NUL, and no error quotes
+        // it, nor a key or data that is not hex or Base64.
+        for members in [
+            format!(r#""mechanism":"{}","data":5"#, esc),
+            format!(r#""mechanism":"{0}","key":"{0}""#, esc),
+            format!(r#""mechanism":"{0}","data":"{0}""#, esc),
+        ] {
+            let record = format!(r#"{{"mediaType":"application/vnd.uapi.16.signature",{}}}"#, members);
+            let message = read_whole(&sequence(&[ROOT, &record, TRAILER]))
+                .unwrap_err()
+                .to_string();
+            assert!(!message.contains(char::is_control), "{:?}", message);
+            assert!(!message.contains("title"), "{:?}", message);
+        }
     }
 
     /// The fields of the kind of object `field` is a field of.

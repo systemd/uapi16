@@ -55,7 +55,7 @@ const RULES: StringRules = STRING_RULES.without(StringRules::NO_NUL);
 ///
 /// A name is a normalized relative path. Its components are separated by
 /// single slashes, and none of them is empty, `.` or `..`. It has no
-/// control characters and no noncharacters, and it is at most
+/// ASCII control characters and no noncharacters, and it is at most
 /// [`Name::MAX_LEN`] bytes long. Its components are not limited on their
 /// own. Its first component is not `Uapi16Manifest` and does not begin
 /// with `Uapi16Manifest.`, the names the manifest itself and what belongs

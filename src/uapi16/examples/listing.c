@@ -20,6 +20,8 @@
 
 #include <uapi16.h>
 
+#include "escape.h"
+
 #define _cleanup_(f) __attribute__((cleanup(f)))
 
 /* One record of the tool. */
@@ -175,8 +177,11 @@ int main(int argc, char *argv[]) {
         for (size_t i = 0; r >= 0 && i < sizeof(records) / sizeof(records[0]);
              i++) {
                 r = add(writer, &records[i], &error);
-                if (r < 0)
-                        fprintf(stderr, "'%s': ", records[i].name);
+                if (r < 0) {
+                        fputc('\'', stderr);
+                        fputs_escaped(records[i].name, stderr);
+                        fputs("': ", stderr);
+                }
         }
         /* Two different records of one name, and a directory that is
          * missing, fail here. */
@@ -192,8 +197,11 @@ int main(int argc, char *argv[]) {
                         const char *problem =
                                 uapi16_manifest_problem_name(uapi16_error_manifest_problem(error));
 
-                        if (path)
-                                fprintf(stderr, ", file '%s'", path);
+                        if (path) {
+                                fputs(", file '", stderr);
+                                fputs_escaped(path, stderr);
+                                fputc('\'', stderr);
+                        }
                         if (problem)
                                 fprintf(stderr, ", %s", problem);
                         if (field)

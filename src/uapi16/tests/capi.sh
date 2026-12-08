@@ -320,6 +320,17 @@ check_assemble() {
 	if [ -e "$work/token-image/bin/tool" ] || [ -L "$work/token-image/bin/tool" ]; then
 		fail "assemble made token-image/bin/tool"
 	fi
+
+	# A name with control characters of C1, which a name can have, the
+	# ones that start a command to the terminal and end it and the one
+	# that starts a control sequence, is printed with them escaped.
+	manifest "$work/c1.manifest" \
+		"{\"name\":\"a\\u009d0;T\\u009c\\u009b2J\",\"size\":5,\"contents\":[{\"file\":\"pack\",\"originalSize\":10,\"originalSha256\":\"$llo\"}]}"
+	rc=0
+	"$@" "$work/assemble" "$work/packed" "$work/c1-image" < "$work/c1.manifest" \
+		2> "$work/assemble.err" || rc=$?
+	[ "$rc" = 1 ] || fail "assemble exited with $rc for a name with control characters"
+	has_lines "$work/assemble.err" "'a\\u{9d}0;T\\u{9c}\\u{9b}2J': Bad message"
 }
 
 # sorted writes the records of the directories and the regular files of a

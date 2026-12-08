@@ -28,6 +28,8 @@
 
 #include <uapi16.h>
 
+#include "escape.h"
+
 #define _cleanup_(f) __attribute__((cleanup(f)))
 
 /* The mechanism of the stand-in, which no signature has. */
@@ -255,8 +257,10 @@ int main(int argc, char *argv[]) {
                 printf("%s\n", v.verified ? "the signature checked out"
                                           : "no signature checked out");
                 /* Only now do the file objects count. */
-                for (size_t i = 0; v.verified && i < v.n_names; i++)
-                        printf("%s\n", v.names[i]);
+                for (size_t i = 0; v.verified && i < v.n_names; i++) {
+                        fputs_escaped(v.names[i], stdout);
+                        putchar('\n');
+                }
         } else {
                 fprintf(stderr, "%s: %s", argv[1], strerror(-r));
                 if (error && uapi16_error_manifest_problem(error))

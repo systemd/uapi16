@@ -1663,3 +1663,74 @@ fn sign_names_out_once_it_is_signed() {
         fs::remove_file(&out).unwrap();
     }
 }
+
+/// The control characters a terminal takes for commands, but the record
+/// separators and the newlines of a manifest, in `bytes`.
+fn controls(bytes: &[u8]) -> Vec<char> {
+    let text = String::from_utf8_lossy(bytes);
+    text.chars()
+        .filter(|&c| c.is_control() && c != '\x1e' && c != '\n')
+        .collect()
+}
+
+/// What fsmanifest prints of a manifest has no control characters, which
+/// a terminal takes as commands. check refuses a name with ESC, and quotes
+/// it escaped. check --verify says nothing of a mechanism with ESC or with
+/// the control characters of C1, and sign writes them as the escapes of
+/// JSON. generate writes the name of a file with those of C1, which a name
+/// can have, as escapes.
+#[test]
+fn prints_no_control_characters() {
+    // ESC ] 0 ; ... BEL sets the title of a terminal and ESC [ 2 J clears
+    // it, as the one of systemd-14's review does. OSC, ST and CSI of C1 do
+    // the same.
+    let (esc, c1) = (r"\u001b]0;PWNED\u0007\u001b[2Jx", r"\u009d0;PWNED\u009c\u009b2Jx");
+    let tmp = TempDir::new("controls");
+    let named = tmp.path("named");
+    let name = format!(r#"{{"name":"{}"}}"#, esc);
+    fs::write(&named, sequence(&[ORDERED_ROOT, &name, TRAILER])).unwrap();
+    assert_eq!(
+        Run::of(&["check", &named]).failure(),
+        format!(
+            r"{}: manifest record 1 (\u{{1b}}]0;PWNED\u{{7}}\u{{1b}}[2Jx): name contains a control character",
+            named
+        )
+    );
+    let tree = tmp.path("tree");
+    fs::create_dir(&tree).unwrap();
+    fs::write(Path::new(&tree).join("a\u{9d}0;PWNED\u{9c}\u{9b}2Jx"), "hello\n").unwrap();
+    let run = Run::of(&["generate", &tree]);
+    let none: Vec<char> = Vec::new();
+    assert_eq!((run.status, controls(run.stderr.as_bytes())), (SUCCESS, none.clone()));
+    assert_eq!(controls(&run.stdout), none);
+    let written = String::from_utf8(run.stdout).unwrap();
+    assert!(written.contains(&format!(r#""name":"a{}""#, c1)), "{}", written);
+    if !has_libcrypto("prints_no_control_characters") {
+        return;
+    }
+    let (ec_key, ec_crt) = (key("ec.key"), key("ec.crt"));
+    let input = tmp.path("in");
+    for mechanism in [esc, c1] {
+        let signature = format!(
+            r#"{{"mediaType":"application/vnd.uapi.16.signature","mechanism":"{}","data":"AAAA"}}"#,
+            mechanism
+        );
+        fs::write(
+            &input,
+            sequence(&[ORDERED_ROOT, r#"{"name":"a"}"#, &signature, TRAILER]),
+        )
+        .unwrap();
+        assert_eq!(
+            Run::of(&["check", "--verify", &ec_crt, &input]).failure(),
+            format!("{}: no pkcs7 signature, only signatures of other mechanisms", input)
+        );
+        let signed = Run::of(&["sign", "--private-key", &ec_key, "--certificate", &ec_crt, &input]).output();
+        assert_eq!(controls(&signed), none);
+        let signed = String::from_utf8(signed).unwrap();
+        assert!(
+            signed.contains(&format!(r#""mechanism":"{}""#, mechanism)),
+            "{}",
+            signed
+        );
+    }
+}
