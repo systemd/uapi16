@@ -2185,7 +2185,12 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
  * caller, or an automount unit that is started at that moment.
  *
  * A file that changes while it is read fails with UAPI16_ERROR_CHANGED,
- * where its size, its times or its number of links show the change.
+ * where its size, its times or its number of links show the change. Not
+ * every change shows in those. A write through a shared writable mapping
+ * to a page that is already dirty, as a database or a log can make, moves
+ * no time at all, and changes neither the size nor the number of links.
+ * Such a change goes unnoticed: a file can be recorded with the hash of
+ * data it never held as a whole.
  *
  * Where the features record UAPI16_FEATURE_FLAG_HIDDEN,
  * UAPI16_FEATURE_FLAG_SYSTEM or UAPI16_FEATURE_FLAG_ARCHIVE, a tree on a

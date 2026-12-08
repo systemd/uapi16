@@ -53,6 +53,16 @@ that standard output is redirected to is listed, so give
 .I MANIFEST
 instead.
 .PP
+A file that changes while
+.B generate
+reads it fails it, where its size, its times or its number of links show
+the change.
+Not every change shows there.
+A write through a shared writable mapping to a page that is already
+dirty, as a database or a log can make, changes none of them, and
+.B generate
+can then record a hash of data that the file never held as a whole.
+.PP
 A manifest of a large tree takes room on disk while it is built, in a
 file without a name next to
 .IR MANIFEST .

@@ -585,17 +585,11 @@ impl<W: Write> ManifestWriter<W> {
     /// walked can also fail the walk with another error, such as an
     /// [`Io`](ErrorKind::Io) error of ENOENT or ESTALE.
     ///
-    /// Not every change shows in these fields. FAT keeps its times in steps
-    /// of two seconds and never updates the times of its root directory.
-    /// FAT also has no change time of its own, so a change that keeps the
-    /// size of a file and sets its modification time back doesn't show
-    /// there. On a file system without fine-grained timestamps, such as
-    /// ramfs, and on every file system before Linux 6.13, two changes
-    /// within one tick of the clock can leave the same times. A write
-    /// through a shared mapping to a page that is already dirty moves no
-    /// time at all. Such a change goes unnoticed: a file can be recorded
-    /// with the hash of data it never held as a whole, and a directory can
-    /// list a renamed file twice or not at all.
+    /// Not every change shows in these fields. A write through a shared
+    /// writable mapping to a page that is already dirty, as a database or a
+    /// log can make, moves no time at all, and changes neither the size nor
+    /// the number of links. Such a change goes unnoticed: a file can be
+    /// recorded with the hash of data it never held as a whole.
     ///
     /// A walk passes over what the manifest keeps on disk, and over the new
     /// file of [`ManifestOptions::create_at`] under its temporary name,
