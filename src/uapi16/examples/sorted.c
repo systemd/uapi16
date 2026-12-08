@@ -201,11 +201,13 @@ int main(int argc, char *argv[]) {
         if (r >= 0)
                 r = uapi16_file_object_set_features(
                         root, features, sizeof(features) / sizeof(features[0]));
-        /* This writes the root, which says nothing else here. The writer
-         * borrows standard output until it is freed, and never closes it. */
+        /* The writer borrows standard output until it is freed, and never
+         * closes it. Making it writes nothing. Beginning it writes the root,
+         * which says nothing else here. */
         if (r >= 0)
-                r = uapi16_writer_begin(STDOUT_FILENO, root, NULL, NULL,
-                                        &writer, &error);
+                r = uapi16_writer_open(STDOUT_FILENO, &writer, &error);
+        if (r >= 0)
+                r = uapi16_writer_begin(writer, root, &error);
         if (r >= 0) {
                 r = build(writer, source_fd, "", &error);
                 source_fd = -1; /* build() closed it */

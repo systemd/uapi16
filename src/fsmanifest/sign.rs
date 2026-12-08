@@ -75,6 +75,14 @@ impl<W> Tee<W> {
     }
 }
 
+/// A writer to `out`, which holds the signed part that the reader copied
+/// there, behind that signed part.
+fn behind<W: Write>(out: W) -> Result<Writer<W>, uapi16::Error> {
+    let mut writer = Writer::open(out);
+    writer.begin_signatures()?;
+    Ok(writer)
+}
+
 impl Sign {
     /// The name of the command.
     pub(crate) const NAME: &'static str = "sign";
@@ -230,14 +238,22 @@ Exit status: 0 on success, 2 on failure.
             // The signed part ended in front of the first signature object,
             // and those of the manifest go behind it as they come.
             if let Object::Signature(signature) = object {
-                let writer = writer.get_or_insert_with(|| Writer::begin_signatures(reader.tee_mut().take_out()));
+                if writer.is_none() {
+                    writer = Some(behind(reader.tee_mut().take_out()).map_err(&failed)?);
+                }
+                let Some(writer) = writer.as_mut() else {
+                    unreachable!("the writer is there");
+                };
                 writer.write_signature(&signature).map_err(&failed)?;
             }
         }
         // The reader read the trailer: the manifest is whole, and only now
         // is it signed.
         let (_, mut tee) = reader.into_parts();
-        let mut writer = writer.unwrap_or_else(|| Writer::begin_signatures(tee.take_out()));
+        let mut writer = match writer {
+            Some(writer) => writer,
+            None => behind(tee.take_out()).map_err(&failed)?,
+        };
         for signature in tee.signers.finish()? {
             writer.write_signature(&signature).map_err(&failed)?;
         }

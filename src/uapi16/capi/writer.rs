@@ -7,9 +7,12 @@ use super::*;
 /// Writes a manifest record by record, for a caller that has its file
 /// objects in the order of the manifest already: every directory before
 /// what is in it, and the names of a directory in the order of their bytes.
-/// Made by uapi16_writer_begin(), or by uapi16_writer_begin_signatures()
-/// behind a signed part that the caller wrote, and freed by
-/// uapi16_writer_free().
+/// Made by uapi16_writer_open(), which writes nothing, begun by
+/// uapi16_writer_begin(), or by uapi16_writer_begin_signatures() behind a
+/// signed part that the caller wrote, and freed by uapi16_writer_free(). In
+/// between, the writer takes its configuration, such as
+/// uapi16_writer_set_max_signatures(), and every call that writes fails with
+/// UAPI16_ERROR_INVALID_ARGUMENT and EINVAL.
 ///
 /// With a root whose order is UAPI16_ORDER_NONE the manifest declares no
 /// order, and the file objects are written in the order of the caller. Each
@@ -23,7 +26,7 @@ use super::*;
 #[derive(Debug)]
 pub(super) struct uapi16_writer {
     /// The writer, of the descriptor the caller lent to
-    /// uapi16_writer_begin(), with the callback of the caller as its tee,
+    /// uapi16_writer_open(), with the callback of the caller as its tee,
     /// until uapi16_writer_finish() takes it, and what that came to after
     /// that.
     pub(super) writer: Finishing<Writer<Lent<File>, SignedPartFn>, ()>,
@@ -33,55 +36,75 @@ pub(super) struct uapi16_writer {
 impl Object for uapi16_writer {}
 
 impl uapi16_writer {
-    /// What uapi16_writer_begin() does. The root says what the root
-    /// directory and its file system are like, what the manifest records
-    /// and in which order. No root is a new one, which declares the code
-    /// point order. The writer has `fd` on loan, and writes the manifest to
-    /// it. It hands the signed part to `callback`.
+    /// What uapi16_writer_open() does. The writer has `fd` on loan, and
+    /// writes the manifest to it once it began. It has no callback for the
+    /// signed part yet, and writes for no signer then.
     ///
     /// # Safety
     ///
     /// `fd` stays open until the writer this returns is dropped.
-    pub(super) unsafe fn begin(
-        fd: Descriptor<'_>,
-        root: Option<&uapi16_file_object>,
-        callback: SignedPartFn,
-    ) -> Result<uapi16_writer, uapi16_error> {
-        if root.is_some_and(|root| !root.is_root()) {
-            return Err(uapi16_error::misuse());
-        }
+    pub(super) unsafe fn open(fd: Descriptor<'_>) -> Result<uapi16_writer, uapi16_error> {
         // SAFETY: the writer keeps the `Lent` until it is dropped, and the
         // descriptor stays open for that long, as the caller says.
         let out = unsafe { fd.lend::<File>() }?;
-        root.map_or(Ok(()), |root| root.process.check())?;
-        // A root that is refused here would have been the first record, as
-        // one that the writer refuses.
-        let root = root.map_or_else(|| Ok(RootObject::default()), |root| root.to_root(Some(ROOT_RECORD)))?;
-        // A writer with a callback writes for a signer.
-        let for_signer = !callback.is_none();
-        let writer = Writer::begin_for(out, &root, callback, for_signer)?;
+        let writer = Writer::open_with_tee_for(out, SignedPartFn::none(), false);
         Ok(uapi16_writer {
             writer: Finishing::Open(writer),
             process: Process::current(),
         })
     }
 
-    /// What uapi16_writer_begin_signatures() does: a writer behind the
-    /// signed part that the caller wrote to `fd`, which it has on loan.
-    /// There is no callback: the writer writes nothing of the signed part.
-    ///
-    /// # Safety
-    ///
-    /// `fd` stays open until the writer this returns is dropped.
-    unsafe fn begin_signatures(fd: Descriptor<'_>) -> Result<uapi16_writer, uapi16_error> {
-        // SAFETY: the writer keeps the `Lent` until it is dropped, and the
-        // descriptor stays open for that long, as the caller says.
-        let out = unsafe { fd.lend::<File>() }?;
-        let callback = SignedPartFn::none();
-        Ok(uapi16_writer {
-            writer: Finishing::Open(Writer::behind_signed_part(out, callback)),
-            process: Process::current(),
-        })
+    /// What uapi16_writer_set_signed_part_fn() does, with the callback
+    /// `callback`. The checks come in the order of the header: what the
+    /// call is given, the process, and then the writer.
+    pub(super) fn set_signed_part_fn(&mut self, callback: SignedPartFn) -> Result<(), uapi16_error> {
+        if callback.is_none() {
+            return Err(uapi16_error::misuse());
+        }
+        self.process.check()?;
+        let writer = self.writer()?;
+        writer.check_ended()?;
+        writer.check_new()?;
+        if !writer.tee_mut().is_none() {
+            let message = "the writer has a callback for the signed part, and takes one";
+            return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()).into());
+        }
+        writer.set_tee_for_signer(callback);
+        Ok(())
+    }
+
+    /// What uapi16_writer_begin() does. The root says what the root
+    /// directory and its file system are like, what the manifest records
+    /// and in which order. No root is a new one, which declares the code
+    /// point order. A root that is refused leaves the writer as it was.
+    pub(super) fn begin(&mut self, root: Option<&uapi16_file_object>) -> Result<(), uapi16_error> {
+        if root.is_some_and(|root| !root.is_root()) {
+            return Err(uapi16_error::misuse());
+        }
+        self.process.check()?;
+        root.map_or(Ok(()), |root| root.process.check())?;
+        let writer = self.writer()?;
+        writer.check_ended()?;
+        writer.check_new()?;
+        // A root that is refused here would have been the first record, as
+        // one that the writer refuses.
+        let root = root.map_or_else(|| Ok(RootObject::default()), |root| root.to_root(Some(ROOT_RECORD)))?;
+        Ok(writer.begin(&root)?)
+    }
+
+    /// What uapi16_writer_begin_signatures() does: the writer goes behind
+    /// the signed part that the caller wrote to its descriptor. It writes
+    /// nothing of the signed part, so a writer with a callback, which would
+    /// get nothing, is refused.
+    fn begin_signatures(&mut self) -> Result<(), uapi16_error> {
+        self.process.check()?;
+        let writer = self.writer()?;
+        writer.check_ended()?;
+        writer.check_new()?;
+        if !writer.tee_mut().is_none() {
+            return Err(uapi16_error::misuse());
+        }
+        Ok(writer.begin_behind_signed_part()?)
     }
 
     /// The writer, unless it is finished: one that is takes nothing more.
@@ -99,6 +122,7 @@ impl uapi16_writer {
         object.process.check()?;
         let writer = self.writer()?;
         writer.check_ended()?;
+        writer.check_begun()?;
         let file = object.as_file(writer.next_record_number())?;
         Ok(writer.write_file(file)?)
     }
@@ -151,65 +175,34 @@ impl uapi16_writer {
     }
 }
 
-/// Starts a manifest on the descriptor `fd` with the root `root`, and stores
-/// the writer in `ret_writer`. `root` is an object with the empty name, and
-/// says what the manifest records and the order it lists its file objects
-/// in, see uapi16_file_object_has_feature() and uapi16_file_object_order(). A
-/// root whose order is UAPI16_ORDER_NONE makes a manifest that declares no
-/// order. NULL is a new root, see uapi16_file_object_new(), which says
-/// nothing else: the manifest records the default features and declares the
-/// code point order. So the root of a reader starts a manifest that records
-/// and declares what the one it read does. The writer borrows `fd` until it
+/// Makes a writer of records that writes a manifest to the descriptor `fd`,
+/// and stores it in `ret_writer`. It writes nothing yet:
+/// uapi16_writer_begin() starts the manifest with its root, and
+/// uapi16_writer_begin_signatures() behind a signed part that the caller
+/// wrote to `fd`. Until then the writer is configured, such as with
+/// uapi16_writer_set_max_signatures(), and every call that writes fails with
+/// UAPI16_ERROR_INVALID_ARGUMENT and EINVAL. The writer borrows `fd` until it
 /// is freed: the caller keeps it open until then, and closes it itself.
 ///
-/// Unless `fn` is NULL, the writer hands what it writes of the signed part
-/// to `fn` with `userdata`: the record of the root, which this call writes,
-/// and the record of each file object, which uapi16_writer_write_file()
-/// writes. `fn` gets each record once it went out, whole, and no signature
-/// object and no trailer, which are no part of the signed part. So `fn` has
-/// all of the signed part before the first uapi16_writer_write_signature(): a
-/// signer makes its signature over it then, and passes the signature object
-/// to that call. `fn` returns and has `userdata` live as uapi16_reader_open()
-/// says, here until the writer is freed or ended. It may use the library
-/// on other objects, but not on the writer, its free function included,
-/// and it does not change the root or the file object of the call that
-/// runs it, as the rules at the top say. A negative errno fails the call that
-/// handed the record over with UAPI16_ERROR_CALLBACK, and ends the writer as a
-/// write that fails does: the record is on the descriptor all the same, and
-/// every later call fails with UAPI16_ERROR_ENDED, uapi16_writer_finish()
-/// included. A callback that fails here fails this call, and the root stays on
-/// the descriptor.
-///
-/// A writer with an `fn` writes for a signer: uapi16_writer_finish() fails
-/// with UAPI16_ERROR_UNSIGNED where no signature object was written, see
-/// uapi16_writer_finish_unsigned().
+/// A writer hands what it writes of the signed part to a callback of the
+/// caller, see uapi16_writer_set_signed_part_fn().
 #[no_mangle]
 #[must_use]
-pub(super) unsafe extern "C" fn uapi16_writer_begin(
+pub(super) unsafe extern "C" fn uapi16_writer_open(
     fd: c_int,
-    root: *const uapi16_file_object,
-    r#fn: uapi16_signed_part_fn_t,
-    userdata: *mut c_void,
     ret_writer: *mut *mut uapi16_writer,
     reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
     let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
-    // SAFETY: by the rules of the caller `root` is NULL or an object that
-    // nothing changes during the call.
-    let root = unsafe { root.as_ref() };
     // SAFETY: by the rules of the caller `fd` is one of its descriptors
     // unless it is negative.
     let fd = unsafe { Descriptor::new(fd) };
-    // SAFETY: by the rules of the caller `fn` is NULL or a callback as
-    // uapi16_signed_part_fn_t says, which takes `userdata` until the writer
-    // is freed or ended, and a writer that ended calls it no more.
-    let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
     let made = if !ret_writer.is_null() && reterr_error.is_clear() {
         // SAFETY: by the rules of the caller `fd` stays open until the
         // writer is freed, which is when it is dropped.
-        unsafe { uapi16_writer::begin(fd, root, callback) }
+        unsafe { uapi16_writer::open(fd) }
     } else {
         Err(uapi16_error::misuse())
     };
@@ -218,43 +211,119 @@ pub(super) unsafe extern "C" fn uapi16_writer_begin(
     unsafe { uapi16_writer::returned(made, ret_writer, reterr_error) }
 }
 
-/// Starts a writer of records on the descriptor `fd` behind a signed part
-/// that the caller wrote there itself, byte for byte as the callback of a
-/// reader got it, and stores the writer in `ret_writer`. It is for a signer
-/// that adds a signature to a manifest that another program wrote, or that
-/// was signed before: the callback of its reader writes the signed part to
-/// `fd`, and once the reader read the trailer, which says that the manifest
-/// is whole, the writer writes the signature objects that the reader read
-/// and the one of the signer, then the trailer. It writes signature objects
-/// and the trailer only: uapi16_writer_write_file() fails on it as after a
-/// signature object. This call writes nothing. The writer does not know
-/// how many records the signed part has, so its errors name no record. It
-/// borrows `fd` as uapi16_writer_begin() does. Its uapi16_writer_finish()
-/// needs a signature object as well, as for uapi16_writer_begin() with an
-/// `fn`.
+/// Has the writer hand what it writes of the signed part to `fn` with
+/// `userdata`: the record of the root, which uapi16_writer_begin() writes,
+/// and the record of each file object, which uapi16_writer_write_file()
+/// writes. `fn` gets each record once it went out, whole, and no signature
+/// object and no trailer, which are no part of the signed part. So `fn`
+/// has all of the signed part before the first
+/// uapi16_writer_write_signature(): a signer makes its signature over it
+/// then, and passes the signature object to that call. `fn` returns and
+/// has `userdata` live as uapi16_reader_set_signed_part_fn() says, here
+/// until the writer is freed or ended. It may use the library on other
+/// objects, but not on the writer, its free function included, and it does
+/// not change the root or the file object of the call that runs it, as the
+/// rules at the top say. A negative errno fails the call that handed the
+/// record over with UAPI16_ERROR_CALLBACK, and ends the writer as a write
+/// that fails does: the record is on the descriptor all the same, and
+/// every later call fails with UAPI16_ERROR_ENDED, uapi16_writer_finish()
+/// included. A callback that fails in uapi16_writer_begin() fails that
+/// call, and the root stays on the descriptor.
+///
+/// A writer with an `fn` writes for a signer: uapi16_writer_finish() fails
+/// with UAPI16_ERROR_UNSIGNED where no signature object was written, see
+/// uapi16_writer_finish_unsigned(), and uapi16_writer_begin_signatures(),
+/// which writes no signed part, refuses it.
+///
+/// A writer takes one, before uapi16_writer_begin() and
+/// uapi16_writer_begin_signatures(): a signer needs all of the signed part.
+/// Fails with -EINVAL for a `writer` or an `fn` that is NULL, with -ECHILD
+/// in a child after fork(), with -ESTALE for a writer that takes nothing
+/// more, and with -EINVAL for one that has one, and once it began.
 #[no_mangle]
 #[must_use]
-pub(super) unsafe extern "C" fn uapi16_writer_begin_signatures(
-    fd: c_int,
-    ret_writer: *mut *mut uapi16_writer,
+pub(super) unsafe extern "C" fn uapi16_writer_set_signed_part_fn(
+    writer: *mut uapi16_writer,
+    r#fn: uapi16_signed_part_fn_t,
+    userdata: *mut c_void,
+) -> c_int {
+    // SAFETY: by the rules of the caller `fn` is NULL or a callback as
+    // uapi16_signed_part_fn_t says, which takes `userdata` until the writer
+    // is freed or ended, and a writer that ended calls it no more.
+    let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
+    // SAFETY: by the rules of the caller `writer` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_writer::change(writer, |writer| writer.set_signed_part_fn(callback)) }
+}
+
+/// Starts the manifest of `writer` with the root `root`, and writes its
+/// record. `root` is an object with the empty name, and says what the
+/// manifest records and the order it lists its file objects in, see
+/// uapi16_file_object_has_feature() and uapi16_file_object_order(). A root
+/// whose order is UAPI16_ORDER_NONE makes a manifest that declares no order.
+/// NULL is a new root, see uapi16_file_object_new(), which says nothing
+/// else: the manifest records the default features and declares the code
+/// point order. So the root of a reader starts a manifest that records and
+/// declares what the one it read does. A root that the writer refuses is
+/// not written, and the writer stays as it was: it begins with another one.
+/// A write or a callback that fails ends the writer.
+///
+/// A writer begins once: fails with UAPI16_ERROR_INVALID_ARGUMENT and EINVAL
+/// for one that began, with uapi16_writer_begin_signatures() as well.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_writer_begin(
+    writer: *mut uapi16_writer,
+    root: *const uapi16_file_object,
     reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
     let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
-    // SAFETY: by the rules of the caller `fd` is one of its descriptors
-    // unless it is negative.
-    let fd = unsafe { Descriptor::new(fd) };
-    let made = if !ret_writer.is_null() && reterr_error.is_clear() {
-        // SAFETY: by the rules of the caller `fd` stays open until the
-        // writer is freed, which is when it is dropped.
-        unsafe { uapi16_writer::begin_signatures(fd) }
-    } else {
-        Err(uapi16_error::misuse())
+    // SAFETY: by the rules of the caller `writer` is NULL or an object that
+    // nothing else uses during the call, and `root` is NULL or an object
+    // that nothing changes during it.
+    let (writer, root) = unsafe { (writer.as_mut(), root.as_ref()) };
+    let begun = match writer {
+        Some(writer) if reterr_error.is_clear() => writer.begin(root),
+        _ => Err(uapi16_error::misuse()),
     };
-    // SAFETY: by the rules of the caller `ret_writer` is NULL or valid for the
-    // write of a pointer.
-    unsafe { uapi16_writer::returned(made, ret_writer, reterr_error) }
+    reterr_error.returned(begun)
+}
+
+/// Starts `writer` behind a signed part that the caller wrote to its
+/// descriptor itself, byte for byte as the callback of a reader got it. It
+/// is for a signer that adds a signature to a manifest that another program
+/// wrote, or that was signed before: the callback of its reader writes the
+/// signed part to the descriptor, and once the reader read the trailer,
+/// which says that the manifest is whole, the writer writes the signature
+/// objects that the reader read and the one of the signer, then the
+/// trailer. It writes signature objects and the trailer only:
+/// uapi16_writer_write_file() fails on it as after a signature object. This
+/// call writes nothing. The writer does not know how many records the
+/// signed part has, so its errors name no record. Its uapi16_writer_finish()
+/// needs a signature object as well, as for a writer with an `fn`.
+///
+/// A writer begins once: fails with UAPI16_ERROR_INVALID_ARGUMENT and EINVAL
+/// for one that began, and for one with an `fn`, see uapi16_writer_open(),
+/// which would get nothing.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_writer_begin_signatures(
+    writer: *mut uapi16_writer,
+    reterr_error: *mut *mut uapi16_error,
+) -> c_int {
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `writer` is NULL or an object that
+    // nothing else uses during the call.
+    let writer = unsafe { writer.as_mut() };
+    let begun = match writer {
+        Some(writer) if reterr_error.is_clear() => writer.begin_signatures(),
+        _ => Err(uapi16_error::misuse()),
+    };
+    reterr_error.returned(begun)
 }
 
 /// Writes the file object `object`. The writer checks it as a reader does: it
@@ -339,10 +408,11 @@ pub(super) unsafe extern "C" fn uapi16_writer_set_max_signatures(writer: *mut ua
 /// write ended takes no finish either: it fails with UAPI16_ERROR_ENDED as
 /// every other call does.
 ///
-/// A writer for a signer, see uapi16_writer_begin(), that wrote no signature
-/// object fails with UAPI16_ERROR_UNSIGNED, and writes no trailer: no reader
-/// takes what it wrote. uapi16_writer_finish_unsigned() ends such a manifest
-/// without one.
+/// A writer for a signer, see uapi16_writer_set_signed_part_fn(), that wrote
+/// no signature object fails with UAPI16_ERROR_UNSIGNED, and writes no
+/// trailer: no reader takes what it wrote. uapi16_writer_finish_unsigned()
+/// ends such a manifest without one. A writer that did not begin fails with
+/// UAPI16_ERROR_INVALID_ARGUMENT and EINVAL, and is finished all the same.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_writer_finish(

@@ -1206,7 +1206,8 @@ fn generate_signs_with_pkcs7() {
     // check doesn't say that Ed25519 needs 3.5.
     let (signed, mut objects) = signatures(&fs::read(&out).unwrap());
     objects[0].set_key(None);
-    let mut writer = Writer::begin_signatures(signed);
+    let mut writer = Writer::open(signed);
+    writer.begin_signatures().unwrap();
     writer.write_signature(&objects[0]).unwrap();
     let keyless = tmp.path("keyless");
     fs::write(&keyless, writer.finish().unwrap()).unwrap();
@@ -1373,7 +1374,8 @@ fn signatures_count_over_the_digests_of_their_keys() {
     // the certificate of RSA-PSS as well.
     let (part, mut objects) = signatures(&fs::read(&signed).unwrap());
     objects[0].set_key(None);
-    let mut writer = Writer::begin_signatures(part);
+    let mut writer = Writer::open(part);
+    writer.begin_signatures().unwrap();
     writer.write_signature(&objects[0]).unwrap();
     let keyless = tmp.path("keyless");
     fs::write(&keyless, writer.finish().unwrap()).unwrap();

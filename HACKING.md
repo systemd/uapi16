@@ -124,7 +124,8 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   and its error hands the writer back. uapi16_reader_set_verifier() is
   an exception as well: a reader takes one verifier, and a second call
   fails with -EINVAL whatever its arguments, as a second walk does. So
-  are uapi16_reader_set_signed_part_fn() and
+  are uapi16_reader_set_signed_part_fn(),
+  uapi16_writer_set_signed_part_fn() and
   uapi16_manifest_writer_set_signed_part_fn(), as an object takes one
   callback for its signed part. A call that failed set nothing, so no
   caller needs to repeat one that succeeded.
@@ -136,8 +137,19 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   writes nothing there where it fails. One that makes an object of what
   it is given alone is named `_new`, such as uapi16_file_object_new().
   The others are named after how they make it, such as
-  uapi16_reader_open(), uapi16_writer_begin() and
+  uapi16_reader_open(), uapi16_writer_open() and
   uapi16_manifest_writer_create_at().
+- Readers and writers have one shape: the call that makes one reads or
+  writes nothing, the calls that configure it come next, and then it
+  acts. A reader acts with its first read, a writer of records with
+  uapi16_writer_begin() or uapi16_writer_begin_signatures(), which write
+  what comes first, and a manifest writer with what it is given.
+- What takes the signed part is set, never given to the call that makes
+  the object: the caller's own callback with the set_signed_part_fn() of
+  the object, and a verifier's ops->signed_part with its set_verifier().
+  Either comes before the signed part does, as a signer or a caller that
+  hashes needs all of it. In Rust, the tee is given at construction, as
+  it is a type parameter.
 - A free function takes NULL and returns NULL.
 - An object is used by one thread at a time. The library takes no locks,
   installs no signal handlers, and runs no thread of its own once a call

@@ -63,6 +63,8 @@ impl FailedWrite {
 
 /// Writes a manifest record by record.
 ///
+/// [`Writer::open`] makes a writer, which writes nothing yet, and takes its
+/// configuration, such as [`Writer::set_max_signatures`]. Then
 /// [`Writer::begin`] writes the root file object, [`Writer::write_file`] the
 /// file objects, [`Writer::write_signature`] the signature objects after them
 /// and [`Writer::finish`] the trailer object. A manifest without its
@@ -102,7 +104,7 @@ impl FailedWrite {
 /// refuses is not written, and the writer goes on as if it had not been
 /// given it. A write that fails ends the writer: every later call fails
 /// with an [`ErrorKind::Ended`] error that names the write that failed. So
-/// does a tee that fails, see [`Writer::begin_with_tee`].
+/// does a tee that fails, see [`Writer::open_with_tee`].
 ///
 /// A new root file object, [`RootObject::default`], records the default
 /// features and declares the code point order. One without an order makes
@@ -133,7 +135,8 @@ impl FailedWrite {
 /// let root = RootObject::default();
 /// let mut file = FileObject::new(NameBuf::new("a")?);
 /// file.set_size(Some(3));
-/// let mut writer = Writer::begin(Vec::new(), &root)?;
+/// let mut writer = Writer::open(Vec::new());
+/// writer.begin(&root)?;
 /// writer.write_file(&file)?;
 /// let bytes = writer.finish()?;
 /// assert_eq!(
@@ -167,7 +170,8 @@ impl FailedWrite {
 /// let Some(Object::Root(root)) = reader.next().transpose()? else {
 ///     unreachable!("a reader returns the root file object first");
 /// };
-/// let mut writer = Writer::begin(Vec::new(), root.unverified())?;
+/// let mut writer = Writer::open(Vec::new());
+/// writer.begin(root.unverified())?;
 /// for object in &mut reader {
 ///     match object? {
 ///         Object::File(file) => writer.write_file(file.unverified())?,
@@ -188,7 +192,9 @@ impl FailedWrite {
 #[derive(Debug)]
 pub struct Writer<W, T = io::Sink> {
     out: W,
-    encoder: Encoder,
+    /// What puts the records together, once the writer began its manifest,
+    /// see [`Writer::begin`] and [`Writer::begin_signatures`].
+    encoder: Option<Encoder>,
     /// The write that failed, which ended the writer.
     failed: Option<FailedWrite>,
     /// How many signature objects the writer wrote.
@@ -198,27 +204,41 @@ pub struct Writer<W, T = io::Sink> {
     /// Whether the writer writes for a signer, which finishes only with a
     /// signature object, see [`Writer::finish`].
     for_signer: bool,
-    /// What the signed part goes to, see [`Writer::begin_with_tee`].
+    /// What the signed part goes to, see [`Writer::open_with_tee`].
     tee: T,
 }
 
+/// The encoder of a writer that began its manifest, see [`Writer::begin`].
+/// A writer that did not is no writer of records yet: it fails, and
+/// changes nothing.
+fn begun(encoder: &mut Option<Encoder>) -> Result<&mut Encoder, Error> {
+    encoder.as_mut().ok_or_else(Error::not_begun)
+}
+
 impl<W: Write> Writer<W> {
-    /// Starts a manifest in `out` with the root file object `root`.
-    pub fn begin(out: W, root: &RootObject) -> Result<Writer<W>, Error> {
-        Writer::begin_for(out, root, io::sink(), false)
+    /// A writer of a manifest to `out`. It writes nothing yet:
+    /// [`Writer::begin`] starts the manifest with its root file object, or
+    /// [`Writer::begin_signatures`] behind a signed part that the caller
+    /// wrote. Before that the writer is configured, such as with
+    /// [`Writer::set_max_signatures`], and writes nothing else: the calls
+    /// that write fail with an error of the kind
+    /// [`ErrorKind::InvalidArgument`].
+    pub fn open(out: W) -> Writer<W> {
+        Writer::of(out, io::sink(), false)
     }
 
-    /// Starts a writer behind a signed part that the caller wrote to `out`
-    /// itself, byte for byte as the tee of a [`Reader`] got it: a signer
-    /// that adds a signature to a manifest that another program wrote, or
-    /// that was signed before, copies the signed part, then the signature
-    /// objects it read, and adds its own. The writer writes signature
-    /// objects and the trailer object only: [`Writer::write_file`] fails as
-    /// after a signature object. It writes nothing here. It does not know how
-    /// many records the signed part has, so its errors name no record. Its
-    /// [`Writer::finish`] needs a signature object, as for
-    /// [`Writer::begin_with_tee`]: a writer behind a signed part is there to
-    /// add one.
+    /// Starts the writer behind a signed part that the caller wrote to its
+    /// output itself, byte for byte as the tee of a [`Reader`] got it: a
+    /// signer that adds a signature to a manifest that another program
+    /// wrote, or that was signed before, copies the signed part, then the
+    /// signature objects it read, and adds its own. The writer writes
+    /// signature objects and the trailer object only: [`Writer::write_file`]
+    /// fails as after a signature object. It writes nothing here. It does
+    /// not know how many records the signed part has, so its errors name no
+    /// record. Its [`Writer::finish`] needs a signature object, as for a
+    /// writer of [`Writer::open_with_tee`]: a writer behind a signed part is
+    /// there to add one. Fails with an error of the kind
+    /// [`ErrorKind::InvalidArgument`] for a writer that began already.
     ///
     /// ```
     /// use std::io::Read;
@@ -237,7 +257,8 @@ impl<W: Write> Writer<W> {
     /// }
     /// // The reader read the trailer: the manifest is whole.
     /// let (_, copy) = reader.into_parts();
-    /// let mut writer = Writer::begin_signatures(copy);
+    /// let mut writer = Writer::open(copy);
+    /// writer.begin_signatures()?;
     /// for signature in &signatures {
     ///     writer.write_signature(signature)?;
     /// }
@@ -250,16 +271,16 @@ impl<W: Write> Writer<W> {
     /// ```
     ///
     /// [`Reader`]: crate::Reader
-    pub fn begin_signatures(out: W) -> Writer<W> {
-        Writer::behind_signed_part(out, io::sink())
+    pub fn begin_signatures(&mut self) -> Result<(), Error> {
+        self.begin_behind_signed_part()
     }
 }
 
 impl<W: Write, T: Write> Writer<W, T> {
-    /// Starts a manifest in `out` with the root file object `root`, as
-    /// [`Writer::begin`] does, and hands what it writes of the signed part
-    /// to `tee`: the record of the root here, and that of each file object
-    /// as [`Writer::write_file`] writes it. The tee gets each record once it
+    /// A writer of a manifest to `out`, as [`Writer::open`] makes one, that
+    /// hands what it writes of the signed part to `tee`: the record of the
+    /// root, which [`Writer::begin`] writes, and that of each file object as
+    /// [`Writer::write_file`] writes it. The tee gets each record once it
     /// went out, whole, so it has all of the signed part before the first call
     /// of [`Writer::write_signature`]: a signer makes its signature over it
     /// then, and passes the signature object to that call. A record of a
@@ -270,8 +291,7 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// record went out all the same, and the tee missed it. The call that
     /// handed it the record fails with an error of the kind
     /// [`ErrorKind::Callback`], every later call with one of the kind
-    /// [`ErrorKind::Ended`] that says so. A tee that fails here fails this
-    /// call: the root went out, and there is no writer.
+    /// [`ErrorKind::Ended`] that says so.
     ///
     /// A signer that is the tee is finished through [`Writer::tee_mut`]
     /// before the call of [`Writer::write_signature`]. One that has to be
@@ -295,7 +315,8 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// ```
     /// use uapi16::{FileObject, NameBuf, RootObject, SignatureObject, Writer};
     ///
-    /// let mut writer = Writer::begin_with_tee(Vec::new(), &RootObject::default(), Vec::new())?;
+    /// let mut writer = Writer::open_with_tee(Vec::new(), Vec::new());
+    /// writer.begin(&RootObject::default())?;
     /// writer.write_file(&FileObject::new(NameBuf::new("a")?))?;
     /// let signed = std::mem::take(writer.tee_mut());
     /// assert_eq!(&signed, writer.get_ref());
@@ -305,41 +326,74 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// writer.finish()?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn begin_with_tee(out: W, root: &RootObject, tee: T) -> Result<Writer<W, T>, Error> {
-        Writer::begin_for(out, root, tee, true)
+    pub fn open_with_tee(out: W, tee: T) -> Writer<W, T> {
+        Writer::of(out, tee, true)
     }
 
-    /// What [`Writer::begin_with_tee`] does, for a signer where `for_signer`
-    /// says so, see [`Writer::finish`]. The C API has its writer of records
-    /// take its callback as the tee, whether it has one or not, and it
-    /// writes for a signer only where it has one.
-    pub(crate) fn begin_for(out: W, root: &RootObject, tee: T, for_signer: bool) -> Result<Writer<W, T>, Error> {
-        let encoder = Encoder::encode_root(root)?;
-        let mut writer = Writer::of(out, encoder, tee, for_signer);
-        writer.write_out(Some(ROOT_RECORD), true, None)?;
-        Ok(writer)
+    /// What [`Writer::open_with_tee`] makes, for a signer where
+    /// `for_signer` says so, see [`Writer::finish`]. The C API has its
+    /// writer of records take its callback as the tee, whether it has one
+    /// or not, and it writes for a signer only where it has one.
+    #[cfg(feature = "capi")]
+    pub(crate) fn open_with_tee_for(out: W, tee: T, for_signer: bool) -> Writer<W, T> {
+        Writer::of(out, tee, for_signer)
     }
 
-    /// What [`Writer::begin_signatures`] makes, with the tee `tee`, which
-    /// gets nothing: the writer writes nothing of the signed part. The C
-    /// API has the type of its writer of records take its callback.
-    pub(crate) fn behind_signed_part(out: W, tee: T) -> Writer<W, T> {
-        Writer::of(out, Encoder::behind_signed_part(), tee, true)
+    /// Takes `tee` as the tee of a writer of the C API, which writes for a
+    /// signer then, see uapi16_writer_set_signed_part_fn(). The C API takes
+    /// it before the writer began.
+    #[cfg(feature = "capi")]
+    pub(crate) fn set_tee_for_signer(&mut self, tee: T) {
+        self.tee = tee;
+        self.for_signer = true;
     }
 
-    /// A writer to `out` of the records `encoder` puts together, which
-    /// hands the signed part to `tee`, for a signer where `for_signer` says
-    /// so.
-    fn of(out: W, encoder: Encoder, tee: T, for_signer: bool) -> Writer<W, T> {
+    /// A writer to `out`, which hands the signed part to `tee`, for a signer
+    /// where `for_signer` says so. It writes nothing yet.
+    fn of(out: W, tee: T, for_signer: bool) -> Writer<W, T> {
         Writer {
             out,
-            encoder,
+            encoder: None,
             failed: None,
             signatures: 0,
             max_signatures: crate::DEFAULT_MAX_SIGNATURES,
             for_signer,
             tee,
         }
+    }
+
+    /// Starts the manifest with the root file object `root`: writes its
+    /// record, and hands it to the tee, see [`Writer::open_with_tee`]. A
+    /// root that the writer refuses is not written, and the writer is as it
+    /// was: it begins with another one. A write or a tee that fails ends
+    /// the writer. Fails with an error of the kind
+    /// [`ErrorKind::InvalidArgument`] for a writer that began already.
+    pub fn begin(&mut self, root: &RootObject) -> Result<(), Error> {
+        self.check_ended()?;
+        self.check_new()?;
+        self.encoder = Some(Encoder::encode_root(root)?);
+        self.write_out(Some(ROOT_RECORD), true, None)
+    }
+
+    /// What [`Writer::begin_signatures`] does, also for the writer of the C
+    /// API, whose tee is its callback, which gets nothing: the writer writes
+    /// nothing of the signed part.
+    pub(crate) fn begin_behind_signed_part(&mut self) -> Result<(), Error> {
+        self.check_ended()?;
+        self.check_new()?;
+        self.encoder = Some(Encoder::behind_signed_part());
+        self.for_signer = true;
+        Ok(())
+    }
+
+    /// Fails for a writer that began its manifest, which begins once. The
+    /// C API asks it before it looks at the root of a call.
+    pub(crate) fn check_new(&self) -> Result<(), Error> {
+        if self.encoder.is_some() {
+            let message = "the writer began its manifest, and begins once";
+            return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()));
+        }
+        Ok(())
     }
 
     /// Writes the file object `object`.
@@ -361,14 +415,15 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// [`DEFAULT_MAX_SIGNATURES`]: crate::DEFAULT_MAX_SIGNATURES
     pub fn write_signature(&mut self, signature: &SignatureObject) -> Result<(), Error> {
         self.check_ended()?;
-        let record_number = self.encoder.next_record_number;
-        self.encoder.put_signature_together(signature)?;
+        let encoder = begun(&mut self.encoder)?;
+        let record_number = encoder.next_record_number;
+        encoder.put_signature_together(signature)?;
         if self.signatures >= self.max_signatures {
-            self.encoder.clear_record();
+            encoder.clear_record();
             return Err(Error::too_many_written(self.max_signatures).in_record(record_number));
         }
         self.write_out(record_number, false, None)?;
-        self.encoder.commit_signature();
+        begun(&mut self.encoder)?.commit_signature();
         self.signatures += 1;
         Ok(())
     }
@@ -395,14 +450,17 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// Ends the manifest with the trailer object, flushes what it was
     /// written to and returns it.
     ///
-    /// A writer for a signer, of [`Writer::begin_with_tee`] or
-    /// [`Writer::begin_signatures`], finishes only with a signature object:
-    /// without one this fails with an error of the kind
+    /// A writer for a signer, of [`Writer::open_with_tee`] or one that began
+    /// with [`Writer::begin_signatures`], finishes only with a signature
+    /// object: without one this fails with an error of the kind
     /// [`ErrorKind::Unsigned`], and writes no trailer, so that no reader
     /// takes what it wrote. [`Writer::finish_unsigned`] ends such a
-    /// manifest without one.
-    pub fn finish(self) -> Result<W, Error> {
+    /// manifest without one. A writer that did not begin its manifest has
+    /// nothing to finish, and fails with an error of the kind
+    /// [`ErrorKind::InvalidArgument`].
+    pub fn finish(mut self) -> Result<W, Error> {
         self.check_ended()?;
+        begun(&mut self.encoder)?;
         if self.for_signer && self.signatures == 0 {
             return Err(Error::unsigned("wrote"));
         }
@@ -412,20 +470,24 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// Ends the manifest with the trailer object and without a signature
     /// object, flushes and returns what it was written to, as
     /// [`Writer::finish`] does: also for a writer of
-    /// [`Writer::begin_with_tee`] or [`Writer::begin_signatures`], whose
+    /// [`Writer::open_with_tee`] or [`Writer::begin_signatures`], whose
     /// [`Writer::finish`] fails with an error of the kind
     /// [`ErrorKind::Unsigned`] without a signature object. Fails with an
     /// error of the kind [`ErrorKind::InvalidArgument`] where a signature
     /// object was written, and hands the writer back then, as it was, see
     /// [`FinishUnsignedError`]: that is no call to finish unsigned, and a
     /// signature that was written is not dropped. A finish that fails
-    /// otherwise, by a write or on a writer that a write ended, hands back
-    /// none.
+    /// otherwise hands back none: by a write, on a writer that a write
+    /// ended, and on a writer that never began, which fails with an error
+    /// of the kind [`ErrorKind::InvalidArgument`] as well.
     ///
     /// [`FinishUnsignedError`]: crate::FinishUnsignedError
     pub fn finish_unsigned(self) -> Result<W, FinishUnsignedError<Writer<W, T>>> {
         if let Err(error) = self.check_ended() {
             return Err(FinishUnsignedError::new(error, None));
+        }
+        if self.encoder.is_none() {
+            return Err(FinishUnsignedError::new(Error::not_begun(), None));
         }
         if let Err(error) = self.check_unsigned() {
             return Err(FinishUnsignedError::new(error, Some(self)));
@@ -447,13 +509,13 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// What the finishes do: writes the trailer object, and flushes and
     /// returns what the manifest was written to.
     fn write_trailer(mut self) -> Result<W, Error> {
-        let record_number = self.encoder.next_record_number;
+        let record_number = begun(&mut self.encoder)?.next_record_number;
         self.send_record(Encoder::encode_trailer, false, None)?;
         self.out.flush().map_err(|e| Error::from(e).in_record(record_number))?;
         Ok(self.out)
     }
 
-    /// The tee of the writer, see [`Writer::begin_with_tee`], such as to
+    /// The tee of the writer, see [`Writer::open_with_tee`], such as to
     /// finish a signer of the signed part before the first signature
     /// object.
     pub fn tee_mut(&mut self) -> &mut T {
@@ -476,14 +538,21 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// itself. A writer behind a signed part does not know it.
     #[cfg(feature = "capi")]
     pub(crate) fn next_record_number(&self) -> Option<u64> {
-        self.encoder.next_record_number
+        self.encoder.as_ref().and_then(|encoder| encoder.next_record_number)
+    }
+
+    /// Fails for a writer that did not begin its manifest. The C API asks
+    /// it before it looks at the object of a call.
+    #[cfg(feature = "capi")]
+    pub(crate) fn check_begun(&mut self) -> Result<(), Error> {
+        begun(&mut self.encoder).map(|_| ())
     }
 
     /// What the manifest is written to. Every method writes its record to
     /// it before it returns, so it has the manifest up to the last record.
     /// Before the first signature object, that is what the signature
     /// objects sign. A signer takes it from the tee of
-    /// [`Writer::begin_with_tee`] instead, whose writer finishes only with a
+    /// [`Writer::open_with_tee`] instead, whose writer finishes only with a
     /// signature object.
     pub fn get_ref(&self) -> &W {
         &self.out
@@ -508,8 +577,9 @@ impl<W: Write, T: Write> Writer<W, T> {
         name: Option<&str>,
     ) -> Result<(), Error> {
         self.check_ended()?;
-        let record_number = self.encoder.next_record_number;
-        encode(&mut self.encoder)?;
+        let encoder = begun(&mut self.encoder)?;
+        let record_number = encoder.next_record_number;
+        encode(encoder)?;
         self.write_out(record_number, signed, name)
     }
 
@@ -528,18 +598,19 @@ impl<W: Write, T: Write> Writer<W, T> {
                 None => error,
             }
         };
-        let written = self.out.write_all(&self.encoder.record).map_err(|e| {
+        let encoder = begun(&mut self.encoder)?;
+        let written = self.out.write_all(&encoder.record).map_err(|e| {
             self.failed = Some(FailedWrite::new(record_number, name, &e));
             about(Error::from(e))
         });
         let teed = match written {
-            Ok(()) if signed => self.tee.write_all(&self.encoder.record).map_err(|e| {
+            Ok(()) if signed => self.tee.write_all(&encoder.record).map_err(|e| {
                 self.failed = Some(FailedWrite::tee(record_number, name, &e));
                 about(Error::callback(e))
             }),
             written => written,
         };
-        self.encoder.clear_record();
+        encoder.clear_record();
         teed
     }
 }
@@ -550,14 +621,58 @@ mod tests {
     use crate::encoder::RECORD_CAPACITY;
     use crate::error::ManifestProblem;
     use crate::testing::{
-        directory, everything, manifest, name, read_whole, record, recording_all, sequence, unordered_root, with_root,
-        write_whole, FullTee, EMPTY, ROOT, SIGNATURE, TRAILER,
+        begun, begun_with_tee, behind, directory, everything, manifest, name, read_whole, record, recording_all,
+        sequence, unordered_root, with_root, write_whole, FullTee, EMPTY, ROOT, SIGNATURE, TRAILER,
     };
     use crate::{ExtensionValue, InodeType, Object, Reader, Sha256, Sha256Context, MAX_RECORD_SIZE};
     use rustix::pipe::PipeFlags;
     use std::collections::BTreeMap;
     use std::fs::File;
     use std::io::Read;
+
+    /// A writer writes nothing until it began: the calls that write fail
+    /// before that, and change nothing, but for a finish, which is the end
+    /// of a writer whatever it returns. The configuration comes before. A
+    /// writer begins once, with a root, which goes to the tee as well, or
+    /// behind a signed part, and a root it refuses leaves it as it was.
+    #[test]
+    fn a_writer_begins_once() {
+        let invalid = |e: Error| assert_eq!(e.kind(), ErrorKind::InvalidArgument, "{}", e);
+        let mut writer = Writer::open_with_tee(Vec::new(), Vec::new());
+        invalid(writer.write_file(&FileObject::new(name("a"))).unwrap_err());
+        invalid(writer.write_signature(&SignatureObject::new("pkcs7")).unwrap_err());
+        writer.set_max_signatures(1).unwrap();
+        assert!(writer.get_ref().is_empty() && writer.tee_mut().is_empty());
+        // A root that is refused is not written.
+        let mut refused = unordered_root();
+        refused.inode_mut().set_uid(Some(u32::MAX));
+        writer.begin(&refused).unwrap_err();
+        assert!(writer.get_ref().is_empty() && writer.tee_mut().is_empty());
+        writer.begin(&unordered_root()).unwrap();
+        assert_eq!(writer.get_ref().len(), writer.tee_mut().len());
+        assert!(!writer.get_ref().is_empty());
+        invalid(writer.begin(&unordered_root()).unwrap_err());
+        writer.write_file(&FileObject::new(name("a"))).unwrap();
+        writer.write_signature(&SignatureObject::new("pkcs7")).unwrap();
+        let e = writer.write_signature(&SignatureObject::new("openpgp")).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::TooManySignatures);
+        let bytes = writer.finish().unwrap();
+        assert_eq!(read_whole(&bytes).unwrap().signatures.len(), 1);
+
+        // Behind a signed part, once, and not with a root after it.
+        let mut writer = Writer::open(Vec::new());
+        writer.begin_signatures().unwrap();
+        invalid(writer.begin_signatures().unwrap_err());
+        invalid(writer.begin(&unordered_root()).unwrap_err());
+        let mut writer = Writer::open(Vec::new());
+        writer.begin(&unordered_root()).unwrap();
+        invalid(writer.begin_signatures().unwrap_err());
+
+        // A finish of a writer that did not begin fails, and ends it.
+        invalid(Writer::open(Vec::new()).finish().unwrap_err());
+        let e = Writer::open(Vec::new()).finish_unsigned().unwrap_err();
+        assert!(e.error().kind() == ErrorKind::InvalidArgument && e.into_inner().is_none());
+    }
 
     /// No record is larger than MAX_RECORD_SIZE, its record separator
     /// included, which is how a reader counts it too. A larger one is not
@@ -576,7 +691,7 @@ mod tests {
         // The separator and the newline are not in what record() returns.
         let frame = record(&padded("a", 0)).len() + 2;
         let (root, _) = recording_all();
-        let mut writer = Writer::begin(Vec::new(), &root).unwrap();
+        let mut writer = begun(Vec::new(), &root).unwrap();
         let before = writer.get_ref().len();
         let e = writer
             .write_file(&padded("a", MAX_RECORD_SIZE - frame + 1))
@@ -590,7 +705,7 @@ mod tests {
             format!("manifest record 1 (a): the record exceeds {} bytes", MAX_RECORD_SIZE)
         );
         assert_eq!(writer.get_ref().len(), before);
-        assert!(writer.encoder.record.capacity() <= RECORD_CAPACITY);
+        assert!(writer.encoder.as_ref().unwrap().record.capacity() <= RECORD_CAPACITY);
         // A directory that is not written is not the directory of what
         // comes next.
         let mut large = padded("d", MAX_RECORD_SIZE);
@@ -603,7 +718,7 @@ mod tests {
         let largest = padded("a", MAX_RECORD_SIZE - frame);
         writer.write_file(&largest).unwrap();
         assert_eq!(writer.get_ref().len() - before, MAX_RECORD_SIZE);
-        assert!(writer.encoder.record.capacity() <= RECORD_CAPACITY);
+        assert!(writer.encoder.as_ref().unwrap().record.capacity() <= RECORD_CAPACITY);
         let mut signature = SignatureObject::new("pkcs7");
         signature.data = Some(vec![0; MAX_RECORD_SIZE]);
         let e = writer.write_signature(&signature).unwrap_err();
@@ -618,7 +733,7 @@ mod tests {
         let mut root = recording_all().0;
         root.inode
             .set_user_xattrs(padded("a", MAX_RECORD_SIZE).inode().user_xattr_map().cloned());
-        let e = Writer::begin(Vec::new(), &root).unwrap_err();
+        let e = begun(Vec::new(), &root).unwrap_err();
         assert_eq!((e.kind(), e.record_number()), (ErrorKind::TooLarge, Some(0)));
     }
 
@@ -629,7 +744,7 @@ mod tests {
     /// one, and not on a writer that a write ended.
     #[test]
     fn signature_objects_past_the_most() {
-        let mut writer = Writer::begin(Vec::new(), &unordered_root()).unwrap();
+        let mut writer = begun(Vec::new(), &unordered_root()).unwrap();
         writer.write_file(&FileObject::new(name("a"))).unwrap();
         for i in 0..16 {
             writer
@@ -655,7 +770,7 @@ mod tests {
         // moves neither the stage nor the numbers of the records: a file
         // object still follows it, and the record of the next one has the
         // number it would have had.
-        let mut writer = Writer::begin(Vec::new(), &unordered_root()).unwrap();
+        let mut writer = begun(Vec::new(), &unordered_root()).unwrap();
         writer.set_max_signatures(0).unwrap();
         writer.set_max_signatures(1).unwrap();
         writer.set_max_signatures(0).unwrap();
@@ -668,7 +783,7 @@ mod tests {
         assert_eq!(writer.finish().unwrap(), manifest(&[r#"{"name":"a"}"#]));
 
         // A writer behind a signed part names no record, and takes as many.
-        let mut writer = Writer::begin_signatures(Vec::new());
+        let mut writer = behind(Vec::new());
         writer.set_max_signatures(1).unwrap();
         writer.write_signature(&SignatureObject::new("pkcs7")).unwrap();
         let e = writer.write_signature(&SignatureObject::new("openpgp")).unwrap_err();
@@ -680,7 +795,7 @@ mod tests {
             room: 0,
             kind: io::ErrorKind::Other,
         };
-        let mut writer = Writer::begin_signatures(out);
+        let mut writer = behind(out);
         assert_eq!(
             writer
                 .write_signature(&SignatureObject::new("pkcs7"))
@@ -702,7 +817,7 @@ mod tests {
     fn finishes_only_with_a_signature() {
         let root = unordered_root();
         let mut out = Vec::new();
-        let writer = Writer::begin_with_tee(&mut out, &root, io::sink()).unwrap();
+        let writer = begun_with_tee(&mut out, &root, io::sink()).unwrap();
         let e = writer.finish().unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Unsigned);
         assert_eq!(
@@ -710,14 +825,14 @@ mod tests {
             "the signed part went to a signer, and the writer wrote no signature object"
         );
         assert_eq!(out, sequence(&[ROOT]));
-        let writer = Writer::begin_with_tee(Vec::new(), &root, Vec::new()).unwrap();
+        let writer = begun_with_tee(Vec::new(), &root, Vec::new()).unwrap();
         assert_eq!(writer.finish_unsigned().unwrap(), sequence(&[ROOT, TRAILER]));
         assert_eq!(
-            Writer::begin(Vec::new(), &root).unwrap().finish().unwrap(),
+            begun(Vec::new(), &root).unwrap().finish().unwrap(),
             sequence(&[ROOT, TRAILER])
         );
 
-        let mut writer = Writer::begin_with_tee(Vec::new(), &root, Vec::new()).unwrap();
+        let mut writer = begun_with_tee(Vec::new(), &root, Vec::new()).unwrap();
         writer.write_signature(&SignatureObject::new("pkcs7")).unwrap();
         let e = writer.finish_unsigned().unwrap_err();
         assert_eq!(e.error().kind(), ErrorKind::InvalidArgument);
@@ -730,13 +845,13 @@ mod tests {
         assert_eq!(writer.finish().unwrap(), sequence(&[ROOT, pkcs7, TRAILER]));
 
         // Behind a signed part as well.
-        let writer = Writer::begin_signatures(Vec::new());
+        let writer = behind(Vec::new());
         assert_eq!(writer.finish().unwrap_err().kind(), ErrorKind::Unsigned);
-        let writer = Writer::begin_signatures(Vec::new());
+        let writer = behind(Vec::new());
         assert_eq!(writer.finish_unsigned().unwrap(), sequence(&[TRAILER]));
 
         // One that was refused doesn't count.
-        let mut writer = Writer::begin_signatures(Vec::new());
+        let mut writer = behind(Vec::new());
         writer.set_max_signatures(0).unwrap();
         let refused = writer.write_signature(&SignatureObject::new("pkcs7")).unwrap_err();
         assert_eq!(refused.kind(), ErrorKind::TooManySignatures);
@@ -747,10 +862,10 @@ mod tests {
             room: 0,
             kind: io::ErrorKind::Other,
         };
-        let mut writer = Writer::begin_signatures(full());
+        let mut writer = behind(full());
         assert!(writer.write_signature(&SignatureObject::new("pkcs7")).is_err());
         assert_eq!(writer.finish().unwrap_err().kind(), ErrorKind::Ended);
-        let mut writer = Writer::begin_signatures(full());
+        let mut writer = behind(full());
         assert!(writer.write_signature(&SignatureObject::new("pkcs7")).is_err());
         let e = writer.finish_unsigned().unwrap_err();
         assert_eq!(e.error().kind(), ErrorKind::Ended);
@@ -761,7 +876,7 @@ mod tests {
     /// objects sign what comes before the first of them.
     #[test]
     fn what_was_written_can_be_signed() {
-        let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
+        let mut writer = begun(Vec::new(), &RootObject::default()).unwrap();
         writer.write_file(&FileObject::new(name("a"))).unwrap();
         let signed = writer.get_ref().len();
         let hash = Sha256::digest(writer.get_ref());
@@ -781,7 +896,7 @@ mod tests {
     /// written so far in it.
     #[test]
     fn lends_out_what_it_writes_to() {
-        let mut writer = Writer::begin(Vec::new(), &unordered_root()).unwrap();
+        let mut writer = begun(Vec::new(), &unordered_root()).unwrap();
         let root = sequence(&[ROOT]);
         assert_eq!(writer.get_mut(), &root);
         writer.get_mut().flush().unwrap();
@@ -796,7 +911,7 @@ mod tests {
     #[test]
     fn the_tee_of_a_writer() {
         for files in [0, 2] {
-            let mut writer = Writer::begin_with_tee(Vec::new(), &RootObject::default(), Vec::new()).unwrap();
+            let mut writer = begun_with_tee(Vec::new(), &RootObject::default(), Vec::new()).unwrap();
             for i in 0..files {
                 writer.write_file(&FileObject::new(name(&format!("f{}", i)))).unwrap();
             }
@@ -841,7 +956,7 @@ mod tests {
             }
             let (_, copy) = reader.into_parts();
             assert_eq!(copy, signed);
-            let mut writer = Writer::begin_signatures(copy);
+            let mut writer = behind(copy);
             assert_eq!(*writer.get_ref(), signed);
             for signature in &read {
                 writer.write_signature(signature).unwrap();
@@ -884,7 +999,7 @@ mod tests {
     /// object nor one of a write that failed, which ends it.
     #[test]
     fn a_writer_behind_a_signed_part() {
-        let mut writer = Writer::begin_signatures(Vec::new());
+        let mut writer = behind(Vec::new());
         assert!(writer.get_ref().is_empty());
         let e = writer.write_file(&FileObject::new(name("a"))).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::FileAfterSignature));
@@ -901,7 +1016,7 @@ mod tests {
             room: 0,
             kind: io::ErrorKind::Other,
         };
-        let mut writer = Writer::begin_signatures(out);
+        let mut writer = behind(out);
         let e = writer.write_signature(&SignatureObject::new("pkcs7")).unwrap_err();
         assert_eq!((e.kind(), e.record_number()), (ErrorKind::Io, None));
         let first = io::Error::from(io::ErrorKind::Other);
@@ -926,10 +1041,10 @@ mod tests {
         let root = sequence(&[ROOT]);
         for kind in [io::ErrorKind::Other, io::ErrorKind::WouldBlock] {
             let tee = FullTee { room: 0, kind };
-            let e = Writer::begin_with_tee(Vec::new(), &unordered_root(), tee).unwrap_err();
+            let e = begun_with_tee(Vec::new(), &unordered_root(), tee).unwrap_err();
             assert_eq!((e.kind(), e.record_number()), (ErrorKind::Callback, Some(0)));
             let tee = FullTee { room: root.len(), kind };
-            let mut writer = Writer::begin_with_tee(Vec::new(), &unordered_root(), tee).unwrap();
+            let mut writer = begun_with_tee(Vec::new(), &unordered_root(), tee).unwrap();
             let e = writer.write_file(&FileObject::new(name("a"))).unwrap_err();
             assert_eq!(
                 (e.kind(), e.record_number(), e.name()),
@@ -981,7 +1096,7 @@ mod tests {
     fn a_record_is_one_write() {
         let mut calls = Calls::default();
         let (root, root_text) = recording_all();
-        let mut writer = Writer::begin(&mut calls, &root).unwrap();
+        let mut writer = begun(&mut calls, &root).unwrap();
         writer.write_file(&directory("a")).unwrap();
         writer.write_file(&everything()).unwrap();
         let mut empty = FileObject::new(name("empty"));
@@ -999,7 +1114,7 @@ mod tests {
                 fail_at: Some(fail_at),
                 ..Calls::default()
             };
-            let e = Writer::begin(&mut calls, &RootObject::default())
+            let e = begun(&mut calls, &RootObject::default())
                 .and_then(|mut writer| writer.write_file(&FileObject::new(name("a"))))
                 .unwrap_err();
             assert_eq!(
@@ -1094,7 +1209,7 @@ mod tests {
     #[test]
     fn a_full_pipe_ends_the_writer() {
         let (mut pipe, write_end) = Pipe::new();
-        let mut writer = Writer::begin(write_end, &RootObject::default()).unwrap();
+        let mut writer = begun(write_end, &RootObject::default()).unwrap();
         // File objects until the pipe is full. It takes each of their
         // records whole or not at all.
         let small = |number: u64| FileObject::new(name(&format!("{:08}", number)));
@@ -1139,7 +1254,7 @@ mod tests {
         large
             .inode_mut()
             .set_user_xattrs(Some(BTreeMap::from([("p".to_string(), pad)])));
-        let mut writer = Writer::begin(write_end, &root).unwrap();
+        let mut writer = begun(write_end, &root).unwrap();
         let eagain = io::Error::from_raw_os_error(libc::EAGAIN);
         let e = writer.write_file(&large).unwrap_err();
         let said = format!("manifest record 1 (large): {}", eagain);
@@ -1200,7 +1315,7 @@ mod tests {
             room: before.len() + half.len(),
             taken: Vec::new(),
         };
-        let mut writer = Writer::begin(&mut full, &unordered_root()).unwrap();
+        let mut writer = begun(&mut full, &unordered_root()).unwrap();
         writer.write_file(&FileObject::new(name("a"))).unwrap();
         let b = FileObject::new(name("b"));
         let enospc = io::Error::from_raw_os_error(libc::ENOSPC);

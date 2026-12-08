@@ -722,13 +722,13 @@ impl Gate {
 mod tests {
     use super::*;
     use crate::testing::{name, unordered_root, PIECES};
-    use crate::{FileObject, Object, Reader, Writer};
+    use crate::{FileObject, Object, Reader};
     use std::io::{Read, Write};
 
     /// A manifest with a file object and the signature objects
     /// `signatures` behind it, each a mechanism and its data.
     fn signed(signatures: &[(&str, &str)]) -> Vec<u8> {
-        let mut writer = Writer::begin(Vec::new(), &unordered_root()).unwrap();
+        let mut writer = crate::testing::begun(Vec::new(), &unordered_root()).unwrap();
         writer.set_max_signatures(u64::MAX).unwrap();
         writer.write_file(&FileObject::new(name("a"))).unwrap();
         for &(mechanism, data) in signatures {

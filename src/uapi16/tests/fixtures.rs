@@ -60,7 +60,8 @@ impl Manifest {
 
     /// The manifest the writer writes for the objects.
     fn write(&self) -> Result<Vec<u8>, Error> {
-        let mut writer = Writer::begin(Vec::new(), &self.root)?;
+        let mut writer = Writer::open(Vec::new());
+        writer.begin(&self.root)?;
         for file in &self.objects {
             writer.write_file(file)?;
         }

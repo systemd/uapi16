@@ -1775,9 +1775,12 @@ typedef struct uapi16_signature_object uapi16_signature_object;
  * Writes a manifest record by record, for a caller that has its file
  * objects in the order of the manifest already: every directory before
  * what is in it, and the names of a directory in the order of their bytes.
- * Made by uapi16_writer_begin(), or by uapi16_writer_begin_signatures()
- * behind a signed part that the caller wrote, and freed by
- * uapi16_writer_free().
+ * Made by uapi16_writer_open(), which writes nothing, begun by
+ * uapi16_writer_begin(), or by uapi16_writer_begin_signatures() behind a
+ * signed part that the caller wrote, and freed by uapi16_writer_free(). In
+ * between, the writer takes its configuration, such as
+ * uapi16_writer_set_max_signatures(), and every call that writes fails with
+ * UAPI16_ERROR_INVALID_ARGUMENT and EINVAL.
  *
  * With a root whose order is UAPI16_ORDER_NONE the manifest declares no
  * order, and the file objects are written in the order of the caller. Each
@@ -3012,66 +3015,100 @@ int uapi16_reader_next_signature(uapi16_reader *reader,
 uapi16_reader *uapi16_reader_free(uapi16_reader *reader);
 
 /**
- * Starts a manifest on the descriptor `fd` with the root `root`, and stores
- * the writer in `ret_writer`. `root` is an object with the empty name, and
- * says what the manifest records and the order it lists its file objects
- * in, see uapi16_file_object_has_feature() and uapi16_file_object_order(). A
- * root whose order is UAPI16_ORDER_NONE makes a manifest that declares no
- * order. NULL is a new root, see uapi16_file_object_new(), which says
- * nothing else: the manifest records the default features and declares the
- * code point order. So the root of a reader starts a manifest that records
- * and declares what the one it read does. The writer borrows `fd` until it
+ * Makes a writer of records that writes a manifest to the descriptor `fd`,
+ * and stores it in `ret_writer`. It writes nothing yet:
+ * uapi16_writer_begin() starts the manifest with its root, and
+ * uapi16_writer_begin_signatures() behind a signed part that the caller
+ * wrote to `fd`. Until then the writer is configured, such as with
+ * uapi16_writer_set_max_signatures(), and every call that writes fails with
+ * UAPI16_ERROR_INVALID_ARGUMENT and EINVAL. The writer borrows `fd` until it
  * is freed: the caller keeps it open until then, and closes it itself.
  *
- * Unless `fn` is NULL, the writer hands what it writes of the signed part
- * to `fn` with `userdata`: the record of the root, which this call writes,
+ * A writer hands what it writes of the signed part to a callback of the
+ * caller, see uapi16_writer_set_signed_part_fn().
+ */
+UAPI16_NODISCARD
+int uapi16_writer_open(int fd,
+                       uapi16_writer **ret_writer,
+                       uapi16_error **reterr_error);
+
+/**
+ * Has the writer hand what it writes of the signed part to `fn` with
+ * `userdata`: the record of the root, which uapi16_writer_begin() writes,
  * and the record of each file object, which uapi16_writer_write_file()
  * writes. `fn` gets each record once it went out, whole, and no signature
- * object and no trailer, which are no part of the signed part. So `fn` has
- * all of the signed part before the first uapi16_writer_write_signature(): a
- * signer makes its signature over it then, and passes the signature object
- * to that call. `fn` returns and has `userdata` live as uapi16_reader_open()
- * says, here until the writer is freed or ended. It may use the library
- * on other objects, but not on the writer, its free function included,
- * and it does not change the root or the file object of the call that
- * runs it, as the rules at the top say. A negative errno fails the call that
- * handed the record over with UAPI16_ERROR_CALLBACK, and ends the writer as a
- * write that fails does: the record is on the descriptor all the same, and
+ * object and no trailer, which are no part of the signed part. So `fn`
+ * has all of the signed part before the first
+ * uapi16_writer_write_signature(): a signer makes its signature over it
+ * then, and passes the signature object to that call. `fn` returns and
+ * has `userdata` live as uapi16_reader_set_signed_part_fn() says, here
+ * until the writer is freed or ended. It may use the library on other
+ * objects, but not on the writer, its free function included, and it does
+ * not change the root or the file object of the call that runs it, as the
+ * rules at the top say. A negative errno fails the call that handed the
+ * record over with UAPI16_ERROR_CALLBACK, and ends the writer as a write
+ * that fails does: the record is on the descriptor all the same, and
  * every later call fails with UAPI16_ERROR_ENDED, uapi16_writer_finish()
- * included. A callback that fails here fails this call, and the root stays on
- * the descriptor.
+ * included. A callback that fails in uapi16_writer_begin() fails that
+ * call, and the root stays on the descriptor.
  *
  * A writer with an `fn` writes for a signer: uapi16_writer_finish() fails
  * with UAPI16_ERROR_UNSIGNED where no signature object was written, see
- * uapi16_writer_finish_unsigned().
+ * uapi16_writer_finish_unsigned(), and uapi16_writer_begin_signatures(),
+ * which writes no signed part, refuses it.
+ *
+ * A writer takes one, before uapi16_writer_begin() and
+ * uapi16_writer_begin_signatures(): a signer needs all of the signed part.
+ * Fails with -EINVAL for a `writer` or an `fn` that is NULL, with -ECHILD
+ * in a child after fork(), with -ESTALE for a writer that takes nothing
+ * more, and with -EINVAL for one that has one, and once it began.
  */
 UAPI16_NODISCARD
-int uapi16_writer_begin(int fd,
+int uapi16_writer_set_signed_part_fn(uapi16_writer *writer,
+                                     uapi16_signed_part_fn_t fn,
+                                     void *userdata);
+
+/**
+ * Starts the manifest of `writer` with the root `root`, and writes its
+ * record. `root` is an object with the empty name, and says what the
+ * manifest records and the order it lists its file objects in, see
+ * uapi16_file_object_has_feature() and uapi16_file_object_order(). A root
+ * whose order is UAPI16_ORDER_NONE makes a manifest that declares no order.
+ * NULL is a new root, see uapi16_file_object_new(), which says nothing
+ * else: the manifest records the default features and declares the code
+ * point order. So the root of a reader starts a manifest that records and
+ * declares what the one it read does. A root that the writer refuses is
+ * not written, and the writer stays as it was: it begins with another one.
+ * A write or a callback that fails ends the writer.
+ *
+ * A writer begins once: fails with UAPI16_ERROR_INVALID_ARGUMENT and EINVAL
+ * for one that began, with uapi16_writer_begin_signatures() as well.
+ */
+UAPI16_NODISCARD
+int uapi16_writer_begin(uapi16_writer *writer,
                         const uapi16_file_object *root,
-                        uapi16_signed_part_fn_t fn,
-                        void *userdata,
-                        uapi16_writer **ret_writer,
                         uapi16_error **reterr_error);
 
 /**
- * Starts a writer of records on the descriptor `fd` behind a signed part
- * that the caller wrote there itself, byte for byte as the callback of a
- * reader got it, and stores the writer in `ret_writer`. It is for a signer
- * that adds a signature to a manifest that another program wrote, or that
- * was signed before: the callback of its reader writes the signed part to
- * `fd`, and once the reader read the trailer, which says that the manifest
- * is whole, the writer writes the signature objects that the reader read
- * and the one of the signer, then the trailer. It writes signature objects
- * and the trailer only: uapi16_writer_write_file() fails on it as after a
- * signature object. This call writes nothing. The writer does not know
- * how many records the signed part has, so its errors name no record. It
- * borrows `fd` as uapi16_writer_begin() does. Its uapi16_writer_finish()
- * needs a signature object as well, as for uapi16_writer_begin() with an
- * `fn`.
+ * Starts `writer` behind a signed part that the caller wrote to its
+ * descriptor itself, byte for byte as the callback of a reader got it. It
+ * is for a signer that adds a signature to a manifest that another program
+ * wrote, or that was signed before: the callback of its reader writes the
+ * signed part to the descriptor, and once the reader read the trailer,
+ * which says that the manifest is whole, the writer writes the signature
+ * objects that the reader read and the one of the signer, then the
+ * trailer. It writes signature objects and the trailer only:
+ * uapi16_writer_write_file() fails on it as after a signature object. This
+ * call writes nothing. The writer does not know how many records the
+ * signed part has, so its errors name no record. Its uapi16_writer_finish()
+ * needs a signature object as well, as for a writer with an `fn`.
+ *
+ * A writer begins once: fails with UAPI16_ERROR_INVALID_ARGUMENT and EINVAL
+ * for one that began, and for one with an `fn`, see uapi16_writer_open(),
+ * which would get nothing.
  */
 UAPI16_NODISCARD
-int uapi16_writer_begin_signatures(int fd,
-                                   uapi16_writer **ret_writer,
+int uapi16_writer_begin_signatures(uapi16_writer *writer,
                                    uapi16_error **reterr_error);
 
 /**
@@ -3125,10 +3162,11 @@ UAPI16_NODISCARD int uapi16_writer_set_max_signatures(uapi16_writer *writer, uin
  * write ended takes no finish either: it fails with UAPI16_ERROR_ENDED as
  * every other call does.
  *
- * A writer for a signer, see uapi16_writer_begin(), that wrote no signature
- * object fails with UAPI16_ERROR_UNSIGNED, and writes no trailer: no reader
- * takes what it wrote. uapi16_writer_finish_unsigned() ends such a manifest
- * without one.
+ * A writer for a signer, see uapi16_writer_set_signed_part_fn(), that wrote
+ * no signature object fails with UAPI16_ERROR_UNSIGNED, and writes no
+ * trailer: no reader takes what it wrote. uapi16_writer_finish_unsigned()
+ * ends such a manifest without one. A writer that did not begin fails with
+ * UAPI16_ERROR_INVALID_ARGUMENT and EINVAL, and is finished all the same.
  */
 UAPI16_NODISCARD int uapi16_writer_finish(uapi16_writer *writer, uapi16_error **reterr_error);
 

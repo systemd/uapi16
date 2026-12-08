@@ -77,12 +77,18 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
         if (fd < 0)
                 return -errno;
 
-        /* The root NULL is a new one: the manifest records the default
-         * features, which record sizes and hashes, and declares the code
-         * point order. The writer hands the bytes the signature objects sign
-         * to count_piece() as it writes them, the root here. */
-        r = uapi16_writer_begin(fd, NULL, count_piece, &count, &writer,
-                                reterr_error);
+        /* Making the writer writes nothing. It hands the bytes the signature
+         * objects sign to count_piece() as it writes them. The root NULL is a
+         * new one: the manifest records the default features, which record
+         * sizes and hashes, and declares the code point order. Beginning the
+         * manifest writes it, and hands it to count_piece(). */
+        r = uapi16_writer_open(fd, &writer, reterr_error);
+        if (r < 0)
+                return r;
+        r = uapi16_writer_set_signed_part_fn(writer, count_piece, &count);
+        if (r < 0)
+                return r;
+        r = uapi16_writer_begin(writer, NULL, reterr_error);
         if (r < 0)
                 return r;
         r = uapi16_file_object_new("hello.txt", &file, reterr_error);

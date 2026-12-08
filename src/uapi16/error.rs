@@ -714,6 +714,13 @@ impl Error {
         Error::new(ErrorKind::Callback, message).caused_by(error)
     }
 
+    /// A call that writes on a writer of records that did not begin its
+    /// manifest, see [`Writer::begin`](crate::Writer::begin).
+    pub(crate) fn not_begun() -> Error {
+        let message = "the writer did not begin its manifest, which begin or begin_signatures does first";
+        Error::new(ErrorKind::InvalidArgument, message.to_string())
+    }
+
     /// The finish of a writer that handed its signed part to a signer and
     /// that `took` no signature object: "wrote" for a writer of records, and
     /// "added" for one of a manifest.

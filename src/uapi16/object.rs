@@ -3400,9 +3400,9 @@ impl RootObject {
     /// let mut root = RootObject::default();
     /// root.file_system_mut().set_label(Some("ESP".to_owned()));
     /// // The default features have no label of a file system.
-    /// assert!(Writer::begin(Vec::new(), &root).is_err());
+    /// assert!(Writer::open(Vec::new()).begin(&root).is_err());
     /// root.retain_features(root.features());
-    /// assert!(Writer::begin(Vec::new(), &root).is_ok());
+    /// assert!(Writer::open(Vec::new()).begin(&root).is_ok());
     /// ```
     ///
     /// [`Writer::begin`]: crate::Writer::begin
@@ -4807,7 +4807,6 @@ mod tests {
     #[test]
     fn a_writer_takes_what_is_retained() {
         use crate::testing::{directory, everything};
-        use crate::Writer;
 
         let mut device = FileObject::new(NameBuf::new("device").unwrap());
         device.set_inode_type(InodeType::CharDevice);
@@ -4824,7 +4823,7 @@ mod tests {
         for features in sets {
             let mut root = RootObject::default();
             root.set_features(features);
-            let mut writer = Writer::begin(Vec::new(), &root).unwrap();
+            let mut writer = crate::testing::begun(Vec::new(), &root).unwrap();
             for object in &objects {
                 if !features.contains(object.stated_features()) {
                     let e = writer.write_file(object).unwrap_err();

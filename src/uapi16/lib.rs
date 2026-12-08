@@ -116,7 +116,7 @@
 //! that takes an OpenPGP or an X.509 implementation. The library hands
 //! the bytes they sign to the caller, who verifies or signs them:
 //! [`Reader::open_with_tee`] while the reader reads them,
-//! [`Writer::begin_with_tee`] while a writer of records writes them, and
+//! [`Writer::open_with_tee`] while a writer of records writes them, and
 //! [`ManifestWriter::finish_signed_part`] for a manifest of a tree, whose
 //! [`SignedManifestWriter`] takes the signature objects behind them.
 //! [`Writer::begin_signatures`] adds a signature to a manifest that was
@@ -643,9 +643,37 @@ pub(crate) mod testing {
         names
     }
 
+    /// A writer to `out` that began its manifest with the root file object
+    /// `root`, as [`Writer::open`] and [`Writer::begin`] make one, or the
+    /// error of the root it refused.
+    pub(crate) fn begun<W: std::io::Write>(out: W, root: &RootObject) -> Result<Writer<W>, Error> {
+        let mut writer = Writer::open(out);
+        writer.begin(root)?;
+        Ok(writer)
+    }
+
+    /// The same with the tee `tee`, as [`Writer::open_with_tee`] makes one.
+    pub(crate) fn begun_with_tee<W: std::io::Write, T: std::io::Write>(
+        out: W,
+        root: &RootObject,
+        tee: T,
+    ) -> Result<Writer<W, T>, Error> {
+        let mut writer = Writer::open_with_tee(out, tee);
+        writer.begin(root)?;
+        Ok(writer)
+    }
+
+    /// A writer to `out` behind a signed part that the caller wrote there,
+    /// as [`Writer::begin_signatures`] begins one.
+    pub(crate) fn behind<W: std::io::Write>(out: W) -> Writer<W> {
+        let mut writer = Writer::open(out);
+        writer.begin_signatures().unwrap();
+        writer
+    }
+
     /// Writes the manifest `whole`.
     pub(crate) fn write_whole(whole: &Whole) -> Result<Vec<u8>, Error> {
-        let mut writer = Writer::begin(Vec::new(), &whole.root)?;
+        let mut writer = begun(Vec::new(), &whole.root)?;
         for object in &whole.objects {
             writer.write_file(object)?;
         }
@@ -668,7 +696,7 @@ pub(crate) mod testing {
     /// The records `writer` wrote after `root`, without the frame of
     /// each: the separator in front and the newline behind.
     pub(crate) fn written(root: &RootObject, write: impl FnOnce(&mut Writer<Vec<u8>>)) -> Vec<String> {
-        let mut writer = Writer::begin(Vec::new(), root).unwrap();
+        let mut writer = begun(Vec::new(), root).unwrap();
         write(&mut writer);
         let text = String::from_utf8(writer.finish().unwrap()).unwrap();
         let separator = char::from(RECORD_SEPARATOR);

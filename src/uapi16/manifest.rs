@@ -472,7 +472,8 @@ impl<W> From<AddTreeError<W>> for Error {
 /// back a writer that walked nothing, this hands back a writer that wrote
 /// or added a signature object, as it was: that is no call to finish
 /// unsigned, and it changes nothing. A finish that failed otherwise, by a
-/// write or on a writer that ended, leaves no writer.
+/// write, on a writer that ended or on a writer of records that never
+/// began, leaves no writer.
 ///
 /// It converts into the [`Error`] it holds, so `?` takes it where the
 /// writer is not needed.
@@ -516,7 +517,9 @@ impl<X> FinishUnsignedError<X> {
 
     /// The writer the call took, as it was, where it gives it back: for a
     /// writer that wrote or added a signature object, and None for a
-    /// finish that failed otherwise.
+    /// finish that failed otherwise, also for a writer of records that
+    /// never began, whose error is of the kind
+    /// [`ErrorKind::InvalidArgument`] as well.
     pub fn into_inner(self) -> Option<X> {
         self.writer.map(|writer| *writer)
     }
@@ -2100,7 +2103,7 @@ mod tests {
             object
         };
         let record = |object: &FileObject| {
-            let mut writer = crate::Writer::begin(Vec::new(), &RootObject::default()).unwrap();
+            let mut writer = testing::begun(Vec::new(), &RootObject::default()).unwrap();
             let before = writer.get_ref().len();
             writer.write_file(object).map(|()| writer.get_ref().len() - before)
         };
