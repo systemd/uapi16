@@ -13,7 +13,8 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use uapi16::{
-    Features, FileObject, InodeType, Object, Order, Reader, RootObject, Sha256, SignatureObject, MAX_RECORD_SIZE,
+    Features, FileObject, InodeType, Object, Order, Reader, RootObject, Sha256, SignatureObject, Writer,
+    MAX_RECORD_SIZE,
 };
 
 /// What the tool exits with on success.
@@ -1044,21 +1045,75 @@ fn generate_signs_with_pkcs7() {
     Run::fed(&["check", "--verify", &ec_crt, "-"], &both).silent();
     // Ed25519 as systemd signs with it, which needs OpenSSL 3.5.
     let ed = tmp.path("ed25519");
+    let ed_crt = key("ed25519.crt");
     let run = Run::of(&[
         "generate",
         "--private-key",
         &key("ed25519.key"),
         "--certificate",
-        &key("ed25519.crt"),
+        &ed_crt,
         &tree,
         &ed,
     ]);
-    if run.status == TROUBLE && run.stderr.contains("needs OpenSSL 3.5 or later") {
+    let before_3_5 = run.status == TROUBLE && run.stderr.contains("needs OpenSSL 3.5 or later");
+    if before_3_5 {
         eprintln!("skipping Ed25519: {}", run.stderr);
     } else {
         run.silent();
-        Run::of(&["check", "--verify", &key("ed25519.crt"), &ed]).silent();
+        Run::of(&["check", "--verify", &ed_crt, &ed]).silent();
     }
+    // What openssl cms signed with Ed25519. Before OpenSSL 3.5 check says
+    // that Ed25519 needs 3.5, but not where it only tried a certificate of
+    // another type of key.
+    let openssl = tmp.path("openssl");
+    fs::write(&openssl, sequence(&[ROOT, &signature_of("ed25519.cms"), TRAILER])).unwrap();
+    let run = Run::of(&["check", "--verify", &ed_crt, &openssl]);
+    match before_3_5 {
+        true => assert_eq!(
+            run.failure(),
+            format!(
+                "{}: no pkcs7 signature verifies against the keys of {} (Ed25519 needs OpenSSL 3.5 or later)",
+                openssl, ed_crt
+            )
+        ),
+        false => run.silent(),
+    }
+    let said = Run::of(&["check", "--verify", &ec_crt, &openssl]).failure();
+    assert_eq!(
+        said,
+        format!(
+            "{}: no pkcs7 signature verifies against the keys of {}",
+            openssl, ec_crt
+        )
+    );
+    // Without its key field the signature of the EC key names no key, so
+    // check tries it with ed25519.crt too. It isn't one of Ed25519, so
+    // check doesn't say that Ed25519 needs 3.5.
+    let (signed, mut objects) = signatures(&fs::read(&out).unwrap());
+    objects[0].set_key(None);
+    let mut writer = Writer::begin_signatures(signed);
+    writer.write_signature(&objects[0]).unwrap();
+    let keyless = tmp.path("keyless");
+    fs::write(&keyless, writer.finish().unwrap()).unwrap();
+    let said = Run::of(&["check", "--verify", &ed_crt, &keyless]).failure();
+    assert_eq!(
+        said,
+        format!(
+            "{}: no pkcs7 signature verifies against the keys of {}",
+            keyless, ed_crt
+        )
+    );
+}
+
+/// The signature object of the pkcs7 signature in PEM in the file `name`
+/// of the keys of the tests.
+fn signature_of(name: &str) -> String {
+    let pem = fs::read_to_string(key(name)).unwrap();
+    let data: String = pem.lines().filter(|line| !line.starts_with("-----")).collect();
+    format!(
+        r#"{{"mediaType":"application/vnd.uapi.16.signature","mechanism":"pkcs7","data":"{}"}}"#,
+        data
+    )
 }
 
 /// Whether `run` failed for a libcrypto before OpenSSL 3.5, which can't
@@ -1123,14 +1178,8 @@ fn generate_signs_with_ml_dsa_and_slh_dsa() {
         );
     }
     // What openssl cms signed, with the attributes it adds of its own.
-    let pem = fs::read_to_string(key("ml-dsa-65.cms")).unwrap();
-    let data: String = pem.lines().filter(|line| !line.starts_with("-----")).collect();
-    let signature = format!(
-        r#"{{"mediaType":"application/vnd.uapi.16.signature","mechanism":"pkcs7","data":"{}"}}"#,
-        data
-    );
     let path = tmp.path("openssl");
-    fs::write(&path, sequence(&[ROOT, &signature, TRAILER])).unwrap();
+    fs::write(&path, sequence(&[ROOT, &signature_of("ml-dsa-65.cms"), TRAILER])).unwrap();
     let run = Run::of(&["check", "--verify", &key("ml-dsa-65.crt"), &path]);
     if before_openssl_3_5(&run) {
         eprintln!("skipping what openssl cms signed: {}", run.stderr);

@@ -51,6 +51,13 @@ or later, and the signature ml-dsa-65.cms:
         openssl cms -sign -binary -md sha512 -signer ml-dsa-65.crt \
         -inkey ml-dsa-65.key -outform PEM -out ml-dsa-65.cms
 
+It made the signature ed25519.cms too, which OpenSSL 3.5 or later
+verifies:
+
+    printf '\036{"mediaType":"application/vnd.uapi.16.manifest"}\n' |
+        openssl cms -sign -binary -md sha512 -signer ed25519.crt \
+        -inkey ed25519.key -outform PEM -out ed25519.cms
+
 unknown-key.crt is ml-dsa-65.crt with the OID of its key, the second of
 the three id-ml-dsa-65 in its DER, made 2.16.840.1.101.3.4.3.127, which
 no libcrypto knows. That breaks the signature of the certificate, which
@@ -67,6 +74,6 @@ ec-encrypted.crt is ec.crt, encrypted with the passphrase fsmanifest the
 way OpenSSL encrypts a key in PEM, which no certificate needs.
 slh-dsa-shake-128s.key is an SLH-DSA key of SHAKE, which pkcs7 doesn't
 sign with either.
-ml-dsa-65.cms is a pkcs7 signature that openssl cms made with the
-attributes it adds of its own, over the signed part of a manifest of
-nothing but its root.
+ml-dsa-65.cms and ed25519.cms are pkcs7 signatures that openssl cms made
+with the attributes it adds of its own, over the signed part of a
+manifest of nothing but its root.

@@ -188,7 +188,7 @@ manifest can't be read.
         }
         if verify {
             let verifiers = reader.tee_mut();
-            let verdict = tally.verdict(verifiers.wanted(), &verifiers.against());
+            let verdict = tally.verdict(verifiers.wanted(), &verifiers.against(), verifiers.why_unverified());
             verdict.map_err(Problem::Unverified)?;
         }
         // A reader returns the root file object first, and ends without an

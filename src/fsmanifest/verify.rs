@@ -101,8 +101,8 @@ impl Tally {
 
     /// Fails unless a signature verified, and says why: the manifest has
     /// none, or none of the mechanisms `wanted`, or none of them verifies
-    /// against the keys `against`.
-    pub(crate) fn verdict(&self, wanted: &str, against: &str) -> Result<(), String> {
+    /// against the keys `against`, with the reason `why` where there is one.
+    pub(crate) fn verdict(&self, wanted: &str, against: &str, why: Option<&str>) -> Result<(), String> {
         if self.verified {
             Ok(())
         } else if self.signatures == 0 {
@@ -111,9 +111,10 @@ impl Tally {
             let other = self.other.as_deref().unwrap_or("signatures of other mechanisms");
             Err(format!("no {} signature, only {}", wanted, other))
         } else {
+            let why = why.map_or_else(String::new, |why| format!(" ({})", why));
             Err(format!(
-                "no {} signature verifies against the keys of {}",
-                wanted, against
+                "no {} signature verifies against the keys of {}{}",
+                wanted, against, why
             ))
         }
     }
@@ -179,6 +180,12 @@ impl Verifiers {
     pub(crate) fn against(&self) -> String {
         let files: Vec<String> = self.files.iter().map(|path| path.display().to_string()).collect();
         files.join(", ")
+    }
+
+    /// Why the signatures they tried may not have verified even where they
+    /// are good, as a message says it, if there is such a reason.
+    pub(crate) fn why_unverified(&self) -> Option<&'static str> {
+        self.pkcs7.as_ref().and_then(Pkcs7Verifier::why_unverified)
     }
 
     /// What failed when something was written to them, if anything did.
@@ -289,7 +296,7 @@ mod tests {
 
     #[test]
     fn verdicts() {
-        let verdict = |tally: Tally| tally.verdict("pkcs7", "a.pem");
+        let verdict = |tally: Tally| tally.verdict("pkcs7", "a.pem", None);
         assert_eq!(verdict(tally(&mut pkcs7(), &[])), Err("not signed".to_string()));
         let good = signature("pkcs7", None, b"good");
         let bad = signature("pkcs7", None, b"bad");
@@ -299,6 +306,14 @@ mod tests {
             verdict(tally(&mut pkcs7(), std::slice::from_ref(&bad))),
             Err("no pkcs7 signature verifies against the keys of a.pem".to_string())
         );
+        // A reason why none verified, which only that message has.
+        let why = |tally: Tally| tally.verdict("pkcs7", "a.pem", Some("a reason"));
+        assert_eq!(
+            why(tally(&mut pkcs7(), std::slice::from_ref(&bad))),
+            Err("no pkcs7 signature verifies against the keys of a.pem (a reason)".to_string())
+        );
+        assert_eq!(why(tally(&mut pkcs7(), &[])), Err("not signed".to_string()));
+        assert_eq!(why(tally(&mut pkcs7(), &[bad.clone(), good.clone()])), Ok(()));
         // Mechanisms without keys.
         let openpgp = signature("openpgp", None, b"good");
         assert_eq!(
