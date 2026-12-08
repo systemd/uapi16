@@ -1593,6 +1593,11 @@ typedef struct uapi16_reader uapi16_reader;
  * Computes the SHA-256 hash of data that comes in pieces, such as the data
  * of a file while it is copied into an image. Made by
  * uapi16_sha256_context_new(), and freed by uapi16_sha256_context_free().
+ *
+ * It is for the hashes a manifest records, of the data of files, and for
+ * what a caller checks against them. It is no digest to sign or to verify
+ * a signature with: a signer signs the signed part itself, see
+ * uapi16_reader_open().
  */
 typedef struct uapi16_sha256_context uapi16_sha256_context;
 
@@ -2247,8 +2252,8 @@ int uapi16_manifest_writer_add_tree(uapi16_manifest_writer *writer,
  * Unless `fn` is NULL, the writer hands the signed part to `fn` with
  * `userdata` as it writes it: in order, each byte once, in pieces that are
  * never empty and never larger than UAPI16_RECORD_SIZE_MAX. A signer takes
- * the digest of the signed part in `fn`, makes its signatures over it, and
- * adds their signature objects with uapi16_manifest_writer_add_signature().
+ * the signed part in `fn`, makes its signatures over it, and adds their
+ * signature objects with uapi16_manifest_writer_add_signature().
  * uapi16_manifest_writer_finish() writes them and the trailer. `fn` runs
  * inside this call only, and returns and fails as uapi16_reader_open()
  * says: a negative errno fails this call with UAPI16_ERROR_CALLBACK. It
@@ -2424,10 +2429,14 @@ uapi16_manifest_report *uapi16_manifest_report_free(uapi16_manifest_report *repo
  * the record separator of the trailer. Those are the bytes as they are,
  * from the first one on: the record separators, empty records and
  * whitespace, and the objects of other media types that the reader passes
- * over. A caller verifies a signature with a hash of what `fn` gets. A
- * tool that derives the UUID or the volume serial number of a file system
- * from the manifest, as mkfs.erofs does, takes the SHA-256 hash of the same
- * bytes, so that the identifier stays when the manifest is signed.
+ * over. A caller verifies a signature over what `fn` gets, with a
+ * verifier of its own: the library verifies nothing, and which keys to
+ * trust is up to the caller. A real signature is over the signed part
+ * itself, as the signature of CMS that fsmanifest makes, see SIGNING in
+ * fsmanifest(1). A tool that derives the UUID or the volume serial number
+ * of a file system from the manifest, as mkfs.erofs does, takes the
+ * SHA-256 hash of the same bytes, so that the identifier stays when the
+ * manifest is signed.
  *
  * `fn` gets them in order, each byte once, in pieces that are never empty
  * and never larger than UAPI16_RECORD_SIZE_MAX, so that an int holds the
@@ -2646,8 +2655,8 @@ uapi16_reader *uapi16_reader_free(uapi16_reader *reader);
  * writes. `fn` gets each record once it went out, whole, and no signature
  * object and no trailer, which are no part of the signed part. So `fn` has
  * all of the signed part before the first uapi16_writer_write_signature(): a
- * signer finishes its digest then, and passes the signature it made to that
- * call. `fn` returns and has `userdata` live as uapi16_reader_open()
+ * signer makes its signature over it then, and passes the signature object
+ * to that call. `fn` returns and has `userdata` live as uapi16_reader_open()
  * says, here until the writer is freed or ended. It may use the library
  * on other objects, but not on the writer, its free function included,
  * and it does not change the root or the file object of the call that

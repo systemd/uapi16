@@ -329,10 +329,14 @@ impl From<uapi16_error> for Unread {
 /// the record separator of the trailer. Those are the bytes as they are,
 /// from the first one on: the record separators, empty records and
 /// whitespace, and the objects of other media types that the reader passes
-/// over. A caller verifies a signature with a hash of what `fn` gets. A
-/// tool that derives the UUID or the volume serial number of a file system
-/// from the manifest, as mkfs.erofs does, takes the SHA-256 hash of the same
-/// bytes, so that the identifier stays when the manifest is signed.
+/// over. A caller verifies a signature over what `fn` gets, with a
+/// verifier of its own: the library verifies nothing, and which keys to
+/// trust is up to the caller. A real signature is over the signed part
+/// itself, as the signature of CMS that fsmanifest makes, see SIGNING in
+/// fsmanifest(1). A tool that derives the UUID or the volume serial number
+/// of a file system from the manifest, as mkfs.erofs does, takes the
+/// SHA-256 hash of the same bytes, so that the identifier stays when the
+/// manifest is signed.
 ///
 /// `fn` gets them in order, each byte once, in pieces that are never empty
 /// and never larger than UAPI16_RECORD_SIZE_MAX, so that an int holds the

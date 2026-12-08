@@ -329,11 +329,12 @@ check_sorted() {
 	lists "$work/sorted.manifest" a a/x a-b empty hole one sub sub/deeper sub/two
 }
 
-# signed writes a manifest with a signature object, and reads it back with
-# what the signature signs.
+# signed writes a manifest with a signature object of its stand-in, and
+# reads it back with what the signature signs. It says what it makes of
+# the signature first, and the names of the file objects after that.
 check_signed() {
 	"$@" "$work/signed" "$work/signed.manifest" > "$work/signed.out" || fail "signed exited with $?"
-	has_lines "$work/signed.out" hello.txt "a signature by openpgp: good"
+	has_lines "$work/signed.out" "a signature by x-example: good" hello.txt
 }
 
 # epoll reads the manifest of signed in an event loop, from a pipe that a

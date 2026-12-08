@@ -729,10 +729,15 @@ impl<W: Write> ManifestWriter<W> {
     /// that [`ManifestReport::entries_omitted`] says a graceful walk left
     /// something out of.
     ///
-    /// A signer takes the digest of the signed part in `tee`, makes its
-    /// signatures over it, and adds their signature objects with
+    /// A signer takes the signed part in `tee`, makes its signatures over
+    /// it, and adds their signature objects with
     /// [`SignedManifestWriter::add_signature`].
-    /// [`SignedManifestWriter::finish`] writes them and the trailer.
+    /// [`SignedManifestWriter::finish`] writes them and the trailer. A real
+    /// signer signs the signed part itself, as fsmanifest does with CMS, see
+    /// SIGNING in fsmanifest(1). In the example the tee keeps the signed
+    /// part, and a stand-in under the mechanism `x-example` puts its length
+    /// where a signature would be, which vouches for nothing. Verifying a
+    /// signature, and which keys to trust, is up to the caller.
     ///
     /// What fails here is what [`ManifestWriter::finish`] fails with but for
     /// the name of a new file, and a tee that fails, with an error of the
@@ -751,17 +756,15 @@ impl<W: Write> ManifestWriter<W> {
     /// now as well, and stays there whatever comes after.
     ///
     /// ```
-    /// use uapi16::{FileObject, ManifestOptions, NameBuf, Sha256Context, SignatureObject};
+    /// use uapi16::{FileObject, ManifestOptions, NameBuf, SignatureObject};
     ///
     /// let mut writer = ManifestOptions::new().open(Vec::new())?;
     /// writer.add_object(&FileObject::new(NameBuf::new("a")?))?;
-    /// let mut digest = Sha256Context::new();
-    /// let (mut writer, report) = writer.finish_signed_part(&mut digest)?;
+    /// let mut signed = Vec::new();
+    /// let (mut writer, report) = writer.finish_signed_part(&mut signed)?;
     /// assert_eq!(report.files(), 1);
-    /// let digest = digest.finish();
-    /// let mut signature = SignatureObject::new("pkcs7");
-    /// // A signer makes the data of the signature from the digest.
-    /// signature.set_data(Some(digest.as_bytes().to_vec()));
+    /// let mut signature = SignatureObject::new("x-example");
+    /// signature.set_data(Some(format!("{} bytes", signed.len()).into_bytes()));
     /// writer.add_signature(&signature)?;
     /// let (manifest, _) = writer.finish()?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())

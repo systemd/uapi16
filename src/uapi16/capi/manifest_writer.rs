@@ -566,8 +566,8 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_add_tree(
 /// Unless `fn` is NULL, the writer hands the signed part to `fn` with
 /// `userdata` as it writes it: in order, each byte once, in pieces that are
 /// never empty and never larger than UAPI16_RECORD_SIZE_MAX. A signer takes
-/// the digest of the signed part in `fn`, makes its signatures over it, and
-/// adds their signature objects with uapi16_manifest_writer_add_signature().
+/// the signed part in `fn`, makes its signatures over it, and adds their
+/// signature objects with uapi16_manifest_writer_add_signature().
 /// uapi16_manifest_writer_finish() writes them and the trailer. `fn` runs
 /// inside this call only, and returns and fails as uapi16_reader_open()
 /// says: a negative errno fails this call with UAPI16_ERROR_CALLBACK. It

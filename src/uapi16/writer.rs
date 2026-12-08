@@ -220,8 +220,9 @@ impl<W: Write> Writer<W> {
     /// for signature in &signatures {
     ///     writer.write_signature(signature)?;
     /// }
-    /// // A signer makes its signature over the copy up to here.
-    /// writer.write_signature(&SignatureObject::new("openpgp"))?;
+    /// // A signer makes its signature over the copy up to here. This one
+    /// // is a stand-in, which signs nothing.
+    /// writer.write_signature(&SignatureObject::new("x-example"))?;
     /// let manifest = writer.finish()?;
     /// assert_eq!(Reader::open(&manifest[..]).filter(|o| matches!(o, Ok(Object::Signature(_)))).count(), 2);
     /// # Ok::<(), uapi16::Error>(())
@@ -239,8 +240,8 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// to `tee`: the record of the root here, and that of each file object
     /// as [`Writer::write_file`] writes it. The tee gets each record once it
     /// went out, whole, so it has all of the signed part before the first call
-    /// of [`Writer::write_signature`]: a signer finishes its digest then, and
-    /// makes the signature that it passes to that call. A record of a
+    /// of [`Writer::write_signature`]: a signer makes its signature over it
+    /// then, and passes the signature object to that call. A record of a
     /// signature object or of the trailer is no part of the signed part, and
     /// the tee gets none of them.
     ///
@@ -251,22 +252,25 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// [`ErrorKind::Ended`] that says so. A tee that fails here fails this
     /// call: the root went out, and there is no writer.
     ///
-    /// A digest that the tee computes is finished through
-    /// [`Writer::tee_mut`] before the call of [`Writer::write_signature`]. One
-    /// that has to be taken to be finished is taken out with
-    /// [`std::mem::take`] where its type has a [`Default`]:
+    /// A signer that is the tee is finished through [`Writer::tee_mut`]
+    /// before the call of [`Writer::write_signature`]. One that has to be
+    /// taken to be finished is taken out with [`std::mem::take`] where its
+    /// type has a [`Default`]. A real signer signs the signed part itself,
+    /// as fsmanifest does with CMS, see SIGNING in fsmanifest(1). Here the
+    /// tee keeps the signed part, and a stand-in under the mechanism
+    /// `x-example` puts its length where a signature would be, which vouches
+    /// for nothing. Verifying a signature, and which keys to trust, is up to
+    /// the caller:
     ///
     /// ```
-    /// use uapi16::{FileObject, NameBuf, RootObject, Sha256, Sha256Context, SignatureObject, Writer};
+    /// use uapi16::{FileObject, NameBuf, RootObject, SignatureObject, Writer};
     ///
-    /// let mut writer = Writer::begin_with_tee(Vec::new(), &RootObject::default(), Sha256Context::new())?;
+    /// let mut writer = Writer::begin_with_tee(Vec::new(), &RootObject::default(), Vec::new())?;
     /// writer.write_file(&FileObject::new(NameBuf::new("a")?))?;
-    /// let signed = writer.get_ref().clone();
-    /// let digest = std::mem::take(writer.tee_mut()).finish();
-    /// assert_eq!(digest, Sha256::digest(&signed));
-    /// let mut signature = SignatureObject::new("pkcs7");
-    /// // A signer makes the data of the signature from the digest.
-    /// signature.set_data(Some(digest.as_bytes().to_vec()));
+    /// let signed = std::mem::take(writer.tee_mut());
+    /// assert_eq!(&signed, writer.get_ref());
+    /// let mut signature = SignatureObject::new("x-example");
+    /// signature.set_data(Some(format!("{} bytes", signed.len()).into_bytes()));
     /// writer.write_signature(&signature)?;
     /// writer.finish()?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -317,7 +321,7 @@ impl<W: Write, T: Write> Writer<W, T> {
     }
 
     /// The tee of the writer, see [`Writer::begin_with_tee`], such as to
-    /// finish a digest of the signed part before the first signature
+    /// finish a signer of the signed part before the first signature
     /// object.
     pub fn tee_mut(&mut self) -> &mut T {
         &mut self.tee

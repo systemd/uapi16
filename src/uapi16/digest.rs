@@ -100,6 +100,11 @@ impl FromStr for Sha256 {
 /// [`io::copy`] hands it data as well, such as a run of zero bytes for a
 /// hole of a sparse file that was not read.
 ///
+/// It is for the hashes a manifest records, of the data of files, and for
+/// what a caller checks against them. It is no digest to sign or to verify
+/// a signature with: a signer signs the signed part itself, see
+/// [`Reader::open_with_tee`](crate::Reader::open_with_tee).
+///
 /// ```
 /// use std::io::{self, Read, Write};
 /// use uapi16::{Sha256, Sha256Context};

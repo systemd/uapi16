@@ -312,12 +312,20 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// records, from the reader's own buffer, and never more than the
     /// signed part. Once [`Reader::next`] returned the first signature
     /// object, or None in a manifest without one, the tee has had all of
-    /// it. So a caller that verifies a signature hashes what its tee gets,
-    /// and checks the signature objects against that hash. What the objects
-    /// say counts only once the signature checked out and the reader
-    /// returned None: the reader can still refuse the manifest after the
-    /// first signature object, such as for a trailer that is none. A
-    /// manifest that ends without a signature object is not signed.
+    /// it. So a caller that verifies a signature has its verifier take what
+    /// its tee gets, and checks the signature objects with it. What the
+    /// objects say counts only once a signature checked out and the reader
+    /// returned None after the trailer, see [`Reader::is_complete`]: the
+    /// reader can still refuse the manifest after the first signature
+    /// object, such as for a trailer that is none. A manifest that ends
+    /// without a signature object is not signed.
+    ///
+    /// The crate verifies no signature: that, and which keys to trust, is
+    /// up to the caller. A real signature is over the signed part itself,
+    /// as the signature of CMS that fsmanifest makes, see SIGNING in
+    /// fsmanifest(1). In the example the tee keeps the signed part, and the
+    /// signature is a stand-in under the mechanism `x-example`, its length,
+    /// which vouches for nothing.
     ///
     /// A tee that fails fails the call of [`Reader::next`] that handed it
     /// the piece, with an error of the kind [`ErrorKind::Callback`], and
@@ -326,30 +334,33 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// the kind Other then, which has the error of the tee as its source.
     ///
     /// ```
-    /// use uapi16::{Object, Reader, Sha256, Sha256Context};
+    /// use uapi16::{Object, Reader};
     ///
     /// let signed = concat!(
     ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
     ///     "\x1e{\"name\":\"a\",\"size\":3}\n",
     /// );
+    /// // The data is "73 bytes" in Base64.
     /// let manifest = format!(
     ///     "{}{}{}",
     ///     signed,
-    ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.signature\",\"mechanism\":\"pkcs7\",\"data\":\"AAAA\"}\n",
+    ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.signature\",\"mechanism\":\"x-example\",\"data\":\"NzMgYnl0ZXM=\"}\n",
     ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n",
     /// );
-    /// let mut reader = Reader::open_with_tee(manifest.as_bytes(), Sha256Context::new());
+    /// let mut reader = Reader::open_with_tee(manifest.as_bytes(), Vec::new());
     /// let mut signatures = Vec::new();
     /// for object in &mut reader {
     ///     if let Object::Signature(signature) = object? {
     ///         signatures.push(signature);
     ///     }
     /// }
-    /// // The reader returned None: the manifest is complete, and the tee
-    /// // had all that the signatures sign.
-    /// let (_, hash) = reader.into_parts();
-    /// assert_eq!(hash.finish(), Sha256::digest(signed.as_bytes()));
-    /// assert_eq!(signatures.len(), 1);
+    /// // The reader returned None after the trailer: the manifest is
+    /// // complete, and the tee had all that the signatures sign.
+    /// assert!(reader.is_complete());
+    /// let (_, teed) = reader.into_parts();
+    /// assert_eq!(teed, signed.as_bytes());
+    /// let stand_in = format!("{} bytes", teed.len());
+    /// assert_eq!(signatures[0].data(), Some(stand_in.as_bytes()));
     /// # Ok::<(), uapi16::Error>(())
     /// ```
     ///
@@ -408,8 +419,8 @@ impl<R: Read, T: Write> Reader<R, T> {
     }
 
     /// The tee of the reader, see [`Reader::open_with_tee`], such as to
-    /// finish a hash of the signed part once the reader returned the first
-    /// signature object.
+    /// finish a verifier of the signed part once the reader returned the
+    /// first signature object.
     pub fn tee_mut(&mut self) -> &mut T {
         &mut self.tee
     }
