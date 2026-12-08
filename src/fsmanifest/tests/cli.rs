@@ -665,6 +665,53 @@ fn says_when_standard_output_cannot_be_written() {
 }
 
 #[test]
+fn stops_quietly_where_no_one_reads_the_help() {
+    // Standard output a pipe whose reader went away. fsmanifest ignores
+    // SIGPIPE, as Rust programs do, so its writes fail with EPIPE.
+    let closed = || {
+        let (reader, writer) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
+        drop(reader);
+        Stdio::from(writer)
+    };
+    // The reader of a help text read as much of it as it wanted.
+    for args in [
+        &["--help"][..],
+        &["-h"],
+        &["--version"],
+        &["generate", "--help"],
+        &["check", "--help"],
+        &["sign", "--help"],
+        &["generate", "--features=help"],
+    ] {
+        let mut tool = Run::tool(args);
+        tool.stdin(Stdio::null()).stdout(closed());
+        let run = Run::ended(&mut tool);
+        assert_eq!((run.status, run.stderr.as_str()), (SUCCESS, ""), "{:?}", args);
+    }
+    // A manifest that is cut short is a failure, signed or not.
+    let tmp = TempDir::new("closed");
+    let tree = tmp.tree();
+    let unsigned = tmp.path("unsigned");
+    Run::of(&["generate", &tree, &unsigned]).silent();
+    let broken = "standard output: Broken pipe (os error 32)";
+    let mut tool = Run::tool(&["generate", &tree]);
+    tool.stdin(Stdio::null()).stdout(closed());
+    assert_eq!(Run::ended(&mut tool).failure(), broken);
+    if !has_libcrypto("stops_quietly_where_no_one_reads_the_help") {
+        return;
+    }
+    let (ec_key, ec_crt) = (key("ec.key"), key("ec.crt"));
+    for args in [
+        &["generate", "--private-key", &ec_key, "--certificate", &ec_crt, &tree][..],
+        &["sign", "--private-key", &ec_key, "--certificate", &ec_crt, &unsigned],
+    ] {
+        let mut tool = Run::tool(args);
+        tool.stdin(Stdio::null()).stdout(closed());
+        assert_eq!(Run::ended(&mut tool).failure(), broken, "{:?}", args);
+    }
+}
+
+#[test]
 fn takes_arguments_that_are_not_utf8() {
     let tmp = TempDir::new("bytes");
     tmp.tree();
