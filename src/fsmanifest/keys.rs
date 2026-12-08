@@ -62,8 +62,8 @@ pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
         .custom_flags(libc::O_NONBLOCK)
         .open("/dev/tty")
         .map_err(failed)?;
+    let mut shown = termios::tcgetattr(&tty).map_err(|error| failed(error.into()))?;
     loop {
-        let shown = termios::tcgetattr(&tty).map_err(|error| failed(error.into()))?;
         let mut hidden = shown.clone();
         hidden.local_modes.remove(LocalModes::ECHO);
         // Each byte as it comes where ICANON is off. With ICANON, VMIN and
@@ -76,6 +76,7 @@ pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
         // the background, the tcsetattr() below fails with EINTR then, and
         // the SIGTTOU stops fsmanifest in catch.end().
         let catch = Catch::start().map_err(failed)?;
+        let mut restored = Ok(());
         let asked = termios::tcsetattr(&tty, OptionalActions::Now, &hidden)
             .map_err(io::Error::from)
             .and_then(|()| {
@@ -83,12 +84,10 @@ pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
                     .map_err(io::Error::from)
                     .and_then(|()| write!(tty, "Passphrase of {}: ", path.display()))
                     .and_then(|()| read_line(&input, &catch));
-                let restored = restore(&tty, &shown);
+                restored = restore(&tty, &shown);
                 // The newline that ended the passphrase wasn't shown either.
                 let _ = writeln!(tty);
-                let passphrase = asked?;
-                restored?;
-                Ok(passphrase)
+                asked
             });
         // A signal that came while the line was read takes effect below,
         // without the line.
@@ -97,11 +96,17 @@ pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
             false => Ok(line),
         });
         // Stopped, and on again: the terminal may have changed meanwhile,
-        // so ask again from the start.
+        // so ask again from the start, and give back the modes it has now.
+        // Unless it didn't get them back, and still has those of the prompt.
         if catch.end() {
+            if restored.is_ok() {
+                shown = termios::tcgetattr(&tty).map_err(|error| failed(error.into()))?;
+            }
             continue;
         }
-        return asked.map_err(failed);
+        return asked
+            .and_then(|passphrase| restored.map(|()| passphrase))
+            .map_err(failed);
     }
 }
 
