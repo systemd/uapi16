@@ -64,14 +64,7 @@ pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
         .map_err(failed)?;
     let mut shown = termios::tcgetattr(&tty).map_err(|error| failed(error.into()))?;
     loop {
-        let mut hidden = shown.clone();
-        hidden.local_modes.remove(LocalModes::ECHO);
-        // Each byte as it comes where ICANON is off. With ICANON, VMIN and
-        // VTIME are VEOF and VEOL on SPARC.
-        if !hidden.local_modes.contains(LocalModes::ICANON) {
-            hidden.special_codes[SpecialCodeIndex::VMIN] = 1;
-            hidden.special_codes[SpecialCodeIndex::VTIME] = 0;
-        }
+        let hidden = hidden(&shown);
         // Before the echo goes off, so that no signal comes in between. In
         // the background, the tcsetattr() below fails with EINTR then, and
         // the SIGTTOU stops fsmanifest in catch.end().
@@ -108,6 +101,22 @@ pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
             .and_then(|passphrase| restored.map(|()| passphrase))
             .map_err(failed);
     }
+}
+
+/// The modes of the terminal while the passphrase is typed, made of those
+/// of the user, `shown`.
+fn hidden(shown: &Termios) -> Termios {
+    let mut hidden = shown.clone();
+    // Nothing that is typed shows, not even the newline, which ECHONL shows
+    // without ECHO. ask_passphrase() writes one of its own in its place.
+    hidden.local_modes.remove(LocalModes::ECHO | LocalModes::ECHONL);
+    // Each byte as it comes where ICANON is off. With ICANON, VMIN and
+    // VTIME are VEOF and VEOL on SPARC.
+    if !hidden.local_modes.contains(LocalModes::ICANON) {
+        hidden.special_codes[SpecialCodeIndex::VMIN] = 1;
+        hidden.special_codes[SpecialCodeIndex::VTIME] = 0;
+    }
+    hidden
 }
 
 /// The line that is typed on the terminal `tty`, which doesn't block,
@@ -149,4 +158,47 @@ fn write_once(mut tty: &File, mut bytes: &[u8]) -> io::Result<()> {
 fn restore(tty: &File, shown: &Termios) -> io::Result<()> {
     termios::tcflush(tty, QueueSelector::IFlush)?;
     Ok(termios::tcsetattr(tty, OptionalActions::Now, shown)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use rustix::termios::InputModes;
+
+    use super::*;
+
+    #[test]
+    fn what_the_prompt_hides() {
+        // rustix makes no Termios of its own, so this starts from the modes
+        // of a pty, and sets those that hidden() changes.
+        let ptmx = match OpenOptions::new().read(true).write(true).open("/dev/ptmx") {
+            Ok(ptmx) => ptmx,
+            Err(error) => {
+                eprintln!("skipping what_the_prompt_hides: /dev/ptmx: {}", error);
+                return;
+            }
+        };
+        let mut shown = termios::tcgetattr(&ptmx).unwrap();
+        shown.local_modes.insert(LocalModes::ECHO | LocalModes::ECHONL);
+        shown.input_modes.insert(InputModes::IGNCR | InputModes::INLCR);
+        shown.input_modes.remove(InputModes::ICRNL);
+        shown.special_codes[SpecialCodeIndex::VMIN] = 0;
+        shown.special_codes[SpecialCodeIndex::VTIME] = 5;
+        for canonical in [true, false] {
+            shown.local_modes.set(LocalModes::ICANON, canonical);
+            let mut expected = shown.clone();
+            expected.local_modes.remove(LocalModes::ECHO | LocalModes::ECHONL);
+            if !canonical {
+                expected.special_codes[SpecialCodeIndex::VMIN] = 1;
+                expected.special_codes[SpecialCodeIndex::VTIME] = 0;
+            }
+            // A Termios can't be compared, but what it prints has every
+            // mode, every control character and the speeds.
+            assert_eq!(
+                format!("{:?}", hidden(&shown)),
+                format!("{:?}", expected),
+                "ICANON {}",
+                canonical
+            );
+        }
+    }
 }
