@@ -407,7 +407,7 @@ impl Block {
 mod tests {
     use super::*;
     use crate::sys::faults::{inode_of, Call, Faults};
-    use crate::testing::{OpenFile, TempDir};
+    use crate::testing::{mix, OpenFile, Random, TempDir};
     use rustix::io::Errno;
     use std::collections::HashMap;
     use std::ffi::OsStr;
@@ -874,25 +874,6 @@ mod tests {
         assert!(scratch.given_back_blocks().is_empty());
     }
 
-    /// A number that is as good as random, from the number `seed`.
-    fn mix(seed: u64) -> u64 {
-        let mut x = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        x ^ (x >> 31)
-    }
-
-    /// Numbers that are as good as random, from the seed it is made with.
-    struct Random(u64);
-
-    impl Random {
-        /// The next number, below `bound`, which is not 0.
-        fn below(&mut self, bound: u64) -> u64 {
-            self.0 = mix(self.0);
-            self.0 % bound
-        }
-    }
-
     /// The sizes of the blocks the tests hand out: one smaller than most
     /// writes of the sort, one that is no power of two, a block of most
     /// file systems, and the one of the builder.
@@ -1059,7 +1040,7 @@ mod tests {
     /// punch that fails is the last one that is tried, and an emptying that
     /// fails leaves every block in the file, given back.
     fn random_blocks(scratch: &mut Scratch, seed: u64, users: usize, turns: usize, faults: Option<(&Faults, Call)>) {
-        let mut random = Random(seed);
+        let mut random = Random::new(seed);
         let mut run = BlockRun {
             scratch,
             faults,
@@ -1170,12 +1151,12 @@ mod tests {
         let tmp = TempDir::new("scratch-soak");
         let started = Instant::now();
         let first = mix(u64::from(started.elapsed().subsec_nanos()) ^ u64::from(std::process::id()));
-        let mut random = Random(first);
+        let mut random = Random::new(first);
         let (mut runs, mut failed) = (0u64, 0u64);
         while started.elapsed() < Duration::from_secs(seconds) {
             let seed = random.below(u64::MAX);
             let _seed = Seed(seed);
-            let mut picks = Random(seed);
+            let mut picks = Random::new(seed);
             let size = BLOCK_SIZES[picks.below(BLOCK_SIZES.len() as u64) as usize];
             let users = 1 + picks.below(4) as usize;
             let turns = 1 + picks.below(3000) as usize;

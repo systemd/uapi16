@@ -199,6 +199,10 @@ mod packed;
 mod reader;
 mod record_decoder;
 mod scratch;
+// The seeded cases of the gate, which the tests of the reader and of the C
+// API share.
+#[cfg(test)]
+mod seeded;
 mod sequence;
 mod sort;
 mod source;
@@ -670,6 +674,41 @@ pub(crate) mod testing {
         let mut writer = Writer::open(out);
         writer.begin_signatures().unwrap();
         writer
+    }
+
+    /// The number that splitmix64 adds to its state for each number.
+    const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
+
+    /// A number that is as good as random, from the number `seed`: the
+    /// first number of [`Random`] of that seed.
+    pub(crate) fn mix(seed: u64) -> u64 {
+        let mut x = seed.wrapping_add(GOLDEN);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ (x >> 31)
+    }
+
+    /// Numbers that are as good as random, the same ones for the same seed:
+    /// the splitmix64 sequence, which the tests that make up their input
+    /// take their numbers from.
+    #[derive(Debug)]
+    pub(crate) struct Random(u64);
+
+    impl Random {
+        pub(crate) fn new(seed: u64) -> Random {
+            Random(seed)
+        }
+
+        pub(crate) fn next(&mut self) -> u64 {
+            let next = mix(self.0);
+            self.0 = self.0.wrapping_add(GOLDEN);
+            next
+        }
+
+        /// The next number below `bound`, which is not 0.
+        pub(crate) fn below(&mut self, bound: u64) -> u64 {
+            self.next() % bound
+        }
     }
 
     /// A verifier of `mechanisms` that judges a signature object by its

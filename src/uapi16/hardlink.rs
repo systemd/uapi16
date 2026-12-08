@@ -1901,7 +1901,7 @@ mod tests {
     use super::*;
     use crate::sys::faults::{Call, Faults};
     use crate::sys::ScratchFile;
-    use crate::testing::{name, OpenFile, TempDir};
+    use crate::testing::{name, OpenFile, Random, TempDir};
     use crate::tree::InodeId;
     use crate::InodeType;
     use rustix::io::Errno;
@@ -1950,7 +1950,7 @@ mod tests {
             let hash = key.chunks(8).fold(self.seed, |hash, chunk| {
                 let mut word = [0; 8];
                 word[..chunk.len()].copy_from_slice(chunk);
-                Numbers(hash ^ u64::from_le_bytes(word)).next()
+                Random::new(hash ^ u64::from_le_bytes(word)).next()
             });
             // The high bits say whether the key is bent, the low ones are its
             // page.
@@ -2205,25 +2205,6 @@ mod tests {
         }
     }
 
-    /// Numbers that look random, the same ones for the same seed: the
-    /// splitmix64 sequence.
-    struct Numbers(u64);
-
-    impl Numbers {
-        fn next(&mut self) -> u64 {
-            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut mixed = self.0;
-            mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            mixed ^ (mixed >> 31)
-        }
-
-        /// A number below `bound`, which is not 0.
-        fn below(&mut self, bound: u64) -> u64 {
-            self.next() % bound
-        }
-    }
-
     /// What a table of hard links answers, kept in a map instead: the first
     /// name and the likeness of every group, and its token once it has one.
     #[derive(Default)]
@@ -2270,7 +2251,7 @@ mod tests {
     /// Names are up to 2000 bytes long, so that they fill their scratch file
     /// as well. Then every group is asked for its token, in an order of its
     /// own.
-    fn operations(numbers: &mut Numbers, count: u64, keys: u64) -> Vec<Operation> {
+    fn operations(numbers: &mut Random, count: u64, keys: u64) -> Vec<Operation> {
         let walked_files = [likeness(1, b"1"), likeness(1, b"2"), likeness(2, b"1")];
         let mut other = FileObject::new(name("a"));
         other.set_size(Some(5));
@@ -2357,7 +2338,7 @@ mod tests {
         const BENT: u64 = 24;
         let mut shapes = SplitShapes::default();
         for seed in 0..SEEDS {
-            let mut numbers = Numbers(seed);
+            let mut numbers = Random::new(seed);
             let block_size = [PAGE_SIZE as u64, 1 << 20, 100, 5000][(seed % 4) as usize];
             let (_tmp, mut scratch) = scratch_in_blocks("hardlink-model", block_size);
             let mut table = HardlinkTable::with_limits(TableLimits {
@@ -2658,7 +2639,7 @@ mod tests {
         const SAMPLES: u64 = 60;
         let mut failures = 0;
         for seed in 0..SEEDS {
-            let mut numbers = Numbers(seed);
+            let mut numbers = Random::new(seed);
             let bent = seed == SEEDS - 1;
             let limits = TableLimits {
                 memory: 1,
@@ -2792,7 +2773,7 @@ mod tests {
         };
         let (mut seed, mut failures, mut largest) = (first, 0, 0);
         loop {
-            let mut numbers = Numbers(seed);
+            let mut numbers = Random::new(seed);
             let limits = TableLimits {
                 memory: [usize::MAX, 8 * PAGE_SIZE, 1][numbers.below(3) as usize],
                 first_pages: [1, 2, 16][numbers.below(3) as usize],

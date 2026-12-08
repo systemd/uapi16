@@ -881,8 +881,9 @@ impl Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{name, unordered_root, Script, PIECES};
-    use crate::{FileObject, Object, Reader};
+    use crate::seeded::{Case, Input, Judging, Manifest};
+    use crate::testing::{name, unordered_root, Random, Script, PIECES};
+    use crate::{Fed, FileObject, Object, Reader};
     use std::io::{Read, Write};
 
     /// A manifest with a file object and the signature objects
@@ -1423,5 +1424,230 @@ mod tests {
         let mut reader = Reader::open_with_verifier(&refused[..], Script::of(pkcs7));
         reader.by_ref().for_each(drop);
         assert_eq!(reader.verified().unwrap_err().kind(), ErrorKind::Ended);
+    }
+
+    /// What a reader came to: the error that ended it, if one did, whether
+    /// it is complete, the kind of the error of [`Reader::verified`], where
+    /// that fails, how many errors of the kind WouldBlock it returned,
+    /// which end nothing.
+    #[derive(Debug)]
+    struct Seen {
+        error: Option<Error>,
+        complete: bool,
+        unverified: Option<ErrorKind>,
+        blocks: u64,
+    }
+
+    /// Hands out the bytes of a manifest as a reader asks for them, or in
+    /// pieces of up to `largest` bytes, and where `blocks` says so, has
+    /// nothing now and then, also at its end, as a pipe that doesn't block,
+    /// and counts how often.
+    struct Unsteady<'a> {
+        bytes: &'a [u8],
+        random: Random,
+        largest: Option<u64>,
+        blocks: bool,
+        blocked: u64,
+    }
+
+    impl Read for Unsteady<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.blocks && self.random.below(3) == 0 {
+                self.blocked += 1;
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let piece = match self.largest {
+                Some(largest) => 1 + self.random.below(largest) as usize,
+                None => buf.len(),
+            };
+            let piece = piece.min(buf.len()).min(self.bytes.len());
+            buf[..piece].copy_from_slice(&self.bytes[..piece]);
+            self.bytes = &self.bytes[piece..];
+            Ok(piece)
+        }
+    }
+
+    /// Reads with `reader`, of the seeded case `case`, to the end or to the
+    /// error that ends it, and calls `more` for each error of the kind
+    /// WouldBlock, to feed a reader that its caller feeds. Returns what it
+    /// came to, and the parts of the reader.
+    fn read_case<R: Read>(
+        case: &Case,
+        mut reader: Reader<R, Script>,
+        more: &mut dyn FnMut(&mut Reader<R, Script>),
+    ) -> (Seen, R, Script) {
+        reader.set_verify_flags(case.flags).unwrap();
+        if let Some(max) = case.max {
+            reader.set_max_signatures(max).unwrap();
+        }
+        let mut blocks = 0;
+        let error = loop {
+            match reader.next() {
+                Some(Err(e)) if e.io_error().map(io::Error::kind) == Some(io::ErrorKind::WouldBlock) => {
+                    blocks += 1;
+                    more(&mut reader);
+                }
+                Some(Err(e)) => break Some(e),
+                Some(Ok(_)) => {}
+                None => break None,
+            }
+        };
+        assert!(reader.next().is_none());
+        let seen = Seen {
+            error,
+            complete: reader.is_complete(),
+            unverified: reader.verified().err().map(|e| e.kind()),
+            blocks,
+        };
+        let (input, script) = reader.into_parts();
+        (seen, input, script)
+    }
+
+    /// Readers of manifests that seeds make up, see crate::seeded, with
+    /// configurations and inputs that the seeds make up as well, come to
+    /// what the model of the gate says from the script alone: the end only
+    /// where the cap was kept and the verdicts allow it, with the proof of
+    /// verification where the reader has a verifier, and else the error of
+    /// the model, which counts what came and the verdicts as the gate does.
+    /// None of those is one of the kind WouldBlock: the reader returns each
+    /// of those of its input, and makes none itself. The verifier judges
+    /// exactly the signature objects the model says. The tee takes the
+    /// signed part whole. A manifest cut in front of the brace that closes
+    /// its trailer never ends, also where its verdicts would allow it, and
+    /// is judged up to where it is cut at most. A few thousand cases run,
+    /// which come to every end the gate has, and UAPI16_FUZZ_ITERATIONS
+    /// makes them as many as it says.
+    #[test]
+    fn seeded_gates() {
+        let iterations = match std::env::var("UAPI16_FUZZ_ITERATIONS") {
+            Ok(iterations) => iterations.parse().expect("UAPI16_FUZZ_ITERATIONS is a number"),
+            Err(_) => 4000,
+        };
+        let mut seeds = Random::new(0x7561_7069_3136);
+        let mut ends = Vec::new();
+        for _ in 0..iterations {
+            let seed = seeds.next();
+            let mut random = Random::new(seed);
+            let case = Case::random(&mut random);
+            let Manifest {
+                bytes,
+                signed_part,
+                first_signature,
+                brace,
+            } = case.manifest(&mut random);
+            let model = case.model();
+            let cut = match random.below(4) {
+                0 => random.below(brace as u64 + 1) as usize,
+                _ => bytes.len(),
+            };
+            let input = &bytes[..cut];
+            let at = format!("seed {:#x}, cut to {} of {} bytes: {:?}", seed, cut, bytes.len(), case);
+            let (seen, script, blocked) = match case.input {
+                Input::Whole | Input::Pieces { .. } => {
+                    let (largest, blocks) = match case.input {
+                        Input::Pieces { largest, blocks } => (Some(largest), blocks),
+                        _ => (None, false),
+                    };
+                    let input = Unsteady {
+                        bytes: input,
+                        random: Random::new(random.next()),
+                        largest,
+                        blocks,
+                        blocked: 0,
+                    };
+                    let reader = match case.judging {
+                        Judging::Callback => Reader::open_with_verifier(input, Script::of(case.mechanisms)),
+                        Judging::Unjudged => Reader::open_with_tee(input, Script::of(&[])),
+                    };
+                    let none = &mut |_: &mut Reader<Unsteady, Script>| {};
+                    let (seen, input, script) = read_case(&case, reader, none);
+                    (seen, script, Some(input.blocked))
+                }
+                Input::Fed { largest } => {
+                    let reader = match case.judging {
+                        Judging::Callback => Reader::new_with_verifier(Script::of(case.mechanisms)),
+                        Judging::Unjudged => Reader::new_with_tee(Script::of(&[])),
+                    };
+                    let (mut rest, mut pieces, mut ended) = (input, Random::new(random.next()), false);
+                    let mut more = |reader: &mut Reader<Fed, Script>| {
+                        // Once the input ended, the reader has all it gets.
+                        assert!(!ended, "{}: fed all of it, the reader wants more", at);
+                        if rest.is_empty() {
+                            reader.feed_end();
+                            ended = true;
+                            return;
+                        }
+                        let piece = (1 + pieces.below(largest) as usize).min(rest.len());
+                        let taken = reader.feed(&rest[..piece]).unwrap();
+                        assert!(taken > 0, "{}: the reader took none of {} bytes", at, piece);
+                        rest = &rest[taken..];
+                    };
+                    let (seen, _, script) = read_case(&case, reader, &mut more);
+                    (seen, script, None)
+                }
+            };
+            let kind = seen.error.as_ref().map(Error::kind);
+            if let Some(blocked) = blocked {
+                assert_eq!(seen.blocks, blocked, "{}: {:?}", at, seen);
+            }
+            if cut < bytes.len() {
+                // An error ends it, and not the one of a trailer.
+                assert!(
+                    !seen.complete && seen.unverified == Some(ErrorKind::Ended),
+                    "{}: {:?}",
+                    at,
+                    seen
+                );
+                assert!(
+                    !matches!(kind, None | Some(ErrorKind::Unsigned | ErrorKind::NotVerified)),
+                    "{}: {:?}",
+                    at,
+                    seen
+                );
+                if matches!(kind, Some(ErrorKind::TooManySignatures | ErrorKind::Callback)) {
+                    assert_eq!(kind, model.kind, "{}: {:?}", at, seen);
+                }
+                assert!(model.judged.starts_with(&script.judged), "{}: {:?}", at, script.judged);
+                // The tee takes the bytes in their order, each once. Where
+                // the cut leaves whitespace behind a record separator, that
+                // is a record of whitespace, which the tee takes as well.
+                // Once the text of the first signature object is whole, it
+                // takes the signed part and no more.
+                assert!(input.starts_with(&script.signed), "{}", at);
+                if first_signature.is_some_and(|end| cut >= end) {
+                    assert_eq!(script.signed, &bytes[..signed_part], "{}", at);
+                }
+                continue;
+            }
+            assert_eq!(kind, model.kind, "{}: {:?}", at, seen);
+            if let Some(message) = &model.message {
+                let said = seen.error.as_ref().unwrap().to_string();
+                assert!(said.ends_with(message), "{}: {:?} is not {:?}", at, said, message);
+            }
+            assert_eq!(script.judged, model.judged, "{}", at);
+            assert_eq!(script.signed, &bytes[..signed_part], "{}", at);
+            assert_eq!(seen.complete, kind.is_none(), "{}: {:?}", at, seen);
+            let unverified = match (kind, case.judging) {
+                (Some(_), _) => Some(ErrorKind::Ended),
+                (None, Judging::Unjudged) => Some(ErrorKind::NotVerified),
+                (None, Judging::Callback) => None,
+            };
+            assert_eq!(seen.unverified, unverified, "{}: {:?}", at, seen);
+            if !ends.contains(&kind) {
+                ends.push(kind);
+            }
+        }
+        // The cases come to every end there is.
+        if iterations >= 4000 {
+            for kind in [
+                None,
+                Some(ErrorKind::Unsigned),
+                Some(ErrorKind::NotVerified),
+                Some(ErrorKind::TooManySignatures),
+                Some(ErrorKind::Callback),
+            ] {
+                assert!(ends.contains(&kind), "{:?}", kind);
+            }
+        }
     }
 }
