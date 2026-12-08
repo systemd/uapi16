@@ -50,6 +50,13 @@ impl Pkcs7Signer {
         if let Some(problem) = cert.problem() {
             return Err(Failure::key(certificate, format!("the certificate {}", problem)));
         }
+        // The key has the type of the certificate, so an Ed25519 key that
+        // libcrypto can't sign with is refused before it is read, which may
+        // ask for its passphrase.
+        if cert.has_ed25519_key() {
+            digest_and_attributes(KeyType::Ed25519, lib.version_number())
+                .map_err(|problem| Failure::key(certificate, format!("the certificate has {}", problem)))?;
+        }
         let sha256 = cert.sha256().map_err(|problem| Failure::key(certificate, problem))?;
         let pem = keys::read(private_key)?;
         let key = PrivateKey::read(lib, &pem, || keys::ask_passphrase(private_key))

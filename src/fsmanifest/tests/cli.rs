@@ -1057,7 +1057,11 @@ fn generate_signs_with_pkcs7() {
     ]);
     let before_3_5 = run.status == TROUBLE && run.stderr.contains("needs OpenSSL 3.5 or later");
     if before_3_5 {
-        eprintln!("skipping Ed25519: {}", run.stderr);
+        // Refused for the certificate, before the key is read.
+        let said = run.failure();
+        let refused = "the certificate has an Ed25519 key, which needs OpenSSL 3.5 or later";
+        assert_eq!(said, format!("{}: {}", ed_crt, refused));
+        eprintln!("skipping Ed25519: {}", said);
     } else {
         run.silent();
         Run::of(&["check", "--verify", &ed_crt, &ed]).silent();
@@ -1275,32 +1279,37 @@ fn generate_refuses_keys_it_cannot_sign_with() {
         said,
         format!("{}: the certificate has a key that libcrypto can't read", unknown)
     );
-    let (ec_key, ed_crt) = (key("ec.key"), key("ed25519.crt"));
+    // The key of another certificate, both of EC, which any OpenSSL 3 signs
+    // with.
+    let (tls_key, ec_crt) = (key("tls.key"), key("ec.crt"));
     let said = Run::of(&[
         "generate",
         "--private-key",
-        &ec_key,
+        &tls_key,
         "--certificate",
-        &ed_crt,
+        &ec_crt,
         &tree,
         &out,
     ])
     .failure();
-    let mismatch = format!("{} and {}: can't sign with the key and the certificate", ec_key, ed_crt);
+    let mismatch = format!(
+        "{} and {}: can't sign with the key and the certificate",
+        tls_key, ec_crt
+    );
     assert!(said.starts_with(&mismatch), "{}", said);
     // A key file without a key.
     let said = Run::of(&[
         "generate",
         "--private-key",
-        &ed_crt,
+        &ec_crt,
         "--certificate",
-        &ed_crt,
+        &ec_crt,
         &tree,
         &out,
     ])
     .failure();
     assert!(
-        said.starts_with(&format!("{}: no private key in PEM", ed_crt)),
+        said.starts_with(&format!("{}: no private key in PEM", ec_crt)),
         "{}",
         said
     );
