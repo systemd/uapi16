@@ -34,15 +34,9 @@ use rustix::io::Errno;
 use rustix::pipe::{self, PipeFlags};
 
 /// The signals that end or stop fsmanifest unless they are caught: those
-/// that the terminal sends, SIGTERM, those of timers and those of limits of
-/// resources. The ones that stop it come last, so that [`Catch::end`]
-/// raises one that ends it first.
-///
-/// The others are left alone: SIGKILL and SIGSTOP, which can't be caught,
-/// SIGPIPE, which Rust's runtime ignores, SIGUSR1 and SIGUSR2, which
-/// OpenSSL's prompt didn't catch either, the signals of faults, such as
-/// SIGSEGV, and SIGIO, SIGPWR, SIGSTKFLT and the real-time signals, which
-/// nothing sends to a prompt.
+/// that the terminal sends, SIGTERM, and those of timers and of limits.
+/// Those that stop it come last, so that [`Catch::end`] raises one that
+/// ends it first.
 const SIGNALS: [c_int; 12] = [
     libc::SIGHUP,
     libc::SIGINT,
@@ -167,9 +161,9 @@ impl Catch {
         }
     }
 
-    /// Whether `signal` came since the signals were caught.
-    pub(crate) fn came(&self, signal: c_int) -> bool {
-        CAME.load(Ordering::SeqCst) & bit(signal) != 0
+    /// Whether one of the signals came since they were caught.
+    pub(crate) fn came(&self) -> bool {
+        CAME.load(Ordering::SeqCst) != 0
     }
 
     /// Gives the signals their old actions back, and raises each one that
@@ -265,7 +259,8 @@ mod tests {
             // SAFETY: raise() takes any signal, and its handler, record(),
             // ran once it returns.
             unsafe { libc::raise(signal) };
-            assert!(catch.came(signal));
+            assert_ne!(CAME.load(Ordering::SeqCst) & bit(signal), 0);
+            assert!(catch.came());
             assert_eq!(catch.wait(&file).unwrap_err().kind(), io::ErrorKind::Interrupted);
             // And again, as the byte stays in the pipe.
             assert_eq!(catch.wait(&file).unwrap_err().kind(), io::ErrorKind::Interrupted);

@@ -4,10 +4,10 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use rustix::io::Errno;
-use rustix::termios::{self, LocalModes, OptionalActions, Termios};
+use rustix::termios::{self, LocalModes, OptionalActions, QueueSelector, SpecialCodeIndex, Termios};
 
 use crate::failure::Failure;
 use crate::libcrypto::WipedBytes;
@@ -44,7 +44,7 @@ pub(crate) fn read(path: &Path) -> Result<Vec<u8>, Failure> {
 /// takes effect once the terminal shows what is typed again, see the
 /// module signals for which ones. After a stop it asks again.
 pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
-    let mut tty = OpenOptions::new()
+    let tty = OpenOptions::new()
         .read(true)
         .write(true)
         .open("/dev/tty")
@@ -55,42 +55,68 @@ pub(crate) fn ask_passphrase(path: &Path) -> Result<WipedBytes, String> {
             )
         })?;
     let failed = |error: io::Error| format!("can't ask for the passphrase on the terminal: {}", error);
+    // What is typed is read without blocking, so that only Catch::wait()
+    // waits, and from an open of its own, so that writes still block.
+    let input = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open("/dev/tty")
+        .map_err(failed)?;
+    let mut shown = termios::tcgetattr(&tty).map_err(|error| failed(error.into()))?;
     loop {
-        let shown = termios::tcgetattr(&tty).map_err(|error| failed(error.into()))?;
         let mut hidden = shown.clone();
         hidden.local_modes.remove(LocalModes::ECHO);
+        // Each byte as it comes where ICANON is off. With ICANON, VMIN and
+        // VTIME are VEOF and VEOL on SPARC.
+        if !hidden.local_modes.contains(LocalModes::ICANON) {
+            hidden.special_codes[SpecialCodeIndex::VMIN] = 1;
+            hidden.special_codes[SpecialCodeIndex::VTIME] = 0;
+        }
         // Before the echo goes off, so that no signal comes in between. In
         // the background, the tcsetattr() below fails with EINTR then, and
         // the SIGTTOU stops fsmanifest in catch.end().
         let catch = Catch::start().map_err(failed)?;
-        let asked = termios::tcsetattr(&tty, OptionalActions::Flush, &hidden)
+        let mut restored = Ok(());
+        let asked = termios::tcsetattr(&tty, OptionalActions::Now, &hidden)
             .map_err(io::Error::from)
             .and_then(|()| {
-                let asked = write!(tty, "Passphrase of {}: ", path.display()).and_then(|()| read_line(&tty, &catch));
-                let restored = restore(&tty, &shown, &catch);
+                let asked = termios::tcflush(&tty, QueueSelector::IFlush)
+                    .map_err(io::Error::from)
+                    .and_then(|()| write_once(&tty, format!("Passphrase of {}: ", path.display()).as_bytes()))
+                    .and_then(|()| read_line(&input, &catch));
+                restored = restore(&tty, &shown);
                 // The newline that ended the passphrase wasn't shown either.
-                let _ = writeln!(tty);
-                let passphrase = asked?;
-                restored?;
-                Ok(passphrase)
+                let _ = (&tty).write(b"\n");
+                asked
             });
+        // A signal that came while the line was read takes effect below,
+        // without the line.
+        let asked = asked.and_then(|line| match catch.came() {
+            true => Err(io::Error::from(io::ErrorKind::Interrupted)),
+            false => Ok(line),
+        });
         // Stopped, and on again: the terminal may have changed meanwhile,
-        // so ask again from the start.
+        // so ask again from the start, and give back the modes it has now.
+        // Unless it didn't get them back, and still has those of the prompt.
         if catch.end() {
+            if restored.is_ok() {
+                shown = termios::tcgetattr(&tty).map_err(|error| failed(error.into()))?;
+            }
             continue;
         }
-        return asked.map_err(failed);
+        return asked
+            .and_then(|passphrase| restored.map(|()| passphrase))
+            .map_err(failed);
     }
 }
 
-/// The line that is typed on the terminal `tty`, without the newline at
-/// its end. Fails with EINTR once one of the signals that `catch` catches
-/// came.
+/// The line that is typed on the terminal `tty`, which doesn't block,
+/// without the newline at its end. Fails with EINTR where it would wait
+/// for what is typed, once one of the signals that `catch` catches came.
 fn read_line(mut tty: &File, catch: &Catch) -> io::Result<WipedBytes> {
     let mut line = WipedBytes::with_capacity(MAX_PASSPHRASE);
     let mut byte = [0];
     loop {
-        catch.wait(tty)?;
         match tty.read(&mut byte) {
             Ok(0) => return Ok(line),
             Ok(_) if byte[0] == b'\n' => return Ok(line),
@@ -98,27 +124,29 @@ fn read_line(mut tty: &File, catch: &Catch) -> io::Result<WipedBytes> {
                 return Err(io::Error::other(format!("longer than {} bytes", MAX_PASSPHRASE)));
             }
             Ok(_) => line.push(byte[0]),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {
+                catch.wait(tty)?;
+            }
             Err(error) => return Err(error),
         }
     }
 }
 
-/// Gives the terminal `tty` its modes `shown` back. What was typed and not
-/// read goes away first, as readpassphrase(3) has it: what was typed ahead,
-/// and the rest of a passphrase that is too long, which the shell would
-/// show and run otherwise.
-///
-/// That waits until what was written to the terminal is sent, and a signal
-/// that comes meanwhile makes it fail with EINTR. Then it tries again, as
-/// readpassphrase(3) does, but not once a SIGTTOU came: in the background
-/// each try fails with EINTR for the SIGTTOU that it sends, and
-/// `catch.end()` stops fsmanifest for that.
-fn restore(tty: &File, shown: &Termios, catch: &Catch) -> io::Result<()> {
-    loop {
-        match termios::tcsetattr(tty, OptionalActions::Flush, shown) {
-            Err(Errno::INTR) if !catch.came(libc::SIGTTOU) => {}
-            restored => return restored.map_err(io::Error::from),
+/// Writes `bytes` to the terminal `tty`, and fails with EINTR where a
+/// signal interrupts it, where write_all() would try again.
+fn write_once(mut tty: &File, mut bytes: &[u8]) -> io::Result<()> {
+    while !bytes.is_empty() {
+        match tty.write(bytes)? {
+            0 => return Err(io::ErrorKind::WriteZero.into()),
+            written => bytes = &bytes[written..],
         }
     }
+    Ok(())
+}
+
+/// Gives the terminal `tty` its modes `shown` back, and drops what was typed
+/// and not read, as readpassphrase(3) does.
+fn restore(tty: &File, shown: &Termios) -> io::Result<()> {
+    termios::tcflush(tty, QueueSelector::IFlush)?;
+    Ok(termios::tcsetattr(tty, OptionalActions::Now, shown)?)
 }

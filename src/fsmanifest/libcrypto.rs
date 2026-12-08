@@ -48,7 +48,8 @@ mod sys {
         EvpMd,
         EvpPkey,
         Stack,
-        X509
+        X509,
+        X509Algor
     );
 
     /// What OpenSSL calls for a passphrase, a pem_password_cb.
@@ -124,6 +125,7 @@ functions! {
     X509_get0_pubkey(*const sys::X509) -> *mut sys::EvpPkey;
     X509_digest(*const sys::X509, *const sys::EvpMd, *mut u8, *mut c_uint) -> c_int;
     X509_free(*mut sys::X509);
+    X509_ALGOR_get0(*mut *const sys::Asn1Object, *mut c_int, *mut *const c_void, *const sys::X509Algor);
     CMS_sign(*mut sys::X509, *mut sys::EvpPkey, *mut sys::Stack, *mut sys::Bio, c_uint) -> *mut sys::CmsContentInfo;
     CMS_add1_signer(*mut sys::CmsContentInfo, *mut sys::X509, *mut sys::EvpPkey, *const sys::EvpMd, c_uint) -> *mut sys::CmsSignerInfo;
     CMS_dataInit(*mut sys::CmsContentInfo, *mut sys::Bio) -> *mut sys::Bio;
@@ -137,6 +139,7 @@ functions! {
     CMS_get0_SignerInfos(*mut sys::CmsContentInfo) -> *mut sys::Stack;
     CMS_signed_get_attr_count(*const sys::CmsSignerInfo) -> c_int;
     CMS_signed_get0_data_by_OBJ(*const sys::CmsSignerInfo, *const sys::Asn1Object, c_int, c_int) -> *mut c_void;
+    CMS_SignerInfo_get0_algs(*mut sys::CmsSignerInfo, *mut *mut sys::EvpPkey, *mut *mut sys::X509, *mut *mut sys::X509Algor, *mut *mut sys::X509Algor);
     CMS_SignerInfo_set1_signer_cert(*mut sys::CmsSignerInfo, *mut sys::X509);
     CMS_SignerInfo_verify(*mut sys::CmsSignerInfo) -> c_int;
     CMS_SignerInfo_verify_content(*mut sys::CmsSignerInfo, *mut sys::Bio) -> c_int;
@@ -465,6 +468,16 @@ impl Certificate {
                 Some(_) => None,
             }
         }
+    }
+
+    /// Whether the key of the certificate is one of Ed25519.
+    pub(crate) fn has_ed25519_key(&self) -> bool {
+        // SAFETY: X509_get0_pubkey() returns the key of the certificate,
+        // which the certificate keeps, or NULL where libcrypto can't read
+        // it.
+        let key = unsafe { (self.lib.0.X509_get0_pubkey)(self.ptr.as_ptr()) };
+        // SAFETY: key is a key of libcrypto where it is not NULL.
+        !key.is_null() && unsafe { (self.lib.0.EVP_PKEY_get_base_id)(key) } == NID_ED25519
     }
 
     /// The SHA-256 of the certificate in DER, which the key field of its
@@ -857,6 +870,32 @@ impl SignerInfo<'_> {
         unsafe { self.lib.nid(value.cast()) == NID_PKCS7_DATA }
     }
 
+    /// Whether the algorithm of the signature is Ed25519.
+    pub(crate) fn signature_is_ed25519(&self) -> bool {
+        let mut algorithm = ptr::null_mut();
+        // SAFETY: CMS_SignerInfo_get0_algs() stores the algorithm of the
+        // signature, which the SignerInfo keeps, and nothing for the NULLs.
+        unsafe {
+            (self.lib.0.CMS_SignerInfo_get0_algs)(
+                self.ptr.as_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &raw mut algorithm,
+            );
+        }
+        if algorithm.is_null() {
+            return false;
+        }
+        let mut object = ptr::null();
+        // SAFETY: X509_ALGOR_get0() stores the object of the algorithm,
+        // which the algorithm keeps, and nothing else with NULL for the
+        // type.
+        unsafe { (self.lib.0.X509_ALGOR_get0)(&raw mut object, ptr::null_mut(), ptr::null_mut(), algorithm) };
+        // SAFETY: object is the object the SignerInfo keeps, or NULL.
+        unsafe { self.lib.nid(object) == NID_ED25519 }
+    }
+
     /// Whether the signer signed what went through `digests` with the key
     /// of `certificate`, whatever certificate it names: its signature over
     /// the signed attributes where `attributes` says it has them, and the
@@ -1073,27 +1112,28 @@ mod tests {
 
     #[test]
     fn the_parameter_sets() {
-        let mut sha2 = Vec::new();
-        for (name, key_type) in PARAMETER_SETS {
-            let name = name.to_str().unwrap();
-            match key_type {
-                KeyType::MlDsa => assert!(name.starts_with("ML-DSA-"), "{}", name),
-                KeyType::SlhDsaShake => assert!(name.starts_with("SLH-DSA-SHAKE-"), "{}", name),
-                KeyType::SlhDsaSha2(digest) => sha2.push((name, digest)),
-                other => panic!("{}: {:?}", name, other),
-            }
-        }
         // RFC 9814 4 has SHA-256 for the sets of SHA-2 of 128 bits, and
         // SHA-512 for those of 192 and 256 bits.
+        let sha256 = KeyType::SlhDsaSha2(Digest::Sha256);
+        let sha512 = KeyType::SlhDsaSha2(Digest::Sha512);
         assert_eq!(
-            sha2,
+            PARAMETER_SETS.map(|(name, key_type)| (name.to_str().unwrap(), key_type)),
             [
-                ("SLH-DSA-SHA2-128s", Digest::Sha256),
-                ("SLH-DSA-SHA2-128f", Digest::Sha256),
-                ("SLH-DSA-SHA2-192s", Digest::Sha512),
-                ("SLH-DSA-SHA2-192f", Digest::Sha512),
-                ("SLH-DSA-SHA2-256s", Digest::Sha512),
-                ("SLH-DSA-SHA2-256f", Digest::Sha512),
+                ("ML-DSA-44", KeyType::MlDsa),
+                ("ML-DSA-65", KeyType::MlDsa),
+                ("ML-DSA-87", KeyType::MlDsa),
+                ("SLH-DSA-SHA2-128s", sha256),
+                ("SLH-DSA-SHA2-128f", sha256),
+                ("SLH-DSA-SHA2-192s", sha512),
+                ("SLH-DSA-SHA2-192f", sha512),
+                ("SLH-DSA-SHA2-256s", sha512),
+                ("SLH-DSA-SHA2-256f", sha512),
+                ("SLH-DSA-SHAKE-128s", KeyType::SlhDsaShake),
+                ("SLH-DSA-SHAKE-128f", KeyType::SlhDsaShake),
+                ("SLH-DSA-SHAKE-192s", KeyType::SlhDsaShake),
+                ("SLH-DSA-SHAKE-192f", KeyType::SlhDsaShake),
+                ("SLH-DSA-SHAKE-256s", KeyType::SlhDsaShake),
+                ("SLH-DSA-SHAKE-256f", KeyType::SlhDsaShake),
             ]
         );
     }

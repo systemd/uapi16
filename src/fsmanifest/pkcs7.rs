@@ -50,6 +50,13 @@ impl Pkcs7Signer {
         if let Some(problem) = cert.problem() {
             return Err(Failure::key(certificate, format!("the certificate {}", problem)));
         }
+        // The key has the type of the certificate, so an Ed25519 key that
+        // libcrypto can't sign with is refused before it is read, which may
+        // ask for its passphrase.
+        if cert.has_ed25519_key() {
+            digest_and_attributes(KeyType::Ed25519, lib.version_number())
+                .map_err(|problem| Failure::key(certificate, format!("the certificate has {}", problem)))?;
+        }
         let sha256 = cert.sha256().map_err(|problem| Failure::key(certificate, problem))?;
         let pem = keys::read(private_key)?;
         let key = PrivateKey::read(lib, &pem, || keys::ask_passphrase(private_key))
@@ -145,6 +152,8 @@ pub(crate) struct Trusted {
     certificate: Certificate,
     /// Its SHA-256, which the key field of its signatures has.
     sha256: [u8; 32],
+    /// Whether its key is one of Ed25519.
+    ed25519: bool,
 }
 
 /// The certificates in the PEM `pem` of the file `path`: at least one, and
@@ -162,7 +171,12 @@ pub(crate) fn certificates(path: &Path, pem: &[u8]) -> Result<Vec<Trusted>, Fail
             return Err(Failure::key(path, format!("certificate {} {}", number + 1, problem)));
         }
         let sha256 = certificate.sha256().map_err(|problem| Failure::key(path, problem))?;
-        trusted.push(Trusted { certificate, sha256 });
+        let ed25519 = certificate.has_ed25519_key();
+        trusted.push(Trusted {
+            certificate,
+            sha256,
+            ed25519,
+        });
     }
     Ok(trusted)
 }
@@ -174,6 +188,9 @@ pub(crate) struct Pkcs7Verifier {
     lib: &'static Libcrypto,
     certificates: Vec<Trusted>,
     digests: Digests,
+    /// Whether a signature of Ed25519 was tried with a certificate of an
+    /// Ed25519 key.
+    tried_ed25519: bool,
 }
 
 impl Pkcs7Verifier {
@@ -184,6 +201,7 @@ impl Pkcs7Verifier {
             lib,
             certificates,
             digests,
+            tried_ed25519: false,
         })
     }
 
@@ -191,6 +209,13 @@ impl Pkcs7Verifier {
     /// names one of the certificates.
     pub(crate) fn names_ours(&self, key: &[u8]) -> bool {
         self.certificates.iter().any(|trusted| trusted.sha256[..] == *key)
+    }
+
+    /// Why the signatures it tried may not have verified even where they
+    /// are good: libcrypto before OpenSSL 3.5 can't verify those of Ed25519.
+    pub(crate) fn why_unverified(&self) -> Option<&'static str> {
+        let ed25519 = self.tried_ed25519 && self.lib.version_number() < OPENSSL_3_5;
+        ed25519.then_some("Ed25519 needs OpenSSL 3.5 or later")
     }
 
     /// Whether `signature`, a pkcs7 signature, is one over what was written
@@ -238,11 +263,13 @@ impl Pkcs7Verifier {
             if attributes && !signer.content_type_is_data() {
                 continue;
             }
+            let ed25519 = signer.signature_is_ed25519();
             for trusted in &self.certificates {
                 // One that names its key is only tried with that.
                 if key.is_some_and(|key| *key != trusted.sha256[..]) {
                     continue;
                 }
+                self.tried_ed25519 |= ed25519 && trusted.ed25519;
                 // Our certificate, whatever the signature carries.
                 if signer.verify(&trusted.certificate, &mut self.digests, attributes) {
                     return true;
