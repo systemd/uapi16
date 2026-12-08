@@ -117,11 +117,11 @@ use crate::record_decoder::{Subject, Vacant, ROOT_RECORD};
 use crate::sys::NewFile;
 use crate::wipe::{WipedCString, WipedString};
 use crate::{
-    Accept, AddFlags, ContentsLocation, ContentsObject, ExtensionName, ExtensionValue, FatSerial, Features, Fed,
-    FileObject, FilePath, FilePathBuf, FileSystemIdentity, GptPartition, InodeAttributes, InodeType, ManifestOptions,
-    ManifestReport, ManifestWriter, Mode, Name, NameBuf, NameProblem, Order, Reader, Refused, RootObject, Sha256,
-    Sha256Context, SignatureObject, SignedManifestWriter, Source, SourceLocation, Uuid, Validity, ValidityWindow,
-    Writer,
+    Accept, AddFlags, ContentsLocation, ContentsObject, ExtensionName, ExtensionValue, ExtensionValueError, FatSerial,
+    Features, Fed, FileObject, FilePath, FilePathBuf, FileSystemIdentity, GptPartition, InodeAttributes, InodeType,
+    ManifestOptions, ManifestReport, ManifestWriter, Mode, Name, NameBuf, NameProblem, Order, Reader, Refused,
+    RootObject, Sha256, Sha256Context, SignatureObject, SignedManifestWriter, Source, SourceLocation, Uuid, Validity,
+    ValidityWindow, Writer,
 };
 
 mod finishing;
@@ -129,6 +129,7 @@ mod lend;
 mod once_box;
 mod pointers;
 mod process;
+mod runs;
 
 // cbindgen writes the functions and the constants of uapi16.h in the
 // order it reads them: those of this file first, then those of each
@@ -172,5 +173,6 @@ use self::once_box::*;
 use self::pointers::*;
 use self::process::*;
 use self::reader::*;
+use self::runs::*;
 use self::signature_object::*;
 use self::types::*;

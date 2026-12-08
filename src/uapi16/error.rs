@@ -35,7 +35,8 @@ pub enum ManifestProblem {
     /// A record is larger than [`MAX_RECORD_SIZE`], its record separator
     /// counted. An error is never [`ErrorKind::Manifest`] of it, but
     /// [`ErrorKind::TooLarge`]: this is the rule the C API names for that
-    /// kind.
+    /// kind, and for a value that a setter refuses for its size, as an
+    /// invalid argument.
     RecordTooLarge,
     /// The manifest holds no object at all.
     NoObjects,

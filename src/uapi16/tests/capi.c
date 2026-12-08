@@ -7765,6 +7765,7 @@ static void check_extension_errors(const struct extension_calls *calls, void *ob
                 { "xA", "[\"\\u0000\"]", "xA", 0, UAPI16_MANIFEST_PROBLEM_INVALID_STRING,
                   "the value has an invalid string: NUL in string at byte 9" },
         };
+        _cleanup_(freep) char *large = malloc(UAPI16_RECORD_SIZE_MAX + 2);
         uapi16_extension_t list[2] = { { "xE", "1" }, { NULL, NULL } };
         uapi16_error *e = NULL, *held = NULL;
         char said[128];
@@ -7788,6 +7789,33 @@ static void check_extension_errors(const struct extension_calls *calls, void *ob
                 check_str(uapi16_error_message(e), said);
                 e = uapi16_error_free(e);
         }
+
+        /* A string that no record holds is refused before it is read, also
+         * where it is not UTF-8. One byte less is taken. */
+        check(large);
+        memset(large, 'a', UAPI16_RECORD_SIZE_MAX + 1);
+        large[0] = large[UAPI16_RECORD_SIZE_MAX] = '"';
+        large[UAPI16_RECORD_SIZE_MAX + 1] = 0;
+        for (size_t i = 0; i < 2; i++) {
+                large[1] = i ? '\xff' : 'a';
+                r = calls->add(object, "xA", large, &e);
+                check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_PROBLEM);
+                check_eq(uapi16_error_manifest_problem(e), UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE);
+                check_str(uapi16_error_message(e), "the value exceeds 4194304 bytes");
+                e = uapi16_error_free(e);
+                list[1] = (uapi16_extension_t) { "xA", large };
+                r = calls->set(object, list, 2, &e);
+                check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_PROBLEM);
+                check_eq(uapi16_error_manifest_problem(e), UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE);
+                check_str(uapi16_error_message(e), "extension field xA: the value exceeds 4194304 bytes");
+                e = uapi16_error_free(e);
+        }
+        large[1] = 'a';
+        large[UAPI16_RECORD_SIZE_MAX - 1] = '"';
+        large[UAPI16_RECORD_SIZE_MAX] = 0;
+        check_eq(calls->add(object, "xA", large, NULL), 0);
+        check_eq(strlen(extension_of(calls, object, "xA")), UAPI16_RECORD_SIZE_MAX);
+        check_eq(calls->set(object, NULL, 0, NULL), 0);
 
         /* A name that comes twice, and a field with a name or a value of
          * NULL, which is refused as any NULL is, behind the field. */

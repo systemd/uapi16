@@ -394,12 +394,20 @@ impl<O> ExtensionCalls<O> {
     unsafe fn check_errors(&self, object: *mut O) {
         use uapi16_manifest_problem_t::*;
         let deep = CString::new(format!("{}{}", "[".repeat(125), "]".repeat(125))).unwrap();
+        // A string one byte longer than a record, with `first` behind its
+        // quote.
+        let too_large = |first: u8| {
+            let mut text = vec![b'a'; UAPI16_RECORD_SIZE_MAX + 1];
+            (text[0], text[1], text[UAPI16_RECORD_SIZE_MAX]) = (b'"', first, b'"');
+            CString::new(text).unwrap()
+        };
         let not_utf8 = uapi16_name_problem_t::UAPI16_NAME_PROBLEM_NOT_UTF8 as u64;
         let noncharacter = uapi16_name_problem_t::UAPI16_NAME_PROBLEM_NONCHARACTER as u64;
-        let (json, twice, string) = (
+        let (json, twice, string, record) = (
             UAPI16_MANIFEST_PROBLEM_NOT_JSON as u64,
             UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY as u64,
             UAPI16_MANIFEST_PROBLEM_INVALID_STRING as u64,
+            UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE as u64,
         );
         // Each name and value, the field a list names in its error, the name
         // problem and the manifest problem of the error, and what it says.
@@ -500,6 +508,29 @@ impl<O> ExtensionCalls<O> {
                 json,
                 "the value is not valid JSON: recursion limit exceeded at byte 124",
             );
+
+            // A string that no record holds is refused before it is read,
+            // also where it is not UTF-8. Miri would take minutes to copy
+            // it, and the copy is the one of every value above.
+            let said = "the value exceeds 4194304 bytes";
+            let firsts: &[u8] = if cfg!(miri) { &[] } else { &[b'a', 0xff] };
+            for &first in firsts {
+                let large = too_large(first);
+                assert_eq!(
+                    (self.add)(object, c"xA".as_ptr(), large.as_ptr(), &mut e),
+                    -libc::EINVAL
+                );
+                check_refused(&mut e, 0, record, said);
+                let list = [
+                    extension(c"xE", c"1"),
+                    uapi16_extension_t {
+                        name: c"xA".as_ptr(),
+                        value: large.as_ptr(),
+                    },
+                ];
+                assert_eq!((self.set)(object, list.as_ptr(), list.len(), &mut e), -libc::EINVAL);
+                check_refused(&mut e, 0, record, &format!("extension field xA: {}", said));
+            }
 
             // A name that comes twice, and a field with a name or a value
             // of NULL, which is refused as any NULL is, behind the field.
@@ -6975,7 +7006,8 @@ fn own_strings() {
 /// in the order of the names, a header field that an add gives a value
 /// has new strings, an extension field a new value, and the first
 /// contents object takes the place of the source of the object's own
-/// name. Miri holds the strings that stay to that.
+/// name. There are enough attributes and extension fields that the runs
+/// of their names split. Miri holds the strings that stay to that.
 #[test]
 fn lists_after_adds() {
     let mut xattr = uapi16_xattr_t {
@@ -6995,12 +7027,23 @@ fn lists_after_adds() {
     unsafe {
         let mut o: *mut uapi16_file_object = ptr::null_mut();
         assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut o, ptr::null_mut()), 0);
+        // The names that are added, some of them twice, each with a value
+        // of its own.
+        let added: Vec<(CString, CString)> = (0..48)
+            .map(|i| {
+                (
+                    CString::new(format!("{:02}", i * 29 % 40)).unwrap(),
+                    CString::new(format!("{}", i)).unwrap(),
+                )
+            })
+            .collect();
         // The names in their order, each with the string handed out for
         // it.
         let mut names: BTreeMap<&CStr, *const c_char> = BTreeMap::new();
-        for (name, value) in [(c"m", b"1"), (c"c", b"2"), (c"x", b"3"), (c"m", b"4"), (c"a", b"5")] {
+        for (name, value) in &added {
+            let (name, value) = (name.as_c_str(), value.to_bytes());
             assert_eq!(
-                uapi16_file_object_add_user_xattr(o, name.as_ptr(), value.as_ptr().cast(), 1),
+                uapi16_file_object_add_user_xattr(o, name.as_ptr(), value.as_ptr().cast(), value.len()),
                 0
             );
             names.entry(name).or_insert(ptr::null());
@@ -7013,8 +7056,9 @@ fn lists_after_adds() {
                 *handed_out = xattr.name;
             }
         }
-        assert_eq!(uapi16_file_object_user_xattr(o, 2, &mut xattr), 0);
-        assert_eq!(slice::from_raw_parts(xattr.value.cast::<u8>(), xattr.size), b"4");
+        // The last value of "00", which comes first.
+        assert_eq!(uapi16_file_object_user_xattr(o, 0, &mut xattr), 0);
+        assert_eq!(slice::from_raw_parts(xattr.value.cast::<u8>(), xattr.size), b"40");
 
         // The extension fields in the order of their names, each with its
         // value and the strings handed out for it. A field that an add
@@ -7024,13 +7068,17 @@ fn lists_after_adds() {
             name: ptr::null(),
             value: ptr::null(),
         };
-        for (name, value) in [
-            (c"xM", c"1"),
-            (c"xC", c"2"),
-            (c"xX", c"3"),
-            (c"xM", c"4"),
-            (c"xA", c"5"),
-        ] {
+        let added: Vec<(CString, CString)> = added
+            .iter()
+            .map(|(name, value)| {
+                (
+                    CString::new(format!("xN{}", name.to_str().unwrap())).unwrap(),
+                    value.clone(),
+                )
+            })
+            .collect();
+        for (name, value) in &added {
+            let (name, value) = (name.as_c_str(), value.as_c_str());
             assert_eq!(
                 uapi16_file_object_add_extension(o, name.as_ptr(), value.as_ptr(), ptr::null_mut()),
                 0
@@ -7140,5 +7188,157 @@ fn lists_after_adds() {
         let files: Vec<&CStr> = [0, 2].map(|index| CStr::from_ptr(handed_out[index].0)).into();
         assert_eq!(files, [c"blobs/1", c"blobs/3"]);
         assert!(uapi16_file_object_free(p).is_null());
+    }
+}
+
+/// Extension fields and extended attributes that a set gives an object all
+/// at once, so that the first getter makes several runs of their names,
+/// then adds before, between and after them, which split those runs. Every
+/// name and value that was handed out stays where it is, but for the value
+/// of a field that an add gives a value anew, and every entry is at its
+/// number. Miri holds every read through a string that was handed out to
+/// that.
+#[test]
+fn lists_after_set() {
+    /// The numbers of a xorshift generator.
+    struct Random(u64);
+
+    impl Random {
+        /// A number below `bound`.
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % bound as u64) as usize
+        }
+    }
+
+    let mut random = Random(3);
+    let adds = if cfg!(miri) { 40 } else { 400 };
+    // SAFETY: the object is made once and freed once, the lists are as long
+    // as they say, the strings are locals or literals, and a string that was
+    // handed out is read only while the object has it.
+    unsafe {
+        let mut o: *mut uapi16_file_object = ptr::null_mut();
+        assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut o, ptr::null_mut()), 0);
+        let set: Vec<CString> = (0..20)
+            .map(|i| CString::new(format!("xN{:03}", i * 10)).unwrap())
+            .collect();
+        let list: Vec<uapi16_extension_t> = set
+            .iter()
+            .map(|name| uapi16_extension_t {
+                name: name.as_ptr(),
+                value: c"1".as_ptr(),
+            })
+            .collect();
+        assert_eq!(
+            uapi16_file_object_set_extensions(o, list.as_ptr(), list.len(), ptr::null_mut()),
+            0
+        );
+        // The names in their order, each with the strings of its first hand
+        // out and its value.
+        let mut fields: BTreeMap<CString, (*const c_char, *const c_char, CString)> = BTreeMap::new();
+        for (index, name) in set.iter().enumerate() {
+            let mut field = uapi16_extension_t {
+                name: ptr::null(),
+                value: ptr::null(),
+            };
+            assert_eq!(uapi16_file_object_extension(o, index, &mut field), 0);
+            assert_eq!(CStr::from_ptr(field.name), name.as_c_str());
+            fields.insert(name.clone(), (field.name, field.value, c"1".to_owned()));
+        }
+        for round in 0..adds {
+            let name = CString::new(format!("xN{:03}", random.below(300))).unwrap();
+            let value = CString::new(format!("{}", round + 2)).unwrap();
+            assert_eq!(
+                uapi16_file_object_add_extension(o, name.as_ptr(), value.as_ptr(), ptr::null_mut()),
+                0
+            );
+            // A field that an add gives a value anew keeps its name, and its
+            // value is made anew when a caller asks for it.
+            let had = fields.get(&name).map(|&(name, _, _)| name);
+            fields.insert(name.clone(), (had.unwrap_or(ptr::null()), ptr::null(), value));
+            // Every string that was handed out, read through the pointer of
+            // its first hand out, before a getter runs again.
+            for (expected, (name, value, text)) in &fields {
+                if !name.is_null() {
+                    assert_eq!(CStr::from_ptr(*name), expected.as_c_str());
+                }
+                if !value.is_null() {
+                    assert_eq!(CStr::from_ptr(*value), text.as_c_str());
+                }
+            }
+            for (index, (expected, (name, value, text))) in fields.iter_mut().enumerate() {
+                let mut field = uapi16_extension_t {
+                    name: ptr::null(),
+                    value: ptr::null(),
+                };
+                assert_eq!(uapi16_file_object_extension(o, index, &mut field), 0);
+                assert_eq!(CStr::from_ptr(field.name), expected.as_c_str());
+                assert_eq!(CStr::from_ptr(field.value), text.as_c_str());
+                if !name.is_null() {
+                    assert_eq!(field.name, *name);
+                }
+                if !value.is_null() {
+                    assert_eq!(field.value, *value);
+                }
+                // The pointers of the first hand out stay, so that the next
+                // round reads through them.
+                if name.is_null() {
+                    *name = field.name;
+                }
+                if value.is_null() {
+                    *value = field.value;
+                }
+            }
+        }
+
+        // The same for extended attributes.
+        let set: Vec<CString> = (0..20)
+            .map(|i| CString::new(format!("a{:03}", i * 10)).unwrap())
+            .collect();
+        let list: Vec<uapi16_xattr_t> = set
+            .iter()
+            .map(|name| uapi16_xattr_t {
+                name: name.as_ptr(),
+                value: b"v".as_ptr().cast(),
+                size: 1,
+            })
+            .collect();
+        assert_eq!(uapi16_file_object_set_user_xattrs(o, list.as_ptr(), list.len()), 0);
+        let mut names: BTreeMap<CString, *const c_char> = BTreeMap::new();
+        let mut xattr = uapi16_xattr_t {
+            name: ptr::null(),
+            value: ptr::null(),
+            size: 0,
+        };
+        for (index, name) in set.iter().enumerate() {
+            assert_eq!(uapi16_file_object_user_xattr(o, index, &mut xattr), 0);
+            assert_eq!(CStr::from_ptr(xattr.name), name.as_c_str());
+            names.insert(name.clone(), xattr.name);
+        }
+        for _ in 0..adds {
+            let name = CString::new(format!("a{:03}", random.below(300))).unwrap();
+            assert_eq!(
+                uapi16_file_object_add_user_xattr(o, name.as_ptr(), b"w".as_ptr().cast(), 1),
+                0
+            );
+            names.entry(name).or_insert(ptr::null());
+            for (expected, name) in &names {
+                if !name.is_null() {
+                    assert_eq!(CStr::from_ptr(*name), expected.as_c_str());
+                }
+            }
+            for (index, (expected, name)) in names.iter_mut().enumerate() {
+                assert_eq!(uapi16_file_object_user_xattr(o, index, &mut xattr), 0);
+                assert_eq!(CStr::from_ptr(xattr.name), expected.as_c_str());
+                if !name.is_null() {
+                    assert_eq!(xattr.name, *name);
+                } else {
+                    *name = xattr.name;
+                }
+            }
+        }
+        assert!(uapi16_file_object_free(o).is_null());
     }
 }

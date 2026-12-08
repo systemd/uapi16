@@ -132,6 +132,18 @@ impl<'a> Text<'a> {
         self.read().ok_or_else(uapi16_error::misuse)
     }
 
+    /// A copy of the string, which has to be one, once `check` took its
+    /// length in bytes. The length is read where the string is, so a string
+    /// that `check` refuses leaves no copy behind.
+    pub(super) fn get_checked(self, check: fn(usize) -> Result<(), uapi16_error>) -> Result<CString, uapi16_error> {
+        // SAFETY: the copy is made here, and the reference is gone when this
+        // returns. `check` is a function and holds nothing that could free
+        // the string.
+        let text = unsafe { self.borrow() }.ok_or_else(uapi16_error::misuse)?;
+        check(text.to_bytes().len())?;
+        Ok(text.to_owned())
+    }
+
     /// A copy of the string, which has to be one, and UTF-8, that is
     /// overwritten with zeroes when it goes, as one that can carry a
     /// credential, also where the call fails. The bytes are checked where
@@ -751,7 +763,7 @@ impl<'a> ExtensionList<'a> {
             let name = name.get().and_then(extension_name_in);
             let name = name.map_err(|e| e.in_extension_field(index))?;
             let named = |e: uapi16_error| e.in_extension_field(name.as_str().escape_debug());
-            let value = value.get().and_then(extension_value_in).map_err(named)?;
+            let value = extension_value_in(value).map_err(named)?;
             if extensions.contains_key(&name) {
                 return Err(named(uapi16_error::invalid_argument(
                     libc::EINVAL,
