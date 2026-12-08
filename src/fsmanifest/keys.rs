@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use rustix::termios::{self, LocalModes, OptionalActions, QueueSelector, SpecialCodeIndex, Termios};
+use rustix::termios::{self, InputModes, LocalModes, OptionalActions, QueueSelector, SpecialCodeIndex, Termios};
 
 use crate::failure::Failure;
 use crate::libcrypto::WipedBytes;
@@ -110,6 +110,11 @@ fn hidden(shown: &Termios) -> Termios {
     // Nothing that is typed shows, not even the newline, which ECHONL shows
     // without ECHO. ask_passphrase() writes one of its own in its place.
     hidden.local_modes.remove(LocalModes::ECHO | LocalModes::ECHONL);
+    // In canonical mode Enter ends the line only once its carriage return
+    // is a newline, so ICRNL goes on. IGNCR would drop it, and INLCR would
+    // make a newline a carriage return, which ends no line there.
+    hidden.input_modes.insert(InputModes::ICRNL);
+    hidden.input_modes.remove(InputModes::IGNCR | InputModes::INLCR);
     // Each byte as it comes where ICANON is off. With ICANON, VMIN and
     // VTIME are VEOF and VEOL on SPARC.
     if !hidden.local_modes.contains(LocalModes::ICANON) {
@@ -120,15 +125,16 @@ fn hidden(shown: &Termios) -> Termios {
 }
 
 /// The line that is typed on the terminal `tty`, which doesn't block,
-/// without the newline at its end. Fails with EINTR where it would wait
-/// for what is typed, once one of the signals that `catch` catches came.
+/// without the newline or the carriage return that ends it, as
+/// readpassphrase(3) ends it. Fails with EINTR where it would wait for
+/// what is typed, once one of the signals that `catch` catches came.
 fn read_line(mut tty: &File, catch: &Catch) -> io::Result<WipedBytes> {
     let mut line = WipedBytes::with_capacity(MAX_PASSPHRASE);
     let mut byte = [0];
     loop {
         match tty.read(&mut byte) {
             Ok(0) => return Ok(line),
-            Ok(_) if byte[0] == b'\n' => return Ok(line),
+            Ok(_) if matches!(byte[0], b'\n' | b'\r') => return Ok(line),
             Ok(_) if line.len() == MAX_PASSPHRASE => {
                 return Err(io::Error::other(format!("longer than {} bytes", MAX_PASSPHRASE)));
             }
@@ -162,9 +168,23 @@ fn restore(tty: &File, shown: &Termios) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use rustix::termios::InputModes;
+    use rustix::pipe::{self, PipeFlags};
 
     use super::*;
+    use crate::signals;
+
+    /// What read_line() makes of `typed`, which is all that comes, as a
+    /// terminal hands it over in canonical mode.
+    fn line(typed: &[u8]) -> io::Result<Vec<u8>> {
+        let (reader, writer) = pipe::pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
+        assert_eq!(rustix::io::write(&writer, typed).unwrap(), typed.len());
+        drop(writer);
+        let _alone = signals::tests::alone();
+        let catch = Catch::start().unwrap();
+        let line = read_line(&File::from(reader), &catch).map(|line| line.to_vec());
+        assert!(!catch.end());
+        line
+    }
 
     #[test]
     fn what_the_prompt_hides() {
@@ -187,6 +207,8 @@ mod tests {
             shown.local_modes.set(LocalModes::ICANON, canonical);
             let mut expected = shown.clone();
             expected.local_modes.remove(LocalModes::ECHO | LocalModes::ECHONL);
+            expected.input_modes.insert(InputModes::ICRNL);
+            expected.input_modes.remove(InputModes::IGNCR | InputModes::INLCR);
             if !canonical {
                 expected.special_codes[SpecialCodeIndex::VMIN] = 1;
                 expected.special_codes[SpecialCodeIndex::VTIME] = 0;
@@ -200,5 +222,21 @@ mod tests {
                 canonical
             );
         }
+    }
+
+    #[test]
+    fn the_end_of_the_line() {
+        // A newline or a carriage return ends the line, and isn't part of
+        // it. What comes behind it is left for restore() to drop.
+        for typed in [&b"secret\n"[..], b"secret\r", b"secret\r\n", b"secret\rmore\n"] {
+            assert_eq!(line(typed).unwrap(), b"secret", "{:?}", typed);
+        }
+        assert_eq!(line(b"\n").unwrap(), b"");
+        assert_eq!(line(b"\r").unwrap(), b"");
+        // The longest line, and one that is longer.
+        let longest = [b'a'; MAX_PASSPHRASE];
+        assert_eq!(line(&[&longest[..], b"\r"].concat()).unwrap(), longest);
+        let said = line(&[&longest[..], b"a\n"].concat()).unwrap_err().to_string();
+        assert_eq!(said, format!("longer than {} bytes", MAX_PASSPHRASE));
     }
 }
