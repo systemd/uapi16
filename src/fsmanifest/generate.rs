@@ -136,10 +136,11 @@ already is an error. A MANIFEST inside DIR is not listed in the
 manifest. A file inside DIR that standard output is redirected to is
 listed, so give MANIFEST instead.
 
-A manifest of a large tree takes room on disk while it is built: next to
-MANIFEST, and for standard output in the directory TMPDIR names or,
-without TMPDIR, in /var/tmp. TMPDIR has to be a trusted directory, since
-whoever controls it can change the manifest.
+A manifest of a large tree takes room on disk while it is built, in a
+file without a name next to MANIFEST. Where its file system can't make
+one, as FAT, exFAT and NFS can't, and for standard output, it is in the
+directory TMPDIR names or, without TMPDIR, in /var/tmp. TMPDIR has to be
+a trusted directory, since whoever controls it can change the manifest.
 
 Options:
   --features=LIST  Record the features of LIST, a list of their names

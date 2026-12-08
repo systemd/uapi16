@@ -2056,16 +2056,18 @@ uapi16_manifest_options *uapi16_manifest_options_free(uapi16_manifest_options *o
  * On FAT the new file gets the mode the mount gives every file, and it
  * can't be larger than 4 GiB, so a manifest there holds about 2e7 file
  * objects at most: uapi16_manifest_writer_finish() fails with EFBIG for
- * more. What the manifest keeps on disk while it is built is in one file
- * next to it, which holds about 3e7 file objects there, and fewer where
- * files have several names, which take room of their own: about 5e6 files
- * with two names each fill it. An add that finds no room in it fails with
- * EFBIG.
+ * more.
  *
  * The manifest of a large tree takes room on disk while it is built, in
- * the directory the file goes to. On a file system without O_TMPFILE, such
- * as FAT, the new file is in that directory under a temporary name until
- * uapi16_manifest_writer_finish().
+ * one file without a name. That file is in the directory the new file goes
+ * to where the file system there makes it with O_TMPFILE, and it never has
+ * a name there. Where the file system can't make it without a name, as FAT,
+ * exFAT and NFS can't, it is in the directory TMPDIR names, or in /var/tmp
+ * where it names none, as for uapi16_manifest_writer_open(). That directory
+ * needs the room then, and it has to be one the caller trusts, since
+ * whoever controls it can change the manifest. On a file system without
+ * O_TMPFILE the new file itself is in its directory under a temporary name
+ * until uapi16_manifest_writer_finish().
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_create_at(const uapi16_manifest_options *options,
@@ -2092,6 +2094,13 @@ int uapi16_manifest_writer_create_at(const uapi16_manifest_options *options,
  * fill it. An add that finds no room fails with EFBIG. A TMPDIR that is
  * set is used as it is. It has to be a directory the caller trusts, since
  * whoever controls it can change the manifest.
+ *
+ * Where the file system of that directory has no O_TMPFILE, as FAT has
+ * none, the file has a name there for a moment, and gets it only where the
+ * file system keeps it to its owner: the file has to be the caller's, and
+ * its mode may give nobody else anything. On one that doesn't, such as FAT
+ * mounted with a mask that lets others in, the add that needs the file
+ * fails with UAPI16_ERROR_IO and EIO.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_open(const uapi16_manifest_options *options,
@@ -2180,12 +2189,13 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
  * name, the walk fails at such a file with UAPI16_ERROR_IO and EFBIG,
  * before anything is read of it.
  *
- * A walk of the directory the new file of uapi16_manifest_writer_create_at()
- * is in passes over what the manifest keeps there, and over the new file
- * under its temporary name. On a file system without O_TMPFILE, such as
- * FAT, a manifest that is created inside the tree it describes can make the
- * walk of a large tree fail with UAPI16_ERROR_CHANGED, since the room it
- * takes changes its own directory while the walk reads it.
+ * A walk passes over what the manifest keeps on disk, and over the new file
+ * of uapi16_manifest_writer_create_at() under its temporary name, wherever
+ * it comes to them in the tree. Where the directory for temporary files is
+ * in the tree, on a file system without O_TMPFILE, such as FAT, the file
+ * the manifest keeps there has a name for a moment, which changes that
+ * directory, and the walk of a large tree can fail with
+ * UAPI16_ERROR_CHANGED.
  *
  * A `top_fd` that is not a directory fails with UAPI16_ERROR_NOT_DIRECTORY
  * before the walk, and one whose status can't be read with UAPI16_ERROR_IO.

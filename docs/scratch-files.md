@@ -17,15 +17,25 @@ of the code, which it checks against what the tests of the code pin.
 
 A manifest that is created as a file, with `create_at()`, keeps its
 scratch file in the directory it is created in, which has room for the
-manifest as well. Any other keeps it in the directory `TMPDIR` names, or
-in /var/tmp where it names none: /tmp is often memory, and what goes
-here is what did not fit into memory.
+manifest as well, where the file system there can make it without a
+name. Any other keeps it in the directory `TMPDIR` names, or in /var/tmp
+where it names none: /tmp is often memory, and what goes here is what
+did not fit into memory. So does one that is created on a file system
+that can't make a file without a name, such as FAT.
 
 The scratch file has no name. It is made with `O_TMPFILE`, and with
 `O_EXCL`, which says that it never gets one, and it is gone once it is
-closed, also when the process dies. Where the file system can't make
-such a file, as FAT can't, the file is made with a name nobody can
-guess, and the name is removed at once.
+closed, also when the process dies. Where the file system of the
+directory for temporary files can't make such a file, as FAT can't, the
+file is made with a name nobody can guess, and the name is removed at
+once. Next to a manifest it never gets a name: whoever may open files
+there could open it while it has the name, and change what the manifest
+keeps in it, which becomes the signed part. So a file with a name is
+made only in the directory for temporary files, which has to be trusted
+anyway, and only where its file system keeps the file to its owner: the
+file is the caller's, and its mode gives nobody else anything. FAT
+mounted with a mask that lets others in doesn't, and the file is
+refused there.
 
 On btrfs the file is made without copy on write. The table of the hard
 links writes its pages over and over, and with copy on write btrfs puts

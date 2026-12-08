@@ -290,12 +290,15 @@ jobs:
       - name: Make a FAT file system
         # One the user owns, with a regular file, a read-only one and a
         # directory on it, which the tests of the DOS attributes look at.
+        # Its files are the user's alone, with fmask=0077, as a scratch file
+        # that gets a name in TMPDIR has to be: the tests below have TMPDIR
+        # there.
         run: |
           fat=$RUNNER_TEMP/fat
           truncate -s 1G "$fat.img"
           /usr/sbin/mkfs.vfat -F 32 "$fat.img"
           mkdir "$fat"
-          sudo mount -o "loop,uid=$(id -u),gid=$(id -g)" "$fat.img" "$fat"
+          sudo mount -o "loop,uid=$(id -u),gid=$(id -g),fmask=0077" "$fat.img" "$fat"
           echo file > "$fat/file"
           echo read-only > "$fat/read-only"
           chmod a-w "$fat/read-only"
@@ -308,15 +311,16 @@ jobs:
       - name: Sort on FAT
         # The scratch file of a sort on a file system that has no O_TMPFILE
         # and can't punch holes, in a directory of its own, which the tests
-        # of the DOS attributes don't look at.
+        # of the DOS attributes don't look at. It goes to TMPDIR, where it
+        # gets a name that it loses right away.
         run: |
           mkdir "$UAPI16_TEST_FAT_DIR/tmp"
           TMPDIR=$UAPI16_TEST_FAT_DIR/tmp cargo test --locked --lib -- --exact sort::tests::gives_room_back
 
       - name: Build a manifest on FAT
-        # The manifest and its scratch files on FAT: the scratch files get
-        # names they lose right away, and the manifest gets its name with
-        # RENAME_NOREPLACE.
+        # The manifest and its scratch files on FAT: the scratch files go
+        # to TMPDIR, where they get names they lose right away, and the
+        # manifest gets its name with RENAME_NOREPLACE.
         run: TMPDIR=$UAPI16_TEST_FAT_DIR/tmp cargo test --locked --lib -- --exact manifest::tests::on_fat
 
       - name: Make a btrfs, an ext4 and an exFAT file system

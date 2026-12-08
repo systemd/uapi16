@@ -31,7 +31,10 @@ The C library is tested where it is installed:
 
 The tests on FAT run where UAPI16_TEST_FAT_DIR names a FAT file system
 with a file named file, a read-only file named read-only and a
-directory named dir. .github/workflows/ci.yml makes one.
+directory named dir. .github/workflows/ci.yml makes one. Its files are
+the user's alone, as with fmask=0077: two of the tests have TMPDIR on
+it, and a scratch file that gets a name there is refused where others
+could open it.
 
 The tests of the C library sign and verify manifests with OpenSSL where
 libcrypto.so.3 of OpenSSL 3 is installed, which they load with dlopen(),

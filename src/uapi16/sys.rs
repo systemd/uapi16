@@ -1152,6 +1152,9 @@ impl ScratchFile {
         .union(OFlags::CLOEXEC);
     /// Only the owner reads and writes a scratch file.
     const MODE: rustix::fs::Mode = rustix::fs::Mode::RUSR.union(rustix::fs::Mode::WUSR);
+    /// What the mode of a file gives its group and others, which that of a
+    /// scratch file with a name may not, see [`ScratchFile::kept_to_owner`].
+    const GROUP_AND_OTHERS: rustix::fs::Mode = rustix::fs::Mode::RWXG.union(rustix::fs::Mode::RWXO);
     /// The name a directory has in itself, which a file without a name is
     /// made in.
     const CURRENT: &'static CStr = c".";
@@ -1175,25 +1178,50 @@ impl ScratchFile {
     /// at once, as for systemd's open_tmpfile_unlinkable(): the file system
     /// says EOPNOTSUPP then, and a kernel that does not know O_TMPFILE tries
     /// to open the directory for writing and says EISDIR.
+    ///
+    /// Whoever may open files in the directory can open such a file while
+    /// it has its name, and keep it, to read and change what the builder
+    /// keeps in it. So this is for the directory for temporary files, which
+    /// the caller trusts, and never for the one a manifest is created in,
+    /// see [`ScratchFile::create_unnamed_in`]. A file system that doesn't
+    /// keep the file to its owner opens it to others as well, and such a
+    /// file is refused, see [`ScratchFile::kept_to_owner`]: its name is
+    /// removed, and this fails with an error that says so, which is no
+    /// error of a system call.
     pub(crate) fn create_in(dir: BorrowedFd<'_>, own: &mut OwnFiles) -> io::Result<ScratchFile> {
+        match ScratchFile::create_unnamed_in(dir, own)? {
+            Some(file) => Ok(file),
+            None => ScratchFile::create_and_unlink(dir, own),
+        }
+    }
+
+    /// Makes a file without a name in the file system of the directory
+    /// `dir`, which is one of the files `own`, as [`ScratchFile::create_in`]
+    /// does, and never one with a name: None where the file system can't
+    /// make a file without one.
+    pub(crate) fn create_unnamed_in(dir: BorrowedFd<'_>, own: &mut OwnFiles) -> io::Result<Option<ScratchFile>> {
         #[cfg(test)]
         faults::check(faults::Call::Create)?;
         match ScratchFile::create_unnamed(dir, own) {
-            Ok(file) => Ok(file),
-            Err(Errno::OPNOTSUPP | Errno::ISDIR) => ScratchFile::create_and_unlink(dir, own),
+            Ok(file) => Ok(Some(file)),
+            Err(Errno::OPNOTSUPP | Errno::ISDIR) => Ok(None),
             Err(e) => Err(e.into()),
         }
     }
 
     /// Makes a file without a name with O_TMPFILE.
     fn create_unnamed(dir: BorrowedFd<'_>, own: &mut OwnFiles) -> rustix::io::Result<ScratchFile> {
+        #[cfg(test)]
+        faults::check_tmpfile(dir)?;
         let file = retry_on_intr(|| {
             rustix::fs::openat(dir, ScratchFile::CURRENT, ScratchFile::UNNAMED_FLAGS, ScratchFile::MODE)
         })?;
         ScratchFile::new(file, own)
     }
 
-    /// Makes a file with a name nobody can guess and removes the name.
+    /// Makes a file with a name nobody can guess and removes the name. A
+    /// file that its file system doesn't keep to its owner is refused, see
+    /// [`ScratchFile::kept_to_owner`], and its name is removed as well.
     fn create_and_unlink(dir: BorrowedFd<'_>, own: &mut OwnFiles) -> io::Result<ScratchFile> {
         let (file, name) = TemporaryName::create(
             dir,
@@ -1201,8 +1229,39 @@ impl ScratchFile {
             ScratchFile::NAMED_FLAGS,
             ScratchFile::MODE,
         )?;
+        #[cfg(test)]
+        faults::note_named(dir, name.as_c_str());
+        let kept = ScratchFile::kept_to_owner(file.as_fd());
         name.remove(dir)?;
+        if !kept? {
+            return Err(io::Error::other(
+                "the file system there does not keep a file to its owner",
+            ));
+        }
         Ok(ScratchFile::new(file, own)?)
+    }
+
+    /// Whether the file system keeps the file `file`, which was just made
+    /// with [`ScratchFile::MODE`], to its owner: whether the file is the
+    /// effective user's of the process, and its mode gives its group and
+    /// others nothing. A file system that gives every file the owner and
+    /// the mode of its mount, as FAT, exFAT, NTFS3 and CIFS do, can give it
+    /// to others, and so can one that is mounted for another user, or that
+    /// makes root's files another user's, as NFS does. The mode may give
+    /// the owner more, as FAT mounted with fmask=077 does with 0700, which
+    /// keeps others out just as well. The mask of an ACL shows in the bits
+    /// of the group. Root can read the file anyway. Where statx doesn't
+    /// fill in the owner or the mode, the file isn't kept to its owner.
+    fn kept_to_owner(file: BorrowedFd<'_>) -> io::Result<bool> {
+        let request = StatxFlags::UID.union(StatxFlags::MODE);
+        let statx = retry_on_intr(|| rustix::fs::statx(file, c"", Status::OF_DESCRIPTOR, request))?;
+        let (filled, uid, mode) = (statx.stx_mask, statx.stx_uid, u32::from(statx.stx_mode));
+        #[cfg(test)]
+        let (filled, uid, mode) = faults::seen(filled, uid, mode);
+        let others = rustix::fs::Mode::from_bits_truncate(mode).intersects(ScratchFile::GROUP_AND_OTHERS);
+        Ok(StatxFlags::from_bits_retain(filled).contains(request)
+            && uid == rustix::process::geteuid().as_raw()
+            && !others)
     }
 
     /// The scratch file `file`, which was just made, as one of the files
@@ -1321,13 +1380,21 @@ impl ScratchFile {
 }
 
 /// Calls of scratch files that a test makes fail, and how many of them
-/// there were, see [`Faults`](faults::Faults).
+/// there were, see [`Faults`](faults::Faults). A test can also take
+/// O_TMPFILE away from a directory, see which scratch files got a name, and
+/// what a check of such a file sees of it.
 #[cfg(test)]
 pub(crate) mod faults {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+    use std::ffi::{CStr, CString};
     use std::io;
+    use std::os::fd::{AsFd, BorrowedFd};
+    use std::path::Path;
 
+    use rustix::fs::StatxFlags;
     use rustix::io::Errno;
+
+    use super::{InodeId, ScratchFile};
 
     /// A call of a scratch file that a test can make fail.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1351,6 +1418,15 @@ pub(crate) mod faults {
         pub(crate) const ALL: [Call; 5] = [Call::Create, Call::Read, Call::Write, Call::Punch, Call::Truncate];
     }
 
+    /// Where O_TMPFILE fails, see [`Faults::without_tmpfile`].
+    #[derive(Clone, Copy, Debug)]
+    enum WithoutTmpfile {
+        /// In every directory.
+        Everywhere,
+        /// In the directory with this inode.
+        In(InodeId),
+    }
+
     thread_local! {
         /// How many calls of each kind the scratch files of this thread made,
         /// in the order of [`Call::ALL`].
@@ -1360,6 +1436,18 @@ pub(crate) mod faults {
         static FAILING: Cell<Option<(Call, u64, Errno)>> = const { Cell::new(None) };
         /// Whether that call failed.
         static FAILED: Cell<bool> = const { Cell::new(false) };
+        /// Where O_TMPFILE fails, if anywhere.
+        static WITHOUT_TMPFILE: Cell<Option<WithoutTmpfile>> = const { Cell::new(None) };
+        /// The scratch files with a name that this thread made: the inode of
+        /// the directory each was made in, and its name, in the order they
+        /// were made.
+        static NAMED: RefCell<Vec<(InodeId, CString)>> = const { RefCell::new(Vec::new()) };
+        /// What the check of a scratch file with a name sees in place of
+        /// its owner and its mode, where it sees something else.
+        static SEEN: Cell<(Option<u32>, Option<u32>)> = const { Cell::new((None, None)) };
+        /// The fields of statx that the check of a scratch file with a name
+        /// sees as not filled in.
+        static UNFILLED: Cell<u32> = const { Cell::new(0) };
     }
 
     /// The failures a test puts into the calls of the scratch files of its
@@ -1396,6 +1484,40 @@ pub(crate) mod faults {
         pub(crate) fn failed(&self) -> bool {
             FAILED.get()
         }
+
+        /// Makes O_TMPFILE fail with EOPNOTSUPP in the directory `dir`, as on
+        /// a file system without it, and in every directory where `dir` is
+        /// None. The directory is known by its inode, so any path to it and
+        /// any descriptor of it is that directory.
+        pub(crate) fn without_tmpfile(&self, dir: Option<&Path>) {
+            let without = match dir {
+                Some(dir) => WithoutTmpfile::In(inode_of(dir)),
+                None => WithoutTmpfile::Everywhere,
+            };
+            WITHOUT_TMPFILE.set(Some(without));
+        }
+
+        /// The scratch files with a name that were made since this began
+        /// counting: the inode of the directory each was made in, and its
+        /// name, in the order they were made.
+        pub(crate) fn named(&self) -> Vec<(InodeId, CString)> {
+            NAMED.with_borrow(Vec::clone)
+        }
+
+        /// Makes the check of a scratch file with a name see `uid` as its
+        /// owner, and `mode` as its mode, in place of what the file has,
+        /// where they are not None, see
+        /// [`ScratchFile::kept_to_owner`](super::ScratchFile::kept_to_owner).
+        pub(crate) fn seen_as(&self, uid: Option<u32>, mode: Option<u32>) {
+            SEEN.set((uid, mode));
+        }
+
+        /// Makes the check of a scratch file with a name see the fields
+        /// `fields` of statx as not filled in, see
+        /// [`ScratchFile::kept_to_owner`](super::ScratchFile::kept_to_owner).
+        pub(crate) fn unfilled(&self, fields: StatxFlags) {
+            UNFILLED.set(fields.bits());
+        }
     }
 
     impl Drop for Faults {
@@ -1409,6 +1531,47 @@ pub(crate) mod faults {
         CALLS.set([0; 5]);
         FAILING.set(None);
         FAILED.set(false);
+        WITHOUT_TMPFILE.set(None);
+        NAMED.with_borrow_mut(Vec::clear);
+        SEEN.set((None, None));
+        UNFILLED.set(0);
+    }
+
+    /// The inode of the directory `dir`, as the scratch files made in it
+    /// know it.
+    pub(crate) fn inode_of(dir: &Path) -> InodeId {
+        let directory = ScratchFile::open_directory(dir).unwrap();
+        InodeId::of(directory.as_fd()).unwrap()
+    }
+
+    /// Fails with EOPNOTSUPP where O_TMPFILE fails in the directory `dir`,
+    /// see [`Faults::without_tmpfile`].
+    pub(super) fn check_tmpfile(dir: BorrowedFd<'_>) -> rustix::io::Result<()> {
+        match WITHOUT_TMPFILE.get() {
+            Some(WithoutTmpfile::Everywhere) => Err(Errno::OPNOTSUPP),
+            Some(WithoutTmpfile::In(inode)) if InodeId::of(dir)? == inode => Err(Errno::OPNOTSUPP),
+            _ => Ok(()),
+        }
+    }
+
+    /// Notes that a scratch file with the name `name` was made in the
+    /// directory `dir`.
+    pub(super) fn note_named(dir: BorrowedFd<'_>, name: &CStr) {
+        let inode = InodeId::of(dir).expect("the directory of a new file has an inode");
+        NAMED.with_borrow_mut(|named| named.push((inode, name.to_owned())));
+    }
+
+    /// What the check of a scratch file with a name sees of the fields
+    /// `filled` that statx filled in, and of the owner `uid` and the mode
+    /// `mode` that the file has, see [`Faults::seen_as`] and
+    /// [`Faults::unfilled`].
+    pub(super) fn seen(filled: u32, uid: u32, mode: u32) -> (u32, u32, u32) {
+        let (seen_uid, seen_mode) = SEEN.get();
+        (
+            filled & !UNFILLED.get(),
+            seen_uid.unwrap_or(uid),
+            seen_mode.unwrap_or(mode),
+        )
     }
 
     /// Counts a call of the kind `call`, and fails it where it is the one
@@ -4096,6 +4259,100 @@ mod tests {
             .filter(|name| fs::symlink_metadata(queues.join(name)).is_ok_and(|entry| entry.ino() == metadata.ino()))
             .collect();
         assert!(left.is_empty(), "{:?} still name the scratch file", left);
+    }
+
+    /// A scratch file that gets a name is refused where its file system
+    /// doesn't keep it to its owner: where it is another user's, as on FAT
+    /// mounted for another user, and where its mode lets its group or
+    /// others at it, as on FAT mounted with the umask 022 or 000, or where
+    /// an ACL lets others in through its mask. Its name is gone all the
+    /// same, and the error is no error of a system call. A mode that gives
+    /// the owner more keeps others out just as well, as FAT mounted with
+    /// fmask=077 has it, and so does one that gives the owner less. A file
+    /// whose owner or mode statx doesn't fill in is refused. Here the test
+    /// takes O_TMPFILE away from the directory, and fakes what statx tells
+    /// the check.
+    #[test]
+    fn scratch_files_kept_to_their_owner() {
+        use super::faults::{inode_of, Faults};
+        let tmp = TempDir::new("sys-scratch-owner");
+        let dir = &tmp.0;
+        let directory = ScratchFile::open_directory(dir).unwrap();
+        let ours = rustix::process::geteuid().as_raw();
+        let theirs = ours ^ 1;
+        let regular = libc::S_IFREG;
+        for (uid, mode, kept) in [
+            (None, None, true),
+            (Some(ours), Some(regular | 0o600), true),
+            (None, Some(regular | 0o700), true),
+            (None, Some(regular | 0o400), true),
+            (None, Some(regular | 0o4700), true),
+            (None, Some(regular | 0o755), false),
+            (None, Some(regular | 0o777), false),
+            (None, Some(regular | 0o660), false),
+            (None, Some(regular | 0o620), false),
+            (None, Some(regular | 0o604), false),
+            (None, Some(regular | 0o601), false),
+            (None, Some(regular | 0o610), false),
+            (Some(theirs), None, false),
+            (Some(theirs), Some(regular | 0o600), false),
+            (Some(theirs), Some(regular | 0o777), false),
+        ] {
+            let case = format!("{:?} {:?}", uid, mode.map(|mode| format!("{:o}", mode)));
+            let faults = Faults::new();
+            faults.without_tmpfile(Some(dir));
+            faults.seen_as(uid, mode);
+            let mut own = OwnFiles::default();
+            let made = ScratchFile::create_in(directory.as_fd(), &mut own);
+            // It got a name in the directory, which is gone.
+            let named = faults.named();
+            assert_eq!(named.len(), 1, "{}", case);
+            assert_eq!(named[0].0, inode_of(dir), "{}", case);
+            assert!(names_in(dir).is_empty(), "{}", case);
+            match made {
+                Ok(file) => {
+                    assert!(kept, "{}", case);
+                    let found = Status::of(file.file.as_fd()).unwrap();
+                    assert!(own.contains(&found).unwrap() && found.nlink == 0, "{}", case);
+                }
+                Err(e) => {
+                    assert!(!kept, "{}", case);
+                    assert_eq!(e.raw_os_error(), None, "{}", case);
+                    let said = "the file system there does not keep a file to its owner";
+                    assert_eq!(e.to_string(), said, "{}", case);
+                }
+            }
+        }
+        // Where statx doesn't fill in the owner or the mode, the check
+        // can't tell, and refuses the file.
+        for unfilled in [StatxFlags::UID, StatxFlags::MODE, StatxFlags::UID | StatxFlags::MODE] {
+            let faults = Faults::new();
+            faults.without_tmpfile(Some(dir));
+            faults.unfilled(unfilled);
+            match ScratchFile::create_in(directory.as_fd(), &mut OwnFiles::default()) {
+                Ok(_) => panic!("{:?} not filled in, and the file was taken", unfilled),
+                Err(e) => {
+                    let said = "the file system there does not keep a file to its owner";
+                    assert_eq!(e.to_string(), said, "{:?}", unfilled);
+                }
+            }
+            assert_eq!(faults.named().len(), 1, "{:?}", unfilled);
+            assert!(names_in(dir).is_empty(), "{:?}", unfilled);
+        }
+        // A file without a name has no name that others could open it by,
+        // and is made whatever the check would see.
+        let faults = Faults::new();
+        faults.seen_as(Some(theirs), Some(regular | 0o777));
+        match ScratchFile::create_unnamed_in(directory.as_fd(), &mut OwnFiles::default()) {
+            Ok(Some(_)) => assert!(faults.named().is_empty()),
+            Ok(None) => eprintln!("skipping O_TMPFILE, which the temporary directory does not have"),
+            Err(e) => panic!("{}", e),
+        }
+        // Without O_TMPFILE no file is made there, with a name or without.
+        faults.without_tmpfile(None);
+        let none = ScratchFile::create_unnamed_in(directory.as_fd(), &mut OwnFiles::default());
+        assert!(matches!(none, Ok(None)));
+        assert!(faults.named().is_empty() && names_in(dir).is_empty());
     }
 
     /// The variables that name the root directory of a btrfs and of an

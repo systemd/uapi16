@@ -53,9 +53,11 @@ that standard output is redirected to is listed, so give
 .I MANIFEST
 instead.
 .PP
-A manifest of a large tree takes room on disk while it is built: next to
-.IR MANIFEST ,
-and for standard output in the directory
+A manifest of a large tree takes room on disk while it is built, in a
+file without a name next to
+.IR MANIFEST .
+Where its file system can't make one, as FAT, exFAT and NFS can't, and
+for standard output, it is in the directory
 .B TMPDIR
 names or, without
 .BR TMPDIR ,

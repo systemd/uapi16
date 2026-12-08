@@ -36,7 +36,8 @@ impl Object for uapi16_error {}
 impl uapi16_error {
     /// The errno of an I/O error that no system call gave one: a link of
     /// procfs that leads to another file than the one it is for, a scratch
-    /// file that was changed, and a file of no type a manifest has.
+    /// file that was changed, one with a name that its file system doesn't
+    /// keep to its owner, and a file of no type a manifest has.
     const WITHOUT_ERRNO: c_int = libc::EIO;
     /// The errno of a descriptor that is negative.
     pub(super) const NO_DESCRIPTOR: c_int = libc::EBADF;

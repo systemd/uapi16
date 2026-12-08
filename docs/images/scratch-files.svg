@@ -59,6 +59,17 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
 #e0 { animation-name: k0; }
 @keyframes k0 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+  1.263% { opacity: 1; }
+  19.697% { opacity: 1; }
+  20.455% { opacity: 0; }
+  28.788% { opacity: 0; }
+  29.545% { opacity: 1; }
+  98.485% { opacity: 1; }
+  100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
+}
+#e1 { animation-name: k1; }
+@keyframes k1 {
+  0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   1.515% { opacity: 0; }
   2.273% { opacity: 1; }
@@ -67,8 +78,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e1 { animation-name: k1; }
-@keyframes k1 {
+#e2 { animation-name: k2; }
+@keyframes k2 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   10.606% { opacity: 0; }
@@ -78,8 +89,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e2 { animation-name: k2; }
-@keyframes k2 {
+#e3 { animation-name: k3; }
+@keyframes k3 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   12.121% { opacity: 0; }
@@ -89,8 +100,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e3 { animation-name: k3; }
-@keyframes k3 {
+#e4 { animation-name: k4; }
+@keyframes k4 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   10.859% { opacity: 0; }
@@ -100,8 +111,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e4 { animation-name: k4; }
-@keyframes k4 {
+#e5 { animation-name: k5; }
+@keyframes k5 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   11.616% { opacity: 0; }
@@ -111,8 +122,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e5 { animation-name: k5; }
-@keyframes k5 {
+#e6 { animation-name: k6; }
+@keyframes k6 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   12.374% { opacity: 0; }
@@ -122,8 +133,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e6 { animation-name: k6; }
-@keyframes k6 {
+#e7 { animation-name: k7; }
+@keyframes k7 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   19.697% { opacity: 0; }
@@ -133,8 +144,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e7 { animation-name: k7; }
-@keyframes k7 {
+#e8 { animation-name: k8; }
+@keyframes k8 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   20.455% { opacity: 0; }
@@ -144,8 +155,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e8 { animation-name: k8; }
-@keyframes k8 {
+#e9 { animation-name: k9; }
+@keyframes k9 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   23.232% { opacity: 0; }
@@ -155,8 +166,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e9 { animation-name: k9; }
-@keyframes k9 {
+#e10 { animation-name: k10; }
+@keyframes k10 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   28.788% { opacity: 0; }
@@ -166,8 +177,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e10 { animation-name: k10; }
-@keyframes k10 {
+#e11 { animation-name: k11; }
+@keyframes k11 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   29.040% { opacity: 0; }
@@ -177,8 +188,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e11 { animation-name: k11; }
-@keyframes k11 {
+#e12 { animation-name: k12; }
+@keyframes k12 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   29.798% { opacity: 0; }
@@ -188,8 +199,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e12 { animation-name: k12; }
-@keyframes k12 {
+#e13 { animation-name: k13; }
+@keyframes k13 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   30.556% { opacity: 0; }
@@ -199,8 +210,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e13 { animation-name: k13; }
-@keyframes k13 {
+#e14 { animation-name: k14; }
+@keyframes k14 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   32.071% { opacity: 0; }
@@ -210,8 +221,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e14 { animation-name: k14; }
-@keyframes k14 {
+#e15 { animation-name: k15; }
+@keyframes k15 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   32.828% { opacity: 0; }
@@ -221,8 +232,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e15 { animation-name: k15; }
-@keyframes k15 {
+#e16 { animation-name: k16; }
+@keyframes k16 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   38.889% { opacity: 0; }
@@ -232,8 +243,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e16 { animation-name: k16; }
-@keyframes k16 {
+#e17 { animation-name: k17; }
+@keyframes k17 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   38.889% { opacity: 0; }
@@ -243,8 +254,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e17 { animation-name: k17; }
-@keyframes k17 {
+#e18 { animation-name: k18; }
+@keyframes k18 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   39.899% { opacity: 0; }
@@ -254,8 +265,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e18 { animation-name: k18; }
-@keyframes k18 {
+#e19 { animation-name: k19; }
+@keyframes k19 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   40.909% { opacity: 0; }
@@ -269,8 +280,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e19 { animation-name: k19; }
-@keyframes k19 {
+#e20 { animation-name: k20; }
+@keyframes k20 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   44.697% { opacity: 0; }
@@ -280,8 +291,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e20 { animation-name: k20; }
-@keyframes k20 {
+#e21 { animation-name: k21; }
+@keyframes k21 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   52.020% { opacity: 0; }
@@ -291,8 +302,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e21 { animation-name: k21; }
-@keyframes k21 {
+#e22 { animation-name: k22; }
+@keyframes k22 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   52.020% { opacity: 0; }
@@ -300,8 +311,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 1; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e22 { animation-name: k22; }
-@keyframes k22 {
+#e23 { animation-name: k23; }
+@keyframes k23 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   52.525% { opacity: 0; }
@@ -309,8 +320,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 1; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e23 { animation-name: k23; }
-@keyframes k23 {
+#e24 { animation-name: k24; }
+@keyframes k24 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   53.030% { opacity: 0; }
@@ -318,8 +329,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 1; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e24 { animation-name: k24; }
-@keyframes k24 {
+#e25 { animation-name: k25; }
+@keyframes k25 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   53.535% { opacity: 0; }
@@ -333,8 +344,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,44.0px); }
 }
-#e25 { animation-name: k25; }
-@keyframes k25 {
+#e26 { animation-name: k26; }
+@keyframes k26 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   61.616% { opacity: 0; }
@@ -344,8 +355,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e26 { animation-name: k26; }
-@keyframes k26 {
+#e27 { animation-name: k27; }
+@keyframes k27 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   62.374% { opacity: 0; }
@@ -355,8 +366,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e27 { animation-name: k27; }
-@keyframes k27 {
+#e28 { animation-name: k28; }
+@keyframes k28 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   70.707% { opacity: 0; }
@@ -366,8 +377,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e28 { animation-name: k28; }
-@keyframes k28 {
+#e29 { animation-name: k29; }
+@keyframes k29 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   83.333% { opacity: 0; }
@@ -375,8 +386,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 1; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e29 { animation-name: k29; }
-@keyframes k29 {
+#e30 { animation-name: k30; }
+@keyframes k30 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   84.470% { opacity: 0; }
@@ -386,8 +397,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e30 { animation-name: k30; }
-@keyframes k30 {
+#e31 { animation-name: k31; }
+@keyframes k31 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   84.848% { opacity: 0; }
@@ -397,8 +408,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e31 { animation-name: k31; }
-@keyframes k31 {
+#e32 { animation-name: k32; }
+@keyframes k32 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   85.227% { opacity: 0; }
@@ -408,8 +419,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e32 { animation-name: k32; }
-@keyframes k32 {
+#e33 { animation-name: k33; }
+@keyframes k33 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   85.606% { opacity: 0; }
@@ -419,8 +430,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
   98.485% { opacity: 0; }
   100.000% { opacity: 0; transform: translate(0.0px,0.0px); }
 }
-#e33 { animation-name: k33; }
-@keyframes k33 {
+#e34 { animation-name: k34; }
+@keyframes k34 {
   0.000% { opacity: 0; transform: translate(0.0px,0.0px); }
   1.263% { opacity: 0; }
   85.985% { opacity: 0; }
@@ -436,7 +447,6 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
 <text x="24.0" y="34.0" class="ink" font-size="17" font-weight="600">Scratch files: one file without a name, handed out in blocks</text>
 <rect class="panel" x="24.0" y="52.0" width="250.0" height="250.0" rx="6"/>
 <text x="36.0" y="74.0" class="muted" font-size="12">the directory it is made in</text>
-<text x="36.0" y="96.0" class="muted" font-size="11">where the manifest is made, or</text>
 <text x="36.0" y="112.0" class="muted" font-size="11">$TMPDIR, or /var/tmp</text>
 <text x="48.0" y="146.0" class="ink mono" font-size="13">cache/</text>
 <text x="48.0" y="168.0" class="ink mono" font-size="13">spool/</text>
@@ -453,38 +463,39 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", 
 <text x="322.0" y="232.0" class="ink" font-size="12">given back: punched where the file system can</text>
 <rect class="panel" x="24.0" y="316.0" width="832.0" height="124.0" rx="6"/>
 <text x="36.0" y="338.0" class="muted" font-size="12">a walk of a tree that the directory is in, on NFS</text>
-<g id="e2" class="a"><text x="149.0" y="236.0" class="mark" font-size="12" font-weight="600" text-anchor="middle">no new name here</text></g>
-<g id="e7" class="a"><text x="48.0" y="212.0" class="ink mono" font-size="13">.uapi16-Xq3f8k</text></g>
-<g id="e16" class="a"><rect class="hole" x="302.0" y="100.0" width="48.0" height="40.0" rx="4"/></g>
-<g id="e17" class="a"><rect class="hole" x="354.0" y="100.0" width="48.0" height="40.0" rx="4"/></g>
-<g id="e18" class="a"><rect class="hole" x="406.0" y="100.0" width="48.0" height="40.0" rx="4"/></g>
-<g id="e21" class="a"><text x="48.0" y="366.0" class="ink mono" font-size="13">cache/</text></g>
-<g id="e22" class="a"><text x="48.0" y="388.0" class="ink mono" font-size="13">.nfs000000000a4f0001</text></g>
-<g id="e23" class="a"><text x="48.0" y="410.0" class="ink mono" font-size="13">spool/</text></g>
-<g id="e26" class="a"><text x="250.0" y="388.0" class="mark" font-size="12" font-weight="600">inode and status of the scratch file: passed over</text></g>
-<g id="e29" class="a"><rect class="hole" x="458.0" y="100.0" width="48.0" height="40.0" rx="4"/></g>
-<g id="e30" class="a"><rect class="hole" x="510.0" y="100.0" width="48.0" height="40.0" rx="4"/></g>
-<g id="e31" class="a"><rect class="hole" x="562.0" y="100.0" width="48.0" height="40.0" rx="4"/></g>
-<g id="e32" class="a"><rect class="hole" x="614.0" y="100.0" width="48.0" height="40.0" rx="4"/></g>
-<g id="e33" class="a"><rect class="hole" x="666.0" y="100.0" width="48.0" height="40.0" rx="4"/></g>
-<g id="e3" class="a"><rect class="s1" x="302.0" y="100.0" width="48.0" height="40.0" rx="4"/><text x="326.0" y="124.5" class="on" font-size="11" font-weight="600" text-anchor="middle">run</text></g>
-<g id="e4" class="a"><rect class="s1" x="354.0" y="100.0" width="48.0" height="40.0" rx="4"/><text x="378.0" y="124.5" class="on" font-size="11" font-weight="600" text-anchor="middle">run</text></g>
-<g id="e5" class="a"><rect class="s1" x="406.0" y="100.0" width="48.0" height="40.0" rx="4"/><text x="430.0" y="124.5" class="on" font-size="11" font-weight="600" text-anchor="middle">run</text></g>
-<g id="e8" class="a"><line class="line" x1="44" y1="208" x2="168" y2="208" style="stroke-width:2"/></g>
-<g id="e10" class="a"><rect class="s2" x="458.0" y="100.0" width="48.0" height="40.0" rx="4"/><text x="482.0" y="124.5" class="on" font-size="11" font-weight="600" text-anchor="middle">pages</text></g>
-<g id="e11" class="a"><rect class="s2" x="510.0" y="100.0" width="48.0" height="40.0" rx="4"/><text x="534.0" y="124.5" class="on" font-size="11" font-weight="600" text-anchor="middle">pages</text></g>
-<g id="e12" class="a"><rect class="s3" x="562.0" y="100.0" width="48.0" height="40.0" rx="4"/><text x="586.0" y="124.5" class="on" font-size="11" font-weight="600" text-anchor="middle">names</text></g>
-<g id="e13" class="a"><rect class="s1" x="614.0" y="100.0" width="48.0" height="40.0" rx="4"/><text x="638.0" y="124.5" class="on" font-size="11" font-weight="600" text-anchor="middle">run</text></g>
-<g id="e14" class="a"><rect class="s1" x="666.0" y="100.0" width="48.0" height="40.0" rx="4"/><text x="690.0" y="124.5" class="on" font-size="11" font-weight="600" text-anchor="middle">run</text></g>
-<g id="e19" class="a"><rect class="s2" x="406.0" y="100.0" width="48.0" height="40.0" rx="4"/><text x="430.0" y="124.5" class="on" font-size="11" font-weight="600" text-anchor="middle">pages</text></g>
-<g id="e24" class="a"><path class="ink" d="M36.0 357.5l9.0 4.5l-9.0 4.5z"/></g>
-<g id="e0" class="a"><text x="24.0" y="477.0" class="ink" font-size="14">Nothing is opened until something does not fit into memory: the scratch space</text><text x="24.0" y="496.0" class="ink" font-size="14">of a small manifest never makes a file.</text></g>
-<g id="e1" class="a"><text x="24.0" y="477.0" class="ink" font-size="14">The sort writes its first run. The first block makes the file, with O_TMPFILE: it has</text><text x="24.0" y="496.0" class="ink" font-size="14">no name in the directory, and it is gone once it is closed.</text></g>
-<g id="e6" class="a"><text x="24.0" y="477.0" class="ink" font-size="14">Where the file system can't do that, as FAT, the file gets a name nobody can guess,</text><text x="24.0" y="496.0" class="ink" font-size="14">and loses it at once.</text></g>
-<g id="e9" class="a"><text x="24.0" y="477.0" class="ink" font-size="14">The table of the hard links outgrows memory: its pages and its first names take</text><text x="24.0" y="496.0" class="ink" font-size="14">blocks of the same file, and so does the next run of the sort.</text></g>
-<g id="e15" class="a"><text x="24.0" y="477.0" class="ink" font-size="14">The merge gives back the blocks it has read. The scratch space punches them where the</text><text x="24.0" y="496.0" class="ink" font-size="14">file system can, and hands them out again before the file grows.</text></g>
-<g id="e20" class="a"><text x="24.0" y="477.0" class="ink" font-size="14">The directory can be in a tree that a manifest lists. NFS shows a file that was unlinked</text><text x="24.0" y="496.0" class="ink" font-size="14">while it is open under a name, and so does FUSE. A walk can come to such a name.</text></g>
-<g id="e25" class="a"><text x="24.0" y="477.0" class="ink" font-size="14">The walk knows the scratch file by its inode and its status, as one of the files</text><text x="24.0" y="496.0" class="ink" font-size="14">of the manifest's own, and passes over it.</text></g>
-<g id="e27" class="a"><text x="24.0" y="477.0" class="ink" font-size="14">That is also why the file is not closed before the manifest is written: NFS and FUSE remove</text><text x="24.0" y="496.0" class="ink" font-size="14">such a name some time after the close, and a walk in between would list the file, or fail.</text></g>
-<g id="e28" class="a"><text x="24.0" y="477.0" class="ink" font-size="14">Once every block is back, the file is emptied, and it is closed with the writer.</text><text x="24.0" y="496.0" class="ink" font-size="14">So a manifest makes one scratch file at most.</text></g>
+<g id="e0" class="a"><text x="36.0" y="96.0" class="muted" font-size="11">where the manifest is made, or</text></g>
+<g id="e3" class="a"><text x="149.0" y="236.0" class="mark" font-size="12" font-weight="600" text-anchor="middle">no new name here</text></g>
+<g id="e8" class="a"><text x="48.0" y="212.0" class="ink mono" font-size="13">.uapi16-Xq3f8k</text></g>
+<g id="e17" class="a"><rect class="hole" x="302.0" y="100.0" width="48.0" height="40.0" rx="4"/></g>
+<g id="e18" class="a"><rect class="hole" x="354.0" y="100.0" width="48.0" height="40.0" rx="4"/></g>
+<g id="e19" class="a"><rect class="hole" x="406.0" y="100.0" width="48.0" height="40.0" rx="4"/></g>
+<g id="e22" class="a"><text x="48.0" y="366.0" class="ink mono" font-size="13">cache/</text></g>
+<g id="e23" class="a"><text x="48.0" y="388.0" class="ink mono" font-size="13">.nfs000000000a4f0001</text></g>
+<g id="e24" class="a"><text x="48.0" y="410.0" class="ink mono" font-size="13">spool/</text></g>
+<g id="e27" class="a"><text x="250.0" y="388.0" class="mark" font-size="12" font-weight="600">inode and status of the scratch file: passed over</text></g>
+<g id="e30" class="a"><rect class="hole" x="458.0" y="100.0" width="48.0" height="40.0" rx="4"/></g>
+<g id="e31" class="a"><rect class="hole" x="510.0" y="100.0" width="48.0" height="40.0" rx="4"/></g>
+<g id="e32" class="a"><rect class="hole" x="562.0" y="100.0" width="48.0" height="40.0" rx="4"/></g>
+<g id="e33" class="a"><rect class="hole" x="614.0" y="100.0" width="48.0" height="40.0" rx="4"/></g>
+<g id="e34" class="a"><rect class="hole" x="666.0" y="100.0" width="48.0" height="40.0" rx="4"/></g>
+<g id="e4" class="a"><rect class="s1" x="302.0" y="100.0" width="48.0" height="40.0" rx="4"/><text x="326.0" y="124.5" class="on" font-size="11" font-weight="600" text-anchor="middle">run</text></g>
+<g id="e5" class="a"><rect class="s1" x="354.0" y="100.0" width="48.0" height="40.0" rx="4"/><text x="378.0" y="124.5" class="on" font-size="11" font-weight="600" text-anchor="middle">run</text></g>
+<g id="e6" class="a"><rect class="s1" x="406.0" y="100.0" width="48.0" height="40.0" rx="4"/><text x="430.0" y="124.5" class="on" font-size="11" font-weight="600" text-anchor="middle">run</text></g>
+<g id="e9" class="a"><line class="line" x1="44" y1="208" x2="168" y2="208" style="stroke-width:2"/></g>
+<g id="e11" class="a"><rect class="s2" x="458.0" y="100.0" width="48.0" height="40.0" rx="4"/><text x="482.0" y="124.5" class="on" font-size="11" font-weight="600" text-anchor="middle">pages</text></g>
+<g id="e12" class="a"><rect class="s2" x="510.0" y="100.0" width="48.0" height="40.0" rx="4"/><text x="534.0" y="124.5" class="on" font-size="11" font-weight="600" text-anchor="middle">pages</text></g>
+<g id="e13" class="a"><rect class="s3" x="562.0" y="100.0" width="48.0" height="40.0" rx="4"/><text x="586.0" y="124.5" class="on" font-size="11" font-weight="600" text-anchor="middle">names</text></g>
+<g id="e14" class="a"><rect class="s1" x="614.0" y="100.0" width="48.0" height="40.0" rx="4"/><text x="638.0" y="124.5" class="on" font-size="11" font-weight="600" text-anchor="middle">run</text></g>
+<g id="e15" class="a"><rect class="s1" x="666.0" y="100.0" width="48.0" height="40.0" rx="4"/><text x="690.0" y="124.5" class="on" font-size="11" font-weight="600" text-anchor="middle">run</text></g>
+<g id="e20" class="a"><rect class="s2" x="406.0" y="100.0" width="48.0" height="40.0" rx="4"/><text x="430.0" y="124.5" class="on" font-size="11" font-weight="600" text-anchor="middle">pages</text></g>
+<g id="e25" class="a"><path class="ink" d="M36.0 357.5l9.0 4.5l-9.0 4.5z"/></g>
+<g id="e1" class="a"><text x="24.0" y="477.0" class="ink" font-size="14">Nothing is opened until something does not fit into memory: the scratch space</text><text x="24.0" y="496.0" class="ink" font-size="14">of a small manifest never makes a file.</text></g>
+<g id="e2" class="a"><text x="24.0" y="477.0" class="ink" font-size="14">The sort writes its first run. The first block makes the file, with O_TMPFILE: it has</text><text x="24.0" y="496.0" class="ink" font-size="14">no name in the directory, and it is gone once it is closed.</text></g>
+<g id="e7" class="a"><text x="24.0" y="477.0" class="ink" font-size="14">Where the file system can't do that, as FAT, the file goes to $TMPDIR, and where that</text><text x="24.0" y="496.0" class="ink" font-size="14">can't either, it gets a name nobody can guess there, and loses it at once.</text></g>
+<g id="e10" class="a"><text x="24.0" y="477.0" class="ink" font-size="14">The table of the hard links outgrows memory: its pages and its first names take</text><text x="24.0" y="496.0" class="ink" font-size="14">blocks of the same file, and so does the next run of the sort.</text></g>
+<g id="e16" class="a"><text x="24.0" y="477.0" class="ink" font-size="14">The merge gives back the blocks it has read. The scratch space punches them where the</text><text x="24.0" y="496.0" class="ink" font-size="14">file system can, and hands them out again before the file grows.</text></g>
+<g id="e21" class="a"><text x="24.0" y="477.0" class="ink" font-size="14">The directory can be in a tree that a manifest lists. NFS shows a file that was unlinked</text><text x="24.0" y="496.0" class="ink" font-size="14">while it is open under a name, and so does FUSE. A walk can come to such a name.</text></g>
+<g id="e26" class="a"><text x="24.0" y="477.0" class="ink" font-size="14">The walk knows the scratch file by its inode and its status, as one of the files</text><text x="24.0" y="496.0" class="ink" font-size="14">of the manifest's own, and passes over it.</text></g>
+<g id="e28" class="a"><text x="24.0" y="477.0" class="ink" font-size="14">That is also why the file is not closed before the manifest is written: NFS and FUSE remove</text><text x="24.0" y="496.0" class="ink" font-size="14">such a name some time after the close, and a walk in between would list the file, or fail.</text></g>
+<g id="e29" class="a"><text x="24.0" y="477.0" class="ink" font-size="14">Once every block is back, the file is emptied, and it is closed with the writer.</text><text x="24.0" y="496.0" class="ink" font-size="14">So a manifest makes one scratch file at most.</text></g>
 </svg>
