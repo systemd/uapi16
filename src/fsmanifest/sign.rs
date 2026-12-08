@@ -169,7 +169,13 @@ Exit status: 0 on success, 2 on failure.
         let path = match &self.output {
             Output::Stdout => {
                 let out = StandardOutput::open().map_err(Failure::Stdout)?;
-                let failed = |error: uapi16::Error| Failure::Message(error.to_string());
+                // The library writes the signatures, and what is buffered
+                // once it finishes. Where that fails with EPIPE, it stays an
+                // error of standard output, which main() dies of SIGPIPE for.
+                let failed = |error: uapi16::Error| match error.io_error().map(io::Error::kind) {
+                    Some(io::ErrorKind::BrokenPipe) => Failure::Stdout(io::Error::from(error)),
+                    _ => Failure::Message(error.to_string()),
+                };
                 let out = self.sign(input, BufWriter::new(out), Failure::Stdout, failed)?;
                 return out
                     .into_inner()

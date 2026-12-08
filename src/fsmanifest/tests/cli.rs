@@ -6,8 +6,12 @@ use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::Write;
+use std::net::Shutdown;
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -665,15 +669,21 @@ fn says_when_standard_output_cannot_be_written() {
 }
 
 #[test]
-fn stops_quietly_where_no_one_reads_the_help() {
-    // Standard output a pipe whose reader went away. fsmanifest ignores
-    // SIGPIPE, as Rust programs do, so its writes fail with EPIPE.
-    let closed = || {
-        let (reader, writer) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
-        drop(reader);
-        Stdio::from(writer)
+fn dies_of_sigpipe_where_the_reader_went_away() {
+    // fsmanifest ignores SIGPIPE, as Rust programs do, so a write to a pipe
+    // whose reader went away fails with EPIPE. It dies of SIGPIPE for that
+    // without a word, as cat does, which leaves SIGPIPE at its default: for
+    // a help text, and for a manifest, signed or not, which is cut short.
+    let dies = |args: &[&str]| {
+        let output = to_shut_socket(args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            (output.status.signal(), stderr.as_ref()),
+            (Some(libc::SIGPIPE), ""),
+            "{:?}",
+            args
+        );
     };
-    // The reader of a help text read as much of it as it wanted.
     for args in [
         &["--help"][..],
         &["-h"],
@@ -683,32 +693,61 @@ fn stops_quietly_where_no_one_reads_the_help() {
         &["sign", "--help"],
         &["generate", "--features=help"],
     ] {
-        let mut tool = Run::tool(args);
-        tool.stdin(Stdio::null()).stdout(closed());
-        let run = Run::ended(&mut tool);
-        assert_eq!((run.status, run.stderr.as_str()), (SUCCESS, ""), "{:?}", args);
+        dies(args);
     }
-    // A manifest that is cut short is a failure, signed or not.
     let tmp = TempDir::new("closed");
     let tree = tmp.tree();
     let unsigned = tmp.path("unsigned");
     Run::of(&["generate", &tree, &unsigned]).silent();
-    let broken = "standard output: Broken pipe (os error 32)";
-    let mut tool = Run::tool(&["generate", &tree]);
-    tool.stdin(Stdio::null()).stdout(closed());
-    assert_eq!(Run::ended(&mut tool).failure(), broken);
-    if !has_libcrypto("stops_quietly_where_no_one_reads_the_help") {
+    dies(&["generate", &tree]);
+    // Any other failure is said, with the status 2.
+    let missing = tmp.path("missing");
+    let said = Run::from(to_shut_socket(&["generate", &missing])).failure();
+    assert_eq!(said, format!("{}: No such file or directory (os error 2)", missing));
+    if !has_libcrypto("dies_of_sigpipe_where_the_reader_went_away") {
         return;
     }
     let (ec_key, ec_crt) = (key("ec.key"), key("ec.crt"));
-    for args in [
-        &["generate", "--private-key", &ec_key, "--certificate", &ec_crt, &tree][..],
-        &["sign", "--private-key", &ec_key, "--certificate", &ec_crt, &unsigned],
-    ] {
-        let mut tool = Run::tool(args);
-        tool.stdin(Stdio::null()).stdout(closed());
-        assert_eq!(Run::ended(&mut tool).failure(), broken, "{:?}", args);
+    dies(&["generate", "--private-key", &ec_key, "--certificate", &ec_crt, &tree]);
+    dies(&["sign", "--private-key", &ec_key, "--certificate", &ec_crt, &unsigned]);
+    // The library writes out what sign buffered once the manifest is
+    // complete, as above, and also where a signature doesn't fit into the
+    // buffer, of 8 KiB, while it writes the signature.
+    let (slh_key, slh_crt) = (key("slh-dsa-sha2-128f.key"), key("slh-dsa-sha2-128f.crt"));
+    let signed = tmp.path("signed");
+    let run = Run::of(&[
+        "sign",
+        "--private-key",
+        &slh_key,
+        "--certificate",
+        &slh_crt,
+        &unsigned,
+        &signed,
+    ]);
+    if before_openssl_3_5(&run) {
+        eprintln!("skipping SLH-DSA: {}", run.stderr);
+        return;
     }
+    run.silent();
+    assert!(fs::metadata(&signed).unwrap().len() > 8 << 10);
+    dies(&["sign", "--private-key", &slh_key, "--certificate", &slh_crt, &unsigned]);
+}
+
+/// Runs the tool with the arguments `args` and with standard output one end
+/// of a pair of sockets, shut down for writing before it started, and
+/// returns how it ended. A write to it fails with EPIPE, as one to a pipe
+/// whose reader went away does, but for sure: with a pipe, another test
+/// that starts a program right while the pipe is made can hand the reader
+/// on to its child, which keeps it until it runs its program.
+fn to_shut_socket(args: &[&str]) -> Output {
+    // The other end stays open, so that the shutdown alone fails the writes.
+    let (_other, socket) = UnixStream::pair().unwrap();
+    socket.shutdown(Shutdown::Write).unwrap();
+    let mut tool = Run::tool(args);
+    tool.stdin(Stdio::null())
+        .stdout(Stdio::from(OwnedFd::from(socket)))
+        .stderr(Stdio::piped());
+    tool.output().unwrap()
 }
 
 #[test]

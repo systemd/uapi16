@@ -256,8 +256,8 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 - fsmanifest denies unsafe code as well. The exceptions are its module
   libcrypto, which loads libcrypto of OpenSSL with dlopen() and calls
   it, and its module signals, which catches signals with sigaction()
-  while a passphrase is asked for. No pointer of libcrypto leaves its
-  module.
+  while a passphrase is asked for, and raises SIGPIPE where a reader went
+  away. No pointer of libcrypto leaves its module.
 - Every unsafe block has a `// SAFETY:` comment that says why it holds.
   Every unsafe function has a `# Safety` section that says what its
   caller promises.
