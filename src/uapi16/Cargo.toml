@@ -11,8 +11,9 @@ repository = "https://github.com/systemd/uapi16"
 keywords = ["uapi", "manifest", "filesystem", "systemd", "json-seq"]
 categories = ["filesystem", "parser-implementations", "encoding"]
 # What the package cargo publish uploads holds next to Cargo.toml and
-# Cargo.lock. The header, the configuration of cbindgen, the version script
-# and the two scripts are what the C library is built and installed with.
+# Cargo.lock. The header, the configuration of cbindgen, the version script,
+# the man pages and the two scripts are what the C library is built and
+# installed with.
 include = [
     "/*.rs",
     "/tests/",
@@ -23,6 +24,7 @@ include = [
     "/cbindgen.toml",
     "/install.sh",
     "/libuapi16.sym",
+    "/man/",
     "/uapi16.h",
 ]
 

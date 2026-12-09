@@ -95,7 +95,10 @@ With the feature capi, the crate is also a C library, libuapi16. It
 builds manifests, reads and writes them record by record, and lists the
 sources of the data of the files they describe. uapi16.h declares its
 functions and says what each of them does. What holds for all of them
-is at its top.
+is at its top. The man pages in man/ say the same, as they are
+generated from the comments of uapi16.h, and install.sh installs them.
+`man libuapi16` describes the library and lists the pages of its
+objects.
 
 So can a release of the C library: it can take away a function or
 change how it is called. libuapi16.sym moves such a function to the node
@@ -133,8 +136,8 @@ any but NUL, and a terminal takes them as commands.
 tests/capi.sh builds and runs them.
 
 build.sh builds the static library with cargo and links the shared one
-from it with the C compiler. install.sh installs both with uapi16.h and
-uapi16.pc:
+from it with the C compiler. install.sh installs both with uapi16.h,
+uapi16.pc and the man pages:
 
     ./build.sh
     ./install.sh --prefix=/usr
@@ -152,9 +155,9 @@ A program that uses the library gets the flags for it from pkg-config:
     cc -o program program.c $(pkg-config --cflags --libs uapi16)
 
 install.sh --disable-shared installs no shared library, only the static
-one with uapi16.h and uapi16.pc. uapi16.pc then has what a static link
-needs in Libs, so the same flags link the static library, also for a
-build that runs pkg-config without --static, as cgo does. A
+one with uapi16.h, uapi16.pc and the man pages. uapi16.pc then has what
+a static link needs in Libs, so the same flags link the static library,
+also for a build that runs pkg-config without --static, as cgo does. A
 libuapi16.so that an earlier full install left in the libdir is what
 -luapi16 links, though, and install.sh leaves it there, so remove it
 first.

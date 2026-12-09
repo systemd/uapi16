@@ -19,10 +19,13 @@ The tarballs of a release have it prebuilt, see below.
 ## C library
 
 From the top of the repository, these build the C library and install
-it into /usr:
+it into /usr, with its man pages:
 
     src/uapi16/build.sh
     src/uapi16/install.sh --prefix=/usr
+
+`man libuapi16` then describes the library and lists the pages of its
+objects and functions.
 
 ## Release tarballs
 
