@@ -5,58 +5,150 @@ use super::*;
 
 /// Summary: read a manifest record by record
 ///
-/// Reads a manifest record by record, and checks it. Made by
+/// A uapi16_reader reads a manifest record by record. It checks each record
+/// against the rules of the specification, including that the file objects
+/// below a directory follow it directly, in the order that the manifest
+/// declares.
+///
 /// uapi16_reader_open(), uapi16_reader_open_memory() and
-/// uapi16_reader_new(), and freed by uapi16_reader_free().
+/// uapi16_reader_new() create a reader, and uapi16_reader_free() frees it.
+/// uapi16_reader_set_signed_part_fn(), uapi16_reader_set_verifier(),
+/// uapi16_reader_set_verify_flags() and uapi16_reader_set_max_signatures()
+/// configure it, and must be called before the first read.
 ///
-/// The reader checks every object against the rules of the specification,
-/// and where it comes: right after the object of its directory, and in the
-/// order the manifest declares. It keeps one record and a buffer of 64 KiB
-/// in memory, whatever the size of the manifest, with the name of the last
-/// file object and the windows of validity of the directories that object
-/// is in: of each one with a window of its own or that is revoked, the
-/// window and the length of its name, see
-/// uapi16_file_object_check_validity(). It reads its descriptor once, so a
-/// manifest can come through a pipe. A reader of memory reads the bytes it
-/// borrows the same way, into that buffer a piece at a time, and never
-/// keeps a copy of all of them. A fed reader has no buffer: it takes what
-/// its caller feeds it up to the end of the record it reads, see
-/// uapi16_reader_feed().
+/// uapi16_reader_next() returns UAPI16_READ_ROOT once it has read the root,
+/// then UAPI16_READ_FILE for each file object, and UAPI16_READ_END once it
+/// has read and checked the trailer. If signature objects follow the file
+/// objects, it returns UAPI16_READ_SIGNATURES_BEGIN before them. The caller
+/// can then read them with uapi16_reader_next_signature(), or call
+/// uapi16_reader_next() again, which reads and checks them without
+/// returning them.
 ///
-/// Making a reader reads nothing. uapi16_reader_next() reads, and says what
-/// it read with a uapi16_read_t: UAPI16_READ_ROOT first, once it has read
-/// the root, then the file objects. It returns UAPI16_READ_END once it has
-/// read and checked the trailer: then the manifest is complete. Where
-/// signature objects follow the file objects, it returns
-/// UAPI16_READ_SIGNATURES_BEGIN first. A caller that wants them reads them
-/// with uapi16_reader_next_signature() then. A caller that does not goes on
-/// with uapi16_reader_next(), which passes over them.
+/// The library does not verify signatures itself. Until a read returns
+/// UAPI16_READ_END, the manifest may be incomplete. A caller that needs a
+/// signed manifest must set a verifier with uapi16_reader_set_verifier().
+/// With a verifier, UAPI16_READ_END means that the manifest is complete and
+/// that the verifier accepted it. Without one, it means only that the
+/// manifest is complete, and a manifest that ends without
+/// UAPI16_READ_SIGNATURES_BEGIN has no signature objects.
 ///
-/// The signature objects are checked and not verified: the library verifies
-/// nothing. A caller that needs a signature sets a verifier before the first
-/// read, see uapi16_reader_set_verifier(), and the reader returns
-/// UAPI16_READ_END only once the verifier judged a signature object
-/// UAPI16_VERDICT_VERIFIED. Until then, nothing the reader handed out counts.
+/// As the reader reads the signed part of the manifest, the bytes that its
+/// signatures cover, it passes them to the callback of
+/// uapi16_reader_set_signed_part_fn() and to the verifier.
 ///
-/// The reader doesn't compare the file objects that share an inode token,
-/// see uapi16_file_object_inode_token(): each says what it says. A caller
-/// that makes their names hard links of one file compares each later one
-/// with the first one of its token, and refuses one that says something
-/// else about the file, such as its type, mode, owner, size or hash.
-/// Otherwise a later name gets what the first one says, whatever it says
-/// itself.
+/// A read that fails ends the reader. Every later call to
+/// uapi16_reader_next(), uapi16_reader_next_signature() and
+/// uapi16_reader_feed() then fails with ESTALE. A failure with -EAGAIN does
+/// not end the reader.
 ///
-/// The reader hands the signed part of the manifest to the callback of its
-/// caller as it reads it, see uapi16_reader_open(), and to its verifier,
-/// see uapi16_reader_set_verifier().
+/// Return value: On failure, the functions that take `reterr_error` also
+/// store an error in `*reterr_error`, unless `reterr_error` is NULL. Its
+/// kind is the one given in parentheses after the errno below. The caller
+/// frees it with uapi16_error_free().
 ///
-/// Once one of the two failed to read an object, every later call of them
-/// fails with UAPI16_ERROR_ENDED, and so does uapi16_reader_feed() before
-/// uapi16_reader_feed_end(). The error says what the read failed with, and
-/// names its record and its file as the error of the read did. EAGAIN of a
-/// descriptor that does not block, and of a fed reader that needs to be
-/// fed, is the exception: the reader lost nothing, also of the root, and
-/// reads on with the next call.
+/// Errors:
+///
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `reader` is NULL, or one of
+///   the `ret_` arguments is NULL.
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `reterr_error` points to a
+///   pointer that is not NULL, such as an error that was not freed. In that
+///   case, the function stores no error.
+/// - ECHILD (UAPI16_ERROR_INVALID_ARGUMENT): The function was called in the
+///   child of a fork(2) with an object that the parent created.
+/// - UAPI16_ERROR_IO: uapi16_reader_next() and
+///   uapi16_reader_next_signature() can also fail with any error of read(2).
+///   The kind of such an error is UAPI16_ERROR_IO.
+/// - UAPI16_ERROR_CALLBACK: If a callback of the reader or of its verifier
+///   fails, uapi16_reader_next() and uapi16_reader_next_signature() fail
+///   with the errno that the callback returned. The kind of such an error is
+///   UAPI16_ERROR_CALLBACK. See uapi16_signed_part_fn_t(3) and
+///   uapi16_verify_fn_t(3).
+///
+/// Notes:
+///
+/// A reader keeps at most one record and a buffer of 64 KiB in memory,
+/// whatever the size of the manifest. It reads its input once, from start
+/// to end, so the input can be a pipe.
+///
+/// The reader does not compare the file objects that share an inode token,
+/// see uapi16_file_object_inode_token(). A caller that turns the file
+/// objects with the same token into hard links of one file must compare
+/// each of them with the first file object that has the token, and refuse
+/// one that differs in type, mode, owner, size or hash. Otherwise a later
+/// name gets the first one's file, whatever its own file object states.
+///
+/// Examples:
+///
+/// The following program prints the number of regular files that a
+/// manifest lists, and the sum of the sizes that the manifest records for
+/// them. It sets no verifier, so it reads any complete manifest, signed or
+/// not.
+///
+/// ```c
+/// #include <fcntl.h>
+/// #include <inttypes.h>
+/// #include <stdio.h>
+/// #include <stdlib.h>
+/// #include <string.h>
+/// #include <sys/stat.h>
+/// #include <unistd.h>
+/// #include <uapi16.h>
+///
+/// int
+/// main(int argc, char *argv[])
+/// {
+///     int fd, r;
+///     uint32_t type;
+///     uint64_t size, files = 0, bytes = 0;
+///     uapi16_error *error = NULL;
+///     uapi16_reader *reader = NULL;
+///     uapi16_file_object *object = NULL;
+///
+///     if (argc != 2) {
+///         fprintf(stderr, "Usage: %s MANIFEST\n", argv[0]);
+///         exit(EXIT_FAILURE);
+///     }
+///
+///     fd = open(argv[1], O_RDONLY | O_CLOEXEC);
+///     if (fd == -1) {
+///         perror("open");
+///         exit(EXIT_FAILURE);
+///     }
+///
+///     r = uapi16_reader_open(fd, &reader, &error);
+///     while (r >= 0) {
+///         r = uapi16_reader_next(reader, &object, &error);
+///         if (r == UAPI16_READ_END)
+///             break;
+///         if (r != UAPI16_READ_FILE)
+///             continue;
+///         if (uapi16_file_object_type(object, &type) < 0
+///             || !S_ISREG(type))
+///             continue;
+///         files++;
+///         if (uapi16_file_object_size(object, &size) == 0)
+///             bytes += size;
+///     }
+///     if (r < 0) {
+///         const char *message = strerror(-r);
+///
+///         if (error != NULL)
+///             message = uapi16_error_message(error);
+///         fprintf(stderr, "%s: %s\n", argv[1], message);
+///         exit(EXIT_FAILURE);
+///     }
+///
+///     printf("%" PRIu64 " regular files, %" PRIu64 " bytes\n",
+///            files, bytes);
+///
+///     uapi16_file_object_free(object);
+///     uapi16_reader_free(reader);
+///     close(fd);
+///     exit(EXIT_SUCCESS);
+/// }
+/// ```
+///
+/// See also: fsmanifest(1)
 #[derive(Debug)]
 pub(super) struct uapi16_reader {
     /// The reader, of what the reader was opened on, with the callback of
@@ -430,29 +522,22 @@ impl From<uapi16_error> for Unread {
     }
 }
 
-/// Makes a reader of the manifest that the descriptor `fd` holds, and stores
-/// it in `ret_reader`. It reads nothing: uapi16_reader_next() reads the root
-/// first, and whatever is wrong with the manifest comes from there, as it
-/// does where the descriptor holds nothing at all. The reader borrows `fd`
-/// until it is freed: the caller keeps it open until then, and closes it
-/// itself. A descriptor that does not block, such as a pipe that an event
-/// loop waits on, works as well: where it has nothing right now,
-/// uapi16_reader_next() returns -EAGAIN, and reads on with the next call.
+/// uapi16_reader_open() creates a reader for the manifest that the file
+/// descriptor `fd` refers to, and stores it in `*ret_reader`. It does not
+/// read from `fd`. The first call to uapi16_reader_next() reads the root,
+/// and fails if the manifest is malformed or empty.
 ///
-/// The reader hands the signed part of the manifest to a callback of the
-/// caller, see uapi16_reader_set_signed_part_fn(), and to its verifier.
+/// The reader uses `fd` until uapi16_reader_free() returns, and never
+/// closes it. The caller must keep `fd` open until then.
 ///
-/// Nothing the reader hands out is checked against a signature, and what
-/// the objects say counts only once a signature checked out over the
-/// signed part and the reader returned UAPI16_READ_END. A caller that
-/// verifies sets a verifier, see uapi16_reader_set_verifier(): then
-/// UAPI16_READ_END comes only for a manifest whose signature checked out,
-/// from uapi16_reader_next() or uapi16_reader_next_signature(), whichever
-/// read the trailer, and the caller needs no callback of its own, as the
-/// verifier gets the signed part. Without one, a manifest that comes to
-/// UAPI16_READ_END without UAPI16_READ_SIGNATURES_BEGIN is not signed.
-/// The reader takes UAPI16_SIGNATURES_MAX_DEFAULT signature objects at
-/// most, see uapi16_reader_set_max_signatures().
+/// `fd` may be nonblocking, such as a pipe that an event loop polls.
+/// uapi16_reader_next() then returns -EAGAIN when `fd` has no data ready.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EBADF (UAPI16_ERROR_INVALID_ARGUMENT): `fd` is negative.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_reader_open(
@@ -478,19 +563,23 @@ pub(super) unsafe extern "C" fn uapi16_reader_open(
     unsafe { uapi16_reader::returned(made, ret_reader, reterr_error) }
 }
 
-/// Makes a reader of the manifest of the `size` bytes at `data`, and stores
-/// it in `ret_reader`. It reads nothing, as uapi16_reader_open() does. The
-/// reader borrows the bytes and reads them a piece at a time, as it reads a
-/// descriptor, and never copies all of them: the caller keeps them alive and
-/// unchanged until uapi16_reader_free() returns, and it is the caller's
-/// bug to free them or change them earlier. Nothing the reader hands out
-/// points into them, so the file objects it read and the errors stay once
-/// the bytes are gone. The reader is a reader as any other, and never
-/// waits for more. A call that fails leaves the bytes with the caller.
+/// uapi16_reader_open_memory() creates a reader for the manifest in the
+/// `size` bytes at `data`, and stores it in `*ret_reader`. Like
+/// uapi16_reader_open(), it does not read the manifest yet.
 ///
-/// The callback of uapi16_reader_set_signed_part_fn() gets the signed part
-/// in the pieces of the buffer of the reader, not in the bytes of the
-/// caller: they are the bytes the reader read.
+/// The reader uses the buffer until uapi16_reader_free() returns, and the
+/// caller must not change or free it until then. Nothing that the reader
+/// returns points into the buffer, so the objects and errors that it
+/// returned stay valid after the buffer is freed. The end of the buffer is
+/// the end of the input, so uapi16_reader_next() never returns -EAGAIN for
+/// such a reader.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `data` is NULL and `size` is
+///   not 0, or `size` is larger than PTRDIFF_MAX.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_reader_open_memory(
@@ -525,15 +614,16 @@ pub(super) unsafe extern "C" fn uapi16_reader_open_memory(
     unsafe { uapi16_reader::returned(made, ret_reader, reterr_error) }
 }
 
-/// Makes a reader that has no input of its own, and stores it in
-/// `ret_reader`: its caller feeds it the manifest with uapi16_reader_feed(),
-/// and says that it ended with uapi16_reader_feed_end(). It is for bytes
-/// that come in callbacks of the caller, such as those of a download. Where
-/// the reader needs more of them, uapi16_reader_next() returns -EAGAIN, as
-/// for a descriptor that does not block, and reads on once it was fed. It
-/// returns UAPI16_READ_END only after uapi16_reader_feed_end(): nothing may
-/// follow the trailer, so the trailer is the last record only once the
-/// input ended. It hands the signed part over as uapi16_reader_open() says.
+/// uapi16_reader_new() creates a reader that the caller feeds with
+/// uapi16_reader_feed(), and stores it in `*ret_reader`. The caller marks
+/// the end of the input with uapi16_reader_feed_end(). This is for a
+/// manifest that arrives in pieces, such as in the callbacks of a download.
+///
+/// uapi16_reader_next() returns -EAGAIN when the reader needs more input.
+/// It returns UAPI16_READ_END only after uapi16_reader_feed_end(), since
+/// nothing may follow the trailer.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_reader_new(ret_reader: *mut *mut uapi16_reader) -> c_int {
@@ -547,51 +637,44 @@ pub(super) unsafe extern "C" fn uapi16_reader_new(ret_reader: *mut *mut uapi16_r
     unsafe { uapi16_reader::returned(made, ret_reader, ErrorOut::NONE) }
 }
 
-/// Has the reader hand the signed part of the manifest to `fn` with
-/// `userdata` as it reads it. The signed part is what the signature
-/// objects sign: all that comes before the record separator of the first
-/// of them, or in a manifest without one all that comes before the record
-/// separator of the trailer. Those are the bytes as they are, from the
-/// first one on: the record separators, empty records and whitespace, and
-/// the objects of other media types that the reader passes over. A caller
-/// verifies a signature over what `fn` gets, with a verifier of its own:
-/// the library verifies nothing, and which keys to trust is up to the
-/// caller. A real signature is over the signed part itself, as the
-/// signature of CMS that fsmanifest makes, see SIGNING in fsmanifest(1). A
-/// tool that derives the UUID or the volume serial number of a file system
-/// from the manifest, as mkfs.erofs does, takes the SHA-256 hash of the
-/// same bytes, so that the identifier stays when the manifest is signed.
+/// uapi16_reader_set_signed_part_fn() sets `fn` as the callback that
+/// receives the signed part of the manifest as the reader reads it, with
+/// `userdata` as its last argument.
 ///
-/// `fn` gets them in order, each byte once, in pieces that are never empty
-/// and never larger than UAPI16_RECORD_SIZE_MAX, so that an int holds the
-/// size of each, as BIO_write() wants. It gets a piece once the reader took
-/// what the piece belongs to, a record or what is between records, and
-/// never anything past the signed part. The pieces are in a buffer of the
-/// reader, never in memory of the caller. Once uapi16_reader_next() returned
-/// UAPI16_READ_SIGNATURES_BEGIN or UAPI16_READ_END, `fn` has had all of the
-/// signed part.
+/// The signed part is what the signature objects sign: the bytes of the
+/// manifest before the record separator of the first signature object, or
+/// before the record separator of the trailer in a manifest without
+/// signature objects. These are the raw bytes of the manifest, with its
+/// record separators, empty records, whitespace and the objects of other
+/// media types, which the reader otherwise skips. A signer signs exactly
+/// these bytes.
 ///
-/// `fn` runs inside uapi16_reader_next(), on the thread that calls it, and
-/// in no other call. It returns 0, or any other number that is not
-/// negative, where it took the piece. A negative errno fails that
-/// uapi16_reader_next() with UAPI16_ERROR_CALLBACK and that errno, and ends
-/// the reader as a read that fails does: every later read fails with
-/// UAPI16_ERROR_ENDED. -EAGAIN, -EWOULDBLOCK and -EINTR, which say that
-/// nothing was lost, and a number below -4095 become -EIO, and the error
-/// says what `fn` returned. So `userdata` lives until the reader is freed
-/// or ended. `fn` may use the library on other objects, such as
-/// uapi16_sha256_context_update() on its hash, but not on the reader, its free
-/// function included, nor on anything the reader owns, such as the root
-/// that uapi16_reader_root() returns, and it does not touch `*ret_object`
-/// of the uapi16_reader_next() that runs it, as the rules at the top say.
-/// It returns as functions do: no longjmp() out of it, and no C++
-/// exception through it, which ends the process.
+/// The reader passes the bytes to `fn` in order, each byte once, in
+/// nonempty pieces of at most UAPI16_RECORD_SIZE_MAX bytes. It passes the
+/// bytes of a record, and those between two records, once it has read
+/// them, and passes nothing after the signed part. A piece is in a buffer
+/// of the reader, and is valid only during the call to `fn`. `fn` has
+/// received the whole signed part by the time uapi16_reader_next() returns
+/// UAPI16_READ_SIGNATURES_BEGIN or UAPI16_READ_END.
 ///
-/// A reader takes one, before its first read, as it takes its verifier,
-/// whose ops->signed_part gets each piece after `fn`. Fails with -EINVAL
-/// for a `reader` or an `fn` that is NULL, with -ECHILD in a child after
-/// fork(), and with -EINVAL for a reader that has one, and once the reader
-/// read.
+/// `fn` runs inside uapi16_reader_next(), on the calling thread, and in no
+/// other function. It returns and fails as uapi16_signed_part_fn_t(3)
+/// describes. If it fails, the reader ends, and uapi16_reader_next() fails
+/// with an error of the kind UAPI16_ERROR_CALLBACK. `userdata` must stay
+/// valid until the reader is freed or a read fails. `fn` must not use the
+/// reader, its root, or the object in `*ret_object` of the running call.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `fn` is NULL.
+/// - EINVAL: The reader already has a callback.
+/// - EINVAL: The reader has started reading, see uapi16_reader_next().
+///
+/// Notes: A tool that derives an identifier from a manifest, such as a file
+/// system UUID, should derive it from the signed part, which does not
+/// change when the manifest is signed.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_reader_set_signed_part_fn(
@@ -608,24 +691,32 @@ pub(super) unsafe extern "C" fn uapi16_reader_set_signed_part_fn(
     unsafe { uapi16_reader::change(reader, |reader| reader.set_signed_part_fn(callback)) }
 }
 
-/// Gives a reader of uapi16_reader_new() the `size` bytes at `data`, or as
-/// many of them as it takes now, and stores how many it took in
-/// `ret_taken`. It takes them up to the end of the record it reads, so it
-/// never keeps more than one record: the caller keeps the rest. Once it
-/// took the end of a record it takes none until uapi16_reader_next() or
-/// uapi16_reader_next_signature() returned -EAGAIN: then the reader has done
-/// all it could with what it has, and the caller gives it the rest. The
-/// bytes are copied, and the call reads nothing, so nothing about the
-/// manifest fails it: what is wrong with it comes from the next read. It
-/// never runs the callback of the reader.
+/// uapi16_reader_feed() passes the `size` bytes at `data` to a reader
+/// created with uapi16_reader_new(), and stores in `*ret_taken` how many of
+/// them the reader took. The reader takes bytes up to the end of the record
+/// that it is reading, and holds at most one record. Once it has taken the
+/// end of a record, it takes no more bytes until uapi16_reader_next() or
+/// uapi16_reader_next_signature() has returned -EAGAIN. So a caller feeds
+/// bytes, reads until a read returns -EAGAIN, and then feeds the bytes that
+/// the reader did not take.
 ///
-/// Fails with -EINVAL where `reader` or `ret_taken` is NULL, where `data`
-/// is NULL and `size` is not 0, for a reader that has an input of its own,
-/// and after uapi16_reader_feed_end(), and with UAPI16_ERROR_ENDED where a
-/// read failed and ended the reader: the error says what the read failed
-/// with, and names its record and its file as the error of the read did.
-/// The -EINVAL after uapi16_reader_feed_end() comes first, also where a
-/// read failed.
+/// The reader copies the bytes that it takes. uapi16_reader_feed() reads no
+/// record and runs no callback, so it does not fail for a malformed
+/// manifest. The next read fails instead.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `data` is NULL and `size` is
+///   not 0, or `size` is larger than PTRDIFF_MAX.
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The reader was not created
+///   with uapi16_reader_new().
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): uapi16_reader_feed_end() was
+///   already called, even if a read failed after it.
+/// - ESTALE (UAPI16_ERROR_ENDED): An earlier read failed and ended the
+///   reader. The error describes that failure, with its record and its
+///   file.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_reader_feed(
@@ -658,11 +749,17 @@ pub(super) unsafe extern "C" fn uapi16_reader_feed(
     reterr_error.returned(fed)
 }
 
-/// Says that the input of a reader of uapi16_reader_new() ended: the reader
-/// reads what it was fed to its end, and takes nothing more. A record that
-/// is cut there is one of a manifest that is not complete. A second call
-/// changes nothing. Fails with -EINVAL for NULL and for a reader that has
-/// an input of its own.
+/// uapi16_reader_feed_end() marks the end of the input of a reader created
+/// with uapi16_reader_new(). The reader then reads the rest of what it was
+/// fed, and takes no more bytes. If the input ends before the trailer,
+/// uapi16_reader_next() fails with EBADMSG. Calling
+/// uapi16_reader_feed_end() again has no effect.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: The reader was not created with uapi16_reader_new().
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_reader_feed_end(reader: *mut uapi16_reader) -> c_int {
@@ -671,46 +768,51 @@ pub(super) unsafe extern "C" fn uapi16_reader_feed_end(reader: *mut uapi16_reade
     unsafe { uapi16_reader::change(reader, uapi16_reader::feed_end) }
 }
 
-/// Makes the end of the manifest depend on the verdicts of a verifier: the
-/// callbacks of `ops`, with `userdata`, for the signature objects of the
-/// `n_mechanisms` mechanisms at `mechanisms`, such as "pkcs7". The read that
-/// reaches the trailer returns UAPI16_READ_END only where a signature object
-/// of one of them got UAPI16_VERDICT_VERIFIED. It fails with
-/// UAPI16_ERROR_UNSIGNED where no signature object of them came, and with
-/// UAPI16_ERROR_NOT_VERIFIED where none got that verdict, and either ends
-/// the reader. With UAPI16_VERIFY_EVERY_MECHANISM, see
+/// uapi16_reader_set_verifier() sets a verifier, the callbacks in `ops`,
+/// for the signature objects of the `n_mechanisms` mechanisms in
+/// `mechanisms`, such as "pkcs7". The callbacks receive `userdata` as their
+/// last argument. The read of the trailer then returns UAPI16_READ_END only
+/// if the verifier returned UAPI16_VERDICT_VERIFIED for a signature object
+/// of one of these mechanisms. With UAPI16_VERIFY_EVERY_MECHANISM, see
 /// uapi16_reader_set_verify_flags(), each of the mechanisms needs such a
-/// signature object of its own. Signature objects of other mechanisms reach
-/// no verifier, and never count.
+/// signature object. Signature objects of other mechanisms are not passed
+/// to the verifier and do not count. A mechanism that is listed twice
+/// counts once.
 ///
-/// ops->signed_part gets the signed part, in the pieces the callback of the
-/// reader gets it, see uapi16_reader_open(), after that callback where the
-/// reader has one. ops->verify judges each signature object of the
-/// mechanisms inside the call that consumes it:
-/// uapi16_reader_next_signature(), which hands it out after, or
-/// uapi16_reader_next(), which passes over it. By then ops->signed_part had
-/// all of the signed part, so the verifier judges against what it took. A
-/// signature object whose verdict can't change the end any more reaches no
-/// verifier: one of a mechanism that has a signature object that got
-/// UAPI16_VERDICT_VERIFIED, and without UAPI16_VERIFY_EVERY_MECHANISM any
-/// once one did.
+/// `ops->signed_part` receives the signed part in the same pieces as the
+/// callback of uapi16_reader_set_signed_part_fn(), after that callback. The
+/// reader calls `ops->verify` for each signature object of these
+/// mechanisms, from the function that reads it:
+/// uapi16_reader_next_signature(), before it returns the object, or
+/// uapi16_reader_next(), which does not return it. By then
+/// `ops->signed_part` has received the whole signed part. A signature
+/// object whose verdict can no longer change the outcome is not passed to
+/// the verifier: a signature object whose mechanism already has a
+/// UAPI16_VERDICT_VERIFIED verdict, and, without
+/// UAPI16_VERIFY_EVERY_MECHANISM, any signature object after the first such
+/// verdict.
 ///
-/// The callbacks run only inside the calls of the reader, return and fail as
-/// uapi16_signed_part_fn_t and uapi16_verify_fn_t say, and get `userdata`,
-/// which lives until the reader is freed or ended. The call copies `*ops`
-/// and the mechanisms, so one static const uapi16_verifier_ops_t serves
-/// every reader, each with a `userdata` of its own. `size` is sizeof(*ops)
-/// as the caller has it, see uapi16_verifier_ops_t.
+/// The callbacks run only inside the functions of the reader, and return
+/// and fail as uapi16_signed_part_fn_t(3) and uapi16_verify_fn_t(3)
+/// describe. `userdata` must stay valid until the reader is freed or a read
+/// fails. The function copies `*ops` and the mechanisms, so one static
+/// uapi16_verifier_ops_t can serve every reader. `size` is sizeof(*ops) as
+/// compiled by the caller, see uapi16_verifier_ops_t(3).
 ///
-/// A reader takes one verifier, before its first read. Fails with -EINVAL
-/// for a `reader`, a list, a mechanism or `ops` that is NULL, for no
-/// mechanism, a mechanism that is not UTF-8 or that no signature object can
-/// have, one with a noncharacter, an ops->signed_part or an ops->verify that
-/// is NULL, and a `size` below that of the first uapi16_verifier_ops_t;
-/// with -E2BIG for a larger uapi16_verifier_ops_t that sets a field this
-/// library doesn't know; with -ECHILD in a child after fork(); and with
-/// -EINVAL for a reader that has a verifier, and once the reader read. A
-/// mechanism that comes twice counts once.
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `mechanisms` or `ops` is NULL, or `n_mechanisms` is 0.
+/// - EINVAL: A mechanism is NULL, is not UTF-8, or contains a Unicode
+///   noncharacter.
+/// - EINVAL: `ops->signed_part` or `ops->verify` is NULL.
+/// - EINVAL: `size` is smaller than the first version of
+///   uapi16_verifier_ops_t, or larger than PTRDIFF_MAX.
+/// - E2BIG: `size` is larger than the uapi16_verifier_ops_t of this library,
+///   and `*ops` sets a field that this library does not know.
+/// - EINVAL: The reader already has a verifier.
+/// - EINVAL: The reader has started reading, see uapi16_reader_next().
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_reader_set_verifier(
@@ -754,12 +856,18 @@ pub(super) unsafe extern "C" fn uapi16_reader_set_verifier(
     }
 }
 
-/// Sets how the verdicts of the verifier count, as the set of
-/// uapi16_verify_flag_t `flags`: without UAPI16_VERIFY_EVERY_MECHANISM, one
-/// signature object judged UAPI16_VERDICT_VERIFIED is enough. A bit that is no
-/// flag of this library fails with -EOPNOTSUPP, as a flag of a later one.
-/// Fails with -EINVAL for NULL, with -ECHILD in a child after fork(), and
-/// with -EINVAL once the reader read, see uapi16_reader_set_max_signatures().
+/// uapi16_reader_set_verify_flags() sets flags that change how the verdicts
+/// of the verifier count. `flags` is a set of uapi16_verify_flag_t flags.
+/// By default, one signature object for which the verifier returned
+/// UAPI16_VERDICT_VERIFIED is enough.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EOPNOTSUPP: `flags` contains a bit that this version of the library
+///   does not define.
+/// - EINVAL: The reader has started reading, see uapi16_reader_next().
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_reader_set_verify_flags(
@@ -771,18 +879,16 @@ pub(super) unsafe extern "C" fn uapi16_reader_set_verify_flags(
     unsafe { uapi16_reader::change(reader, |reader| reader.set_verify_flags(flags)) }
 }
 
-/// Sets how many signature objects the reader takes at most, of any
-/// mechanism, to `max`, UAPI16_SIGNATURES_MAX_DEFAULT unless set: the read of
-/// one more fails with UAPI16_ERROR_TOO_MANY_SIGNATURES, and ends the reader.
-/// UINT64_MAX takes any number, and 0 none. A writer writes as many, see
-/// uapi16_writer_set_max_signatures().
+/// uapi16_reader_set_max_signatures() limits the number of signature
+/// objects that the reader reads, of any mechanism, to `max`. The default
+/// is UAPI16_SIGNATURES_MAX_DEFAULT. UINT64_MAX allows any number, and 0
+/// allows none. A read past the limit fails with E2BIG and ends the reader.
 ///
-/// A reader is configured before its first read, so that nothing it reads
-/// chooses or relaxes what it checks. Fails with -EINVAL for NULL, with
-/// -ECHILD in a child after fork(), and with -EINVAL once the reader read:
-/// once a uapi16_reader_next() got past the checks of what it is given and
-/// of its process, whatever it returned, -EAGAIN included.
-/// uapi16_reader_feed() reads nothing.
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: The reader has started reading, see uapi16_reader_next().
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_reader_set_max_signatures(reader: *mut uapi16_reader, max: u64) -> c_int {
@@ -791,9 +897,16 @@ pub(super) unsafe extern "C" fn uapi16_reader_set_max_signatures(reader: *mut ua
     unsafe { uapi16_reader::change(reader, |reader| reader.set_max_signatures(max)) }
 }
 
-/// Stores the root of the manifest in `ret_root`: an object with the empty
-/// name. It belongs to the reader and lives until the reader is freed.
-/// -ENODATA before uapi16_reader_next() returned UAPI16_READ_ROOT.
+/// uapi16_reader_root() stores the root of the manifest in `*ret_root`: the
+/// file object with the empty name. The root belongs to the reader, and
+/// stays valid until the reader is freed. The caller must not change or
+/// free it.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - ENODATA: uapi16_reader_next() has not returned UAPI16_READ_ROOT yet.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_reader_root(
@@ -819,55 +932,66 @@ pub(super) unsafe extern "C" fn uapi16_reader_root(
     unsafe { uapi16_reader::read(reader, ret_root, root) }
 }
 
-/// Reads on, and returns what it read as a uapi16_read_t, or a negative
-/// errno. The first call that gets past the checks of what it is given and
-/// of its process ends the time in which the reader can be configured, see
-/// uapi16_reader_set_verifier(), whatever it returns:
+/// uapi16_reader_next() reads the next part of the manifest, and returns
+/// what it read as a uapi16_read_t value: the root, a file object, the
+/// start of the signature objects or the end of the manifest. After
+/// UAPI16_READ_SIGNATURES_BEGIN, it reads and checks the signature objects
+/// without returning them, and passes them to the verifier. It then returns
+/// UAPI16_READ_END once it has read the trailer.
 ///
-/// - UAPI16_READ_ROOT: the root was read and checked. This comes first,
-///   once, and uapi16_reader_root() has the root from now on.
-/// - UAPI16_READ_FILE: one file object, which is in `*ret_object`.
-/// - UAPI16_READ_SIGNATURES_BEGIN: the file objects have ended, and signature
-///   objects follow. The next call passes over them, and checks them, and
-///   the verifier judges them, see uapi16_reader_set_verifier().
-/// - UAPI16_READ_END: the trailer was read and checked, and the manifest is
-///   complete, and so is the verdict where the reader has a verifier. Every
-///   later call returns this again.
-/// - -EAGAIN: the descriptor does not block and has nothing right now, or
-///   a fed reader needs to be fed, see uapi16_reader_feed(). The reader
-///   lost nothing, and reads on with the next call. This is the one failure
-///   that stores no error in `reterr_error`: a loop that waits for the
-///   descriptor or the bytes gets it once a record, and passes the same
-///   pointer to NULL again.
+/// If it reads a file object, it stores it in `*ret_object`. `*ret_object`
+/// must be NULL or point to a file object that the caller owns. If it is
+/// NULL, the reader stores a new object there. Otherwise the reader clears
+/// the object and fills it again, and the strings and bytes that its
+/// getters returned before are no longer valid. So the caller can use one
+/// object for the whole manifest. A call that does not return
+/// UAPI16_READ_FILE leaves `*ret_object` unchanged. The caller owns the
+/// object, even after a failure, and frees it with
+/// uapi16_file_object_free().
 ///
-/// The read that reaches the trailer fails with UAPI16_ERROR_UNSIGNED or
-/// UAPI16_ERROR_NOT_VERIFIED where a signature the verifier needs did not
-/// come or did not check out, see uapi16_reader_set_verifier(), and the read
-/// of a signature object past uapi16_reader_set_max_signatures() with
-/// UAPI16_ERROR_TOO_MANY_SIGNATURES. Each ends the reader, and none is ever
-/// -EAGAIN.
+/// The first call that does not fail with EINVAL or ECHILD starts the
+/// reading, whatever it returns. The functions that configure the reader
+/// fail with EINVAL after that.
 ///
-/// `ret_object` points to NULL or to a file object of the caller. Where it
-/// points to NULL, a file object that is read is stored there as a new object.
-/// Where it points to an object, that object is cleared and filled again,
-/// and nothing of what it held before is left: the strings and bytes its
-/// getters returned before are gone with it. So one object serves a whole
-/// loop, as the buffer of getline() does. A call that reads no file object
-/// leaves `*ret_object` as it is, one that returns UAPI16_READ_ROOT as well:
-/// the root is no object of the caller. The object stays the caller's, to
-/// free with uapi16_file_object_free(), also after a call that failed.
+/// Return value: a uapi16_read_t value on success, or a negative errno
+/// value on failure.
 ///
-/// A name that comes again right after itself, or right after the entries
-/// of the directory it names, fails the read with UAPI16_ERROR_MANIFEST,
-/// and so does one that comes again later in a manifest that declares an
-/// order. In a manifest that declares no order, the reader does not find a
-/// name that comes again later, and hands it out once more. The
-/// specification says a consumer should refuse a name that comes twice: a
-/// caller that builds a tree from the file objects finds such a name
-/// itself, or refuses a manifest whose root declares no order, see
-/// uapi16_file_object_order(). Where a directory comes again so, its later
-/// record gives the window of validity that the entries that follow it
-/// inherit.
+/// Errors:
+///
+/// - EAGAIN: The file descriptor is nonblocking and has no data ready, or a
+///   reader created with uapi16_reader_new() needs more input, see
+///   uapi16_reader_feed(). The reader loses nothing, and the next call
+///   continues the read. No error is stored, so the caller can pass the same
+///   `reterr_error` again.
+/// - EBADMSG (UAPI16_ERROR_MANIFEST): The manifest breaks a rule of the
+///   specification, or ends before its trailer.
+///   uapi16_error_manifest_problem(), uapi16_error_field() and
+///   uapi16_error_record_number() return the rule, the field and the
+///   record.
+/// - E2BIG (UAPI16_ERROR_TOO_LARGE): A record is larger than
+///   UAPI16_RECORD_SIZE_MAX.
+/// - E2BIG (UAPI16_ERROR_TOO_MANY_SIGNATURES): The manifest has more
+///   signature objects than uapi16_reader_set_max_signatures() allows.
+/// - ENOKEY (UAPI16_ERROR_UNSIGNED): The reader has a verifier, and the
+///   manifest has no signature object of any of its mechanisms, or, with
+///   UAPI16_VERIFY_EVERY_MECHANISM, lacks one for at least one mechanism.
+/// - EKEYREJECTED (UAPI16_ERROR_NOT_VERIFIED): The reader has a verifier,
+///   and the verifier did not return UAPI16_VERDICT_VERIFIED for any
+///   signature object, or, with UAPI16_VERIFY_EVERY_MECHANISM, for any
+///   signature object of at least one mechanism.
+/// - ESTALE (UAPI16_ERROR_ENDED): An earlier read failed and ended the
+///   reader. The error describes that failure, with its record and its
+///   file.
+///
+/// Notes: uapi16_reader_next() fails with EBADMSG for a name that repeats
+/// the name directly before it, or the name of the directory whose entries it
+/// follows, and for any duplicate name in a manifest that declares an
+/// order. In a manifest that declares no order, the reader does not detect
+/// other duplicates, and returns a second file object with the same name.
+/// The specification says that a consumer should refuse duplicate names,
+/// so a caller that builds a tree from the file objects must detect them
+/// itself, or refuse a manifest whose root declares no order, see
+/// uapi16_file_object_order().
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_reader_next(
@@ -892,26 +1016,52 @@ pub(super) unsafe extern "C" fn uapi16_reader_next(
     reterr_error.read(read)
 }
 
-/// Reads the next signature object, and returns what it read as a
-/// uapi16_read_t, or a negative errno:
+/// uapi16_reader_next_signature() reads the next signature object of the
+/// manifest, and returns UAPI16_READ_SIGNATURE, or UAPI16_READ_END once it
+/// has read the trailer. It stores the signature object in
+/// `*ret_signature`, which is handled like `*ret_object` of
+/// uapi16_reader_next(), and the caller frees it with
+/// uapi16_signature_object_free(). If the reader has a verifier and the
+/// object has one of its mechanisms, the reader passes the object to the
+/// verifier before the function returns.
 ///
-/// - UAPI16_READ_SIGNATURE: one signature object, which is in
-///   `*ret_signature`. Where its mechanism is one of the verifier's, the
-///   verifier judged it before, see uapi16_reader_set_verifier().
-/// - UAPI16_READ_END: the trailer was read and checked, and the manifest is
-///   complete, and so is the verdict where the reader has a verifier. Every
-///   later call returns this again.
-/// - -EAGAIN, without an error in `reterr_error`, as of
-///   uapi16_reader_next().
+/// The signature objects follow the file objects, so
+/// uapi16_reader_next_signature() can only be called after
+/// uapi16_reader_next() has returned UAPI16_READ_SIGNATURES_BEGIN or
+/// UAPI16_READ_END. No signature covers a signature object, and its key and
+/// its other fields are only hints, see uapi16_signature_object(3).
 ///
-/// It fails at the trailer and past the most signature objects as
-/// uapi16_reader_next() does. The signature objects come after the file
-/// objects: a call before uapi16_reader_next() returned
-/// UAPI16_READ_SIGNATURES_BEGIN or UAPI16_READ_END fails with -EINVAL.
-/// `ret_signature` points to NULL or to a signature object of the caller,
-/// and is used as uapi16_reader_next() uses its `ret_object`. The object is
-/// freed with uapi16_signature_object_free(). No signature covers it: its
-/// key and its other fields are hints, see uapi16_signature_object.
+/// Return value: a uapi16_read_t value on success, or a negative errno
+/// value on failure.
+///
+/// Errors:
+///
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): uapi16_reader_next() has not
+///   returned UAPI16_READ_SIGNATURES_BEGIN or UAPI16_READ_END yet.
+/// - EAGAIN: The file descriptor is nonblocking and has no data ready, or a
+///   reader created with uapi16_reader_new() needs more input, see
+///   uapi16_reader_feed(). The reader loses nothing, and the next call
+///   continues the read. No error is stored, so the caller can pass the same
+///   `reterr_error` again.
+/// - EBADMSG (UAPI16_ERROR_MANIFEST): The manifest breaks a rule of the
+///   specification, or ends before its trailer.
+///   uapi16_error_manifest_problem(), uapi16_error_field() and
+///   uapi16_error_record_number() return the rule, the field and the
+///   record.
+/// - E2BIG (UAPI16_ERROR_TOO_LARGE): A record is larger than
+///   UAPI16_RECORD_SIZE_MAX.
+/// - E2BIG (UAPI16_ERROR_TOO_MANY_SIGNATURES): The manifest has more
+///   signature objects than uapi16_reader_set_max_signatures() allows.
+/// - ENOKEY (UAPI16_ERROR_UNSIGNED): The reader has a verifier, and the
+///   manifest has no signature object of any of its mechanisms, or, with
+///   UAPI16_VERIFY_EVERY_MECHANISM, lacks one for at least one mechanism.
+/// - EKEYREJECTED (UAPI16_ERROR_NOT_VERIFIED): The reader has a verifier,
+///   and the verifier did not return UAPI16_VERDICT_VERIFIED for any
+///   signature object, or, with UAPI16_VERIFY_EVERY_MECHANISM, for any
+///   signature object of at least one mechanism.
+/// - ESTALE (UAPI16_ERROR_ENDED): An earlier read failed and ended the
+///   reader. The error describes that failure, with its record and its
+///   file.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_reader_next_signature(
@@ -936,8 +1086,12 @@ pub(super) unsafe extern "C" fn uapi16_reader_next_signature(
     reterr_error.read(read)
 }
 
-/// Frees a reader, and its root with it. NULL is fine. Returns NULL. The
-/// descriptor of the caller stays open.
+/// uapi16_reader_free() frees `reader` and its root. `reader` may be NULL.
+/// It does not close the file descriptor of uapi16_reader_open(), and the
+/// caller may free the buffer of uapi16_reader_open_memory() once the
+/// function returns.
+///
+/// Return value: NULL.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_reader_free(reader: *mut uapi16_reader) -> *mut uapi16_reader {
     // SAFETY: by the rules of the caller `reader` is NULL or an object that

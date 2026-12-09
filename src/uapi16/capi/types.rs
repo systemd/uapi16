@@ -431,28 +431,28 @@ pub(super) enum uapi16_name_order_t {
     UAPI16_NAME_AFTER = 1,
 }
 
-/// What uapi16_reader_next() and uapi16_reader_next_signature() read. Each
-/// returns one of these as an int, or a negative errno.
+/// On success, uapi16_reader_next() and uapi16_reader_next_signature()
+/// return one of these values to report what they read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub(super) enum uapi16_read_t {
-    /// The trailer was read and checked, and the input ended. The manifest
-    /// is complete, and the callbacks of the reader have had all of its
-    /// signed part, see uapi16_reader_set_signed_part_fn(). Where the reader
-    /// has a verifier, its verdict holds as well, see
-    /// uapi16_reader_set_verifier().
+    /// The reader has read and checked the trailer, and the input ended
+    /// after it. The manifest is complete, and the callbacks of the reader
+    /// have received the whole signed part. If the reader has a verifier, the
+    /// verifier accepted the manifest, see uapi16_reader_set_verifier().
+    /// Every later call returns UAPI16_READ_END again.
     UAPI16_READ_END = 0,
-    /// One file object was read, and is in `ret_object`.
+    /// The reader has read a file object, and stored it in `*ret_object`.
     UAPI16_READ_FILE = 1,
     /// The file objects have ended, and signature objects follow. The
-    /// callback of the reader has had all that they sign, see
-    /// uapi16_reader_set_signed_part_fn().
+    /// callbacks of the reader have received the whole signed part.
     UAPI16_READ_SIGNATURES_BEGIN = 2,
-    /// One signature object was read, and is in `ret_signature`. Only
-    /// uapi16_reader_next_signature() returns this.
+    /// The reader has read a signature object, and stored it in
+    /// `*ret_signature`. Only uapi16_reader_next_signature() returns this.
     UAPI16_READ_SIGNATURE = 3,
-    /// The root was read and checked. uapi16_reader_next() returns this
-    /// first, once, and uapi16_reader_root() has the root from now on.
+    /// The reader has read and checked the root. uapi16_reader_next()
+    /// returns this once, before anything else, and uapi16_reader_root()
+    /// returns the root from then on.
     UAPI16_READ_ROOT = 4,
 }
 
@@ -677,25 +677,22 @@ const _: () = {
 /// A set of uapi16_add_flag_t: their bitwise OR.
 pub(super) type uapi16_add_flags_t = u64;
 
-/// A flag of uapi16_reader_set_verify_flags(). A set of them is a
-/// uapi16_verify_flags_t.
+/// uapi16_reader_set_verify_flags() takes a set of these flags.
 #[derive(Clone, Copy, Debug)]
 #[repr(u64)]
 pub(super) enum uapi16_verify_flag_t {
-    /// No flag: one signature object that the verifier judged
-    /// UAPI16_VERDICT_VERIFIED is enough.
+    /// No flag.
     // Only C names it: a set without a flag is 0 here.
     #[allow(dead_code)]
     UAPI16_VERIFY_NONE = 0,
     /// Each mechanism of the verifier needs a signature object of its own
-    /// that the verifier judged UAPI16_VERDICT_VERIFIED, such as for a
-    /// manifest that has to be signed with pkcs7 and with openpgp. Which
-    /// keys and how many of them is up to the verifier, see
-    /// uapi16_reader_set_verifier().
+    /// for which the verifier returned UAPI16_VERDICT_VERIFIED, as for a
+    /// manifest that must be signed with both pkcs7 and openpgp.
     UAPI16_VERIFY_EVERY_MECHANISM = 1 << 0,
 }
 
-/// A set of uapi16_verify_flag_t: their bitwise OR.
+/// uapi16_verify_flags_t holds a set of uapi16_verify_flag_t flags,
+/// combined with bitwise OR.
 pub(super) type uapi16_verify_flags_t = u64;
 
 /// A set of uapi16_accept_flag_t: their bitwise OR.
@@ -807,10 +804,10 @@ pub const UAPI16_CONTENTS_MAX: usize = 256;
 
 const _: () = assert!(UAPI16_CONTENTS_MAX == crate::MAX_CONTENTS);
 
-/// The most signature objects a reader takes and a writer writes, unless
-/// uapi16_reader_set_max_signatures(), uapi16_writer_set_max_signatures() or
-/// uapi16_manifest_writer_set_max_signatures() says otherwise: 16, the most
-/// that systemd, erofs-utils and fsmanifest try.
+/// The default maximum number of signature objects that a reader reads and
+/// a writer writes, see uapi16_reader_set_max_signatures(),
+/// uapi16_writer_set_max_signatures() and
+/// uapi16_manifest_writer_set_max_signatures().
 // It is for C, and Rust has DEFAULT_MAX_SIGNATURES, which the assertion
 // below holds it to. rustc 1.85 doesn't count that as a use.
 #[allow(unreachable_pub, dead_code)]

@@ -332,11 +332,13 @@ after_includes = '''
 
 trailer = '''
 /*
- * For __attribute__((cleanup(...))): each frees the object that its
- * argument points to, unless that is NULL. A program that defines
- * UAPI16_NO_FREEP before it includes this header gets none of them, and can
- * define its own under these names, as one that calls the library through
- * dlopen() does.
+ * The `uapi16_*_freep()` functions below are for variables declared with
+ * `__attribute__((cleanup))`. Each takes the address of a pointer to an
+ * object. Unless the pointer is NULL, it frees the object with the free
+ * function of its type and sets the pointer to NULL. If a program defines
+ * UAPI16_NO_FREEP before it includes uapi16.h, these functions are not
+ * defined, and the program can define its own functions with these names,
+ * for example when it loads the library with dlopen(3).
  */
 #ifndef UAPI16_NO_FREEP
 static inline void uapi16_manifest_options_freep(uapi16_manifest_options **options) {
