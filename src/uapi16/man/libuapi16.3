@@ -450,34 +450,34 @@ callbacks of a signature verifier
 create, get and set signature objects
 .TP
 .BR uapi16_file_object (3)
-file objects of a manifest
+create file objects and get and set their common fields
 .TP
 .BR uapi16_file_object_set_read_only (3)
-read-only state, inode flags and DOS attributes of a file object
+get and set the read-only state, inode flags and DOS attributes of a file object
 .TP
 .BR uapi16_file_object_set_user_xattrs (3)
-extended attributes of a file object
+get and set the extended attributes of a file object
 .TP
 .BR uapi16_file_object_set_extensions (3)
-extension fields of a file object
+get and set the extension fields of a file object
 .TP
 .BR uapi16_file_object_set_contents (3)
-contents objects of a file object
+get and set the contents objects of a file object
 .TP
 .BR uapi16_file_object_next_source (3)
 list the sources of the data of a file object
 .TP
 .BR uapi16_file_object_set_fs_label (3)
-label, UUID and FAT serial number of the file system of the root
+get and set the label, UUID and volume serial number of the root's file system
 .TP
 .BR uapi16_file_object_set_gpt_label (3)
-GPT partition fields of a file object
+get and set the GPT partition fields of a file object
 .TP
 .BR uapi16_file_object_set_features (3)
-features and order of the root of a manifest
+get and set the features and the order of a manifest's root
 .TP
 .BR uapi16_file_object_check_validity (3)
-validity of a file object
+get, set and check the validity of a file object
 .TP
 .BR uapi16_contents_object (3)
 contents objects: where the data of a file is stored

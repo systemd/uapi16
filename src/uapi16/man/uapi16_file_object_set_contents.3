@@ -5,7 +5,7 @@
 .ds AD l
 .nr HY 0
 .SH NAME
-uapi16_file_object_set_contents, uapi16_file_object_add_contents_object, uapi16_file_object_contents, uapi16_file_object_contents_object \- contents objects of a file object
+uapi16_file_object_set_contents, uapi16_file_object_add_contents_object, uapi16_file_object_contents, uapi16_file_object_contents_object \- get and set the contents objects of a file object
 .SH LIBRARY
 C library for UAPI.16 file manifests
 .RI ( libuapi16 ,\~ \-luapi16 )
@@ -35,104 +35,118 @@ These functions get and set the contents objects of a
 which describe where the data of the file is stored, see
 .BR uapi16_contents_object (3).
 .SS uapi16_file_object_set_contents()
-Sets the contents objects of
+.BR uapi16_file_object_set_contents ()
+replaces the contents objects of
 .I object
-to the
+with the
 .I n_contents
-at
+contents objects at
 .IR contents ,
-in their order, in place of those it has, and takes them: the file object
-frees them, and each pointer at
+in their order, and takes ownership of them: the file object frees them,
+and the function sets each pointer at
 .I contents
-is NULL after the call, as the
-.BR set_contents ()
-of the Rust API moves what it is given.
-NULL takes all contents objects away, whatever
+to NULL.
+If
+.I contents
+is NULL or
 .I n_contents
-is, and so does an
-.I n_contents
-of 0: a regular file then has its data in the file of its own name next to
-the manifest again, as the specification implies.
-NULL in place of a contents object and a contents object that comes twice
-fail with
-.BR \-EINVAL ,
-and a contents object of another process with
-.BR \-ECHILD .
-Where the call fails, nothing changes, and the caller keeps every contents
-object.
-What a reader filled in from the contents objects the object had goes with
-them, and what follows from the new ones is filled in as
+is 0, the function removes all contents objects, and a regular file has its
+data in the file of its own name next to the manifest again.
+On failure, nothing changes, and the caller keeps every contents object.
+The values that a reader filled in from the old contents objects are
+dropped, and the object fills in the values that the new ones imply, as
 .BR uapi16_file_object_add_contents_object ()
-fills it in.
-A writer takes
-.B UAPI16_CONTENTS_MAX
-of them at most.
+does.
 .SS uapi16_file_object_add_contents_object()
-Adds the contents object
+.BR uapi16_file_object_add_contents_object ()
+adds the contents object
 .I *contents
 after the contents objects of
 .IR object ,
-as one more place the data of the file can be taken from, and takes it: the
-file object frees it, and
+as one more place to get the data of the file from, and takes ownership of
+it: the file object frees it, and the function sets
 .I *contents
-is NULL after the call, as the
-.BR add_contents_object ()
-of the Rust API moves what it is given.
-Where the call fails, nothing changes, and the caller keeps the contents
-object.
-What follows from the contents objects is filled in as a reader fills it
-in, such as the size of the data where a contents object gives the size of
+to NULL.
+On failure, nothing changes, and the caller keeps the contents object.
+The object fills in the values that its contents objects imply, as a reader
+does, such as the size of the data if a contents object gives the size of
 all of it.
-A writer takes
-.B UAPI16_CONTENTS_MAX
-of them at most.
 .SS uapi16_file_object_contents()
-Stores in
-.I ret_count
-how many contents objects the object has.
+.BR uapi16_file_object_contents ()
+stores the number of contents objects of the object in
+.IR *ret_count .
 A regular file without any has its data in the file of its own name next to
 the manifest.
 .SS uapi16_file_object_contents_object()
-Stores in
-.I ret_contents
-contents object number
+.BR uapi16_file_object_contents_object ()
+stores the contents object at
 .I index
-of
-.IR object ,
+in
+.IR *ret_contents ,
 counting from 0 in their order.
-It belongs to
-.IR object ,
-which lends it, as it lends its strings: the caller reads it with the
-getters of a contents object, and does not change it, free it or hand it to
-a call that takes a contents object.
-It lives until
-.I object
-is freed, or until a call changes the contents objects of
-.IR object :
+The contents object belongs to the file object.
+The caller may read it with the getters of
+.BR uapi16_contents_object (3),
+but must not change or free it, or pass it to
 .BR uapi16_file_object_set_contents ()
-and
+or
+.BR uapi16_file_object_add_contents_object ().
+It stays valid until
+.I object
+is freed, or until a function changes the contents objects of
+.IR object :
+.BR uapi16_file_object_set_contents (),
 .BR uapi16_file_object_add_contents_object (),
-which may move them,
 .BR uapi16_file_object_set_symlink_target (3),
 .BR uapi16_file_object_set_type (3),
-which can fill in what follows from them, and
+and
 .BR uapi16_file_object_retain_features (3)
-where it takes the target of a symbolic link away.
-A reader that fills
+if it removes the target of a symbolic link.
+It also becomes invalid when a reader fills
 .I object
-again ends it as well.
-An
-.I index
-that is not below the count of
-.BR uapi16_file_object_contents ()
-fails with
-.BR \-EINVAL .
+again.
 .SS Constants
 .TP
 .B UAPI16_CONTENTS_MAX
-The most contents objects a writer takes for a file object, see
+The maximum number of contents objects that a writer accepts for a file
+object, see
 .BR uapi16_file_object_add_contents_object ().
+.SH "RETURN VALUE"
+These functions return 0 on success, or a negative errno value on failure.
+.SH ERRORS
+.TP
+.B ECHILD
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.B EINVAL
+.I object
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_set_contents ())
+A pointer at
+.I contents
+is NULL, or two of them point to the same contents object.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_add_contents_object ())
+.I contents
+or
+.I *contents
+is NULL.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_contents_object ())
+.I index
+is not smaller than the number that
+.BR uapi16_file_object_contents ()
+stores.
 .SH "SEE ALSO"
+.BR fork (2),
 .BR libuapi16 (3),
 .BR uapi16_contents_object (3),
 .BR uapi16_file_object (3),

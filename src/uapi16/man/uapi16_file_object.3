@@ -5,7 +5,7 @@
 .ds AD l
 .nr HY 0
 .SH NAME
-uapi16_file_object, uapi16_file_object_new, uapi16_file_object_free, uapi16_file_object_set_name, uapi16_file_object_name, uapi16_file_object_set_type, uapi16_file_object_type, uapi16_file_object_set_mode, uapi16_file_object_mode, uapi16_file_object_set_uid, uapi16_file_object_uid, uapi16_file_object_set_gid, uapi16_file_object_gid, uapi16_file_object_set_user_name, uapi16_file_object_user_name, uapi16_file_object_set_group_name, uapi16_file_object_group_name, uapi16_file_object_set_mtime_nsec, uapi16_file_object_mtime_nsec, uapi16_file_object_set_size, uapi16_file_object_size, uapi16_file_object_set_sha256, uapi16_file_object_sha256, uapi16_file_object_set_major, uapi16_file_object_major, uapi16_file_object_set_minor, uapi16_file_object_minor, uapi16_file_object_set_inode_token, uapi16_file_object_inode_token, uapi16_file_object_set_symlink_target, uapi16_file_object_symlink_target, uapi16_file_object_freep, uapi16_inode_token_t \- file objects of a manifest
+uapi16_file_object, uapi16_file_object_new, uapi16_file_object_free, uapi16_file_object_set_name, uapi16_file_object_name, uapi16_file_object_set_type, uapi16_file_object_type, uapi16_file_object_set_mode, uapi16_file_object_mode, uapi16_file_object_set_uid, uapi16_file_object_uid, uapi16_file_object_set_gid, uapi16_file_object_gid, uapi16_file_object_set_user_name, uapi16_file_object_user_name, uapi16_file_object_set_group_name, uapi16_file_object_group_name, uapi16_file_object_set_mtime_nsec, uapi16_file_object_mtime_nsec, uapi16_file_object_set_size, uapi16_file_object_size, uapi16_file_object_set_sha256, uapi16_file_object_sha256, uapi16_file_object_set_major, uapi16_file_object_major, uapi16_file_object_set_minor, uapi16_file_object_minor, uapi16_file_object_set_inode_token, uapi16_file_object_inode_token, uapi16_file_object_set_symlink_target, uapi16_file_object_symlink_target, uapi16_file_object_freep, uapi16_inode_token_t \- create file objects and get and set their common fields
 .SH LIBRARY
 C library for UAPI.16 file manifests
 .RI ( libuapi16 ,\~ \-luapi16 )
@@ -122,100 +122,99 @@ C library for UAPI.16 file manifests
 .BI "void uapi16_file_object_freep(uapi16_file_object **" object );
 .fi
 .SH DESCRIPTION
-A file object: what a manifest says about one file, or about the root
-directory of the tree it describes.
-Made by
+A
+.I uapi16_file_object
+holds what a manifest states about one file, or about the root directory of
+the tree that the manifest describes.
 .BR uapi16_file_object_new ()
-and by
-.BR uapi16_reader_next (3),
-handed out by
-.BR uapi16_reader_root (3),
-and freed by
-.BR uapi16_file_object_free ().
+creates one,
+.BR uapi16_reader_next (3)
+reads one,
+.BR uapi16_reader_root (3)
+returns the root of a reader, and
+.BR uapi16_file_object_free ()
+frees a file object.
 .P
-The root is the object with the empty name.
+The root is the file object with the empty name.
 It is a directory.
-Besides its attributes it has what the manifest records and the order it
-lists its file objects in, the label, the UUID and the FAT serial number of
-the file system, and the UUID of the disk of a GPT partition table.
-It has no size, no hash, no target, no device numbers, no token, no DOS
-attributes and no
-.I gpt
-fields of a partition.
+Besides its own attributes, the root holds the features that the manifest
+records and the order of its file objects, see
+.BR uapi16_file_object_set_features (3),
+the label, UUID and volume serial number of the file system, see
+.BR uapi16_file_object_set_fs_label (3),
+and the disk UUID of a GPT partition table.
+It has no size, no hash, no target, no device numbers, no inode token, no
+DOS attributes and no partition fields.
 .P
-A setter stores what it is given and checks the call alone.
-A writer checks the object when it gets it.
-A getter of a field that the object does not have fails with
-.B \-ENODATA
-and stores nothing.
-What a reader filled in reads like any other value: a size and a hash that
-follow from other fields, and a flag that is cleared, a file that is not
-read-only, extended attributes there are none of, the flags of the
-partition of a regular file, which are 0 and false, and the empty label of
-a file system that has none, where the features of the manifest say so.
-A writer leaves these out again.
-A value that a reader filled in and that a caller hands back to a setter
-counts as stated from then on, as any value a caller sets.
+A setter stores what it is given, and checks only its arguments.
+A writer checks the whole object when it writes it.
+A reader also fills in the values that the manifest implies without stating
+them: a size and a hash that follow from other fields, and the defaults of
+the features that the manifest records, such as a cleared flag or an empty
+list of extended attributes.
+Getters return them like any other value, and a writer leaves them out
+again.
+A filled-in value that the caller passes back to a setter becomes a stated
+value.
 .P
-The object keeps a copy of every string and of all bytes it is given, and
-takes the contents objects it is given.
-It lends its own contents objects, see
-.BR uapi16_file_object_contents_object (3).
+A reader refuses a manifest, and a writer an object, with a field that
+holds one of the
+.I _NONE
+values, such as
+.BR UAPI16_SIZE_NONE .
+.P
+The object keeps a copy of every string and all bytes that it is given, and
+takes ownership of the contents objects that it is given.
 .SS uapi16_file_object_new()
-Makes a file object for the regular file
+.BR uapi16_file_object_new ()
+creates a file object for a regular file named
+.IR name ,
+with no other fields set, and stores it in
+.IR *ret_object .
 .I name
-that says nothing else about it, and stores it in
-.IR ret_object .
-.I name
-is the path of the file below the root of the tree, as a manifest has it:
+is the path of the file below the root of the tree, as in a manifest:
 components separated by single slashes, none of them empty, "."
 or "..".
-The empty string makes the root, a directory that says nothing but that the
-manifest records the default features and declares the code point order: a
-writer of records then refuses a name that comes after one it sorts before,
-and so one that comes twice.
-A caller that writes the file objects in an order of its own takes the
-order away with
-.BR uapi16_file_object_set_order (3)
-and
-.BR UAPI16_ORDER_NONE .
-A name that a manifest can't hold fails with
-.BR UAPI16_ERROR_INVALID_ARGUMENT ,
-and
-.BR uapi16_error_name_problem (3)
-says which rule it breaks.
-.SS uapi16_file_object_free()
-Frees a file object.
-NULL is fine.
-Returns NULL.
-An object of
-.BR uapi16_reader_root (3)
-belongs to its reader and is not freed with this.
-.SS uapi16_file_object_set_name()
-Gives the object the name
-.IR name ,
-which
-.BR uapi16_file_object_new ()
-checks the same way.
-The names of one file carry the same fields: a caller adds the object under
-one name, sets the next name and adds it again.
-A name that is refused leaves the object as it was.
-The root keeps its name, and no other object takes the empty one: both fail
+An empty name creates the root: a directory that records the default
+features and declares the code point order, and has no other fields.
+With that order,
+.BR uapi16_writer_write_file (3)
+refuses file objects that are out of order, which includes duplicate names.
+A caller that writes file objects in its own order sets the order to
+.B UAPI16_ORDER_NONE
 with
-.BR \-EINVAL .
+.BR uapi16_file_object_set_order (3).
+.SS uapi16_file_object_free()
+.BR uapi16_file_object_free ()
+frees
+.IR object .
+.I object
+may be NULL.
+The root of a reader belongs to the reader and must not be freed with
+.BR uapi16_file_object_free ().
+.SS uapi16_file_object_set_name()
+.BR uapi16_file_object_set_name ()
+sets the name of the file to
+.IR name ,
+which it checks as
+.BR uapi16_file_object_new ()
+does.
+To add a file with several names, a caller can add the object, set the next
+name, and add it again.
+A name that is refused leaves the object unchanged.
 .SS uapi16_file_object_name()
-Stores the name of the file in
-.IR ret_name :
+.BR uapi16_file_object_name ()
+stores the name of the file in
+.IR *ret_name :
 its path below the root.
-The root is the empty string.
-The string belongs to the object and lives until the name is set again or
-the object is freed.
+The name of the root is the empty string.
 .SS uapi16_file_object_set_type()
-Sets the type of the file from an
-.I st_mode
+.BR uapi16_file_object_set_type ()
+sets the type of the file from
+.IR st_mode ,
 as
-.BR stat ()
-gives it:
+.BR stat (2)
+reports it:
 .BR S_IFREG ,
 .BR S_IFDIR ,
 .BR S_IFLNK ,
@@ -224,162 +223,194 @@ gives it:
 .B S_IFBLK
 or
 .BR S_IFSOCK .
-Only the bits of the file type are read, and bits that are none of these
-fail with
-.BR \-EINVAL .
-The root is a directory:
-.B S_IFDIR
-is fine for it, and any other type fails with
-.BR \-EINVAL .
-A size and a hash that follow from the contents objects are filled in again
-then, as a reader fills them in, where the type has data.
+It reads only the
+.B S_IFMT
+bits.
+If the type has data, the object again fills in the size and the hash that
+its contents objects imply, as a reader does.
 .SS uapi16_file_object_type()
-Stores the type of the file in
-.IR ret_type ,
-as the bits of the file type in an
+.BR uapi16_file_object_type ()
+stores the type of the file in
+.IR *ret_type ,
+as the
+.B S_IFMT
+bits of an
 .IR st_mode .
-An object that was given none is a regular file.
+An object that was given no type is a regular file.
 .SS uapi16_file_object_set_mode()
-Sets the access mode from an
-.I st_mode
+.BR uapi16_file_object_set_mode ()
+sets the access mode from
+.IR st_mode ,
 as
-.BR stat ()
-gives it: the permission bits with the set-user-ID, the set-group-ID and
-the sticky bit.
-The bits of the file type are not read, and any other bit fails with
-.BR \-EINVAL .
+.BR stat (2)
+reports it: the permission bits with the set-user-ID, set-group-ID and
+sticky bits.
+It ignores the
+.B S_IFMT
+bits.
 .B UAPI16_MODE_NONE
-takes the mode away.
+removes the mode.
 .SS uapi16_file_object_mode()
-Stores the access mode in
-.IR ret_mode :
-the permission bits with the set-user-ID, the set-group-ID and the sticky
-bit, and no bits of a file type.
+.BR uapi16_file_object_mode ()
+stores the access mode in
+.IR *ret_mode :
+the permission bits with the set-user-ID, set-group-ID and sticky bits,
+without the
+.B S_IFMT
+bits.
 .SS uapi16_file_object_set_uid()
-Sets the user ID of the owner.
+.BR uapi16_file_object_set_uid ()
+sets the user ID of the owner of the file to
+.IR uid .
 .B UAPI16_ID_NONE
-takes it away.
+removes it.
 .SS uapi16_file_object_uid()
-Stores the user ID of the owner in
-.IR ret_uid .
+.BR uapi16_file_object_uid ()
+stores the user ID of the owner of the file in
+.IR *ret_uid .
 .SS uapi16_file_object_set_gid()
-Sets the group ID of the owner.
+.BR uapi16_file_object_set_gid ()
+sets the group ID of the owner of the file to
+.IR gid .
 .B UAPI16_ID_NONE
-takes it away.
+removes it.
 .SS uapi16_file_object_gid()
-Stores the group ID of the owner in
-.IR ret_gid .
+.BR uapi16_file_object_gid ()
+stores the group ID of the owner of the file in
+.IR *ret_gid .
 .SS uapi16_file_object_set_user_name()
-Sets the name of the owning user.
-NULL takes it away.
+.BR uapi16_file_object_set_user_name ()
+sets the name of the user that owns the file to
+.IR name .
+If
+.I name
+is NULL, it removes the name.
 .SS uapi16_file_object_user_name()
-Stores the name of the owning user in
-.IR ret_user_name .
-The string belongs to the object.
+.BR uapi16_file_object_user_name ()
+stores the name of the user that owns the file in
+.IR *ret_user_name .
 .SS uapi16_file_object_set_group_name()
-Sets the name of the owning group.
-NULL takes it away.
+.BR uapi16_file_object_set_group_name ()
+sets the name of the group that owns the file to
+.IR name .
+If
+.I name
+is NULL, it removes the name.
 .SS uapi16_file_object_group_name()
-Stores the name of the owning group in
-.IR ret_group_name .
-The string belongs to the object.
+.BR uapi16_file_object_group_name ()
+stores the name of the group that owns the file in
+.IR *ret_group_name .
 .SS uapi16_file_object_set_mtime_nsec()
-Sets the modification time, in nanoseconds since 1970.
-.BR UAPI16_TIME_NONE ,
-a time no manifest has, takes it away.
+.BR uapi16_file_object_set_mtime_nsec ()
+sets the modification time of the file to
+.I nsec
+nanoseconds since the Epoch.
+.B UAPI16_TIME_NONE
+removes it.
 .SS uapi16_file_object_mtime_nsec()
-Stores the modification time in
-.IR ret_mtime_nsec ,
-in nanoseconds since 1970.
+.BR uapi16_file_object_mtime_nsec ()
+stores the modification time of the file in
+.IR *ret_mtime_nsec ,
+in nanoseconds since the Epoch.
 .SS uapi16_file_object_set_size()
-Sets the size of the data in bytes.
-For a symbolic link that is the length of its target.
-.BR UAPI16_SIZE_NONE ,
-a size no manifest has, takes it away.
-A size and a hash that follow from the contents objects are filled in again
-then, as a reader fills them in, so a size can stay after
-.BR UAPI16_SIZE_NONE ,
-though the object no longer gives it.
+.BR uapi16_file_object_set_size ()
+sets the size of the data of the file to
+.I size
+bytes.
+The size of a symbolic link is the length of its target.
+.B UAPI16_SIZE_NONE
+removes the size.
+The object then again fills in the size that its contents objects imply, as
+a reader does, so the object can still have a size afterwards.
 .SS uapi16_file_object_size()
-Stores the size of the data in
-.IR ret_size ,
+.BR uapi16_file_object_size ()
+stores the size of the data of the file in
+.IR *ret_size ,
 in bytes.
 .SS uapi16_file_object_set_sha256()
-Sets the SHA\-256 hash of the data to the one at
+.BR uapi16_file_object_set_sha256 ()
+sets the SHA\-256 hash of the data of the file to the hash at
 .IR sha256 .
-NULL takes it away.
-A size and a hash that follow from the contents objects are filled in again
-then, as a reader fills them in.
+If
+.I sha256
+is NULL, it removes the hash.
+The object then again fills in the size and the hash that its contents
+objects imply, as a reader does.
 .SS uapi16_file_object_sha256()
-Stores the SHA\-256 hash of the data in
-.IR ret_sha256 .
+.BR uapi16_file_object_sha256 ()
+stores the SHA\-256 hash of the data of the file in
+.IR *ret_sha256 .
 .SS uapi16_file_object_set_major()
-Sets the major number of a device node.
-.BR UAPI16_DEVICE_NONE ,
-a number no manifest has, takes it away.
+.BR uapi16_file_object_set_major ()
+sets the major number of a device node to
+.IR major .
+.B UAPI16_DEVICE_NONE
+removes it.
 .SS uapi16_file_object_major()
-Stores the major number of a device node in
-.IR ret_major .
+.BR uapi16_file_object_major ()
+stores the major number of a device node in
+.IR *ret_major .
 .SS uapi16_file_object_set_minor()
-Sets the minor number of a device node.
-.BR UAPI16_DEVICE_NONE ,
-a number no manifest has, takes it away.
+.BR uapi16_file_object_set_minor ()
+sets the minor number of a device node to
+.IR minor .
+.B UAPI16_DEVICE_NONE
+removes it.
 .SS uapi16_file_object_minor()
-Stores the minor number of a device node in
-.IR ret_minor .
+.BR uapi16_file_object_minor ()
+stores the minor number of a device node in
+.IR *ret_minor .
 .SS uapi16_file_object_set_inode_token()
-Sets the token of the file.
-The objects that carry the same token are names of one file.
-Any number but 0 is a token, and
-.B UAPI16_INODE_TOKEN_NONE
-takes the token away.
+.BR uapi16_file_object_set_inode_token ()
+sets the inode token of the file to
+.IR token .
+The file objects with the same token are names of one file.
+Any nonzero number is a token, and
+.BR UAPI16_INODE_TOKEN_NONE ,
+which is 0, removes the token.
 .BR uapi16_manifest_writer_add_object (3)
-takes the numbers of the caller as they are and gives the files the numbers
-the specification asks for.
+accepts any tokens and numbers the files as the specification requires.
 .BR uapi16_writer_write_file (3)
-writes the token as it is, so its caller numbers the files itself: from 1,
-in the order they first come in the manifest.
+writes the token unchanged, so its caller must number the files itself,
+from 1, in the order in which they first appear in the manifest.
 .SS uapi16_file_object_inode_token()
-Stores the token of the file in
-.IR ret_inode_token .
-.B \-ENODATA
-where the object has none: a file of no other name.
-A reader doesn't compare the objects that share a token, see
-.IR uapi16_reader .
+.BR uapi16_file_object_inode_token ()
+stores the inode token of the file in
+.IR *ret_inode_token .
+A reader does not compare the file objects with the same token, see
+.BR uapi16_reader (3).
 .SS uapi16_file_object_set_symlink_target()
-Sets the target of a symbolic link: the
+.BR uapi16_file_object_set_symlink_target ()
+sets the target of a symbolic link to the
 .I size
 bytes at
 .IR target ,
-which need not be UTF\-8 and which no NUL ends.
-The manifest carries the target itself.
-The object gets one contents object with the bytes as its literal, in place
-of those it had, and what follows from it is filled in, such as the size.
-A
+which need not be UTF\-8 and are not null-terminated.
+The manifest carries the target itself: the object gets one contents object
+with the bytes as its literal, in place of the ones it had, and fills in
+the values that it implies, such as the size.
+If
 .I target
-of NULL takes the target away, with all contents objects, whatever the size
-is.
-A target of no bytes is any other pointer with the size 0.
-An object that is no symbolic link fails with
-.BR \-EINVAL :
-the data that a manifest carries for a regular file is a contents object
-like any other, see
-.BR uapi16_contents_object_set_literal (3)
-and
-.BR uapi16_file_object_add_contents_object (3).
+is NULL, the function removes the target and all contents objects,
+regardless of
+.IR size .
+An empty target is set with a
+.I target
+that is not NULL and a
+.I size
+of 0.
+To carry the data of a regular file in the manifest, use a contents object
+with a literal, see
+.BR uapi16_contents_object_set_literal (3).
 .SS uapi16_file_object_symlink_target()
-Stores the target of a symbolic link in
-.IR ret_target ,
+.BR uapi16_file_object_symlink_target ()
+stores a pointer to the target of a symbolic link in
+.IR *ret_target ,
 and its size in
-.IR ret_size :
-the literal the manifest carries for it, whole and as it is stored, the
-first there is.
-No NUL ends the bytes.
-.B \-ENODATA
-for an object that is no symbolic link, and for one whose target the
-manifest doesn't carry that way: in an encoding, as a part of a literal, or
-in a file, or a literal of another size than the object gives.
-The bytes belong to the object.
+.IR *ret_size :
+the literal of the first contents object that holds the whole target,
+without an encoding.
+The target is not null-terminated.
 .SS uapi16_file_object_freep()
 .BR uapi16_file_object_freep ()
 frees
@@ -393,56 +424,198 @@ See
 for
 .BR UAPI16_NO_FREEP .
 .SS uapi16_inode_token_t
-The token of a file, see
+.I uapi16_inode_token_t
+holds the inode token of a file, see
 .BR uapi16_file_object_set_inode_token ().
 .SS Constants
 .TP
 .B UAPI16_NAME_MAX
-The most bytes the name of a file object has, as the specification says,
-without the NUL that ends it in C, as
-.B NAME_MAX
-counts them.
+The maximum length of the name of a file object in bytes, without the
+terminating null byte.
 .TP
 .B UAPI16_MODE_NONE
-The number that is no mode, see
+The value that removes a mode, see
 .BR uapi16_file_object_set_mode ().
-No mode has its bits.
 .TP
 .B UAPI16_ID_NONE
-The number that is no user or group ID, see
+The value that removes a user or group ID, see
 .BR uapi16_file_object_set_uid ()
 and
 .BR uapi16_file_object_set_gid ().
-A manifest holds no ID of that number.
+A manifest cannot hold this ID.
 .TP
 .B UAPI16_TIME_NONE
-The number that is no time, see
+The value that removes a time, see
 .BR uapi16_file_object_set_mtime_nsec ()
 and
 .BR uapi16_file_object_set_valid_until_usec (3).
 A reader and a writer refuse it as a time.
 .TP
 .B UAPI16_SIZE_NONE
-The number that is no size, see
+The value that removes a size, see
 .BR uapi16_file_object_set_size ()
 and
 .BR uapi16_contents_object_set_encoded_size (3).
-No data is that long, and a reader and a writer refuse it as a size.
+A reader and a writer refuse it as a size.
 .TP
 .B UAPI16_DEVICE_NONE
-The number that is no major or minor number of a device node, see
+The value that removes the major or minor number of a device node, see
 .BR uapi16_file_object_set_major ()
 and
 .BR uapi16_file_object_set_minor ().
 A reader and a writer refuse it as either.
 .TP
 .B UAPI16_INODE_TOKEN_NONE
-The number that is no token, see
+The value that removes the inode token of a file object, see
 .BR uapi16_file_object_set_inode_token ().
+A manifest treats an inode token of 0 as no token.
 .SH "RETURN VALUE"
+.BR uapi16_file_object_free ()
+returns NULL.
+.P
 .BR uapi16_file_object_freep ()
 returns no value.
+.P
+The other functions return 0 on success, or a negative errno value on
+failure.
+.P
+On failure, the functions that take
+.I reterr_error
+also store an error in
+.IR *reterr_error ,
+unless
+.I reterr_error
+is NULL.
+Its kind is the one given in parentheses after the errno below.
+The caller frees it with
+.BR uapi16_error_free (3).
+.SH ERRORS
+.TP
+.BR ECHILD " (" UAPI16_ERROR_INVALID_ARGUMENT )
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.I object
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.I reterr_error
+points to a pointer that is not NULL, such as an error that was not freed.
+In that case, the function stores no error.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_file_object_new (),
+.BR uapi16_file_object_set_name ())
+.I name
+is NULL, or is not a name that a manifest can hold.
+.BR uapi16_error_name_problem (3)
+returns the reason.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_file_object_set_name ())
+The object is the root, or
+.I name
+is empty.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_set_type ())
+.I "st_mode & S_IFMT"
+is none of
+.BR S_IFREG ,
+.BR S_IFDIR ,
+.BR S_IFLNK ,
+.BR S_IFIFO ,
+.BR S_IFCHR ,
+.B S_IFBLK
+and
+.BR S_IFSOCK .
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_set_type ())
+The object is the root, and
+.I st_mode
+is not
+.BR S_IFDIR .
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_set_mode ())
+.I st_mode
+has a bit outside 07777 and
+.BR S_IFMT ,
+and is not
+.BR UAPI16_MODE_NONE .
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_set_user_name (),
+.BR uapi16_file_object_set_group_name ())
+.I name
+is not UTF\-8.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_set_symlink_target ())
+The object is not a symbolic link.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_set_symlink_target ())
+.I size
+is larger than
+.BR PTRDIFF_MAX .
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_mode ())
+The object has no mode.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_uid ())
+The object has no user ID.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_gid ())
+The object has no group ID.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_user_name ())
+The object has no user name.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_group_name ())
+The object has no group name.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_mtime_nsec ())
+The object has no modification time.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_size ())
+The object has no size.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_sha256 ())
+The object has no hash.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_major ())
+The object has no major number.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_minor ())
+The object has no minor number.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_inode_token ())
+The object has no token, so its file has no other name.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_symlink_target ())
+The object is not a symbolic link, or the manifest does not carry its
+target as one whole literal of the size of the object.
 .SH "SEE ALSO"
+.BR fork (2),
+.BR stat (2),
 .BR libuapi16 (3),
 .BR uapi16_contents_object (3),
 .BR uapi16_error (3),

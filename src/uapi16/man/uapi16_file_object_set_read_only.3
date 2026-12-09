@@ -5,7 +5,7 @@
 .ds AD l
 .nr HY 0
 .SH NAME
-uapi16_file_object_set_read_only, uapi16_file_object_read_only, uapi16_file_object_is_dos_read_only, uapi16_file_object_set_inode_flags, uapi16_file_object_inode_flags, uapi16_file_object_set_dos_attributes, uapi16_file_object_dos_attributes, uapi16_read_only_t, uapi16_flags_t \- read-only state, inode flags and DOS attributes of a file object
+uapi16_file_object_set_read_only, uapi16_file_object_read_only, uapi16_file_object_is_dos_read_only, uapi16_file_object_set_inode_flags, uapi16_file_object_inode_flags, uapi16_file_object_set_dos_attributes, uapi16_file_object_dos_attributes, uapi16_read_only_t, uapi16_flags_t \- get and set the read-only state, inode flags and DOS attributes of a file object
 .SH LIBRARY
 C library for UAPI.16 file manifests
 .RI ( libuapi16 ,\~ \-luapi16 )
@@ -52,139 +52,106 @@ These functions get and set the read-only state, the inode flags and the
 DOS attributes of a
 .BR uapi16_file_object (3).
 .SS uapi16_file_object_set_read_only()
-Sets whether the file is read-only:
+.BR uapi16_file_object_set_read_only ()
+sets whether the file is read-only, to
 .B UAPI16_READ_ONLY_YES
 or
 .BR UAPI16_READ_ONLY_NO .
 .B UAPI16_READ_ONLY_UNSTATED
-takes the field away.
-Any other number fails with
-.BR \-EINVAL ,
-and not with
-.BR \-EOPNOTSUPP :
-readOnly is true or false, so no later library has another state for it.
-The field stands for the read-only attribute of DOS too.
+removes the field.
+The field also sets the DOS read-only attribute.
 .SS uapi16_file_object_read_only()
-Stores in
-.I ret_read_only
-whether the file is read-only:
+.BR uapi16_file_object_read_only ()
+stores whether the file is read-only in
+.IR *ret_read_only :
 .B UAPI16_READ_ONLY_NO
 or
 .BR UAPI16_READ_ONLY_YES .
-.B \-ENODATA
-where the object does not say.
 .SS uapi16_file_object_is_dos_read_only()
-Whether the file gets the read-only attribute in a file system with DOS
-attributes, such as FAT: what readOnly says, or else whether the mode gives
-nobody write permission.
+.BR uapi16_file_object_is_dos_read_only ()
+returns whether the file gets the read-only attribute on a file system with
+DOS attributes, such as FAT: the read-only state of the object or, if the
+object has none, whether its mode gives nobody write permission.
 An object with neither is not read-only.
-The specification lets the mode stand in for readOnly for the DOS attribute
-only, and only where the manifest does not record the feature read-only.
-Where it records it, an object without readOnly is not read-only, and a
-reader fills that in.
+The specification lets the mode stand in for the read-only state only for
+the DOS attribute, and only if the manifest does not record
+.BR UAPI16_FEATURE_READ_ONLY .
+If it records it, an object without a read-only state is not read-only, and
+a reader fills that in.
 The read-only flag of a GPT partition,
 .BR UAPI16_GPT_FLAG_READ_ONLY ,
-is readOnly alone.
-false for NULL.
-It can't fail, so it answers for an object of the parent in the child of a
-.BR fork ()
-as well.
+follows the read-only state alone.
 .SS uapi16_file_object_set_inode_flags()
-Sets the Linux inode flags, as the bits
+.BR uapi16_file_object_set_inode_flags ()
+sets the Linux inode flags, as the
 .B FS_IOC_GETFLAGS
-gives: those in
-.I stated
-of
-.I flags
-are the flags the object says something about, and those in
-.I set
-the ones of them that are set.
-A manifest has
+.BR ioctl (2)
+reports them, see
+.BR FS_IOC_SETFLAGS (2const).
+The bits in
+.I flags.stated
+are the flags that the object states, and the bits in
+.I flags.set
+are those of them that are set.
+A manifest can record
 .BR FS_APPEND_FL ,
 .BR FS_IMMUTABLE_FL ,
 .BR FS_NOATIME_FL ,
 .B FS_NOCOW_FL
 and
 .BR FS_NODUMP_FL .
-A bit of
-.I stated
-from bit 32 on fails with
-.BR \-EINVAL ,
-since
-.B FS_IOC_GETFLAGS
-gives an int.
-Any other bit of
-.I stated
-fails with
-.BR \-EOPNOTSUPP ,
-as a flag that a later library can have a field for, so
-.I stated
-holds only the flags the caller means to state.
-The bits of
-.I set
+The function ignores the bits of
+.I flags.set
 that are not in
-.I stated
-are not read.
-A flag that is not in
-.I stated
-is taken away from the object.
+.IR flags.stated ,
+and removes the flags that are not in
+.I flags.stated
+from the object.
+So the caller sets in
+.I flags.stated
+only the flags that it means to state.
 .SS uapi16_file_object_inode_flags()
-Stores in
-.I ret_inode_flags
-the Linux inode flags the object says something about, and those of them
-that are set, as the bits
-.B FS_IOC_GETFLAGS
-gives.
-An object that says nothing about any flag stores 0 in both.
+.BR uapi16_file_object_inode_flags ()
+stores in
+.I *ret_inode_flags
+the Linux inode flags that the object states, and those of them that are
+set.
+For an object that states no flag, the function stores 0 in both.
 .SS uapi16_file_object_set_dos_attributes()
-Sets the DOS attributes hidden, system and archive, as the bits a directory
-entry of FAT has: 0x02, 0x04 and 0x20.
-Those in
-.I stated
-of
-.I attributes
-are the attributes the object says something about, and those in
-.I set
-the ones of them that are set.
-A bit of
-.I stated
-that is never valid fails with
-.BR \-EINVAL :
-the read-only attribute, 0x01, which is
-.BR uapi16_file_object_set_read_only (),
-0x08 and 0x10, which say that an entry is the label of the volume or a
-directory and are no attributes, and a bit from 0x100 on, past the byte of
-attributes of an entry.
-Any other bit of
-.I stated
-fails with
-.BR \-EOPNOTSUPP ,
-as an attribute that a later library can have a field for.
-The bits of
-.I set
+.BR uapi16_file_object_set_dos_attributes ()
+sets the DOS attributes hidden, system and archive, as the bits of a FAT
+directory entry: 0x02, 0x04 and 0x20.
+The bits in
+.I attributes.stated
+are the attributes that the object states, and the bits in
+.I attributes.set
+are those of them that are set.
+The function ignores the bits of
+.I attributes.set
 that are not in
-.I stated
-are not read.
-An attribute that is not in
-.I stated
-is taken away from the object.
+.IR attributes.stated ,
+and removes the attributes that are not in
+.I attributes.stated
+from the object.
 .SS uapi16_file_object_dos_attributes()
-Stores in
-.I ret_dos_attributes
-the DOS attributes the object says something about, and those of them that
-are set, as the bits a directory entry of FAT has.
-An object that says nothing about any of them stores 0 in both.
+.BR uapi16_file_object_dos_attributes ()
+stores in
+.I *ret_dos_attributes
+the DOS attributes that the object states, and those of them that are set,
+as the bits of a FAT directory entry.
+For an object that states none of them, the function stores 0 in both.
 .SS uapi16_read_only_t
-Whether a file object says that its file is read-only.
+The read-only state of a file object, see
+.BR uapi16_file_object_set_read_only ().
 .TP
 .B UAPI16_READ_ONLY_UNSTATED
-The object does not say.
+The object does not state whether the file is read-only.
 .BR uapi16_file_object_set_read_only ()
-takes the field away with it, and
+removes the field with it, and
 .BR uapi16_file_object_read_only ()
 fails with
-.B \-ENODATA
-for an object that does not say.
+.B ENODATA
+for such an object.
 .TP
 .B UAPI16_READ_ONLY_NO
 The file is not read-only.
@@ -192,20 +159,79 @@ The file is not read-only.
 .B UAPI16_READ_ONLY_YES
 The file is read-only.
 .SS uapi16_flags_t
-Flags or attributes as bits: those that an object says something about, and
-those of them that are set.
-A bit of
+.I uapi16_flags_t
+holds flags or attributes as bits: those that an object states, and those
+of them that are set.
+Bits of
 .I set
-that is not in
+that are not in
 .I stated
-means nothing.
+are ignored.
 .TP
 .I stated
-The bits the object says something about.
+The bits that the object states.
 .TP
 .I set
 Those of them that are set.
+.SH "RETURN VALUE"
+.BR uapi16_file_object_is_dos_read_only ()
+returns true if the file gets the read-only attribute, and false otherwise,
+including when
+.I object
+is NULL.
+.P
+The other functions return 0 on success, or a negative errno value on
+failure.
+.SH ERRORS
+.TP
+.B ECHILD
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.B EINVAL
+.I object
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_set_read_only ())
+.I read_only
+is none of the values of
+.IR uapi16_read_only_t .
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_set_inode_flags ())
+.I flags.stated
+has a bit above bit 31 set.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_set_dos_attributes ())
+.I attributes.stated
+has the read-only bit 0x01, which
+.BR uapi16_file_object_set_read_only ()
+sets, 0x08 or 0x10, which mark a volume label and a directory and are not
+attributes, or a bit above 0xff.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_read_only ())
+The object does not state whether the file is read-only.
+.TP
+.B EOPNOTSUPP
+.RB ( uapi16_file_object_set_inode_flags ())
+.I flags.stated
+has a bit set that is none of the flags above.
+.TP
+.B EOPNOTSUPP
+.RB ( uapi16_file_object_set_dos_attributes ())
+.I attributes.stated
+has a bit set that is none of the attributes above, such as 0x40 or 0x80.
 .SH "SEE ALSO"
+.BR fork (2),
+.BR ioctl (2),
+.BR FS_IOC_SETFLAGS (2const),
 .BR libuapi16 (3),
+.BR uapi16_feature_name (3),
 .BR uapi16_file_object (3),
 .BR uapi16_file_object_set_gpt_label (3)

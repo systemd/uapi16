@@ -5,7 +5,7 @@
 .ds AD l
 .nr HY 0
 .SH NAME
-uapi16_file_object_set_fs_label, uapi16_file_object_fs_label, uapi16_file_object_set_fs_uuid, uapi16_file_object_fs_uuid, uapi16_file_object_set_fat_serial, uapi16_file_object_fat_serial, uapi16_fat_serial_from_uuid, uapi16_uuid_t \- label, UUID and FAT serial number of the file system of the root
+uapi16_file_object_set_fs_label, uapi16_file_object_fs_label, uapi16_file_object_set_fs_uuid, uapi16_file_object_fs_uuid, uapi16_file_object_set_fat_serial, uapi16_file_object_fat_serial, uapi16_fat_serial_from_uuid, uapi16_uuid_t \- get and set the label, UUID and volume serial number of the root's file system
 .SH LIBRARY
 C library for UAPI.16 file manifests
 .RI ( libuapi16 ,\~ \-luapi16 )
@@ -48,56 +48,106 @@ number of the file system of the root, the
 .BR uapi16_file_object (3)
 with the empty name.
 .SS uapi16_file_object_set_fs_label()
-Sets the label of the file system.
-NULL takes it away.
-Only the root has one.
+.BR uapi16_file_object_set_fs_label ()
+sets the label of the file system to
+.IR label .
+If
+.I label
+is NULL, it removes the label.
+Only the root has a label.
 .SS uapi16_file_object_fs_label()
-Stores the label of the file system in
-.IR ret_fs_label .
-The string belongs to the object.
+.BR uapi16_file_object_fs_label ()
+stores the label of the file system in
+.IR *ret_fs_label .
 .SS uapi16_file_object_set_fs_uuid()
-Sets the UUID of the file system to the one at
+.BR uapi16_file_object_set_fs_uuid ()
+sets the UUID of the file system to the UUID at
 .IR uuid .
-NULL takes it away.
+If
+.I uuid
+is NULL, it removes the UUID.
 Only the root has one.
 .SS uapi16_file_object_fs_uuid()
-Stores the UUID of the file system in
-.IR ret_fs_uuid .
+.BR uapi16_file_object_fs_uuid ()
+stores the UUID of the file system in
+.IR *ret_fs_uuid .
 .SS uapi16_file_object_set_fat_serial()
-Sets the volume serial number of a FAT or exFAT file system to the one at
+.BR uapi16_file_object_set_fat_serial ()
+sets the volume serial number of a FAT or exFAT file system to the number
+at
 .IR serial .
-NULL takes it away.
+If
+.I serial
+is NULL, it removes the number.
 Only the root has one.
 .SS uapi16_file_object_fat_serial()
-Stores the volume serial number of a FAT or exFAT file system in
-.IR ret_fat_serial .
+.BR uapi16_file_object_fat_serial ()
+stores the volume serial number of a FAT or exFAT file system in
+.IR *ret_fat_serial .
 .SS uapi16_fat_serial_from_uuid()
-Stores in
-.I ret_fat_serial
+.BR uapi16_fat_serial_from_uuid ()
+stores in
+.I *ret_fat_serial
 the volume serial number that the specification derives from the file
 system UUID at
 .IR uuid :
-its first four bytes, the first of them the highest.
-A FAT or exFAT file system takes it from fsUUID where the root has no
-fatSerial.
-A
-.I uuid
-of NULL fails with
-.BR \-EINVAL .
+its first four bytes, read as a big-endian number.
+A consumer that creates a FAT or exFAT file system uses this number when
+the root has a UUID but no volume serial number.
 .SS uapi16_uuid_t
-A UUID, as the fields fsUUID, gptUuid, gptTypeUuid and gptDiskUuid carry
-one.
+.I uapi16_uuid_t
+holds a UUID, such as a file system UUID or a partition UUID.
+The bytes are in the order of the UUID's string form.
 .SS Constants
 .TP
 .B UAPI16_UUID_SIZE
-The size of a UUID in bytes: the length of
-.IR uapi16_uuid_t 's
-bytes.
+The size of a UUID in bytes, the length of the array
+.I bytes
+of
+.IR uapi16_uuid_t .
 .TP
 .B UAPI16_UUID_QWORDS
-The number of 64-bit words of a UUID: the length of
-.IR uapi16_uuid_t 's
-qwords.
+The number of 64-bit words of a UUID, the length of the array
+.I qwords
+of
+.IR uapi16_uuid_t .
+.SH "RETURN VALUE"
+These functions return 0 on success, or a negative errno value on failure.
+.SH ERRORS
+.TP
+.B ECHILD
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.B EINVAL
+.I object
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_set_fs_label ())
+.I label
+is not UTF\-8.
+.TP
+.B EINVAL
+.RB ( uapi16_fat_serial_from_uuid ())
+.I uuid
+is NULL.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_fs_label ())
+The object has no label.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_fs_uuid ())
+The object has no file system UUID.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_fat_serial ())
+The object has no volume serial number.
 .SH "SEE ALSO"
+.BR fork (2),
 .BR libuapi16 (3),
 .BR uapi16_file_object (3)

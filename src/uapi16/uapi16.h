@@ -300,42 +300,41 @@
 #define UAPI16_FILE_NAME_SUFFIX ".Uapi16Manifest"
 
 /**
- * The number that is no size, see uapi16_file_object_set_size() and
- * uapi16_contents_object_set_encoded_size(). No data is that long, and a
- * reader and a writer refuse it as a size.
+ * The value that removes a size, see uapi16_file_object_set_size() and
+ * uapi16_contents_object_set_encoded_size(). A reader and a writer refuse
+ * it as a size.
  */
 #define UAPI16_SIZE_NONE UINT64_MAX
 
 /**
- * The number that is no user or group ID, see
+ * The value that removes a user or group ID, see
  * uapi16_file_object_set_uid() and uapi16_file_object_set_gid(). A
- * manifest holds no ID of that number.
+ * manifest cannot hold this ID.
  */
 #define UAPI16_ID_NONE UINT32_MAX
 
 /**
- * The number that is no mode, see uapi16_file_object_set_mode(). No mode
- * has its bits.
+ * The value that removes a mode, see uapi16_file_object_set_mode().
  */
 #define UAPI16_MODE_NONE UINT32_MAX
 
 /**
- * The number that is no time, see uapi16_file_object_set_mtime_nsec() and
- * uapi16_file_object_set_valid_until_usec(). A reader and a writer refuse
- * it as a time.
+ * The value that removes a time, see uapi16_file_object_set_mtime_nsec()
+ * and uapi16_file_object_set_valid_until_usec(). A reader and a writer
+ * refuse it as a time.
  */
 #define UAPI16_TIME_NONE UINT64_MAX
 
 /**
- * The number that is no major or minor number of a device node, see
+ * The value that removes the major or minor number of a device node, see
  * uapi16_file_object_set_major() and uapi16_file_object_set_minor(). A
  * reader and a writer refuse it as either.
  */
 #define UAPI16_DEVICE_NONE UINT64_MAX
 
 /**
- * The most contents objects a writer takes for a file object, see
- * uapi16_file_object_add_contents_object().
+ * The maximum number of contents objects that a writer accepts for a file
+ * object, see uapi16_file_object_add_contents_object().
  */
 #define UAPI16_CONTENTS_MAX 256
 
@@ -360,19 +359,20 @@
 #define UAPI16_RECORD_SEPARATOR 30
 
 /**
- * The most bytes the name of a file object has, as the specification
- * says, without the NUL that ends it in C, as NAME_MAX counts them.
+ * The maximum length of the name of a file object in bytes, without the
+ * terminating null byte.
  */
 #define UAPI16_NAME_MAX 4095
 
 /**
- * The size of a UUID in bytes: the length of uapi16_uuid_t's bytes.
+ * The size of a UUID in bytes, the length of the array `bytes` of
+ * uapi16_uuid_t.
  */
 #define UAPI16_UUID_SIZE 16
 
 /**
- * The number of 64-bit words of a UUID: the length of uapi16_uuid_t's
- * qwords.
+ * The number of 64-bit words of a UUID, the length of the array `qwords`
+ * of uapi16_uuid_t.
  */
 #define UAPI16_UUID_QWORDS 2
 
@@ -389,7 +389,7 @@
 #define UAPI16_SHA256_QWORDS 4
 
 /**
- * The longest label of a partition, in UTF-16 units.
+ * The maximum length of a partition label, in UTF-16 code units.
  */
 #define UAPI16_GPT_LABEL_MAX 36
 
@@ -572,7 +572,7 @@ typedef uint32_t uapi16_feature_t;
 #endif // __cplusplus
 
 /**
- * The order a manifest lists its file objects in.
+ * The order in which a manifest lists its file objects.
  */
 enum uapi16_order_t
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -580,15 +580,15 @@ enum uapi16_order_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
         /**
-         * No order. uapi16_file_object_set_order() takes the order of the root
-         * away with it, and uapi16_file_object_order() fails with -ENODATA for
-         * a root without one. With such a root uapi16_writer_begin() writes a
-         * manifest that declares none.
+         * No order. uapi16_file_object_set_order() removes the order of the root
+         * with it, and uapi16_file_object_order() fails with ENODATA for a root
+         * without one. With such a root, uapi16_writer_begin() writes a manifest
+         * that declares no order.
          */
         UAPI16_ORDER_NONE = 0,
         /**
-         * The order of the code points of the names, component by component:
-         * codepoint in the specification.
+         * Code point order: names compared component by component, by their
+         * code points. The specification calls it codepoint.
          */
         UAPI16_ORDER_CODEPOINT = 1,
 };
@@ -1051,7 +1051,8 @@ typedef uint64_t uapi16_manifest_problem_t;
 #endif // __cplusplus
 
 /**
- * Whether a file object says that its file is read-only.
+ * The read-only state of a file object, see
+ * uapi16_file_object_set_read_only().
  */
 enum uapi16_read_only_t
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -1059,9 +1060,9 @@ enum uapi16_read_only_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
         /**
-         * The object does not say. uapi16_file_object_set_read_only() takes
-         * the field away with it, and uapi16_file_object_read_only() fails
-         * with -ENODATA for an object that does not say.
+         * The object does not state whether the file is read-only.
+         * uapi16_file_object_set_read_only() removes the field with it, and
+         * uapi16_file_object_read_only() fails with ENODATA for such an object.
          */
         UAPI16_READ_ONLY_UNSTATED = 0,
         /**
@@ -1159,8 +1160,7 @@ typedef uint64_t uapi16_read_t;
 #endif // __cplusplus
 
 /**
- * Where a source has its data, see uapi16_source_t. Enums only grow, so
- * a switch over one needs a default case.
+ * Where the data of a source is, see uapi16_source_t.
  */
 enum uapi16_source_kind_t
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -1172,7 +1172,7 @@ enum uapi16_source_kind_t
          */
         UAPI16_SOURCE_KIND_FILE = 0,
         /**
-         * A URL, an absolute URI, which the caller fetches.
+         * A URL, which the caller fetches.
          */
         UAPI16_SOURCE_KIND_URL = 1,
         /**
@@ -1189,7 +1189,7 @@ typedef uint64_t uapi16_source_kind_t;
 #endif // __cplusplus
 
 /**
- * A flag of uapi16_source_t.flags.
+ * The flags of `uapi16_source_t.flags`.
  */
 enum uapi16_source_flag_t
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -1197,19 +1197,18 @@ enum uapi16_source_flag_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
         /**
-         * No contents object: the source a regular file without any has, the
-         * file of the object's own name.
+         * The source is the file of the object's own name, which the specification
+         * implies for a regular file without contents objects.
          */
         UAPI16_SOURCE_FLAG_IMPLIED = (1 << 0),
         /**
-         * The data is known to be a part of the stored bytes: read just
-         * [stored_offset, stored_offset + stored_size).
+         * The data is only a part of the stored bytes. The caller reads only
+         * [`stored_offset`, `stored_offset` + `stored_size`).
          */
         UAPI16_SOURCE_FLAG_RANGE = (1 << 1),
         /**
-         * The data is known to be a part of the source: read all of it, check
-         * it, decode it if it is encoded, and cut out
-         * [cut_offset, cut_offset + data_size).
+         * The caller reads and checks all of the source, decodes it if it is
+         * encoded, and cuts out [`cut_offset`, `cut_offset` + `data_size`).
          */
         UAPI16_SOURCE_FLAG_CUT = (1 << 2),
 };
@@ -1222,8 +1221,8 @@ typedef uint64_t uapi16_source_flag_t;
 #endif // __cplusplus
 
 /**
- * A bit of uapi16_source_t.mask: a field the library filled in. A field
- * without a bit is always filled in.
+ * The bits of `uapi16_source_t.mask`, one for each field that the library
+ * filled in. A field without a bit is always filled in.
  */
 enum uapi16_source_has_t
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -1263,7 +1262,7 @@ enum uapi16_source_has_t
          */
         UAPI16_SOURCE_HAS_ORIGINAL_SHA256 = (1 << 7),
         /**
-         * `stored_size`. Without it the stored range reaches to the end.
+         * `stored_size`.
          */
         UAPI16_SOURCE_HAS_STORED_SIZE = (1 << 8),
         /**
@@ -1279,7 +1278,7 @@ enum uapi16_source_has_t
          */
         UAPI16_SOURCE_HAS_DECODED_SHA256 = (1 << 11),
         /**
-         * `data_size`. Without it the data reaches to the end.
+         * `data_size`.
          */
         UAPI16_SOURCE_HAS_DATA_SIZE = (1 << 12),
         /**
@@ -1296,8 +1295,9 @@ typedef uint64_t uapi16_source_has_t;
 #endif // __cplusplus
 
 /**
- * Why the caller can't take a source, as uapi16_source_t.refused has it:
- * the first of these that applies. uapi16_refused_name() names each.
+ * Why the caller cannot use a source, as `uapi16_source_t.refused` holds
+ * it: the first of these reasons that applies. uapi16_refused_name()
+ * returns the name of each.
  */
 enum uapi16_refused_t
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -1305,51 +1305,52 @@ enum uapi16_refused_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
         /**
-         * The caller can take it.
+         * The caller can use the source.
          */
         UAPI16_REFUSED_NONE = 0,
         /**
-         * `url` is neither an http nor an https URL, and UAPI16_ACCEPT_URL_OTHER
-         * is not in `accept`.
+         * `url` is neither an http nor an https URL, and `accept` does not have
+         * UAPI16_ACCEPT_URL_OTHER.
          */
         UAPI16_REFUSED_URL_SCHEME = 1,
         /**
-         * `encoding` is identity, which stands for none. The specification
-         * has consumers refuse it.
+         * `encoding` is identity, which stands for no encoding. The
+         * specification requires consumers to refuse it.
          */
         UAPI16_REFUSED_IDENTITY_ENCODING = 2,
         /**
-         * A contents object that names no place on the root: the object's own
-         * name is that of the directory of the manifest, which is no file.
+         * The contents object names no file, and the file object is the root,
+         * whose name stands for the directory of the manifest.
          */
         UAPI16_REFUSED_NO_FILE = 3,
         /**
-         * The bit of the content coding is not in `accept`, or it has none and
-         * UAPI16_ACCEPT_ENCODING_OTHER is not.
+         * The bit of the content coding is not in `accept`, or the coding has no
+         * bit and `accept` does not have UAPI16_ACCEPT_ENCODING_OTHER.
          */
         UAPI16_REFUSED_ENCODING = 4,
         /**
-         * The HTTP header fields have one that the HTTP client sets itself,
-         * such as Host or Range, whatever its case.
+         * The HTTP header fields include one that the HTTP client sets itself,
+         * such as Host or Range, whatever the case of the name.
          */
         UAPI16_REFUSED_CLIENT_HEADER_FIELD = 5,
         /**
-         * No hash covers the data, and UAPI16_ACCEPT_UNVERIFIABLE is not in
-         * `accept`. The manifest covers a literal.
+         * No hash covers the data, and `accept` does not have
+         * UAPI16_ACCEPT_UNVERIFIABLE. A literal is never refused this way, since
+         * the manifest itself covers it.
          */
         UAPI16_REFUSED_UNVERIFIABLE = 6,
         /**
          * The plan has UAPI16_SOURCE_FLAG_RANGE and `accept` lacks
-         * UAPI16_ACCEPT_RANGE, or it has UAPI16_SOURCE_FLAG_CUT and `accept`
-         * lacks UAPI16_ACCEPT_CUT. A literal never needs UAPI16_ACCEPT_RANGE.
+         * UAPI16_ACCEPT_RANGE, or it has UAPI16_SOURCE_FLAG_CUT and `accept` lacks
+         * UAPI16_ACCEPT_CUT. A literal never needs UAPI16_ACCEPT_RANGE.
          */
         UAPI16_REFUSED_PART = 7,
         /**
          * The source is a literal that is too short for the plan:
-         * [stored_offset, stored_offset + stored_size) does not lie inside
-         * it. Nothing waives it. A reader refuses a manifest with such a
-         * literal, so only an object a caller changed has one, such as one
-         * given a size larger than its literal.
+         * [`stored_offset`, `stored_offset` + `stored_size`) does not lie inside
+         * it. No flag waives this. A reader refuses a manifest with such a
+         * literal, so only an object that a caller changed has one, such as an
+         * object with a size larger than its literal.
          */
         UAPI16_REFUSED_SHORT_LITERAL = 8,
 };
@@ -1362,13 +1363,13 @@ typedef uint64_t uapi16_refused_t;
 #endif // __cplusplus
 
 /**
- * What a caller can take of the sources of a file object. The bits of the
- * kinds select the sources uapi16_file_object_next_source() hands out, and
- * the rest judge them. A caller can refuse more on its own, but it waives
- * a refusal of the library only with a bit here: UAPI16_ACCEPT_URL_OTHER,
- * UAPI16_ACCEPT_ENCODING_OTHER, UAPI16_ACCEPT_UNVERIFIABLE,
- * UAPI16_ACCEPT_RANGE or UAPI16_ACCEPT_CUT. A set of them is a
- * uapi16_accept_flags_t.
+ * The flags that state which sources of a file object a caller can use.
+ * The flags of the kinds select the sources that
+ * uapi16_file_object_next_source() returns, and the other flags set the
+ * `refused` field of each. A caller can refuse more on its own, but it can
+ * waive a refusal of the library only with one of these flags:
+ * UAPI16_ACCEPT_URL_OTHER, UAPI16_ACCEPT_ENCODING_OTHER,
+ * UAPI16_ACCEPT_UNVERIFIABLE, UAPI16_ACCEPT_RANGE or UAPI16_ACCEPT_CUT.
  */
 enum uapi16_accept_flag_t
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -1392,27 +1393,27 @@ enum uapi16_accept_flag_t
          */
         UAPI16_ACCEPT_UNVERIFIABLE = (1 << 3),
         /**
-         * The caller can read a range of the stored bytes: pread(), an HTTP
-         * range request. Literals never need it.
+         * The caller can read a range of the stored bytes, such as with pread(2)
+         * or an HTTP range request. Literals never need it.
          */
         UAPI16_ACCEPT_RANGE = (1 << 4),
         /**
-         * The caller can read all of a source, check it, decode it, and cut
-         * the data out.
+         * The caller can read all of a source, check it, decode it, and cut the
+         * data out.
          */
         UAPI16_ACCEPT_CUT = (1 << 5),
         /**
-         * URLs of other schemes than http and https. The caller vets them.
+         * URLs of schemes other than http and https. The caller vets them.
          */
         UAPI16_ACCEPT_URL_OTHER = (1 << 6),
         /**
-         * Content codings that have no bit here. The caller vets their names.
+         * Content codings that have no flag here. The caller vets their names.
          */
         UAPI16_ACCEPT_ENCODING_OTHER = (1 << 7),
         /**
-         * The content coding gzip, which the caller decodes. Bit 16 and up are
-         * content codings by their names in the IANA registry, which
-         * uapi16_accept_from_encoding() gives.
+         * The content coding gzip, which the caller decodes. Bits 16 and above
+         * are content codings, named as in the IANA registry, which
+         * uapi16_accept_from_encoding() looks up by name.
          */
         UAPI16_ACCEPT_GZIP = (1 << 16),
         /**
@@ -1449,9 +1450,9 @@ typedef uint64_t uapi16_accept_flag_t;
 #endif // __cplusplus
 
 /**
- * A flag of uapi16_gpt_flags_t that a field of a file object stands for,
- * as the Discoverable Partitions Specification defines it for its
- * partition types.
+ * The flags of uapi16_gpt_flags_t that a file object also holds as
+ * separate fields, as the Discoverable Partitions Specification defines
+ * them for its partition types.
  */
 enum uapi16_gpt_flag_t
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -1459,15 +1460,16 @@ enum uapi16_gpt_flag_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
         /**
-         * gptFlagGrowFileSystem.
+         * The "grow file system" flag, see
+         * uapi16_file_object_set_gpt_named_flags().
          */
         UAPI16_GPT_FLAG_GROW_FILE_SYSTEM = (1ull << 59),
         /**
-         * readOnly, see uapi16_file_object_set_read_only().
+         * The "read-only" flag, see uapi16_file_object_set_read_only().
          */
         UAPI16_GPT_FLAG_READ_ONLY = (1ull << 60),
         /**
-         * gptFlagNoAuto.
+         * The "no auto" flag, see uapi16_file_object_set_gpt_named_flags().
          */
         UAPI16_GPT_FLAG_NO_AUTO = (1ull << 63),
 };
@@ -1480,7 +1482,7 @@ typedef uint64_t uapi16_gpt_flag_t;
 #endif // __cplusplus
 
 /**
- * Whether a file may be used: the field validity of a file object.
+ * Whether a file may be used: the validity field of a file object.
  */
 enum uapi16_validity_t
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -1488,11 +1490,12 @@ enum uapi16_validity_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
         /**
-         * good, and any value the specification adds later.
+         * The file is not revoked. A reader also reads a value that this
+         * version of the library does not know as UAPI16_VALIDITY_GOOD.
          */
         UAPI16_VALIDITY_GOOD = 0,
         /**
-         * revoked: the file is not to be used anymore.
+         * The file is revoked and must no longer be used.
          */
         UAPI16_VALIDITY_REVOKED = 1,
 };
@@ -1612,35 +1615,52 @@ typedef struct uapi16_contents_object uapi16_contents_object;
 typedef struct uapi16_error uapi16_error;
 
 /**
- * Summary: file objects of a manifest
+ * Summary: create file objects and get and set their common fields
  *
- * A file object: what a manifest says about one file, or about the root
- * directory of the tree it describes. Made by uapi16_file_object_new() and
- * by uapi16_reader_next(), handed out by uapi16_reader_root(), and freed by
- * uapi16_file_object_free().
+ * A uapi16_file_object holds what a manifest states about one file, or
+ * about the root directory of the tree that the manifest describes.
+ * uapi16_file_object_new() creates one, uapi16_reader_next() reads one,
+ * uapi16_reader_root() returns the root of a reader, and
+ * uapi16_file_object_free() frees a file object.
  *
- * The root is the object with the empty name. It is a directory. Besides
- * its attributes it has what the manifest records and the order it lists
- * its file objects in, the label, the UUID and the FAT serial number of
- * the file system, and the UUID of the disk of a GPT partition table. It
- * has no size, no hash, no target, no device numbers, no token, no DOS
- * attributes and no `gpt` fields of a partition.
+ * The root is the file object with the empty name. It is a directory.
+ * Besides its own attributes, the root holds the features that the
+ * manifest records and the order of its file objects, see
+ * uapi16_file_object_set_features(3), the label, UUID and volume serial
+ * number of the file system, see uapi16_file_object_set_fs_label(3), and
+ * the disk UUID of a GPT partition table. It has no size, no hash, no
+ * target, no device numbers, no inode token, no DOS attributes and no
+ * partition fields.
  *
- * A setter stores what it is given and checks the call alone. A writer
- * checks the object when it gets it. A getter of a field that the object
- * does not have fails with -ENODATA and stores nothing. What a reader
- * filled in reads like any other value: a size and a hash that follow from
- * other fields, and a flag that is cleared, a file that is not read-only,
- * extended attributes there are none of, the flags of the partition of a
- * regular file, which are 0 and false, and the empty label of a file
- * system that has none, where the features of the manifest say so. A
- * writer leaves these out again. A value that a reader filled in and that
- * a caller hands back to a setter counts as stated from then on, as any
- * value a caller sets.
+ * A setter stores what it is given, and checks only its arguments. A
+ * writer checks the whole object when it writes it. A reader also fills in
+ * the values that the manifest implies without stating them: a size and a
+ * hash that follow from other fields, and the defaults of the features
+ * that the manifest records, such as a cleared flag or an empty list of
+ * extended attributes. Getters return them like any other value, and a
+ * writer leaves them out again. A filled-in value that the caller passes
+ * back to a setter becomes a stated value.
  *
- * The object keeps a copy of every string and of all bytes it is given,
- * and takes the contents objects it is given. It lends its own contents
- * objects, see uapi16_file_object_contents_object().
+ * A reader refuses a manifest, and a writer an object, with a field that
+ * holds one of the `_NONE` values, such as UAPI16_SIZE_NONE.
+ *
+ * The object keeps a copy of every string and all bytes that it is given,
+ * and takes ownership of the contents objects that it is given.
+ *
+ * Return value: On failure, the functions that take `reterr_error` also
+ * store an error in `*reterr_error`, unless `reterr_error` is NULL. Its
+ * kind is the one given in parentheses after the errno below. The caller
+ * frees it with uapi16_error_free().
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `object` is NULL, or one of the
+ *   `ret_` arguments is NULL.
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `reterr_error` points to a
+ *   pointer that is not NULL, such as an error that was not freed. In that
+ *   case, the function stores no error.
+ * - ECHILD (UAPI16_ERROR_INVALID_ARGUMENT): The function was called in the
+ *   child of a fork(2) with an object that the parent created.
  */
 typedef struct uapi16_file_object uapi16_file_object;
 
@@ -2135,11 +2155,11 @@ typedef struct {
 typedef uint64_t uapi16_verify_flags_t;
 
 /**
- * An extension field of an object: a name of the form x<Vendor>Foobar,
- * such as "xAmutableQuarry", and its value, one JSON value as text, as
- * uapi16_file_object_extension() hands it out and
- * uapi16_file_object_set_extensions() takes it. The strings that an object
- * hands out belong to it.
+ * uapi16_extension_t holds an extension field of an object, as
+ * uapi16_file_object_extension() returns it and
+ * uapi16_file_object_set_extensions() takes it: a name of the form
+ * x<Vendor>Foobar, such as "xAmutableQuarry", and its value, one JSON value
+ * as text. The strings that an object returns belong to it.
  */
 typedef struct {
         /**
@@ -2147,7 +2167,7 @@ typedef struct {
          */
         const char *name;
         /**
-         * The value, JSON text, which a NUL ends.
+         * The value, as null-terminated JSON text.
          */
         const char *value;
 } uapi16_extension_t;
@@ -2161,39 +2181,40 @@ typedef union {
 } uapi16_sha256_digest_t;
 
 /**
- * The token of a file, see uapi16_file_object_set_inode_token().
+ * uapi16_inode_token_t holds the inode token of a file, see
+ * uapi16_file_object_set_inode_token().
  */
 typedef uint64_t uapi16_inode_token_t;
 
 /**
- * An extended attribute of the user namespace, as
- * uapi16_file_object_user_xattr() hands it out and
+ * uapi16_xattr_t holds an extended attribute of the user namespace, as
+ * uapi16_file_object_user_xattr() returns it and
  * uapi16_file_object_set_user_xattrs() takes it. The name and the value
- * that a file object hands out belong to it.
+ * that a file object returns belong to it.
  */
 typedef struct {
         /**
-         * The name, without "user." in front.
+         * The name, without the "user." prefix.
          */
         const char *name;
         /**
-         * The value, which no NUL ends.
+         * The value, which is not null-terminated.
          */
         const void *value;
         /**
-         * How many bytes the value has.
+         * The size of the value in bytes.
          */
         size_t size;
 } uapi16_xattr_t;
 
 /**
- * Flags or attributes as bits: those that an object says something about,
- * and those of them that are set. A bit of `set` that is not in `stated`
- * means nothing.
+ * uapi16_flags_t holds flags or attributes as bits: those that an object
+ * states, and those of them that are set. Bits of `set` that are not in
+ * `stated` are ignored.
  */
 typedef struct {
         /**
-         * The bits the object says something about.
+         * The bits that the object states.
          */
         uint64_t stated;
         /**
@@ -2203,209 +2224,220 @@ typedef struct {
 } uapi16_flags_t;
 
 /**
- * A set of uapi16_accept_flag_t: their bitwise OR.
+ * uapi16_accept_flags_t holds a set of uapi16_accept_flag_t flags, combined
+ * with bitwise OR.
  */
 typedef uint64_t uapi16_accept_flags_t;
 
 /**
- * One place the data of a file object can be taken from, as
- * uapi16_file_object_next_source() hands it out: a contents object, or
- * for a regular file without any, the file of its own name, which the
- * specification implies. It says where the data is, how it is stored, and
- * the plan to take it: read [stored_offset, stored_offset + stored_size)
- * and check it against stored_sha256, decode it where the source has an
- * encoding and check all of that against decoded_size and decoded_sha256,
- * take [cut_offset, cut_offset + data_size) of it and check that against
- * data_sha256. A size the mask doesn't have reaches to the end, and a hash
- * it doesn't have checks nothing. Each hash is in the plan once, so a
- * caller that checks each one it has checks nothing twice.
+ * uapi16_source_t describes one place where the data of a file object is
+ * stored, as uapi16_file_object_next_source() returns it: a contents
+ * object, or, for a regular file without any, the file of its own name. It
+ * describes where the data is, how it is stored, and how to get it. The
+ * caller reads [`stored_offset`, `stored_offset` + `stored_size`) of the
+ * stored bytes and checks it against `stored_sha256`. If the source has an
+ * encoding, the caller decodes what it read, and checks all of it against
+ * `decoded_size` and `decoded_sha256`. Then it takes
+ * [`cut_offset`, `cut_offset` + `data_size`) of the result, and checks
+ * that against `data_sha256`. A size whose bit is not in `mask` extends to
+ * the end, and a hash whose bit is not in `mask` is not checked.
  *
- * | Source | Read | stored_sha256 | Decode | Cut | data_sha256 | Flag |
- * |---|---|---|---|---|---|---|
- * | encoded | all of it | encodedSha256 | yes | the data | the object's | CUT |
- * | unencoded, with a hash of the object, or a literal | the data | the hash of all of it where the data is all of it, else the object's | no | none | the object's, unless stored_sha256 is it | RANGE |
- * | unencoded, without, with a hash of all of it | all of it | originalSha256 | no | the data | none | CUT |
- * | unencoded, without any hash | the data | none | no | none | none | RANGE |
+ * The plan depends on the source:
  *
- * decoded_size and decoded_sha256 are originalSize and originalSha256 of
- * an encoded source, the hash where it is not that of the data. The data
- * starts at `offset` in the decoded source, which is stored_offset +
- * cut_offset, and is data_size long. A consumer that hands the work to
- * systemd-pull passes those as --source-offset and --source-size.
+ * - An encoded source: the caller reads all of it, checks it against its
+ *   `encoded_sha256`, decodes it, cuts the data out, and checks the data
+ *   against the hash of the object.
+ * - An unencoded source that has a hash of the object, or is a literal:
+ *   the caller reads the data, checks it against the hash of all of the
+ *   source if the data is all of it, and against the hash of the object
+ *   otherwise, and cuts nothing. `data_sha256` is the hash of the object,
+ *   unless `stored_sha256` is already that hash.
+ * - An unencoded source without a hash of the object, but with a hash of
+ *   all of it: the caller reads all of it, checks it against its
+ *   `original_sha256`, and cuts the data out. The plan has no
+ *   `data_sha256`.
+ * - An unencoded source without any hash: the caller reads the data, and
+ *   checks nothing.
  *
- * UAPI16_SOURCE_FLAG_RANGE is set where the data is known to be a part of the
- * stored bytes: it starts past 0, or the size of all of them is known and
- * larger. A plan without it reads the stored bytes from their start, as
- * many as stored_size says, and stored_sha256 finds more where the mask
- * has it. UAPI16_SOURCE_FLAG_CUT is set where the plan reads all of the
- * source and the data is not known to be all of what that gives: it starts
- * past 0, or it has a size and all of it has none or another one. Where
- * data_sha256 checks the data, UAPI16_SOURCE_FLAG_CUT is set only where the
- * data is known to be a part, as UAPI16_SOURCE_FLAG_RANGE is: a caller that
- * does not cut keeps all of what it read and decoded, and data_sha256
- * finds more. Without it, a caller that does not cut would keep more than
- * the data and nothing would find it, so the source is refused to it with
- * UAPI16_REFUSED_PART.
+ * For an encoded source, `decoded_size` is its `original_size`, and
+ * `decoded_sha256` its `original_sha256`, unless that is the same hash as
+ * `stored_sha256` or `data_sha256`. The data starts at `offset` in the
+ * decoded source, which is `stored_offset` + `cut_offset`, and is
+ * `data_size` long.
  *
- * The reader checks a literal as far as it can without decoding it: the
- * stored bytes against encodedSize and encodedSha256, and those of one
- * without an encoding against originalSize and originalSha256 as well,
- * and against the hash of the object the data in it, from the offset on,
- * as long as the object is. So a caller does not hash a literal without an
- * encoding again. One that decodes a literal checks what that gives
- * against decoded_size, decoded_sha256 and data_sha256 itself, as it does
- * for every source with an encoding.
+ * UAPI16_SOURCE_FLAG_RANGE is set when the data is only a part of the
+ * stored bytes, so the caller reads only
+ * [`stored_offset`, `stored_offset` + `stored_size`).
+ * UAPI16_SOURCE_FLAG_CUT is set when the caller must read and check all of
+ * the source, and then cut the data out of what it read and, for an encoded
+ * source, decoded. A source with one of these flags is refused with
+ * UAPI16_REFUSED_PART unless `accept` has UAPI16_ACCEPT_RANGE or
+ * UAPI16_ACCEPT_CUT, respectively. A literal never needs
+ * UAPI16_ACCEPT_RANGE.
  *
- * Every plan keeps to these rules, so a caller need not check them:
+ * The reader checks a literal as far as it can without decoding it: the stored
+ * bytes against `encoded_size` and `encoded_sha256`, the stored bytes of a
+ * literal without an encoding also against `original_size` and
+ * `original_sha256`, and the data in it, starting at the offset and for the
+ * size of the object, against the hash of the object. So a caller does not
+ * hash a literal without an encoding again. A caller that decodes a literal
+ * checks the result against `decoded_size`, `decoded_sha256` and `data_sha256`
+ * itself, as for every source with an encoding.
  *
- * - UAPI16_SOURCE_FLAG_RANGE comes neither with an encoding nor with
+ * Every plan follows these rules, so a caller need not check them:
+ *
+ * - A plan with UAPI16_SOURCE_FLAG_RANGE has neither an encoding nor
  *   UAPI16_SOURCE_FLAG_CUT.
- * - A plan with UAPI16_SOURCE_FLAG_CUT has stored_offset 0, and one without
- *   it cut_offset 0. So at most one of the two is not 0, and with neither
- *   flag both are 0: the data starts at the start of the source, as it
- *   does for the implied one.
- * - Only a source with an encoding has decoded_size and decoded_sha256.
- * - A literal without an encoding has stored_size and data_size, and
- *   cut_offset 0: its data is [stored_offset, stored_offset + stored_size)
- *   of the literal. An encoded one has stored_offset 0 and stored_size.
- *   The bytes to read lie inside the literal, or the source is refused
- *   with UAPI16_REFUSED_SHORT_LITERAL, whatever the caller takes.
- *
- * The caller opens a file source below the directory of the manifest
- * itself, and nowhere else: with openat2() and RESOLVE_BENEATH,
- * RESOLVE_NO_SYMLINKS and RESOLVE_NO_MAGICLINKS, and with O_RDONLY,
- * O_NONBLOCK, O_NOCTTY and O_CLOEXEC, so that a FIFO there can't block the
- * open. A symbolic link planted in the directory could otherwise make a
- * privileged copy read what the planter can't. Then fstat() says whether
- * it is a regular file of a size that fits: for an unencoded source at
- * least offset + data_size long, and original_size long where the mask
- * has that, and for an encoded one encoded_size long where the mask has
- * that. A caller that looks at the file with O_PATH first passes O_PATH
- * with O_CLOEXEC alone: openat2() fails with EINVAL where O_PATH comes
- * with another flag than O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW and, since
- * Linux 7.2, O_EMPTYPATH.
+ * - A plan with UAPI16_SOURCE_FLAG_CUT has a `stored_offset` of 0, and a
+ *   plan without it a `cut_offset` of 0. So at most one of the two is not 0,
+ *   and with neither flag both are 0: the data starts at the start of the
+ *   source, as it does for the implied one.
+ * - Only a source with an encoding has `decoded_size` and `decoded_sha256`.
+ * - A literal without an encoding has `stored_size` and `data_size`, and a
+ *   `cut_offset` of 0: its data is [`stored_offset`, `stored_offset` +
+ *   `stored_size`) of the literal. An encoded literal has a `stored_offset`
+ *   of 0 and `stored_size`. The bytes to read lie inside the literal, or the
+ *   source is refused with UAPI16_REFUSED_SHORT_LITERAL, whatever the caller
+ *   accepts.
  *
  * The strings, the literal and the header fields belong to the object.
- * They live until its contents objects or its name are set again, a
- * reader fills it again, or it is freed. The hashes are values. The copy
- * of the value of a header field that the object keeps is overwritten
- * with zeroes when it goes, as it can carry a credential, see
+ * They stay valid until its contents objects or its name are set again, a
+ * reader fills it again, or it is freed. The hashes are copied into the
+ * struct. The object overwrites its copy of the value of a header field
+ * with zeros when it frees it, since the value can carry a credential, see
  * uapi16_http_header_t.
  *
- * New fields go at the end, each with a new UAPI16_SOURCE_HAS_* bit. The
- * caller passes the size of its struct to the call that fills it, and
- * tests the bit of a field, never its value.
+ * A later version of the library can add fields at the end of the struct,
+ * each with a new UAPI16_SOURCE_HAS_* bit. The caller passes the size of
+ * its struct to the function that fills it, and tests the bit of a field,
+ * never its value.
+ *
+ * Notes: A caller should open a file source only below the directory of
+ * the manifest: with openat2(2) and RESOLVE_BENEATH, RESOLVE_NO_SYMLINKS
+ * and RESOLVE_NO_MAGICLINKS, and with O_RDONLY, O_NONBLOCK, O_NOCTTY and
+ * O_CLOEXEC, so that a FIFO there cannot block the open. Otherwise, a
+ * privileged copy could follow a symbolic link that someone planted in the
+ * directory, and read a file that they cannot read. The caller then uses
+ * fstat(2) to check that the source is a regular file of a size that
+ * fits: for an unencoded source, at least `offset` + `data_size` long, and
+ * `original_size` long if `mask` has its bit, and for an encoded one,
+ * `encoded_size` long if `mask` has its bit.
  */
 typedef struct {
         /**
-         * UAPI16_SOURCE_HAS_* of the fields the library filled in.
+         * The UAPI16_SOURCE_HAS_* bits of the fields that the library filled in.
          */
         uint64_t mask;
         /**
-         * Always: the number of its contents object, counting from 0, and 0
-         * for the implied source.
+         * The index of its contents object, counting from 0, and 0 for the implied
+         * source.
          */
         size_t index;
         /**
-         * Always: a uapi16_source_kind_t.
+         * A uapi16_source_kind_t.
          */
         uapi16_source_kind_t kind;
         /**
-         * Always: UAPI16_SOURCE_FLAG_IMPLIED, UAPI16_SOURCE_FLAG_RANGE and
+         * UAPI16_SOURCE_FLAG_IMPLIED, UAPI16_SOURCE_FLAG_RANGE and
          * UAPI16_SOURCE_FLAG_CUT.
          */
         uint64_t flags;
         /**
-         * Always: why the caller can't take it, or UAPI16_REFUSED_NONE.
+         * Why the caller cannot use the source, or UAPI16_REFUSED_NONE.
          */
         uapi16_refused_t refused;
         /**
-         * UAPI16_SOURCE_HAS_FILE: the path of the file of a source of
+         * With UAPI16_SOURCE_HAS_FILE: the path of the file of a source of
          * UAPI16_SOURCE_KIND_FILE, relative to the directory of the manifest. It
-         * is UTF-8 without a NUL or another control character, at most
-         * UAPI16_NAME_MAX bytes long, and none of its components is "", "." or
+         * is UTF-8 without a null byte or another control character, at most
+         * UAPI16_NAME_MAX bytes long, and none of its components is empty, "." or
          * "..".
          */
         const char *file;
         /**
-         * UAPI16_SOURCE_HAS_URL: the URL of a source of UAPI16_SOURCE_KIND_URL,
-         * an absolute URI of any scheme.
+         * With UAPI16_SOURCE_HAS_URL: the URL of a source of
+         * UAPI16_SOURCE_KIND_URL, an absolute URI of any scheme.
          */
         const char *url;
         /**
-         * UAPI16_SOURCE_HAS_URL: how many header fields the HTTP requests for
-         * the data have, see uapi16_file_object_source_http_header().
+         * With UAPI16_SOURCE_HAS_URL: the number of header fields of the HTTP
+         * requests for the data, see uapi16_file_object_source_http_header().
          */
         size_t n_http_headers;
         /**
-         * UAPI16_SOURCE_HAS_LITERAL: the bytes of a source of
-         * UAPI16_SOURCE_KIND_LITERAL, as they are stored.
+         * With UAPI16_SOURCE_HAS_LITERAL: the stored bytes of a source of
+         * UAPI16_SOURCE_KIND_LITERAL.
          */
         const void *literal;
         /**
-         * UAPI16_SOURCE_HAS_LITERAL: how many there are.
+         * With UAPI16_SOURCE_HAS_LITERAL: the number of those bytes.
          */
         size_t literal_size;
         /**
-         * UAPI16_SOURCE_HAS_ENCODING: the HTTP content coding the data is
-         * stored in.
+         * With UAPI16_SOURCE_HAS_ENCODING: the HTTP content coding in which the
+         * data is stored.
          */
         const char *encoding;
         /**
-         * UAPI16_SOURCE_HAS_ENCODED_SIZE: the size of all of it as it is
-         * stored.
+         * With UAPI16_SOURCE_HAS_ENCODED_SIZE: the size of all of the stored
+         * source.
          */
         uint64_t encoded_size;
         /**
-         * UAPI16_SOURCE_HAS_ENCODED_SHA256: the hash of that.
+         * With UAPI16_SOURCE_HAS_ENCODED_SHA256: the hash of all of the stored
+         * source.
          */
         uapi16_sha256_digest_t encoded_sha256;
         /**
-         * UAPI16_SOURCE_HAS_ORIGINAL_SIZE: the size of all of the decoded
+         * With UAPI16_SOURCE_HAS_ORIGINAL_SIZE: the size of all of the decoded
          * data, of which the data of the file object can be a part.
          */
         uint64_t original_size;
         /**
-         * UAPI16_SOURCE_HAS_ORIGINAL_SHA256: the hash of that.
+         * With UAPI16_SOURCE_HAS_ORIGINAL_SHA256: the hash of all of the decoded
+         * data.
          */
         uapi16_sha256_digest_t original_sha256;
         /**
-         * Always: where the data starts in the decoded source, and so in the
-         * file of an unencoded one.
+         * The offset of the data in the decoded source, and so in the file of
+         * an unencoded source.
          */
         uint64_t offset;
         /**
-         * Always: where the bytes to read start in the stored bytes.
+         * The offset of the bytes to read in the stored bytes.
          */
         uint64_t stored_offset;
         /**
-         * UAPI16_SOURCE_HAS_STORED_SIZE: how many there are.
+         * With UAPI16_SOURCE_HAS_STORED_SIZE: the number of bytes to read. Without
+         * it, the bytes to read extend to the end.
          */
         uint64_t stored_size;
         /**
-         * UAPI16_SOURCE_HAS_STORED_SHA256: the hash of exactly those bytes.
+         * With UAPI16_SOURCE_HAS_STORED_SHA256: the hash of exactly the bytes to
+         * read.
          */
         uapi16_sha256_digest_t stored_sha256;
         /**
-         * UAPI16_SOURCE_HAS_DECODED_SIZE: the size of all of the decoded
+         * With UAPI16_SOURCE_HAS_DECODED_SIZE: the size of all of the decoded
          * bytes, of an encoded source only.
          */
         uint64_t decoded_size;
         /**
-         * UAPI16_SOURCE_HAS_DECODED_SHA256: their hash, of an encoded source
-         * only.
+         * With UAPI16_SOURCE_HAS_DECODED_SHA256: the hash of all of the decoded
+         * bytes, of an encoded source only.
          */
         uapi16_sha256_digest_t decoded_sha256;
         /**
-         * Always: where the data starts in what was read and decoded.
+         * The offset of the data in what was read and decoded.
          */
         uint64_t cut_offset;
         /**
-         * UAPI16_SOURCE_HAS_DATA_SIZE: how long the data is.
+         * With UAPI16_SOURCE_HAS_DATA_SIZE: the length of the data. Without it,
+         * the data extends to the end.
          */
         uint64_t data_size;
         /**
-         * UAPI16_SOURCE_HAS_DATA_SHA256: the hash of the data.
+         * With UAPI16_SOURCE_HAS_DATA_SHA256: the hash of the data.
          */
         uapi16_sha256_digest_t data_sha256;
 } uapi16_source_t;
@@ -2433,8 +2465,8 @@ typedef struct {
 } uapi16_http_header_t;
 
 /**
- * A UUID, as the fields fsUUID, gptUuid, gptTypeUuid and gptDiskUuid carry
- * one.
+ * uapi16_uuid_t holds a UUID, such as a file system UUID or a partition
+ * UUID. The bytes are in the order of the UUID's string form.
  */
 typedef union {
         uint8_t bytes[UAPI16_UUID_SIZE];
@@ -2442,15 +2474,17 @@ typedef union {
 } uapi16_uuid_t;
 
 /**
- * gptFlags: the attribute field of a GPT partition entry, all 64 bits of
- * it. Bits 0 to 2 are defined by UEFI, bits 3 to 47 are reserved, and bits
- * 48 to 63 are defined by the partition type. uapi16_gpt_flag_t names the
- * three of the latter that a field of a file object stands for.
+ * uapi16_gpt_flags_t holds the attribute field of a GPT partition entry.
+ * UEFI defines bits 0 to 2, bits 3 to 47 are reserved, and the partition
+ * type defines bits 48 to 63. uapi16_gpt_flag_t names the three of these
+ * that a file object also holds as separate fields.
  */
 typedef uint64_t uapi16_gpt_flags_t;
 
 /**
- * The number that is no token, see uapi16_file_object_set_inode_token().
+ * The value that removes the inode token of a file object, see
+ * uapi16_file_object_set_inode_token(). A manifest treats an inode token
+ * of 0 as no token.
  */
 #define UAPI16_INODE_TOKEN_NONE 0
 
@@ -4033,18 +4067,24 @@ int uapi16_signature_object_extension_value(const uapi16_signature_object *signa
 uapi16_signature_object *uapi16_signature_object_free(uapi16_signature_object *signature);
 
 /**
- * Makes a file object for the regular file `name` that says nothing else
- * about it, and stores it in `ret_object`. `name` is the path of the file
- * below the root of the tree, as a manifest has it: components separated by
- * single slashes, none of them empty, "." or "..". The empty string makes
- * the root, a directory that says nothing but that the manifest records the
- * default features and declares the code point order: a writer of records
- * then refuses a name that comes after one it sorts before, and so one that
- * comes twice. A caller that writes the file objects in an order of its own
- * takes the order away with uapi16_file_object_set_order() and
- * UAPI16_ORDER_NONE. A name that a manifest can't hold fails with
- * UAPI16_ERROR_INVALID_ARGUMENT, and uapi16_error_name_problem() says which
- * rule it breaks.
+ * uapi16_file_object_new() creates a file object for a regular file named
+ * `name`, with no other fields set, and stores it in `*ret_object`. `name`
+ * is the path of the file below the root of the tree, as in a manifest:
+ * components separated by single slashes, none of them empty, "." or
+ * "..". An empty name creates the root: a directory that records the
+ * default features and declares the code point order, and has no other
+ * fields. With that order, uapi16_writer_write_file() refuses file objects
+ * that are out of order, which includes duplicate names. A caller that
+ * writes file objects in its own order sets the order to
+ * UAPI16_ORDER_NONE with uapi16_file_object_set_order().
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `name` is NULL, or is not a
+ *   name that a manifest can hold. uapi16_error_name_problem() returns the
+ *   reason.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_new(const char *name,
@@ -4052,17 +4092,29 @@ int uapi16_file_object_new(const char *name,
                            uapi16_error **reterr_error);
 
 /**
- * Frees a file object. NULL is fine. Returns NULL. An object of
- * uapi16_reader_root() belongs to its reader and is not freed with this.
+ * uapi16_file_object_free() frees `object`. `object` may be NULL. The root
+ * of a reader belongs to the reader and must not be freed with
+ * uapi16_file_object_free().
+ *
+ * Return value: NULL.
  */
 uapi16_file_object *uapi16_file_object_free(uapi16_file_object *object);
 
 /**
- * Gives the object the name `name`, which uapi16_file_object_new() checks
- * the same way. The names of one file carry the same fields: a caller adds
- * the object under one name, sets the next name and adds it again. A name
- * that is refused leaves the object as it was. The root keeps its name, and
- * no other object takes the empty one: both fail with -EINVAL.
+ * uapi16_file_object_set_name() sets the name of the file to `name`, which
+ * it checks as uapi16_file_object_new() does. To add a file with several
+ * names, a caller can add the object, set the next name, and add it again.
+ * A name that is refused leaves the object unchanged.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `name` is NULL, or is not a
+ *   name that a manifest can hold. uapi16_error_name_problem() returns the
+ *   reason.
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The object is the root, or
+ *   `name` is empty.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_name(uapi16_file_object *object,
@@ -4070,202 +4122,334 @@ int uapi16_file_object_set_name(uapi16_file_object *object,
                                 uapi16_error **reterr_error);
 
 /**
- * Stores the name of the file in `ret_name`: its path below the root. The
- * root is the empty string. The string belongs to the object and lives until
- * the name is set again or the object is freed.
+ * uapi16_file_object_name() stores the name of the file in `*ret_name`:
+ * its path below the root. The name of the root is the empty string.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_name(const uapi16_file_object *object,
                             const char **ret_name);
 
 /**
- * Sets the type of the file from an `st_mode` as stat() gives it: S_IFREG,
- * S_IFDIR, S_IFLNK, S_IFIFO, S_IFCHR, S_IFBLK or S_IFSOCK. Only the bits of
- * the file type are read, and bits that are none of these fail with
- * -EINVAL. The root is a directory: S_IFDIR is fine for it, and any other
- * type fails with -EINVAL. A size and a hash that follow from the contents
- * objects are filled in again then, as a reader fills them in, where the
- * type has data.
+ * uapi16_file_object_set_type() sets the type of the file from `st_mode`,
+ * as stat(2) reports it: S_IFREG, S_IFDIR, S_IFLNK, S_IFIFO, S_IFCHR,
+ * S_IFBLK or S_IFSOCK. It reads only the S_IFMT bits. If the type has
+ * data, the object again fills in the size and the hash that its contents
+ * objects imply, as a reader does.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `st_mode & S_IFMT` is none of S_IFREG, S_IFDIR, S_IFLNK,
+ *   S_IFIFO, S_IFCHR, S_IFBLK and S_IFSOCK.
+ * - EINVAL: The object is the root, and `st_mode` is not S_IFDIR.
  */
 UAPI16_NODISCARD int uapi16_file_object_set_type(uapi16_file_object *object, uint32_t st_mode);
 
 /**
- * Stores the type of the file in `ret_type`, as the bits of the file type in
- * an `st_mode`. An object that was given none is a regular file.
+ * uapi16_file_object_type() stores the type of the file in `*ret_type`, as
+ * the S_IFMT bits of an `st_mode`. An object that was given no type is a
+ * regular file.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD int uapi16_file_object_type(const uapi16_file_object *object, uint32_t *ret_type);
 
 /**
- * Sets the access mode from an `st_mode` as stat() gives it: the permission
- * bits with the set-user-ID, the set-group-ID and the sticky bit. The bits
- * of the file type are not read, and any other bit fails with -EINVAL.
- * UAPI16_MODE_NONE takes the mode away.
+ * uapi16_file_object_set_mode() sets the access mode from `st_mode`, as
+ * stat(2) reports it: the permission bits with the set-user-ID,
+ * set-group-ID and sticky bits. It ignores the S_IFMT bits.
+ * UAPI16_MODE_NONE removes the mode.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `st_mode` has a bit outside 07777 and S_IFMT, and is not
+ *   UAPI16_MODE_NONE.
  */
 UAPI16_NODISCARD int uapi16_file_object_set_mode(uapi16_file_object *object, uint32_t st_mode);
 
 /**
- * Stores the access mode in `ret_mode`: the permission bits with the
- * set-user-ID, the set-group-ID and the sticky bit, and no bits of a file
- * type.
+ * uapi16_file_object_mode() stores the access mode in `*ret_mode`: the
+ * permission bits with the set-user-ID, set-group-ID and sticky bits,
+ * without the S_IFMT bits.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no mode.
  */
 UAPI16_NODISCARD int uapi16_file_object_mode(const uapi16_file_object *object, uint32_t *ret_mode);
 
 /**
- * Sets the user ID of the owner. UAPI16_ID_NONE takes it away.
+ * uapi16_file_object_set_uid() sets the user ID of the owner of the file
+ * to `uid`. UAPI16_ID_NONE removes it.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD int uapi16_file_object_set_uid(uapi16_file_object *object, uint32_t uid);
 
 /**
- * Stores the user ID of the owner in `ret_uid`.
+ * uapi16_file_object_uid() stores the user ID of the owner of the file in
+ * `*ret_uid`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no user ID.
  */
 UAPI16_NODISCARD int uapi16_file_object_uid(const uapi16_file_object *object, uint32_t *ret_uid);
 
 /**
- * Sets the group ID of the owner. UAPI16_ID_NONE takes it away.
+ * uapi16_file_object_set_gid() sets the group ID of the owner of the file
+ * to `gid`. UAPI16_ID_NONE removes it.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD int uapi16_file_object_set_gid(uapi16_file_object *object, uint32_t gid);
 
 /**
- * Stores the group ID of the owner in `ret_gid`.
+ * uapi16_file_object_gid() stores the group ID of the owner of the file in
+ * `*ret_gid`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no group ID.
  */
 UAPI16_NODISCARD int uapi16_file_object_gid(const uapi16_file_object *object, uint32_t *ret_gid);
 
 /**
- * Sets the name of the owning user. NULL takes it away.
+ * uapi16_file_object_set_user_name() sets the name of the user that owns
+ * the file to `name`. If `name` is NULL, it removes the name.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `name` is not UTF-8.
  */
 UAPI16_NODISCARD int uapi16_file_object_set_user_name(uapi16_file_object *object, const char *name);
 
 /**
- * Stores the name of the owning user in `ret_user_name`. The string belongs
- * to the object.
+ * uapi16_file_object_user_name() stores the name of the user that owns the
+ * file in `*ret_user_name`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no user name.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_user_name(const uapi16_file_object *object,
                                  const char **ret_user_name);
 
 /**
- * Sets the name of the owning group. NULL takes it away.
+ * uapi16_file_object_set_group_name() sets the name of the group that owns
+ * the file to `name`. If `name` is NULL, it removes the name.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `name` is not UTF-8.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_group_name(uapi16_file_object *object,
                                       const char *name);
 
 /**
- * Stores the name of the owning group in `ret_group_name`. The string belongs
- * to the object.
+ * uapi16_file_object_group_name() stores the name of the group that owns
+ * the file in `*ret_group_name`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no group name.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_group_name(const uapi16_file_object *object,
                                   const char **ret_group_name);
 
 /**
- * Sets the modification time, in nanoseconds since 1970. UAPI16_TIME_NONE,
- * a time no manifest has, takes it away.
+ * uapi16_file_object_set_mtime_nsec() sets the modification time of the
+ * file to `nsec` nanoseconds since the Epoch. UAPI16_TIME_NONE removes it.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD int uapi16_file_object_set_mtime_nsec(uapi16_file_object *object, uint64_t nsec);
 
 /**
- * Stores the modification time in `ret_mtime_nsec`, in nanoseconds since
- * 1970.
+ * uapi16_file_object_mtime_nsec() stores the modification time of the file
+ * in `*ret_mtime_nsec`, in nanoseconds since the Epoch.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no modification time.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_mtime_nsec(const uapi16_file_object *object,
                                   uint64_t *ret_mtime_nsec);
 
 /**
- * Sets the size of the data in bytes. For a symbolic link that is the
- * length of its target. UAPI16_SIZE_NONE, a size no manifest has, takes it
- * away. A size and a hash that follow from the contents objects are filled
- * in again then, as a reader fills them in, so a size can stay after
- * UAPI16_SIZE_NONE, though the object no longer gives it.
+ * uapi16_file_object_set_size() sets the size of the data of the file to
+ * `size` bytes. The size of a symbolic link is the length of its target.
+ * UAPI16_SIZE_NONE removes the size. The object then again fills in the
+ * size that its contents objects imply, as a reader does, so the object
+ * can still have a size afterwards.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD int uapi16_file_object_set_size(uapi16_file_object *object, uint64_t size);
 
 /**
- * Stores the size of the data in `ret_size`, in bytes.
+ * uapi16_file_object_size() stores the size of the data of the file in
+ * `*ret_size`, in bytes.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no size.
  */
 UAPI16_NODISCARD int uapi16_file_object_size(const uapi16_file_object *object, uint64_t *ret_size);
 
 /**
- * Sets the SHA-256 hash of the data to the one at `sha256`. NULL takes it
- * away. A size and a hash that follow from the contents objects are filled
- * in again then, as a reader fills them in.
+ * uapi16_file_object_set_sha256() sets the SHA-256 hash of the data of the
+ * file to the hash at `sha256`. If `sha256` is NULL, it removes the hash.
+ * The object then again fills in the size and the hash that its contents
+ * objects imply, as a reader does.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_sha256(uapi16_file_object *object,
                                   const uapi16_sha256_digest_t *sha256);
 
 /**
- * Stores the SHA-256 hash of the data in `ret_sha256`.
+ * uapi16_file_object_sha256() stores the SHA-256 hash of the data of the
+ * file in `*ret_sha256`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no hash.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_sha256(const uapi16_file_object *object,
                               uapi16_sha256_digest_t *ret_sha256);
 
 /**
- * Sets the major number of a device node. UAPI16_DEVICE_NONE, a number no
- * manifest has, takes it away.
+ * uapi16_file_object_set_major() sets the major number of a device node to
+ * `major`. UAPI16_DEVICE_NONE removes it.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD int uapi16_file_object_set_major(uapi16_file_object *object, uint64_t major);
 
 /**
- * Stores the major number of a device node in `ret_major`.
+ * uapi16_file_object_major() stores the major number of a device node in
+ * `*ret_major`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no major number.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_major(const uapi16_file_object *object,
                              uint64_t *ret_major);
 
 /**
- * Sets the minor number of a device node. UAPI16_DEVICE_NONE, a number no
- * manifest has, takes it away.
+ * uapi16_file_object_set_minor() sets the minor number of a device node to
+ * `minor`. UAPI16_DEVICE_NONE removes it.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD int uapi16_file_object_set_minor(uapi16_file_object *object, uint64_t minor);
 
 /**
- * Stores the minor number of a device node in `ret_minor`.
+ * uapi16_file_object_minor() stores the minor number of a device node in
+ * `*ret_minor`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no minor number.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_minor(const uapi16_file_object *object,
                              uint64_t *ret_minor);
 
 /**
- * Sets the token of the file. The objects that carry the same token are
- * names of one file. Any number but 0 is a token, and
- * UAPI16_INODE_TOKEN_NONE takes the token away.
- * uapi16_manifest_writer_add_object() takes the numbers of the caller as
- * they are and gives the files the numbers the specification asks for.
- * uapi16_writer_write_file() writes the token as it is, so its caller numbers
- * the files itself: from 1, in the order they first come in the manifest.
+ * uapi16_file_object_set_inode_token() sets the inode token of the file to
+ * `token`. The file objects with the same token are names of one file. Any
+ * nonzero number is a token, and UAPI16_INODE_TOKEN_NONE, which is 0,
+ * removes the token. uapi16_manifest_writer_add_object() accepts any
+ * tokens and numbers the files as the specification requires.
+ * uapi16_writer_write_file() writes the token unchanged, so its caller must
+ * number the files itself, from 1, in the order in which they first appear
+ * in the manifest.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_inode_token(uapi16_file_object *object,
                                        uapi16_inode_token_t token);
 
 /**
- * Stores the token of the file in `ret_inode_token`. -ENODATA where the
- * object has none: a file of no other name. A reader doesn't compare the
- * objects that share a token, see uapi16_reader.
+ * uapi16_file_object_inode_token() stores the inode token of the file in
+ * `*ret_inode_token`. A reader does not compare the file objects with the
+ * same token, see uapi16_reader(3).
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no token, so its file has no other name.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_inode_token(const uapi16_file_object *object,
                                    uapi16_inode_token_t *ret_inode_token);
 
 /**
- * Summary: extended attributes of a file object
+ * Summary: get and set the extended attributes of a file object
  *
  * Page: These functions get and set the extended attributes of a
  * uapi16_file_object(3). A manifest holds only those of the user
  * namespace.
  *
- * Sets the extended attributes of the user namespace that the object lists
- * to the `n_xattrs` at `xattrs`, in place of those it listed. NULL takes
- * them away, whatever `n_xattrs` is: the object says nothing about them
- * then. A pointer that is not NULL with an `n_xattrs` of 0 makes the object
- * list none: the file has none. Each name is the name without "user." in
- * front. Each attribute is checked as uapi16_file_object_add_user_xattr()
- * checks its arguments, and a name that comes twice fails with -EINVAL. A
- * call that fails changes nothing. The names and the values can be those
- * that the object handed out.
+ * uapi16_file_object_set_user_xattrs() replaces the extended attributes of
+ * the user namespace that the object states with the `n_xattrs`
+ * attributes at `xattrs`. If `xattrs` is NULL, the object no longer states
+ * anything about extended attributes, regardless of `n_xattrs`. If `xattrs`
+ * is not NULL and `n_xattrs` is 0, the object states that the file has
+ * none. The names do not include the "user." prefix. The function checks
+ * each attribute as uapi16_file_object_add_user_xattr() checks its
+ * arguments. On failure, the object is unchanged. `xattrs` may point to
+ * names and values that the object itself returned.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: An attribute has a name that is NULL or not UTF-8, or a value
+ *   that is NULL with a size that is not 0, or a size that is larger than
+ *   PTRDIFF_MAX.
+ * - EINVAL: Two attributes have the same name.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_user_xattrs(uapi16_file_object *object,
@@ -4273,10 +4457,19 @@ int uapi16_file_object_set_user_xattrs(uapi16_file_object *object,
                                        size_t n_xattrs);
 
 /**
- * Adds the extended attribute `name` of the user namespace with the `size`
- * bytes at `value` as its value, or gives it that value where the object
- * lists it already. `name` is the name without "user." in front. The object
- * lists its extended attributes after this.
+ * uapi16_file_object_add_user_xattr() adds the extended attribute `name` of
+ * the user namespace with the `size` bytes at `value` as its value, or sets
+ * the value if the object already has the attribute. `name` does not
+ * include the "user." prefix. Afterwards the object states its extended
+ * attributes.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `name` is NULL or not UTF-8.
+ * - EINVAL: `value` is NULL and `size` is not 0, or `size` is larger than
+ *   PTRDIFF_MAX.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_add_user_xattr(uapi16_file_object *object,
@@ -4285,19 +4478,32 @@ int uapi16_file_object_add_user_xattr(uapi16_file_object *object,
                                       size_t size);
 
 /**
- * Stores in `ret_count` how many extended attributes of the user namespace
- * the object lists. -ENODATA where it says nothing about them.
+ * uapi16_file_object_user_xattrs() stores the number of extended
+ * attributes of the user namespace that the object states in `*ret_count`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object does not state the extended attributes.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_user_xattrs(const uapi16_file_object *object,
                                    size_t *ret_count);
 
 /**
- * Stores in `ret_user_xattr` the extended attribute number `index`, counting
- * from 0 in the order of the names. An `index` that is not below the count of
- * uapi16_file_object_user_xattrs() fails with -EINVAL, and so does every
- * `index` of an object that does not list them. The name and the value
- * belong to the object and live until it is changed or freed.
+ * uapi16_file_object_user_xattr() stores the extended attribute at `index`
+ * in `*ret_user_xattr`, counting from 0 in the order of the names. The name
+ * and the value belong to the object, and stay valid until its extended
+ * attributes change or the object is freed.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `index` is not smaller than the number that
+ *   uapi16_file_object_user_xattrs() stores, or the object does not state
+ *   the extended attributes.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_user_xattr(const uapi16_file_object *object,
@@ -4305,19 +4511,26 @@ int uapi16_file_object_user_xattr(const uapi16_file_object *object,
                                   uapi16_xattr_t *ret_user_xattr);
 
 /**
- * Summary: extension fields of a file object
+ * Summary: get and set the extension fields of a file object
  *
  * Page: These functions get and set the extension fields of a
  * uapi16_file_object(3), the fields that a vendor adds to it.
  *
- * Puts the `n_extensions` extension fields at `extensions` in place of
- * those of the object. NULL or a count of 0 leaves it none. Each field is
- * checked as uapi16_file_object_add_extension() checks its arguments, and
- * a name that comes twice fails with UAPI16_ERROR_INVALID_ARGUMENT. The
- * message of an error about a field starts with the field: its name, or
- * its number, counting from 0, where its name is refused. A call that
- * fails changes nothing. The names and the values can be those that the
- * object handed out.
+ * uapi16_file_object_set_extensions() replaces the extension fields of the
+ * object with the `n_extensions` fields at `extensions`. If `extensions` is
+ * NULL or `n_extensions` is 0, the object has no extension fields
+ * afterwards. The function checks each field as
+ * uapi16_file_object_add_extension() checks its arguments. On failure, the
+ * object is unchanged. `extensions` may point to names and values that the
+ * object itself returned.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): A field has a name or a value
+ *   that uapi16_file_object_add_extension() refuses, or two fields have the
+ *   same name.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_extensions(uapi16_file_object *object,
@@ -4326,28 +4539,29 @@ int uapi16_file_object_set_extensions(uapi16_file_object *object,
                                       uapi16_error **reterr_error);
 
 /**
- * Adds the extension field `name` with the JSON text `value` as its value,
- * or gives it that value where the object has it already. The object keeps
- * the value without the whitespace between its tokens. A name that is not
- * of the form x<Vendor>Foobar, an x, an ASCII capital letter and then
- * anything a string may hold, fails with UAPI16_ERROR_INVALID_ARGUMENT,
- * and uapi16_error_name_problem() says UAPI16_NAME_PROBLEM_NOT_UTF8 for one
- * that is not UTF-8 and UAPI16_NAME_PROBLEM_NONCHARACTER for one of the
- * form that holds a noncharacter. So does a value that a reader refuses,
- * and uapi16_error_manifest_problem() says the first rule of a manifest it
- * breaks, at a byte that the message names: UAPI16_MANIFEST_PROBLEM_NOT_UTF8
- * for one that is not UTF-8, UAPI16_MANIFEST_PROBLEM_NOT_JSON for one that
- * is not one JSON value, a lone surrogate, a number beyond the range of a
- * double and more than 124 arrays and objects inside each other,
- * UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY for an object with a key twice, and
- * UAPI16_MANIFEST_PROBLEM_INVALID_STRING for a NUL or a noncharacter in a
- * string or a key, raw or escaped. A reader names the same byte for a value
- * that is valid JSON, and can name another for one that is not. A value
- * longer than UAPI16_RECORD_SIZE_MAX, which no record holds, is refused
- * before it is read, with UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE. Null
- * fails as well, and breaks none of them. A name or a value of NULL fails
- * with -EINVAL too: an add takes nothing away,
- * uapi16_file_object_set_extensions() does.
+ * uapi16_file_object_add_extension() adds the extension field `name` with
+ * the JSON text `value` as its value, or sets the value if the object
+ * already has the field. The object keeps the value without the whitespace
+ * between its tokens. The name of an extension field has the form
+ * x<Vendor>Foobar: an x, an ASCII uppercase letter, and then anything that
+ * a string may hold. The value is one JSON value that a reader accepts,
+ * other than null. To remove a field, call
+ * uapi16_file_object_set_extensions() without it.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `name` or `value` is NULL.
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `name` is not the name of an
+ *   extension field. uapi16_error_name_problem() returns
+ *   UAPI16_NAME_PROBLEM_NOT_UTF8 for a name that is not UTF-8, and
+ *   UAPI16_NAME_PROBLEM_NONCHARACTER for a name of the right form that
+ *   contains a Unicode noncharacter.
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `value` is the JSON literal
+ *   null, or is not a single JSON value that a reader accepts.
+ *   uapi16_error_manifest_problem() returns the rule that it breaks, and
+ *   the message names the byte.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_add_extension(uapi16_file_object *object,
@@ -4356,18 +4570,27 @@ int uapi16_file_object_add_extension(uapi16_file_object *object,
                                      uapi16_error **reterr_error);
 
 /**
- * Stores in `ret_count` how many extension fields the object has, 0 for
- * none.
+ * uapi16_file_object_extensions() stores the number of extension fields of
+ * the object in `*ret_count`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_extensions(const uapi16_file_object *object,
                                   size_t *ret_count);
 
 /**
- * Stores in `ret_extension` the extension field number `index`, counting
- * from 0 in the order of the names. An `index` that is not below the count
- * of uapi16_file_object_extensions() fails with -EINVAL. The name and the
- * value belong to the object and live until it is changed or freed.
+ * uapi16_file_object_extension() stores the extension field at `index` in
+ * `*ret_extension`, counting from 0 in the order of the names. The name
+ * and the value belong to the object, and stay valid until its extension
+ * fields change or the object is freed.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `index` is not smaller than the number that
+ *   uapi16_file_object_extensions() stores.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_extension(const uapi16_file_object *object,
@@ -4375,11 +4598,16 @@ int uapi16_file_object_extension(const uapi16_file_object *object,
                                  uapi16_extension_t *ret_extension);
 
 /**
- * Stores in `ret_value` the value of the extension field `name`. -ENODATA
- * where the object has no field of that name, which is so for every name
- * that is not of the form x<Vendor>Foobar, and -EINVAL for a name that is
- * not UTF-8. The value belongs to the object and lives until it is changed
- * or freed.
+ * uapi16_file_object_extension_value() stores the value of the extension
+ * field `name` in `*ret_value`. The value belongs to the object, and stays
+ * valid until its extension fields change or the object is freed.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `name` is NULL or not UTF-8.
+ * - ENODATA: The object has no extension field of that name.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_extension_value(const uapi16_file_object *object,
@@ -4387,108 +4615,145 @@ int uapi16_file_object_extension_value(const uapi16_file_object *object,
                                        const char **ret_value);
 
 /**
- * Summary: read-only state, inode flags and DOS attributes of a file object
+ * Summary: get and set the read-only state, inode flags and DOS attributes
+ * of a file object
  *
  * Page: These functions get and set the read-only state, the inode flags
  * and the DOS attributes of a uapi16_file_object(3).
  *
- * Sets whether the file is read-only: UAPI16_READ_ONLY_YES or
- * UAPI16_READ_ONLY_NO. UAPI16_READ_ONLY_UNSTATED takes the field away. Any
- * other number fails with -EINVAL, and not with -EOPNOTSUPP: readOnly is
- * true or false, so no later library has another state for it. The field
- * stands for the read-only attribute of DOS too.
+ * uapi16_file_object_set_read_only() sets whether the file is read-only,
+ * to UAPI16_READ_ONLY_YES or UAPI16_READ_ONLY_NO.
+ * UAPI16_READ_ONLY_UNSTATED removes the field. The field also sets the DOS
+ * read-only attribute.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `read_only` is none of the values of uapi16_read_only_t.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_read_only(uapi16_file_object *object,
                                      uapi16_read_only_t read_only);
 
 /**
- * Stores in `ret_read_only` whether the file is read-only:
- * UAPI16_READ_ONLY_NO or UAPI16_READ_ONLY_YES. -ENODATA where the object does
- * not say.
+ * uapi16_file_object_read_only() stores whether the file is read-only in
+ * `*ret_read_only`: UAPI16_READ_ONLY_NO or UAPI16_READ_ONLY_YES.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object does not state whether the file is read-only.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_read_only(const uapi16_file_object *object,
                                  uapi16_read_only_t *ret_read_only);
 
 /**
- * Whether the file gets the read-only attribute in a file system with DOS
- * attributes, such as FAT: what readOnly says, or else whether the mode
- * gives nobody write permission. An object with neither is not read-only.
- * The specification lets the mode stand in for readOnly for the DOS
- * attribute only, and only where the manifest does not record the feature
- * read-only. Where it records it, an object without readOnly is not
- * read-only, and a reader fills that in. The read-only flag of a GPT
- * partition, UAPI16_GPT_FLAG_READ_ONLY, is readOnly alone. false for NULL.
- * It can't fail, so it answers for an object of the parent in the child of
- * a fork() as well.
+ * uapi16_file_object_is_dos_read_only() returns whether the file gets the
+ * read-only attribute on a file system with DOS attributes, such as FAT:
+ * the read-only state of the object or, if the object has none, whether
+ * its mode gives nobody write permission. An object with neither is not
+ * read-only. The specification lets the mode stand in for the read-only
+ * state only for the DOS attribute, and only if the manifest does not
+ * record UAPI16_FEATURE_READ_ONLY. If it records it, an object without a
+ * read-only state is not read-only, and a reader fills that in. The
+ * read-only flag of a GPT partition, UAPI16_GPT_FLAG_READ_ONLY, follows
+ * the read-only state alone.
+ *
+ * Return value: true if the file gets the read-only attribute, and false
+ * otherwise, including when `object` is NULL.
  */
 bool uapi16_file_object_is_dos_read_only(const uapi16_file_object *object);
 
 /**
- * Sets the Linux inode flags, as the bits FS_IOC_GETFLAGS gives: those in
- * `stated` of `flags` are the flags the object says something about, and
- * those in `set` the ones of them that are set. A manifest has
- * FS_APPEND_FL, FS_IMMUTABLE_FL, FS_NOATIME_FL, FS_NOCOW_FL and
- * FS_NODUMP_FL. A bit of `stated` from bit 32 on fails with -EINVAL, since
- * FS_IOC_GETFLAGS gives an int. Any other bit of `stated` fails with
- * -EOPNOTSUPP, as a flag that a later library can have a field for, so
- * `stated` holds only the flags the caller means to state. The bits of
- * `set` that are not in `stated` are not read. A flag that is not in
- * `stated` is taken away from the object.
+ * uapi16_file_object_set_inode_flags() sets the Linux inode flags, as the
+ * FS_IOC_GETFLAGS ioctl(2) reports them, see FS_IOC_SETFLAGS(2const). The
+ * bits in `flags.stated` are the flags that the object states, and the
+ * bits in `flags.set` are those of them that are set. A manifest can
+ * record FS_APPEND_FL, FS_IMMUTABLE_FL, FS_NOATIME_FL, FS_NOCOW_FL and
+ * FS_NODUMP_FL. The function ignores the bits of `flags.set` that are not
+ * in `flags.stated`, and removes the flags that are not in `flags.stated`
+ * from the object. So the caller sets in `flags.stated` only the flags
+ * that it means to state.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `flags.stated` has a bit above bit 31 set.
+ * - EOPNOTSUPP: `flags.stated` has a bit set that is none of the flags
+ *   above.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_inode_flags(uapi16_file_object *object,
                                        uapi16_flags_t flags);
 
 /**
- * Stores in `ret_inode_flags` the Linux inode flags the object says something
- * about, and those of them that are set, as the bits FS_IOC_GETFLAGS gives.
- * An object that says nothing about any flag stores 0 in both.
+ * uapi16_file_object_inode_flags() stores in `*ret_inode_flags` the Linux
+ * inode flags that the object states, and those of them that are set. For
+ * an object that states no flag, the function stores 0 in both.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_inode_flags(const uapi16_file_object *object,
                                    uapi16_flags_t *ret_inode_flags);
 
 /**
- * Sets the DOS attributes hidden, system and archive, as the bits a
- * directory entry of FAT has: 0x02, 0x04 and 0x20. Those in `stated` of
- * `attributes` are the attributes the object says something about, and
- * those in `set` the ones of them that are set. A bit of `stated` that is
- * never valid fails with -EINVAL: the read-only attribute, 0x01, which is
- * uapi16_file_object_set_read_only(), 0x08 and 0x10, which say that an
- * entry is the label of the volume or a directory and are no attributes,
- * and a bit from 0x100 on, past the byte of attributes of an entry. Any
- * other bit of `stated` fails with -EOPNOTSUPP, as an attribute that a
- * later library can have a field for. The bits of `set` that are not in
- * `stated` are not read. An attribute that is not in `stated` is taken
- * away from the object.
+ * uapi16_file_object_set_dos_attributes() sets the DOS attributes hidden,
+ * system and archive, as the bits of a FAT directory entry: 0x02, 0x04 and
+ * 0x20. The bits in `attributes.stated` are the attributes that the object
+ * states, and the bits in `attributes.set` are those of them that are set.
+ * The function ignores the bits of `attributes.set` that are not in
+ * `attributes.stated`, and removes the attributes that are not in
+ * `attributes.stated` from the object.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `attributes.stated` has the read-only bit 0x01, which
+ *   uapi16_file_object_set_read_only() sets, 0x08 or 0x10, which mark a
+ *   volume label and a directory and are not attributes, or a bit above
+ *   0xff.
+ * - EOPNOTSUPP: `attributes.stated` has a bit set that is none of the
+ *   attributes above, such as 0x40 or 0x80.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_dos_attributes(uapi16_file_object *object,
                                           uapi16_flags_t attributes);
 
 /**
- * Stores in `ret_dos_attributes` the DOS attributes the object says something
- * about, and those of them that are set, as the bits a directory entry of FAT
- * has. An object that says nothing about any of them stores 0 in both.
+ * uapi16_file_object_dos_attributes() stores in `*ret_dos_attributes` the
+ * DOS attributes that the object states, and those of them that are set,
+ * as the bits of a FAT directory entry. For an object that states none of
+ * them, the function stores 0 in both.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_dos_attributes(const uapi16_file_object *object,
                                       uapi16_flags_t *ret_dos_attributes);
 
 /**
- * Sets the target of a symbolic link: the `size` bytes at `target`, which
- * need not be UTF-8 and which no NUL ends. The manifest carries the target
- * itself. The object gets one contents object with the bytes as its
- * literal, in place of those it had, and what follows from it is filled
- * in, such as the size. A `target` of NULL takes the target away, with
- * all contents objects, whatever the size is. A target of no bytes is
- * any other pointer with the size 0. An object that is no symbolic link
- * fails with -EINVAL: the data that a manifest carries for a regular file
- * is a contents object like any other, see
- * uapi16_contents_object_set_literal() and
- * uapi16_file_object_add_contents_object().
+ * uapi16_file_object_set_symlink_target() sets the target of a symbolic link
+ * to the `size` bytes at `target`, which need not be UTF-8 and are not
+ * null-terminated. The manifest carries the target itself: the object gets one
+ * contents object with the bytes as its literal, in place of the ones it had,
+ * and fills in the values that it implies, such as the size. If `target` is
+ * NULL, the function removes the target and all contents objects, regardless
+ * of `size`. An empty target is set with a `target` that is not NULL and a
+ * `size` of 0. To carry the data of a regular file in the manifest, use a
+ * contents object with a literal, see uapi16_contents_object_set_literal().
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: The object is not a symbolic link.
+ * - EINVAL: `size` is larger than PTRDIFF_MAX.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_symlink_target(uapi16_file_object *object,
@@ -4496,13 +4761,17 @@ int uapi16_file_object_set_symlink_target(uapi16_file_object *object,
                                           size_t size);
 
 /**
- * Stores the target of a symbolic link in `ret_target`, and its size in
- * `ret_size`: the literal the manifest carries for it, whole and as it is
- * stored, the first there is. No NUL ends the bytes. -ENODATA for an
- * object that is no symbolic link, and for one whose target the manifest
- * doesn't carry that way: in an encoding, as a part of a literal, or in a
- * file, or a literal of another size than the object gives. The bytes
- * belong to the object.
+ * uapi16_file_object_symlink_target() stores a pointer to the target of a
+ * symbolic link in `*ret_target`, and its size in `*ret_size`: the literal
+ * of the first contents object that holds the whole target, without an
+ * encoding. The target is not null-terminated.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object is not a symbolic link, or the manifest does not
+ *   carry its target as one whole literal of the size of the object.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_symlink_target(const uapi16_file_object *object,
@@ -4516,27 +4785,33 @@ int uapi16_file_object_symlink_target(const uapi16_file_object *object,
  * uapi16_file_object(3): where a consumer can get the data of the file,
  * and how to check it.
  *
- * Hands out the sources of `object` in the order of the manifest: stores
- * in `ret_source` the first source at `*cursor` or after it whose kind is
- * in `accept`, with `refused` judged by the rest of `accept`, and moves
- * `*cursor` past it. Returns 1 where it stored one, and 0 where there are
- * no more, as uapi16_reader_next() returns what it read. It stores nothing
- * then. A caller starts with a cursor of 0. The cursor is no number of a
- * source: uapi16_source_t.index has that. Sources of other kinds are
- * passed over without a word, and a bit of `accept` that is no
- * uapi16_accept_flag_t of this library fails with -EOPNOTSUPP, as one a
- * later library can have.
+ * uapi16_file_object_next_source() returns the next source of the data of
+ * `object`, in the order of the manifest. It stores in `*ret_source` the
+ * first source at or after `*cursor` whose kind is in `accept`, sets its
+ * `refused` field from the other bits of `accept`, and moves `*cursor`
+ * past it. A caller starts with a cursor of 0. The cursor is not the index
+ * of a source, which `uapi16_source_t.index` holds. Sources of other kinds
+ * are skipped.
  *
- * `size` is sizeof(*ret_source) as the caller has it, as clone3() and
- * openat2() take the size of their struct, so the struct needs no
- * initializer. The library writes what fits and never more, clears the
- * rest, and sets the bits of `mask` only of the fields that fit, as
- * copy_struct_to_user() does. A size below that of the first
- * uapi16_source_t fails with -EINVAL. The cursor is none of the `size`
- * bytes of `*ret_source`.
+ * `size` is sizeof(*ret_source) as compiled by the caller, as for
+ * clone3(2) and openat2(2), so the struct needs no initializer. The
+ * function writes the fields that fit and no more, clears the rest, and
+ * sets the bits of `mask` only for the fields that fit.
  *
- * Whether the object may be used now is not judged here: a caller checks
- * it with uapi16_file_object_check_validity().
+ * uapi16_file_object_next_source() does not check whether the object may
+ * be used now. A caller checks that with
+ * uapi16_file_object_check_validity().
+ *
+ * Return value: 1 if it stored a source, or 0 if there are no more
+ * sources, in which case it stores nothing. On failure, it returns a
+ * negative errno value.
+ *
+ * Errors:
+ *
+ * - EINVAL: `cursor` is NULL, or `size` is smaller than the first version
+ *   of uapi16_source_t or larger than PTRDIFF_MAX.
+ * - EOPNOTSUPP: `accept` contains a bit that this version of the library
+ *   does not define.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_next_source(const uapi16_file_object *object,
@@ -4546,13 +4821,18 @@ int uapi16_file_object_next_source(const uapi16_file_object *object,
                                    size_t size);
 
 /**
- * Stores in `ret_http_header` header field number `index`, counting from
- * 0 in their order, of the URL of source number `source_index` of
- * `object`, which is uapi16_source_t.index. A `source_index` that is no
- * source and an `index` that is not below uapi16_source_t.n_http_headers
- * fail with -EINVAL. The strings belong to the object, as those of a
- * uapi16_source_t do, and the value is overwritten with zeroes when it
- * goes.
+ * uapi16_file_object_source_http_header() stores in `*ret_http_header` the
+ * HTTP header field at `index`, counting from 0, of the source of `object`
+ * whose `uapi16_source_t.index` is `source_index`. The strings belong to
+ * the object, as those of a uapi16_source_t do, and the object overwrites
+ * the value with zeros when it frees it.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `source_index` is not the index of a source of the object, or
+ *   `index` is not smaller than `uapi16_source_t.n_http_headers`.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_source_http_header(const uapi16_file_object *object,
@@ -4561,46 +4841,58 @@ int uapi16_file_object_source_http_header(const uapi16_file_object *object,
                                           uapi16_http_header_t *ret_http_header);
 
 /**
- * Stores in `ret_accept` the bit of the content coding `name`, whatever
- * the case of the name, as HTTP has it. -ENODATA for a name without a
- * bit, which only UAPI16_ACCEPT_ENCODING_OTHER takes. It answers for the
- * library that is loaded, which can have bits for codings that the header
- * a program was built with has none for. So a program asks it at run time
- * for each coding it decodes, rather than naming their bits itself.
+ * uapi16_accept_from_encoding() stores in `*ret_accept` the bit of the
+ * content coding `name`, ignoring the case of the name, as HTTP does. The
+ * bit comes from the library that is loaded, which can know codings that
+ * the program's uapi16.h does not name. A program can ask it for each
+ * coding that it decodes.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `name` is NULL or not UTF-8.
+ * - ENODATA: The content coding has no bit. Only
+ *   UAPI16_ACCEPT_ENCODING_OTHER accepts it.
  */
 UAPI16_NODISCARD
 int uapi16_accept_from_encoding(const char *name,
                                 uapi16_accept_flags_t *ret_accept);
 
 /**
- * The name of the refusal `refused`, such as "unverifiable", which never
- * changes: "none" for UAPI16_REFUSED_NONE, and "unknown" for a number that
- * is no uapi16_refused_t of this library. Never NULL. The string is a
- * constant.
+ * uapi16_refused_name() returns the name of the refusal `refused`, such as
+ * "unverifiable". The names never change. The string is a constant.
+ *
+ * Return value: the name, "none" for UAPI16_REFUSED_NONE, or "unknown" for
+ * a value that this version of the library does not define. It never
+ * returns NULL.
  */
 const char *uapi16_refused_name(uapi16_refused_t refused);
 
 /**
- * Summary: contents objects of a file object
+ * Summary: get and set the contents objects of a file object
  *
  * Page: These functions get and set the contents objects of a
  * uapi16_file_object(3), which describe where the data of the file is
  * stored, see uapi16_contents_object(3).
  *
- * Sets the contents objects of `object` to the `n_contents` at `contents`,
- * in their order, in place of those it has, and takes them: the file
- * object frees them, and each pointer at `contents` is NULL after the
- * call, as the set_contents() of the Rust API moves what it is given. NULL
- * takes all contents objects away, whatever `n_contents` is, and so does
- * an `n_contents` of 0: a regular file then has its data in the file of its
- * own name next to the manifest again, as the specification implies. NULL
- * in place of a contents object and a contents object that comes twice
- * fail with -EINVAL, and a contents object of another process with
- * -ECHILD. Where the call fails, nothing changes, and the caller keeps
- * every contents object. What a reader filled in from the contents objects
- * the object had goes with them, and what follows from the new ones is
- * filled in as uapi16_file_object_add_contents_object() fills it in. A writer
- * takes UAPI16_CONTENTS_MAX of them at most.
+ * uapi16_file_object_set_contents() replaces the contents objects of
+ * `object` with the `n_contents` contents objects at `contents`, in their
+ * order, and takes ownership of them: the file object frees them, and the
+ * function sets each pointer at `contents` to NULL. If `contents` is NULL
+ * or `n_contents` is 0, the function removes all contents objects, and a
+ * regular file has its data in the file of its own name next to the
+ * manifest again. On failure, nothing changes, and the caller keeps every
+ * contents object. The values that a reader filled in from the old
+ * contents objects are dropped, and the object fills in the values that
+ * the new ones imply, as uapi16_file_object_add_contents_object() does.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: A pointer at `contents` is NULL, or two of them point to the
+ *   same contents object.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_contents(uapi16_file_object *object,
@@ -4608,44 +4900,57 @@ int uapi16_file_object_set_contents(uapi16_file_object *object,
                                     size_t n_contents);
 
 /**
- * Adds the contents object `*contents` after the contents objects of
- * `object`, as one more place the data of the file can be taken from, and
- * takes it: the file object frees it, and `*contents` is NULL after the
- * call, as the add_contents_object() of the Rust API moves what it is given.
- * Where the call fails, nothing changes, and the caller keeps the contents
- * object. What follows from the contents objects is filled in as a reader
- * fills it in, such as the size of the data where a contents object gives
- * the size of all of it. A writer takes UAPI16_CONTENTS_MAX of them at
- * most.
+ * uapi16_file_object_add_contents_object() adds the contents object
+ * `*contents` after the contents objects of `object`, as one more place to
+ * get the data of the file from, and takes ownership of it: the file
+ * object frees it, and the function sets `*contents` to NULL. On failure,
+ * nothing changes, and the caller keeps the contents object. The object
+ * fills in the values that its contents objects imply, as a reader does,
+ * such as the size of the data if a contents object gives the size of all
+ * of it.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `contents` or `*contents` is NULL.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_add_contents_object(uapi16_file_object *object,
                                            uapi16_contents_object **contents);
 
 /**
- * Stores in `ret_count` how many contents objects the object has. A regular
- * file without any has its data in the file of its own name next to the
- * manifest.
+ * uapi16_file_object_contents() stores the number of contents objects of
+ * the object in `*ret_count`. A regular file without any has its data in
+ * the file of its own name next to the manifest.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_contents(const uapi16_file_object *object,
                                 size_t *ret_count);
 
 /**
- * Stores in `ret_contents` contents object number `index` of `object`,
- * counting from 0 in their order. It belongs to `object`, which lends it,
- * as it lends its strings: the caller reads it with the getters of a
- * contents object, and does not change it, free it or hand it to a call
- * that takes a contents object. It lives until `object` is freed, or until
- * a call changes the contents objects of `object`:
- * uapi16_file_object_set_contents() and
- * uapi16_file_object_add_contents_object(), which may move them,
+ * uapi16_file_object_contents_object() stores the contents object at
+ * `index` in `*ret_contents`, counting from 0 in their order. The contents
+ * object belongs to the file object. The caller may read it with the
+ * getters of uapi16_contents_object(3), but must not change or free it, or
+ * pass it to uapi16_file_object_set_contents() or
+ * uapi16_file_object_add_contents_object(). It stays valid until `object`
+ * is freed, or until a function changes the contents objects of `object`:
+ * uapi16_file_object_set_contents(),
+ * uapi16_file_object_add_contents_object(),
  * uapi16_file_object_set_symlink_target(), uapi16_file_object_set_type(),
- * which can fill in what follows from them, and
- * uapi16_file_object_retain_features() where it takes the target of a
- * symbolic link away. A reader that fills `object` again ends it as well.
- * An `index` that is not below the count of uapi16_file_object_contents()
- * fails with -EINVAL.
+ * and uapi16_file_object_retain_features() if it removes the target of a
+ * symbolic link. It also becomes invalid when a reader fills `object`
+ * again.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `index` is not smaller than the number that
+ *   uapi16_file_object_contents() stores.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_contents_object(const uapi16_file_object *object,
@@ -4653,204 +4958,315 @@ int uapi16_file_object_contents_object(const uapi16_file_object *object,
                                        const uapi16_contents_object **ret_contents);
 
 /**
- * Summary: label, UUID and FAT serial number of the file system of the root
+ * Summary: get and set the label, UUID and volume serial number of the
+ * root's file system
  *
  * Page: These functions get and set the label, the UUID and the volume
  * serial number of the file system of the root, the
  * uapi16_file_object(3) with the empty name.
  *
- * Sets the label of the file system. NULL takes it away. Only the root has
- * one.
+ * uapi16_file_object_set_fs_label() sets the label of the file system to
+ * `label`. If `label` is NULL, it removes the label. Only the root has a
+ * label.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `label` is not UTF-8.
  */
 UAPI16_NODISCARD int uapi16_file_object_set_fs_label(uapi16_file_object *object, const char *label);
 
 /**
- * Stores the label of the file system in `ret_fs_label`. The string belongs
- * to the object.
+ * uapi16_file_object_fs_label() stores the label of the file system in
+ * `*ret_fs_label`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no label.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_fs_label(const uapi16_file_object *object,
                                 const char **ret_fs_label);
 
 /**
- * Sets the UUID of the file system to the one at `uuid`. NULL takes it
- * away. Only the root has one.
+ * uapi16_file_object_set_fs_uuid() sets the UUID of the file system to the
+ * UUID at `uuid`. If `uuid` is NULL, it removes the UUID. Only the root has
+ * one.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_fs_uuid(uapi16_file_object *object,
                                    const uapi16_uuid_t *uuid);
 
 /**
- * Stores the UUID of the file system in `ret_fs_uuid`.
+ * uapi16_file_object_fs_uuid() stores the UUID of the file system in
+ * `*ret_fs_uuid`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no file system UUID.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_fs_uuid(const uapi16_file_object *object,
                                uapi16_uuid_t *ret_fs_uuid);
 
 /**
- * Sets the volume serial number of a FAT or exFAT file system to the one
- * at `serial`. NULL takes it away. Only the root has one.
+ * uapi16_file_object_set_fat_serial() sets the volume serial number of a
+ * FAT or exFAT file system to the number at `serial`. If `serial` is NULL,
+ * it removes the number. Only the root has one.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_fat_serial(uapi16_file_object *object,
                                       const uint32_t *serial);
 
 /**
- * Stores the volume serial number of a FAT or exFAT file system in
- * `ret_fat_serial`.
+ * uapi16_file_object_fat_serial() stores the volume serial number of a FAT
+ * or exFAT file system in `*ret_fat_serial`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no volume serial number.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_fat_serial(const uapi16_file_object *object,
                                   uint32_t *ret_fat_serial);
 
 /**
- * Stores in `ret_fat_serial` the volume serial number that the
- * specification derives from the file system UUID at `uuid`: its first four
- * bytes, the first of them the highest. A FAT or exFAT file system takes it
- * from fsUUID where the root has no fatSerial. A `uuid` of NULL fails with
- * -EINVAL.
+ * uapi16_fat_serial_from_uuid() stores in `*ret_fat_serial` the volume
+ * serial number that the specification derives from the file system UUID
+ * at `uuid`: its first four bytes, read as a big-endian number. A consumer
+ * that creates a FAT or exFAT file system uses this number when the root
+ * has a UUID but no volume serial number.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `uuid` is NULL.
  */
 UAPI16_NODISCARD
 int uapi16_fat_serial_from_uuid(const uapi16_uuid_t *uuid,
                                 uint32_t *ret_fat_serial);
 
 /**
- * Summary: GPT partition fields of a file object
+ * Summary: get and set the GPT partition fields of a file object
  *
  * Page: These functions get and set the fields of a uapi16_file_object(3)
  * that describe a GPT partition: its label, UUID, type UUID and attribute
  * flags, and the disk UUID of the partition table.
  *
- * Sets gptLabel, the label of the partition, to `label`. NULL takes it
- * away. The empty string is a label, which a writer writes as
- * "gptLabel":"", and not the same as none: a consumer that writes a
- * partition without a label should label it with the name of the file
- * object, as the specification says. Only a regular file has one. A label
- * that is not UTF-8 fails with -EINVAL. A writer refuses a label of more
- * than UAPI16_GPT_LABEL_MAX UTF-16 units or with a control character.
+ * uapi16_file_object_set_gpt_label() sets the label of the partition to
+ * `label`. If `label` is NULL, it removes the label. The empty string is a
+ * label, which a writer writes as "gptLabel":"", and differs from no
+ * label: a consumer that creates a partition without a label should label
+ * it with the name of the file object, as the specification says. Only a
+ * regular file has a label. A writer refuses a label of more than
+ * UAPI16_GPT_LABEL_MAX UTF-16 code units, or with a control character.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `label` is not UTF-8.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_gpt_label(uapi16_file_object *object,
                                      const char *label);
 
 /**
- * Stores gptLabel in `ret_gpt_label`. The string belongs to the object.
+ * uapi16_file_object_gpt_label() stores the label of the partition in
+ * `*ret_gpt_label`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no partition label.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_gpt_label(const uapi16_file_object *object,
                                  const char **ret_gpt_label);
 
 /**
- * Sets gptUuid, the UUID of the partition, to the one at `uuid`. NULL
- * takes it away. Only a regular file has one.
+ * uapi16_file_object_set_gpt_uuid() sets the UUID of the partition to the
+ * UUID at `uuid`. If `uuid` is NULL, it removes the UUID. Only a regular
+ * file has one.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_gpt_uuid(uapi16_file_object *object,
                                     const uapi16_uuid_t *uuid);
 
 /**
- * Stores gptUuid in `ret_gpt_uuid`.
+ * uapi16_file_object_gpt_uuid() stores the UUID of the partition in
+ * `*ret_gpt_uuid`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no partition UUID.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_gpt_uuid(const uapi16_file_object *object,
                                 uapi16_uuid_t *ret_gpt_uuid);
 
 /**
- * Sets gptTypeUuid, the UUID of the type of the partition, to the one at
- * `type_uuid`. NULL takes it away. Only a regular file has one.
+ * uapi16_file_object_set_gpt_type_uuid() sets the type UUID of the
+ * partition to the UUID at `type_uuid`. If `type_uuid` is NULL, it removes
+ * the type UUID. Only a regular file has one.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_gpt_type_uuid(uapi16_file_object *object,
                                          const uapi16_uuid_t *type_uuid);
 
 /**
- * Stores gptTypeUuid in `ret_gpt_type_uuid`.
+ * uapi16_file_object_gpt_type_uuid() stores the type UUID of the partition
+ * in `*ret_gpt_type_uuid`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no partition type UUID.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_gpt_type_uuid(const uapi16_file_object *object,
                                      uapi16_uuid_t *ret_gpt_type_uuid);
 
 /**
- * Sets gptFlags to the ones at `flags`: the whole attribute field, every
- * bit as it is. NULL takes them away. Only a regular file has them. A
- * writer checks that they agree with gptFlagNoAuto, gptFlagGrowFileSystem
- * and readOnly. Each of those counts as cleared where it is missing and
- * the manifest lists its feature.
+ * uapi16_file_object_set_gpt_flags() sets the attribute flags of the
+ * partition to the flags at `flags`: the whole 64-bit attribute field. If
+ * `flags` is NULL, it removes the flags. Only a regular file has them. A
+ * writer checks that they agree with the flags that
+ * uapi16_file_object_set_gpt_named_flags() and
+ * uapi16_file_object_set_read_only() set, each of which counts as cleared
+ * if it is missing and the manifest records its feature.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_gpt_flags(uapi16_file_object *object,
                                      const uapi16_gpt_flags_t *flags);
 
 /**
- * Stores gptFlags in `ret_gpt_flags`.
+ * uapi16_file_object_gpt_flags() stores the attribute flags of the
+ * partition in `*ret_gpt_flags`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no partition attribute flags.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_gpt_flags(const uapi16_file_object *object,
                                  uapi16_gpt_flags_t *ret_gpt_flags);
 
 /**
- * Sets gptFlagNoAuto and gptFlagGrowFileSystem, as their bits
- * UAPI16_GPT_FLAG_NO_AUTO and UAPI16_GPT_FLAG_GROW_FILE_SYSTEM: those in
- * `stated` of `flags` are the fields the object has, and those in `set`
- * the ones that are true. A flag that is not in `stated` is taken away.
- * UAPI16_GPT_FLAG_READ_ONLY in `stated` fails with -EINVAL: readOnly is
- * uapi16_file_object_set_read_only(). Any other bit of `stated` fails with
- * -EOPNOTSUPP, as a flag that a later library can have a field for. The
- * bits of `set` that are not in `stated` are not read, so `set` can be the
- * whole attribute field, as gptFlags has it. A flag in `stated` counts as
- * stated, also one that a reader filled in and that the caller hands back
- * as it got it, so `stated` holds only the flags the caller means to
- * state. Only a regular file has them.
+ * uapi16_file_object_set_gpt_named_flags() sets the "no auto" and "grow
+ * file system" flags of the partition, as their bits UAPI16_GPT_FLAG_NO_AUTO
+ * and UAPI16_GPT_FLAG_GROW_FILE_SYSTEM. The bits in `flags.stated` are the
+ * flags that the object states, and the bits in `flags.set` are those of
+ * them that are set. The function removes the flags that are not in
+ * `flags.stated`, and ignores the bits of `flags.set` that are not in
+ * `flags.stated`, so `flags.set` can be the whole attribute field. Every
+ * flag in `flags.stated` counts as stated, including one that a reader
+ * filled in and that the caller passes back. So the caller sets in
+ * `flags.stated` only the flags that it means to state. Only a regular
+ * file has these flags.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `flags.stated` has UAPI16_GPT_FLAG_READ_ONLY, which
+ *   uapi16_file_object_set_read_only() sets.
+ * - EOPNOTSUPP: `flags.stated` has a bit set that is none of the flags
+ *   above.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_gpt_named_flags(uapi16_file_object *object,
                                            uapi16_flags_t flags);
 
 /**
- * Stores in `ret_gpt_named_flags` which of gptFlagNoAuto and
- * gptFlagGrowFileSystem the object has, and those of them that are true,
- * as their bits. An object that has neither stores 0 in both.
+ * uapi16_file_object_gpt_named_flags() stores in `*ret_gpt_named_flags`
+ * which of the "no auto" and "grow file system" flags the object states,
+ * and those of them that are set, as their bits. For an object that states
+ * neither, the function stores 0 in both.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_gpt_named_flags(const uapi16_file_object *object,
                                        uapi16_flags_t *ret_gpt_named_flags);
 
 /**
- * Sets the UUID of the disk of the GPT partition table that the file
- * objects are partitions of to the one at `uuid`. NULL takes it away. Only
- * the root has one.
+ * uapi16_file_object_set_gpt_disk_uuid() sets the disk UUID to the UUID at
+ * `uuid`. This is the disk UUID of the GPT partition table whose
+ * partitions the file objects describe. If `uuid` is NULL, the function
+ * removes the disk UUID. Only the root has one.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_gpt_disk_uuid(uapi16_file_object *object,
                                          const uapi16_uuid_t *uuid);
 
 /**
- * Stores the UUID of the disk of the GPT partition table in
- * `ret_gpt_disk_uuid`.
+ * uapi16_file_object_gpt_disk_uuid() stores the disk UUID of the GPT
+ * partition table in `*ret_gpt_disk_uuid`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no disk UUID.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_gpt_disk_uuid(const uapi16_file_object *object,
                                      uapi16_uuid_t *ret_gpt_disk_uuid);
 
 /**
- * Summary: features and order of the root of a manifest
+ * Summary: get and set the features and the order of a manifest's root
  *
  * Page: These functions get and set the features that a manifest records
  * and the order of its file objects. The root of the manifest, the
  * uapi16_file_object(3) with the empty name, holds them.
  *
- * Sets features, what the manifest records, to the `n_features` at
- * `features`, and no others. NULL or a count of 0 is none: the manifest
- * records no features then. It fails for a number that is no feature as
- * uapi16_manifest_options_set_features() does, for the same entry, and
- * changes nothing then. Only the root has features: the setters take them
- * on any object, and a writer refuses any object other than the root that
- * has them. A new root records the default features, as a root that lists
- * none does. So the default features take the list away from the root,
- * and no features take it away from any other object. A writer of records
- * writes what they are, and a manifest writer takes a root with the
- * features of its options or the default ones, see
- * uapi16_manifest_writer_add_object().
+ * uapi16_file_object_set_features() sets the features that the manifest
+ * records to the `n_features` features at `features`, and no others. If
+ * `features` is NULL or `n_features` is 0, the manifest records no
+ * features. On failure, the object is unchanged. Only the root has
+ * features. The setters accept them on any object, but a writer refuses
+ * any object other than the root that has them. A root that lists no
+ * features records the default ones. So setting the default features on
+ * the root removes its list, and setting no features removes the list
+ * from any other object. uapi16_writer_begin() writes the features
+ * unchanged, and a manifest writer accepts a root with the features of its
+ * options or with the default ones, see uapi16_manifest_writer_add_object().
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: The list contains UAPI16_FEATURE_NONE or a number above
+ *   INT_MAX.
+ * - EOPNOTSUPP: The list contains a feature that this version of the
+ *   library does not define, and no value that fails with EINVAL.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_features(uapi16_file_object *object,
@@ -4858,84 +5274,120 @@ int uapi16_file_object_set_features(uapi16_file_object *object,
                                     size_t n_features);
 
 /**
- * Adds the feature `feature` to features, what the manifest records: to
- * the default ones of a root that lists none, and to none for any other
- * object. It fails for a number that is no feature as
- * uapi16_manifest_options_add_feature() does. Only the root has features:
- * the setters take them on any object, and a writer refuses any object
- * other than the root that has them.
+ * uapi16_file_object_add_feature() adds the feature `feature` to the
+ * features that the manifest records. For a root that lists none, it adds
+ * the feature to the default features, and for any other object to an
+ * empty list.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `feature` is UAPI16_FEATURE_NONE or a number above INT_MAX.
+ * - EOPNOTSUPP: `feature` is a feature that this version of the library
+ *   does not define.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_add_feature(uapi16_file_object *object,
                                    uapi16_feature_t feature);
 
 /**
- * Takes the feature `feature` out of features, what the manifest records:
- * out of the default ones of a root that lists none, as
- * uapi16_file_object_add_feature() adds to them. A feature that this
- * library doesn't have is not recorded anyway, and changes nothing.
- * UAPI16_FEATURE_NONE and a number above INT_MAX fail with -EINVAL. Only
- * the root has features: the setters take them on any object, and a
- * writer refuses any object other than the root that has them.
+ * uapi16_file_object_remove_feature() removes the feature `feature` from
+ * the features that the manifest records. For a root that lists none, it
+ * removes the feature from the default features. A feature that this
+ * version of the library does not define cannot be recorded, so removing
+ * it has no effect.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `feature` is UAPI16_FEATURE_NONE or a number above INT_MAX.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_remove_feature(uapi16_file_object *object,
                                       uapi16_feature_t feature);
 
 /**
- * Whether the manifest records the feature `feature`: whether the root
- * lists it, or where it lists none, whether it is one of the default
- * features, see uapi16_feature_is_default(). Any other object records a
- * feature only where uapi16_file_object_set_features() or
- * uapi16_file_object_add_feature() gave it one. So a file object that
- * uapi16_reader_next() reads has none: ask the root of its reader, see
- * uapi16_reader_root(). false for a feature this library doesn't have, for
- * UAPI16_FEATURE_NONE and for NULL. It can't fail, so it answers for an
- * object of the parent in the child of a fork() as well.
+ * uapi16_file_object_has_feature() returns whether the manifest records
+ * the feature `feature`: whether the root lists it, or, for a root that
+ * lists none, whether it is one of the default features, see
+ * uapi16_feature_is_default(). Any other object records a feature only if
+ * uapi16_file_object_set_features() or uapi16_file_object_add_feature()
+ * gave it one, so a file object that uapi16_reader_next() reads has none.
+ * To find out what a manifest records, call the function on the root of
+ * the reader, see uapi16_reader_root().
+ *
+ * Return value: true if the manifest records the feature, and false
+ * otherwise, including when `object` is NULL, or `feature` is
+ * UAPI16_FEATURE_NONE or a feature that this version of the library does
+ * not define.
  */
 bool uapi16_file_object_has_feature(const uapi16_file_object *object, uapi16_feature_t feature);
 
 /**
- * Sets order, the order the manifest lists its file objects in, to `order`.
- * UAPI16_ORDER_CODEPOINT is the only one, and UAPI16_ORDER_NONE takes it
- * away, for a manifest whose file objects come in the order of its writer.
- * Any other number fails with -EOPNOTSUPP, as an order of a later library.
- * Only the root has one: the setter takes it on any object, and a writer
- * refuses any object other than the root that has one. A new root declares
- * the code point order, see uapi16_file_object_new().
+ * uapi16_file_object_set_order() sets the order of the file objects of the
+ * manifest to `order`. UAPI16_ORDER_CODEPOINT is the only order.
+ * UAPI16_ORDER_NONE removes it, for a manifest whose writer lists the file
+ * objects in its own order. Only the root has an order. The setter accepts
+ * it on any object, but a writer refuses any object other than the root
+ * that has one. A new root declares the code point order, see
+ * uapi16_file_object_new().
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EOPNOTSUPP: `order` is an order that this version of the library does
+ *   not define.
  */
 UAPI16_NODISCARD int uapi16_file_object_set_order(uapi16_file_object *object, uapi16_order_t order);
 
 /**
- * Stores the order the manifest lists its file objects in in `ret_order`.
- * -ENODATA where it declares none.
+ * uapi16_file_object_order() stores the order of the file objects of the
+ * manifest in `*ret_order`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object declares no order.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_order(const uapi16_file_object *object,
                              uapi16_order_t *ret_order);
 
 /**
- * Whether the object has the fields of the feature `feature`. A manifest
- * records every such feature, or the object is not one of its file objects.
- * What a reader filled in does not count. false for a feature this library
- * doesn't have, for UAPI16_FEATURE_NONE and for NULL. It can't fail, so it
- * answers for an object of the parent in the child of a fork() as well.
+ * uapi16_file_object_has_stated_feature() returns whether the object has a
+ * field of the feature `feature`. A manifest that holds the object must
+ * record each such feature. Values that a reader filled in do not count.
+ *
+ * Return value: true if the object has a field of the feature, and false
+ * otherwise, including when `object` is NULL, or `feature` is
+ * UAPI16_FEATURE_NONE or a feature that this version of the library does
+ * not define.
  */
 bool uapi16_file_object_has_stated_feature(const uapi16_file_object *object,
                                            uapi16_feature_t feature);
 
 /**
- * Takes away the fields of every feature that is not among the `n_features`
- * at `features`. So a caller sets all it knows of a file and keeps what its
- * manifest records. NULL or a count of 0 keeps none. The list can have a
- * feature that this library doesn't have: the object has no fields of it,
- * so keeping it changes nothing, as uapi16_file_object_remove_feature()
- * takes one away. UAPI16_FEATURE_NONE and a number above INT_MAX fail with
- * -EINVAL, wherever they are in the list, and the call changes nothing
- * then. The name, the type and what belongs to no feature stay. The target of a symbolic link goes without UAPI16_FEATURE_SYMLINK.
- * The contents objects of a regular file belong to no feature, and stay. An
- * object whose data starts at an offset in a file reaches to the end of it
- * once its size goes, and a hash that stays no longer fits.
+ * uapi16_file_object_retain_features() removes the fields of every feature
+ * that is not among the `n_features` features at `features`. A caller can
+ * set everything that it knows about a file, and then keep only what its
+ * manifest records. If `features` is NULL or `n_features` is 0, the
+ * function keeps no fields of any feature. The list can contain a feature
+ * that this version of the library does not define, since the object has
+ * no fields of it. The name, the type and the fields that belong to no
+ * feature stay. Without UAPI16_FEATURE_SYMLINK, the target of a symbolic
+ * link is removed. The contents objects of a regular file belong to no
+ * feature, and stay. On failure, the object is unchanged.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: The list contains UAPI16_FEATURE_NONE or a number above
+ *   INT_MAX.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_retain_features(uapi16_file_object *object,
@@ -4943,87 +5395,122 @@ int uapi16_file_object_retain_features(uapi16_file_object *object,
                                        size_t n_features);
 
 /**
- * Sets validSinceUSec, the time from which the file may be used, in
- * microseconds since 1970. 0 takes it away: no start. Any object can have
- * these fields, the root as well, whose window is that of the whole
- * manifest. What an object inherits from the directories it is in and
- * from the root counts only in uapi16_file_object_check_validity().
+ * uapi16_file_object_set_valid_since_usec() sets the start of the window
+ * of validity to `usec` microseconds since the Epoch: the time from which
+ * the file may be used. 0 removes it. Any object can have a start, an end
+ * and a validity, the root as well, whose window of validity applies to
+ * the whole manifest. What an object inherits from the directories that it
+ * is in and from the root counts only in
+ * uapi16_file_object_check_validity().
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_valid_since_usec(uapi16_file_object *object,
                                             uint64_t usec);
 
 /**
- * Stores validSinceUSec in `ret_valid_since_usec`, the object's own. An
- * object without one stores 0, no start. Whether the object may be used
- * is what uapi16_file_object_check_validity() says: the windows of the
- * directories it is in and of the root, and whether one of them is
- * revoked, are in none of its own fields.
+ * uapi16_file_object_valid_since_usec() stores the start of the window of
+ * validity in `*ret_valid_since_usec`, from the object's own field. For an
+ * object without the field, the function stores 0. To find out whether
+ * the object may be used, call uapi16_file_object_check_validity(): the
+ * windows of the directories that the object is in and of the root, and
+ * their revocations, are in none of the object's own fields.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_valid_since_usec(const uapi16_file_object *object,
                                         uint64_t *ret_valid_since_usec);
 
 /**
- * Sets validUntilUSec, the time from which on the file is not to be used,
- * in microseconds since 1970. UAPI16_TIME_NONE, a time no manifest has,
- * takes it away: no end. 0 is an end like any other.
+ * uapi16_file_object_set_valid_until_usec() sets the end of the window of
+ * validity to `usec` microseconds since the Epoch: the time from which the
+ * file must no longer be used. UAPI16_TIME_NONE removes it. Unlike for the
+ * start, 0 is a valid end.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_valid_until_usec(uapi16_file_object *object,
                                             uint64_t usec);
 
 /**
- * Stores validUntilUSec in `ret_valid_until_usec`, the object's own.
- * Whether the object may be used is what
- * uapi16_file_object_check_validity() says: the windows of the directories
- * it is in and of the root, and whether one of them is revoked, are in
- * none of its own fields.
+ * uapi16_file_object_valid_until_usec() stores the end of the window of
+ * validity in `*ret_valid_until_usec`, from the object's own field.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no end of validity.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_valid_until_usec(const uapi16_file_object *object,
                                         uint64_t *ret_valid_until_usec);
 
 /**
- * Sets validity: UAPI16_VALIDITY_REVOKED, or UAPI16_VALIDITY_GOOD, which
- * takes it away. Any other number fails with -EOPNOTSUPP, as a state of a
- * later library.
+ * uapi16_file_object_set_validity() sets the validity of the file to
+ * UAPI16_VALIDITY_REVOKED, or removes it with UAPI16_VALIDITY_GOOD.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EOPNOTSUPP: `validity` is a state that this version of the library
+ *   does not define.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_set_validity(uapi16_file_object *object,
                                     uapi16_validity_t validity);
 
 /**
- * Stores validity in `ret_validity`, the object's own. An object without
- * it stores UAPI16_VALIDITY_GOOD. Whether the object may be used is what
- * uapi16_file_object_check_validity() says: the windows of the directories
- * it is in and of the root, and whether one of them is revoked, are in
- * none of its own fields.
+ * uapi16_file_object_validity() stores the validity of the file in
+ * `*ret_validity`, from the object's own field. For an object without the
+ * field, the function stores UAPI16_VALIDITY_GOOD.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_validity(const uapi16_file_object *object,
                                 uapi16_validity_t *ret_validity);
 
 /**
- * Summary: validity of a file object
+ * Summary: get, set and check the validity of a file object
  *
  * Page: These functions get, set and check the validity of a
  * uapi16_file_object(3): the window of time in which the file may be used,
  * and whether it is revoked.
  *
- * Checks that the object may be used at the time `now_usec`, in
- * microseconds since 1970: that it is not revoked, that the time is inside
- * its validity window, and that it is inside the windows of the
- * directories it is in and of the root, none of which is revoked, as the
- * specification has it: "If a directory file object is invalidated via
- * these two settings, then all file objects within it are invalidated
- * implicitly too." and "If a directory file object is revoked, then all
- * file objects within it are revoked implicitly too." A revocation counts
- * before any window. The error names the directory that is revoked or
- * whose window the time is not in, or says the manifest for the root. A
- * reader notes those windows in each object it hands out. An object made
- * with uapi16_file_object_new() inherits none, and neither does one that
- * uapi16_file_object_set_name() moves to another directory.
+ * uapi16_file_object_check_validity() checks that the object may be used
+ * at the time `now_usec`, in microseconds since the Epoch: the object is
+ * not revoked, the time is inside its window of validity, and it is inside
+ * the windows of the directories that the object is in and of the root,
+ * none of which is revoked. The specification says: "If a directory file
+ * object is invalidated via these two settings, then all file objects
+ * within it are invalidated implicitly too." and "If a directory file
+ * object is revoked, then all file objects within it are revoked
+ * implicitly too." A revocation takes precedence over the windows. A
+ * reader records the inherited windows and revocations in each object that
+ * it returns. An object created with uapi16_file_object_new() inherits
+ * none, and neither does one that uapi16_file_object_set_name() moves to
+ * another directory.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EKEYREVOKED (UAPI16_ERROR_REVOKED): The object, a directory that it is
+ *   in, or the root is revoked. The message names that directory, or the
+ *   manifest if it is the root.
+ * - EKEYEXPIRED (UAPI16_ERROR_NOT_YET_VALID): `now_usec` is before the
+ *   start of the window of the object, of a directory that it is in, or of
+ *   the root. The message names that directory, or the manifest if it is
+ *   the root's window.
+ * - EKEYEXPIRED (UAPI16_ERROR_EXPIRED): `now_usec` is at or after the end
+ *   of the window of the object, of a directory that it is in, or of the
+ *   root. The message names that directory, or the manifest if it is the
+ *   root's window.
  */
 UAPI16_NODISCARD
 int uapi16_file_object_check_validity(const uapi16_file_object *object,

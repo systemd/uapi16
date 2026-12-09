@@ -5,7 +5,7 @@
 .ds AD l
 .nr HY 0
 .SH NAME
-uapi16_file_object_set_extensions, uapi16_file_object_add_extension, uapi16_file_object_extensions, uapi16_file_object_extension, uapi16_file_object_extension_value, uapi16_extension_t \- extension fields of a file object
+uapi16_file_object_set_extensions, uapi16_file_object_add_extension, uapi16_file_object_extensions, uapi16_file_object_extension, uapi16_file_object_extension_value, uapi16_extension_t \- get and set the extension fields of a file object
 .SH LIBRARY
 C library for UAPI.16 file manifests
 .RI ( libuapi16 ,\~ \-luapi16 )
@@ -43,106 +43,152 @@ These functions get and set the extension fields of a
 .BR uapi16_file_object (3),
 the fields that a vendor adds to it.
 .SS uapi16_file_object_set_extensions()
-Puts the
+.BR uapi16_file_object_set_extensions ()
+replaces the extension fields of the object with the
 .I n_extensions
-extension fields at
+fields at
+.IR extensions .
+If
 .I extensions
-in place of those of the object.
-NULL or a count of 0 leaves it none.
-Each field is checked as
+is NULL or
+.I n_extensions
+is 0, the object has no extension fields afterwards.
+The function checks each field as
 .BR uapi16_file_object_add_extension ()
-checks its arguments, and a name that comes twice fails with
-.BR UAPI16_ERROR_INVALID_ARGUMENT .
-The message of an error about a field starts with the field: its name, or
-its number, counting from 0, where its name is refused.
-A call that fails changes nothing.
-The names and the values can be those that the object handed out.
+checks its arguments.
+On failure, the object is unchanged.
+.I extensions
+may point to names and values that the object itself returned.
 .SS uapi16_file_object_add_extension()
-Adds the extension field
+.BR uapi16_file_object_add_extension ()
+adds the extension field
 .I name
 with the JSON text
 .I value
-as its value, or gives it that value where the object has it already.
+as its value, or sets the value if the object already has the field.
 The object keeps the value without the whitespace between its tokens.
-A name that is not of the form x<Vendor>Foobar, an x, an ASCII capital
-letter and then anything a string may hold, fails with
-.BR UAPI16_ERROR_INVALID_ARGUMENT ,
-and
-.BR uapi16_error_name_problem (3)
-says
-.B UAPI16_NAME_PROBLEM_NOT_UTF8
-for one that is not UTF\-8 and
-.B UAPI16_NAME_PROBLEM_NONCHARACTER
-for one of the form that holds a noncharacter.
-So does a value that a reader refuses, and
-.BR uapi16_error_manifest_problem (3)
-says the first rule of a manifest it breaks, at a byte that the message
-names:
-.B UAPI16_MANIFEST_PROBLEM_NOT_UTF8
-for one that is not UTF\-8,
-.B UAPI16_MANIFEST_PROBLEM_NOT_JSON
-for one that is not one JSON value, a lone surrogate, a number beyond the
-range of a double and more than 124 arrays and objects inside each other,
-.B UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY
-for an object with a key twice, and
-.B UAPI16_MANIFEST_PROBLEM_INVALID_STRING
-for a NUL or a noncharacter in a string or a key, raw or escaped.
-A reader names the same byte for a value that is valid JSON, and can name
-another for one that is not.
-A value longer than
-.BR UAPI16_RECORD_SIZE_MAX ,
-which no record holds, is refused before it is read, with
-.BR UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE .
-Null fails as well, and breaks none of them.
-A name or a value of NULL fails with
-.B \-EINVAL
-too: an add takes nothing away,
+The name of an extension field has the form x<Vendor>Foobar: an x, an ASCII
+uppercase letter, and then anything that a string may hold.
+The value is one JSON value that a reader accepts, other than null.
+To remove a field, call
 .BR uapi16_file_object_set_extensions ()
-does.
+without it.
 .SS uapi16_file_object_extensions()
-Stores in
-.I ret_count
-how many extension fields the object has, 0 for none.
-.SS uapi16_file_object_extension()
-Stores in
-.I ret_extension
-the extension field number
-.IR index ,
-counting from 0 in the order of the names.
-An
-.I index
-that is not below the count of
 .BR uapi16_file_object_extensions ()
-fails with
-.BR \-EINVAL .
-The name and the value belong to the object and live until it is changed or
-freed.
-.SS uapi16_file_object_extension_value()
-Stores in
-.I ret_value
-the value of the extension field
-.IR name .
-.B \-ENODATA
-where the object has no field of that name, which is so for every name that
-is not of the form x<Vendor>Foobar, and
-.B \-EINVAL
-for a name that is not UTF\-8.
-The value belongs to the object and lives until it is changed or freed.
-.SS uapi16_extension_t
-An extension field of an object: a name of the form x<Vendor>Foobar, such
-as "xAmutableQuarry", and its value, one JSON value as text, as
+stores the number of extension fields of the object in
+.IR *ret_count .
+.SS uapi16_file_object_extension()
 .BR uapi16_file_object_extension ()
-hands it out and
+stores the extension field at
+.I index
+in
+.IR *ret_extension ,
+counting from 0 in the order of the names.
+The name and the value belong to the object, and stay valid until its
+extension fields change or the object is freed.
+.SS uapi16_file_object_extension_value()
+.BR uapi16_file_object_extension_value ()
+stores the value of the extension field
+.I name
+in
+.IR *ret_value .
+The value belongs to the object, and stays valid until its extension fields
+change or the object is freed.
+.SS uapi16_extension_t
+.I uapi16_extension_t
+holds an extension field of an object, as
+.BR uapi16_file_object_extension ()
+returns it and
 .BR uapi16_file_object_set_extensions ()
-takes it.
-The strings that an object hands out belong to it.
+takes it: a name of the form x<Vendor>Foobar, such as "xAmutableQuarry",
+and its value, one JSON value as text.
+The strings that an object returns belong to it.
 .TP
 .I name
 The name.
 .TP
 .I value
-The value, JSON text, which a NUL ends.
+The value, as null-terminated JSON text.
+.SH "RETURN VALUE"
+These functions return 0 on success, or a negative errno value on failure.
+.P
+On failure, the functions that take
+.I reterr_error
+also store an error in
+.IR *reterr_error ,
+unless
+.I reterr_error
+is NULL.
+Its kind is the one given in parentheses after the errno below.
+The caller frees it with
+.BR uapi16_error_free (3).
+.SH ERRORS
+.TP
+.BR ECHILD " (" UAPI16_ERROR_INVALID_ARGUMENT )
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.I object
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.I reterr_error
+points to a pointer that is not NULL, such as an error that was not freed.
+In that case, the function stores no error.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_file_object_set_extensions ())
+A field has a name or a value that
+.BR uapi16_file_object_add_extension ()
+refuses, or two fields have the same name.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_file_object_add_extension ())
+.I name
+or
+.I value
+is NULL.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_file_object_add_extension ())
+.I name
+is not the name of an extension field.
+.BR uapi16_error_name_problem (3)
+returns
+.B UAPI16_NAME_PROBLEM_NOT_UTF8
+for a name that is not UTF\-8, and
+.B UAPI16_NAME_PROBLEM_NONCHARACTER
+for a name of the right form that contains a Unicode noncharacter.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_file_object_add_extension ())
+.I value
+is the JSON literal null, or is not a single JSON value that a reader
+accepts.
+.BR uapi16_error_manifest_problem (3)
+returns the rule that it breaks, and the message names the byte.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_extension ())
+.I index
+is not smaller than the number that
+.BR uapi16_file_object_extensions ()
+stores.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_extension_value ())
+.I name
+is NULL or not UTF\-8.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_extension_value ())
+The object has no extension field of that name.
 .SH "SEE ALSO"
+.BR fork (2),
 .BR libuapi16 (3),
 .BR uapi16_error (3),
 .BR uapi16_file_object (3)
