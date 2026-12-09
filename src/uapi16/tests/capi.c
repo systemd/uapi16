@@ -783,7 +783,7 @@ static void check_misuse(int r, uapi16_error **e, int error) {
 static void check_ended(int r, uapi16_error **e) {
         check_error(r, *e, UAPI16_ERROR_ENDED, ESTALE, NULL, 0);
         check_str(uapi16_error_message(*e),
-                  "the object takes nothing more: it is finished, or a write, a walk or its callback "
+                  "the object accepts no further calls: it is finished, or a write, a walk or its callback "
                   "failed");
         *e = uapi16_error_free(*e);
         check(!*e);

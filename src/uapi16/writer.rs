@@ -738,7 +738,7 @@ impl<W: Write, T: Write, V> Writer<W, T, V> {
             return Err(error);
         }
         if self.panicked {
-            let message = "an earlier call panicked, and the writer takes nothing more";
+            let message = "an earlier call panicked, and the writer accepts no further calls";
             return Err(Error::new(ErrorKind::Ended, message.to_string()));
         }
         match &self.failed {
