@@ -472,9 +472,10 @@ pub(super) enum uapi16_verdict_t {
     UAPI16_VERDICT_DECLINED = 1,
     /// The verifier checked the signature against the signed part with a
     /// key it trusts, it holds, and the verifier needs no other: where it
-    /// needs several signatures, this is the one that completes them.
-    /// "VERI" in ASCII.
-    UAPI16_VERDICT_VERIFIED = 0x56455249,
+    /// needs several signatures, this is the one that completes them. A
+    /// magic number above 32 bits, which no callback reaches by returning 1
+    /// or by storing true, an int or nothing.
+    UAPI16_VERDICT_VERIFIED = 0x417274687572,
 }
 
 impl uapi16_verdict_t {

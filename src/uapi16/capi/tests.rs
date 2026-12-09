@@ -986,15 +986,17 @@ fn numbers() {
     assert_eq!(uapi16_read_t::UAPI16_READ_FILE as u64, 1);
     assert_eq!(uapi16_read_t::UAPI16_READ_SIGNATURES_BEGIN as u64, 2);
     assert_eq!(uapi16_read_t::UAPI16_READ_SIGNATURE as u64, 3);
-    // The verdicts: no `return 0`, `1` or `true` verifies by accident.
-    let verdicts = uapi16_verdict_t::ALL.map(|c| c as u64);
-    assert_eq!(verdicts, [0, 1, 0x5645_5249]);
-    assert_eq!(&0x5645_5249_u32.to_be_bytes(), b"VERI");
+    // The verdicts: no `return 0`, `1` or `true` verifies by accident, and
+    // no int that a callback stores does either, as the number of
+    // UAPI16_VERDICT_VERIFIED is above 32 bits.
+    let magic = uapi16_verdict_t::UAPI16_VERDICT_VERIFIED as u64;
+    assert_eq!(uapi16_verdict_t::ALL.map(|c| c as u64), [0, 1, magic]);
+    assert!(magic > u64::from(u32::MAX));
     for c in uapi16_verdict_t::ALL {
         let verified = matches!(uapi16_verdict_t::rust_of(c as u64), Some(Verdict::Verified(_)));
         assert_eq!(verified, c == uapi16_verdict_t::UAPI16_VERDICT_VERIFIED);
     }
-    for number in [2, 0x5645_5248, 0x5645_524a, u64::MAX] {
+    for number in [2, magic - 1, magic + 1, magic & u64::from(u32::MAX), u64::MAX] {
         assert!(uapi16_verdict_t::rust_of(number).is_none());
     }
     assert_eq!(uapi16_verify_flag_t::UAPI16_VERIFY_NONE as u64, 0);
