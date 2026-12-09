@@ -3,10 +3,10 @@
 # The build and the tests with the oldest and the newest rustc on x86_64,
 # the same with musl, the build and the tests on i686, the tests on FAT,
 # btrfs, ext4 and exFAT, the lints for twelve targets, the formatting, the
-# documentation with the man pages of fsmanifest and of the C library, the
-# completions of fsmanifest in their shells, the C library with its header
-# and its tests, the packages cargo publish uploads, the dependency check
-# and the sign-offs.
+# documentation with the man pages of fsmanifest and of the C library and
+# their HTML, the completions of fsmanifest in their shells, the C library
+# with its header and its tests, the packages cargo publish uploads, the
+# dependency check and the sign-offs.
 #
 # The tests and the lints run without and with the feature capi, the C
 # API.
@@ -447,10 +447,10 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --workspace --no-deps
 
-      - name: Install groff
+      - name: Install groff and mandoc
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends groff-base
+          sudo apt-get install -y -q --no-install-recommends groff-base mandoc
 
       - name: Check the man page of fsmanifest
         # groff renders it with every warning turned on. It exits with 0
@@ -474,6 +474,18 @@ jobs:
               exit 1
             fi
           done
+
+      - name: Render the man pages as HTML
+        # As the workflow Pages publishes them: the one of fsmanifest and
+        # those of the C library, with index.html, which lists them.
+        run: src/uapi16/man/html.sh "$RUNNER_TEMP/html" src/fsmanifest/fsmanifest.1 src/uapi16/man/*.3
+
+      - name: Upload the HTML
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: man-pages-html
+          path: ${{ runner.temp }}/html
+          if-no-files-found: error
 
   completions:
     name: Completions of fsmanifest

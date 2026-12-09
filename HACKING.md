@@ -23,6 +23,8 @@ its own:
 - uapi16.h compiled on its own as C99 to C23 and as C++11 to C++23,
   with UAPI16_NO_FREEP and without.
 - groff renders the man pages of the C library without a warning.
+  mandoc renders them as HTML, which the run keeps as the artifact
+  man-pages-html.
 
 The C library is tested where it is installed:
 
@@ -55,6 +57,11 @@ and CI checks that. Don't edit it by hand. In src/uapi16:
 The man pages of man/ are generated from the comments of uapi16.h, and
 regenerated when those change. Don't edit them by hand either. Change
 the comments in capi/ and write uapi16.h.
+
+man/html.sh renders the pages as HTML with mandoc, as CI does, with the
+page of fsmanifest:
+
+    man/html.sh /tmp/html ../fsmanifest/fsmanifest.1 man/*.3
 
 A change to unsafe code in capi/ also runs its tests that hand out
 pointers under Miri:
