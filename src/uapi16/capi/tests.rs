@@ -3817,7 +3817,38 @@ fn through_a_pipe() {
     }
 }
 
-/// A reader of a pipe that does not block fails with EAGAIN while
+/// Two ends of a channel that does not block: the one a reader reads, and
+/// the one the test writes into. A stream socket, as a child that another
+/// test forks while this one runs inherits a copy of the end the test
+/// writes into, which can keep a pipe from its end, while shutdown() ends
+/// a socket for every copy. Under Miri, which has no shutdown() and runs
+/// one test at a time, a pipe.
+fn channel() -> (File, File) {
+    let mut ends = [0; 2];
+    #[cfg(not(miri))]
+    // SAFETY: socketpair() stores two descriptors in the array.
+    let made = unsafe {
+        let socket = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+        libc::socketpair(libc::AF_UNIX, socket, 0, ends.as_mut_ptr())
+    };
+    #[cfg(miri)]
+    // SAFETY: pipe2() stores two descriptors in the array.
+    let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) };
+    assert_eq!(made, 0);
+    // SAFETY: the two are new descriptors, which nothing else has.
+    unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) }
+}
+
+/// Ends the channel of [`channel`] whose end the test writes into is
+/// `into`: the reader of the other one finds its end once it read all.
+fn end_channel(into: File) {
+    #[cfg(not(miri))]
+    // SAFETY: the descriptor is the socket of `into`, which is open.
+    assert_eq!(unsafe { libc::shutdown(into.as_raw_fd(), libc::SHUT_WR) }, 0);
+    drop(into);
+}
+
+/// A reader of a channel that does not block fails with EAGAIN while
 /// nothing is there to read, from the first byte on. That does not end
 /// it: it lost nothing, and it reads on with the next call, also where
 /// half a record came in between. The object of the caller stays as it
@@ -3825,12 +3856,7 @@ fn through_a_pipe() {
 #[test]
 fn no_blocking() {
     use uapi16_read_t::*;
-    let mut ends = [0; 2];
-    // SAFETY: pipe2() stores two descriptors in the array.
-    let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) };
-    assert_eq!(made, 0);
-    // SAFETY: the two are new descriptors, which nothing else has.
-    let (from, mut into) = unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) };
+    let (from, mut into) = channel();
     let begin = concat!(
         "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"order\":\"codepoint\"}\n",
         "\x1e{\"name\":\"a\"}\n",
@@ -3871,7 +3897,7 @@ fn no_blocking() {
         assert!(error.is_null());
     }
     into.write_all(rest.as_bytes()).unwrap();
-    drop(into);
+    end_channel(into);
     assert_eq!(reader.next(kept.place()).unwrap(), UAPI16_READ_FILE);
     let read = &kept.get().unwrap().file;
     assert_eq!((read.name().as_str(), read.size()), ("b", Some(7)));
