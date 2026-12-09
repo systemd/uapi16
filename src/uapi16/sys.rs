@@ -61,7 +61,8 @@ pub(crate) use crate::ioctl::{DosAttributes, FsLabel, FsUuid};
 pub(crate) use crate::nss::UserDatabase;
 use crate::object::{FatSerial, FileObject, InodeFlags};
 use crate::tree::{
-    DataFailure, DeviceNumber, Entry, Failure, Handle, Identity, InodeId, MountId, Place, Status, Timestamp, Unreadable,
+    DataFailure, DeviceNumber, Entry, Failure, Handle, Identity, InodeId, Location, MountId, Status, Timestamp,
+    Unreadable,
 };
 use crate::{Features, Mode, Sha256, MAX_RECORD_SIZE, STRING_RULES, USER_NAMESPACE};
 
@@ -470,12 +471,12 @@ impl<'fd> Entry<'fd> {
     /// Opens the regular file or the directory of the entry for reading, so
     /// that no other file takes its place. A regular file is opened through
     /// its handle and never through its name, as [`PinnedFile`] opens one.
-    /// A directory is opened by its name in its directory, `place`, with
+    /// A directory is opened by its name in its directory, `location`, with
     /// O_DIRECTORY and O_NOFOLLOW, which refuse anything else with ENOTDIR
     /// before it is opened, and what is opened has to be the file of the
     /// entry. That takes no procfs, and nothing but the permission to read
     /// the directory, which its listing takes anyway. A directory without a
-    /// place, that of a descriptor a caller gave, such as the top directory
+    /// location, that of a descriptor a caller gave, such as the top directory
     /// of a walk, has no name to be opened by, and is opened through its
     /// handle, see [`PinnedFile::reopen`]: without O_EMPTYPATH as `.` in
     /// itself, which takes the permission to search it, as the walk of it
@@ -491,10 +492,10 @@ impl<'fd> Entry<'fd> {
     /// the tree changed. This is a known limit, and nothing here closes it.
     /// It takes someone who can mount in the mount namespace of the
     /// process, or an automount unit that is started at that moment.
-    pub(crate) fn reopen(&self, place: Option<Place<'_>>) -> Result<Readable, Failure> {
-        match (self.status().file_type, place) {
+    pub(crate) fn reopen(&self, location: Option<Location<'_>>) -> Result<Readable, Failure> {
+        match (self.status().file_type, location) {
             (FileType::Directory, _) if self.is_automount() => Err(Errno::INVAL.into()),
-            (FileType::Directory, Some(place)) => self.reopen_directory(place),
+            (FileType::Directory, Some(location)) => self.reopen_directory(location),
             (file_type @ (FileType::RegularFile | FileType::Directory), _) => {
                 Ok(Readable(PinnedFile::new(self.handle(), file_type).reopen()?))
             }
@@ -503,11 +504,16 @@ impl<'fd> Entry<'fd> {
     }
 
     /// Opens the directory of the entry by its name in its directory,
-    /// `place`. Where the name leads to nothing by then, to something that
+    /// `location`. Where the name leads to nothing by then, to something that
     /// is not a directory or to another directory, the tree changed.
-    fn reopen_directory(&self, place: Place<'_>) -> Result<Readable, Failure> {
+    fn reopen_directory(&self, location: Location<'_>) -> Result<Readable, Failure> {
         let opened = retry_on_intr(|| {
-            rustix::fs::openat(place.dir, place.name, Entry::DIRECTORY_FLAGS, rustix::fs::Mode::empty())
+            rustix::fs::openat(
+                location.dir,
+                location.name,
+                Entry::DIRECTORY_FLAGS,
+                rustix::fs::Mode::empty(),
+            )
         });
         let directory = match opened {
             Ok(directory) => directory,
@@ -3221,7 +3227,7 @@ mod tests {
         let _socket = UnixListener::bind(dir.join("socket")).unwrap();
         let tree = open_dir(dir);
         let at = |name| {
-            Some(Place {
+            Some(Location {
                 dir: tree.as_fd(),
                 name,
             })
@@ -3250,8 +3256,8 @@ mod tests {
         let _setting = SETTING_EMPTYPATH.lock().unwrap_or_else(PoisonError::into_inner);
         for state in [EmptyPath::UNKNOWN, EmptyPath::MISSING] {
             EMPTYPATH.store(state, Ordering::Relaxed);
-            for place in [None, at(c"file")] {
-                let opened = file.reopen(place).unwrap();
+            for location in [None, at(c"file")] {
+                let opened = file.reopen(location).unwrap();
                 check_flags(&opened);
                 let mut data = [0; 16];
                 let read = rustix::io::pread(opened.as_fd(), &mut data, 0).unwrap();
@@ -3286,18 +3292,18 @@ mod tests {
         let opens = Opens::of(&dir.join("fifo"));
         for name in [c"link", c"fifo", c"socket"] {
             let entry = Entry::open_at(tree.as_fd(), name).unwrap();
-            for place in [None, at(name)] {
-                assert_eq!(errno(entry.reopen(place)), libc::EINVAL, "{:?}", name);
+            for location in [None, at(name)] {
+                assert_eq!(errno(entry.reopen(location)), libc::EINVAL, "{:?}", name);
             }
         }
         assert!(!opens.seen());
         let dev = open_dir(Path::new("/dev"));
         let null = Entry::open_at(dev.as_fd(), c"null").unwrap();
-        let place = Place {
+        let location = Location {
             dir: dev.as_fd(),
             name: c"null",
         };
-        assert_eq!(errno(null.reopen(Some(place))), libc::EINVAL);
+        assert_eq!(errno(null.reopen(Some(location))), libc::EINVAL);
     }
 
     /// The data of a file that is open already is hashed through that
@@ -3335,7 +3341,7 @@ mod tests {
         assert!(matches!(read, Err(Failure::Changed)), "{:?}", read);
         let directory = Entry::open_at(tree.as_fd(), c"dir").unwrap();
         let opened = directory
-            .reopen(Some(Place {
+            .reopen(Some(Location {
                 dir: tree.as_fd(),
                 name: c"dir",
             }))
@@ -3367,7 +3373,7 @@ mod tests {
         }
         let tree = open_dir(dir);
         let at = |name| {
-            Some(Place {
+            Some(Location {
                 dir: tree.as_fd(),
                 name,
             })
@@ -4721,12 +4727,12 @@ mod tests {
                 // Whether it has extended attributes is its file system's
                 // to say. Asking mounts nothing.
                 let _ = XattrReader::new().read_unopened(&entry);
-                let place = Place {
+                let location = Location {
                     dir: parent.as_fd(),
                     name,
                 };
-                for place in [Some(place), None] {
-                    assert_eq!(errno(entry.reopen(place)), libc::EINVAL);
+                for location in [Some(location), None] {
+                    assert_eq!(errno(entry.reopen(location)), libc::EINVAL);
                 }
             }
         });

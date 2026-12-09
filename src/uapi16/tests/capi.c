@@ -556,7 +556,7 @@ static uint64_t feature_bit(uapi16_feature_t feature) {
         return UINT64_C(1) << feature;
 }
 
-/* The `n` features at `list` as a set of a test. A place that holds
+/* The `n` features at `list` as a set of a test. An entry that is
  * UAPI16_FEATURE_NONE is no feature of it. */
 static features_t features_listed(const uapi16_feature_t *list, size_t n) {
         features_t features = { 0 };
@@ -866,7 +866,7 @@ static int make_tree(const char *name) {
  * NULL, with the count 0. */
 static const uapi16_xattr_t no_xattrs[1];
 
-/* user_xattr_of() into a place each for the name, the value
+/* user_xattr_of() into a pointer each for the name, the value
  * and its size, as most tests check them. Each can be NULL, and nothing is
  * stored where the call fails. */
 static int user_xattr_of(const uapi16_file_object *o, size_t i, const char **ret_name, const void **ret_value,
@@ -886,7 +886,7 @@ static int user_xattr_of(const uapi16_file_object *o, size_t i, const char **ret
         return r;
 }
 
-/* http_header_of() into a place each for the name and the
+/* http_header_of() into a pointer each for the name and the
  * value. Either can be NULL, and nothing is stored where the call fails. */
 static int http_header_of(const uapi16_contents_object *c, size_t i, const char **ret_name, const char **ret_value) {
         uapi16_http_header_t header;
@@ -1065,7 +1065,7 @@ static void check_options(const uapi16_manifest_options *o, features_t expected)
 }
 
 /* Reads the root of the manifest of `reader`, which uapi16_reader_next()
- * returns first. It leaves the place of an object as it is. */
+ * returns first. It leaves where a read stores an object as it is. */
 static void read_root(uapi16_reader *reader) {
         uapi16_file_object *none = NULL;
 
@@ -1444,7 +1444,7 @@ static void test_example(void) {
         again = read_file(out, "again", &again_size);
         check_same(again, again_size, created, created_size);
 
-        /* A caller that does not want the report passes no place for it. */
+        /* A caller that does not want the report passes no pointer for it. */
         {
                 _cleanup_(closep) int fd = scratch_file();
                 _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
@@ -1544,8 +1544,8 @@ static void test_report(void) {
         check_eq(fields_omitted_of(listed), 0);
         check(!e);
 
-        /* No report is none to count, and a count needs a place to go
-         * to. A call that is not valid stores nothing. */
+        /* No report is none to count, and a count needs a pointer to be
+         * stored in. A call that is not valid stores nothing. */
         check_eq(uapi16_manifest_report_files(NULL, &number), -EINVAL);
         check_eq(uapi16_manifest_report_directories(NULL, &number), -EINVAL);
         check_eq(uapi16_manifest_report_others(NULL, &number), -EINVAL);
@@ -1717,8 +1717,8 @@ static void test_options(void) {
         reader = open_reader(written);
         check_recorded(root_of(reader), FEATURES(UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256));
 
-        /* Options need a place to go to. Freeing returns NULL, and takes
-         * NULL. */
+        /* Options need a pointer to be stored in. Freeing returns NULL, and
+         * takes NULL. */
         check_eq(uapi16_manifest_options_new(NULL), -EINVAL);
         check(!uapi16_manifest_options_free(NULL));
 }
@@ -1741,7 +1741,7 @@ static void test_misuse(void) {
         check_eq(uapi16_manifest_writer_open(o, fd, &w, &e), 0);
         check(w && !e);
 
-        /* An object that is NULL, with a place for the error and without. */
+        /* An object that is NULL, with a pointer for the error and without. */
         check_misuse(uapi16_manifest_writer_create_at(NULL, out, "m", &none, &e), &e, EINVAL);
         check_misuse(uapi16_manifest_writer_open(NULL, fd, &none, &e), &e, EINVAL);
         check_misuse(uapi16_manifest_writer_add_object(NULL, file, &e), &e, EINVAL);
@@ -1753,7 +1753,7 @@ static void test_misuse(void) {
         check_eq(uapi16_manifest_writer_add_object(w, NULL, NULL), -EINVAL);
         check_eq(uapi16_manifest_writer_finish(NULL, &report, NULL), -EINVAL);
 
-        /* No place for the writer a call makes, and no name. */
+        /* No pointer for the writer a call makes, and no name. */
         check_misuse(uapi16_manifest_writer_create_at(o, out, "m", NULL, &e), &e, EINVAL);
         check_misuse(uapi16_manifest_writer_open(o, fd, NULL, &e), &e, EINVAL);
         check_misuse(uapi16_manifest_writer_create_at(o, out, NULL, &none, &e), &e, EINVAL);
@@ -2078,9 +2078,9 @@ static void test_walk_xattrs(void) {
  * stays there: an error that was not freed, and what is no error at all,
  * which nothing reads through.
  */
-static void test_error_places(void) {
+static void test_error_pointers(void) {
         static max_align_t no_error;
-        _cleanup_(closep) int tree = make_tree("places"), out = make_dir(tmp_fd, "places-out");
+        _cleanup_(closep) int tree = make_tree("pointers"), out = make_dir(tmp_fd, "pointers-out");
         _cleanup_(closep) int fd = scratch_file(), written = scratch_file();
         _cleanup_(closep) int manifest =
                 manifest_file(ROOT FILE_OBJECT("a") SIGNATURE_OBJECT("openpgp") TRAILER);
@@ -2153,7 +2153,7 @@ static void test_error_places(void) {
         check_str(problem_name(held), "fieldNotPermitted");
 
         /* No call made a file, wrote anything or kept a descriptor. */
-        check_eq(count_entries(tmp_fd, "places-out"), 0);
+        check_eq(count_entries(tmp_fd, "pointers-out"), 0);
         check_eq(size_of(fd), 0);
         check_eq(size_of(written), begun);
         check_eq(open_descriptors(), before);
@@ -2177,8 +2177,8 @@ static void test_error_places(void) {
         check_eq(uapi16_writer_write_file(records, file, NULL), 0);
         check_eq(uapi16_writer_finish(records, NULL), 0);
 
-        /* The place is looked at before the object: one that is finished
-         * fails for the place as well. */
+        /* `reterr` is looked at before the object: one that is finished
+         * fails for it as well. */
         e = held;
         check_eq(uapi16_manifest_writer_add_object(w, file, NULL), -ESTALE);
         check_eq(uapi16_manifest_writer_add_object(w, file, &e), -EINVAL);
@@ -6797,7 +6797,7 @@ static void test_file_objects(void) {
         check_eq(uapi16_file_object_check_validity(o, 0, &e), 0);
         check_eq(uapi16_file_object_check_validity(o, UINT64_MAX, NULL), 0);
 
-        /* It needs a name, and a place to go to. */
+        /* It needs a name, and a pointer to be stored in. */
         check_misuse(uapi16_file_object_new(NULL, &none, &e), &e, EINVAL);
         check_misuse(uapi16_file_object_new("x", NULL, &e), &e, EINVAL);
         check_eq(uapi16_file_object_new(NULL, &none, NULL), -EINVAL);
@@ -7109,7 +7109,7 @@ static void test_file_objects(void) {
         check_str(xattr_name, "copied");
         check_same(value, 3, "b\0c", 3);
         /* An attribute beyond the last one stores nothing, and it needs a
-         * place to go to. */
+         * pointer to be stored in. */
         xattr_name = NULL;
         value = NULL;
         size = 77;
@@ -7233,8 +7233,8 @@ static void test_file_objects(void) {
         check_eq(uapi16_file_object_inode_flags(o, &flags), 0);
         check_eq(flags.stated, INODE_FLAGS);
         check_eq(flags.set, APPEND_FL | NOCOW_FL);
-        /* The flags need a place to go to, and a call that is not valid
-         * stores nothing. */
+        /* The flags need a pointer to be stored in, and a call that is not
+         * valid stores nothing. */
         flags = FLAGS(77, 77);
         check_eq(uapi16_file_object_inode_flags(o, NULL), -EINVAL);
         check_eq(uapi16_file_object_set_inode_flags(NULL, FLAGS(0, 0)), -EINVAL);
@@ -7547,7 +7547,8 @@ static void test_file_objects(void) {
         check_stated(o, features);
         /* The serial number that the specification derives from a UUID:
          * its first four bytes, the first of them the highest. It needs a
-         * UUID and a place, and stores nothing where it fails. */
+         * UUID and a pointer to store into, and stores nothing where it
+         * fails. */
         check_eq(uapi16_fat_serial_from_uuid(&read_uuid, &small), 0);
         check_eq(small, 0x01020304);
         small = 77;
@@ -8113,8 +8114,8 @@ static void check_extension_errors(const struct extension_calls *calls, void *ob
                        strlen("extension field xF: the call is not valid: ")));
         check_misuse(r, &e, EINVAL);
 
-        /* A place that holds an error takes no other, and the call changes
-         * nothing. */
+        /* A `reterr` that holds an error takes no other, and the call
+         * changes nothing. */
         check_eq(calls->add(object, "xa", "1", &e), -EINVAL);
         held = e;
         check_eq(calls->add(object, "xA", "1", &e), -EINVAL);
@@ -8262,10 +8263,10 @@ static void check_contents_files(const uapi16_file_object *o, const char *const 
 
 /*
  * A list of contents objects takes the place of those a file object has,
- * in its order, and the file object takes them: every place of the list
+ * in its order, and the file object takes them: every pointer of the list
  * holds NULL after the call. NULL takes them all away, whatever the count
  * is, and so does a pointer with the count 0, which is not read. A list
- * with NULL in a place or with a contents object twice, a count that
+ * with a NULL pointer or with a contents object twice, a count that
  * nothing in memory has and no file object fail, and change nothing: the
  * caller keeps every contents object.
  */
@@ -8282,8 +8283,8 @@ static void test_contents_lists(void) {
         check_eq(uapi16_contents_object_set_offset(list[1], 5), 0);
         check_eq(set_contents_file(o, "gone", NULL), 0);
 
-        /* What fails takes nothing and changes nothing: a list with NULL in
-         * a place or with a contents object twice, here the second of
+        /* What fails takes nothing and changes nothing: a list with a NULL
+         * pointer or with a contents object twice, here the second of
          * three. */
         check_eq(uapi16_file_object_set_contents(o, no_second, ELEMENTSOF(no_second)), -EINVAL);
         check_eq(uapi16_file_object_set_contents(o, twice, ELEMENTSOF(twice)), -EINVAL);
@@ -8296,7 +8297,7 @@ static void test_contents_lists(void) {
         check_contents_files(o, (const char *[]) { "gone", NULL });
 
         /* The list, in its order, in place of the contents objects the
-         * object had. So a call that comes again with the same places
+         * object had. So a call that comes again with the same pointers
          * takes nothing. */
         check_eq(uapi16_file_object_set_contents(o, list, ELEMENTSOF(list)), 0);
         check(!list[0] && !list[1] && !list[2]);
@@ -10573,8 +10574,8 @@ static void test_records(void) {
         check_eq(uapi16_signature_object_set_data(openpgp, data, sizeof(data)), 0);
         check_eq(uapi16_signature_object_new("pkcs7", &pkcs7), 0);
 
-        /* A writer of records needs a descriptor and a place to go to,
-         * and no call that is not valid writes anything. */
+        /* A writer of records needs a descriptor and a pointer to be stored
+         * in, and no call that is not valid writes anything. */
         check_misuse(new_and_begin(written, NULL, NULL, NULL, NULL, &e), &e, EINVAL);
         check_eq(new_and_begin(written, NULL, NULL, NULL, NULL, NULL), -EINVAL);
         for (size_t i = 0; i < ELEMENTSOF(no_descriptors); i++)
@@ -11163,7 +11164,7 @@ static void test_reading(void) {
         const uapi16_file_object *root = NULL;
         int r;
 
-        /* A reader needs a descriptor and a place to go to. */
+        /* A reader needs a descriptor and a pointer to be stored in. */
         check_misuse(uapi16_reader_open(plain, NULL, &e), &e, EINVAL);
         check_eq(uapi16_reader_open(plain, NULL, NULL), -EINVAL);
         for (size_t i = 0; i < ELEMENTSOF(no_descriptors); i++)
@@ -12854,7 +12855,7 @@ static void test_kept_objects(void) {
  * For a reader that is the record that failed, and for a writer of records the
  * number the record it refused would have had. An error about no record
  * has none, as those of the adds of a manifest writer have, and the call
- * fails with -ENODATA. It needs an error and a place, and stores nothing
+ * fails with -ENODATA. It needs an error and a pointer, and stores nothing
  * where it fails. A signature object that a manifest writer refuses is
  * about the record it would have been, see test_signing_writer().
  */
@@ -12899,7 +12900,7 @@ static void test_error_records(void) {
         e = uapi16_error_free(e);
 
         /* A later record: the third file object of a manifest, which is
-         * out of order, is record 3. A call without a place for the number
+         * out of order, is record 3. A call without a pointer for the number
          * is not valid. */
         reader = open_reader(out_of_order);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
@@ -13034,7 +13035,7 @@ static void test_signatures(void) {
         check_eq(uapi16_signature_object_data(s, &bytes, &size), -ENODATA);
         check(!bytes && size == 77);
 
-        /* It needs a mechanism, and a place to go to. */
+        /* It needs a mechanism, and a pointer to be stored in. */
         check_eq(uapi16_signature_object_new(NULL, &none), -EINVAL);
         check_eq(uapi16_signature_object_new("openpgp", NULL), -EINVAL);
         check(!none);
@@ -13090,8 +13091,8 @@ static void test_signatures(void) {
         check(!signature_data_of(s, NULL));
 
         /* No object is none to set anything on, and has nothing. What a
-         * getter gets needs a place to go to, and a call that is not valid
-         * stores nothing. */
+         * getter gets needs a pointer to be stored in, and a call that is
+         * not valid stores nothing. */
         check_eq(uapi16_signature_object_set_key(NULL, "k", 1), -EINVAL);
         check_eq(uapi16_signature_object_set_data(NULL, "d", 1), -EINVAL);
         name = NULL;
@@ -14421,7 +14422,7 @@ static void test_contents_objects(void) {
         check_eq(http_header_of(c, 0, &name, &value), -EINVAL);
         check(!name && !value);
 
-        /* It needs a place to go to. */
+        /* It needs a pointer to be stored in. */
         check_eq(uapi16_contents_object_new(NULL), -EINVAL);
 
         /* It names a file, a URL or a literal, each in place of the one
@@ -14491,8 +14492,8 @@ static void test_contents_objects(void) {
         check_eq(uapi16_contents_object_http_header(c, 1, &field), 0);
         check_str(field.name, "Authorization");
         check_str(field.value, "Bearer x");
-        /* A field beyond the last one stores nothing, and it needs a place
-         * to go to. */
+        /* A field beyond the last one stores nothing, and it needs a
+         * pointer to be stored in. */
         field = (uapi16_http_header_t) { .name = NULL, .value = NULL };
         check_eq(uapi16_contents_object_http_header(c, 2, &field), -EINVAL);
         check_eq(uapi16_contents_object_http_header(c, SIZE_MAX, &field), -EINVAL);
@@ -15735,7 +15736,7 @@ static void test_signed_part(void) {
                 reader = uapi16_reader_free(reader);
         }
 
-        /* With a place for an error, -EAGAIN before every byte stores none,
+        /* With a pointer for an error, -EAGAIN before every byte stores none,
          * from uapi16_reader_next() and from
          * uapi16_reader_next_signature(), so the loop passes the same
          * pointer to NULL every time. */
@@ -17298,8 +17299,8 @@ static void test_sha256(void) {
         check_eq(uapi16_sha256_context_finish(NULL, &hash), -EINVAL);
         check_hash(&hash, SHA256_OF_A_MILLION_A);
 
-        /* A computation needs a place to go to. Freeing returns NULL, and
-         * takes NULL. */
+        /* A computation needs a pointer to be stored in. Freeing returns
+         * NULL, and takes NULL. */
         check_eq(uapi16_sha256_context_new(NULL), -EINVAL);
         s = uapi16_sha256_context_free(s);
         check(!s);
@@ -17774,7 +17775,7 @@ int main(int argc, char *argv[]) {
                 { "misuse", test_misuse },
                 { "walk", test_walk },
                 { "extended attributes", test_walk_xattrs },
-                { "error places", test_error_places },
+                { "error pointers", test_error_pointers },
                 { "error messages", test_error_messages },
                 { "names", test_names },
                 { "unwritable names", test_unwritable_names },

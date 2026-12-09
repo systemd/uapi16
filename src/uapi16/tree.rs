@@ -245,7 +245,7 @@ impl<'fd> Entry<'fd> {
 /// Where an entry of a tree is: the directory it is in and its name there,
 /// which a directory is opened by, see [`Entry::reopen`].
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Place<'a> {
+pub(crate) struct Location<'a> {
     /// The directory, a handle or the directory open for its listing.
     pub(crate) dir: BorrowedFd<'a>,
     /// The name of the entry in it, one component.

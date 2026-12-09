@@ -135,7 +135,8 @@ static int drive(struct verify *v, uapi16_error **reterr_error) {
                 switch (r) {
                 case -EAGAIN:
                         /* Nothing more is there yet. That stores no error,
-                         * so the next call takes the same place again. */
+                         * so the next call takes the same `reterr_error`
+                         * again. */
                         return 0;
                 case UAPI16_READ_ROOT:
                         break;

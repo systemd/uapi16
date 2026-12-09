@@ -201,7 +201,7 @@ Exit status: 0 on success, 2 on failure.
             }
             Output::File(path) => path,
         };
-        let (dir, name) = Output::place(path)?;
+        let (dir, name) = Output::location(path)?;
         let io_failed = |error: io::Error| match error.kind() {
             io::ErrorKind::AlreadyExists => Failure::Exists(path.clone()),
             _ => Failure::open(path, error),

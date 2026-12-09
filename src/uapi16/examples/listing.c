@@ -112,7 +112,7 @@ static int add(uapi16_manifest_writer *writer, const struct record *record,
                         return r;
                 /* The store has the data under the name of its hash, next to
                  * the manifest. The object takes the contents object, and
-                 * leaves NULL in its place. */
+                 * sets `contents` to NULL. */
                 snprintf(blob, sizeof(blob), "blobs/%s", record->sha256);
                 r = uapi16_contents_object_new(&contents);
                 if (r < 0)

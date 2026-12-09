@@ -64,7 +64,7 @@ pub(super) unsafe extern "C" fn uapi16_sha256_context_new(ret_sha256: *mut *mut 
     };
     // SAFETY: by the rules of the caller `ret_sha256` is NULL or valid for the
     // write of a pointer.
-    unsafe { uapi16_sha256_context::returned(made, ret_sha256, ErrorPlace::NONE) }
+    unsafe { uapi16_sha256_context::returned(made, ret_sha256, ErrorOut::NONE) }
 }
 
 /// Takes the `size` bytes at `data` as more of the data.
@@ -89,7 +89,7 @@ pub(super) unsafe extern "C" fn uapi16_sha256_context_update(
     let updated = sha256
         .ok_or_else(uapi16_error::misuse)
         .and_then(|sha256| sha256.update(data?));
-    ErrorPlace::NONE.returned(updated)
+    ErrorOut::NONE.returned(updated)
 }
 
 /// Ends the computation and stores the hash of all the data in `ret_digest`. A
@@ -106,12 +106,12 @@ pub(super) unsafe extern "C" fn uapi16_sha256_context_finish(
     let sha256 = unsafe { sha256.as_mut() };
     // SAFETY: by the rules of the caller `ret_digest` is NULL or valid for the
     // write of a hash, which is its bytes.
-    let ret_digest = unsafe { Place::new(ret_digest.cast::<[u8; UAPI16_SHA256_SIZE]>()) };
+    let ret_digest = unsafe { Out::new(ret_digest.cast::<[u8; UAPI16_SHA256_SIZE]>()) };
     let finished = match (sha256, ret_digest.needed()) {
         (Some(sha256), Ok(ret_digest)) => sha256.finish().map(|hash| ret_digest.store(hash)),
         _ => Err(uapi16_error::misuse()),
     };
-    ErrorPlace::NONE.returned(finished)
+    ErrorOut::NONE.returned(finished)
 }
 
 /// Frees a computation. NULL is fine. Returns NULL.

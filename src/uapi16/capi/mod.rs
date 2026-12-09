@@ -63,8 +63,8 @@
 //! turned into references, borrowed descriptors, strings and slices where
 //! a function begins, a string, bytes and a list where a call reads them,
 //! in [`Descriptor`], [`Text`], [`Bytes`], [`FeatureList`], [`Xattrs`],
-//! [`HttpHeaders`], [`ExtensionList`], [`Place`], [`Refill`],
-//! [`Handover`], [`Handovers`], [`ErrorPlace`] and [`Object`], and
+//! [`HttpHeaders`], [`ExtensionList`], [`Out`], [`Refill`],
+//! [`Handover`], [`Handovers`], [`ErrorOut`] and [`Object`], and
 //! everything after that is safe code. The function of a call copies the
 //! strings and the bytes it is given before it borrows an object to change
 //! it, as they can be those of the object the call changes, which may free
@@ -74,7 +74,7 @@
 //! nothing frees them while it borrows them. The exceptions are
 //! [`Lent`], which holds a descriptor that a caller lends to an object,
 //! [`LentBytes`], which holds the bytes a caller lends to a reader,
-//! [`SourcePlace`], which writes a source of a caller a part at a time,
+//! [`SourceOut`], which writes a source of a caller a part at a time,
 //! since it can be shorter or longer than the library's, and two types
 //! that have nothing of a caller: [`ForkCheck`], which maps the page that
 //! tells a child of a fork(), and [`OnceBox`], which keeps what is made

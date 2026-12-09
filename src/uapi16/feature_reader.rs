@@ -25,7 +25,7 @@ use crate::object::{
     Uuid,
 };
 use crate::sys::{DosAttributes, FsKind, FsLabel, FsUuid, Readable, UserDatabase, XattrReader};
-use crate::tree::{DeviceNumber, Entry, Failure, MountId, Place, Unreadable};
+use crate::tree::{DeviceNumber, Entry, Failure, Location, MountId, Unreadable};
 use crate::Features;
 
 /// Answers that are asked for again and again, kept by what was asked. It
@@ -189,7 +189,7 @@ impl FeatureReader {
     }
 
     /// Reads what the features record of the file of `entry`, which is not
-    /// the root of the tree, into `object`. `place` is where the entry is,
+    /// the root of the tree, into `object`. `location` is where the entry is,
     /// which a directory is opened by, see [`Entry::reopen`]. `opened` is
     /// the file opened for reading, if it is, and is filled in where this
     /// opens it. Returns how many fields were left out: the names of owners
@@ -197,7 +197,7 @@ impl FeatureReader {
     pub(crate) fn read(
         &mut self,
         entry: &Entry<'_>,
-        place: Option<Place<'_>>,
+        location: Option<Location<'_>>,
         opened: &mut Option<Readable>,
         object: &mut FileObject,
     ) -> Result<u64, Failure> {
@@ -205,8 +205,8 @@ impl FeatureReader {
         // Only regular files and directories have inode flags and DOS
         // attributes.
         if matches!(entry.status().file_type, FileType::RegularFile | FileType::Directory) {
-            self.read_inode_flags(entry, place, opened, object.inode_mut())?;
-            read_only = self.read_dos_attributes(entry, place, opened, object)?;
+            self.read_inode_flags(entry, location, opened, object.inode_mut())?;
+            read_only = self.read_dos_attributes(entry, location, opened, object)?;
         }
         self.read_inode(entry, opened, read_only, object.inode_mut())
     }
@@ -236,20 +236,20 @@ impl FeatureReader {
         Ok(identity + names)
     }
 
-    /// The file of `entry`, which is at `place`, open for reading: `opened`
+    /// The file of `entry`, which is at `location`, open for reading: `opened`
     /// if it is, or else opened now, see [`Entry::reopen`], and kept in
     /// `opened`. It is opened for `feature`, which can't be read of an
     /// automount point, since that is not opened.
     fn open<'a>(
         entry: &Entry<'_>,
-        place: Option<Place<'_>>,
+        location: Option<Location<'_>>,
         opened: &'a mut Option<Readable>,
         feature: Features,
     ) -> Result<&'a Readable, Failure> {
         let readable = match opened.take() {
             Some(readable) => readable,
             None if entry.is_automount() => return Err(Failure::Unavailable(feature, Unreadable::Automount)),
-            None => entry.reopen(place)?,
+            None => entry.reopen(location)?,
         };
         Ok(opened.insert(readable))
     }
@@ -302,14 +302,14 @@ impl FeatureReader {
     fn read_inode_flags(
         &mut self,
         entry: &Entry<'_>,
-        place: Option<Place<'_>>,
+        location: Option<Location<'_>>,
         opened: &mut Option<Readable>,
         inode: &mut InodeAttributes,
     ) -> Result<(), Failure> {
         let Some(feature) = FeatureReader::first_feature(self.inode_flags) else {
             return Ok(());
         };
-        match FeatureReader::open(entry, place, opened, feature)?.inode_flags()? {
+        match FeatureReader::open(entry, location, opened, feature)?.inode_flags()? {
             Some(set) => {
                 let mut flags = inode.flags();
                 FeatureReader::state(&mut flags, self.inode_flags, set);
@@ -327,7 +327,7 @@ impl FeatureReader {
     fn dos_attributes(
         &mut self,
         entry: &Entry<'_>,
-        place: Option<Place<'_>>,
+        location: Option<Location<'_>>,
         opened: &mut Option<Readable>,
         feature: Features,
     ) -> Result<Option<DosAttributes>, Failure> {
@@ -337,7 +337,7 @@ impl FeatureReader {
         if known == Some(false) {
             return Ok(None);
         }
-        let attributes = FeatureReader::open(entry, place, opened, feature)?.dos_attributes()?;
+        let attributes = FeatureReader::open(entry, location, opened, feature)?.dos_attributes()?;
         if known.is_none() {
             self.dos_attributes.insert(file_system, attributes.is_some());
         }
@@ -353,7 +353,7 @@ impl FeatureReader {
     fn read_dos_attributes(
         &mut self,
         entry: &Entry<'_>,
-        place: Option<Place<'_>>,
+        location: Option<Location<'_>>,
         opened: &mut Option<Readable>,
         object: &mut FileObject,
     ) -> Result<Option<bool>, Failure> {
@@ -363,7 +363,7 @@ impl FeatureReader {
             return Ok(None);
         }
         let asked_for = feature.unwrap_or(Features::READ_ONLY);
-        let attributes = match (self.dos_attributes(entry, place, opened, asked_for), feature) {
+        let attributes = match (self.dos_attributes(entry, location, opened, asked_for), feature) {
             (Ok(attributes), _) => attributes,
             // Whether a file is read-only never fails: a file that cannot
             // be asked for its attribute has its mode.
@@ -614,8 +614,8 @@ mod tests {
     ) -> Result<(FileObject, bool, u64), Failure> {
         let mut object = FileObject::new(NameBuf::new(name.to_str().unwrap()).unwrap());
         let mut opened = None;
-        let place = Place { dir: top.as_fd(), name };
-        let omitted = reader.read(entry, Some(place), &mut opened, &mut object)?;
+        let location = Location { dir: top.as_fd(), name };
+        let omitted = reader.read(entry, Some(location), &mut opened, &mut object)?;
         Ok((object, opened.is_some(), omitted))
     }
 
@@ -625,9 +625,9 @@ mod tests {
     fn read_open(features: Features, top: &OwnedFd, name: &CStr) -> Result<FileObject, Failure> {
         let entry = Entry::open_at(top.as_fd(), name).unwrap();
         let mut object = FileObject::new(NameBuf::new(name.to_str().unwrap()).unwrap());
-        let place = Place { dir: top.as_fd(), name };
-        let mut opened = Some(entry.reopen(Some(place))?);
-        FeatureReader::new(features).read(&entry, Some(place), &mut opened, &mut object)?;
+        let location = Location { dir: top.as_fd(), name };
+        let mut opened = Some(entry.reopen(Some(location))?);
+        FeatureReader::new(features).read(&entry, Some(location), &mut opened, &mut object)?;
         assert!(opened.is_some());
         Ok(object)
     }
@@ -810,7 +810,7 @@ mod tests {
         // The flags the file system says the file `name` has.
         let flags_of = |name: &CStr| {
             let entry = Entry::open_at(top.as_fd(), name).unwrap();
-            let opened = entry.reopen(Some(Place { dir: top.as_fd(), name })).unwrap();
+            let opened = entry.reopen(Some(Location { dir: top.as_fd(), name })).unwrap();
             rustix::fs::ioctl_getflags(opened.as_fd()).unwrap()
         };
         // The owner of a file may set these two, where the file system
@@ -820,7 +820,7 @@ mod tests {
         // file then and fails where it can't.
         let set = |name: &CStr| {
             let entry = Entry::open_at(top.as_fd(), name).unwrap();
-            let opened = entry.reopen(Some(Place { dir: top.as_fd(), name })).unwrap();
+            let opened = entry.reopen(Some(Location { dir: top.as_fd(), name })).unwrap();
             let flags = flags_of(name) | IFlags::NODUMP | IFlags::NOATIME;
             let set = rustix::fs::ioctl_setflags(opened.as_fd(), flags).is_ok();
             if !set {
@@ -926,7 +926,12 @@ mod tests {
                 let entry = Entry::open_at(top.as_fd(), name).unwrap();
                 let mut object = FileObject::new(NameBuf::new(name.to_str().unwrap()).unwrap());
                 let mut opened = None;
-                let read = reader.read(&entry, Some(Place { dir: top.as_fd(), name }), &mut opened, &mut object);
+                let read = reader.read(
+                    &entry,
+                    Some(Location { dir: top.as_fd(), name }),
+                    &mut opened,
+                    &mut object,
+                );
                 assert_eq!(unavailable(read), (first, Unreadable::NoDosAttributes), "{:?}", name);
                 assert_eq!(opened.is_some(), round == 0, "{:?} {}", name, round);
             }
@@ -1680,11 +1685,11 @@ mod tests {
             let entry = Entry::open_at(top.as_fd(), &name).unwrap();
             let mut object = FileObject::new(Name::ROOT.join_os(&listed.file_name()).unwrap());
             let mut opened = None;
-            let place = Place {
+            let location = Location {
                 dir: top.as_fd(),
                 name: &name,
             };
-            reader.read(&entry, Some(place), &mut opened, &mut object).unwrap();
+            reader.read(&entry, Some(location), &mut opened, &mut object).unwrap();
             let attributes = opened.unwrap().dos_attributes().unwrap().unwrap();
             let flags = attributes.flags();
             assert_eq!(object.flag_hidden(), Some(flags.contains(DosFlags::HIDDEN)));

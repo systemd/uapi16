@@ -78,7 +78,7 @@ impl Output {
 
     /// The directory the new file `path` goes into and the name it gets
     /// there.
-    pub(crate) fn place(path: &Path) -> Result<(&Path, &Path), Failure> {
+    pub(crate) fn location(path: &Path) -> Result<(&Path, &Path), Failure> {
         // Path::file_name() passes over a slash and a `.` at the end of a
         // path, which say that it names a directory.
         let name = path
@@ -264,7 +264,7 @@ none for no features.
                 self.write(writer, &top, || self.signing.start(), Failure::Generate)?
             }
             Output::File(path) => {
-                let (dir, name) = Output::place(path)?;
+                let (dir, name) = Output::location(path)?;
                 let dir = Generate::open_dir(dir)?;
                 let failed = |error: uapi16::Error| match error.kind() {
                     ErrorKind::Exists => Failure::Exists(path.clone()),
@@ -615,16 +615,16 @@ mod tests {
     }
 
     #[test]
-    fn the_place_of_a_new_file() {
-        let place = |path: &'static str| Output::place(Path::new(path)).map_err(|e| e.to_string());
-        assert_eq!(place("out"), Ok((Path::new("."), Path::new("out"))));
-        assert_eq!(place("./out"), Ok((Path::new("."), Path::new("out"))));
-        assert_eq!(place("a/b/out"), Ok((Path::new("a/b"), Path::new("out"))));
-        assert_eq!(place("/out"), Ok((Path::new("/"), Path::new("out"))));
-        assert_eq!(place("../out"), Ok((Path::new(".."), Path::new("out"))));
+    fn the_location_of_a_new_file() {
+        let location = |path: &'static str| Output::location(Path::new(path)).map_err(|e| e.to_string());
+        assert_eq!(location("out"), Ok((Path::new("."), Path::new("out"))));
+        assert_eq!(location("./out"), Ok((Path::new("."), Path::new("out"))));
+        assert_eq!(location("a/b/out"), Ok((Path::new("a/b"), Path::new("out"))));
+        assert_eq!(location("/out"), Ok((Path::new("/"), Path::new("out"))));
+        assert_eq!(location("../out"), Ok((Path::new(".."), Path::new("out"))));
         for path in ["", ".", "..", "/", "a/..", "out/", "out/.", "out//", "a/out/./"] {
             let said = format!("{}: not the name of a file", path);
-            assert_eq!(place(path), Err(said), "{}", path);
+            assert_eq!(location(path), Err(said), "{}", path);
         }
     }
 }

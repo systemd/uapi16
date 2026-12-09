@@ -223,8 +223,9 @@ pub(super) enum uapi16_error_kind_t {
     UAPI16_ERROR_NOT_DIRECTORY = 7,
     /// A feature that was asked for can't be read here. EOPNOTSUPP.
     UAPI16_ERROR_FEATURE_UNAVAILABLE = 8,
-    /// The call is not a valid one. EINVAL for a NULL object or string, no
-    /// place for an object other than a report and a name that is none.
+    /// The call is not a valid one. EINVAL for a NULL object or string, a
+    /// NULL pointer to store an object other than a report in, and a name
+    /// that is none.
     /// EBADF for a negative descriptor. EOPNOTSUPP for a flag that this
     /// library doesn't know and a later one may, which is checked after
     /// those. ECHILD in a child of fork(). EINVAL for options with a feature
@@ -1155,8 +1156,8 @@ pub(super) struct uapi16_source_t {
 // last field. Where each field is never changes: these are the numbers of
 // x86-64 and of i386, which CI builds for, and tests/layout.h holds C to
 // them.
-const _: () = assert!(size_of::<uapi16_source_t>() == SourcePlace::SIZE_VER0);
-const _: () = assert!(size_of::<uapi16_verifier_ops_t>() == OpsPlace::SIZE_VER0);
+const _: () = assert!(size_of::<uapi16_source_t>() == SourceOut::SIZE_VER0);
+const _: () = assert!(size_of::<uapi16_verifier_ops_t>() == CallerOps::SIZE_VER0);
 
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 const _: () = {

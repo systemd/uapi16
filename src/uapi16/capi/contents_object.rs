@@ -268,7 +268,7 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_new(ret_contents: *mut *m
     };
     // SAFETY: by the rules of the caller `ret_contents` is NULL or valid for
     // the write of a pointer.
-    unsafe { uapi16_contents_object::returned(made, ret_contents, ErrorPlace::NONE) }
+    unsafe { uapi16_contents_object::returned(made, ret_contents, ErrorOut::NONE) }
 }
 
 /// Frees a contents object. NULL is fine. Returns NULL. A contents object
@@ -304,7 +304,7 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_set_file(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `file` is NULL or a string that
     // does not change during the call.
     let file = unsafe { Text::new(file) };
@@ -708,7 +708,7 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_set_extensions(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `extensions` is NULL, or aligned and
     // valid for the read of `n_extensions` extension fields unless that count
     // is 0 or more than anything in memory holds. Their names and values are
@@ -740,7 +740,7 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_add_extension(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `name` and `value` are NULL or
     // strings that do not change during the call.
     let (name, value) = unsafe { (Text::new(name), Text::new(value)) };

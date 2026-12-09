@@ -930,14 +930,14 @@ impl uapi16_file_object {
         &self,
         accept: Accept,
         cursor: &mut usize,
-        place: SourcePlace<'_>,
+        out: SourceOut<'_>,
     ) -> Result<bool, uapi16_error> {
         let object = self.file()?;
         let mut next = (*cursor..object.source_count()).filter_map(|index| object.source(index, accept));
         let Some(source) = next.find(|source| accept.contains(source.kind())) else {
             return Ok(false);
         };
-        place.store(uapi16_file_object::c_source(&source, self.source_texts()));
+        out.store(uapi16_file_object::c_source(&source, self.source_texts()));
         *cursor = source.index() + 1;
         Ok(true)
     }
@@ -1271,7 +1271,7 @@ pub(super) unsafe extern "C" fn uapi16_file_object_new(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
@@ -1309,7 +1309,7 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_name(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
@@ -1803,7 +1803,7 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_extensions(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `extensions` is NULL, or aligned and
     // valid for the read of `n_extensions` extension fields unless that count
     // is 0 or more than anything in memory holds. Their names and values are
@@ -1853,7 +1853,7 @@ pub(super) unsafe extern "C" fn uapi16_file_object_add_extension(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `name` and `value` are NULL or
     // strings that do not change during the call.
     let (name, value) = unsafe { (Text::new(name), Text::new(value)) };
@@ -2140,17 +2140,17 @@ pub(super) unsafe extern "C" fn uapi16_file_object_next_source(
     // SAFETY: by the rules of the caller `ret_source` is NULL or valid for
     // the write of `size` bytes, which nothing else reads or writes during
     // the call: not even through `cursor`, which is none of them.
-    let place = unsafe { SourcePlace::new(ret_source, size) };
-    let found = match (object, cursor, place) {
-        (Some(object), Some(cursor), Ok(place)) => match Accept::from_bits(accept) {
-            Some(accept) => object.next_source(accept, cursor, place),
+    let out = unsafe { SourceOut::new(ret_source, size) };
+    let found = match (object, cursor, out) {
+        (Some(object), Some(cursor), Ok(out)) => match Accept::from_bits(accept) {
+            Some(accept) => object.next_source(accept, cursor, out),
             None => Err(uapi16_error::unknown()),
         },
         _ => Err(uapi16_error::misuse()),
     };
     match found {
         Ok(found) => c_int::from(found),
-        Err(e) => ErrorPlace::NONE.returned(Err(e)),
+        Err(e) => ErrorOut::NONE.returned(Err(e)),
     }
 }
 
@@ -2196,7 +2196,7 @@ pub(super) unsafe extern "C" fn uapi16_accept_from_encoding(
     let name = unsafe { Text::new(name) };
     // SAFETY: by the rules of the caller `ret_accept` is NULL or valid for
     // the write of a set of flags.
-    let ret_accept = unsafe { Place::new(ret_accept) };
+    let ret_accept = unsafe { Out::new(ret_accept) };
     let stored = match (name.read().map(CString::into_string), ret_accept.needed()) {
         (Some(Ok(name)), Ok(ret_accept)) => {
             let bit = Accept::from_encoding(&name).ok_or_else(uapi16_error::absent);
@@ -2204,7 +2204,7 @@ pub(super) unsafe extern "C" fn uapi16_accept_from_encoding(
         }
         _ => Err(uapi16_error::misuse()),
     };
-    ErrorPlace::NONE.returned(stored)
+    ErrorOut::NONE.returned(stored)
 }
 
 /// The name of the refusal `refused`, such as "unverifiable", which never
@@ -2459,7 +2459,7 @@ pub(super) unsafe extern "C" fn uapi16_fat_serial_from_uuid(
     let uuid = unsafe { uuid.cast::<[u8; UAPI16_UUID_SIZE]>().as_ref() };
     // SAFETY: by the rules of the caller `ret_fat_serial` is NULL or valid
     // for the write of what is stored there.
-    let ret_fat_serial = unsafe { Place::new(ret_fat_serial) };
+    let ret_fat_serial = unsafe { Out::new(ret_fat_serial) };
     let derived = match (uuid, ret_fat_serial.needed()) {
         (Some(uuid), Ok(ret_fat_serial)) => {
             ret_fat_serial.store(FatSerial::from_uuid(&Uuid::new(*uuid)).get());
@@ -2467,7 +2467,7 @@ pub(super) unsafe extern "C" fn uapi16_fat_serial_from_uuid(
         }
         _ => Err(uapi16_error::misuse()),
     };
-    ErrorPlace::NONE.returned(derived)
+    ErrorOut::NONE.returned(derived)
 }
 
 /// Sets gptLabel, the label of the partition, to `label`. NULL takes it
@@ -2988,7 +2988,7 @@ pub(super) unsafe extern "C" fn uapi16_file_object_check_validity(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing changes during the call.
     let object = unsafe { object.as_ref() };

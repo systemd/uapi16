@@ -81,7 +81,7 @@ impl uapi16_error {
     pub(super) fn misuse() -> uapi16_error {
         uapi16_error::invalid_argument(
             libc::EINVAL,
-            c"the call is not valid: an object, a string or a place for a result is NULL, or a flag, a bit, a number or a size is none the call takes",
+            c"the call is not valid: an object, a string or a pointer for a result is NULL, or a flag, a bit, a number or a size is none the call takes",
         )
     }
 
